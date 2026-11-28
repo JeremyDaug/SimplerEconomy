@@ -1935,7 +1935,11 @@ impl Pop {
     /// subsistence did not bar it, steps down one whole step, down to
     /// `craft_min_steps` in a pop that holds a firm share, and the other
     /// steps up one. A line whose output is short on `market` takes that
-    /// step from a line paying up to `1 / pop.switch_share` times its profit. Decreases run first. Holds shrink again when they and the lines
+    /// step from a line paying up to `1 / pop.switch_share` times its profit.
+    /// A line whose profit per time is under `pop.switch_share` of
+    /// [`Self::subsistence_per_time`], and whose output is not short, steps
+    /// down one whole step, down to `craft_min_steps` in a pop that holds a
+    /// firm share, and the time goes to subsistence. Decreases run first. Holds shrink again when they and the lines
     /// ask for more than the grant, and the lines stay on their steps.
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
@@ -2047,6 +2051,14 @@ impl Pop {
                     planned[better].direction = planned[better].direction.max(1);
                     planned[worse].direction = -1;
                     break;
+                }
+            }
+        }
+        // A line paying far less than subsistence gives a step back to it.
+        if share > 0.0 && bar > 0.0 {
+            for line in &mut planned {
+                if !line.short && line.value < share * bar && line.steps > craft_floor {
+                    line.direction = -1;
                 }
             }
         }
@@ -8187,6 +8199,31 @@ mod planning_should {
         off.planning(&factuals, Some(&market));
         near(off.job.lines[0].target.unwrap(), 4.0);
         near(off.job.lines[1].target.unwrap(), 4.0);
+    }
+
+    #[test]
+    fn a_line_paying_far_under_subsistence_gives_it_a_step() {
+        // Labor pays a thousandth of a Duckat an hour, far under subsistence.
+        let mut pop = worker();
+        pop.desires[0].push(desire(6.0, 1));
+        pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0)]);
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 1.0);
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, labor);
+        let mut market = band(&[1, 5]);
+        market.amv.insert(1, 1.0);
+        market.amv.insert(5, 0.001);
+        let bar = pop.subsistence_per_time(&factuals, Some(&market));
+        assert!(0.001 < factuals.config.pop.switch_share * bar, "bar {bar}");
+        let mut short = pop.clone();
+        pop.planning(&factuals, Some(&market));
+        near(pop.job.lines[1].target.unwrap(), 3.75);
+
+        // A short output keeps its time.
+        market.goods.get_mut(&5).expect("labor row").short_days = 1;
+        short.planning(&factuals, Some(&market));
+        assert!(short.job.lines[1].target.unwrap() >= 4.0);
     }
 
     #[test]
