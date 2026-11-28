@@ -727,14 +727,14 @@ impl Market {
     /// Moves one abstract value per good.
     ///
     /// `factuals` supplies the processes and `market.price_gain` and
-    /// `market.price_cap`. A good with volume above 0 is priced by
-    /// [`traded_price`], and a rise stops at its cost, see [`capped_rise`].
-    /// A good with volume 0 and a stored value keeps its
-    /// morning value unless [`raised_idle_price`] lifts it. A good with
+    /// `market.price_cap`. A good with volume above 0, or with a stored value
+    /// and more sought than offered, is priced by [`traded_price`], and a
+    /// rise stops at its cost, see [`capped_rise`]. A good with a stored
+    /// value and none of that keeps its morning value. A good with volume 0,
     /// posted supply or demand and no value opens at [`opening_price`]. The
-    /// principal currency is not moved. A
-    /// value this pass writes is at least [`MIN_PRICE`]. Every value is read
-    /// before any is written, so one good's new value does not feed the next.
+    /// principal currency is not moved. A value this pass writes is at least
+    /// [`MIN_PRICE`]. Every value is read before any is written, so one
+    /// good's new value does not feed the next.
     fn move_prices(&mut self, factuals: &Factuals) {
         let gain = factuals.config.market.price_gain;
         let cap = factuals.config.market.price_cap;
@@ -752,16 +752,16 @@ impl Market {
             debug_assert!(row.offered.is_finite() && row.offered >= 0.0);
             debug_assert!(row.volume.is_finite() && row.volume >= 0.0);
             let cost = self.dearest_unit_cost(factuals, good);
-            // A stored value only rises. Supply or demand with no value opens one.
-            let next = if row.volume == 0.0 {
-                match self.stored_amv(good) {
-                    Some(amv) => raised_idle_price(amv, cost),
-                    None if row.is_active() => Some(opening_price(cost, self.time_price)),
-                    None => None,
-                }
+            // A good nobody sold only rises, and only while it is short.
+            let next = if row.volume == 0.0 && self.stored_amv(good).is_none() {
+                row.is_active().then(|| opening_price(cost, self.time_price))
             } else {
                 let morning = self.price(good);
-                let next = traded_price(morning, row.sought, row.offered, gain, cap);
+                let next = if row.volume > 0.0 || row.sought > row.offered {
+                    traded_price(morning, row.sought, row.offered, gain, cap)
+                } else {
+                    morning
+                };
                 Some(capped_rise(morning, next, cost))
             };
             if let Some(amv) = next {
@@ -1049,35 +1049,6 @@ fn time_cost(
     }
     visiting.pop();
     dearest
-}
-
-/// # Raised Idle Price
-///
-/// The no-trade value when it is above `morning`.
-///
-/// `morning` is the abstract value before this pass. `cost` is
-/// [`Market::dearest_unit_cost`], or `None` when no method charges for the good.
-/// The dearest cost times `1 + IDLE_COST_MARGIN` replaces `morning` only
-/// when it is higher. A `morning` under [`MIN_PRICE`] rises to that floor.
-/// Returns the raised price, or `None` when `morning` stays.
-fn raised_idle_price(morning: f64, cost: Option<f64>) -> Option<f64> {
-    debug_assert!(morning.is_finite() && morning > 0.0);
-    let mut next = morning;
-    if let Some(cost) = cost {
-        debug_assert!(cost.is_finite() && cost > 0.0);
-        let raised = cost * (1.0 + IDLE_COST_MARGIN);
-        if raised > next {
-            next = raised;
-        }
-    }
-    if next < MIN_PRICE {
-        next = MIN_PRICE;
-    }
-    if next > morning {
-        Some(next)
-    } else {
-        None
-    }
 }
 
 /// # Capped Rise
@@ -1889,7 +1860,7 @@ mod move_prices_should {
     }
 
     #[test]
-    fn no_trade_raises_a_cheap_price_to_the_dearest_cost() {
+    fn an_unpriced_good_opens_at_its_dearest_cost() {
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
         market.set_amv(8, 1.0 / 3.0);
@@ -1925,22 +1896,38 @@ mod move_prices_should {
     }
 
     #[test]
-    fn no_trade_leaves_a_price_above_the_dearest_cost() {
+    fn a_good_nobody_sold_rises_one_step_while_short() {
+        // Good 2 costs 2 a unit and is short, so it takes one step, not the
+        // cost. Good 4 is short and one step from its cap of 2.2. Good 6 is
+        // short and already above its cap. Good 8 has no demand, and good 9
+        // has only supply, so both hold.
         let mut market = Market::new(1);
-        // Good 2 is 10 per unit. Good 4 is 0.4. Both methods cost 2.2 after the margin.
         market.set_amv(1, 0.5);
-        market.set_amv(2, 10.0);
-        market.set_amv(4, 0.4);
-        market.goods.insert(2, super::MarketGood::new());
-        market.goods.insert(4, super::MarketGood::new());
+        market.set_amv(2, 0.5);
+        market.set_amv(4, 2.19);
+        market.set_amv(6, 3.0);
+        market.set_amv(8, 1.0);
+        market.set_amv(9, 1.0);
+        let short = super::MarketGood { sought: 5.0, offered: 0.0, ..super::MarketGood::new() };
+        market.goods.insert(2, short.clone());
+        market.goods.insert(4, short.clone());
+        market.goods.insert(6, short);
+        market.goods.insert(8, super::MarketGood::new());
+        market.goods.insert(
+            9,
+            super::MarketGood { sought: 0.0, offered: 5.0, ..super::MarketGood::new() },
+        );
         let mut factuals = Factuals::new();
-        factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
-        factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
+        for (id, good) in [(1, 2), (2, 4), (3, 6)] {
+            factuals.processes.insert(id, method(id, vec![input(1, 4.0, false)], good, 1.0));
+        }
         market.move_prices(&factuals);
 
-        assert_eq!(market.stored_amv(2).unwrap(), 10.0);
+        near(market.stored_amv(2).unwrap(), 0.51);
         near(market.stored_amv(4).unwrap(), 2.2);
-        assert_eq!(market.stored_amv(1).unwrap(), 0.5);
+        assert_eq!(market.stored_amv(6).unwrap(), 3.0);
+        assert_eq!(market.stored_amv(8).unwrap(), 1.0);
+        assert_eq!(market.stored_amv(9).unwrap(), 1.0);
     }
 
     #[test]
