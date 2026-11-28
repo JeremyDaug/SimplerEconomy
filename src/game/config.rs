@@ -128,6 +128,9 @@ pub const CRAFT_RECOVER_SHARE: f64 = 0.9;
 /// Fewest time steps a sales cut leaves on a job line of a pop that runs no subsistence.
 pub const CRAFT_MIN_STEPS: u32 = 1;
 
+/// Most a desire good on offer may cost per satisfaction, as a share of a held good's cost, for a pop to sell the held good and buy it instead.
+pub const SWAP_PRICE_SHARE: f64 = 0.8;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -381,6 +384,13 @@ pub struct PopConfig {
     ///
     /// The default is [`CRAFT_MIN_STEPS`].
     pub craft_min_steps: u32,
+    /// Most another good of a desire may cost per satisfaction, as a share
+    /// of a held good's cost, for the pop to sell the held good and buy the
+    /// other. Must be from 0 to 1. 0 never swaps.
+    ///
+    /// [`crate::game::pop::Pop::split_priced_goods`] reads this. The
+    /// default is [`SWAP_PRICE_SHARE`].
+    pub swap_price_share: f64,
 }
 
 impl Default for PopConfig {
@@ -396,7 +406,7 @@ impl Default for PopConfig {
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
-    /// [`CRAFT_MIN_STEPS`].
+    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -417,6 +427,7 @@ impl Default for PopConfig {
             craft_cut: CRAFT_CUT,
             craft_recover_share: CRAFT_RECOVER_SHARE,
             craft_min_steps: CRAFT_MIN_STEPS,
+            swap_price_share: SWAP_PRICE_SHARE,
         }
     }
 }
@@ -431,7 +442,7 @@ impl PopConfig {
     /// `starting_coin_days` is not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
-    /// share is outside 0 to 1.
+    /// share or `swap_price_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
@@ -466,6 +477,7 @@ impl PopConfig {
         unit_share(problems, "pop.craft_sold_share", self.craft_sold_share);
         unit_share(problems, "pop.craft_cut", self.craft_cut);
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
+        unit_share(problems, "pop.swap_price_share", self.swap_price_share);
         for (name, value) in [
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
@@ -938,6 +950,11 @@ mod config_should {
         cfg.pop.craft_cut = 1.5;
         let msg = message(cfg);
         assert!(msg.contains("pop.craft_cut"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.swap_price_share = 1.2;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.swap_price_share"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.offer_window_days = 1;

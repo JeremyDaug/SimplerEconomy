@@ -20,6 +20,7 @@
 # craft_cut = 0.5
 # craft_recover_share = 0.9
 # craft_min_steps = 1
+# swap_price_share = 0.8
 
 # [market]
 # amv_epsilon = 1e-9

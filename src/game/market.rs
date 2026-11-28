@@ -542,7 +542,8 @@ impl Market {
     /// Runs this market's day.
     ///
     /// Pops review and clear yesterday's sales, run subsistence, and post
-    /// sell offers, scaled by [`Pop::scale_offers`]. Currencies and time are
+    /// sell offers at this market's prices, see [`Pop::split_priced_goods`],
+    /// scaled by [`Pop::scale_offers`]. Currencies and time are
     /// never scaled. Owners are paid from firm stock, then firms clear yesterday's sales
     /// and post sell offers. That posted book is what consolidation records.
     /// Then firms and pops trade.
@@ -574,7 +575,7 @@ impl Market {
         exempt.push(TIME);
         let mut offers = Vec::new();
         for pop in pops.iter_mut() {
-            let mut pop_offers = pop.split_goods_sale_reserve(factuals);
+            let mut pop_offers = pop.split_priced_goods(factuals, Some(self));
             pop.scale_offers(&mut pop_offers, &exempt);
             offers.extend(pop_offers);
         }

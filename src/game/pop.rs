@@ -400,8 +400,24 @@ impl Pop {
     /// offer, one per good, in good-id order.
     ///
     /// Production inputs are reserved first, then the desire tiers through
-    /// [`Self::fill_tiers`]. Savings are not parked here.
+    /// [`Self::fill_tiers`]. Savings are not parked here. No market is
+    /// read, so every held desire good is kept, see
+    /// [`Self::split_priced_goods`].
     pub fn split_goods_sale_reserve(&mut self, factuals: &Factuals) -> Vec<SellOffer> {
+        self.split_priced_goods(factuals, None)
+    }
+
+    /// # Split Priced Goods
+    ///
+    /// Splits this pop's property into reserves and sell offers at `market` prices.
+    ///
+    /// The same split as [`Self::split_goods_sale_reserve`], except that a
+    /// held good is not reserved for a desire when `market` sells another
+    /// good of that desire for fewer Duckats per unit of satisfaction, see
+    /// [`dear_targets`]. That good is offered instead, and the pop buys
+    /// the cheaper one when it shops. `None` keeps every held desire good.
+    /// Returns the sell offers, one per good, in good-id order.
+    pub fn split_priced_goods(&mut self, factuals: &Factuals, market: Option<&Market>) -> Vec<SellOffer> {
         // This call is today's split. Earlier reserves do not carry in.
         self.desire_hold.clear();
         for row in self.property.values_mut() {
@@ -409,7 +425,7 @@ impl Pop {
         }
         // Production: job inputs, up to each line's plan.
         self.reserve_production(factuals);
-        self.fill_tiers(factuals, DesireFill::Reserve);
+        self.fill_tiers(factuals, DesireFill::Reserve, market);
         self.sell_offers()
     }
 
@@ -525,8 +541,9 @@ impl Pop {
     /// Basic runs. Common desires are not filled from stock. Luxury then
     /// repeats one level at a time until a level cannot be finished, and
     /// it does not wait on common. Basic still has to be covered first.
-    fn fill_tiers(&mut self, factuals: &Factuals, fill: DesireFill) {
-        if !self.fill_tier(factuals, fill, 0, 1.0) {
+    /// `market` prices the reserve, see [`Self::fill_desire`].
+    fn fill_tiers(&mut self, factuals: &Factuals, fill: DesireFill, market: Option<&Market>) {
+        if !self.fill_tier(factuals, fill, 0, 1.0, market) {
             return;
         }
         // Common desires are not satisfied from stock.
@@ -535,7 +552,7 @@ impl Pop {
         // }
         let mut level = 1.0;
         while self.tier_len(2) > 0 {
-            if !self.fill_tier(factuals, fill, 2, level) {
+            if !self.fill_tier(factuals, fill, 2, level, market) {
                 break;
             }
             level += 1.0;
@@ -552,21 +569,24 @@ impl Pop {
     /// and checks [`Self::tier_is_met`]. `Take` adds the satisfaction
     /// gained to each desire and checks [`Self::is_level_met`]. Returns
     /// whether every desire in the tier reached that level. An empty tier
-    /// is reached.
-    fn fill_tier(&mut self, factuals: &Factuals, fill: DesireFill, tier: usize, level: f64) -> bool {
+    /// is reached. `market` prices the reserve, see [`Self::fill_desire`].
+    fn fill_tier(
+        &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, level: f64,
+        market: Option<&Market>,
+    ) -> bool {
         let count = self.tier_len(tier);
         match fill {
             DesireFill::Reserve => {
                 let mut gained = Vec::with_capacity(count);
                 for index in 0..count {
-                    gained.push(self.fill_desire(factuals, fill, tier, index, level));
+                    gained.push(self.fill_desire(factuals, fill, tier, index, level, market));
                 }
                 self.store_desire_hold(tier, level, &gained);
                 self.tier_is_met(tier, level, &gained)
             }
             DesireFill::Take => {
                 for index in 0..count {
-                    let gained = self.fill_desire(factuals, fill, tier, index, level);
+                    let gained = self.fill_desire(factuals, fill, tier, index, level, market);
                     self.desires[tier][index].satisfaction += gained;
                 }
                 self.is_level_met(tier, level)
@@ -586,9 +606,11 @@ impl Pop {
     /// comes before one that named a lower minimum when efficiency ties,
     /// and a lower good id breaks what remains.
     /// A good stops at [`Desire::cap`]. Both read [`Factuals::config`].
-    /// Returns the satisfaction filled on this level.
+    /// With `Reserve` and a `market`, a good [`dear_targets`] marks is not
+    /// reserved. Returns the satisfaction filled on this level.
     fn fill_desire(
         &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, index: usize, level: f64,
+        market: Option<&Market>,
     ) -> f64 {
         let goal = self.desires[tier][index].amount;
         debug_assert!(goal.is_finite() && goal > 0.0);
@@ -596,10 +618,18 @@ impl Pop {
             return 0.0;
         }
         let mut taken = vec![0.0; self.desires[tier][index].target.len()];
+        // A good the market beats on price is offered, not kept.
+        let dear = match (fill, market) {
+            (DesireFill::Reserve, Some(market)) => {
+                dear_targets(&self.desires[tier][index], factuals, market)
+            }
+            _ => vec![false; taken.len()],
+        };
         let mut order: Vec<(usize, usize, f64, DesireTargetType)> = self.desires[tier][index]
             .target
             .iter()
             .enumerate()
+            .filter(|(slot, _)| !dear[*slot])
             .map(|(slot, target)| {
                 debug_assert!(target.efficiency.is_finite() && target.efficiency > 0.0);
                 (slot, target.good, target.efficiency, target.desire_type)
@@ -1056,7 +1086,7 @@ impl Pop {
     /// [`Self::take_for_desire`]. Effects other steps spend are then stored
     /// by [`Self::record_desire_effects`].
     pub fn consume(&mut self, factuals: &Factuals) {
-        self.fill_tiers(factuals, DesireFill::Take);
+        self.fill_tiers(factuals, DesireFill::Take, None);
         self.record_desire_effects();
     }
 
@@ -4806,6 +4836,39 @@ pub fn plan_votes(
         direction,
         barred,
     }
+}
+
+/// # Dear Targets
+///
+/// Which goods of `desire` a pop should sell rather than keep.
+///
+/// `factuals` supplies `pop.swap_price_share` and which goods are for
+/// sale. `market` supplies prices and yesterday's offers. A good's cost is
+/// its price over its efficiency, the Duckats one unit of satisfaction is
+/// worth. A target is dear when another target that is for sale, is not
+/// time, and was offered on `market` yesterday costs at most
+/// `swap_price_share` of it. Time is never dear. Returns one flag per
+/// target, in stored order.
+fn dear_targets(desire: &Desire, factuals: &Factuals, market: &Market) -> Vec<bool> {
+    let share = factuals.config.pop.swap_price_share;
+    let cost = |target: &crate::game::desire::DesireTarget| market.price(target.good) / target.efficiency;
+    let cheapest = desire
+        .target
+        .iter()
+        .filter(|target| {
+            target.good != TIME
+                && factuals.is_for_sale(target.good)
+                && market.goods.get(&target.good).is_some_and(|row| row.offered > 0.0)
+        })
+        .map(cost)
+        .fold(f64::INFINITY, f64::min);
+    desire
+        .target
+        .iter()
+        .map(|target| {
+            target.good != TIME && cheapest.is_finite() && cheapest <= share * cost(target) + 1e-12
+        })
+        .collect()
 }
 
 /// # Judge Craft
@@ -10046,5 +10109,114 @@ mod judge_craft_should {
             last = judge_craft(&mut window, &config, (0.0, 2.0, 4.0), false, (0, 0), 0);
         }
         assert_eq!(last, (0, 1, CraftVerdict::Sold));
+    }
+}
+
+#[cfg(test)]
+mod split_priced_goods_should {
+    use super::*;
+    use crate::game::good::Good;
+    use crate::game::demographic_source::DemographicSource;
+    use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
+    use crate::game::factuals::Factuals;
+    use crate::game::job::{Job, JobLine};
+    use crate::game::market::{Market, MarketGood};
+    use crate::game::pop_property::PopPRow;
+    use crate::game::scalingfactor::ScalingFactor;
+    use std::collections::{HashMap, HashSet};
+
+    const GRAIN: usize = 2;
+    const BREAD: usize = 3;
+
+    fn food() -> Desire {
+        Desire {
+            source: DemographicSource::Species(0),
+            demo_desire_id: 1,
+            priority: 0,
+            target: vec![
+                DesireTarget::new(GRAIN, DesireTargetType::Consume, 1.0),
+                DesireTarget::new(BREAD, DesireTargetType::Consume, 2.0),
+            ],
+            amount: 3.0,
+            satisfaction: 0.0,
+            category: None,
+            effect: vec![],
+            scalar: ScalingFactor::Fixed(1.0),
+            decay: 0.0,
+        }
+    }
+
+    fn plain(id: usize) -> Good {
+        Good {
+            id,
+            name: format!("good {id}"),
+            class: None,
+            decay_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 1.0,
+            tags: HashSet::new(),
+            categories: vec![],
+        }
+    }
+
+    fn world() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(GRAIN, plain(GRAIN));
+        factuals.goods.insert(BREAD, plain(BREAD));
+        factuals
+    }
+
+    /// Grain and bread priced as given; bread offered when `offered` is above 0.
+    fn market(grain: f64, bread: f64, offered: f64) -> Market {
+        let mut market = Market::new(1);
+        market.set_amv(GRAIN, grain);
+        market.set_amv(BREAD, bread);
+        market.goods.insert(BREAD, MarketGood { offered, ..MarketGood::new() });
+        market
+    }
+
+    fn grain_holder() -> Pop {
+        let mut pop = Pop::new(1);
+        pop.job = Job::new([
+            JobLine::new(0, Some(0.0), Vec::new()),
+            JobLine::new(0, Some(0.0), Vec::new()),
+        ]);
+        pop.desires[0].push(food());
+        pop.property.insert(GRAIN, PopPRow::new(3.0));
+        pop
+    }
+
+    fn reserved(pop: &Pop, good: usize) -> f64 {
+        pop.property.get(&good).map(|row| row.reserved).unwrap_or(0.0)
+    }
+
+    #[test]
+    fn flag_a_good_when_an_offered_good_costs_under_the_share() {
+        // Bread costs 0.5 per satisfaction, grain 1.0.
+        assert_eq!(dear_targets(&food(), &world(), &market(1.0, 1.0, 5.0)), vec![true, false]);
+        // Grain at 0.6: bread at 0.5 is above 0.8 of it.
+        assert_eq!(dear_targets(&food(), &world(), &market(0.6, 1.0, 5.0)), vec![false, false]);
+        // Bread not offered yesterday: nothing is dear.
+        assert_eq!(dear_targets(&food(), &world(), &market(1.0, 1.0, 0.0)), vec![false, false]);
+    }
+
+    #[test]
+    fn offer_held_grain_when_bread_is_cheaper() {
+        let factuals = world();
+        let mut kept = grain_holder();
+        kept.split_priced_goods(&factuals, None);
+        assert!(reserved(&kept, GRAIN) > 0.0);
+
+        let mut swapped = grain_holder();
+        let offers = swapped.split_priced_goods(&factuals, Some(&market(1.0, 1.0, 5.0)));
+        assert_eq!(reserved(&swapped, GRAIN), 0.0);
+        let grain = offers.iter().find(|offer| offer.good == GRAIN).map_or(0.0, |offer| offer.amount);
+        assert!((grain - 3.0).abs() < 1e-9, "{grain}");
+
+        // Dear bread keeps the grain.
+        let mut dear = grain_holder();
+        dear.split_priced_goods(&factuals, Some(&market(1.0, 4.0, 5.0)));
+        assert!((reserved(&dear, GRAIN) - reserved(&kept, GRAIN)).abs() < 1e-9);
     }
 }
