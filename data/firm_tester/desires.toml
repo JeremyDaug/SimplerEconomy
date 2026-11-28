@@ -98,6 +98,19 @@ good = "huts"
 efficiency = 1
 type = "use"
 
+# Common. Only the Granary makes hardtack, so pops buy all of their
+# provisions from a firm.
+
+[[desires]]
+id = 10
+name = "provisions"
+decay = 1
+scalar = "household"
+
+[[desires.goods]]
+good = "hardtack"
+efficiency = 1
+
 # Luxury. Storage is kept. Trinkets and tools are used up.
 # Huts and cabins satisfy more of storage than pots and buckets.
 # Each trinket satisfies the same, and each tool satisfies the same.

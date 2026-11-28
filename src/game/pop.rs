@@ -2902,7 +2902,9 @@ fn pay_from_firm(
 ///
 /// Offered transport goods are taken most cover per price first. A lower
 /// good id breaks a tie. Time and any other good that cannot be bought are
-/// left out. Returns whether any cover was added.
+/// left out. Cover still missing after that is noted as sought on the
+/// transport good from [`best_transport`], so its makers see a shortage
+/// even when nobody offers it. Returns whether any cover was added.
 fn buy_transport_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, gap: f64,
 ) -> bool {
@@ -2942,7 +2944,42 @@ fn buy_transport_for_firm(
             break;
         }
     }
+    if left > 1e-9 && gained <= 1e-9 {
+        if let Some(good) = best_transport(market, factuals) {
+            let efficiency = factuals.get_good(good).map_or(1.0, |spec| spec.transport_efficiency());
+            ctx.book.note_sought(good, (left + TRANSACTION_COST) / efficiency);
+        }
+    }
     gained > 1e-9
+}
+
+/// # Best Transport
+///
+/// The transport good with the most cover per price in `factuals`.
+///
+/// `market` prices the goods. Time, a good that cannot be bought, and a
+/// good whose price or efficiency is not positive are left out. A lower
+/// good id breaks a tie. Returns that good, or `None` when there is none.
+fn best_transport(market: &Market, factuals: &Factuals) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    let mut ids: Vec<usize> = factuals.goods.keys().copied().collect();
+    ids.sort_unstable();
+    for good in ids {
+        let spec = &factuals.goods[&good];
+        if good == TIME || !spec.is_transport() || !spec.is_buyable() {
+            continue;
+        }
+        let efficiency = spec.transport_efficiency();
+        let price = market.price(good);
+        if !(efficiency.is_finite() && efficiency > 0.0 && price.is_finite() && price > 0.0) {
+            continue;
+        }
+        let score = efficiency / price;
+        if best.is_none_or(|(_, top)| score > top) {
+            best = Some((good, score));
+        }
+    }
+    best.map(|(good, _)| good)
 }
 
 /// # Spend Transport Firm
@@ -3770,7 +3807,9 @@ impl Quote<'_> {
     /// the meeting plus bulk of the units and of the tender that pays for
     /// them. Buying transport itself costs only that flat fee, and the units
     /// being bought count toward it. A quantity whose goods bill truncates to
-    /// 0 buys nothing. A next step the purse cannot pay is [`Halt::Purse`].
+    /// 0 buys nothing, so the haul is first tried on the smallest quantity
+    /// whose bill is at least one [`CURRENCY_STEP`]. A next step the purse
+    /// cannot pay is [`Halt::Purse`].
     /// A next step the haul cannot move is [`Halt::Transport`]. Returns that
     /// meeting.
     fn meeting(&self, limit: f64) -> Meeting {
@@ -3802,7 +3841,8 @@ impl Quote<'_> {
             }
             return Meeting::Halt(Halt::Purse);
         }
-        let one = grid_down(step, step);
+        // The smallest quantity whose bill is at least one coin step.
+        let one = grid_up(CURRENCY_STEP / self.price, step).max(step).min(cap);
         if let Err(halt) = self.priced(one) {
             // A goods bill that truncates to nothing is not a failed purse.
             if grid_down(one * self.price, CURRENCY_STEP) <= 0.0 {

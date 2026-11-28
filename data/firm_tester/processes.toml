@@ -25,6 +25,10 @@
 # one wood tool used and returned, and yields 10 wood tools. Every firm
 # holds a wood tool as capital, and tools decay, so the firms need a steady
 # supply. Make wood_tools spends 8 time and 1 wood for 1 tool.
+#
+# The Granary is industrial. It spends 1 millhand labor and 20 grain, with
+# one wood tool used and returned, and yields 20 hardtack. Pops grow more
+# grain than they eat, and hardtack is the only good for provisions.
 
 [[processes]]
 id = 47
@@ -126,4 +130,17 @@ inputs = [
 ]
 outputs = [
     { good = 9, amount = 10.0 },
+]
+
+[[processes]]
+id = 55
+name = "granary"
+tags = ["industrial"]
+inputs = [
+    { good = 48, amount = 1.0 },
+    { good = 1, amount = 20.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 49, amount = 20.0 },
 ]

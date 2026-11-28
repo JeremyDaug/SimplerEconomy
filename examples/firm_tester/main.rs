@@ -1,10 +1,12 @@
 //! The firm tester. `data/firm_tester` adds farmhand labor, agribusiness,
 //! millhand labor, the cotton farm, the thread mill, the fabric mill, the
-//! clothes mill, and the tool shop. The grain pop and one other pop sell
-//! farmhand labor. The clothes pop and one other pop sell millhand labor.
+//! clothes mill, the tool shop, and the granary. The grain pop and one
+//! other pop sell farmhand labor. The clothes pop and one other pop sell
+//! millhand labor.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
-//! Pop 36 owns the Tool Shop. It runs the current turn.
+//! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
+//! hardtack for the common provisions desire. It runs the current turn.
 //!
 //! Loads `data/world`, then `goods.toml`, `processes.toml`, `desires.toml`,
 //! `species.toml`, `cultures.toml`, `pops.toml`, `market.toml`, and
