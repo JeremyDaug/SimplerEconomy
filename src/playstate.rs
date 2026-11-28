@@ -594,6 +594,27 @@ mod coin_ledger_should {
         }
     }
 
+    /// [`closed_market`] with more buyers and a second way for bakers to earn.
+    ///
+    /// `buyers` more pops mint Duckats and bake nothing, so they buy their
+    /// bread. Pops 2 and 3 bake on one line and mint on the other. Returns
+    /// that state.
+    pub(super) fn settle_market(buyers: usize) -> PlayState {
+        let mut state = closed_market();
+        for id in 4..4 + buyers {
+            let buyer = pop(id, MINT, 20.0);
+            state.market.pops.insert(id);
+            state.actors.pops.insert(id, buyer);
+        }
+        for id in [2, 3] {
+            state.actors.pop_mut(id).job = Job::new([
+                JobLine::new(BAKE, None, Vec::new()),
+                JobLine::new(MINT, None, Vec::new()),
+            ]);
+        }
+        state
+    }
+
     #[test]
     fn balance_every_day_for_a_thousand_days() {
         let mut state = closed_market();
@@ -684,8 +705,9 @@ mod coin_ledger_should {
 
 #[cfg(test)]
 mod closed_market_should {
-    use super::coin_ledger_should::{closed_market, BAKE, BREAD, DUCKATS, MINT};
+    use super::coin_ledger_should::{closed_market, settle_market, BAKE, BREAD, DUCKATS, MINT};
     use super::PlayState;
+    use crate::game::config::MIN_PRICE;
     use crate::game::firm::ProductionLine;
     use crate::game::job::{Job, JobLine};
 
@@ -700,6 +722,36 @@ mod closed_market_should {
             JobLine::new(0, None, Vec::new()),
         ]);
         state
+    }
+
+    #[test]
+    fn settle_bread_off_the_floor_in_a_thousand_days() {
+        // Six more pops mint and buy their bread, and the bakers can mint
+        // too, so a glutted bake line gives its time to the mint and a short
+        // one takes it back. Over the last 100 days bread stays inside a
+        // narrow band well above the floor, never moves more than one
+        // step a day, and trades on most days.
+        let mut state = settle_market(6);
+        let mut prices = Vec::new();
+        let mut trade_days = 0;
+        for day in 1..=1000 {
+            state.advance_turn();
+            if day > 900 {
+                prices.push(state.market.price(BREAD));
+                if state.market.goods[&BREAD].volume > 0.0 {
+                    trade_days += 1;
+                }
+            }
+        }
+        let low = prices.iter().copied().fold(f64::MAX, f64::min);
+        let high = prices.iter().copied().fold(0.0, f64::max);
+        assert!(low > 10.0 * MIN_PRICE, "bread sits near the floor at {low}");
+        assert!(high <= 1.5 * low, "bread ranges {low} to {high}");
+        let step = state.factuals.config.market.price_gain * state.factuals.config.market.price_cap;
+        for pair in prices.windows(2) {
+            assert!((pair[1] / pair[0] - 1.0).abs() <= step + 1e-9, "{pair:?}");
+        }
+        assert!(trade_days >= 50, "bread traded on {trade_days} of 100 days");
     }
 
     #[test]

@@ -22,6 +22,7 @@
 # craft_min_steps = 1
 # swap_price_share = 0.8
 # subsistence_stock_days = 5.0
+# switch_share = 0.5
 
 # [market]
 # amv_epsilon = 1e-9
@@ -29,6 +30,7 @@
 # price_gain = 0.10
 # price_cap = 0.20
 # cost_margin = 0.10
+# unsold_fall = 0.005
 
 # [labor]
 # time_per_labor = 16.0

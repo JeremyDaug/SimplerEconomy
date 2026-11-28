@@ -134,6 +134,9 @@ pub const CRAFT_MIN_STEPS: u32 = 1;
 /// Most a desire good on offer may cost per satisfaction, as a share of a held good's cost, for a pop to sell the held good and buy it instead.
 pub const SWAP_PRICE_SHARE: f64 = 0.8;
 
+/// Share of a better job line's profit per time under which another line gives it a step.
+pub const SWITCH_SHARE: f64 = 0.5;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -290,6 +293,9 @@ pub const CONTENTMENT_PULL: f64 = 0.15;
 /// Share above the dearest method's unit cost where an opening price sits and a rising price stops.
 pub const COST_MARGIN: f64 = 0.10;
 
+/// Largest daily fall of a good that was offered and did not trade.
+pub const UNSOLD_FALL: f64 = 0.005;
+
 /// Smallest abstract market value a pass writes.
 pub const MIN_PRICE: f64 = 0.001;
 
@@ -400,6 +406,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
     /// is [`SUBSISTENCE_STOCK_DAYS`].
     pub subsistence_stock_days: f64,
+    /// Share of a line's profit per time that another line must stay under
+    /// for the pop to move a step of time from it to the other line. Must be
+    /// from 0 to 1. 0 never switches.
+    ///
+    /// [`crate::game::pop::Pop::planning`] reads this. The default is
+    /// [`SWITCH_SHARE`].
+    pub switch_share: f64,
 }
 
 impl Default for PopConfig {
@@ -415,7 +428,8 @@ impl Default for PopConfig {
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
-    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`].
+    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
+    /// switch share is [`SWITCH_SHARE`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -438,6 +452,7 @@ impl Default for PopConfig {
             craft_min_steps: CRAFT_MIN_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
+            switch_share: SWITCH_SHARE,
         }
     }
 }
@@ -453,7 +468,7 @@ impl PopConfig {
     /// below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
-    /// share or `swap_price_share` is outside 0 to 1.
+    /// share, `swap_price_share` or `switch_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
@@ -490,6 +505,7 @@ impl PopConfig {
         unit_share(problems, "pop.craft_cut", self.craft_cut);
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
         unit_share(problems, "pop.swap_price_share", self.swap_price_share);
+        unit_share(problems, "pop.switch_share", self.switch_share);
         for (name, value) in [
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
@@ -506,7 +522,8 @@ impl PopConfig {
 /// `amv_epsilon` is the half-width of the stored-AMV dead zone.
 /// `price_gain` and `price_cap` scale the daily surplus and shortage step.
 /// `cost_margin` is the share above a good's cost where a price opens and a
-/// rise stops.
+/// rise stops. `unsold_fall` is the largest daily fall of a good that was
+/// offered and did not trade.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MarketConfig {
@@ -530,14 +547,19 @@ pub struct MarketConfig {
     ///
     /// The default is 0.10. At 0 a price opens at cost and rises no higher.
     pub cost_margin: f64,
+    /// Largest daily fall of a good that was offered and did not trade. Must be from 0 to 1.
+    ///
+    /// The default is 0.005, a quarter of the largest daily rise. A larger
+    /// share lets a glut collapse a price faster. At 0 an unsold price holds.
+    pub unsold_fall: f64,
 }
 
 impl Default for MarketConfig {
     /// # Default
     ///
     /// The AMV dead zone is `1e-9`. Salability starts at one. Price
-    /// gain is 0.10, the price cap is 0.20 and the cost margin is
-    /// [`COST_MARGIN`].
+    /// gain is 0.10, the price cap is 0.20, the cost margin is
+    /// [`COST_MARGIN`] and the unsold fall is [`UNSOLD_FALL`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -545,6 +567,7 @@ impl Default for MarketConfig {
             price_gain: 0.10,
             price_cap: 0.20,
             cost_margin: COST_MARGIN,
+            unsold_fall: UNSOLD_FALL,
         }
     }
 }
@@ -555,7 +578,8 @@ impl MarketConfig {
     /// Appends a problem when `amv_epsilon` is not finite or not above 0,
     /// when `salability_default` is outside 0 to 1, when `price_gain` is not
     /// above 0, when `price_cap` is not above 0 and at most 1, or when
-    /// `cost_margin` is not finite or is below 0.
+    /// `cost_margin` is not finite or is below 0, or when `unsold_fall` is
+    /// outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -566,6 +590,7 @@ impl MarketConfig {
         above(problems, "market.price_gain", self.price_gain, 0.0);
         above(problems, "market.price_cap", self.price_cap, 0.0);
         at_least(problems, "market.cost_margin", self.cost_margin, 0.0);
+        unit_share(problems, "market.unsold_fall", self.unsold_fall);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -915,6 +940,19 @@ mod config_should {
     }
 
     #[test]
+    fn unsold_fall_must_be_a_unit_share() {
+        let mut cfg = GameConfig::default();
+        cfg.market.unsold_fall = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("market.unsold_fall"), "{msg}");
+        assert!(msg.contains("must be from 0 to 1"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.unsold_fall = 0.0;
+        cfg.validate().expect("no fall");
+    }
+
+    #[test]
     fn owner_wage_must_be_at_least_zero_and_profit_share_a_unit_share() {
         let mut cfg = GameConfig::default();
         cfg.firm.owner_wage_basic_days = -1.0;
@@ -991,6 +1029,11 @@ mod config_should {
         cfg.pop.swap_price_share = 1.2;
         let msg = message(cfg);
         assert!(msg.contains("pop.swap_price_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.switch_share = 1.2;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.switch_share"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.subsistence_stock_days = -1.0;
