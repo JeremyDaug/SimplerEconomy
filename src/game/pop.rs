@@ -123,6 +123,19 @@ pub struct Pop {
     /// [`Self::scale_offers`] writes the day's offers and
     /// [`Self::review_offers`] reads the sales.
     pub offer_records: HashMap<usize, OfferRecord>,
+
+    /// Units each job line made, then units of that output sold, on each
+    /// day of the open window, oldest first.
+    ///
+    /// Index matches [`Job::lines`]. [`Self::planning`] adds a day and
+    /// empties the window once it judges it.
+    pub craft_window: [Vec<(f64, f64)>; 2],
+    /// Whether each job line is held down by a sales cut.
+    ///
+    /// Index matches [`Job::lines`]. [`Self::planning`] sets it on a cut and
+    /// clears it once the line sells well or its output runs short on the
+    /// market. A held line does not step up.
+    pub craft_held: [bool; 2],
 }
 
 /// One pop's recent offers and sales of one good.
@@ -243,6 +256,8 @@ impl Pop {
             line_votes: [PlanVotes::default(); 2],
             desire_hold: Vec::new(),
             offer_records: HashMap::new(),
+            craft_window: [Vec::new(), Vec::new()],
+            craft_held: [false; 2],
         }
     }
 
@@ -1866,7 +1881,17 @@ impl Pop {
     /// number of steps of this grant first. A positive answer steps up one
     /// whole step when the grant still has one. A negative answer steps down
     /// one whole step. Zero holds that step. A line never takes a fraction of
-    /// a step. Decreases run first. Holds shrink again when they and the lines
+    /// a step. Then each craft line's sales window, see [`judge_craft`], can
+    /// override that answer. Labor lines are not judged on sales: a window that sold too little cuts the line
+    /// by `pop.craft_cut` of its steps, at least one, and a window that
+    /// sold well turns a hold or a cut into a step up unless subsistence
+    /// barred it. The freed time goes to subsistence. A cut can take a line
+    /// to 0 steps, except in a pop that holds a firm share, which runs no
+    /// subsistence and keeps at least `pop.craft_min_steps`. A cut line is
+    /// held, see [`Self::craft_held`], and takes no step up until a window
+    /// sells well or more of its output is sought than offered on
+    /// `market`. That shortage releases the hold and steps the line up
+    /// unless subsistence barred it. Decreases run first. Holds shrink again when they and the lines
     /// ask for more than the grant, and the lines stay on their steps.
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
@@ -1903,6 +1928,13 @@ impl Pop {
         let bar = self.subsistence_per_time(factuals, market);
         // The grant is this many whole steps. An increase cannot pass it.
         let cap = (1.0 / PLAN_STEP_SHARE).round() as i32;
+        // A pop with no subsistence keeps some craft work through a sales cut.
+        let owner = market.is_some_and(|market| market.holds_shares(self.id));
+        let craft_floor = if owner {
+            factuals.config.pop.craft_min_steps as i32
+        } else {
+            0
+        };
         // Read each line's time before the targets are replaced.
         let mut planned = Vec::new();
         for (index, line) in self.job.lines.iter().enumerate() {
@@ -1912,9 +1944,40 @@ impl Pop {
             let time_per = process.required_time();
             let votes = plan_votes(self, process, line, market, factuals, bar);
             self.line_votes[index] = votes;
-            let direction = votes.direction;
             // Whole steps of this grant, so a hold cannot drift off the increment.
             let steps = time_steps(line_time(line.target, time_per), step);
+            // Labor is sold to firms a run at a time, so only crafts are judged on sales.
+            let output = process.outputs.first().filter(|_| !process.is_labor());
+            let made = line.completed * output.map_or(0.0, |output| output.amount);
+            let (sold, held) = output
+                .and_then(|output| self.property.get(&output.good))
+                .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
+            let (steps, mut direction, verdict) = judge_craft(
+                &mut self.craft_window[index],
+                &factuals.config.pop,
+                (made, sold, held),
+                votes.barred,
+                (steps, votes.direction),
+                craft_floor,
+            );
+            let short = output
+                .and_then(|output| market?.goods.get(&output.good))
+                .is_some_and(|row| row.short_days > 0);
+            match verdict {
+                CraftVerdict::Cut => self.craft_held[index] = true,
+                CraftVerdict::Sold => self.craft_held[index] = false,
+                CraftVerdict::Open if short && self.craft_held[index] => {
+                    // Buyers want more than is offered, so the held line restarts.
+                    self.craft_held[index] = false;
+                    if !votes.barred {
+                        direction = direction.max(1);
+                    }
+                }
+                CraftVerdict::Open => {}
+            }
+            if self.craft_held[index] && direction > 0 {
+                direction = 0;
+            }
             planned.push(LinePlan {
                 index,
                 steps,
@@ -1967,7 +2030,6 @@ impl Pop {
         }
         let free = (budget - spare - craft_time).max(0.0);
         // An owner lives off its firm and buys what it needs.
-        let owner = market.is_some_and(|market| market.holds_shares(self.id));
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
     }
 
@@ -4744,6 +4806,76 @@ pub fn plan_votes(
         direction,
         barred,
     }
+}
+
+/// # Judge Craft
+///
+/// Adds today to one job line's sales window and judges a full window.
+///
+/// `window` is the line's [`Pop::craft_window`]. `config` supplies the
+/// `pop.craft_*` keys. `day` is the units the line made today, its
+/// iterations finished times its first output's amount, the units of
+/// that output the pop sold, and the units of it the pop still holds. `barred` is whether subsistence held back an
+/// expansion. The steps and vote are the line's whole time steps and its
+/// answer from [`plan_votes`]. `floor` is the fewest steps a cut leaves.
+///
+/// A day that made nothing and sold nothing is not added. Until the window
+/// holds `craft_window_days` days, the steps and vote are returned as they
+/// are. A full window is emptied and judged on its totals. A window that
+/// made nothing but sold at least what the pop still holds has sold out
+/// its pile: it counts as selling well. Any other window that made nothing
+/// returns the steps and vote as they are. Sales under `craft_sold_share`
+/// of what was made cut the steps by `craft_cut` of them, at least one,
+/// and not below `floor` or the steps the line had, whichever is lower,
+/// and the vote becomes a hold. Sales of at least `craft_recover_share` of
+/// what was made turn a hold or a cut into a step up, unless `barred`.
+/// Returns the steps, the vote, and the [`CraftVerdict`].
+fn judge_craft(
+    window: &mut Vec<(f64, f64)>,
+    config: &PopConfig,
+    day: (f64, f64, f64),
+    barred: bool,
+    (steps, direction): (i32, i32),
+    floor: i32,
+) -> (i32, i32, CraftVerdict) {
+    let (made, sold, held) = day;
+    if made <= 0.0 && sold <= 0.0 {
+        return (steps, direction, CraftVerdict::Open);
+    }
+    window.push((made, sold));
+    if window.len() < config.craft_window_days as usize {
+        return (steps, direction, CraftVerdict::Open);
+    }
+    let made: f64 = window.iter().map(|day| day.0).sum();
+    let sold: f64 = window.iter().map(|day| day.1).sum();
+    window.clear();
+    if made <= 0.0 {
+        if sold > 0.0 && sold + 1e-9 >= held {
+            let direction = if barred { direction } else { direction.max(1) };
+            return (steps, direction, CraftVerdict::Sold);
+        }
+        return (steps, direction, CraftVerdict::Open);
+    }
+    if sold + 1e-9 < config.craft_sold_share * made {
+        let cut = ((steps as f64 * config.craft_cut).floor() as i32).max(1);
+        return ((steps - cut).max(floor.min(steps)), 0, CraftVerdict::Cut);
+    }
+    if sold + 1e-9 >= config.craft_recover_share * made {
+        let direction = if barred { direction } else { direction.max(1) };
+        return (steps, direction, CraftVerdict::Sold);
+    }
+    (steps, direction, CraftVerdict::Open)
+}
+
+/// What [`judge_craft`] decided about a job line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CraftVerdict {
+    /// No full window, or one that neither cut nor sold well.
+    Open,
+    /// A window that sold too little cut the line.
+    Cut,
+    /// A window sold at least `pop.craft_recover_share` of what it made.
+    Sold,
 }
 
 /// # Offer Demand
@@ -9848,5 +9980,71 @@ mod offer_scale_should {
         near(offers[2].amount, 10.0);
         near(pop.offer_records[&GRAIN].last_offered, 5.0);
         near(pop.offer_records[&COIN].last_offered, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod judge_craft_should {
+    use super::{judge_craft, CraftVerdict};
+    use crate::game::config::PopConfig;
+
+    /// Adds `days` of (`made`, `sold`) to `window` with 8 steps and a hold
+    /// vote, and returns the last answer.
+    fn run(window: &mut Vec<(f64, f64)>, days: usize, made: f64, sold: f64, floor: i32) -> (i32, i32, CraftVerdict) {
+        let config = PopConfig::default();
+        let mut last = (8, 0, CraftVerdict::Open);
+        for _ in 0..days {
+            last = judge_craft(window, &config, (made, sold, 100.0), false, (8, 0), floor);
+        }
+        last
+    }
+
+    #[test]
+    fn cut_half_the_steps_after_a_window_that_sold_under_half() {
+        let mut window = Vec::new();
+        // Two days are not a full window.
+        assert_eq!(run(&mut window, 2, 10.0, 1.0, 0), (8, 0, CraftVerdict::Open));
+        // The third day judges 3 sold of 30 made: half of 8 steps go.
+        assert_eq!(run(&mut window, 1, 10.0, 1.0, 0), (4, 0, CraftVerdict::Cut));
+        assert!(window.is_empty());
+    }
+
+    #[test]
+    fn step_up_after_a_window_that_sold_well() {
+        let mut window = Vec::new();
+        assert_eq!(run(&mut window, 3, 10.0, 9.0, 0), (8, 1, CraftVerdict::Sold));
+        // Selling between the two shares leaves the vote alone.
+        assert_eq!(run(&mut window, 3, 10.0, 6.0, 0), (8, 0, CraftVerdict::Open));
+    }
+
+    #[test]
+    fn keep_the_floor_and_skip_days_with_nothing_made_or_sold() {
+        let config = PopConfig::default();
+        let mut window = Vec::new();
+        for _ in 0..3 {
+            judge_craft(&mut window, &config, (0.0, 0.0, 0.0), false, (1, 0), 1);
+        }
+        assert!(window.is_empty());
+        let mut last = (1, 0, CraftVerdict::Open);
+        for _ in 0..3 {
+            last = judge_craft(&mut window, &config, (5.0, 0.0, 5.0), false, (1, 0), 1);
+        }
+        // One step is the floor, so the cut keeps it.
+        assert_eq!(last, (1, 0, CraftVerdict::Cut));
+        // With no floor the last step goes and the time returns to subsistence.
+        for _ in 0..3 {
+            last = judge_craft(&mut window, &config, (5.0, 0.0, 5.0), false, (1, 0), 0);
+        }
+        assert_eq!(last, (0, 0, CraftVerdict::Cut));
+        // Sales with nothing made do not judge the line while a pile is left.
+        for _ in 0..3 {
+            last = judge_craft(&mut window, &config, (0.0, 2.0, 10.0), false, (0, 0), 0);
+        }
+        assert_eq!(last, (0, 0, CraftVerdict::Open));
+        // Selling down past what is left counts as selling well.
+        for _ in 0..3 {
+            last = judge_craft(&mut window, &config, (0.0, 2.0, 4.0), false, (0, 0), 0);
+        }
+        assert_eq!(last, (0, 1, CraftVerdict::Sold));
     }
 }
