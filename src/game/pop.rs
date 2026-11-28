@@ -550,15 +550,17 @@ impl Pop {
     /// Walks the desire tiers with `fill`.
     ///
     /// Basic runs first, and has to be covered before anything else runs.
-    /// Common then fills one level from stock. Luxury then repeats one
-    /// level at a time until a level cannot be finished, and it does not
-    /// wait on common. `market` prices the reserve, see
+    /// Common then fills one level from stock, and has to be covered before
+    /// luxury runs. Luxury then repeats one level at a time until a level
+    /// cannot be finished. `market` prices the reserve, see
     /// [`Self::fill_desire`].
     fn fill_tiers(&mut self, factuals: &Factuals, fill: DesireFill, market: Option<&Market>) {
         if !self.fill_tier(factuals, fill, 0, 1.0, market) {
             return;
         }
-        self.fill_tier(factuals, fill, 1, 1.0, market);
+        if !self.fill_tier(factuals, fill, 1, 1.0, market) {
+            return;
+        }
         let mut level = 1.0;
         while self.tier_len(2) > 0 {
             if !self.fill_tier(factuals, fill, 2, level, market) {
@@ -1093,10 +1095,36 @@ impl Pop {
     /// `factuals` supplies the goods. The tiers are walked by
     /// [`Self::fill_tiers`], and each good taken goes through
     /// [`Self::take_for_desire`]. Effects other steps spend are then stored
-    /// by [`Self::record_desire_effects`].
+    /// by [`Self::record_desire_effects`]. Last, [`Self::grow_luxuries`]
+    /// raises the luxuries that were fully met, by `pop.luxury_growth`.
     pub fn consume(&mut self, factuals: &Factuals) {
         self.fill_tiers(factuals, DesireFill::Take, None);
         self.record_desire_effects();
+        self.grow_luxuries(factuals.config.pop.luxury_growth);
+    }
+
+    /// # Grow Luxuries
+    ///
+    /// Raises each luxury desire that today's consumption fully met.
+    ///
+    /// A luxury desire whose satisfaction reached its amount, one full
+    /// level, has its amount and [`Desire::growth`] multiplied by one plus
+    /// `rate`. Other desires stay. A rate of 0 changes nothing.
+    fn grow_luxuries(&mut self, rate: f64) {
+        debug_assert!(rate.is_finite() && rate >= 0.0);
+        if rate == 0.0 {
+            return;
+        }
+        let Some(luxury) = self.desires.get_mut(2) else {
+            return;
+        };
+        for desire in luxury {
+            debug_assert!(desire.amount.is_finite() && desire.amount > 0.0);
+            if desire.satisfaction + 1e-9 >= desire.amount {
+                desire.amount *= 1.0 + rate;
+                desire.growth *= 1.0 + rate;
+            }
+        }
     }
 
     /// # Record Desire Effects
@@ -1223,7 +1251,7 @@ impl Pop {
     /// `factuals` supplies the species and culture desires. Each desire
     /// looks up its source. A missing source is left as it is. Size writes
     /// `amount` as the demographic amount times this pop's scale for the
-    /// demographic scalar. A bucket whose goods differ, in order, is
+    /// demographic scalar, times the desire's [`Desire::growth`]. A bucket whose goods differ, in order, is
     /// replaced by the demographic bucket. Satisfaction and the other
     /// fields stay.
     pub fn apply_demographic_changes(&mut self, factuals: &Factuals) {
@@ -1234,7 +1262,7 @@ impl Pop {
                 let Some(demo) = factuals.source_demo_desire(desire) else {
                     continue;
                 };
-                let amount = demo.amount * self.get_scaling_factor(demo.scalar);
+                let amount = demo.amount * self.get_scaling_factor(demo.scalar) * desire.growth;
                 let same_goods = desire.target.len() == demo.bucket.len()
                     && desire
                         .target
@@ -5558,6 +5586,7 @@ mod run_subsistence_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -5748,6 +5777,7 @@ mod split_goods_sale_reserve_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -6213,6 +6243,7 @@ mod produce_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         });
         pop.job = Job::new([line(1, Some(0.0), Vec::new()), line(9, None, Vec::new())]);
         let factuals = world(vec![work(
@@ -6395,6 +6426,7 @@ mod consume_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -6654,7 +6686,7 @@ mod consume_should {
     }
 
     #[test]
-    fn an_unmet_common_tier_still_consumes_luxury() {
+    fn an_unmet_common_tier_holds_luxury() {
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(1.0, vec![target(1, 1.0)]));
         pop.desires[1].push(desire(4.0, vec![target(2, 1.0)]));
@@ -6667,8 +6699,37 @@ mod consume_should {
         // Common eats the one unit it holds and is still short.
         near(pop.desires[1][0].satisfaction, 1.0);
         near(row(&pop, 2).quantity, 0.0);
-        near(row(&pop, 3).quantity, 0.0);
-        near(pop.desires[2][0].satisfaction, 4.0);
+        near(row(&pop, 3).quantity, 4.0);
+        near(pop.desires[2][0].satisfaction, 0.0);
+    }
+
+    #[test]
+    fn a_fully_met_luxury_grows_by_the_luxury_growth() {
+        let factuals = world(vec![]);
+        let rate = factuals.config.pop.luxury_growth;
+        let mut pop = Pop::new(1);
+        pop.desires[2].push(desire(4.0, vec![target(3, 1.0)]));
+        pop.desires[2].push(desire(4.0, vec![target(4, 1.0)]));
+        pop.property.insert(3, PopPRow::new(4.0));
+        pop.property.insert(4, PopPRow::new(3.0));
+        pop.consume(&factuals);
+        near(pop.desires[2][0].amount, 4.0 * (1.0 + rate));
+        near(pop.desires[2][0].growth, 1.0 + rate);
+        // Three of four is not met, so it stays.
+        near(pop.desires[2][1].amount, 4.0);
+        near(pop.desires[2][1].growth, 1.0);
+    }
+
+    #[test]
+    fn met_basic_and_common_desires_do_not_grow() {
+        let mut pop = Pop::new(1);
+        pop.desires[0].push(desire(1.0, vec![target(1, 1.0)]));
+        pop.desires[1].push(desire(4.0, vec![target(2, 1.0)]));
+        pop.property.insert(1, PopPRow::new(1.0));
+        pop.property.insert(2, PopPRow::new(4.0));
+        pop.consume(&world(vec![]));
+        near(pop.desires[0][0].amount, 1.0);
+        near(pop.desires[1][0].amount, 4.0);
     }
 
     #[test]
@@ -6860,6 +6921,7 @@ mod apply_demographic_changes_should {
             effect: vec![DesireEffect::Satisfaction(2.0, true)],
             scalar: ScalingFactor::Household(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -6887,6 +6949,24 @@ mod apply_demographic_changes_should {
             vec![DesireEffect::Satisfaction(2.0, true)]
         );
         assert_eq!(pop.desires[0][0].priority, 3);
+    }
+
+    #[test]
+    fn a_grown_desire_keeps_its_growth_through_the_update() {
+        let demo = DemoDesire::new(1)
+            .with_tier(2)
+            .with_scalar(ScalingFactor::Household(1.0))
+            .with_good(target(1, 1.0))
+            .with_amount(2.0);
+        let factuals = Factuals::new().with_species(Species::new(0, "human").with_desire(demo));
+        let mut pop = Pop::new(1);
+        pop.demographics.species = 0;
+        pop.demographics.household = Household::with_count(10.0);
+        let mut grown = pop_desire(DemographicSource::Species(0), vec![target(1, 1.0)], 30.0);
+        grown.growth = 1.5;
+        pop.desires[2].push(grown);
+        pop.apply_demographic_changes(&factuals);
+        assert!((pop.desires[2][0].amount - 30.0).abs() < 1e-9);
     }
 
     #[test]
@@ -7028,6 +7108,7 @@ mod decay_should {
             effect: vec![],
             scalar: ScalingFactor::Household(1.0),
             decay,
+            growth: 1.0,
         }
     }
 
@@ -7180,6 +7261,7 @@ mod rescale_should {
             effect: vec![],
             scalar: ScalingFactor::Household(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -7255,6 +7337,7 @@ mod record_keeping_should {
             effect: vec![],
             scalar: ScalingFactor::Household(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -7484,6 +7567,7 @@ mod plan_votes_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -7963,6 +8047,7 @@ mod planning_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -8382,6 +8467,7 @@ mod buy_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 1.0,
+            growth: 1.0,
         }
     }
 
@@ -9673,6 +9759,7 @@ mod sentiments_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 
@@ -10396,6 +10483,7 @@ mod split_priced_goods_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 

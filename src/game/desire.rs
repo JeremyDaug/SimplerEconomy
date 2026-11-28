@@ -176,6 +176,10 @@ pub struct Desire {
     ///
     /// Satisfaction kept is multiplied by `1.0 - decay`.
     pub decay: f64,
+
+    /// Multiplier on the demographic amount from luxury growth. Starts at
+    /// 1. [`Pop::consume`] raises it each day a luxury desire is fully met.
+    pub growth: f64,
 }
 
 /// # Desire Target
@@ -554,7 +558,8 @@ impl DemoDesire {
     /// A pop-level desire copied from this demographic desire.
     ///
     /// `pop` scales the amount through [`Pop::get_scaling_factor`] and
-    /// `scalar`. `source` is stored on the desire. Satisfaction starts at 0.
+    /// `scalar`. `source` is stored on the desire. Satisfaction starts at 0
+    /// and growth at 1.
     /// Additive effects use the same scale. Other effects are copied.
     pub fn create_desire(&self, pop: &Pop, source: DemographicSource) -> Desire {
         let scale = pop.get_scaling_factor(self.scalar);
@@ -569,6 +574,7 @@ impl DemoDesire {
             effect: self.scaled_effects(scale),
             scalar: self.scalar,
             decay: self.decay,
+            growth: 1.0,
         }
     }
 }
@@ -816,6 +822,7 @@ mod share_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 0.0,
+            growth: 1.0,
         }
     }
 

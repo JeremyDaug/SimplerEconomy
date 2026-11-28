@@ -137,6 +137,9 @@ pub const SWAP_PRICE_SHARE: f64 = 0.8;
 /// Share of a better job line's profit per time under which another line gives it a step.
 pub const SWITCH_SHARE: f64 = 0.5;
 
+/// Share a luxury desire's amount grows by on each day it is fully met.
+pub const LUXURY_GROWTH: f64 = 0.01;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -413,6 +416,12 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::planning`] reads this. The default is
     /// [`SWITCH_SHARE`].
     pub switch_share: f64,
+    /// Share a luxury desire's amount grows by on each day its first level
+    /// is fully met. Must be finite and at least 0. 0 keeps luxuries fixed.
+    ///
+    /// [`crate::game::pop::Pop::consume`] reads this. The default is
+    /// [`LUXURY_GROWTH`].
+    pub luxury_growth: f64,
 }
 
 impl Default for PopConfig {
@@ -428,8 +437,9 @@ impl Default for PopConfig {
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
-    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
-    /// switch share is [`SWITCH_SHARE`].
+    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`], the
+    /// switch share is [`SWITCH_SHARE`], and luxury growth is
+    /// [`LUXURY_GROWTH`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -453,6 +463,7 @@ impl Default for PopConfig {
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
             switch_share: SWITCH_SHARE,
+            luxury_growth: LUXURY_GROWTH,
         }
     }
 }
@@ -464,8 +475,8 @@ impl PopConfig {
     /// not finite or not above 0, when a share is outside 0 to 1, when
     /// `turn_length` is not finite or below 1, when the desire share
     /// minimum divisor is not 0 and not at least 1, when
-    /// `starting_coin_days` or `subsistence_stock_days` is not finite or
-    /// below 0, when
+    /// `starting_coin_days`, `subsistence_stock_days` or `luxury_growth` is
+    /// not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
     /// share, `swap_price_share` or `switch_share` is outside 0 to 1.
@@ -494,6 +505,7 @@ impl PopConfig {
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
         at_least(problems, "pop.subsistence_stock_days", self.subsistence_stock_days, 0.0);
+        at_least(problems, "pop.luxury_growth", self.luxury_growth, 0.0);
         if self.offer_window_days == 0 {
             problems.push("pop.offer_window_days must be at least 1".to_string());
         }
@@ -1039,6 +1051,11 @@ mod config_should {
         cfg.pop.subsistence_stock_days = -1.0;
         let msg = message(cfg);
         assert!(msg.contains("pop.subsistence_stock_days"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.luxury_growth = -0.01;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.luxury_growth"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.offer_window_days = 1;

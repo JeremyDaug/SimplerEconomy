@@ -1351,6 +1351,7 @@ mod orders_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 1.0,
+            growth: 1.0,
         }
     }
 
@@ -2276,6 +2277,7 @@ mod pay_should {
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),
             decay: 1.0,
+            growth: 1.0,
         });
         pop
     }

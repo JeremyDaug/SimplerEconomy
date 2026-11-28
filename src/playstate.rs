@@ -528,6 +528,7 @@ mod coin_ledger_should {
             effect: vec![],
             scalar: ScalingFactor::Household(1.0),
             decay: 1.0,
+            growth: 1.0,
         }
     }
 
