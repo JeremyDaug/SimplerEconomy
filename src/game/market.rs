@@ -10,7 +10,7 @@ use crate::game::good::TIME;
 use crate::game::pop::{buy_from_offers, grid_down, Pop, SellOffer, ShopBook};
 use crate::game::process::InputType;
 use crate::game::config::{
-    CURRENCY_STEP, IDLE_COST_MARGIN, MIN_PRICE, MarketConfig,
+    CURRENCY_STEP, MIN_PRICE, MarketConfig,
 };
 use crate::game::factuals::Factuals;
 
@@ -414,7 +414,11 @@ impl Market {
             return;
         }
         let mut visiting = Vec::new();
-        let worth = opening_price(time_cost(self, factuals, principal, &mut visiting), 1.0);
+        let worth = opening_price(
+            time_cost(self, factuals, principal, &mut visiting),
+            1.0,
+            factuals.config.market.cost_margin,
+        );
         debug_assert!(worth.is_finite() && worth > 0.0);
         self.time_price = 1.0 / worth;
         for amv in self.amv.values_mut() {
@@ -726,8 +730,8 @@ impl Market {
     ///
     /// Moves one abstract value per good.
     ///
-    /// `factuals` supplies the processes and `market.price_gain` and
-    /// `market.price_cap`. A good with volume above 0, or with a stored value
+    /// `factuals` supplies the processes and `market.price_gain`,
+    /// `market.price_cap` and `market.cost_margin`. A good with volume above 0, or with a stored value
     /// and more sought than offered, is priced by [`traded_price`], and a
     /// rise stops at its cost, see [`capped_rise`]. A good with a stored
     /// value and none of that keeps its morning value. A good with volume 0,
@@ -738,6 +742,7 @@ impl Market {
     fn move_prices(&mut self, factuals: &Factuals) {
         let gain = factuals.config.market.price_gain;
         let cap = factuals.config.market.price_cap;
+        let margin = factuals.config.market.cost_margin;
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let mut priced = Vec::new();
@@ -754,7 +759,7 @@ impl Market {
             let cost = self.dearest_unit_cost(factuals, good);
             // A good nobody sold only rises, and only while it is short.
             let next = if row.volume == 0.0 && self.stored_amv(good).is_none() {
-                row.is_active().then(|| opening_price(cost, self.time_price))
+                row.is_active().then(|| opening_price(cost, self.time_price, margin))
             } else {
                 let morning = self.price(good);
                 let next = if row.volume > 0.0 || row.sought > row.offered {
@@ -762,7 +767,7 @@ impl Market {
                 } else {
                     morning
                 };
-                Some(capped_rise(morning, next, cost))
+                Some(capped_rise(morning, next, cost, margin))
             };
             if let Some(amv) = next {
                 priced.push((good, amv));
@@ -985,14 +990,14 @@ fn pay_tender(
 /// The first abstract value of a good that has supply or demand and no value.
 ///
 /// `cost` is [`Market::dearest_unit_cost`], or `None` when no method charges for the
-/// good. A method opens at that cost times `1 + IDLE_COST_MARGIN`, and not
-/// under [`MIN_PRICE`]. No method opens at `unit`, the value of one unit of
-/// time. Returns that price.
-fn opening_price(cost: Option<f64>, unit: f64) -> f64 {
+/// good. `margin` is `market.cost_margin`. A method opens at that cost times
+/// `1 + margin`, and not under [`MIN_PRICE`]. No method opens at `unit`, the
+/// value of one unit of time. Returns that price.
+fn opening_price(cost: Option<f64>, unit: f64, margin: f64) -> f64 {
     match cost {
         Some(cost) => {
             debug_assert!(cost.is_finite() && cost > 0.0);
-            (cost * (1.0 + IDLE_COST_MARGIN)).max(MIN_PRICE)
+            (cost * (1.0 + margin)).max(MIN_PRICE)
         }
         None => unit,
     }
@@ -1036,7 +1041,11 @@ fn time_cost(
             } else if let Some(amv) = market.stored_amv(input.good) {
                 amv / market.time_price
             } else {
-                opening_price(time_cost(market, factuals, input.good, visiting), 1.0)
+                opening_price(
+                    time_cost(market, factuals, input.good, visiting),
+                    1.0,
+                    factuals.config.market.cost_margin,
+                )
             };
             cost += input.amount * worth;
         }
@@ -1057,11 +1066,11 @@ fn time_cost(
 ///
 /// `morning` is the value before this step and `next` the traded value.
 /// `cost` is [`Market::dearest_unit_cost`], or `None` when no method
-/// charges for the good. A rise stops at that cost times
-/// `1 + IDLE_COST_MARGIN`, or at `morning` when `morning` is already above
-/// it, so a cap never lowers a price. A fall and a good with no cost are
-/// left as they are. Returns that value.
-fn capped_rise(morning: f64, next: f64, cost: Option<f64>) -> f64 {
+/// charges for the good. `margin` is `market.cost_margin`. A rise stops at
+/// that cost times `1 + margin`, or at `morning` when `morning` is already
+/// above it, so a cap never lowers a price. A fall and a good with no cost
+/// are left as they are. Returns that value.
+fn capped_rise(morning: f64, next: f64, cost: Option<f64>, margin: f64) -> f64 {
     debug_assert!(morning.is_finite() && morning > 0.0);
     debug_assert!(next.is_finite() && next > 0.0);
     let Some(cost) = cost else {
@@ -1071,7 +1080,7 @@ fn capped_rise(morning: f64, next: f64, cost: Option<f64>) -> f64 {
     if next <= morning {
         return next;
     }
-    next.min((cost * (1.0 + IDLE_COST_MARGIN)).max(morning))
+    next.min((cost * (1.0 + margin)).max(morning))
 }
 
 /// # Traded Price
@@ -1928,6 +1937,28 @@ mod move_prices_should {
         assert_eq!(market.stored_amv(6).unwrap(), 3.0);
         assert_eq!(market.stored_amv(8).unwrap(), 1.0);
         assert_eq!(market.stored_amv(9).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn the_cost_margin_sets_where_a_price_opens_and_stops() {
+        // Good 2 costs 2 a unit. At a margin of 0.5 it opens at 3, and a
+        // short good one step under 3 stops there, not at 2.2.
+        let mut market = Market::new(1);
+        market.set_amv(1, 0.5);
+        market.set_amv(4, 2.99);
+        market.goods.insert(2, super::MarketGood { sought: 5.0, ..super::MarketGood::new() });
+        market.goods.insert(
+            4,
+            super::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..super::MarketGood::new() },
+        );
+        let mut factuals = Factuals::new();
+        factuals.config.market.cost_margin = 0.5;
+        factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
+        factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
+        market.move_prices(&factuals);
+
+        near(market.stored_amv(2).unwrap(), 3.0);
+        near(market.stored_amv(4).unwrap(), 3.0);
     }
 
     #[test]
