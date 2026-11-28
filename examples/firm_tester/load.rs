@@ -4,6 +4,8 @@
 //! `desires.toml` holds platonic desires. `species.toml` and `cultures.toml`
 //! derive demographic desires from those names. `pops.toml`, `firms.toml`,
 //! and `market.toml` name goods and processes from that combined set.
+//! `config.toml`, when present, is applied by the tester after the world
+//! config, with missing keys keeping their defaults.
 
 use std::collections::HashMap;
 use std::path::Path;

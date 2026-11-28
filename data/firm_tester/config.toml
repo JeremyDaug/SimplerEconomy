@@ -1,0 +1,8 @@
+# Firm tester tunables. Missing keys keep the defaults in src/game/config.rs.
+# This file replaces data/world/config.toml for the tester only.
+
+[pop]
+# Days of each pop's basic desires held as starting coin. The world default
+# is 10. Sixty days is about two months of basics, so pops can shop while
+# crafts find prices.
+starting_coin_days = 60.0

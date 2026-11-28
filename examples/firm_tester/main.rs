@@ -10,7 +10,9 @@
 //!
 //! Loads `data/world`, then `goods.toml`, `processes.toml`, `desires.toml`,
 //! `species.toml`, `cultures.toml`, `pops.toml`, `market.toml`, and
-//! `firms.toml` from that folder, and runs [`PlayState::advance_turn`].
+//! `firms.toml` from that folder, and `config.toml` when that file is present.
+//! A scenario `config.toml` replaces the world config, with missing keys
+//! keeping their defaults. Then it runs [`PlayState::advance_turn`].
 //! The scenario goods and processes are added before names resolve. A species
 //! or culture desire is derived from a platonic desire.
 //!
@@ -70,6 +72,7 @@ use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 use simpler_economy::game::actors::Actors;
+use simpler_economy::game::config::GameConfig;
 use simpler_economy::game::desire::{DemoDesire, DesireTarget};
 use simpler_economy::game::factuals::Factuals;
 use simpler_economy::game::firm::Firm;
@@ -206,6 +209,7 @@ fn ceiling_people(state: &PlayState) -> f64 {
 /// The world folder and `data/firm_tester`, at turn 0.
 ///
 /// Species, cultures, pops, firms, and the market come from [`load_scenario`].
+/// A `config.toml` in that folder, when present, replaces the world config.
 /// Returns that play state.
 fn stand_up() -> PlayState {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
@@ -219,6 +223,14 @@ fn stand_up() -> PlayState {
         eprintln!("load {}: {err}", scenario.display());
         std::process::exit(1);
     });
+    let config_path = scenario.join("config.toml");
+    if config_path.exists() {
+        factuals.config = GameConfig::load_from_path(&config_path)
+            .unwrap_or_else(|err| {
+                eprintln!("load {}: {err}", config_path.display());
+                std::process::exit(1);
+            });
+    }
     for species in loaded.species {
         factuals.species.insert(species.id, species);
     }
