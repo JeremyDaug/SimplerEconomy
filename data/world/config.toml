@@ -15,6 +15,11 @@
 # offer_sold_share = 0.5
 # offer_cut = 0.5
 # offer_scale_min = 0.01
+# craft_window_days = 3
+# craft_sold_share = 0.5
+# craft_cut = 0.5
+# craft_recover_share = 0.9
+# craft_min_steps = 1
 
 # [market]
 # amv_epsilon = 1e-9

@@ -716,6 +716,22 @@ mod closed_market_should {
     }
 
     #[test]
+    fn stop_baking_bread_that_does_not_sell() {
+        // Pops 2 and 3 bake far more than pop 1 buys, so a sales cut takes
+        // their bake line off and holds it there while bread is not short.
+        let mut state = no_new_coin();
+        for _ in 0..30 {
+            state.advance_turn();
+        }
+        for id in [2, 3] {
+            let pop = state.actors.pop(id);
+            assert_eq!(pop.job.lines[0].target, Some(0.0), "pop {id}");
+            assert!(pop.craft_held[0], "pop {id}");
+            assert!(pop.subsistence_rate > 0.0, "pop {id}");
+        }
+    }
+
+    #[test]
     fn top_each_pop_up_to_its_starting_purse() {
         // Bread is unpriced, so it costs one unit of time, 1/8.8 Duckat.
         // Pop 2 needs 3 bread a day, so ten days is 30/8.8 Duckats.

@@ -113,6 +113,21 @@ pub const OFFER_CUT: f64 = 0.5;
 /// Lowest share of its unreserved stock a pop offers.
 pub const OFFER_SCALE_MIN: f64 = 0.01;
 
+/// Days of a job line's output and sales a pop looks back over before it judges the line.
+pub const CRAFT_WINDOW_DAYS: u32 = 3;
+
+/// Share of a job line's output a pop must sell over the window, or it cuts the line.
+pub const CRAFT_SOLD_SHARE: f64 = 0.5;
+
+/// Share of its time steps a job line loses after a window that sold too little.
+pub const CRAFT_CUT: f64 = 0.5;
+
+/// Share of a job line's output sold over the window that lets the line grow a step.
+pub const CRAFT_RECOVER_SHARE: f64 = 0.9;
+
+/// Fewest time steps a sales cut leaves on a job line of a pop that runs no subsistence.
+pub const CRAFT_MIN_STEPS: u32 = 1;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -339,6 +354,33 @@ pub struct PopConfig {
     ///
     /// The default is [`OFFER_SCALE_MIN`].
     pub offer_scale_min: f64,
+    /// Days of a job line's output and sales a pop looks back over before
+    /// it judges the line. Must be `>= 1`.
+    ///
+    /// [`crate::game::pop::Pop::planning`] reads this and the other craft
+    /// keys. The default is [`CRAFT_WINDOW_DAYS`].
+    pub craft_window_days: u32,
+    /// Share of a line's output the pop must sell over the window, or the
+    /// line is cut. Must be from 0 to 1.
+    ///
+    /// The default is [`CRAFT_SOLD_SHARE`].
+    pub craft_sold_share: f64,
+    /// Share of its time steps a line loses after a window that sold too
+    /// little. Must be from 0 to 1.
+    ///
+    /// The default is [`CRAFT_CUT`].
+    pub craft_cut: f64,
+    /// Share of a line's output sold over the window that lets it grow a
+    /// step. Must be from 0 to 1.
+    ///
+    /// The default is [`CRAFT_RECOVER_SHARE`].
+    pub craft_recover_share: f64,
+    /// Fewest time steps a sales cut leaves on a line of a pop that holds
+    /// a firm share. Other pops move cut time to subsistence, so a cut can
+    /// take their line to 0.
+    ///
+    /// The default is [`CRAFT_MIN_STEPS`].
+    pub craft_min_steps: u32,
 }
 
 impl Default for PopConfig {
@@ -352,7 +394,9 @@ impl Default for PopConfig {
     /// [`DESIRE_SHARE_MINIMUM_DIVISOR`]. Pops start with
     /// [`STARTING_COIN_DAYS`] of basic desires in coin. The offer keys are
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
-    /// [`OFFER_SCALE_MIN`].
+    /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
+    /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
+    /// [`CRAFT_MIN_STEPS`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -368,6 +412,11 @@ impl Default for PopConfig {
             offer_sold_share: OFFER_SOLD_SHARE,
             offer_cut: OFFER_CUT,
             offer_scale_min: OFFER_SCALE_MIN,
+            craft_window_days: CRAFT_WINDOW_DAYS,
+            craft_sold_share: CRAFT_SOLD_SHARE,
+            craft_cut: CRAFT_CUT,
+            craft_recover_share: CRAFT_RECOVER_SHARE,
+            craft_min_steps: CRAFT_MIN_STEPS,
         }
     }
 }
@@ -380,8 +429,9 @@ impl PopConfig {
     /// `turn_length` is not finite or below 1, when the desire share
     /// minimum divisor is not 0 and not at least 1, when
     /// `starting_coin_days` is not finite or below 0, when
-    /// `offer_window_days` is 0, or when `offer_cut` or `offer_scale_min`
-    /// is not above 0 and at most 1.
+    /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
+    /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
+    /// share is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
@@ -410,6 +460,12 @@ impl PopConfig {
             problems.push("pop.offer_window_days must be at least 1".to_string());
         }
         unit_share(problems, "pop.offer_sold_share", self.offer_sold_share);
+        if self.craft_window_days == 0 {
+            problems.push("pop.craft_window_days must be at least 1".to_string());
+        }
+        unit_share(problems, "pop.craft_sold_share", self.craft_sold_share);
+        unit_share(problems, "pop.craft_cut", self.craft_cut);
+        unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
         for (name, value) in [
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
@@ -872,6 +928,16 @@ mod config_should {
         cfg.pop.offer_sold_share = -0.1;
         let msg = message(cfg);
         assert!(msg.contains("pop.offer_sold_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.craft_window_days = 0;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.craft_window_days"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.craft_cut = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.craft_cut"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.offer_window_days = 1;
