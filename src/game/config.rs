@@ -95,6 +95,9 @@ pub const SUBSISTENCE_ANCHOR: f64 = 0.75;
 /// Common desires are covered at this share of the basic cover.
 pub const SUBSISTENCE_COMMON_SHARE: f64 = 0.5;
 
+/// Days of a desire's need held in stock at which subsistence stops making goods for it.
+pub const SUBSISTENCE_STOCK_DAYS: f64 = 5.0;
+
 /// Divisor for a desire's implicit minimum and cap.
 pub const DESIRE_SHARE_MINIMUM_DIVISOR: f64 = 2.0;
 
@@ -391,6 +394,12 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::split_priced_goods`] reads this. The
     /// default is [`SWAP_PRICE_SHARE`].
     pub swap_price_share: f64,
+    /// Days of a desire's need held in stock at which subsistence stops
+    /// making goods for that desire. Must be `>= 0`. 0 never idles.
+    ///
+    /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
+    /// is [`SUBSISTENCE_STOCK_DAYS`].
+    pub subsistence_stock_days: f64,
 }
 
 impl Default for PopConfig {
@@ -428,6 +437,7 @@ impl Default for PopConfig {
             craft_recover_share: CRAFT_RECOVER_SHARE,
             craft_min_steps: CRAFT_MIN_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
+            subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
         }
     }
 }
@@ -439,7 +449,8 @@ impl PopConfig {
     /// not finite or not above 0, when a share is outside 0 to 1, when
     /// `turn_length` is not finite or below 1, when the desire share
     /// minimum divisor is not 0 and not at least 1, when
-    /// `starting_coin_days` is not finite or below 0, when
+    /// `starting_coin_days` or `subsistence_stock_days` is not finite or
+    /// below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
     /// share or `swap_price_share` is outside 0 to 1.
@@ -467,6 +478,7 @@ impl PopConfig {
             1.0,
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
+        at_least(problems, "pop.subsistence_stock_days", self.subsistence_stock_days, 0.0);
         if self.offer_window_days == 0 {
             problems.push("pop.offer_window_days must be at least 1".to_string());
         }
@@ -955,6 +967,11 @@ mod config_should {
         cfg.pop.swap_price_share = 1.2;
         let msg = message(cfg);
         assert!(msg.contains("pop.swap_price_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.subsistence_stock_days = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.subsistence_stock_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.offer_window_days = 1;
