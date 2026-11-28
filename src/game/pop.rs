@@ -1911,8 +1911,8 @@ impl Pop {
     /// number of steps of this grant first. A positive answer steps up one
     /// whole step when the grant still has one. A negative answer steps down
     /// one whole step. Zero holds that step. A line never takes a fraction of
-    /// a step. Then each craft line's sales window, see [`judge_craft`], can
-    /// override that answer. Labor lines are not judged on sales: a window that sold too little cuts the line
+    /// a step. Then each line's sales window, see [`judge_craft`], can
+    /// override that answer, for crafts and labor alike. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
     /// barred it. The freed time goes to subsistence. A cut can take a line
@@ -1976,8 +1976,7 @@ impl Pop {
             self.line_votes[index] = votes;
             // Whole steps of this grant, so a hold cannot drift off the increment.
             let steps = time_steps(line_time(line.target, time_per), step);
-            // Labor is sold to firms a run at a time, so only crafts are judged on sales.
-            let output = process.outputs.first().filter(|_| !process.is_labor());
+            let output = process.outputs.first();
             let made = line.completed * output.map_or(0.0, |output| output.amount);
             let (sold, held) = output
                 .and_then(|output| self.property.get(&output.good))
@@ -8038,6 +8037,25 @@ mod planning_should {
         near(pop.job.lines[0].target.unwrap(), 4.0);
         near(pop.job.lines[1].target.unwrap(), 4.0);
         near(pop.subsistence_rate, 0.1);
+    }
+
+    #[test]
+    fn a_labor_line_that_does_not_sell_is_cut() {
+        let mut pop = worker();
+        // Eight steps of labor, and none of it sold over the window.
+        pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        pop.job.lines[1].completed = 4.0;
+        pop.craft_window[1] = vec![(4.0, 0.0), (4.0, 0.0)];
+        let mut factuals = world(&[(TIME, 0.0), (5, 1.0)]);
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 1.0);
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, labor);
+        let market = band(&[5]);
+        pop.planning(&factuals, Some(&market));
+        // Half the steps go, and the line is held down.
+        near(pop.job.lines[1].target.unwrap(), 2.0);
+        assert!(pop.craft_held[1]);
+        assert!(pop.craft_window[1].is_empty());
     }
 
     #[test]
