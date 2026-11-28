@@ -517,7 +517,7 @@ inputs = [
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
-    { good = 42, amount = 2.0 },
+    { good = 42, amount = 1.0 },
     { good = 43, amount = 0.01, fixed = true },
 ]
 

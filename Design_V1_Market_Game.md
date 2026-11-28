@@ -61,7 +61,7 @@ It should not be grindingly difficult, but there should be real challenge and ri
 
 V1 uses a handful of goods (see Suggested V1 Scope). Goods keep their V3 rules: an id, a name, a decay rate, tags, and the processes that make and use them. Labor is a good that firms buy from pops (see Labor). The trade facilities and longshoremen behind imports and exports also run on pop labor (see Trade Facilities, Transport and Tariffs).
 
-- **Durable goods wear.** A durable good, such as clothes, huts or tools, meets a desire by being used, not eaten. The pop keeps it and it wears out at the good's decay rate each day, so the pop buys only what wore out. Fresh units skip their first night. Wear from use is not modeled.
+- **Durable goods wear.** A durable good, such as clothes, huts or tools, meets a desire by being used, not eaten. The pop keeps it and it wears out at the good's decay rate each day, so the pop buys only what wore out. Fresh units skip their first night. Wear from use is not modeled. Their makers yield few per run to match: pops make 1 clothes from 2 fabric, the Clothes Mill makes 5 clothes and the Tool Shop 4 wood tools a run, and the cloth chain behind them yields half what it did.
 
 ---
 
