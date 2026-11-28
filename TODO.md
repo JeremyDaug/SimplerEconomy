@@ -10,7 +10,7 @@ The V1 build order from [Design_V1_Market_Game.md](Design_V1_Market_Game.md) (Bu
 ## Build order
 
 1. [x] **Ledger and invariant.** Track all coin and every flow. *Milestone:* a test that sums all coin daily passes over 1000 days.
-2. [ ] **Pops and one firm with an owner pop, closed market.** No trade, no government, no migration. *Milestone:* total coin never changes. Owner payouts reach the owner pop. Prices settle over 1000 days with a seed.
+2. [x] **Pops and one firm with an owner pop, closed market.** No trade, no government, no migration. *Milestone:* total coin never changes. Owner payouts reach the owner pop. Prices settle over 1000 days with a seed.
 3. [ ] **Labor.** Firms hire pops for wages. *Milestone:* wages are the main pop income. A test shows a labor shortage stops production when demand for workers exceeds pops.
 4. [ ] **External Market, trade facility, longshoremen and traders.** *Milestone:* coin changes only by border flows. Local prices pushed up or down return to the band. External prices move about 1000 times slower than local ones under the same trade. Too few longshoremen caps trade by capacity. Foreign crew wages show up as border outflows.
 5. [ ] **Coin decay and minting** as settings. *Milestone:* the invariant holds with each on and off.
