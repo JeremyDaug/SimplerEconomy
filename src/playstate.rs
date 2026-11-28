@@ -544,7 +544,8 @@ mod coin_ledger_should {
     }
 
     /// One pop mints Duckats, two bake bread, and an owned bakery holds 1000
-    /// Duckats and 2000 bread. Its one line bakes, one run a day to start.
+    /// Duckats and 30 bread, about three days of what the pops eat. Its one
+    /// line bakes, one run a day to start.
     /// Duckats decay at 0.001 a day. Nothing crosses the border.
     pub(super) fn closed_market() -> PlayState {
         let mut factuals = Factuals::new();
@@ -572,7 +573,7 @@ mod coin_ledger_should {
         }
         let mut firm = Firm::new(1, "bakery".into());
         firm.property.insert(DUCKATS, FirmPRow::new().with_quantity(1000.0));
-        firm.property.insert(BREAD, FirmPRow::new().with_quantity(2000.0));
+        firm.property.insert(BREAD, FirmPRow::new().with_quantity(30.0));
         firm.production_line.push(ProductionLine {
             process: BAKE,
             target: Some(1.0),
@@ -810,6 +811,7 @@ mod closed_market_should {
         let mut state = closed_market();
         state.factuals.config.pop.subsistence_anchor = 1e12;
         state.factuals.config.firm.stock_offer_share = 1.0;
+        state.actors.firm_mut(1).property.get_mut(&BREAD).unwrap().quantity = 2000.0;
         state.actors.firm_mut(1).production_line.push(ProductionLine {
             process: BAKE,
             target: Some(0.0),
