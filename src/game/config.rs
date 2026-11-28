@@ -134,6 +134,9 @@ pub const CRAFT_MIN_STEPS: u32 = 1;
 /// Most a desire good on offer may cost per satisfaction, as a share of a held good's cost, for a pop to sell the held good and buy it instead.
 pub const SWAP_PRICE_SHARE: f64 = 0.8;
 
+/// Share of a better job line's profit per time under which another line gives it a step.
+pub const SWITCH_SHARE: f64 = 0.5;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -403,6 +406,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
     /// is [`SUBSISTENCE_STOCK_DAYS`].
     pub subsistence_stock_days: f64,
+    /// Share of a line's profit per time that another line must stay under
+    /// for the pop to move a step of time from it to the other line. Must be
+    /// from 0 to 1. 0 never switches.
+    ///
+    /// [`crate::game::pop::Pop::planning`] reads this. The default is
+    /// [`SWITCH_SHARE`].
+    pub switch_share: f64,
 }
 
 impl Default for PopConfig {
@@ -418,7 +428,8 @@ impl Default for PopConfig {
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
-    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`].
+    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
+    /// switch share is [`SWITCH_SHARE`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -441,6 +452,7 @@ impl Default for PopConfig {
             craft_min_steps: CRAFT_MIN_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
+            switch_share: SWITCH_SHARE,
         }
     }
 }
@@ -456,7 +468,7 @@ impl PopConfig {
     /// below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
-    /// share or `swap_price_share` is outside 0 to 1.
+    /// share, `swap_price_share` or `switch_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
@@ -493,6 +505,7 @@ impl PopConfig {
         unit_share(problems, "pop.craft_cut", self.craft_cut);
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
         unit_share(problems, "pop.swap_price_share", self.swap_price_share);
+        unit_share(problems, "pop.switch_share", self.switch_share);
         for (name, value) in [
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
@@ -1016,6 +1029,11 @@ mod config_should {
         cfg.pop.swap_price_share = 1.2;
         let msg = message(cfg);
         assert!(msg.contains("pop.swap_price_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.switch_share = 1.2;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.switch_share"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.subsistence_stock_days = -1.0;
