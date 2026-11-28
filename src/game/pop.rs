@@ -315,41 +315,52 @@ impl Pop {
 
     /// # Run Subsistence
     ///
-    /// Destroys `subsistence_rate` of this pop's time, then adds goods for
-    /// that same rate.
+    /// Destroys up to `subsistence_rate` of this pop's time, then adds goods
+    /// for that same rate.
     ///
     /// `factuals` supplies the goods. Time on hand is good [`TIME`].
-    /// A positive share is removed from `quantity` and added to `spent`.
     /// Basic cover is the rate divided by `pop.subsistence_anchor`. Common
     /// cover is that times `pop.subsistence_common_share`. Each desire is
-    /// met by [`subsistence_batch`] at that cover, and each good made is
-    /// also counted in [`PopPRow::subsisted`]. A rate of 0 adds nothing
-    /// and spends no time. Desire satisfaction is left unchanged.
+    /// met by [`subsistence_batch`] at that cover times its
+    /// [`subsistence_idle`] share, so a pop that holds enough stock eats it
+    /// instead of making more. The time spent is the rate times the largest
+    /// of those shares among desires subsistence makes goods for, or the
+    /// whole rate when it makes none. That time is removed from `quantity`
+    /// and added to `spent`, and the rest is left idle. Each good made is
+    /// also counted in [`PopPRow::subsisted`]. A rate of 0 adds nothing and
+    /// spends no time. Desire satisfaction is left unchanged.
     pub fn run_subsistence(&mut self, factuals: &Factuals) {
         let rate = self.subsistence_rate;
         debug_assert!(rate.is_finite() && rate >= 0.0);
         if rate == 0.0 {
             return;
         }
-        // Take a positive share of time out of quantity and record it as spent.
-        if let Some(row) = self.property.get_mut(&TIME) {
-            let spent = row.quantity * rate;
-            if spent > 0.0 {
-                row.quantity -= spent;
-                row.spent += spent;
-            }
-        }
         // The same rate decides how much of each desire the goods cover.
         let anchor = factuals.config.pop.subsistence_anchor;
         let common_share = factuals.config.pop.subsistence_common_share;
         let mut made = Vec::new();
+        let mut busiest: Option<f64> = None;
         for (tier, desires) in self.desires.iter().enumerate() {
             let cover = subsistence_cover(tier, rate, anchor, common_share);
             if cover == 0.0 {
                 continue;
             }
             for desire in desires {
-                made.extend(subsistence_batch(factuals, desire, cover));
+                if subsistence_batch(factuals, desire, cover).is_empty() {
+                    continue;
+                }
+                let share = subsistence_idle(self, factuals, desire);
+                busiest = Some(busiest.map_or(share, |top: f64| top.max(share)));
+                made.extend(subsistence_batch(factuals, desire, cover * share));
+            }
+        }
+        // Take the time those goods needed out of quantity and record it as spent.
+        let worked = rate * busiest.unwrap_or(1.0);
+        if let Some(row) = self.property.get_mut(&TIME) {
+            let spent = row.quantity * worked;
+            if spent > 0.0 {
+                row.quantity -= spent;
+                row.spent += spent;
             }
         }
         for (good, amount) in made {
@@ -538,18 +549,16 @@ impl Pop {
     ///
     /// Walks the desire tiers with `fill`.
     ///
-    /// Basic runs. Common desires are not filled from stock. Luxury then
-    /// repeats one level at a time until a level cannot be finished, and
-    /// it does not wait on common. Basic still has to be covered first.
-    /// `market` prices the reserve, see [`Self::fill_desire`].
+    /// Basic runs first, and has to be covered before anything else runs.
+    /// Common then fills one level from stock. Luxury then repeats one
+    /// level at a time until a level cannot be finished, and it does not
+    /// wait on common. `market` prices the reserve, see
+    /// [`Self::fill_desire`].
     fn fill_tiers(&mut self, factuals: &Factuals, fill: DesireFill, market: Option<&Market>) {
         if !self.fill_tier(factuals, fill, 0, 1.0, market) {
             return;
         }
-        // Common desires are not satisfied from stock.
-        // if !self.fill_tier(factuals, fill, 1, 1.0) {
-        //     return;
-        // }
+        self.fill_tier(factuals, fill, 1, 1.0, market);
         let mut level = 1.0;
         while self.tier_len(2) > 0 {
             if !self.fill_tier(factuals, fill, 2, level, market) {
@@ -5364,6 +5373,42 @@ fn subsistence_cover(tier: usize, rate: f64, anchor: f64, common_share: f64) -> 
     }
 }
 
+/// # Subsistence Idle
+///
+/// Share of a desire's subsistence goods `pop` still makes, given its stock.
+///
+/// `factuals` supplies `pop.subsistence_stock_days` and the goods. The
+/// stock is each consumed target subsistence can make, held units times
+/// efficiency, over the desire's amount, in days. The share falls from 1
+/// with no stock to 0 at `pop.subsistence_stock_days` days. A setting of 0,
+/// or a desire with no such target, returns 1. Returns that share.
+fn subsistence_idle(pop: &Pop, factuals: &Factuals, desire: &Desire) -> f64 {
+    let full = factuals.config.pop.subsistence_stock_days;
+    debug_assert!(full.is_finite() && full >= 0.0);
+    if full == 0.0 {
+        return 1.0;
+    }
+    let mut held = 0.0;
+    let mut counted = false;
+    let mut seen = Vec::new();
+    for target in &desire.target {
+        if !matches!(target.desire_type, DesireTargetType::Consume) || seen.contains(&target.good) {
+            continue;
+        }
+        seen.push(target.good);
+        if factuals.get_good(target.good).is_none_or(|good| good.is_industrial()) {
+            continue;
+        }
+        counted = true;
+        held += pop.holding(target.good) * target.efficiency;
+    }
+    if !counted {
+        return 1.0;
+    }
+    let days = held / desire.amount;
+    (1.0 - days / full).clamp(0.0, 1.0)
+}
+
 /// # Subsistence Batch
 ///
 /// The goods one desire receives at `cover`.
@@ -5538,6 +5583,42 @@ mod run_subsistence_should {
         near(quantity(&pop, 1), 3.0);
         near(quantity(&pop, 2), 1.5);
         near(quantity(&pop, 4), 2.0);
+    }
+
+    #[test]
+    fn stock_scales_down_the_goods_of_its_desire() {
+        // 30 of good 1 is 2.5 days of the basic 12, half of the 5 stock days.
+        let mut pop = stocked();
+        pop.property.insert(1, PopPRow::new(30.0));
+        pop.run_subsistence(&world());
+        near(quantity(&pop, 1), 33.0);
+        near(quantity(&pop, 2), 1.5);
+        // Common has no stock, so the full rate of time is still spent.
+        near(quantity(&pop, 4), 4.0);
+        near(quantity(&pop, TIME), 10.0 * (1.0 - SUBSISTENCE_ANCHOR));
+    }
+
+    #[test]
+    fn enough_stock_of_every_desire_leaves_the_pop_idle() {
+        let mut pop = stocked();
+        pop.property.insert(1, PopPRow::new(60.0));
+        pop.property.insert(4, PopPRow::new(40.0));
+        pop.run_subsistence(&world());
+        near(quantity(&pop, 1), 60.0);
+        near(quantity(&pop, 2), 0.0);
+        near(quantity(&pop, 4), 40.0);
+        near(quantity(&pop, TIME), 10.0);
+        near(pop.property.get(&TIME).unwrap().spent, 0.0);
+    }
+
+    #[test]
+    fn zero_stock_days_never_idles() {
+        let mut factuals = world();
+        factuals.config.pop.subsistence_stock_days = 0.0;
+        let mut pop = stocked();
+        pop.property.insert(1, PopPRow::new(60.0));
+        pop.run_subsistence(&factuals);
+        near(quantity(&pop, 1), 66.0);
     }
 
     #[test]
@@ -5906,18 +5987,18 @@ mod split_goods_sale_reserve_should {
         pop.desires[1].push(desire(3.0, vec![target(4, 1.0)]));
         let offers = pop.split_goods_sale_reserve(&world(vec![]));
         near(reserved(&pop, 1), 4.0);
-        near(reserved(&pop, 4), 0.0);
+        near(reserved(&pop, 4), 3.0);
         // Coins already saved stay saved. Loose coins stay in quantity and on the offer.
         near(saved(&pop, 9), 7.0);
         near(quantity(&pop, 9), 5.4);
         near(quantity(&pop, 8), 0.5);
         near(offered(&offers, 9), 5.4);
         near(offered(&offers, 8), 0.5);
-        near(offered(&offers, 4), 10.0);
+        near(offered(&offers, 4), 7.0);
     }
 
     #[test]
-    fn a_short_coin_stack_stays_offered_and_common_is_not_reserved() {
+    fn a_short_coin_stack_stays_offered_and_common_is_reserved() {
         let mut pop = Pop::new(1);
         stock(&mut pop, 1, 4.0);
         stock(&mut pop, 4, 3.0);
@@ -5928,8 +6009,8 @@ mod split_goods_sale_reserve_should {
         near(saved(&pop, 9), 0.0);
         near(quantity(&pop, 9), 0.5);
         near(offered(&offers, 9), 0.5);
-        near(reserved(&pop, 4), 0.0);
-        near(offered(&offers, 4), 3.0);
+        near(reserved(&pop, 4), 3.0);
+        near(offered(&offers, 4), 0.0);
     }
 
     #[test]
@@ -5944,7 +6025,7 @@ mod split_goods_sale_reserve_should {
         pop.desires[1].push(desire(3.0, vec![target(4, 1.0)]));
         let offers = pop.split_goods_sale_reserve(&world(vec![]));
         near(reserved(&pop, 1), 0.0);
-        near(reserved(&pop, 4), 0.0);
+        near(reserved(&pop, 4), 3.0);
         near(saved(&pop, 9), 0.0);
         near(quantity(&pop, 9), 5.0);
         near(offered(&offers, 9), 5.0);
@@ -6369,13 +6450,13 @@ mod consume_should {
     }
 
     #[test]
-    fn an_empty_basic_tier_does_not_fill_common() {
+    fn an_empty_basic_tier_lets_common_fill_from_stock() {
         let mut pop = Pop::new(1);
         pop.desires[1].push(desire(4.0, vec![target(2, 1.0)]));
         pop.property.insert(2, PopPRow::new(4.0));
         pop.consume(&world(vec![]));
-        near(row(&pop, 2).quantity, 4.0);
-        near(pop.desires[1][0].satisfaction, 0.0);
+        near(row(&pop, 2).quantity, 0.0);
+        near(pop.desires[1][0].satisfaction, 4.0);
     }
 
     #[test]
@@ -6388,8 +6469,8 @@ mod consume_should {
         pop.property.insert(2, PopPRow::new(4.0));
         pop.consume(&world(vec![]));
         near(row(&pop, 1).quantity, 10.0);
-        near(row(&pop, 2).quantity, 4.0);
-        near(pop.desires[1][0].satisfaction, 0.0);
+        near(row(&pop, 2).quantity, 0.0);
+        near(pop.desires[1][0].satisfaction, 4.0);
     }
 
     #[test]
@@ -6550,8 +6631,9 @@ mod consume_should {
         pop.property.insert(3, PopPRow::new(4.0));
         pop.consume(&world(vec![]));
         near(pop.desires[0][0].satisfaction, 1.0);
-        near(pop.desires[1][0].satisfaction, 0.0);
-        near(row(&pop, 2).quantity, 1.0);
+        // Common eats the one unit it holds and is still short.
+        near(pop.desires[1][0].satisfaction, 1.0);
+        near(row(&pop, 2).quantity, 0.0);
         near(row(&pop, 3).quantity, 0.0);
         near(pop.desires[2][0].satisfaction, 4.0);
     }
@@ -7878,10 +7960,10 @@ mod planning_should {
     fn idle_time_goes_to_subsistence() {
         let mut pop = worker();
         pop.planning(&world(&[]), None);
-        // Each hold rises to the cushion. The other 9 of the grant is subsistence.
-        near(pop.held_desire_time, 0.5);
-        near(pop.held_transport_time, 0.5);
-        near(pop.subsistence_rate, 0.9);
+        // Each hold rises to the cushion. The other 9.5 of the grant is subsistence.
+        near(pop.held_desire_time, 0.25);
+        near(pop.held_transport_time, 0.25);
+        near(pop.subsistence_rate, 0.95);
         assert_eq!(pop.job.lines[0].target, Some(0.0));
         assert_eq!(pop.job.lines[1].target, Some(0.0));
     }
@@ -7898,9 +7980,9 @@ mod planning_should {
         assert_eq!(pop.time_consumed, 4.0);
         assert_eq!(pop.property[&TIME].consumed, 0.0);
         pop.planning(&world(&[]), None);
-        near(pop.held_desire_time, 4.5);
-        near(pop.held_transport_time, 0.5);
-        near(pop.subsistence_rate, 0.5);
+        near(pop.held_desire_time, 4.25);
+        near(pop.held_transport_time, 0.25);
+        near(pop.subsistence_rate, 0.55);
     }
 
     #[test]
@@ -7908,14 +7990,14 @@ mod planning_should {
         let mut pop = worker();
         pop.transport_spent = 3.5;
         pop.planning(&world(&[]), None);
-        near(pop.held_transport_time, 4.0);
-        near(pop.held_desire_time, 0.5);
-        near(pop.subsistence_rate, 0.55);
+        near(pop.held_transport_time, 3.75);
+        near(pop.held_desire_time, 0.25);
+        near(pop.subsistence_rate, 0.6);
 
         pop.transport_spent = 0.0;
         pop.planning(&world(&[]), None);
         near(pop.held_transport_time, 3.5);
-        near(pop.subsistence_rate, 0.6);
+        near(pop.subsistence_rate, 0.625);
     }
 
     #[test]
@@ -7924,22 +8006,22 @@ mod planning_should {
         pop.transport_spent = 2.0;
         pop.transport_purchased = 2.0;
         pop.planning(&world(&[]), None);
-        near(pop.held_transport_time, 0.5);
-        near(pop.subsistence_rate, 0.9);
+        near(pop.held_transport_time, 0.25);
+        near(pop.subsistence_rate, 0.95);
     }
 
     #[test]
     fn a_held_line_stays_on_the_step() {
         let mut pop = worker();
         pop.desires[0].push(desire(6.0, 1));
-        // 0.52 sits between no time and one step. A hold returns it to the step.
-        pop.job.lines[0] = JobLine::new(1, Some(0.52), vec![]);
+        // 0.26 sits just past one step. A hold returns it to the step.
+        pop.job.lines[0] = JobLine::new(1, Some(0.26), vec![]);
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
         let market = band(&[1]);
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 0.5);
-        near(pop.subsistence_rate, 0.85);
+        near(pop.job.lines[0].target.unwrap(), 0.25);
+        near(pop.subsistence_rate, 0.925);
     }
 
     #[test]
@@ -7966,7 +8048,7 @@ mod planning_should {
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
         let market = band(&[1]);
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 0.5);
+        near(pop.job.lines[0].target.unwrap(), 0.25);
         assert_eq!(pop.line_votes[0].direction, 1);
     }
 
@@ -7988,7 +8070,7 @@ mod planning_should {
         let mut market = Market::new(1);
         market.goods.insert(1, MarketGood::new().with_salability(0.2));
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 3.5);
+        near(pop.job.lines[0].target.unwrap(), 3.75);
         assert_eq!(pop.line_votes[0].direction, -1);
     }
 
@@ -8019,7 +8101,7 @@ mod planning_should {
         let mut market = Market::new(1);
         market.goods.insert(1, MarketGood::new().with_salability(1.0));
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 0.5);
+        near(pop.job.lines[0].target.unwrap(), 0.25);
     }
 
     #[test]
@@ -8036,13 +8118,13 @@ mod planning_should {
         pop.planning(&factuals, Some(&market));
         near(pop.job.lines[0].target.unwrap(), 4.0);
         near(pop.job.lines[1].target.unwrap(), 4.0);
-        near(pop.subsistence_rate, 0.1);
+        near(pop.subsistence_rate, 0.15);
     }
 
     #[test]
     fn a_labor_line_that_does_not_sell_is_cut() {
         let mut pop = worker();
-        // Eight steps of labor, and none of it sold over the window.
+        // Sixteen steps of labor, and none of it sold over the window.
         pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
         pop.job.lines[1].completed = 4.0;
         pop.craft_window[1] = vec![(4.0, 0.0), (4.0, 0.0)];
@@ -8063,7 +8145,7 @@ mod planning_should {
         let mut pop = worker();
         pop.time_consumed = 9.0;
         pop.desires[0].push(desire(6.0, 1));
-        // Two steps, and profit is the only vote, so the line holds.
+        // Four steps, and profit is the only vote, so the line holds.
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
