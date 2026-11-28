@@ -146,3 +146,28 @@ amount = 2
 [[firms.stock]]
 good = "duckats"
 amount = 2000
+
+[[firms]]
+id = 7
+name = "Granary"
+owners = [37]
+
+[[firms.lines]]
+process = "granary"
+
+# One wood tool, one millhand labor, and 20 grain cover one hardtack run.
+[[firms.stock]]
+good = "wood_tools"
+amount = 1
+
+[[firms.stock]]
+good = "millhand_labor"
+amount = 1
+
+[[firms.stock]]
+good = "grain"
+amount = 20
+
+[[firms.stock]]
+good = "duckats"
+amount = 2000
