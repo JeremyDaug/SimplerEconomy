@@ -209,7 +209,7 @@ pub const PLAN_SOL_NAY_CAP: i32 = 2;
 ///
 /// A desire or haul hold keeps this much beyond yesterday's use.
 /// A craft or labor line moves by this much of the grant.
-pub const PLAN_STEP_SHARE: f64 = 0.05;
+pub const PLAN_STEP_SHARE: f64 = 0.025;
 
 /// Minimum gain on one iteration's input cost that a firm plan expands toward.
 ///
