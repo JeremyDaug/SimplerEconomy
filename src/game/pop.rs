@@ -1921,7 +1921,7 @@ impl Pop {
     /// whole step when the grant still has one. A negative answer steps down
     /// one whole step. Zero holds that step. A line never takes a fraction of
     /// a step. Then each line's sales window, see [`judge_craft`], can
-    /// override that answer, for crafts and labor alike. A window that sold too little cuts the line
+    /// override that answer, for crafts and labor alike. A line that makes money counts what it made as sold. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
     /// barred it. The freed time goes to subsistence. A cut can take a line
@@ -1930,7 +1930,12 @@ impl Pop {
     /// held, see [`Self::craft_held`], and takes no step up until a window
     /// sells well or more of its output is sought than offered on
     /// `market`. That shortage releases the hold and steps the line up
-    /// unless subsistence barred it. Decreases run first. Holds shrink again when they and the lines
+    /// unless subsistence barred it. A line whose profit per time is under
+    /// `pop.switch_share` of the other line's, when that line is not held and
+    /// subsistence did not bar it, steps down one whole step, down to
+    /// `craft_min_steps` in a pop that holds a firm share, and the other
+    /// steps up one. A line whose output is short on `market` takes that
+    /// step from a line paying up to `1 / pop.switch_share` times its profit. Decreases run first. Holds shrink again when they and the lines
     /// ask for more than the grant, and the lines stay on their steps.
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
@@ -1987,9 +1992,13 @@ impl Pop {
             let steps = time_steps(line_time(line.target, time_per), step);
             let output = process.outputs.first();
             let made = line.completed * output.map_or(0.0, |output| output.amount);
-            let (sold, held) = output
+            let (mut sold, held) = output
                 .and_then(|output| self.property.get(&output.good))
                 .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
+            // Money is not sold. Making it is the income.
+            if output.is_some_and(|output| factuals.is_money(output.good)) {
+                sold = made;
+            }
             let (steps, mut direction, verdict) = judge_craft(
                 &mut self.craft_window[index],
                 &factuals.config.pop,
@@ -2018,10 +2027,28 @@ impl Pop {
             }
             planned.push(LinePlan {
                 index,
+                value: line_value(process, market).per_time,
+                open: !self.craft_held[index] && !votes.barred,
+                short,
                 steps,
                 time_per,
                 direction,
             });
+        }
+        // A line far behind the other in profit per time gives it a step.
+        let share = factuals.config.pop.switch_share;
+        if share > 0.0 && planned.len() == 2 {
+            for (better, worse) in [(0, 1), (1, 0)] {
+                let (best, rest) = (&planned[better], &planned[worse]);
+                // A short good is not far behind when it earns near the other line.
+                let ahead = rest.value < share * best.value
+                    || (best.short && best.value >= share * rest.value);
+                if best.open && best.value > 0.0 && ahead && rest.steps > craft_floor {
+                    planned[better].direction = planned[better].direction.max(1);
+                    planned[worse].direction = -1;
+                    break;
+                }
+            }
         }
         // Decreases first, one whole step, so an increase can use a freed step the same day.
         for line in &mut planned {
@@ -4699,6 +4726,12 @@ fn raise_offer(offers: &mut Vec<SellOffer>, seller: Actor, good: usize, units: f
 /// One job line while its next target is chosen.
 struct LinePlan {
     index: usize,
+    /// Profit per time of the line's recipe, see [`line_value`].
+    value: f64,
+    /// Whether the line may take more time: it is not held and subsistence did not bar it.
+    open: bool,
+    /// Whether more of the line's output is sought than offered.
+    short: bool,
     /// Whole steps of the morning grant. Never a fraction of a step.
     steps: i32,
     time_per: f64,
@@ -7871,7 +7904,7 @@ mod planning_should {
     use crate::game::demographic_source::DemographicSource;
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
     use crate::game::factuals::Factuals;
-    use crate::game::good::{Good, TIME};
+    use crate::game::good::{Good, GoodTag, TIME};
     use crate::game::job::JobLine;
     use crate::game::market::{Market, MarketGood};
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
@@ -8111,7 +8144,8 @@ mod planning_should {
         pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0)]);
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
-        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 1.0);
+        // Both lines earn 4 an hour, so neither gives the other a step.
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 4.0);
         labor.process_tags.push(ProcessTag::Labor);
         factuals.processes.insert(2, labor);
         let market = band(&[1, 5]);
@@ -8119,6 +8153,40 @@ mod planning_should {
         near(pop.job.lines[0].target.unwrap(), 4.0);
         near(pop.job.lines[1].target.unwrap(), 4.0);
         near(pop.subsistence_rate, 0.15);
+    }
+
+    #[test]
+    fn a_line_far_behind_in_profit_gives_a_step_to_the_better_line() {
+        // The craft earns 4 an hour and labor 1, under half of it. Labor
+        // steps down one step and the craft steps up one.
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
+        pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 1.0);
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, labor);
+        let market = band(&[1, 5]);
+        let mut held = pop.clone();
+        pop.planning(&factuals, Some(&market));
+        near(pop.job.lines[0].target.unwrap(), 4.25);
+        near(pop.job.lines[1].target.unwrap(), 3.75);
+
+        // A held better line takes nothing, and the worse one keeps its time.
+        held.craft_held[0] = true;
+        held.planning(&factuals, Some(&market));
+        near(held.job.lines[0].target.unwrap(), 4.0);
+        near(held.job.lines[1].target.unwrap(), 4.0);
+
+        // A switch share of 0 never switches.
+        let mut off = worker();
+        off.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
+        off.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        factuals.config.pop.switch_share = 0.0;
+        off.planning(&factuals, Some(&market));
+        near(off.job.lines[0].target.unwrap(), 4.0);
+        near(off.job.lines[1].target.unwrap(), 4.0);
     }
 
     #[test]
@@ -8138,6 +8206,51 @@ mod planning_should {
         near(pop.job.lines[1].target.unwrap(), 2.0);
         assert!(pop.craft_held[1]);
         assert!(pop.craft_window[1].is_empty());
+    }
+
+    #[test]
+    fn a_short_line_takes_a_step_from_a_line_paying_the_same() {
+        // Both lines earn 2 an hour. The craft's good is short, so it is not
+        // far behind and takes a step from labor.
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
+        pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 2.0));
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 2.0);
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, labor);
+        let mut market = band(&[1, 5]);
+        let mut level = pop.clone();
+        market.goods.get_mut(&1).unwrap().short_days = 1;
+        pop.planning(&factuals, Some(&market));
+        near(pop.job.lines[0].target.unwrap(), 4.25);
+        near(pop.job.lines[1].target.unwrap(), 3.75);
+
+        // Without a shortage the equal lines hold.
+        market.goods.get_mut(&1).unwrap().short_days = 0;
+        level.planning(&factuals, Some(&market));
+        near(level.job.lines[0].target.unwrap(), 4.0);
+        near(level.job.lines[1].target.unwrap(), 4.0);
+    }
+
+    #[test]
+    fn a_line_that_makes_money_is_not_cut_for_unsold_coin() {
+        // Sixteen steps of minting. The window sold half of what it made, and
+        // today the pop sold no coin. Money is not sold, so today's coin
+        // counts as sold, the window clears the sales share and the line
+        // keeps its time.
+        let mut pop = worker();
+        pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        pop.job.lines[1].completed = 4.0;
+        pop.craft_window[1] = vec![(4.0, 2.0), (4.0, 2.0)];
+        let mut factuals = world(&[(TIME, 0.0), (5, 1.0)]);
+        factuals.goods.get_mut(&5).unwrap().tags.insert(GoodTag::Money);
+        factuals.processes.insert(2, process(2, vec![input(TIME, 1.0)], 5, 1.0));
+        let market = band(&[5]);
+        pop.planning(&factuals, Some(&market));
+        assert!(pop.job.lines[1].target.unwrap() >= 4.0);
+        assert!(!pop.craft_held[1]);
     }
 
     #[test]

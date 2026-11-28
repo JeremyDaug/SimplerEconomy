@@ -22,6 +22,7 @@
 # craft_min_steps = 1
 # swap_price_share = 0.8
 # subsistence_stock_days = 5.0
+# switch_share = 0.5
 
 # [market]
 # amv_epsilon = 1e-9
