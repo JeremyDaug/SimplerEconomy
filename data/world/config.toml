@@ -26,7 +26,7 @@
 # time_per_labor = 16.0
 
 # [firm]
-# owner_wage_basic_days = 5.0
+# owner_wage_basic_days = 3.0
 # owner_profit_share = 0.10
 # stock_offer_share = 0.10
 # subsistence_cover_share = 0.5
@@ -34,4 +34,3 @@
 # demand_window_days = 3.0
 # demand_headroom = 0.10
 # min_line_target = 1.0
-# wage_reserve_share = 0.20

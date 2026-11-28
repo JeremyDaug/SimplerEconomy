@@ -214,7 +214,7 @@ pub const FIRM_SELL_SHARE: f64 = 0.80;
 pub const FIRM_BUY_PAD: f64 = 0.01;
 
 /// Days of the owner pop's basic desires that one firm pays its owners as a wage.
-pub const OWNER_WAGE_BASIC_DAYS: f64 = 5.0;
+pub const OWNER_WAGE_BASIC_DAYS: f64 = 3.0;
 
 /// Share of a firm's daily profit paid to its owners as a dividend.
 pub const OWNER_PROFIT_SHARE: f64 = 0.10;
@@ -236,9 +236,6 @@ pub const FIRM_DEMAND_HEADROOM: f64 = 0.10;
 
 /// Iterations a firm keeps on one line when demand would idle every line.
 pub const FIRM_MIN_LINE_TARGET: f64 = 1.0;
-
-/// Share of a firm's sold value set aside to pay the owner wage.
-pub const WAGE_RESERVE_SHARE: f64 = 0.20;
 
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
@@ -647,21 +644,16 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_MIN_LINE_TARGET`].
     pub min_line_target: f64,
-    /// Share of a firm's sold value set aside to pay the owner wage. Must
-    /// be from 0 to 1.
-    ///
-    /// The default is [`WAGE_RESERVE_SHARE`].
-    pub wage_reserve_share: f64,
 }
 
 impl Default for FirmConfig {
     /// # Default
     ///
-    /// [`OWNER_WAGE_BASIC_DAYS`] is 5, [`OWNER_PROFIT_SHARE`] is 0.10,
+    /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_PROFIT_SHARE`] is 0.10,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`SUBSISTENCE_COVER_SHARE`] is
     /// 0.5, [`SHORT_DAYS_TO_COMPETE`] is 5, [`FIRM_DEMAND_WINDOW_DAYS`] is
-    /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
-    /// and [`WAGE_RESERVE_SHARE`] is 0.20.
+    /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, and [`FIRM_MIN_LINE_TARGET`]
+    /// is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -672,7 +664,6 @@ impl Default for FirmConfig {
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
-            wage_reserve_share: WAGE_RESERVE_SHARE,
         }
     }
 }
@@ -682,7 +673,7 @@ impl FirmConfig {
     ///
     /// Appends a problem when `owner_wage_basic_days` is not finite or is
     /// below 0, when `owner_profit_share`, `stock_offer_share`,
-    /// `subsistence_cover_share`, or `wage_reserve_share` is outside 0 to 1,
+    /// or `subsistence_cover_share` is outside 0 to 1,
     /// when `demand_window_days` is not finite or below 1, or when
     /// `demand_headroom` or `min_line_target` is not finite or below 0.
     fn validate(&self, problems: &mut Vec<String>) {
@@ -699,7 +690,6 @@ impl FirmConfig {
             "firm.subsistence_cover_share",
             self.subsistence_cover_share,
         );
-        unit_share(problems, "firm.wage_reserve_share", self.wage_reserve_share);
         at_least(problems, "firm.demand_window_days", self.demand_window_days, 1.0);
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
@@ -839,8 +829,7 @@ mod config_should {
         assert!(msg.contains("firm.stock_offer_share"), "{msg}");
 
         for (name, change) in [
-            ("firm.wage_reserve_share", (|cfg: &mut GameConfig| cfg.firm.wage_reserve_share = 1.5) as fn(&mut GameConfig)),
-            ("firm.demand_window_days", |cfg| cfg.firm.demand_window_days = 0.5),
+            ("firm.demand_window_days", (|cfg: &mut GameConfig| cfg.firm.demand_window_days = 0.5) as fn(&mut GameConfig)),
             ("firm.demand_headroom", |cfg| cfg.firm.demand_headroom = -0.1),
             ("firm.min_line_target", |cfg| cfg.firm.min_line_target = -1.0),
         ] {

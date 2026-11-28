@@ -284,8 +284,7 @@ The player is one firm. It buys, produces, and sells. Its spending options are: 
 - Owner pops can **start new firms**. A pop with enough coin can found one.
 - **Firm founding is in V1, in a simple form.** It's needed to some extent for turnover and healthy long-term competition as new potential industries form.
 - **Owners are paid a wage, then a dividend.** Each owner gets its fraction of both, and the payment comes at the start of the market day, before the firm trades.
-  - **The wage** is a multiple of the owner pop's basic day needs: the cost of one day of its basic desires at market prices, for all of its households. A larger owner pop gets a larger wage. The multiple is `firm.owner_wage_basic_days` in the config, default 5.
-  - **The wage comes out of a reserve filled by sales.** Each day the firm sets aside `firm.wage_reserve_share` (default 0.20) of the last day's sales, and the wage is paid only up to that reserve. A firm that sells nothing pays no wage, so the wage can't eat the coin the firm needs for inputs.
+  - **The wage** is a multiple of the owner pop's basic day needs: the cost of one day of its basic desires at market prices, for all of its households. A larger owner pop gets a larger wage. The multiple is `firm.owner_wage_basic_days` in the config, default 3.
   - **The dividend** is a share of the firm's profit from the day before. Profit is sales less input cost less the owner wage. The share is `firm.owner_profit_share` in the config, default 0.10. A firm that made no profit pays no dividend, so a failing firm keeps its coin through a downturn.
   - Both values are config defaults for now. Later they follow the firm's personality.
 

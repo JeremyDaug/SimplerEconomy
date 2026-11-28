@@ -51,12 +51,6 @@ pub struct Firm {
     /// [`Self::planning`] writes it. A dead firm does not plan, shop,
     /// produce, or pay its owners.
     pub dead: bool,
-    /// Value set aside from sales to pay the owner wage.
-    ///
-    /// [`Market::pay_owners`] adds `firm.wage_reserve_share` of the last
-    /// day's sold value, then pays the wage from it. It is a cap on the
-    /// wage, not coin held apart.
-    pub wage_reserve: f64,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -121,8 +115,8 @@ impl Firm {
     ///
     /// A firm with this id and name.
     ///
-    /// An empty budget, an empty wage reserve, and no property or
-    /// production lines. It is not dead.
+    /// An empty budget, and no property or production lines. It is not
+    /// dead.
     pub fn new(id: usize, name: String) -> Self {
         Self {
             id,
@@ -131,7 +125,6 @@ impl Firm {
             production_line: vec![],
             budget: FirmBudget::default(),
             dead: false,
-            wage_reserve: 0.0,
         }
     }
 

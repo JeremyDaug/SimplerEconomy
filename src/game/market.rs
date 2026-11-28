@@ -436,10 +436,7 @@ impl Market {
     /// `owner_profit_share` times the firm's profit. Profit is the budget
     /// the firm closed yesterday: sold value less input cost less the owner
     /// wage, and not below 0. A firm that did not profit pays no dividend.
-    /// The wage is paid first, and only up to the firm's
-    /// [`Firm::wage_reserve`]. Before paying, `wage_reserve_share` of the
-    /// closed budget's sold value is added to that reserve, and the wage
-    /// paid is taken from it. Tender is spent least durable first, in
+    /// The wage is paid first. Tender is spent least durable first, in
     /// [`CURRENCY_STEP`] units, and only up to the units on hand. Each
     /// firm's budget is cleared, then the wage and dividend that left are
     /// stored on it.
@@ -479,20 +476,16 @@ impl Market {
             let Some(firm_at) = firms.iter().position(|firm| firm.id == firm_id) else {
                 continue;
             };
-            let reserve_share = factuals.config.firm.wage_reserve_share;
-            let firm = &mut firms[firm_at];
-            firm.wage_reserve += reserve_share * firm.budget.sold_value;
-            firm.budget = FirmBudget::default();
-            if firm.is_dead() {
+            firms[firm_at].budget = FirmBudget::default();
+            if firms[firm_at].is_dead() {
                 continue;
             }
             for (pop, fraction) in holders {
                 let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
                     continue;
                 };
-                // The wage is paid before any share of profit, and only from the reserve.
-                let wage_bill = (fraction * wage_days * pops[pop_at].day_savings(self))
-                    .min(firms[firm_at].wage_reserve);
+                // The wage is paid before any share of profit.
+                let wage_bill = fraction * wage_days * pops[pop_at].day_savings(self);
                 let wage = pay_tender(
                     &mut firms[firm_at],
                     &mut pops[pop_at],
@@ -501,7 +494,6 @@ impl Market {
                     &mut paid,
                 );
                 firms[firm_at].budget.wage += wage;
-                firms[firm_at].wage_reserve = (firms[firm_at].wage_reserve - wage).max(0.0);
                 pops[pop_at].records.owner_pay += wage;
                 let dividend = pay_tender(
                     &mut firms[firm_at],
@@ -2094,11 +2086,9 @@ mod pay_should {
     }
 
     /// A firm holding `coins` and `tools` that closed yesterday with `sold`
-    /// sales, `inputs` of input cost, and a `wage` paid. Its wage reserve of
-    /// 100 covers any wage these tests ask for.
+    /// sales, `inputs` of input cost, and a `wage` paid.
     fn stocked(coins: f64, tools: f64, sold: f64, inputs: f64, wage: f64) -> Firm {
         let mut firm = Firm::new(1, "agri".into());
-        firm.wage_reserve = 100.0;
         if coins > 0.0 {
             firm.property
                 .insert(COIN, FirmPRow::new().with_quantity(coins));
@@ -2138,21 +2128,21 @@ mod pay_should {
 
     #[test]
     fn one_owner_is_paid_the_wage_and_a_tenth_of_the_profit() {
-        // Three grain a day at 1 is a basic day of 3, so the wage is 15.
+        // Three grain a day at 1 is a basic day of 3, so the wage is 9.
         // Yesterday sold 30, spent 10 on inputs, and paid a wage of 6, so
-        // the profit is 14 and the dividend 1.4, so 16.4 coins leave.
+        // the profit is 14 and the dividend 1.4, so 10.4 coins leave.
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut firms = [stocked(100.0, 10.0, 30.0, 10.0, 6.0)];
         let mut pops = [owner(30, GRAIN, 3.0)];
         market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
-        near(held(&firms[0], COIN), 83.6);
+        near(held(&firms[0], COIN), 89.6);
         near(held(&firms[0], TOOL), 10.0);
-        near(purse(&pops[0], COIN), 16.4);
-        near(firms[0].budget.wage, 15.0);
+        near(purse(&pops[0], COIN), 10.4);
+        near(firms[0].budget.wage, 9.0);
         near(firms[0].budget.dividend, 1.4);
         near(firms[0].budget.sold_value, 0.0);
-        near(pops[0].records.owner_pay, 16.4);
+        near(pops[0].records.owner_pay, 10.4);
         let row = pops[0].property.get(&COIN).unwrap();
         near(row.produced, 0.0);
         near(row.fresh, 0.0);
@@ -2163,7 +2153,7 @@ mod pay_should {
 
     #[test]
     fn the_wage_scales_with_households() {
-        // Two households need 6 grain a day, so the wage is 30.
+        // Two households need 6 grain a day, so the wage is 18.
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut firms = [stocked(100.0, 10.0, 0.0, 0.0, 0.0)];
@@ -2171,9 +2161,9 @@ mod pay_should {
         pop.demographics.household.count = 2.0;
         let mut pops = [pop];
         market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
-        near(firms[0].budget.wage, 30.0);
+        near(firms[0].budget.wage, 18.0);
         near(firms[0].budget.dividend, 0.0);
-        near(purse(&pops[0], COIN), 30.0);
+        near(purse(&pops[0], COIN), 18.0);
     }
 
     #[test]
@@ -2184,14 +2174,14 @@ mod pay_should {
         let mut firms = [stocked(100.0, 10.0, 5.0, 10.0, 6.0)];
         let mut pops = [owner(30, GRAIN, 3.0)];
         market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
-        near(held(&firms[0], COIN), 85.0);
-        near(firms[0].budget.wage, 15.0);
+        near(held(&firms[0], COIN), 91.0);
+        near(firms[0].budget.wage, 9.0);
         near(firms[0].budget.dividend, 0.0);
     }
 
     #[test]
     fn two_owners_are_paid_their_fractions() {
-        // Each needs 4 a day, so the wages are 5 and 15. The profit of 14
+        // Each needs 4 a day, so the wages are 3 and 9. The profit of 14
         // pays dividends of 0.35 and 1.05.
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 4, 0.25);
@@ -2199,9 +2189,9 @@ mod pay_should {
         let mut firms = [stocked(100.0, 10.0, 30.0, 10.0, 6.0)];
         let mut pops = [owner(4, GRAIN, 4.0), owner(30, GRAIN, 4.0)];
         market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
-        near(purse(&pops[0], COIN), 5.35);
-        near(purse(&pops[1], COIN), 16.05);
-        near(held(&firms[0], COIN), 78.6);
+        near(purse(&pops[0], COIN), 3.35);
+        near(purse(&pops[1], COIN), 10.05);
+        near(held(&firms[0], COIN), 86.6);
         near(held(&firms[0], TOOL), 10.0);
     }
 
@@ -2246,7 +2236,7 @@ mod pay_should {
 
     #[test]
     fn the_least_durable_tender_is_spent_first() {
-        // Grain decays faster, so the wage of 5 spends it before the coins.
+        // Grain decays faster, so the wage of 3 spends it before the coins.
         let mut factuals = Factuals::new();
         factuals.goods.insert(GRAIN, good(GRAIN, 0.05));
         factuals.goods.insert(COIN, good(COIN, 0.001));
@@ -2260,43 +2250,13 @@ mod pay_should {
             .insert(GRAIN, FirmPRow::new().with_quantity(0.5));
         firm.property
             .insert(COIN, FirmPRow::new().with_quantity(100.0));
-        firm.wage_reserve = 100.0;
         let mut firms = [firm];
         let mut pops = [owner(30, GRAIN, 1.0)];
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(held(&firms[0], GRAIN), 0.0);
-        near(held(&firms[0], COIN), 95.5);
+        near(held(&firms[0], COIN), 97.5);
         near(purse(&pops[0], GRAIN), 0.5);
-        near(purse(&pops[0], COIN), 4.5);
-    }
-
-    #[test]
-    fn the_wage_is_paid_only_from_the_reserve_sales_fill() {
-        // The reserve starts empty. Yesterday sold 30, so a fifth of it, 6,
-        // goes into the reserve and pays 6 of the 15 wage. Profit is
-        // 30 - 10 - 6 = 14, so the dividend is still 1.4.
-        let mut market = priced();
-        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
-        let mut firm = stocked(100.0, 10.0, 30.0, 10.0, 6.0);
-        firm.wage_reserve = 0.0;
-        let mut firms = [firm];
-        let mut pops = [owner(30, GRAIN, 3.0)];
-        market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
-        near(firms[0].budget.wage, 6.0);
-        near(firms[0].budget.dividend, 1.4);
-        near(firms[0].wage_reserve, 0.0);
-        near(held(&firms[0], COIN), 92.6);
-
-        // A day with no sales and no reserve pays no wage.
-        market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
-        near(firms[0].budget.wage, 0.0);
-        near(held(&firms[0], COIN), 92.6);
-
-        // A reserve above the wage keeps what is left.
-        firms[0].wage_reserve = 20.0;
-        market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
-        near(firms[0].budget.wage, 15.0);
-        near(firms[0].wage_reserve, 5.0);
+        near(purse(&pops[0], COIN), 2.5);
     }
 
     #[test]

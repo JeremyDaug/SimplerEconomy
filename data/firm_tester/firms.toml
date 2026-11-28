@@ -4,8 +4,7 @@
 # Several hold equal parts.
 # stock is opening property. Each firm notes the pile that covers its first
 # run. Labor decays at 1, so a larger pile would rot that night. The 2000
-# Duckats are the starter purse. They buy later inputs. The owner wage is
-# paid from sales, not from this purse.
+# Duckats are the starter purse. They pay the owner and buy later inputs.
 
 [[firms]]
 id = 1
