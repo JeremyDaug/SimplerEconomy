@@ -728,7 +728,8 @@ impl Market {
     ///
     /// `factuals` supplies the processes and `market.price_gain` and
     /// `market.price_cap`. A good with volume above 0 is priced by
-    /// [`traded_price`]. A good with volume 0 and a stored value keeps its
+    /// [`traded_price`], and a rise stops at its cost, see [`capped_rise`].
+    /// A good with volume 0 and a stored value keeps its
     /// morning value unless [`raised_idle_price`] lifts it. A good with
     /// posted supply or demand and no value opens at [`opening_price`]. The
     /// principal currency is not moved. A
@@ -760,7 +761,8 @@ impl Market {
                 }
             } else {
                 let morning = self.price(good);
-                Some(traded_price(morning, row.sought, row.offered, gain, cap))
+                let next = traded_price(morning, row.sought, row.offered, gain, cap);
+                Some(capped_rise(morning, next, cost))
             };
             if let Some(amv) = next {
                 priced.push((good, amv));
@@ -1076,6 +1078,29 @@ fn raised_idle_price(morning: f64, cost: Option<f64>) -> Option<f64> {
     } else {
         None
     }
+}
+
+/// # Capped Rise
+///
+/// `next` held to the dearest cost of the good plus its margin, when it rises.
+///
+/// `morning` is the value before this step and `next` the traded value.
+/// `cost` is [`Market::dearest_unit_cost`], or `None` when no method
+/// charges for the good. A rise stops at that cost times
+/// `1 + IDLE_COST_MARGIN`, or at `morning` when `morning` is already above
+/// it, so a cap never lowers a price. A fall and a good with no cost are
+/// left as they are. Returns that value.
+fn capped_rise(morning: f64, next: f64, cost: Option<f64>) -> f64 {
+    debug_assert!(morning.is_finite() && morning > 0.0);
+    debug_assert!(next.is_finite() && next > 0.0);
+    let Some(cost) = cost else {
+        return next;
+    };
+    debug_assert!(cost.is_finite() && cost > 0.0);
+    if next <= morning {
+        return next;
+    }
+    next.min((cost * (1.0 + IDLE_COST_MARGIN)).max(morning))
 }
 
 /// # Traded Price
@@ -1916,6 +1941,37 @@ mod move_prices_should {
         assert_eq!(market.stored_amv(2).unwrap(), 10.0);
         near(market.stored_amv(4).unwrap(), 2.2);
         assert_eq!(market.stored_amv(1).unwrap(), 0.5);
+    }
+
+    #[test]
+    fn a_short_traded_good_stops_rising_at_its_dearest_cost() {
+        // Good 2 costs 2 a unit, so its rise stops at 2.2. Good 4 is already
+        // above that and holds. Good 6 has no method and takes the whole
+        // step. Good 7 has a surplus and falls under its cost.
+        let mut market = Market::new(1);
+        market.set_amv(1, 0.5);
+        market.set_amv(2, 2.18);
+        market.set_amv(4, 3.0);
+        market.set_amv(6, 5.0);
+        market.set_amv(7, 2.0);
+        let short = super::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..super::MarketGood::new() };
+        market.goods.insert(2, short.clone());
+        market.goods.insert(4, short.clone());
+        market.goods.insert(6, short);
+        market.goods.insert(
+            7,
+            super::MarketGood { sought: 1.0, offered: 10.0, volume: 1.0, ..super::MarketGood::new() },
+        );
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
+        factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
+        factuals.processes.insert(3, method(3, vec![input(1, 4.0, false)], 7, 1.0));
+        market.move_prices(&factuals);
+
+        near(market.stored_amv(2).unwrap(), 2.2);
+        near(market.stored_amv(4).unwrap(), 3.0);
+        near(market.stored_amv(6).unwrap(), 5.1);
+        near(market.stored_amv(7).unwrap(), 1.96);
     }
 
     #[test]

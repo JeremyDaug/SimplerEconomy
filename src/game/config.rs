@@ -284,7 +284,7 @@ pub const SOL_CHANGE_SENTIMENT: f64 = 0.25;
 /// A larger share moves more. A content pop moves nothing.
 pub const CONTENTMENT_PULL: f64 = 0.15;
 
-/// How far a no-trade price sits above the dearest method's unit cost.
+/// Share above the dearest method's unit cost where a no-trade price sits and a rising price stops.
 pub const IDLE_COST_MARGIN: f64 = 0.10;
 
 /// Smallest abstract market value a pass writes.
