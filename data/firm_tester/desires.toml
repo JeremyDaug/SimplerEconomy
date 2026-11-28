@@ -60,6 +60,8 @@ efficiency = 1
 good = "beer"
 efficiency = 1.5
 
+# Clothes are kept and wear out at their decay rate. Cotton, thread and
+# fabric are used up.
 [[desires]]
 id = 5
 name = "clothing"
@@ -81,6 +83,7 @@ efficiency = 3
 [[desires.goods]]
 good = "clothes"
 efficiency = 5
+type = "use"
 
 [[desires]]
 id = 6
@@ -111,7 +114,7 @@ scalar = "household"
 good = "hardtack"
 efficiency = 1
 
-# Luxury. Storage is kept. Trinkets and tools are used up.
+# Luxury. Storage and tools are kept. Trinkets are used up.
 # Huts and cabins satisfy more of storage than pots and buckets.
 # Each trinket satisfies the same, and each tool satisfies the same.
 
@@ -176,18 +179,22 @@ scalar = "household"
 [[desires.goods]]
 good = "wood_tools"
 efficiency = 1
+type = "use"
 
 [[desires.goods]]
 good = "iron_tools"
 efficiency = 1
+type = "use"
 
 [[desires.goods]]
 good = "bronze_tools"
 efficiency = 1
+type = "use"
 
 [[desires.goods]]
 good = "blades"
 efficiency = 1
+type = "use"
 
 [[desires.goods]]
 good = "bronze_mirror"
