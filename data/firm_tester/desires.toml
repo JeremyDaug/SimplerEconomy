@@ -192,3 +192,23 @@ efficiency = 1
 [[desires.goods]]
 good = "bronze_mirror"
 efficiency = 1
+
+# Luxury. Adornment is kept, and wears at each good's decay rate. Gold
+# jewelry satisfies twice what bronze jewelry or a mirror does.
+[[desires]]
+id = 11
+name = "adornment"
+decay = 1
+scalar = "household"
+[[desires.goods]]
+good = "jewelry"
+efficiency = 2
+type = "use"
+[[desires.goods]]
+good = "bronze_jewelry"
+efficiency = 1
+type = "use"
+[[desires.goods]]
+good = "bronze_mirror"
+efficiency = 1
+type = "use"
