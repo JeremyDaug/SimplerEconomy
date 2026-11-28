@@ -550,15 +550,17 @@ impl Pop {
     /// Walks the desire tiers with `fill`.
     ///
     /// Basic runs first, and has to be covered before anything else runs.
-    /// Common then fills one level from stock. Luxury then repeats one
-    /// level at a time until a level cannot be finished, and it does not
-    /// wait on common. `market` prices the reserve, see
+    /// Common then fills one level from stock, and has to be covered before
+    /// luxury runs. Luxury then repeats one level at a time until a level
+    /// cannot be finished. `market` prices the reserve, see
     /// [`Self::fill_desire`].
     fn fill_tiers(&mut self, factuals: &Factuals, fill: DesireFill, market: Option<&Market>) {
         if !self.fill_tier(factuals, fill, 0, 1.0, market) {
             return;
         }
-        self.fill_tier(factuals, fill, 1, 1.0, market);
+        if !self.fill_tier(factuals, fill, 1, 1.0, market) {
+            return;
+        }
         let mut level = 1.0;
         while self.tier_len(2) > 0 {
             if !self.fill_tier(factuals, fill, 2, level, market) {
@@ -6654,7 +6656,7 @@ mod consume_should {
     }
 
     #[test]
-    fn an_unmet_common_tier_still_consumes_luxury() {
+    fn an_unmet_common_tier_holds_luxury() {
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(1.0, vec![target(1, 1.0)]));
         pop.desires[1].push(desire(4.0, vec![target(2, 1.0)]));
@@ -6667,8 +6669,8 @@ mod consume_should {
         // Common eats the one unit it holds and is still short.
         near(pop.desires[1][0].satisfaction, 1.0);
         near(row(&pop, 2).quantity, 0.0);
-        near(row(&pop, 3).quantity, 0.0);
-        near(pop.desires[2][0].satisfaction, 4.0);
+        near(row(&pop, 3).quantity, 4.0);
+        near(pop.desires[2][0].satisfaction, 0.0);
     }
 
     #[test]
