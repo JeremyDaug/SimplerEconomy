@@ -7839,10 +7839,10 @@ mod planning_should {
     fn idle_time_goes_to_subsistence() {
         let mut pop = worker();
         pop.planning(&world(&[]), None);
-        // Each hold rises to the cushion. The other 9 of the grant is subsistence.
-        near(pop.held_desire_time, 0.5);
-        near(pop.held_transport_time, 0.5);
-        near(pop.subsistence_rate, 0.9);
+        // Each hold rises to the cushion. The other 9.8 of the grant is subsistence.
+        near(pop.held_desire_time, 0.1);
+        near(pop.held_transport_time, 0.1);
+        near(pop.subsistence_rate, 0.98);
         assert_eq!(pop.job.lines[0].target, Some(0.0));
         assert_eq!(pop.job.lines[1].target, Some(0.0));
     }
@@ -7859,9 +7859,9 @@ mod planning_should {
         assert_eq!(pop.time_consumed, 4.0);
         assert_eq!(pop.property[&TIME].consumed, 0.0);
         pop.planning(&world(&[]), None);
-        near(pop.held_desire_time, 4.5);
-        near(pop.held_transport_time, 0.5);
-        near(pop.subsistence_rate, 0.5);
+        near(pop.held_desire_time, 4.1);
+        near(pop.held_transport_time, 0.1);
+        near(pop.subsistence_rate, 0.58);
     }
 
     #[test]
@@ -7869,14 +7869,14 @@ mod planning_should {
         let mut pop = worker();
         pop.transport_spent = 3.5;
         pop.planning(&world(&[]), None);
-        near(pop.held_transport_time, 4.0);
-        near(pop.held_desire_time, 0.5);
-        near(pop.subsistence_rate, 0.55);
+        near(pop.held_transport_time, 3.6);
+        near(pop.held_desire_time, 0.1);
+        near(pop.subsistence_rate, 0.63);
 
         pop.transport_spent = 0.0;
         pop.planning(&world(&[]), None);
         near(pop.held_transport_time, 3.5);
-        near(pop.subsistence_rate, 0.6);
+        near(pop.subsistence_rate, 0.64);
     }
 
     #[test]
@@ -7885,22 +7885,22 @@ mod planning_should {
         pop.transport_spent = 2.0;
         pop.transport_purchased = 2.0;
         pop.planning(&world(&[]), None);
-        near(pop.held_transport_time, 0.5);
-        near(pop.subsistence_rate, 0.9);
+        near(pop.held_transport_time, 0.1);
+        near(pop.subsistence_rate, 0.98);
     }
 
     #[test]
     fn a_held_line_stays_on_the_step() {
         let mut pop = worker();
         pop.desires[0].push(desire(6.0, 1));
-        // 0.52 sits between no time and one step. A hold returns it to the step.
-        pop.job.lines[0] = JobLine::new(1, Some(0.52), vec![]);
+        // 0.104 sits just past one step. A hold returns it to the step.
+        pop.job.lines[0] = JobLine::new(1, Some(0.104), vec![]);
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
         let market = band(&[1]);
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 0.5);
-        near(pop.subsistence_rate, 0.85);
+        near(pop.job.lines[0].target.unwrap(), 0.1);
+        near(pop.subsistence_rate, 0.97);
     }
 
     #[test]
@@ -7927,7 +7927,7 @@ mod planning_should {
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
         let market = band(&[1]);
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 0.5);
+        near(pop.job.lines[0].target.unwrap(), 0.1);
         assert_eq!(pop.line_votes[0].direction, 1);
     }
 
@@ -7949,7 +7949,7 @@ mod planning_should {
         let mut market = Market::new(1);
         market.goods.insert(1, MarketGood::new().with_salability(0.2));
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 3.5);
+        near(pop.job.lines[0].target.unwrap(), 3.9);
         assert_eq!(pop.line_votes[0].direction, -1);
     }
 
@@ -7980,7 +7980,7 @@ mod planning_should {
         let mut market = Market::new(1);
         market.goods.insert(1, MarketGood::new().with_salability(1.0));
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 0.5);
+        near(pop.job.lines[0].target.unwrap(), 0.1);
     }
 
     #[test]
@@ -7997,7 +7997,7 @@ mod planning_should {
         pop.planning(&factuals, Some(&market));
         near(pop.job.lines[0].target.unwrap(), 4.0);
         near(pop.job.lines[1].target.unwrap(), 4.0);
-        near(pop.subsistence_rate, 0.1);
+        near(pop.subsistence_rate, 0.18);
     }
 
     #[test]
@@ -8005,7 +8005,7 @@ mod planning_should {
         let mut pop = worker();
         pop.time_consumed = 9.0;
         pop.desires[0].push(desire(6.0, 1));
-        // Two steps, and profit is the only vote, so the line holds.
+        // Ten steps, and profit is the only vote, so the line holds.
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
