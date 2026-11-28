@@ -293,6 +293,9 @@ pub const CONTENTMENT_PULL: f64 = 0.15;
 /// Share above the dearest method's unit cost where an opening price sits and a rising price stops.
 pub const COST_MARGIN: f64 = 0.10;
 
+/// Largest daily fall of a good that was offered and did not trade.
+pub const UNSOLD_FALL: f64 = 0.005;
+
 /// Smallest abstract market value a pass writes.
 pub const MIN_PRICE: f64 = 0.001;
 
@@ -519,7 +522,8 @@ impl PopConfig {
 /// `amv_epsilon` is the half-width of the stored-AMV dead zone.
 /// `price_gain` and `price_cap` scale the daily surplus and shortage step.
 /// `cost_margin` is the share above a good's cost where a price opens and a
-/// rise stops.
+/// rise stops. `unsold_fall` is the largest daily fall of a good that was
+/// offered and did not trade.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MarketConfig {
@@ -543,14 +547,19 @@ pub struct MarketConfig {
     ///
     /// The default is 0.10. At 0 a price opens at cost and rises no higher.
     pub cost_margin: f64,
+    /// Largest daily fall of a good that was offered and did not trade. Must be from 0 to 1.
+    ///
+    /// The default is 0.005, a quarter of the largest daily rise. A larger
+    /// share lets a glut collapse a price faster. At 0 an unsold price holds.
+    pub unsold_fall: f64,
 }
 
 impl Default for MarketConfig {
     /// # Default
     ///
     /// The AMV dead zone is `1e-9`. Salability starts at one. Price
-    /// gain is 0.10, the price cap is 0.20 and the cost margin is
-    /// [`COST_MARGIN`].
+    /// gain is 0.10, the price cap is 0.20, the cost margin is
+    /// [`COST_MARGIN`] and the unsold fall is [`UNSOLD_FALL`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -558,6 +567,7 @@ impl Default for MarketConfig {
             price_gain: 0.10,
             price_cap: 0.20,
             cost_margin: COST_MARGIN,
+            unsold_fall: UNSOLD_FALL,
         }
     }
 }
@@ -568,7 +578,8 @@ impl MarketConfig {
     /// Appends a problem when `amv_epsilon` is not finite or not above 0,
     /// when `salability_default` is outside 0 to 1, when `price_gain` is not
     /// above 0, when `price_cap` is not above 0 and at most 1, or when
-    /// `cost_margin` is not finite or is below 0.
+    /// `cost_margin` is not finite or is below 0, or when `unsold_fall` is
+    /// outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -579,6 +590,7 @@ impl MarketConfig {
         above(problems, "market.price_gain", self.price_gain, 0.0);
         above(problems, "market.price_cap", self.price_cap, 0.0);
         at_least(problems, "market.cost_margin", self.cost_margin, 0.0);
+        unit_share(problems, "market.unsold_fall", self.unsold_fall);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -925,6 +937,19 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.market.cost_margin = 0.0;
         cfg.validate().expect("no margin");
+    }
+
+    #[test]
+    fn unsold_fall_must_be_a_unit_share() {
+        let mut cfg = GameConfig::default();
+        cfg.market.unsold_fall = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("market.unsold_fall"), "{msg}");
+        assert!(msg.contains("must be from 0 to 1"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.unsold_fall = 0.0;
+        cfg.validate().expect("no fall");
     }
 
     #[test]
