@@ -49,7 +49,8 @@
 //! units of that good exchanged today. Consumption is the units consumed
 //! today, by processes and by desires. Salability is that good's share, or
 //! the config default when the market has no row. `amv` is the abstract
-//! market value of one unit, in the market's principal currency. A value
+//! market value of one unit, in the market's principal currency, with four
+//! significant digits under 1. A value
 //! carries `+` when it rose since yesterday, `-` when it fell, and `=` when
 //! it held. A good with no stored value prints `-`. The first stored
 //! value has no mark. Time and skills are left out.
@@ -1445,9 +1446,28 @@ fn price_text(price: Option<f64>, prior: Option<f64>) -> String {
         return "-".to_string();
     };
     match prior {
-        Some(earlier) => format!("{} {}", qty_text(price), price_mark(price, earlier)),
-        None => qty_text(price),
+        Some(earlier) => format!("{} {}", price_digits(price), price_mark(price, earlier)),
+        None => price_digits(price),
     }
+}
+
+/// # Price Digits
+///
+/// `price` with four significant digits.
+///
+/// A price at or above 1 prints through [`qty_text`]. A smaller price prints
+/// with enough decimals to keep four significant digits, so a price near the
+/// 0.001 floor shows a 2% step. Trailing zeros are dropped. Returns that
+/// text.
+fn price_digits(price: f64) -> String {
+    if !price.is_finite() || price >= 1.0 || price <= 0.0 {
+        return qty_text(price);
+    }
+    let places = (3.0 - price.log10().floor()) as usize;
+    format!("{price:.places$}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
 }
 
 /// # Price Mark
