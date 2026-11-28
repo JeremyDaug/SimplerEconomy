@@ -20,6 +20,11 @@
 # wood tool and yields 20 fabric. The cottage chain spends 4 cotton and 5
 # time to make 2 clothes. The Clothes Mill spends 4 cotton, 1 millhand
 # labor, and 1 wood tool and yields 20 clothes.
+#
+# The Tool Shop is industrial. It spends 1 millhand labor and 2 wood, with
+# one wood tool used and returned, and yields 10 wood tools. Every firm
+# holds a wood tool as capital, and tools decay, so the firms need a steady
+# supply. Make wood_tools spends 8 time and 1 wood for 1 tool.
 
 [[processes]]
 id = 47
@@ -108,4 +113,17 @@ inputs = [
 ]
 outputs = [
     { good = 41, amount = 20.0 },
+]
+
+[[processes]]
+id = 54
+name = "tool shop"
+tags = ["industrial"]
+inputs = [
+    { good = 48, amount = 1.0 },
+    { good = 7, amount = 2.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 9, amount = 10.0 },
 ]
