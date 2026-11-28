@@ -20,6 +20,11 @@
 # Granary. None of those owners has a craft. A pop buys the goods its own
 # craft does not make. Every pop but the seven owners holds ten households.
 # An owner is one household, so its wage stays small next to its firm.
+# Every craft pop that has one line gets a second, make duckats, so its
+# time has a paid alternative and a glutted craft can give time to it. Pops
+# 38 to 43 sell farmhand or millhand labor and mint on their second line,
+# so they earn and buy. Minting stands in for wage work until firms hire
+# more than a few hands.
 
 [[pops]]
 id = 1
@@ -29,6 +34,10 @@ households = 10
 
 [[pops.lines]]
 process = "make bread"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -41,6 +50,10 @@ households = 10
 process = "make cabins"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 3
 species = "human"
@@ -49,6 +62,10 @@ households = 10
 
 [[pops.lines]]
 process = "make water"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -61,6 +78,10 @@ households = 10
 process = "make coal"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 5
 species = "human"
@@ -69,6 +90,10 @@ households = 10
 
 [[pops.lines]]
 process = "make beer"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -96,6 +121,10 @@ households = 10
 process = "make huts"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 8
 species = "human"
@@ -104,6 +133,10 @@ households = 10
 
 [[pops.lines]]
 process = "make cotton"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -116,6 +149,10 @@ households = 10
 process = "make thread"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 10
 species = "human"
@@ -124,6 +161,10 @@ households = 10
 
 [[pops.lines]]
 process = "make fabric"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -161,6 +202,10 @@ households = 10
 process = "make wood"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 14
 species = "human"
@@ -169,6 +214,10 @@ households = 10
 
 [[pops.lines]]
 process = "make clay"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -181,6 +230,10 @@ households = 10
 process = "make pots"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 16
 species = "human"
@@ -189,6 +242,10 @@ households = 10
 
 [[pops.lines]]
 process = "make buckets"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -201,6 +258,10 @@ households = 10
 process = "make iron"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 18
 species = "human"
@@ -209,6 +270,10 @@ households = 10
 
 [[pops.lines]]
 process = "make copper"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -221,6 +286,10 @@ households = 10
 process = "make tin"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 20
 species = "human"
@@ -229,6 +298,10 @@ households = 10
 
 [[pops.lines]]
 process = "make bronze"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -241,6 +314,10 @@ households = 10
 process = "make gold"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 22
 species = "human"
@@ -249,6 +326,10 @@ households = 10
 
 [[pops.lines]]
 process = "make gold_token"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -261,6 +342,10 @@ households = 10
 process = "make wood_tools"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 24
 species = "human"
@@ -269,6 +354,10 @@ households = 10
 
 [[pops.lines]]
 process = "make iron_tools"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -281,6 +370,10 @@ households = 10
 process = "make bronze_tools"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 26
 species = "human"
@@ -289,6 +382,10 @@ households = 10
 
 [[pops.lines]]
 process = "make blades"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -301,6 +398,10 @@ households = 10
 process = "make bronze_mirror"
 target = 0
 
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
 [[pops]]
 id = 28
 species = "human"
@@ -309,6 +410,10 @@ households = 10
 
 [[pops.lines]]
 process = "make cargo"
+target = 0
+
+[[pops.lines]]
+process = "make duckats"
 target = 0
 
 [[pops]]
@@ -321,6 +426,10 @@ households = 10
 process = "farmhand labor"
 target = 0
 inputs = ["farming"]
+
+[[pops.lines]]
+process = "make duckats"
+target = 0
 
 [[pops]]
 id = 30
@@ -367,3 +476,93 @@ culture = "village"
 id = 37
 species = "human"
 culture = "village"
+
+[[pops]]
+id = 38
+species = "human"
+culture = "village"
+households = 10
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 0
+inputs = ["farming"]
+
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
+[[pops]]
+id = 39
+species = "human"
+culture = "village"
+households = 10
+
+[[pops.lines]]
+process = "millhand labor"
+target = 0
+inputs = ["clothworking"]
+
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
+[[pops]]
+id = 40
+species = "human"
+culture = "village"
+households = 10
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 0
+inputs = ["farming"]
+
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
+[[pops]]
+id = 41
+species = "human"
+culture = "village"
+households = 10
+
+[[pops.lines]]
+process = "millhand labor"
+target = 0
+inputs = ["clothworking"]
+
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
+[[pops]]
+id = 42
+species = "human"
+culture = "village"
+households = 10
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 0
+inputs = ["farming"]
+
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
+[[pops]]
+id = 43
+species = "human"
+culture = "village"
+households = 10
+
+[[pops.lines]]
+process = "millhand labor"
+target = 0
+inputs = ["clothworking"]
+
+[[pops.lines]]
+process = "make duckats"
+target = 0

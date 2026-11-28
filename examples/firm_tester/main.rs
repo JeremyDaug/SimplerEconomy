@@ -2,7 +2,8 @@
 //! millhand labor, the cotton farm, the thread mill, the fabric mill, the
 //! clothes mill, the tool shop, and the granary. The grain pop and one
 //! other pop sell farmhand labor. The clothes pop and one other pop sell
-//! millhand labor.
+//! millhand labor. Pops 38 to 43 sell that labor too. Every pop with one
+//! craft mints Duckats on a second line.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
