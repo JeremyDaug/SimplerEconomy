@@ -287,8 +287,8 @@ pub const SOL_CHANGE_SENTIMENT: f64 = 0.25;
 /// A larger share moves more. A content pop moves nothing.
 pub const CONTENTMENT_PULL: f64 = 0.15;
 
-/// Share above the dearest method's unit cost where a no-trade price sits and a rising price stops.
-pub const IDLE_COST_MARGIN: f64 = 0.10;
+/// Share above the dearest method's unit cost where an opening price sits and a rising price stops.
+pub const COST_MARGIN: f64 = 0.10;
 
 /// Smallest abstract market value a pass writes.
 pub const MIN_PRICE: f64 = 0.001;
@@ -505,6 +505,8 @@ impl PopConfig {
 /// `salability_default` is the salability of a good with no record.
 /// `amv_epsilon` is the half-width of the stored-AMV dead zone.
 /// `price_gain` and `price_cap` scale the daily surplus and shortage step.
+/// `cost_margin` is the share above a good's cost where a price opens and a
+/// rise stops.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MarketConfig {
@@ -523,19 +525,26 @@ pub struct MarketConfig {
     ///
     /// The design example is 0.20. The day's ratio is already within 1.
     pub price_cap: f64,
+    /// Share above a good's dearest unit cost where its opening price sits and
+    /// a rising price stops. Must be `>= 0`.
+    ///
+    /// The default is 0.10. At 0 a price opens at cost and rises no higher.
+    pub cost_margin: f64,
 }
 
 impl Default for MarketConfig {
     /// # Default
     ///
     /// The AMV dead zone is `1e-9`. Salability starts at one. Price
-    /// gain is 0.10 and the price cap is 0.20.
+    /// gain is 0.10, the price cap is 0.20 and the cost margin is
+    /// [`COST_MARGIN`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
             salability_default: 1.0,
             price_gain: 0.10,
             price_cap: 0.20,
+            cost_margin: COST_MARGIN,
         }
     }
 }
@@ -545,7 +554,8 @@ impl MarketConfig {
     ///
     /// Appends a problem when `amv_epsilon` is not finite or not above 0,
     /// when `salability_default` is outside 0 to 1, when `price_gain` is not
-    /// above 0, or when `price_cap` is not above 0 and at most 1.
+    /// above 0, when `price_cap` is not above 0 and at most 1, or when
+    /// `cost_margin` is not finite or is below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -555,6 +565,7 @@ impl MarketConfig {
         );
         above(problems, "market.price_gain", self.price_gain, 0.0);
         above(problems, "market.price_cap", self.price_cap, 0.0);
+        at_least(problems, "market.cost_margin", self.cost_margin, 0.0);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -888,6 +899,19 @@ mod config_should {
         cfg.market.price_gain = 0.05;
         cfg.market.price_cap = 1.0;
         cfg.validate().expect("band ends");
+    }
+
+    #[test]
+    fn cost_margin_must_be_at_least_zero() {
+        let mut cfg = GameConfig::default();
+        cfg.market.cost_margin = -0.1;
+        let msg = message(cfg);
+        assert!(msg.contains("market.cost_margin"), "{msg}");
+        assert!(msg.contains("must be >= 0"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.cost_margin = 0.0;
+        cfg.validate().expect("no margin");
     }
 
     #[test]

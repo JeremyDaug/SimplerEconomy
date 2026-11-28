@@ -28,6 +28,7 @@
 # salability_default = 1.0
 # price_gain = 0.10
 # price_cap = 0.20
+# cost_margin = 0.10
 
 # [labor]
 # time_per_labor = 16.0
