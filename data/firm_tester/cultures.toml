@@ -28,6 +28,13 @@ priority = 2
 amount = 5
 
 [[cultures.desires]]
+id = 7
+desire = "provisions"
+tier = 1
+priority = 3
+amount = 1
+
+[[cultures.desires]]
 id = 4
 desire = "storage"
 tier = 2

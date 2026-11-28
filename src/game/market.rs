@@ -1285,7 +1285,7 @@ mod orders_should {
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
     use crate::game::factuals::Factuals;
     use crate::game::firm::{Firm, FirmPRow, ProductionLine};
-    use crate::game::good::Good;
+    use crate::game::good::{Good, GoodTag};
     use crate::game::pop::{Pop, ShopBook};
     use crate::game::pop_property::PopPRow;
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
@@ -1499,6 +1499,82 @@ mod orders_should {
         near(firms[0].property[&OUTPUT].quantity, 8.0);
         near(firms[0].property[&OUTPUT].produced, 8.0);
         near(firms[0].property[&OUTPUT].fresh, 8.0);
+    }
+
+    /// # Haul Market
+    ///
+    /// A firm that needs 20 of a cheap, heavy input bought on the coin grid.
+    ///
+    /// Grain is the weightless tender. The input weighs 1 and costs 0.1.
+    /// Cargo covers 1 bulk a unit and costs 0.1. The seller holds 30 of the
+    /// input and `cargo` cargo. The firm holds 100 grain. Returns the
+    /// factuals, market, seller, and firm.
+    fn haul_market(cargo: f64) -> (Factuals, Market, Pop, Firm) {
+        const INPUT: usize = 4;
+        const OUTPUT: usize = 5;
+        const CARGO: usize = 6;
+        let mut factuals = Factuals::new();
+        let mut coin = plain(GRAIN);
+        coin.mass = 0.0;
+        factuals.goods.insert(GRAIN, coin);
+        let mut input = plain(INPUT);
+        input.tags.insert(GoodTag::Money);
+        factuals.goods.insert(INPUT, input);
+        factuals.goods.insert(OUTPUT, plain(OUTPUT));
+        let mut haul = plain(CARGO);
+        haul.mass = 0.0;
+        haul.decay_rate = 1.0;
+        haul.tags.insert(GoodTag::Transport(1.0));
+        factuals.goods.insert(CARGO, haul);
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(INPUT, 20.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(OUTPUT, 5.0, false)),
+        );
+        let mut market = Market::new(1);
+        market.currencies.push(GRAIN);
+        market.set_amv(INPUT, 0.1);
+        market.set_amv(CARGO, 0.1);
+        let mut seller = Pop::new(2);
+        seller.property.insert(INPUT, PopPRow::new(30.0));
+        if cargo > 0.0 {
+            seller.property.insert(CARGO, PopPRow::new(cargo));
+        }
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(100.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(1.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        (factuals, market, seller, firm)
+    }
+
+    #[test]
+    fn a_firm_buys_transport_to_haul_a_cheap_input_on_the_coin_grid() {
+        // One coin-grid step of the input bills under a coin step, so the
+        // haul, not the purse, is what stops the first meeting.
+        let (factuals, mut market, seller, firm) = haul_market(30.0);
+        let mut pops = [seller];
+        let mut firms = [firm];
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        assert!(firms[0].property[&4].quantity + 1e-9 >= 20.0, "{}", firms[0].property[&4].quantity);
+        assert!(market.goods[&6].volume > 0.0);
+    }
+
+    #[test]
+    fn a_firm_short_of_haul_seeks_transport_nobody_offers() {
+        let (factuals, mut market, seller, firm) = haul_market(0.0);
+        let mut pops = [seller];
+        let mut firms = [firm];
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        assert!(market.goods[&6].sought > 0.0);
+        assert_eq!(market.goods[&6].offered, 0.0);
     }
 
     #[test]

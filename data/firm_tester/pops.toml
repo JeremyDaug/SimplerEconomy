@@ -16,10 +16,10 @@
 # only millhand labor and may draw clothworking skill. One pop owns
 # Agribusiness and has no craft. One pop owns the Clothes Mill and has no
 # craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
-# owns the Fabric Mill. None of those owners has a craft. A pop buys the
-# goods its own craft does not make. Every pop but the five owners holds ten
-# households. An owner is one household, so its wage stays small next to its
-# firm.
+# owns the Fabric Mill. One pop owns the Tool Shop, and one owns the
+# Granary. None of those owners has a craft. A pop buys the goods its own
+# craft does not make. Every pop but the seven owners holds ten households.
+# An owner is one household, so its wage stays small next to its firm.
 
 [[pops]]
 id = 1
@@ -355,5 +355,15 @@ culture = "village"
 
 [[pops]]
 id = 35
+species = "human"
+culture = "village"
+
+[[pops]]
+id = 36
+species = "human"
+culture = "village"
+
+[[pops]]
+id = 37
 species = "human"
 culture = "village"

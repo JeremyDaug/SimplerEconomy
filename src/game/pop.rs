@@ -1911,8 +1911,8 @@ impl Pop {
     /// number of steps of this grant first. A positive answer steps up one
     /// whole step when the grant still has one. A negative answer steps down
     /// one whole step. Zero holds that step. A line never takes a fraction of
-    /// a step. Then each craft line's sales window, see [`judge_craft`], can
-    /// override that answer. Labor lines are not judged on sales: a window that sold too little cuts the line
+    /// a step. Then each line's sales window, see [`judge_craft`], can
+    /// override that answer, for crafts and labor alike. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
     /// barred it. The freed time goes to subsistence. A cut can take a line
@@ -1976,8 +1976,7 @@ impl Pop {
             self.line_votes[index] = votes;
             // Whole steps of this grant, so a hold cannot drift off the increment.
             let steps = time_steps(line_time(line.target, time_per), step);
-            // Labor is sold to firms a run at a time, so only crafts are judged on sales.
-            let output = process.outputs.first().filter(|_| !process.is_labor());
+            let output = process.outputs.first();
             let made = line.completed * output.map_or(0.0, |output| output.amount);
             let (sold, held) = output
                 .and_then(|output| self.property.get(&output.good))
@@ -2902,7 +2901,9 @@ fn pay_from_firm(
 ///
 /// Offered transport goods are taken most cover per price first. A lower
 /// good id breaks a tie. Time and any other good that cannot be bought are
-/// left out. Returns whether any cover was added.
+/// left out. Cover still missing after that is noted as sought on the
+/// transport good from [`best_transport`], so its makers see a shortage
+/// even when nobody offers it. Returns whether any cover was added.
 fn buy_transport_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, gap: f64,
 ) -> bool {
@@ -2942,7 +2943,42 @@ fn buy_transport_for_firm(
             break;
         }
     }
+    if left > 1e-9 && gained <= 1e-9 {
+        if let Some(good) = best_transport(market, factuals) {
+            let efficiency = factuals.get_good(good).map_or(1.0, |spec| spec.transport_efficiency());
+            ctx.book.note_sought(good, (left + TRANSACTION_COST) / efficiency);
+        }
+    }
     gained > 1e-9
+}
+
+/// # Best Transport
+///
+/// The transport good with the most cover per price in `factuals`.
+///
+/// `market` prices the goods. Time, a good that cannot be bought, and a
+/// good whose price or efficiency is not positive are left out. A lower
+/// good id breaks a tie. Returns that good, or `None` when there is none.
+fn best_transport(market: &Market, factuals: &Factuals) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    let mut ids: Vec<usize> = factuals.goods.keys().copied().collect();
+    ids.sort_unstable();
+    for good in ids {
+        let spec = &factuals.goods[&good];
+        if good == TIME || !spec.is_transport() || !spec.is_buyable() {
+            continue;
+        }
+        let efficiency = spec.transport_efficiency();
+        let price = market.price(good);
+        if !(efficiency.is_finite() && efficiency > 0.0 && price.is_finite() && price > 0.0) {
+            continue;
+        }
+        let score = efficiency / price;
+        if best.is_none_or(|(_, top)| score > top) {
+            best = Some((good, score));
+        }
+    }
+    best.map(|(good, _)| good)
 }
 
 /// # Spend Transport Firm
@@ -3770,7 +3806,9 @@ impl Quote<'_> {
     /// the meeting plus bulk of the units and of the tender that pays for
     /// them. Buying transport itself costs only that flat fee, and the units
     /// being bought count toward it. A quantity whose goods bill truncates to
-    /// 0 buys nothing. A next step the purse cannot pay is [`Halt::Purse`].
+    /// 0 buys nothing, so the haul is first tried on the smallest quantity
+    /// whose bill is at least one [`CURRENCY_STEP`]. A next step the purse
+    /// cannot pay is [`Halt::Purse`].
     /// A next step the haul cannot move is [`Halt::Transport`]. Returns that
     /// meeting.
     fn meeting(&self, limit: f64) -> Meeting {
@@ -3802,7 +3840,8 @@ impl Quote<'_> {
             }
             return Meeting::Halt(Halt::Purse);
         }
-        let one = grid_down(step, step);
+        // The smallest quantity whose bill is at least one coin step.
+        let one = grid_up(CURRENCY_STEP / self.price, step).max(step).min(cap);
         if let Err(halt) = self.priced(one) {
             // A goods bill that truncates to nothing is not a failed purse.
             if grid_down(one * self.price, CURRENCY_STEP) <= 0.0 {
@@ -7998,6 +8037,25 @@ mod planning_should {
         near(pop.job.lines[0].target.unwrap(), 4.0);
         near(pop.job.lines[1].target.unwrap(), 4.0);
         near(pop.subsistence_rate, 0.18);
+    }
+
+    #[test]
+    fn a_labor_line_that_does_not_sell_is_cut() {
+        let mut pop = worker();
+        // Eight steps of labor, and none of it sold over the window.
+        pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        pop.job.lines[1].completed = 4.0;
+        pop.craft_window[1] = vec![(4.0, 0.0), (4.0, 0.0)];
+        let mut factuals = world(&[(TIME, 0.0), (5, 1.0)]);
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 1.0);
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, labor);
+        let market = band(&[5]);
+        pop.planning(&factuals, Some(&market));
+        // Half the steps go, and the line is held down.
+        near(pop.job.lines[1].target.unwrap(), 2.0);
+        assert!(pop.craft_held[1]);
+        assert!(pop.craft_window[1].is_empty());
     }
 
     #[test]
