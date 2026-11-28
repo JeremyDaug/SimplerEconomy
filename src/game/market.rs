@@ -731,10 +731,12 @@ impl Market {
     /// Moves one abstract value per good.
     ///
     /// `factuals` supplies the processes and `market.price_gain`,
-    /// `market.price_cap` and `market.cost_margin`. A good with volume above 0, or with a stored value
-    /// and more sought than offered, is priced by [`traded_price`], and a
-    /// rise stops at its cost, see [`capped_rise`]. A good with a stored
-    /// value and none of that keeps its morning value. A good with volume 0,
+    /// `market.price_cap`, `market.cost_margin` and `market.unsold_fall`. A
+    /// good with volume above 0, or with a stored value and more sought than
+    /// offered, is priced by [`traded_price`], and a rise stops at its cost,
+    /// see [`capped_rise`]. A good with a stored value, volume 0 and more
+    /// offered than sought is priced by [`unsold_price`]. Any other good with
+    /// a stored value keeps its morning value. A good with volume 0,
     /// posted supply or demand and no value opens at [`opening_price`]. The
     /// principal currency is not moved. A value this pass writes is at least
     /// [`MIN_PRICE`]. Every value is read before any is written, so one
@@ -743,6 +745,7 @@ impl Market {
         let gain = factuals.config.market.price_gain;
         let cap = factuals.config.market.price_cap;
         let margin = factuals.config.market.cost_margin;
+        let fall = factuals.config.market.unsold_fall;
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let mut priced = Vec::new();
@@ -757,13 +760,15 @@ impl Market {
             debug_assert!(row.offered.is_finite() && row.offered >= 0.0);
             debug_assert!(row.volume.is_finite() && row.volume >= 0.0);
             let cost = self.dearest_unit_cost(factuals, good);
-            // A good nobody sold only rises, and only while it is short.
+            // A good nobody sold rises while it is short and falls slowly while it is offered.
             let next = if row.volume == 0.0 && self.stored_amv(good).is_none() {
                 row.is_active().then(|| opening_price(cost, self.time_price, margin))
             } else {
                 let morning = self.price(good);
                 let next = if row.volume > 0.0 || row.sought > row.offered {
                     traded_price(morning, row.sought, row.offered, gain, cap)
+                } else if row.offered > row.sought {
+                    unsold_price(morning, row.sought, row.offered, fall)
                 } else {
                     morning
                 };
@@ -1058,6 +1063,23 @@ fn time_cost(
     }
     visiting.pop();
     dearest
+}
+
+/// # Unsold Price
+///
+/// The next abstract value of a good that was offered and did not trade.
+///
+/// `price` is the abstract value before this step. `sought` and `offered`
+/// are the good's own ledger, with `offered` above `sought`. `fall` is
+/// `market.unsold_fall`. The value is multiplied by
+/// `1 - fall * (offered - sought) / offered`, so it falls by at most `fall`.
+/// Returns that value.
+fn unsold_price(price: f64, sought: f64, offered: f64, fall: f64) -> f64 {
+    debug_assert!(price.is_finite() && price > 0.0);
+    debug_assert!(sought.is_finite() && sought >= 0.0);
+    debug_assert!(offered.is_finite() && offered > sought);
+    debug_assert!(fall.is_finite() && (0.0..=1.0).contains(&fall));
+    price * (1.0 - fall * (offered - sought) / offered)
 }
 
 /// # Capped Rise
@@ -1908,24 +1930,19 @@ mod move_prices_should {
     fn a_good_nobody_sold_rises_one_step_while_short() {
         // Good 2 costs 2 a unit and is short, so it takes one step, not the
         // cost. Good 4 is short and one step from its cap of 2.2. Good 6 is
-        // short and already above its cap. Good 8 has no demand, and good 9
-        // has only supply, so both hold.
+        // short and already above its cap. Good 8 has no supply or demand and
+        // holds.
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
         market.set_amv(2, 0.5);
         market.set_amv(4, 2.19);
         market.set_amv(6, 3.0);
         market.set_amv(8, 1.0);
-        market.set_amv(9, 1.0);
         let short = super::MarketGood { sought: 5.0, offered: 0.0, ..super::MarketGood::new() };
         market.goods.insert(2, short.clone());
         market.goods.insert(4, short.clone());
         market.goods.insert(6, short);
         market.goods.insert(8, super::MarketGood::new());
-        market.goods.insert(
-            9,
-            super::MarketGood { sought: 0.0, offered: 5.0, ..super::MarketGood::new() },
-        );
         let mut factuals = Factuals::new();
         for (id, good) in [(1, 2), (2, 4), (3, 6)] {
             factuals.processes.insert(id, method(id, vec![input(1, 4.0, false)], good, 1.0));
@@ -1936,7 +1953,34 @@ mod move_prices_should {
         near(market.stored_amv(4).unwrap(), 2.2);
         assert_eq!(market.stored_amv(6).unwrap(), 3.0);
         assert_eq!(market.stored_amv(8).unwrap(), 1.0);
-        assert_eq!(market.stored_amv(9).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_good_offered_and_not_sought_falls_by_the_unsold_fall() {
+        // Good 2 is offered with no demand, so it falls the whole 0.5%.
+        // Good 3 has a quarter of its supply sought, so it falls
+        // three quarters of that. Good 4 is sought more than offered and
+        // rises instead. Good 5 holds when the unsold fall is 0.
+        let mut market = Market::new(1);
+        for good in [2, 3, 4, 5] {
+            market.set_amv(good, 1.0);
+        }
+        let row = |sought, offered| super::MarketGood { sought, offered, ..super::MarketGood::new() };
+        market.goods.insert(2, row(0.0, 8.0));
+        market.goods.insert(3, row(2.0, 8.0));
+        market.goods.insert(4, row(8.0, 2.0));
+        let mut factuals = Factuals::new();
+        market.move_prices(&factuals);
+        near(market.stored_amv(2).unwrap(), 0.995);
+        near(market.stored_amv(3).unwrap(), 1.0 - 0.005 * 0.75);
+        near(market.stored_amv(4).unwrap(), 1.02);
+
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(5, row(0.0, 8.0));
+        factuals.config.market.unsold_fall = 0.0;
+        market.move_prices(&factuals);
+        assert_eq!(market.stored_amv(5).unwrap(), 1.0);
     }
 
     #[test]
@@ -2079,9 +2123,9 @@ mod move_prices_should {
         assert!(market.stored_amv(4).is_none());
         assert!(market.stored_amv(0).is_none());
 
-        // The opened value stays once it is the dearest cost plus the margin.
+        // An offered good nobody bought then falls by the unsold step.
         market.move_prices(&factuals);
-        near(market.stored_amv(6).unwrap(), 0.55);
+        near(market.stored_amv(6).unwrap(), 0.55 * 0.995);
     }
 
     #[test]
