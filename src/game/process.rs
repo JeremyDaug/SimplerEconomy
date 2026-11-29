@@ -639,6 +639,39 @@ impl Process {
     }
 }
 
+/// Share of a held stack that a run's removal may pass it by, from float
+/// rounding, before [`fit_removal`] stops trimming it.
+pub const FIT_TOLERANCE: f64 = 1e-9;
+
+/// # Fit Removal
+///
+/// Trims a run's removal of one good to the stack it came from.
+///
+/// `spent` and `used` are the gross units a [`ProcessResult`] takes and
+/// `held` is the stack's quantity. A run computes its take from the stack,
+/// so float rounding can leave the take a few ulps above it. When the
+/// total passes `held` by no more than [`FIT_TOLERANCE`] of `held` (or of
+/// 1, whichever is larger), the take is cut to `held`. A take that is all
+/// spent or all used becomes exactly `held`. A take of both scales `used`
+/// down by the overshoot and leaves `spent` the rest of `held`. A larger
+/// excess is a real overdraw and is left for the caller to catch. Returns
+/// the spent and used units.
+pub(crate) fn fit_removal(spent: f64, used: f64, held: f64) -> (f64, f64) {
+    let removed = spent + used;
+    let excess = removed - held;
+    if excess <= 0.0 || held < 0.0 || excess > FIT_TOLERANCE * held.max(1.0) {
+        return (spent, used);
+    }
+    if used == 0.0 {
+        return (held, 0.0);
+    }
+    if spent == 0.0 {
+        return (0.0, held);
+    }
+    let used = used * held / removed;
+    ((held - used).max(0.0), used)
+}
+
 /// # Process Result
 ///
 /// A helper to return the results of doing a process.
@@ -2446,5 +2479,28 @@ outputs = [{ good = 1, amount = 1.0 }]
             .iter()
             .any(|tag| matches!(tag, ProcessTag::Industrial)));
         assert!(loaded[&9].process_tags.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fit_removal_should {
+    use super::fit_removal;
+
+    #[test]
+    fn trim_a_rounding_overshoot_to_the_stack() {
+        // The overdraw seen in play: one ulp over 62.06 time.
+        let held = 6.206494855340103e1;
+        let (spent, used) = fit_removal(6.206494855340104e1, 0.0, held);
+        assert_eq!(spent, held);
+        assert_eq!(used, 0.0);
+        let (spent, used) = fit_removal(3.0, 1.0 + 1e-12, 4.0);
+        assert!(spent + used <= 4.0);
+        assert!(spent > 2.999 && used > 0.999);
+    }
+
+    #[test]
+    fn leave_a_take_that_fits_or_a_real_overdraw() {
+        assert_eq!(fit_removal(2.0, 1.0, 4.0), (2.0, 1.0));
+        assert_eq!(fit_removal(5.0, 0.0, 4.0), (5.0, 0.0));
     }
 }

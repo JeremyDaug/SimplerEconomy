@@ -19,7 +19,9 @@ use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
-use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessResult};
+use crate::game::process::{
+    fit_removal, InputEffect, InputType, Process, ProcessInput, ProcessResult,
+};
 use crate::game::util::whole_units_up;
 use crate::game::scalingfactor::ScalingFactor;
 use crate::game::sentiment::{Sentiment, SentimentKind, SentimentMod};
@@ -1143,6 +1145,9 @@ impl Pop {
             }
             {
                 let row = self.property.entry(good).or_default();
+                // Rounding can put the take a few ulps over the stack.
+                let (spent, used) = fit_removal(spent, used, row.quantity);
+                let removed = spent + used;
                 row.spend_aged_first(removed);
                 if spent > 0.0 {
                     row.quantity -= spent;
