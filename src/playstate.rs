@@ -10,7 +10,7 @@ use crate::game::firm::{Firm, FirmPRow, ProductionLine};
 use crate::game::good::TIME;
 use crate::game::config::PLAN_STEP_SHARE;
 use crate::game::job::{Job, JobLine};
-use crate::game::market::{CraftDrop, FirmFounding, LaborSplit, Market, OwnershipSubject};
+use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnershipSubject};
 use crate::game::pop::{line_value, purchase_cost, Pop};
 use crate::game::process::{InputType, Process, ProcessTag};
 
@@ -437,14 +437,18 @@ impl PlayState {
     ///
     /// Lets a pop that works labor beside a dying craft give the craft up.
     ///
-    /// Nothing happens when `pop.craft_dying_days` is 0. First, each listed
-    /// pop that runs both a craft and a labor line, see
-    /// [`Pop::craft_and_labor`], counts [`Pop::craft_idle_days`]: a day the
-    /// craft finished a run resets it to 0, and any other day adds one. A
-    /// pop without both lines resets it to 0.
+    /// Nothing happens when `pop.craft_dying_days` and `pop.craft_loss_days`
+    /// are both 0. First, each listed pop that runs both a craft and a
+    /// labor line, see [`Pop::craft_and_labor`], judges its craft. It counts
+    /// [`Pop::craft_idle_days`]: a day the craft finished a run resets it to
+    /// 0, and any other day adds one. It adds the day's revenue and input
+    /// cost from [`Pop::craft_day_books`] to [`Pop::craft_books`], keeping
+    /// the last `craft_loss_days`. A pop without both lines clears both.
+    /// The craft is dying when it has been idle `craft_dying_days` days in a
+    /// row (0 skips this), or when its books hold `craft_loss_days` days
+    /// (0 skips this) and their revenue is below their cost.
     ///
-    /// Then each pop with no firm share whose craft has been idle
-    /// `craft_dying_days` days in a row, lowest id first, is dying. It
+    /// Then each pop with no firm share and a dying craft, lowest id first,
     /// looks for another listed pop with no firm share, at least one
     /// household, the same species, culture, subsistence type and
     /// population cap kind, and a line running the same labor. A pop whose
@@ -458,13 +462,15 @@ impl PlayState {
     /// ledger books nothing.
     fn drop_dying_crafts(&mut self) {
         let dying_days = self.factuals.config.pop.craft_dying_days;
-        if dying_days == 0 {
+        let loss_days = self.factuals.config.pop.craft_loss_days as usize;
+        if dying_days == 0 && loss_days == 0 {
             return;
         }
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
-        // Count every pop's idle days first, so no pop is judged on a stale count.
+        // Judge every pop's craft first, so no pop is judged on a stale count.
         let mut dying = Vec::new();
+        let mut dying_ids = HashSet::new();
         for &id in &ids {
             let Some(pop) = self.actors.pops.get_mut(&id) else {
                 continue;
@@ -472,18 +478,36 @@ impl PlayState {
             let (craft_at, labor_at) = pop.craft_and_labor(&self.factuals);
             let (Some(craft_at), Some(labor_at)) = (craft_at, labor_at) else {
                 pop.craft_idle_days = 0;
+                pop.craft_books.clear();
                 continue;
             };
             if pop.job.lines[craft_at].completed > 0.0 {
                 pop.craft_idle_days = 0;
-                continue;
+            } else {
+                pop.craft_idle_days += 1;
             }
-            pop.craft_idle_days += 1;
-            if pop.craft_idle_days >= dying_days && !self.market.holds_shares(id) {
-                dying.push((id, craft_at, labor_at));
+            let books = pop.craft_day_books(craft_at, &self.factuals, Some(&self.market));
+            pop.craft_books.push(books);
+            if pop.craft_books.len() > loss_days {
+                let extra = pop.craft_books.len() - loss_days;
+                pop.craft_books.drain(..extra);
+            }
+            let idle = dying_days > 0 && pop.craft_idle_days >= dying_days;
+            let (revenue, cost) = pop.craft_books.iter().fold((0.0, 0.0), |(r, c), (day_r, day_c)| (r + day_r, c + day_c));
+            let losing = loss_days > 0 && pop.craft_books.len() == loss_days && revenue < cost;
+            let cause = if idle {
+                CraftDeath::Idle
+            } else if losing {
+                CraftDeath::Loss
+            } else {
+                continue;
+            };
+            dying_ids.insert(id);
+            if !self.market.holds_shares(id) {
+                dying.push((id, craft_at, labor_at, cause));
             }
         }
-        for (id, craft_at, labor_at) in dying {
+        for (id, craft_at, labor_at, cause) in dying {
             let Some(pop) = self.actors.pops.get(&id) else {
                 continue;
             };
@@ -507,7 +531,7 @@ impl PlayState {
                     continue;
                 }
                 let rank = match other_craft {
-                    Some(at) if other.craft_idle_days < dying_days => {
+                    Some(at) if !dying_ids.contains(&other.id) => {
                         let process = &self.factuals.processes[&other.job.lines[at].process];
                         (true, line_value(process, Some(&self.market)).per_time)
                     }
@@ -531,6 +555,7 @@ impl PlayState {
                     let pop = self.actors.pops.get_mut(&id).expect("pop is present");
                     pop.job.lines[craft_at] = JobLine::new(0, None, Vec::new());
                     pop.craft_idle_days = 0;
+                    pop.craft_books.clear();
                     let target = matching_pop(&self.actors.pops, &self.market, &self.factuals, id);
                     if let Some(target) = target {
                         self.merge_into(id, target);
@@ -543,6 +568,7 @@ impl PlayState {
                 pop: id,
                 craft,
                 labor,
+                cause,
                 merged_into,
             });
         }
@@ -1658,6 +1684,7 @@ mod labor_market_should {
     use crate::game::good::{Good, GoodTag, TIME};
     use crate::game::household::Household;
     use crate::game::job::{Job, JobLine};
+    use crate::game::market::CraftDeath;
     use crate::game::pop::Pop;
     use crate::game::pop_property::PopPRow;
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
@@ -1789,6 +1816,38 @@ mod labor_market_should {
         assert_eq!(state.actors.pop(5).job.lines[0].process, 0);
         assert_eq!(state.actors.pop(5).job.lines[1].process, WORK);
         assert_eq!(state.market.craft_drops[0].merged_into, None);
+    }
+
+    #[test]
+    fn drop_a_craft_that_ran_at_a_loss_and_keep_one_that_pays() {
+        // Here baking spends a unit of labor. Both pops bake beside work
+        // every day and sell no bread today, so today's books are no
+        // revenue against the labor the run spent. Pop 5's earlier 29 days
+        // also lost, so its craft is dying for its losses though it never
+        // sat idle. Pop 6's earlier days paid well enough to cover today,
+        // so it keeps baking, and pop 5 joins it as the craft that pays.
+        let mut state = labor_market(1);
+        let bake = state.factuals.processes.get_mut(&BAKE).expect("bake is loaded");
+        bake.inputs.push(ProcessInput::new(LABOR, 1.0, false, InputType::Destroyed, false));
+        add_pop(&mut state, 5, [JobLine::new(BAKE, Some(1.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
+        add_pop(&mut state, 6, [JobLine::new(BAKE, Some(1.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
+        for id in [5, 6] {
+            state.actors.pop_mut(id).job.lines[0].completed = 1.0;
+        }
+        let (_, cost) = state.actors.pop(5).craft_day_books(0, &state.factuals, Some(&state.market));
+        assert!(cost > 0.0);
+        state.actors.pop_mut(5).craft_books = vec![(0.0, cost); 29];
+        state.actors.pop_mut(6).craft_books = vec![(3.0 * cost, cost); 29];
+        state.drop_dying_crafts();
+        assert!(!state.actors.pops.contains_key(&5));
+        let drop = &state.market.craft_drops[0];
+        assert_eq!((drop.pop, drop.cause, drop.merged_into), (5, CraftDeath::Loss, Some(6)));
+        assert_eq!(state.market.craft_drops.len(), 1);
+        let kept = state.actors.pop(6);
+        assert_eq!(kept.job.lines[0].process, BAKE);
+        assert_eq!(kept.demographics.household.count, 20.0);
+        assert_eq!(kept.craft_books.len(), 30);
+        assert_eq!(kept.craft_idle_days, 0);
     }
 
     /// Runs `days` days. Returns the mill runs finished, the labor bought,
