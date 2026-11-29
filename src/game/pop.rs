@@ -143,6 +143,19 @@ pub struct Pop {
     /// [`crate::playstate::PlayState::advance_turn`] sets it after a split
     /// and counts it down each day.
     pub labor_split_wait: u32,
+    /// Days in a row this pop's craft line has finished no runs while it
+    /// also runs a labor line.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] counts it each day and
+    /// reads it to tell when the craft is dying.
+    pub craft_idle_days: u32,
+    /// The craft line's revenue, then its input cost, on each of the last
+    /// days it ran beside a labor line, oldest first.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] adds a day, keeps at
+    /// most `pop.craft_loss_days` of them, and reads them to tell when the
+    /// craft is dying.
+    pub craft_books: Vec<(f64, f64)>,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -266,6 +279,8 @@ impl Pop {
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
             labor_split_wait: 0,
+            craft_idle_days: 0,
+            craft_books: Vec::new(),
         }
     }
 
@@ -468,6 +483,8 @@ impl Pop {
             new.receive_payment(coin, moved);
         }
         new.job = Job::none();
+        new.craft_idle_days = 0;
+        new.craft_books = Vec::new();
         new.subsistence_rate = 0.0;
         new.line_votes = [PlanVotes::default(); 2];
         new.craft_window = [Vec::new(), Vec::new()];
@@ -2193,6 +2210,58 @@ impl Pop {
         let free = (budget - spare - craft_time).max(0.0);
         // An owner lives off its firm and buys what it needs.
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
+    }
+
+    /// # Craft And Labor
+    ///
+    /// Where this pop's craft line and labor line sit in its job.
+    ///
+    /// `factuals` supplies the processes. The craft is the first line whose
+    /// process is known and is not [`Process::is_labor`], and the labor is
+    /// the first line whose process is. A line with an unknown process,
+    /// such as an empty one, is neither. Returns the two line indexes, each
+    /// `None` when there is no such line.
+    pub fn craft_and_labor(&self, factuals: &Factuals) -> (Option<usize>, Option<usize>) {
+        let (mut craft, mut labor) = (None, None);
+        for (index, line) in self.job.lines.iter().enumerate() {
+            let Some(process) = factuals.get_process(line.process) else {
+                continue;
+            };
+            if process.is_labor() {
+                labor = labor.or(Some(index));
+            } else {
+                craft = craft.or(Some(index));
+            }
+        }
+        (craft, labor)
+    }
+
+    /// # Craft Day Books
+    ///
+    /// The revenue and input cost of one job line's last day.
+    ///
+    /// `index` is the line in [`Self::job`], `factuals` supplies its
+    /// process, and `market` prices the goods, every good at 1 without one.
+    /// The revenue is the units of the line's first output sold that day
+    /// times its price; for money the units made count as sold. The cost
+    /// is the market value of the required inputs the runs it finished
+    /// spent, see [`spent_input_value`]. A line with an unknown process has
+    /// neither. Returns `(revenue, cost)`.
+    pub fn craft_day_books(&self, index: usize, factuals: &Factuals, market: Option<&Market>) -> (f64, f64) {
+        let line = &self.job.lines[index];
+        let Some(process) = factuals.get_process(line.process) else {
+            return (0.0, 0.0);
+        };
+        let revenue = process.outputs.first().map_or(0.0, |output| {
+            let sold = if factuals.is_money(output.good) {
+                line.completed * output.amount
+            } else {
+                self.property.get(&output.good).map_or(0.0, |row| row.sold)
+            };
+            sold * market_price(market, output.good)
+        });
+        let cost = spent_input_value(process, market, line.completed);
+        (revenue, cost)
     }
 
     /// # Labor To Split For
@@ -5480,7 +5549,7 @@ pub fn line_value(process: &Process, market: Option<&Market>) -> LineValue {
 /// [`InputType::Consumed`] rows. Good [`TIME`], optional inputs,
 /// [`InputType::Factor`], and [`InputType::Capital`] are left out. Each row
 /// is its amount times `iterations` times its price. Returns the sum.
-fn spent_input_value(process: &Process, market: Option<&Market>, iterations: f64) -> f64 {
+pub(crate) fn spent_input_value(process: &Process, market: Option<&Market>, iterations: f64) -> f64 {
     let mut value = 0.0;
     for input in &process.inputs {
         if input.good == TIME || input.is_optional() {
