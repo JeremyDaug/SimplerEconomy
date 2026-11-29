@@ -3,6 +3,10 @@
 # A firm spends less time per unit than the craft that makes the same
 # good, but needs enough labor that its wages are real income.
 #
+# Clothes and tools are kept and wear slowly, so pops replace only a few
+# a day. Their makers, and the cloth chain behind them, yield little per
+# run to match.
+#
 # Farmhand labor takes 1 time and yields 0.5 farmhand labor. Farming skill
 # is optional, 2 per run. Meeting it adds output 2.0 on top of the base 1,
 # which triples the labor. The run also returns that skill: 2.2 is the 2
@@ -16,16 +20,16 @@
 # skill is optional, 2 per run, and triples the labor the same way farming
 # does. The cloth firms are industrial. Make cotton spends 3 time for 6
 # cotton. The Cotton Farm spends 6 farmhand labor and 1 wood tool, used and
-# returned, and yields 60 cotton. Make thread spends 2 cotton and 1 time
+# returned, and yields 30 cotton. Make thread spends 2 cotton and 1 time
 # for 1 thread. The Thread Mill spends 2 cotton, 4 millhand labor, and 1
-# wood tool and yields 10 thread. Make fabric spends 2 thread and 1 time
+# wood tool and yields 5 thread. Make fabric spends 2 thread and 1 time
 # for 2 fabric. The Fabric Mill spends 2 thread, 4 millhand labor, and 1
-# wood tool and yields 20 fabric. The cottage chain spends 4 cotton and 5
-# time to make 2 clothes. The Clothes Mill spends 4 cotton, 8 millhand
-# labor, and 1 wood tool and yields 20 clothes.
+# wood tool and yields 10 fabric. The cottage chain spends 4 cotton and 5
+# time to make 1 clothes. The Clothes Mill spends 4 cotton, 8 millhand
+# labor, and 1 wood tool and yields 5 clothes.
 #
 # The Tool Shop is industrial. It spends 25 millhand labor and 2 wood, with
-# one wood tool used and returned, and yields 10 wood tools. Every firm
+# one wood tool used and returned, and yields 4 wood tools. Every firm
 # holds a wood tool as capital, and tools decay, so the firms need a steady
 # supply. Make wood_tools spends 8 time and 1 wood for 1 tool.
 #
@@ -81,7 +85,7 @@ inputs = [
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 42, amount = 20.0 },
+    { good = 42, amount = 5.0 },
 ]
 
 [[processes]]
@@ -93,7 +97,7 @@ inputs = [
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 39, amount = 60.0 },
+    { good = 39, amount = 30.0 },
 ]
 
 [[processes]]
@@ -106,7 +110,7 @@ inputs = [
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 40, amount = 10.0 },
+    { good = 40, amount = 5.0 },
 ]
 
 [[processes]]
@@ -119,7 +123,7 @@ inputs = [
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 41, amount = 20.0 },
+    { good = 41, amount = 10.0 },
 ]
 
 [[processes]]
@@ -132,7 +136,7 @@ inputs = [
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 9, amount = 10.0 },
+    { good = 9, amount = 4.0 },
 ]
 
 [[processes]]
