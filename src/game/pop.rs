@@ -136,6 +136,11 @@ pub struct Pop {
     /// clears it once the line sells well or its output runs short on the
     /// market. A held line does not step up.
     pub craft_held: [bool; 2],
+    /// Days before this pop may split off another labor pop.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] sets it after a split
+    /// and counts it down each day.
+    pub labor_split_wait: u32,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -194,7 +199,7 @@ enum DesireFill {
 /// The subsistence type the pop has access to, changing it's outputs, requriments and rules.
 /// 
 /// This may be replaced by a more flexible system later.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubsistenceType {
     // Default option, used for agrarian
     Basic,
@@ -258,6 +263,7 @@ impl Pop {
             offer_records: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
+            labor_split_wait: 0,
         }
     }
 
@@ -2182,6 +2188,54 @@ impl Pop {
         let free = (budget - spare - craft_time).max(0.0);
         // An owner lives off its firm and buys what it needs.
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
+    }
+
+    /// # Labor To Split For
+    ///
+    /// The labor process some of this pop's households would leave to work.
+    ///
+    /// `factuals` supplies the processes and `market` prices them. A pop
+    /// with a labor line, a firm share on `market`, or no time grant has
+    /// none. The candidates are the [`Process::is_labor`] processes whose
+    /// first output has traded on `market` at least `pop.labor_trade_days`
+    /// days in a row, so its price is a real one. The best is the highest
+    /// [`line_value`] per time at that price, and a lower process id breaks
+    /// a tie. It counts only when it pays more per time than
+    /// [`Self::subsistence_per_time`] and than every craft line the pop
+    /// runs. Returns that process id, or `None`.
+    pub fn labor_to_split_for(&self, factuals: &Factuals, market: &Market) -> Option<usize> {
+        if market.holds_shares(self.id) || self.time_grant(factuals) == 0.0 {
+            return None;
+        }
+        let mut rival = self.subsistence_per_time(factuals, Some(market));
+        for line in &self.job.lines {
+            if let Some(process) = factuals.get_process(line.process) {
+                if process.is_labor() {
+                    return None;
+                }
+                rival = rival.max(line_value(process, Some(market)).per_time);
+            }
+        }
+        let days = factuals.config.pop.labor_trade_days;
+        let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
+        ids.sort_unstable();
+        let mut best: Option<(usize, f64)> = None;
+        for id in ids {
+            let process = &factuals.processes[&id];
+            let traded = process
+                .outputs
+                .first()
+                .and_then(|output| market.goods.get(&output.good))
+                .is_some_and(|row| row.trade_days >= days);
+            if !process.is_labor() || !traded {
+                continue;
+            }
+            let value = line_value(process, Some(market)).per_time;
+            if best.is_none_or(|(_, top)| value > top) {
+                best = Some((id, value));
+            }
+        }
+        best.filter(|&(_, value)| value > rival).map(|(id, _)| id)
     }
 
     /// # Subsistence Per Time
@@ -8313,6 +8367,38 @@ mod planning_should {
         market.goods.insert(1, MarketGood::new().with_salability(1.0));
         pop.planning(&factuals, Some(&market));
         near(pop.job.lines[0].target.unwrap(), 0.25);
+    }
+
+    #[test]
+    fn split_for_the_best_paying_labor_that_has_traded_long_enough() {
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0), (6, 0.0), (7, 0.0)]);
+        factuals.config.pop.labor_trade_days = 3;
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
+        // Labor 2 pays 6 an hour and labor 3 pays 5. Labor 4 pays 9, but its
+        // good has traded only 2 days in a row.
+        for (id, good, amount) in [(2, 5, 6.0), (3, 6, 5.0), (4, 7, 9.0)] {
+            let mut labor = process(id, vec![input(TIME, 1.0)], good, amount);
+            labor.process_tags.push(ProcessTag::Labor);
+            factuals.processes.insert(id, labor);
+        }
+        let mut market = band(&[1, 5, 6, 7]);
+        for (good, days) in [(5, 3), (6, 3), (7, 2)] {
+            market.goods.get_mut(&good).unwrap().trade_days = days;
+        }
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market), Some(2));
+        // A pop with a labor line already has none.
+        let mut labored = pop.clone();
+        labored.job.lines[1] = JobLine::new(3, Some(1.0), vec![]);
+        assert_eq!(labored.labor_to_split_for(&factuals, &market), None);
+        // Labor under the craft is not worth leaving for.
+        factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 7.0;
+        assert_eq!(pop.labor_to_split_for(&factuals, &market), None);
+        // Nor is labor whose good has not traded long enough.
+        factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 4.0;
+        factuals.config.pop.labor_trade_days = 4;
+        assert_eq!(pop.labor_to_split_for(&factuals, &market), None);
     }
 
     #[test]

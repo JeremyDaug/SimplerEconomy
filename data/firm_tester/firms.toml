@@ -130,13 +130,13 @@ owners = [36]
 [[firms.lines]]
 process = "tool shop"
 
-# One wood tool, one millhand labor, and 2 wood cover one tool run.
+# One wood tool, one craftsman labor, and 2 wood cover one tool run.
 [[firms.stock]]
 good = "wood_tools"
 amount = 1
 
 [[firms.stock]]
-good = "millhand_labor"
+good = "craftsman_labor"
 amount = 1
 
 [[firms.stock]]
@@ -155,13 +155,13 @@ owners = [37]
 [[firms.lines]]
 process = "granary"
 
-# One wood tool, one millhand labor, and 20 grain cover one hardtack run.
+# One wood tool, one kitchen labor, and 20 grain cover one hardtack run.
 [[firms.stock]]
 good = "wood_tools"
 amount = 1
 
 [[firms.stock]]
-good = "millhand_labor"
+good = "kitchen_labor"
 amount = 1
 
 [[firms.stock]]
@@ -180,13 +180,13 @@ owners = [38]
 [[firms.lines]]
 process = "bakery"
 
-# One wood tool, one millhand labor, and the bakery inputs cover the first run.
+# One wood tool, one kitchen labor, and the bakery inputs cover the first run.
 [[firms.stock]]
 good = "wood_tools"
 amount = 1
 
 [[firms.stock]]
-good = "millhand_labor"
+good = "kitchen_labor"
 amount = 1
 
 [[firms.stock]]
@@ -213,13 +213,13 @@ owners = [39]
 [[firms.lines]]
 process = "brewery"
 
-# One wood tool, one millhand labor, and the brewery inputs cover the first run.
+# One wood tool, one kitchen labor, and the brewery inputs cover the first run.
 [[firms.stock]]
 good = "wood_tools"
 amount = 1
 
 [[firms.stock]]
-good = "millhand_labor"
+good = "kitchen_labor"
 amount = 1
 
 [[firms.stock]]
