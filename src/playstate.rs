@@ -912,3 +912,128 @@ mod closed_market_should {
         assert!(end > start && end < start * 1.05, "{start} -> {end}");
     }
 }
+
+#[cfg(test)]
+mod labor_market_should {
+    use std::collections::{HashMap, HashSet};
+
+    use super::coin_ledger_should::{closed_market, BREAD, DUCKATS};
+    use super::PlayState;
+    use crate::game::firm::ProductionLine;
+    use crate::game::good::{Good, GoodTag, TIME};
+    use crate::game::household::Household;
+    use crate::game::job::{Job, JobLine};
+    use crate::game::pop::Pop;
+    use crate::game::pop_property::PopPRow;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
+
+    const LABOR: usize = 3;
+    const WORK: usize = 3;
+    const MILL: usize = 4;
+
+    /// [`closed_market`] with a labor market and `workers` more pops.
+    ///
+    /// Labor is a good gone by night. Work is a labor process: 1 time makes
+    /// 1 labor. The bakery runs the mill instead of baking: 1 labor makes 4
+    /// bread, as many runs as it plans. Bread is industrial, so no pop makes
+    /// it by subsistence. Pop 1 owns the bakery and has no job. Each worker
+    /// holds ten households, 20 Duckats, the bread desire, and only the work
+    /// line. Returns that state.
+    fn labor_market(workers: usize) -> PlayState {
+        let mut state = closed_market();
+        let goods = &mut state.factuals.goods;
+        goods.get_mut(&BREAD).expect("bread").tags.insert(GoodTag::Industrial);
+        goods.insert(
+            LABOR,
+            Good {
+                id: LABOR,
+                name: "labor".into(),
+                class: None,
+                decay_rate: 1.0,
+                decay_result: HashMap::new(),
+                mass: 0.0,
+                volume: 0.0,
+                tags: HashSet::new(),
+                categories: vec![],
+            },
+        );
+        let mut work = Process::new(WORK, "work", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(LABOR, 1.0, false));
+        work.process_tags.push(ProcessTag::Labor);
+        state.factuals.processes.insert(WORK, work);
+        state.factuals.processes.insert(
+            MILL,
+            Process::new(MILL, "mill", 0)
+                .with_input(ProcessInput::new(LABOR, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(BREAD, 4.0, false)),
+        );
+        state.actors.pop_mut(1).job = Job::none();
+        let desire = state.actors.pop(2).desires[0][0].clone();
+        for id in 4..4 + workers {
+            let mut pop = Pop::new(id);
+            pop.demographics.household = Household::with_count(10.0);
+            pop.job = Job::new([
+                JobLine::new(WORK, None, Vec::new()),
+                JobLine::new(0, None, Vec::new()),
+            ]);
+            pop.desires[0].push(desire.clone());
+            pop.property.insert(DUCKATS, PopPRow::new(20.0));
+            state.market.pops.insert(id);
+            state.actors.pops.insert(id, pop);
+        }
+        let firm = state.actors.firms.get_mut(&1).expect("bakery");
+        firm.production_line[0] = ProductionLine {
+            process: MILL,
+            target: None,
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        };
+        state
+    }
+
+    /// Runs `days` days. Returns the mill runs finished, the labor bought,
+    /// and the days labor was sought.
+    fn run(state: &mut PlayState, days: usize) -> (f64, f64, usize) {
+        let (mut runs, mut hired, mut sought) = (0.0, 0.0, 0);
+        for _ in 0..days {
+            state.advance_turn();
+            runs += state.actors.firms[&1].production_line[0].completed;
+            let labor = &state.market.goods[&LABOR];
+            hired += labor.volume;
+            if labor.sought > 0.0 {
+                sought += 1;
+            }
+        }
+        (runs, hired, sought)
+    }
+
+    #[test]
+    fn stop_production_when_no_pop_sells_labor() {
+        let mut state = labor_market(0);
+        let (runs, hired, sought) = run(&mut state, 100);
+        assert_eq!(runs, 0.0);
+        assert_eq!(hired, 0.0);
+        // The bakery keeps asking for workers the whole time.
+        assert!(sought >= 90, "labor sought on {sought} days");
+    }
+
+    #[test]
+    fn run_only_on_the_labor_it_hired() {
+        let mut state = labor_market(1);
+        let (runs, hired, _) = run(&mut state, 300);
+        assert!(runs > 0.0);
+        assert!(runs <= hired + 1e-9, "{runs} runs on {hired} labor");
+    }
+
+    #[test]
+    fn offer_labor_whole_even_when_it_does_not_sell() {
+        let mut state = labor_market(1);
+        let (_, hired, _) = run(&mut state, 60);
+        // The worker makes more labor than the bakery buys, but a good gone
+        // by night is never scaled back, so it keeps no offer record.
+        assert!(hired > 0.0);
+        assert!(!state.actors.pop(4).offer_records.contains_key(&LABOR));
+    }
+}
