@@ -23,6 +23,11 @@
 # swap_price_share = 0.8
 # subsistence_stock_days = 5.0
 # switch_share = 0.5
+# luxury_save_step_days = 2.0
+# owner_luxury_save_step_days = 1.0
+# labor_split_share = 0.1
+# labor_split_wait_days = 30
+# labor_trade_days = 30
 
 # [market]
 # amv_epsilon = 1e-9

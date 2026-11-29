@@ -7,7 +7,9 @@ use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
 use crate::game::firm::{Firm, FirmPRow, ProductionLine};
-use crate::game::market::{FirmFounding, Market, OwnershipSubject};
+use crate::game::config::PLAN_STEP_SHARE;
+use crate::game::job::JobLine;
+use crate::game::market::{FirmFounding, LaborSplit, Market, OwnershipSubject};
 use crate::game::pop::Pop;
 use crate::game::process::ProcessTag;
 
@@ -52,7 +54,7 @@ impl PlayState {
     /// 10. Decay.
     /// 11. Rescale.
     /// 12. Record keeping.
-    /// 13. Planning.
+    /// 13. Planning, then labor splits and the merges they lead to.
     /// 14. Firm founding.
     ///
     /// The coin ledger opens before step 1 and closes after step 14, and
@@ -422,9 +424,10 @@ impl PlayState {
     /// Runs each actor's plan for the next day.
     ///
     /// Hands the walk to [`Actors::planning`], with the market a pop or firm
-    /// reads for prices.
+    /// reads for prices. Then [`Self::split_for_labor`] runs.
     fn planning(&mut self) {
         self.actors.planning(&self.factuals, &self.market);
+        self.split_for_labor();
     }
 
     /// # Found Firm
@@ -583,6 +586,160 @@ impl PlayState {
         self.actors.pops.insert(pop_id, owner);
         self.actors.firms.insert(firm_id, firm);
     }
+
+    /// # Split For Labor
+    ///
+    /// Splits households off pops to work labor that pays, and merges each
+    /// new pop into a pop it matches.
+    ///
+    /// Nothing happens when `pop.labor_split_share` is 0. Each listed pop,
+    /// lowest id first, counts its [`Pop::labor_split_wait`] down by one
+    /// day, and a pop still waiting does not split. A pop splits when
+    /// [`Pop::labor_to_split_for`] names a process and it keeps at least one
+    /// household. `labor_split_share` of its households, at least one, go
+    /// to a new pop through [`Pop::split_off`], which takes their share of
+    /// its coin. The new pop runs only that labor line, with one plan step
+    /// of its time and the process's optional inputs, and joins the market
+    /// and the actors with the next free id. The old pop waits
+    /// `pop.labor_split_wait_days` before it may split again. The split is
+    /// pushed onto [`Market::labor_splits`].
+    ///
+    /// The new pop then merges into the pop [`matching_pop`] names, if any.
+    /// The target first takes the households through
+    /// [`crate::game::household::Household::absorb`], and [`Pop::rescale`]
+    /// brings its desire amounts and job targets to the new population. It
+    /// then takes every good, coin included, through
+    /// [`Pop::absorb_property`], and adds the population cap when both have
+    /// one. The market unlists the merged pop with [`Market::unlist_merged`],
+    /// and the actor is dropped. Coin only moves between listed pops, so
+    /// the ledger books nothing.
+    fn split_for_labor(&mut self) {
+        let share = self.factuals.config.pop.labor_split_share;
+        let wait = self.factuals.config.pop.labor_split_wait_days;
+        if share == 0.0 {
+            return;
+        }
+        let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        ids.sort_unstable();
+        let currencies = self.market.currencies.clone();
+        for id in ids {
+            let Some(pop) = self.actors.pops.get_mut(&id) else {
+                continue;
+            };
+            if pop.labor_split_wait > 0 {
+                pop.labor_split_wait -= 1;
+                continue;
+            }
+            let Some(process) = pop.labor_to_split_for(&self.factuals, &self.market) else {
+                continue;
+            };
+            let count = pop.demographics.household.count;
+            let households = (share * count).max(1.0);
+            if count - households < 1.0 {
+                continue;
+            }
+            let removed = self.market.pop_removals().iter().map(|row| row.id);
+            let new_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
+            let pop = self.actors.pops.get_mut(&id).expect("splitting pop is present");
+            pop.labor_split_wait = wait;
+            let mut worker = pop.split_off(new_id, households, &currencies);
+            let labor = &self.factuals.processes[&process];
+            let step = PLAN_STEP_SHARE * worker.time_grant(&self.factuals);
+            let time_per = labor.required_time();
+            let iterations = if time_per > 0.0 { step / time_per } else { step };
+            let optional: Vec<usize> = labor
+                .inputs
+                .iter()
+                .filter(|input| input.is_optional())
+                .map(|input| input.good)
+                .collect();
+            worker.job.lines[0] = JobLine::new(process, Some(iterations), optional);
+            self.market.pops.insert(new_id);
+            self.actors.pops.insert(new_id, worker);
+            let merged_into = matching_pop(&self.actors.pops, &self.market, &self.factuals, new_id);
+            if let Some(target) = merged_into {
+                self.merge_into(new_id, target);
+            }
+            self.market.labor_splits.push(LaborSplit {
+                turn: self.turn,
+                from: id,
+                pop: new_id,
+                households,
+                process,
+                merged_into,
+            });
+        }
+    }
+
+    /// # Merge Into
+    ///
+    /// Merges pop `id` into pop `target`, as [`Self::split_for_labor`]
+    /// describes.
+    fn merge_into(&mut self, id: usize, target: usize) {
+        let pops = &mut self.actors.pops;
+        let mut gone = pops.remove(&id).expect("merging pop is present");
+        let into = pops.get_mut(&target).expect("merge target is present");
+        into.pre_growth_population = into.demographics.total_population();
+        into.demographics
+            .household
+            .absorb(&gone.demographics.household, gone.demographics.household.count);
+        into.rescale();
+        into.absorb_property(&mut gone);
+        if let (Some(cap), Some(more)) = (into.population_cap.as_mut(), gone.population_cap) {
+            *cap += more;
+        }
+        self.market.unlist_merged(id, target);
+    }
+}
+
+/// # Matching Pop
+///
+/// The pop that pop `id` matches, so the two can be one pop.
+///
+/// Two pops match when they share species, culture, and subsistence type,
+/// both or neither have a population cap, both are listed on `market` or
+/// neither is, neither holds a firm share on `market`, and their job lines
+/// run the same set of processes, in any order. A line whose process is not
+/// in `factuals` runs none. The other pop needs at least one household. A lower id wins among matches.
+/// Returns that pop's id, or `None` when no pop matches.
+fn matching_pop(
+    pops: &HashMap<usize, Pop>,
+    market: &Market,
+    factuals: &Factuals,
+    id: usize,
+) -> Option<usize> {
+    let job_set = |pop: &Pop| {
+        let mut set: Vec<usize> = pop
+            .job
+            .lines
+            .iter()
+            .map(|line| line.process)
+            .filter(|&process| factuals.get_process(process).is_some())
+            .collect();
+        set.sort_unstable();
+        set.dedup();
+        set
+    };
+    let pop = &pops[&id];
+    if market.holds_shares(id) {
+        return None;
+    }
+    let listed = market.pops.contains(&id);
+    let jobs = job_set(pop);
+    pops.values()
+        .filter(|other| {
+            other.id != id
+                && other.demographics.household.count >= 1.0
+                && other.demographics.species == pop.demographics.species
+                && other.demographics.culture == pop.demographics.culture
+                && other.subsistence_type == pop.subsistence_type
+                && other.population_cap.is_some() == pop.population_cap.is_some()
+                && market.pops.contains(&other.id) == listed
+                && !market.holds_shares(other.id)
+                && job_set(other) == jobs
+        })
+        .map(|other| other.id)
+        .min()
 }
 
 /// # Merge Target
@@ -1202,6 +1359,7 @@ mod labor_market_should {
     use super::coin_ledger_should::{closed_market, BREAD, DUCKATS};
     use super::PlayState;
     use crate::game::firm::ProductionLine;
+    use crate::game::market::PopExit;
     use crate::game::good::{Good, GoodTag, TIME};
     use crate::game::household::Household;
     use crate::game::job::{Job, JobLine};
@@ -1299,6 +1457,37 @@ mod labor_market_should {
         assert_eq!(hired, 0.0);
         // The bakery keeps asking for workers the whole time.
         assert!(sought >= 90, "labor sought on {sought} days");
+    }
+
+    #[test]
+    fn split_bakers_off_to_work_once_labor_has_traded_and_merge_them_into_the_worker() {
+        // Labor trades from the start, since pop 4 sells it. Once it has
+        // traded five days in a row and pays more than baking and
+        // subsistence, a tenth of a baker pop splits off to work. The new
+        // pop runs only the work line, as pop 4 does, so it merges into pop 4.
+        let mut state = labor_market(1);
+        state.factuals.config.pop.labor_trade_days = 5;
+        let people: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
+        let (runs, _, _) = run(&mut state, 100);
+        assert!(runs > 0.0);
+        let splits = &state.market.labor_splits;
+        assert!(!splits.is_empty());
+        assert!(splits.iter().all(|row| row.turn > 5 && row.process == WORK));
+        assert!(splits.iter().all(|row| row.merged_into == Some(4)));
+        assert!(splits.iter().all(|row| row.households >= 1.0));
+        for row in splits {
+            assert!(state.market.pop_removals().iter().any(|gone| gone.id == row.pop
+                && gone.why == PopExit::Merged { into: 4 }));
+            assert!(!state.actors.pops.contains_key(&row.pop));
+        }
+        // A pop waits between splits.
+        for from in [2, 3] {
+            let turns: Vec<u64> = splits.iter().filter(|row| row.from == from).map(|row| row.turn).collect();
+            assert!(turns.windows(2).all(|pair| pair[1] - pair[0] > 30), "{turns:?}");
+        }
+        assert!(state.actors.pop(4).demographics.household.count > 10.0);
+        let after: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
+        assert!(after > 0.5 * people);
     }
 
     #[test]

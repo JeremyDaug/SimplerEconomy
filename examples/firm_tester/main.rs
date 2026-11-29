@@ -3,7 +3,9 @@
 //! clothes mill, the tool shop, the granary, the bakery, and the brewery.
 //! The grain pop and one
 //! other pop sell farmhand labor. The clothes pop and one other pop sell
-//! millhand labor.
+//! millhand labor. The bread pop sells kitchen labor, which the granary,
+//! the bakery, and the brewery hire, and the wood tools pop sells
+//! craftsman labor, which the tool shop hires.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
@@ -61,7 +63,9 @@
 //! value has no mark. Time and skills are left out.
 //!
 //! When a pop founds a firm, a `founded:` line names the turn, the firm,
-//! its good, the founder and the new owner pop.
+//! its good, the founder and the new owner pop. When households split off
+//! to work labor, a `split:` line names the turn, the pop they left, the
+//! new pop, its households, its labor, and the pop it merged into.
 //!
 //! Above the pops, an info table lists one household of each demographic.
 //! Subsistence is that household's value per unit of time. Day savings is
@@ -135,6 +139,7 @@ fn main() {
     let mut work: HashMap<usize, WorkSplit> = HashMap::new();
     let mut income = IncomeTally::default();
     let mut founded = 0;
+    let mut split = 0;
     loop {
         if days == 0 {
             if !live && !rows.is_empty() {
@@ -166,6 +171,7 @@ fn main() {
         record_work(&state, &mut work);
         record_income(&state, &mut income);
         print_foundings(&state, &mut founded);
+        print_splits(&state, &mut split);
         rows = pop_rows(&state);
         earlier = std::mem::replace(&mut latest, snapshot_prices(&state));
         if live {
@@ -458,6 +464,26 @@ fn print_foundings(state: &PlayState, seen: &mut usize) {
         );
     }
     *seen = state.market.foundings.len();
+}
+
+/// # Print Splits
+///
+/// Prints each labor split since the last call.
+///
+/// `seen` is how many of [`Market::labor_splits`] were printed before.
+/// Each newer one prints its turn, the pop it left, the new pop, its
+/// households, its labor, and the pop it merged into, and `seen` moves
+/// past them.
+fn print_splits(state: &PlayState, seen: &mut usize) {
+    for row in &state.market.labor_splits[*seen..] {
+        let labor = state.factuals.get_process(row.process).map_or("?", |process| process.name.as_str());
+        let merged = row.merged_into.map_or("its own pop".to_string(), |pop| format!("pop {pop}"));
+        println!(
+            "split: turn {} pop {} -> pop {} ({:.2} households) for {labor}, now {merged}",
+            row.turn, row.from, row.pop, row.households
+        );
+    }
+    *seen = state.market.labor_splits.len();
 }
 
 /// Days to run, and how wide each pop's ceiling share is.

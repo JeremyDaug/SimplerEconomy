@@ -136,6 +136,11 @@ pub struct Pop {
     /// clears it once the line sells well or its output runs short on the
     /// market. A held line does not step up.
     pub craft_held: [bool; 2],
+    /// Days before this pop may split off another labor pop.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] sets it after a split
+    /// and counts it down each day.
+    pub labor_split_wait: u32,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -194,7 +199,7 @@ enum DesireFill {
 /// The subsistence type the pop has access to, changing it's outputs, requriments and rules.
 /// 
 /// This may be replaced by a more flexible system later.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubsistenceType {
     // Default option, used for agrarian
     Basic,
@@ -258,6 +263,7 @@ impl Pop {
             offer_records: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
+            labor_split_wait: 0,
         }
     }
 
@@ -2184,6 +2190,54 @@ impl Pop {
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
     }
 
+    /// # Labor To Split For
+    ///
+    /// The labor process some of this pop's households would leave to work.
+    ///
+    /// `factuals` supplies the processes and `market` prices them. A pop
+    /// with a labor line, a firm share on `market`, or no time grant has
+    /// none. The candidates are the [`Process::is_labor`] processes whose
+    /// first output has traded on `market` at least `pop.labor_trade_days`
+    /// days in a row, so its price is a real one. The best is the highest
+    /// [`line_value`] per time at that price, and a lower process id breaks
+    /// a tie. It counts only when it pays more per time than
+    /// [`Self::subsistence_per_time`] and than every craft line the pop
+    /// runs. Returns that process id, or `None`.
+    pub fn labor_to_split_for(&self, factuals: &Factuals, market: &Market) -> Option<usize> {
+        if market.holds_shares(self.id) || self.time_grant(factuals) == 0.0 {
+            return None;
+        }
+        let mut rival = self.subsistence_per_time(factuals, Some(market));
+        for line in &self.job.lines {
+            if let Some(process) = factuals.get_process(line.process) {
+                if process.is_labor() {
+                    return None;
+                }
+                rival = rival.max(line_value(process, Some(market)).per_time);
+            }
+        }
+        let days = factuals.config.pop.labor_trade_days;
+        let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
+        ids.sort_unstable();
+        let mut best: Option<(usize, f64)> = None;
+        for id in ids {
+            let process = &factuals.processes[&id];
+            let traded = process
+                .outputs
+                .first()
+                .and_then(|output| market.goods.get(&output.good))
+                .is_some_and(|row| row.trade_days >= days);
+            if !process.is_labor() || !traded {
+                continue;
+            }
+            let value = line_value(process, Some(market)).per_time;
+            if best.is_none_or(|(_, top)| value > top) {
+                best = Some((id, value));
+            }
+        }
+        best.filter(|&(_, value)| value > rival).map(|(id, _)| id)
+    }
+
     /// # Subsistence Per Time
     ///
     /// Value of one anchor pass of subsistence per unit of time.
@@ -2526,7 +2580,8 @@ impl ShopBook {
 /// order. Each pop finishes its walk before the next pop starts: production
 /// inputs, basic desires, one day of basic savings, common desires, three
 /// days of basic savings, then one luxury level and its savings. The first
-/// finished luxury level saves five days and each later level adds two.
+/// finished luxury level saves five days and each later level adds the
+/// step [`luxury_save_days`] names.
 /// No tender buys nothing, and those pops stay [`ShopStop::Idle`]. A pop
 /// does not buy its own offer. A bid is recorded before its take. The take
 /// is capped by that bid, then by the purse and by transport cover. Each
@@ -3268,6 +3323,23 @@ fn spend_transport_units_firm(firm: &mut Firm, offers: &mut [SellOffer], good: u
     reduce_offer(offers, Actor::Firm(firm.id), good, units);
 }
 
+/// # Luxury Save Days
+///
+/// Days of basic savings pop `pop` holds after luxury level `level`.
+///
+/// The first level is 5 days. Each later level adds
+/// `config.luxury_save_step_days`, or `config.owner_luxury_save_step_days`
+/// when the pop holds a firm share on `market`, since an owner lives off
+/// its firm. Returns that total.
+fn luxury_save_days(market: &Market, config: &PopConfig, pop: usize, level: f64) -> f64 {
+    let step = if market.holds_shares(pop) {
+        config.owner_luxury_save_step_days
+    } else {
+        config.luxury_save_step_days
+    };
+    5.0 + (level - 1.0) * step
+}
+
 /// # Shop One
 ///
 /// One pop's purchases from the open offers in `ctx`.
@@ -3275,7 +3347,8 @@ fn spend_transport_units_firm(firm: &mut Firm, offers: &mut [SellOffer], good: u
 /// Inputs run first. A desire tier runs only when the phase before it
 /// finished. Savings after a finished tier is a total in days of basic
 /// desires: 1 after basic, 3 after common, and 5 after the first luxury
-/// level, plus 2 for each luxury level after that. Yesterday's haul is
+/// level, plus a step for each luxury level after that, see
+/// [`luxury_save_days`]. Yesterday's haul is
 /// cleared, then today's cover is added as it is spent. A short haul buys
 /// transport and retries before the walk stops. The walk stops when the
 /// purse or the haul cannot pay the next purchase, or when a phase is
@@ -3319,8 +3392,7 @@ fn shop_one(
         if !phase_done(&mut pops[buyer_at], luxury, 2) {
             return;
         }
-        // Five days after the first finished level, then two more each level.
-        let days = 5.0 + (level - 1.0) * 2.0;
+        let days = luxury_save_days(ctx.market, &ctx.factuals.config.pop, pops[buyer_at].id, level);
         if !saved_through(pops, buyer_at, ctx, days) {
             return;
         }
@@ -8298,6 +8370,38 @@ mod planning_should {
     }
 
     #[test]
+    fn split_for_the_best_paying_labor_that_has_traded_long_enough() {
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0), (6, 0.0), (7, 0.0)]);
+        factuals.config.pop.labor_trade_days = 3;
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
+        // Labor 2 pays 6 an hour and labor 3 pays 5. Labor 4 pays 9, but its
+        // good has traded only 2 days in a row.
+        for (id, good, amount) in [(2, 5, 6.0), (3, 6, 5.0), (4, 7, 9.0)] {
+            let mut labor = process(id, vec![input(TIME, 1.0)], good, amount);
+            labor.process_tags.push(ProcessTag::Labor);
+            factuals.processes.insert(id, labor);
+        }
+        let mut market = band(&[1, 5, 6, 7]);
+        for (good, days) in [(5, 3), (6, 3), (7, 2)] {
+            market.goods.get_mut(&good).unwrap().trade_days = days;
+        }
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market), Some(2));
+        // A pop with a labor line already has none.
+        let mut labored = pop.clone();
+        labored.job.lines[1] = JobLine::new(3, Some(1.0), vec![]);
+        assert_eq!(labored.labor_to_split_for(&factuals, &market), None);
+        // Labor under the craft is not worth leaving for.
+        factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 7.0;
+        assert_eq!(pop.labor_to_split_for(&factuals, &market), None);
+        // Nor is labor whose good has not traded long enough.
+        factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 4.0;
+        factuals.config.pop.labor_trade_days = 4;
+        assert_eq!(pop.labor_to_split_for(&factuals, &market), None);
+    }
+
+    #[test]
     fn an_even_tally_holds_both_lines() {
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
@@ -10656,5 +10760,23 @@ mod split_priced_goods_should {
         let mut dear = grain_holder();
         dear.split_priced_goods(&factuals, Some(&market(1.0, 4.0, 5.0)));
         assert!((reserved(&dear, GRAIN) - reserved(&kept, GRAIN)).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod luxury_save_days_should {
+    use super::luxury_save_days;
+    use crate::game::config::PopConfig;
+    use crate::game::market::{Market, OwnershipSubject};
+
+    #[test]
+    fn step_one_day_a_level_for_an_owner_and_two_for_another_pop() {
+        let mut market = Market::new(1);
+        market.firms.insert(1);
+        market.issue_ownership(OwnershipSubject::Firm(1), 1, 1.0);
+        let config = PopConfig::default();
+        assert_eq!(luxury_save_days(&market, &config, 1, 1.0), 5.0);
+        assert_eq!(luxury_save_days(&market, &config, 1, 3.0), 7.0);
+        assert_eq!(luxury_save_days(&market, &config, 2, 3.0), 9.0);
     }
 }
