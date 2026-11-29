@@ -143,6 +143,7 @@ fn main() {
     let mut income = IncomeTally::default();
     let mut founded = 0;
     let mut split = 0;
+    let mut dropped = 0;
     loop {
         if days == 0 {
             if !live && !rows.is_empty() {
@@ -175,6 +176,7 @@ fn main() {
         record_income(&state, &mut income);
         print_foundings(&state, &mut founded);
         print_splits(&state, &mut split);
+        print_drops(&state, &mut dropped);
         rows = pop_rows(&state);
         earlier = std::mem::replace(&mut latest, snapshot_prices(&state));
         if live {
@@ -487,6 +489,26 @@ fn print_splits(state: &PlayState, seen: &mut usize) {
         );
     }
     *seen = state.market.labor_splits.len();
+}
+
+/// # Print Drops
+///
+/// Prints each dying craft dropped since the last call.
+///
+/// `seen` is how many of [`Market::craft_drops`] were printed before.
+/// Each newer one prints its turn, the pop, the craft it dropped, its
+/// labor, why the craft was dying, and the pop it merged into, and `seen`
+/// moves past them.
+fn print_drops(state: &PlayState, seen: &mut usize) {
+    let name = |id: usize| state.factuals.get_process(id).map_or("?", |process| process.name.as_str());
+    for row in &state.market.craft_drops[*seen..] {
+        let merged = row.merged_into.map_or("its own pop".to_string(), |pop| format!("pop {pop}"));
+        println!(
+            "drop: turn {} pop {} dropped {} beside {} ({:?}), now {merged}",
+            row.turn, row.pop, name(row.craft), name(row.labor), row.cause
+        );
+    }
+    *seen = state.market.craft_drops.len();
 }
 
 /// Days to run, and how wide each pop's ceiling share is.

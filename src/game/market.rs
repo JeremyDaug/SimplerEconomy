@@ -69,6 +69,32 @@ pub struct LaborSplit {
     pub merged_into: Option<usize>,
 }
 
+/// A craft-and-labor pop that gave up its dying craft.
+///
+/// `turn` is the day, `pop` the pop, `craft` the craft process it dropped
+/// and `labor` the labor process it kept. `cause` is why the craft was
+/// dying. `merged_into` is the pop it
+/// merged into that day, or `None` when it stayed its own pop and now runs
+/// only the labor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CraftDrop {
+    pub turn: u64,
+    pub pop: usize,
+    pub craft: usize,
+    pub labor: usize,
+    pub cause: CraftDeath,
+    pub merged_into: Option<usize>,
+}
+
+/// Why a craft beside a labor line was dying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CraftDeath {
+    /// It finished no run for `pop.craft_dying_days` days in a row.
+    Idle,
+    /// Its revenue over `pop.craft_loss_days` days was below its input cost.
+    Loss,
+}
+
 /// A pop removed today.
 ///
 /// `id` is the pop. `why` is the rule that removed it.
@@ -110,6 +136,8 @@ pub struct Market {
     pub foundings: Vec<FirmFounding>,
     /// Labor splits here, oldest first.
     pub labor_splits: Vec<LaborSplit>,
+    /// Dying crafts dropped here, oldest first.
+    pub craft_drops: Vec<CraftDrop>,
 }
 
 /// A special good whose holders this market records.
@@ -191,6 +219,7 @@ impl Market {
             ownership: Vec::new(),
             foundings: Vec::new(),
             labor_splits: Vec::new(),
+            craft_drops: Vec::new(),
         }
     }
 
