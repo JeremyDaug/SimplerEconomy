@@ -1,5 +1,8 @@
 # Processes added by the firm tester. World processes stay in data/world.
 #
+# A firm spends less time per unit than the craft that makes the same
+# good, but needs enough labor that its wages are real income.
+#
 # Clothes and tools are kept and wear slowly, so pops replace only a few
 # a day. Their makers, and the cloth chain behind them, yield little per
 # run to match.
@@ -10,27 +13,27 @@
 # fed plus a tenth, the same return the other skills use, and the flat
 # 0.01 is on top of that.
 #
-# Agribusiness is industrial. One farmhand labor and one wood tool, used
-# and returned, yield 400 grain. Make grain yields 40.
+# Agribusiness is industrial. Ten farmhand labor and one wood tool, used
+# and returned, yield 400 grain. Make grain yields 40 for 5 time.
 #
 # Millhand labor takes 1 time and yields 0.5 millhand labor. Clothworking
 # skill is optional, 2 per run, and triples the labor the same way farming
 # does. The cloth firms are industrial. Make cotton spends 3 time for 6
-# cotton. The Cotton Farm spends 1 farmhand labor and 1 wood tool, used and
+# cotton. The Cotton Farm spends 6 farmhand labor and 1 wood tool, used and
 # returned, and yields 30 cotton. Make thread spends 2 cotton and 1 time
-# for 1 thread. The Thread Mill spends 2 cotton, 1 millhand labor, and 1
+# for 1 thread. The Thread Mill spends 2 cotton, 4 millhand labor, and 1
 # wood tool and yields 5 thread. Make fabric spends 2 thread and 1 time
-# for 2 fabric. The Fabric Mill spends 2 thread, 1 millhand labor, and 1
+# for 2 fabric. The Fabric Mill spends 2 thread, 4 millhand labor, and 1
 # wood tool and yields 10 fabric. The cottage chain spends 4 cotton and 5
-# time to make 1 clothes. The Clothes Mill spends 4 cotton, 1 millhand
+# time to make 1 clothes. The Clothes Mill spends 4 cotton, 8 millhand
 # labor, and 1 wood tool and yields 5 clothes.
 #
-# The Tool Shop is industrial. It spends 1 millhand labor and 2 wood, with
+# The Tool Shop is industrial. It spends 25 millhand labor and 2 wood, with
 # one wood tool used and returned, and yields 4 wood tools. Every firm
 # holds a wood tool as capital, and tools decay, so the firms need a steady
 # supply. Make wood_tools spends 8 time and 1 wood for 1 tool.
 #
-# The Granary is industrial. It spends 1 millhand labor and 20 grain, with
+# The Granary is industrial. It spends 2 millhand labor and 20 grain, with
 # one wood tool used and returned, and yields 20 hardtack. Pops grow more
 # grain than they eat, and hardtack is the only good for provisions.
 
@@ -52,7 +55,7 @@ id = 48
 name = "agribusiness"
 tags = ["industrial"]
 inputs = [
-    { good = 47, amount = 1.0 },
+    { good = 47, amount = 10.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
@@ -77,7 +80,7 @@ id = 50
 name = "clothes mill"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 1.0 },
+    { good = 48, amount = 8.0 },
     { good = 39, amount = 4.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -90,7 +93,7 @@ id = 51
 name = "cotton farm"
 tags = ["industrial"]
 inputs = [
-    { good = 47, amount = 1.0 },
+    { good = 47, amount = 6.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
@@ -102,7 +105,7 @@ id = 52
 name = "thread mill"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 1.0 },
+    { good = 48, amount = 4.0 },
     { good = 39, amount = 2.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -115,7 +118,7 @@ id = 53
 name = "fabric mill"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 1.0 },
+    { good = 48, amount = 4.0 },
     { good = 40, amount = 2.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -128,7 +131,7 @@ id = 54
 name = "tool shop"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 1.0 },
+    { good = 48, amount = 25.0 },
     { good = 7, amount = 2.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -141,10 +144,25 @@ id = 55
 name = "granary"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 1.0 },
+    { good = 48, amount = 2.0 },
     { good = 1, amount = 20.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 49, amount = 20.0 },
+]
+
+# Make bronze_jewelry spends 4 time and 1 bronze for 1 bronze jewelry.
+# Metalworking skill is optional and adds half again, as for the mirror.
+[[processes]]
+id = 56
+name = "make bronze_jewelry"
+inputs = [
+    { good = 0, amount = 4.0 },
+    { good = 15, amount = 1.0 },
+    { good = 35, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 35, amount = 1.1 } }, { output = 0.5 }] },
+]
+outputs = [
+    { good = 50, amount = 1.0 },
+    { good = 35, amount = 0.01, fixed = true },
 ]
