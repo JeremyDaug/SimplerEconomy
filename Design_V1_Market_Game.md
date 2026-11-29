@@ -267,6 +267,7 @@ Pops are the market's customers, workers and owners. They use the existing pop e
 - Every firm is owned by one or more pops (see Firm Ownership).
 - Owner pops **receive dividends out of the profits** of the firms they own. That's a fourth way pops get money, beside wages, philanthropy and welfare.
 - An owner pop is still a pop: it has desires, buys goods and has a mood. It **spends its money on its own desires**, so dividends flow back into the market.
+- **Owners buy from their own firm like anyone else.** An owner pop can buy its basic goods, or anything else, from the firm it owns. It pays the market price, the coin goes to the firm, and nothing is handed over for free. Its own firm is just one more seller in the shop.
 - **Owners save less between luxury levels.** A pop shops basic, then common, then luxury one level at a time, and holds days of basic savings between them: 1 after basic, 3 after common, 5 after the first luxury level, and then a step for each further level. The step is `pop.luxury_save_step_days` (default 2), and for a pop that holds a firm share it is `pop.owner_luxury_save_step_days` (default 1), so owners send more of what their firms pay them back into the market.
 - **Idly wealthy pops still spend.** An owner pop that loses its firm (bought out or failed) doesn't just sit on the coin. It keeps buying for its desires. The savings requirements of new pops, as in older versions, keep it from going broke immediately, but it will run out eventually.
 
