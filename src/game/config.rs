@@ -264,6 +264,9 @@ pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
 /// Days in a row a good no firm makes must be short before a pop founds a firm for it. 0 never founds.
 pub const FIRM_FOUND_SHORT_DAYS: u32 = 10;
 
+/// Days in a row a good a firm already makes must be short, with a maker in profit, before a pop founds another firm for it.
+pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
+
 /// Households a founding pop splits off to own the new firm.
 pub const FIRM_FOUND_HOUSEHOLDS: f64 = 1.0;
 
@@ -769,6 +772,13 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_SHORT_DAYS`].
     pub found_short_days: u32,
+    /// Days in a row a good a living firm makes must be short, with a
+    /// maker in profit, before a pop founds another firm for it. It is also
+    /// the days after a founding before the good can found again. 0 never
+    /// founds for a good a firm makes.
+    ///
+    /// The default is [`FIRM_FOUND_SERVED_SHORT_DAYS`].
+    pub found_served_short_days: u32,
     /// Households a founding pop splits off to own the new firm. Must be
     /// above 0.
     ///
@@ -783,7 +793,8 @@ impl Default for FirmConfig {
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
-    /// [`FIRM_FOUND_SHORT_DAYS`] is 10, and [`FIRM_FOUND_HOUSEHOLDS`] is 1.
+    /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
+    /// 30, and [`FIRM_FOUND_HOUSEHOLDS`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -795,6 +806,7 @@ impl Default for FirmConfig {
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
+            found_served_short_days: FIRM_FOUND_SERVED_SHORT_DAYS,
             found_households: FIRM_FOUND_HOUSEHOLDS,
         }
     }

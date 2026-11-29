@@ -45,4 +45,5 @@
 # wage_reserve_days = 1.0
 # found_capital = 500.0
 # found_short_days = 10
+# found_served_short_days = 30
 # found_households = 1.0
