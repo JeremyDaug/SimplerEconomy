@@ -69,6 +69,17 @@
 //! so its time went to wages, and first is the first of those turns. A
 //! last line says how many pops went full labor on at least one day.
 //!
+//! Under it, an income table splits pop income into wages, other sales,
+//! coin made, owner pay and subsistence, over every day run and over the
+//! last 100. Wages are labor goods sold. Other sales are every other good
+//! sold except coin. Coin made is what a money line made. Owner pay is
+//! what firms paid their owners. Subsistence is the planned subsistence
+//! time at that pop's market priced value per unit of time. The labor
+//! share is wages over the total, and the last line says whether it
+//! passes [`LABOR_INCOME_TARGET`], the step 3 test that wages are over
+//! half of pop income. Pops with any wages over the last 100 days are
+//! listed with their own labor share.
+//!
 //! ```text
 //! cargo run --example firm_tester
 //! cargo run --example firm_tester -- 1
@@ -116,6 +127,7 @@ fn main() {
     let mut earlier = Prices::default();
     let mut latest = Prices::default();
     let mut work: HashMap<usize, WorkSplit> = HashMap::new();
+    let mut income = IncomeTally::default();
     loop {
         if days == 0 {
             if !live && !rows.is_empty() {
@@ -125,6 +137,7 @@ fn main() {
                 match read_prompt() {
                     Prompt::Days(0) => {
                         print_work_split(&work);
+                        print_income(&income);
                         return;
                     }
                     Prompt::Days(next) => {
@@ -144,6 +157,7 @@ fn main() {
         assign_ceilings(&mut state, args.cap_multiplier);
         state.advance_turn();
         record_work(&state, &mut work);
+        record_income(&state, &mut income);
         rows = pop_rows(&state);
         earlier = std::mem::replace(&mut latest, snapshot_prices(&state));
         if live {
@@ -272,6 +286,152 @@ fn print_work_split(work: &HashMap<usize, WorkSplit>) {
         );
     }
     println!("pops that went full labor on at least one day: {full_pops}");
+}
+
+/// Share of pop income wages must pass for step 3.
+const LABOR_INCOME_TARGET: f64 = 0.5;
+
+/// Income kinds, in [`IncomeTally`] order.
+const INCOME_KINDS: [&str; 5] = ["wages", "other sales", "coin made", "owner pay", "subsistence"];
+
+/// Pop income over the run, by kind in [`INCOME_KINDS`] order.
+#[derive(Default)]
+struct IncomeTally {
+    all: [f64; 5],
+    recent: VecDeque<[f64; 5]>,
+    /// Each pop's recent days of wages, then the rest of its income.
+    pops: HashMap<usize, VecDeque<(f64, f64)>>,
+}
+
+/// # Pop Income
+///
+/// `pop`'s income on the day just run in `state`, by kind in
+/// [`INCOME_KINDS`] order, in the market's principal currency.
+///
+/// Wages are the units of labor goods the pop sold that day times their
+/// price. A labor good is the first output of a labor process. Other sales
+/// are the same for every other good, coin left out. Coin made is each
+/// money line's finished runs times its output and price. Owner pay is
+/// [`simpler_economy::game::pop::PopRecords::owner_pay`]. Subsistence is
+/// the planned subsistence share times the time grant times
+/// [`Pop::subsistence_per_time`]. Returns those five.
+fn pop_income(state: &PlayState, pop: &Pop) -> [f64; 5] {
+    let factuals = &state.factuals;
+    let market = Some(&state.market);
+    let labor_goods: Vec<usize> = factuals
+        .processes
+        .values()
+        .filter(|process| process.is_labor())
+        .filter_map(|process| process.outputs.first().map(|output| output.good))
+        .collect();
+    let mut income = [0.0; 5];
+    for (good, row) in &pop.property {
+        if row.sold <= 0.0 || factuals.is_money(*good) {
+            continue;
+        }
+        let value = row.sold * market_price(market, *good);
+        if labor_goods.contains(good) {
+            income[0] += value;
+        } else {
+            income[1] += value;
+        }
+    }
+    for line in &pop.job.lines {
+        let Some(process) = factuals.get_process(line.process) else {
+            continue;
+        };
+        for output in &process.outputs {
+            if factuals.is_money(output.good) {
+                income[2] += line.completed * output.amount * market_price(market, output.good);
+            }
+        }
+    }
+    income[3] = pop.records.owner_pay;
+    income[4] = pop.subsistence_rate
+        * pop.time_grant(factuals)
+        * pop.subsistence_per_time(factuals, market);
+    income
+}
+
+/// # Record Income
+///
+/// Adds the day just run to `tally`.
+///
+/// Each pop listed on the market adds its [`pop_income`] to the run total
+/// and to today's sum, kept for the last [`RECENT_WORK_DAYS`] days. Each pop
+/// keeps that many days of its wages and the rest of its income.
+fn record_income(state: &PlayState, tally: &mut IncomeTally) {
+    let mut today = [0.0; 5];
+    for (id, pop) in &state.actors.pops {
+        if !state.market.pops.contains(id) {
+            continue;
+        }
+        let income = pop_income(state, pop);
+        for (sum, value) in today.iter_mut().zip(income) {
+            *sum += value;
+        }
+        let days = tally.pops.entry(*id).or_default();
+        days.push_back((income[0], income[1..].iter().sum()));
+        if days.len() > RECENT_WORK_DAYS {
+            days.pop_front();
+        }
+    }
+    for (sum, value) in tally.all.iter_mut().zip(today) {
+        *sum += value;
+    }
+    tally.recent.push_back(today);
+    if tally.recent.len() > RECENT_WORK_DAYS {
+        tally.recent.pop_front();
+    }
+}
+
+/// # Print Income
+///
+/// Prints the income table from `tally`.
+///
+/// One row per kind gives its value and share over all days and over the
+/// recent days. Then the labor share line says pass when the recent wage
+/// share is over [`LABOR_INCOME_TARGET`], and fail otherwise. Each pop with
+/// recent wages follows, lowest id first, with its recent wage share.
+fn print_income(tally: &IncomeTally) {
+    let mut recent = [0.0; 5];
+    for day in &tally.recent {
+        for (sum, value) in recent.iter_mut().zip(day) {
+            *sum += value;
+        }
+    }
+    let total_all: f64 = tally.all.iter().sum();
+    let total_recent: f64 = recent.iter().sum();
+    let share = |part: f64, whole: f64| if whole > 0.0 { part / whole * 100.0 } else { 0.0 };
+    println!("\npop income (principal currency; all days | last {RECENT_WORK_DAYS})");
+    for (at, kind) in INCOME_KINDS.iter().enumerate() {
+        println!(
+            "{:<12} {:>12.2} {:>6.1}%  |  {:>12.2} {:>6.1}%",
+            kind,
+            tally.all[at],
+            share(tally.all[at], total_all),
+            recent[at],
+            share(recent[at], total_recent)
+        );
+    }
+    let wage_share = share(recent[0], total_recent);
+    let verdict = if wage_share > LABOR_INCOME_TARGET * 100.0 { "pass" } else { "fail" };
+    println!(
+        "labor share of pop income: all days {:.1}%, last {RECENT_WORK_DAYS} {:.1}%; step 3 (over {:.0}%): {verdict}",
+        share(tally.all[0], total_all),
+        wage_share,
+        LABOR_INCOME_TARGET * 100.0
+    );
+    let mut ids: Vec<usize> = tally.pops.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let (wages, rest) = tally.pops[&id]
+            .iter()
+            .fold((0.0, 0.0), |acc, day| (acc.0 + day.0, acc.1 + day.1));
+        if wages > 0.0 {
+            println!("  pop {id:>3} wage share {:>5.1}%", share(wages, wages + rest));
+        }
+    }
 }
 
 /// Days to run, and how wide each pop's ceiling share is.
