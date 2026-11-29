@@ -491,7 +491,10 @@ impl Market {
     /// `firms` pay it. A holder's wage is that fraction of
     /// `owner_wage_basic_days` times the holder's basic day,
     /// [`Pop::day_savings`]. That day covers every household in the holder,
-    /// so the wage grows with them. A holder's dividend is that fraction of
+    /// so the wage grows with them. Before its budget is cleared, each
+    /// living firm records the day's margin with [`Firm::record_margin`],
+    /// keeping `owner_wage_margin_days` days, and a holder's wage is at most
+    /// that fraction of [`Firm::wage_cap`]. A holder's dividend is that fraction of
     /// `owner_profit_share` times the firm's profit. Profit is the budget
     /// the firm closed yesterday: sold value less input cost less the owner
     /// wage, and not below 0. A firm that did not profit pays no dividend.
@@ -508,6 +511,7 @@ impl Market {
     ) -> HashMap<usize, f64> {
         let tender = self.payment_tender(factuals);
         let wage_days = factuals.config.firm.owner_wage_basic_days;
+        let margin_days = factuals.config.firm.owner_wage_margin_days as usize;
         let profit_share = factuals.config.firm.owner_profit_share;
         let mut paid = HashMap::new();
         for pop in pops.iter_mut() {
@@ -535,16 +539,22 @@ impl Market {
             let Some(firm_at) = firms.iter().position(|firm| firm.id == firm_id) else {
                 continue;
             };
-            firms[firm_at].budget = FirmBudget::default();
             if firms[firm_at].is_dead() {
+                firms[firm_at].budget = FirmBudget::default();
                 continue;
             }
+            firms[firm_at].record_margin(margin_days);
+            let cap = firms[firm_at].wage_cap();
+            firms[firm_at].budget = FirmBudget::default();
             for (pop, fraction) in holders {
                 let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
                     continue;
                 };
                 // The wage is paid before any share of profit.
-                let wage_bill = fraction * wage_days * pops[pop_at].day_savings(self);
+                let mut wage_bill = fraction * wage_days * pops[pop_at].day_savings(self);
+                if let Some(cap) = cap {
+                    wage_bill = wage_bill.min(fraction * cap);
+                }
                 let wage = pay_tender(
                     &mut firms[firm_at],
                     &mut pops[pop_at],
@@ -2335,6 +2345,13 @@ mod pay_should {
         firm
     }
 
+    /// Factuals with no cap on the owner wage.
+    fn uncapped() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_margin_days = 0;
+        factuals
+    }
+
     /// The coin is the principal, so it is worth 1.
     fn priced() -> Market {
         let mut market = Market::new(1);
@@ -2384,6 +2401,46 @@ mod pay_should {
     }
 
     #[test]
+    fn cap_the_wage_at_the_average_margin() {
+        // The wage would be 9, but the firm cleared 4 then 2 over inputs, so
+        // the second day's wage is capped at their average of 3. Its
+        // margin of 4 on the first day caps that wage at 4.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut firms = [stocked(100.0, 0.0, 6.0, 2.0, 0.0)];
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_profit_share = 0.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.wage, 4.0);
+        firms[0].budget.sold_value = 3.0;
+        firms[0].budget.input_cost = 1.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.wage, 3.0);
+        assert_eq!(firms[0].margins, vec![4.0, 2.0]);
+        near(purse(&pops[0], COIN), 7.0);
+    }
+
+    #[test]
+    fn pay_no_wage_after_a_loss_and_keep_only_the_window() {
+        // A one-day window keeps only the last margin. A day that sold
+        // less than its inputs caps the wage at 0.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut firms = [stocked(100.0, 0.0, 20.0, 0.0, 0.0)];
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_margin_days = 1;
+        factuals.config.firm.owner_profit_share = 0.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.wage, 9.0);
+        firms[0].budget.input_cost = 5.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.wage, 0.0);
+        assert_eq!(firms[0].margins, vec![-5.0]);
+    }
+
+    #[test]
     fn the_wage_scales_with_households() {
         // Two households need 6 grain a day, so the wage is 18.
         let mut market = priced();
@@ -2392,7 +2449,7 @@ mod pay_should {
         let mut pop = owner(30, GRAIN, 6.0);
         pop.demographics.household.count = 2.0;
         let mut pops = [pop];
-        market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
+        market.pay_owners(&uncapped(), &mut pops, &mut firms);
         near(firms[0].budget.wage, 18.0);
         near(firms[0].budget.dividend, 0.0);
         near(purse(&pops[0], COIN), 18.0);
@@ -2405,7 +2462,7 @@ mod pay_should {
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut firms = [stocked(100.0, 10.0, 5.0, 10.0, 6.0)];
         let mut pops = [owner(30, GRAIN, 3.0)];
-        market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
+        market.pay_owners(&uncapped(), &mut pops, &mut firms);
         near(held(&firms[0], COIN), 91.0);
         near(firms[0].budget.wage, 9.0);
         near(firms[0].budget.dividend, 0.0);
@@ -2469,7 +2526,7 @@ mod pay_should {
     #[test]
     fn the_least_durable_tender_is_spent_first() {
         // Grain decays faster, so the wage of 3 spends it before the coins.
-        let mut factuals = Factuals::new();
+        let mut factuals = uncapped();
         factuals.goods.insert(GRAIN, good(GRAIN, 0.05));
         factuals.goods.insert(COIN, good(COIN, 0.001));
         let mut market = Market::new(1);
