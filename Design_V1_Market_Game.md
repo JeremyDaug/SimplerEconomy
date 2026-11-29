@@ -521,7 +521,7 @@ What exists in the repo now (checked on the `EconCiv-3-The-Reckoning` branch at 
 - **AMV pricing** (`market.rs`). Per-good AMV, updated at end of day from supply and demand in `Market::record_keeping`, with a `MIN_PRICE` floor. This becomes the local price step, and with a much smaller sensitivity, the External price step.
 - **Currency handling** (`market.rs`, `config.rs`). The market already has a currency list, and payment uses currency goods in `CURRENCY_STEP` units. Coin as a good with a decay rate is how the optional coin decay can work.
 - **Firms** (`firm.rs`). `Firm`, `ProductionLine`, `FirmBudget` (input cost, output value, sold value, dividend), production, sell offers, record keeping and planning. `Market::pay_owners` pays the owner wage and dividend (see Firm Ownership) from firm stock. That pays out of goods the firm actually has, so it already respects conservation.
-- **Processes and goods** (`process.rs`, `good.rs`), and the data loaders and the `pop_tester` and `firm_tester` examples, which are a good base for headless V1 test runs.
+- **Processes and goods** (`process.rs`, `good.rs`), and the data loaders and the `pop_tester` and `firm_tester` examples, which are a good base for headless V1 test runs. On quitting, the firm tester prints a work split: each pop's planned subsistence, craft and labor shares of its time, and the days it went full labor (no subsistence, no craft, some labor), to track step 3.
 - **Tech node** (`tech.rs`). `Technology` already has a cost, parents, children, a tier, and unlocks for processes and goods. `techtree.rs` is an empty shell.
 
 ## Needs Rework
@@ -613,7 +613,7 @@ Each step should pass its milestone before moving on.
 
 1. **Ledger and invariant.** Track all coin and every flow. *Milestone:* a test that sums all coin daily passes over 1000 days.
 2. **Pops and one firm with an owner pop, closed market.** No trade, no government, no migration. *Milestone:* total coin never changes. Owner payouts reach the owner pop. Prices settle over 1000 days with a seed.
-3. **Labor.** Firms hire pops for wages. *Milestone:* wages are the main pop income. A test shows a labor shortage stops production when demand for workers exceeds pops.
+3. **Labor.** Firms hire pops for wages. *Milestone:* wages are the main pop income, measured as wages over half of pop income across the last 100 days of the firm tester. Pop income there is wages, other sales, coin made, owner pay and subsistence valued at market prices. A test shows a labor shortage stops production when demand for workers exceeds pops.
 4. **External Market, trade facility, longshoremen and traders.** *Milestone:* coin changes only by border flows. A test pushes local prices up and down and they return to the band. External prices move about 1000 times slower than local ones under the same trade. A test with too few longshoremen shows trade capped by capacity. Foreign crew wages show up as border outflows.
 5. **Coin decay and minting** as settings. *Milestone:* the invariant holds with each on and off.
 6. **Rival firms with simple AI, buyouts and failures.** *Milestone:* 2 or 3 rivals over 1000 days don't all go bankrupt or all take over. The market doesn't collapse. A buyout and a failure both pay the owner pops, and no coin is lost. Idly wealthy owner pops spend down their savings over time instead of holding them.
