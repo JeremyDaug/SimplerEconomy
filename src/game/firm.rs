@@ -728,7 +728,10 @@ impl Firm {
     /// [`FirmBudget::input_cost`]. A later line starts from its own target.
     ///
     /// Each line is then held to demand, see [`Self::demand_target`]. A
-    /// line with no target takes the demand target. Next, any line whose
+    /// line with no target takes the demand target. When the firm
+    /// [`Self::made_a_profit`] and its line's first output had more sought
+    /// than offered on `market`, the line is not held to demand, so it can
+    /// grow past its sales. Next, any line whose
     /// process puts out a good that would compete with subsistence on
     /// `market`, see [`Market::competes_with_subsistence`], is set to
     /// `Some(0)`. Last, when every other line is under
@@ -766,13 +769,23 @@ impl Firm {
         };
         self.production_line[0].target = Some(next);
         let headroom = factuals.config.firm.demand_headroom;
+        let profitable = self.made_a_profit();
         // Lines free to run: their process is there and does not compete.
         let mut open = Vec::new();
         for at in 0..self.production_line.len() {
             let Some(process) = factuals.get_process(self.production_line[at].process) else {
                 continue;
             };
-            let demand = self.demand_target(process, headroom);
+            // A profitable firm whose good buyers want more of plans past its sales.
+            let pulled = profitable
+                && market.is_some_and(|market| {
+                    process
+                        .outputs
+                        .first()
+                        .and_then(|output| market.goods.get(&output.good))
+                        .is_some_and(|row| row.short_days > 0)
+                });
+            let demand = if pulled { None } else { self.demand_target(process, headroom) };
             let line = &mut self.production_line[at];
             line.target = match (line.target, demand) {
                 (Some(target), Some(demand)) => Some(target.min(demand)),
@@ -815,6 +828,17 @@ impl Firm {
         let output = process.outputs.first()?;
         let sold = self.property.get(&output.good)?.sold_avg?;
         Some(sold * (1.0 + headroom) / output.amount)
+    }
+
+    /// # Made A Profit
+    ///
+    /// Whether today's sales paid for today's inputs and the owner wage.
+    ///
+    /// [`FirmBudget::sold_value`] less [`FirmBudget::input_cost`] and
+    /// [`FirmBudget::wage`] is above 0. Returns that.
+    fn made_a_profit(&self) -> bool {
+        let budget = &self.budget;
+        budget.sold_value - budget.input_cost - budget.wage > 1e-9
     }
 
     /// # Day Marks
@@ -1312,7 +1336,7 @@ mod plan_should {
     
     use super::{Firm, FirmPRow, ProductionLine};
     use crate::game::factuals::Factuals;
-    use crate::game::market::Market;
+    use crate::game::market::{Market, MarketGood};
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
 
     const INPUT: usize = 2;
@@ -1397,6 +1421,28 @@ mod plan_should {
         firm.production_line.push(line(None));
         firm.planning(&factuals, None);
         near(firm.production_line[1].target.unwrap(), 2.2);
+    }
+
+    #[test]
+    fn a_profitable_firm_with_a_short_good_plans_past_its_sales() {
+        // Sales would hold the line to 2.2 runs, but buyers sought more than
+        // was offered and sales beat the inputs, so three marks make 5.
+        let mut market = Market::new(1);
+        market.goods.insert(OUTPUT, MarketGood::new());
+        market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 5.0);
+
+        // Sales that do not cover the inputs and the owner wage keep the hold.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.budget.wage = 1.0;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 2.2);
     }
 
     #[test]
