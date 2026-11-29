@@ -109,7 +109,7 @@ Because of this, coin crosses the market's border in more ways than just paying 
 ## Where Money Goes (Sinks)
 
 1. **Imports.** Buying goods from the External Market sends coin out of the market. So does any coin paid to a foreign actor (a foreign crew's wages, a foreign trader's profit carried home, the government's interest and debt repayments to its foreign holders).
-2. **Decay (optional).** A tiny daily loss on every coin. It is set as the Duckat's decay rate, which is 0 for now: at 0.001 a day it took about 63% of the coin in 1000 days while little was minted to replace it. It will be revisited once minting comes back. It's **optional, with a tunable rate**, which becomes a player option later. It can be turned up, but it should never be a major factor, and it can be removed entirely.
+2. **Decay (optional).** A tiny daily loss on every coin. It is set as the Duckat's decay rate, which is 0.000001 a day for now, about 0.1% of the coin in 1000 days. At 0.001 a day it took about 63% of the coin in 1000 days while little was minted to replace it. It will be revisited once minting comes back. It's **optional, with a tunable rate**, which becomes a player option later. It can be turned up, but it should never be a major factor, and it can be removed entirely.
 3. **The last pop dying.** A dying pop with no other pop in the market to merge into is removed with its coin (see Pop deaths under Transfers).
 
 ## Later Sources and Sinks (Not V1)
