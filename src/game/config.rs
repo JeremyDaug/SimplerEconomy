@@ -137,6 +137,15 @@ pub const SWAP_PRICE_SHARE: f64 = 0.8;
 /// Share of a better job line's profit per time under which another line gives it a step.
 pub const SWITCH_SHARE: f64 = 0.5;
 
+/// Share of a pop's households that split off at once to work labor. 0 never splits.
+pub const LABOR_SPLIT_SHARE: f64 = 0.1;
+
+/// Days a pop waits after a labor split before it may split again.
+pub const LABOR_SPLIT_WAIT_DAYS: u32 = 30;
+
+/// Days in a row a labor good must trade before a pop splits off to work it.
+pub const LABOR_TRADE_DAYS: u32 = 30;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -419,6 +428,22 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::planning`] reads this. The default is
     /// [`SWITCH_SHARE`].
     pub switch_share: f64,
+    /// Share of a pop's households that split off at once to work a labor
+    /// line, at least one. Must be from 0 to 1. 0 never splits.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] splits pops. The
+    /// default is [`LABOR_SPLIT_SHARE`].
+    pub labor_split_share: f64,
+    /// Days a pop waits after a labor split before it may split again.
+    ///
+    /// The default is [`LABOR_SPLIT_WAIT_DAYS`].
+    pub labor_split_wait_days: u32,
+    /// Days in a row a labor good must trade before a pop splits off to
+    /// work it, so the split follows a real price.
+    ///
+    /// [`crate::game::pop::Pop::labor_to_split_for`] reads this. The
+    /// default is [`LABOR_TRADE_DAYS`].
+    pub labor_trade_days: u32,
 }
 
 impl Default for PopConfig {
@@ -435,7 +460,9 @@ impl Default for PopConfig {
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
     /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
-    /// switch share is [`SWITCH_SHARE`].
+    /// switch share is [`SWITCH_SHARE`]. The labor split keys are
+    /// [`LABOR_SPLIT_SHARE`], [`LABOR_SPLIT_WAIT_DAYS`], and
+    /// [`LABOR_TRADE_DAYS`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -459,6 +486,9 @@ impl Default for PopConfig {
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
             switch_share: SWITCH_SHARE,
+            labor_split_share: LABOR_SPLIT_SHARE,
+            labor_split_wait_days: LABOR_SPLIT_WAIT_DAYS,
+            labor_trade_days: LABOR_TRADE_DAYS,
         }
     }
 }
@@ -474,7 +504,8 @@ impl PopConfig {
     /// below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
-    /// share, `swap_price_share` or `switch_share` is outside 0 to 1.
+    /// share, `swap_price_share`, `switch_share` or `labor_split_share` is
+    /// outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
@@ -512,6 +543,7 @@ impl PopConfig {
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
         unit_share(problems, "pop.swap_price_share", self.swap_price_share);
         unit_share(problems, "pop.switch_share", self.switch_share);
+        unit_share(problems, "pop.labor_split_share", self.labor_split_share);
         for (name, value) in [
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
