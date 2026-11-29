@@ -20,8 +20,10 @@
 # that labor: the bread pop sells baker labor, the beer pop brewer labor,
 # the water pop kitchen labor, the cotton pop picker labor, the thread pop
 # spinner labor, the fabric pop weaver labor, and the wood tools pop
-# craftsman labor. Those labor lines start at 4 runs, so each labor is on
-# offer from the first day. One pop owns
+# craftsman labor. Spinner, weaver, and baker labor have a second seller:
+# the cabins pop sells spinner labor, the huts pop weaver labor, and the
+# coal pop baker labor. Those labor lines start at 4 runs, so each labor
+# is on offer from the first day. One pop owns
 # Agribusiness and has no craft. One pop owns the Clothes Mill and has no
 # craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
 # owns the Fabric Mill. One pop owns the Tool Shop, one owns the Granary,
@@ -55,6 +57,11 @@ households = 10
 process = "make cabins"
 target = 0
 
+[[pops.lines]]
+process = "spinner labor"
+target = 4
+inputs = ["clothworking"]
+
 [[pops]]
 id = 3
 species = "human"
@@ -79,6 +86,11 @@ households = 10
 [[pops.lines]]
 process = "make coal"
 target = 0
+
+[[pops.lines]]
+process = "baker labor"
+target = 4
+inputs = ["baking"]
 
 [[pops]]
 id = 5
@@ -119,6 +131,11 @@ households = 10
 [[pops.lines]]
 process = "make huts"
 target = 0
+
+[[pops.lines]]
+process = "weaver labor"
+target = 4
+inputs = ["clothworking"]
 
 [[pops]]
 id = 8
