@@ -7,11 +7,12 @@ use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
 use crate::game::firm::{Firm, FirmPRow, ProductionLine};
+use crate::game::good::TIME;
 use crate::game::config::PLAN_STEP_SHARE;
 use crate::game::job::JobLine;
 use crate::game::market::{FirmFounding, LaborSplit, Market, OwnershipSubject};
-use crate::game::pop::Pop;
-use crate::game::process::ProcessTag;
+use crate::game::pop::{purchase_cost, Pop};
+use crate::game::process::{InputType, Process, ProcessTag};
 
 /// # Play State
 ///
@@ -445,12 +446,17 @@ impl PlayState {
     /// many days before today. A window of 0 turns that kind off. The
     /// longer window founds for a served good at a lower rate. A good no
     /// firm makes wins over one a firm makes, then the longest short wins,
-    /// and a lower good id breaks a tie. The process is the lowest such id. The
-    /// founder is a listed pop with no firm share, with at least
+    /// and a lower good id breaks a tie. The process is the lowest such id.
+    ///
+    /// The founder is a listed pop with no firm share, with at least
     /// `found_households` plus one households, whose principal holding
     /// less `pop.starting_coin_days` of [`Pop::day_savings`] is at least
-    /// `found_capital`. The most of that spare coin wins, and a lower id
-    /// breaks a tie. The founder pays `found_capital` into the new firm and
+    /// `found_capital`, and that has not founded a firm in the last
+    /// `firm.found_cooldown_days` days. The most of that spare coin wins,
+    /// and a lower id breaks a tie. The firm founded is for the first good
+    /// in that order that is viable: `found_capital` covers
+    /// [`founding_cost`] for `firm.found_viable_days` days. A good that is
+    /// not viable is passed over. The founder pays `found_capital` into the new firm and
     /// splits `found_households` off with [`Pop::split_off`], which takes
     /// their share of its coin. The new pop owns the whole firm. The firm
     /// runs the process with a target of `firm.min_line_target`. Both join
@@ -467,6 +473,9 @@ impl PlayState {
         let households = config.firm.found_households;
         let reserve_days = config.pop.starting_coin_days;
         let target = config.firm.min_line_target;
+        let viable_days = config.firm.found_viable_days;
+        let cooldown = config.firm.found_cooldown_days;
+        let wage_days = config.firm.owner_wage_basic_days;
         let Some(principal) = self.market.principal() else {
             return;
         };
@@ -527,8 +536,13 @@ impl PlayState {
             })
             .collect();
         goods.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-        let Some(&(_, _, good, process)) = goods.first() else {
+        if goods.is_empty() {
             return;
+        }
+        let founded_recently = |pop: usize| {
+            self.market.foundings.iter().any(|row| {
+                row.founder == pop && turn.saturating_sub(row.turn) < u64::from(cooldown)
+            })
         };
         let mut founders: Vec<(f64, usize)> = self
             .market
@@ -538,6 +552,7 @@ impl PlayState {
             .filter(|pop| {
                 !self.market.holds_shares(pop.id)
                     && pop.demographics.household.count >= households + 1.0
+                    && !founded_recently(pop.id)
             })
             .map(|pop| {
                 let spare = pop.holding(principal) - reserve_days * pop.day_savings(&self.market);
@@ -547,6 +562,18 @@ impl PlayState {
             .collect();
         founders.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         let Some(&(_, founder)) = founders.first() else {
+            return;
+        };
+        // The owner's wage is its share of the founder's basic day.
+        let payer = &self.actors.pops[&founder];
+        let wage = wage_days * payer.day_savings(&self.market) * households
+            / payer.demographics.household.count;
+        let viable = goods.iter().find(|&&(_, _, _, process)| {
+            let process = &self.factuals.processes[&process];
+            let cost = founding_cost(process, target, &self.market, &self.factuals, wage, viable_days);
+            capital + 1e-9 >= cost
+        });
+        let Some(&(_, _, good, process)) = viable else {
             return;
         };
         let removed = self.market.pop_removals().iter().map(|row| row.id);
@@ -740,6 +767,41 @@ fn matching_pop(
         })
         .map(|other| other.id)
         .min()
+}
+
+/// # Founding Cost
+///
+/// What a new firm spends to run `process` for `days` days at its least
+/// output.
+///
+/// `target` is the runs a day, `market` prices the inputs, `factuals`
+/// chooses the buy steps, and `wage` is the owner wage a day. The first
+/// day buys every required input of `target` runs into an empty firm, see
+/// [`purchase_cost`]. The capital and factor inputs bought then are kept,
+/// so each later day buys only the rest. Every day also pays `wage`. Days
+/// of 0 cost nothing. Returns that cost.
+fn founding_cost(
+    process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64, days: f64,
+) -> f64 {
+    if days <= 0.0 {
+        return 0.0;
+    }
+    let empty = Firm::new(0, String::new());
+    let first = purchase_cost(&empty, process, market, factuals, target);
+    let mut stocked = Firm::new(0, String::new());
+    for input in &process.inputs {
+        let kept = match input.input_type {
+            InputType::Capital => target * input.amount,
+            InputType::Factor => input.amount,
+            _ => continue,
+        };
+        if input.is_optional() || input.good == TIME {
+            continue;
+        }
+        stocked.property.insert(input.good, FirmPRow::new().with_quantity(kept));
+    }
+    let later = purchase_cost(&stocked, process, market, factuals, target);
+    first + (days - 1.0).max(0.0) * later + days * wage
 }
 
 /// # Merge Target
@@ -1086,6 +1148,75 @@ mod coin_ledger_should {
         state.market.goods.insert(BEER, beer);
         state.found_firm();
         assert_eq!(state.market.foundings[0].good, BEER);
+    }
+
+    #[test]
+    fn found_only_when_the_capital_runs_the_firm_for_the_viable_days() {
+        // The oven needs 10 wheat a run at price 1. Thirty coin buys three
+        // days of that, so five viable days is too many and three is not.
+        const OVEN: usize = 5;
+        const WHEAT: usize = 9;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.actors.firms.clear();
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(ProcessInput::new(WHEAT, 10.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 30.0;
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        state.market.goods.insert(BREAD, row);
+        state.factuals.config.firm.found_viable_days = 5.0;
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        state.factuals.config.firm.found_viable_days = 3.0;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+    }
+
+    #[test]
+    fn let_a_founder_found_again_only_after_its_cooldown() {
+        // Pop 2 founds for bread on day 0. Beer is short next, and pop 2 is
+        // still the richest, so it must wait 30 days.
+        const OVEN: usize = 5;
+        const BREWERY: usize = 6;
+        const BEER: usize = 7;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.actors.firms.clear();
+        for (id, good) in [(OVEN, BREAD), (BREWERY, BEER)] {
+            let mut process = Process::new(id, "works", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(good, 1.0, false));
+            process.process_tags.push(ProcessTag::Industrial);
+            state.factuals.processes.insert(id, process);
+        }
+        state.factuals.config.firm.found_capital = 10.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+        state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(1.0));
+        let mut bread = MarketGood::new();
+        bread.short_days = 20;
+        state.market.goods.insert(BREAD, bread);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        let mut beer = MarketGood::new();
+        beer.short_days = 10;
+        state.market.goods.insert(BEER, beer);
+        state.turn = 29;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        state.turn = 30;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 2);
+        assert_eq!(state.market.foundings[1].good, BEER);
+        assert_eq!(state.market.foundings[1].founder, 2);
     }
 
     #[test]

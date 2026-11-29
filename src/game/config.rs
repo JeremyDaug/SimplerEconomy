@@ -278,6 +278,12 @@ pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
 /// Days in a row a good no firm makes must be short before a pop founds a firm for it. 0 never founds.
 pub const FIRM_FOUND_SHORT_DAYS: u32 = 10;
 
+/// Days of inputs and owner wage a new firm's capital must cover before a pop founds it.
+pub const FIRM_FOUND_VIABLE_DAYS: f64 = 5.0;
+
+/// Days after founding a firm before the same pop may found another.
+pub const FIRM_FOUND_COOLDOWN_DAYS: u32 = 30;
+
 /// Days in a row a good a firm already makes must be short, with a maker in profit, before a pop founds another firm for it.
 pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
@@ -838,6 +844,17 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_SERVED_SHORT_DAYS`].
     pub found_served_short_days: u32,
+    /// Days of its least output a new firm's capital must pay for, inputs
+    /// and owner wage, before a pop founds it. Must be `>= 0`. 0 skips the
+    /// check.
+    ///
+    /// The default is [`FIRM_FOUND_VIABLE_DAYS`].
+    pub found_viable_days: f64,
+    /// Days after a pop founds a firm before it may found another. 0 sets
+    /// no wait.
+    ///
+    /// The default is [`FIRM_FOUND_COOLDOWN_DAYS`].
+    pub found_cooldown_days: u32,
     /// Households a founding pop splits off to own the new firm. Must be
     /// above 0.
     ///
@@ -853,6 +870,7 @@ impl Default for FirmConfig {
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
+    /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_COOLDOWN_DAYS`] is
     /// 30, and [`FIRM_FOUND_HOUSEHOLDS`] is 1.
     fn default() -> Self {
         Self {
@@ -866,6 +884,8 @@ impl Default for FirmConfig {
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
             found_served_short_days: FIRM_FOUND_SERVED_SHORT_DAYS,
+            found_viable_days: FIRM_FOUND_VIABLE_DAYS,
+            found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_households: FIRM_FOUND_HOUSEHOLDS,
         }
     }
@@ -878,9 +898,9 @@ impl FirmConfig {
     /// below 0, when `owner_profit_share` or `stock_offer_share` is outside
     /// 0 to 1,
     /// when `demand_window_days` is not finite or below 1, or when
-    /// `demand_headroom`, `min_line_target`, `wage_reserve_days` or
-    /// `found_capital` is not finite or below 0, or when `found_households`
-    /// is not finite or not above 0.
+    /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
+    /// `found_capital` or `found_viable_days` is not finite or below 0, or
+    /// when `found_households` is not finite or not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -895,6 +915,7 @@ impl FirmConfig {
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
+        at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         above(problems, "firm.found_households", self.found_households, 0.0);
     }
 }
@@ -1127,6 +1148,11 @@ mod config_should {
         cfg.firm.found_capital = -1.0;
         let msg = message(cfg);
         assert!(msg.contains("firm.found_capital"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.found_viable_days = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.found_viable_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.firm.found_households = 0.0;
