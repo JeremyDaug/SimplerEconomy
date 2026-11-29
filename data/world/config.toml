@@ -30,6 +30,7 @@
 # labor_trade_days = 30
 # labor_splits_per_day = 1
 # craft_dying_days = 30
+# craft_loss_days = 30
 
 # [market]
 # amv_epsilon = 1e-9

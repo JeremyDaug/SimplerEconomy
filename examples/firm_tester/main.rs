@@ -497,14 +497,15 @@ fn print_splits(state: &PlayState, seen: &mut usize) {
 ///
 /// `seen` is how many of [`Market::craft_drops`] were printed before.
 /// Each newer one prints its turn, the pop, the craft it dropped, its
-/// labor, and the pop it merged into, and `seen` moves past them.
+/// labor, why the craft was dying, and the pop it merged into, and `seen`
+/// moves past them.
 fn print_drops(state: &PlayState, seen: &mut usize) {
     let name = |id: usize| state.factuals.get_process(id).map_or("?", |process| process.name.as_str());
     for row in &state.market.craft_drops[*seen..] {
         let merged = row.merged_into.map_or("its own pop".to_string(), |pop| format!("pop {pop}"));
         println!(
-            "drop: turn {} pop {} dropped {} beside {}, now {merged}",
-            row.turn, row.pop, name(row.craft), name(row.labor)
+            "drop: turn {} pop {} dropped {} beside {} ({:?}), now {merged}",
+            row.turn, row.pop, name(row.craft), name(row.labor), row.cause
         );
     }
     *seen = state.market.craft_drops.len();

@@ -157,6 +157,9 @@ pub const LABOR_SPLITS_PER_DAY: u32 = 1;
 /// Days in a row a craft beside a labor line runs nothing before it counts as dying.
 pub const CRAFT_DYING_DAYS: u32 = 30;
 
+/// Days a craft beside a labor line is judged over for running at a loss.
+pub const CRAFT_LOSS_DAYS: u32 = 30;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -490,6 +493,13 @@ pub struct PopConfig {
     ///
     /// The default is [`CRAFT_DYING_DAYS`].
     pub craft_dying_days: u32,
+    /// Days of revenue and input cost the craft of a pop that also works
+    /// labor is judged over. Once it has run that many days beside the
+    /// labor and its revenue over them is below its input cost, it is
+    /// dying. 0 never judges a craft by its losses.
+    ///
+    /// The default is [`CRAFT_LOSS_DAYS`].
+    pub craft_loss_days: u32,
 }
 
 impl Default for PopConfig {
@@ -511,7 +521,7 @@ impl Default for PopConfig {
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
     /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`], and
     /// [`LABOR_SPLITS_PER_DAY`]. A craft is dying after
-    /// [`CRAFT_DYING_DAYS`].
+    /// [`CRAFT_DYING_DAYS`] idle days, or at a loss over [`CRAFT_LOSS_DAYS`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -542,6 +552,7 @@ impl Default for PopConfig {
             labor_trade_days: LABOR_TRADE_DAYS,
             labor_splits_per_day: LABOR_SPLITS_PER_DAY,
             craft_dying_days: CRAFT_DYING_DAYS,
+            craft_loss_days: CRAFT_LOSS_DAYS,
         }
     }
 }
