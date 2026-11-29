@@ -53,5 +53,6 @@
 # found_short_days = 10
 # found_served_short_days = 30
 # found_viable_days = 5.0
+# found_min_margin = 0.0
 # found_cooldown_days = 30
 # found_households = 1.0
