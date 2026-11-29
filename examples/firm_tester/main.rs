@@ -8,7 +8,9 @@
 //! spinner labor to the thread mill, the fabric pop weaver labor to the
 //! fabric mill, the wood tools pop craftsman labor to the tool shop, the
 //! water pop kitchen labor to the granary, the bread pop baker labor to
-//! the bakery, and the beer pop brewer labor to the brewery.
+//! the bakery, and the beer pop brewer labor to the brewery. The cabins
+//! pop also sells spinner labor, the huts pop weaver labor, and the coal
+//! pop baker labor.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
