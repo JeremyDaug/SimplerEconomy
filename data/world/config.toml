@@ -28,6 +28,7 @@
 # labor_split_share = 0.1
 # labor_split_wait_days = 30
 # labor_trade_days = 30
+# labor_splits_per_day = 1
 
 # [market]
 # amv_epsilon = 1e-9
@@ -51,4 +52,6 @@
 # found_capital = 500.0
 # found_short_days = 10
 # found_served_short_days = 30
+# found_viable_days = 5.0
+# found_cooldown_days = 30
 # found_households = 1.0
