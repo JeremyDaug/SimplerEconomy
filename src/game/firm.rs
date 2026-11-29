@@ -7,7 +7,7 @@ use crate::game::factuals::Factuals;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
 use crate::game::pop::{
-    affordable_runs, can_fund_one, firm_purse, market_price, optional_keeps_value, purchase_cost,
+    affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value, purchase_cost,
     shop_firm, Pop, SellOffer, ShopBook,
 };
 use crate::game::process::{fit_removal, InputType, Process, ProcessResult};
@@ -57,6 +57,11 @@ pub struct Firm {
     ///
     /// [`Self::record_margin`] adds a day. [`Self::wage_cap`] reads them.
     pub margins: Vec<f64>,
+    /// Input cost plus owner wage on each of the last days its budget
+    /// closed, oldest first.
+    ///
+    /// [`Self::record_cost`] adds a day. [`Self::day_cost`] reads them.
+    pub costs: Vec<f64>,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -132,7 +137,60 @@ impl Firm {
             budget: FirmBudget::default(),
             dead: false,
             margins: Vec::new(),
+            costs: Vec::new(),
         }
+    }
+
+    /// # Record Cost
+    ///
+    /// Adds the day [`Self::budget`] closed on to [`Self::costs`].
+    ///
+    /// The day's cost is [`FirmBudget::input_cost`] plus
+    /// [`FirmBudget::wage`]. Only the last `days` costs are kept, and
+    /// `days` of 0 keeps none.
+    pub fn record_cost(&mut self, days: usize) {
+        self.costs.push(self.budget.input_cost + self.budget.wage);
+        if self.costs.len() > days {
+            let extra = self.costs.len() - days;
+            self.costs.drain(..extra);
+        }
+    }
+
+    /// # Day Cost
+    ///
+    /// This firm's recent running cost a day.
+    ///
+    /// The average of [`Self::costs`]. Returns that, or `None` when no
+    /// costs are kept.
+    pub fn day_cost(&self) -> Option<f64> {
+        if self.costs.is_empty() {
+            return None;
+        }
+        Some(self.costs.iter().sum::<f64>() / self.costs.len() as f64)
+    }
+
+    /// # Planned Input Cost
+    ///
+    /// What a day of this firm's planned runs would spend on inputs.
+    ///
+    /// Each line's runs are its target, or what it attempted when it has
+    /// none, and the first line runs at least `floor`. A run's cost is the
+    /// required inputs it spends, from [`line_value`] at `market` prices,
+    /// and `factuals` supplies the processes. A line whose process is
+    /// missing costs nothing. Returns the sum.
+    pub fn planned_input_cost(&self, factuals: &Factuals, market: &Market, floor: f64) -> f64 {
+        self.production_line
+            .iter()
+            .enumerate()
+            .filter_map(|(at, line)| {
+                let process = factuals.get_process(line.process)?;
+                let mut runs = line.target.unwrap_or(line.attempted);
+                if at == 0 {
+                    runs = runs.max(floor);
+                }
+                Some(runs * line_value(process, Some(market)).cost)
+            })
+            .sum()
     }
 
     /// # Record Margin
@@ -1457,6 +1515,19 @@ mod plan_should {
         firm.budget.input_cost = input;
         firm.budget.output_value = output;
         firm.budget.sold_value = sold;
+    }
+
+    #[test]
+    fn cost_the_planned_runs_at_market_prices() {
+        // Four runs of the mill spend 3 input each at a price of 2: 24. With
+        // no target the line plans what it attempted, at least the floor.
+        let (mut firm, factuals) = workshop(2.0, 3.0, Some(4.0));
+        let mut market = Market::new(1);
+        market.set_amv(INPUT, 2.0);
+        near(firm.planned_input_cost(&factuals, &market, 1.0), 24.0);
+        firm.production_line[0].target = None;
+        firm.production_line[0].attempted = 0.5;
+        near(firm.planned_input_cost(&factuals, &market, 1.0), 6.0);
     }
 
     #[test]
