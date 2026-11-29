@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use rand::RngCore;
 
@@ -19,7 +19,9 @@ use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
-use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessResult};
+use crate::game::process::{
+    fit_removal, InputEffect, InputType, Process, ProcessInput, ProcessResult,
+};
 use crate::game::util::whole_units_up;
 use crate::game::scalingfactor::ScalingFactor;
 use crate::game::sentiment::{Sentiment, SentimentKind, SentimentMod};
@@ -1151,6 +1153,9 @@ impl Pop {
             }
             {
                 let row = self.property.entry(good).or_default();
+                // Rounding can put the take a few ulps over the stack.
+                let (spent, used) = fit_removal(spent, used, row.quantity);
+                let removed = spent + used;
                 row.spend_aged_first(removed);
                 if spent > 0.0 {
                     row.quantity -= spent;
@@ -2228,14 +2233,16 @@ impl Pop {
     ///
     /// `factuals` supplies the processes and `market` prices them. A pop
     /// with a labor line, a firm share on `market`, or no time grant has
-    /// none. The candidates are the [`Process::is_labor`] processes whose
-    /// first output has traded on `market` at least `pop.labor_trade_days`
-    /// days in a row, so its price is a real one. The best is the highest
+    /// none. The candidates are the [`Process::is_labor`] processes not in
+    /// `full` whose first output has traded on `market` at least
+    /// `pop.labor_trade_days` days in a row, so its price is a real one. The best is the highest
     /// [`line_value`] per time at that price, and a lower process id breaks
     /// a tie. It counts only when it pays more per time than
     /// [`Self::subsistence_per_time`] and than every craft line the pop
     /// runs. Returns that process id, or `None`.
-    pub fn labor_to_split_for(&self, factuals: &Factuals, market: &Market) -> Option<usize> {
+    pub fn labor_to_split_for(
+        &self, factuals: &Factuals, market: &Market, full: &HashSet<usize>,
+    ) -> Option<usize> {
         if market.holds_shares(self.id) || self.time_grant(factuals) == 0.0 {
             return None;
         }
@@ -2259,7 +2266,7 @@ impl Pop {
                 .first()
                 .and_then(|output| market.goods.get(&output.good))
                 .is_some_and(|row| row.trade_days >= days);
-            if !process.is_labor() || !traded {
+            if !process.is_labor() || !traded || full.contains(&id) {
                 continue;
             }
             let value = line_value(process, Some(market)).per_time;
@@ -8162,7 +8169,7 @@ mod plan_votes_should {
 
 #[cfg(test)]
 mod planning_should {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     use super::{Pop, PopPRow};
     use crate::game::demographic_source::DemographicSource;
@@ -8419,18 +8426,20 @@ mod planning_should {
         }
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
-        assert_eq!(pop.labor_to_split_for(&factuals, &market), Some(2));
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(2));
         // A pop with a labor line already has none.
         let mut labored = pop.clone();
         labored.job.lines[1] = JobLine::new(3, Some(1.0), vec![]);
-        assert_eq!(labored.labor_to_split_for(&factuals, &market), None);
+        assert_eq!(labored.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
         // Labor under the craft is not worth leaving for.
         factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 7.0;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market), None);
-        // Nor is labor whose good has not traded long enough.
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        // A full labor is skipped for the next best.
         factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 4.0;
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::from([2])), Some(3));
+        // Nor is labor whose good has not traded long enough.
         factuals.config.pop.labor_trade_days = 4;
-        assert_eq!(pop.labor_to_split_for(&factuals, &market), None);
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
     }
 
     #[test]

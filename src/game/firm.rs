@@ -10,7 +10,7 @@ use crate::game::pop::{
     affordable_runs, can_fund_one, firm_purse, market_price, optional_keeps_value, purchase_cost,
     shop_firm, Pop, SellOffer, ShopBook,
 };
-use crate::game::process::{InputType, Process, ProcessResult};
+use crate::game::process::{fit_removal, InputType, Process, ProcessResult};
 use crate::game::actor::Actor;
 
 /// The day's money, in abstract value.
@@ -674,6 +674,9 @@ impl Firm {
             }
             {
                 let row = self.property.entry(good).or_default();
+                // Rounding can put the take a few ulps over the stack.
+                let (spent, used) = fit_removal(spent, used, row.quantity);
+                let removed = spent + used;
                 row.spend_aged_first(removed);
                 if spent > 0.0 {
                     row.quantity -= spent;

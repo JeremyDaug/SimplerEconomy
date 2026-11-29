@@ -151,6 +151,9 @@ pub const LABOR_SPLIT_WAIT_DAYS: u32 = 30;
 /// Days in a row a labor good must trade before a pop splits off to work it.
 pub const LABOR_TRADE_DAYS: u32 = 30;
 
+/// Pops that may split off to one labor in a day. 0 sets no limit.
+pub const LABOR_SPLITS_PER_DAY: u32 = 1;
+
 /// Days in a row a craft beside a labor line runs nothing before it counts as dying.
 pub const CRAFT_DYING_DAYS: u32 = 30;
 
@@ -280,6 +283,12 @@ pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
 
 /// Days in a row a good no firm makes must be short before a pop founds a firm for it. 0 never founds.
 pub const FIRM_FOUND_SHORT_DAYS: u32 = 10;
+
+/// Days of inputs and owner wage a new firm's capital must cover before a pop founds it.
+pub const FIRM_FOUND_VIABLE_DAYS: f64 = 5.0;
+
+/// Days after founding a firm before the same pop may found another.
+pub const FIRM_FOUND_COOLDOWN_DAYS: u32 = 30;
 
 /// Days in a row a good a firm already makes must be short, with a maker in profit, before a pop founds another firm for it.
 pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
@@ -467,6 +476,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::labor_to_split_for`] reads this. The
     /// default is [`LABOR_TRADE_DAYS`].
     pub labor_trade_days: u32,
+    /// Pops that may split off to one labor process in a day. Once a labor
+    /// has that many, later pops that day take their next best labor, so
+    /// pops that see the same prices do not all pour into one labor. 0
+    /// sets no limit.
+    ///
+    /// The default is [`LABOR_SPLITS_PER_DAY`].
+    pub labor_splits_per_day: u32,
     /// Days in a row the craft of a pop that also works labor may finish
     /// no runs before it counts as dying. A pop with a dying craft gives it
     /// up for a more successful craft beside the same labor, or for that
@@ -493,8 +509,9 @@ impl Default for PopConfig {
     /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
-    /// [`LABOR_SPLIT_WAIT_DAYS`], and [`LABOR_TRADE_DAYS`]. A craft is dying
-    /// after [`CRAFT_DYING_DAYS`].
+    /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`], and
+    /// [`LABOR_SPLITS_PER_DAY`]. A craft is dying after
+    /// [`CRAFT_DYING_DAYS`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -523,6 +540,7 @@ impl Default for PopConfig {
             labor_split_share: LABOR_SPLIT_SHARE,
             labor_split_wait_days: LABOR_SPLIT_WAIT_DAYS,
             labor_trade_days: LABOR_TRADE_DAYS,
+            labor_splits_per_day: LABOR_SPLITS_PER_DAY,
             craft_dying_days: CRAFT_DYING_DAYS,
         }
     }
@@ -850,6 +868,17 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_SERVED_SHORT_DAYS`].
     pub found_served_short_days: u32,
+    /// Days of its least output a new firm's capital must pay for, inputs
+    /// and owner wage, before a pop founds it. Must be `>= 0`. 0 skips the
+    /// check.
+    ///
+    /// The default is [`FIRM_FOUND_VIABLE_DAYS`].
+    pub found_viable_days: f64,
+    /// Days after a pop founds a firm before it may found another. 0 sets
+    /// no wait.
+    ///
+    /// The default is [`FIRM_FOUND_COOLDOWN_DAYS`].
+    pub found_cooldown_days: u32,
     /// Households a founding pop splits off to own the new firm. Must be
     /// above 0.
     ///
@@ -865,6 +894,7 @@ impl Default for FirmConfig {
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
+    /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_COOLDOWN_DAYS`] is
     /// 30, and [`FIRM_FOUND_HOUSEHOLDS`] is 1.
     fn default() -> Self {
         Self {
@@ -878,6 +908,8 @@ impl Default for FirmConfig {
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
             found_served_short_days: FIRM_FOUND_SERVED_SHORT_DAYS,
+            found_viable_days: FIRM_FOUND_VIABLE_DAYS,
+            found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_households: FIRM_FOUND_HOUSEHOLDS,
         }
     }
@@ -890,9 +922,9 @@ impl FirmConfig {
     /// below 0, when `owner_profit_share` or `stock_offer_share` is outside
     /// 0 to 1,
     /// when `demand_window_days` is not finite or below 1, or when
-    /// `demand_headroom`, `min_line_target`, `wage_reserve_days` or
-    /// `found_capital` is not finite or below 0, or when `found_households`
-    /// is not finite or not above 0.
+    /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
+    /// `found_capital` or `found_viable_days` is not finite or below 0, or
+    /// when `found_households` is not finite or not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -907,6 +939,7 @@ impl FirmConfig {
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
+        at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         above(problems, "firm.found_households", self.found_households, 0.0);
     }
 }
@@ -1139,6 +1172,11 @@ mod config_should {
         cfg.firm.found_capital = -1.0;
         let msg = message(cfg);
         assert!(msg.contains("firm.found_capital"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.found_viable_days = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.found_viable_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.firm.found_households = 0.0;
