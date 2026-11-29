@@ -255,6 +255,7 @@ Pops are the market's customers, workers and owners. They use the existing pop e
 - That means you can run into a **labor shortage**. If everyone is employed or nobody will take your wage, you can't produce. That includes longshoremen, so a shortage can slow trade too.
 - Wages are the main way coin flows to pops.
 - **Firms hire through the market.** Labor is a good made by a pop's labor line, such as farmhand labor from time and farming skill. A firm buys the labor its planned runs need at the labor price, and that payment is the wage. A firm that can't buy the labor runs only what it bought. A pop weighs its labor line against its craft by profit per unit of time, like any two lines.
+- **Firms spread over labor types.** Each firm hires the labor its work is closest to, so one labor good doesn't carry every firm. In the firm tester, the farms hire farmhand labor, the cloth mills millhand labor, the Tool Shop craftsman labor, and the Granary, Bakery and Brewery kitchen labor.
 
 > **Open question:** How are wages set?
 > **Proposal:** Labor is priced like any other good, by AMV. Firms post jobs with a wage, pops take the best offers for their time, and the labor price moves with supply and demand. Strike breaking (if enabled) lets a firm keep running during a labor dispute at a reputation cost.

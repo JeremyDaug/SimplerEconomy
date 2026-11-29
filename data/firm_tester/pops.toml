@@ -15,7 +15,9 @@
 # bronze jewelry, and bronze mirrors: the gold token pop can also make
 # jewelry, and the mirror pop bronze jewelry. One pop hauls cargo. One other
 # pop sells only farmhand labor and may draw farming skill. One pop sells
-# only millhand labor and may draw clothworking skill. One pop owns
+# only millhand labor and may draw clothworking skill. The bread pop also
+# sells kitchen labor and may draw baking skill, and the wood tools pop
+# also sells craftsman labor and may draw woodworking skill. One pop owns
 # Agribusiness and has no craft. One pop owns the Clothes Mill and has no
 # craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
 # owns the Fabric Mill. One pop owns the Tool Shop, one owns the Granary,
@@ -33,6 +35,11 @@ households = 10
 [[pops.lines]]
 process = "make bread"
 target = 0
+
+[[pops.lines]]
+process = "kitchen labor"
+target = 0
+inputs = ["baking"]
 
 [[pops]]
 id = 2
@@ -267,6 +274,11 @@ households = 10
 [[pops.lines]]
 process = "make wood_tools"
 target = 0
+
+[[pops.lines]]
+process = "craftsman labor"
+target = 0
+inputs = ["woodworking"]
 
 [[pops]]
 id = 24

@@ -3,7 +3,9 @@
 //! clothes mill, the tool shop, the granary, the bakery, and the brewery.
 //! The grain pop and one
 //! other pop sell farmhand labor. The clothes pop and one other pop sell
-//! millhand labor.
+//! millhand labor. The bread pop sells kitchen labor, which the granary,
+//! the bakery, and the brewery hire, and the wood tools pop sells
+//! craftsman labor, which the tool shop hires.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
