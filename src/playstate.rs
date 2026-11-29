@@ -596,7 +596,9 @@ impl PlayState {
     /// lowest id first, counts its [`Pop::labor_split_wait`] down by one
     /// day, and a pop still waiting does not split. A pop splits when
     /// [`Pop::labor_to_split_for`] names a process and it keeps at least one
-    /// household. `labor_split_share` of its households, at least one, go
+    /// household. A labor process that has taken `pop.labor_splits_per_day`
+    /// splits today is full, and later pops pass it over (0 sets no
+    /// limit). `labor_split_share` of its households, at least one, go
     /// to a new pop through [`Pop::split_off`], which takes their share of
     /// its coin. The new pop runs only that labor line, with one plan step
     /// of its time and the process's optional inputs, and joins the market
@@ -616,9 +618,12 @@ impl PlayState {
     fn split_for_labor(&mut self) {
         let share = self.factuals.config.pop.labor_split_share;
         let wait = self.factuals.config.pop.labor_split_wait_days;
+        let per_day = self.factuals.config.pop.labor_splits_per_day;
         if share == 0.0 {
             return;
         }
+        let mut taken: HashMap<usize, u32> = HashMap::new();
+        let mut full: HashSet<usize> = HashSet::new();
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         let currencies = self.market.currencies.clone();
@@ -630,7 +635,7 @@ impl PlayState {
                 pop.labor_split_wait -= 1;
                 continue;
             }
-            let Some(process) = pop.labor_to_split_for(&self.factuals, &self.market) else {
+            let Some(process) = pop.labor_to_split_for(&self.factuals, &self.market, &full) else {
                 continue;
             };
             let count = pop.demographics.household.count;
@@ -642,6 +647,11 @@ impl PlayState {
             let new_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
             let pop = self.actors.pops.get_mut(&id).expect("splitting pop is present");
             pop.labor_split_wait = wait;
+            let count = taken.entry(process).or_insert(0);
+            *count += 1;
+            if per_day > 0 && *count >= per_day {
+                full.insert(process);
+            }
             let mut worker = pop.split_off(new_id, households, &currencies);
             let labor = &self.factuals.processes[&process];
             let step = PLAN_STEP_SHARE * worker.time_grant(&self.factuals);
@@ -1480,6 +1490,10 @@ mod labor_market_should {
                 && gone.why == PopExit::Merged { into: 4 }));
             assert!(!state.actors.pops.contains_key(&row.pop));
         }
+        // Only one pop a day splits off to the one labor.
+        let mut turns: Vec<u64> = splits.iter().map(|row| row.turn).collect();
+        turns.dedup();
+        assert_eq!(turns.len(), splits.len());
         // A pop waits between splits.
         for from in [2, 3] {
             let turns: Vec<u64> = splits.iter().filter(|row| row.from == from).map(|row| row.turn).collect();

@@ -1,11 +1,14 @@
 //! The firm tester. `data/firm_tester` adds farmhand labor, agribusiness,
 //! millhand labor, the cotton farm, the thread mill, the fabric mill, the
 //! clothes mill, the tool shop, the granary, the bakery, and the brewery.
-//! The grain pop and one
-//! other pop sell farmhand labor. The clothes pop and one other pop sell
-//! millhand labor. The bread pop sells kitchen labor, which the granary,
-//! the bakery, and the brewery hire, and the wood tools pop sells
-//! craftsman labor, which the tool shop hires.
+//! Each firm hires a labor of its own trade. The grain pop and one other
+//! pop sell farmhand labor, which agribusiness hires. The clothes pop and
+//! one other pop sell millhand labor, which the clothes mill hires. The
+//! cotton pop sells picker labor to the cotton farm, the thread pop
+//! spinner labor to the thread mill, the fabric pop weaver labor to the
+//! fabric mill, the wood tools pop craftsman labor to the tool shop, the
+//! water pop kitchen labor to the granary, the bread pop baker labor to
+//! the bakery, and the beer pop brewer labor to the brewery.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
