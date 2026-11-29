@@ -261,6 +261,9 @@ pub const FIRM_DEMAND_HEADROOM: f64 = 0.10;
 /// Iterations a firm keeps on one line when demand would idle every line.
 pub const FIRM_MIN_LINE_TARGET: f64 = 1.0;
 
+/// Days of its last owner wage a firm keeps back when it plans how many runs it can buy inputs for.
+pub const FIRM_WAGE_RESERVE_DAYS: f64 = 1.0;
+
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
 pub const BASIC_UNMET_SENTIMENT: f64 = 0.04;
@@ -760,6 +763,11 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_MIN_LINE_TARGET`].
     pub min_line_target: f64,
+    /// Days of its last owner wage a firm keeps back when it plans how
+    /// many runs it can buy inputs for. Must be `>= 0`.
+    ///
+    /// The default is [`FIRM_WAGE_RESERVE_DAYS`].
+    pub wage_reserve_days: f64,
 }
 
 impl Default for FirmConfig {
@@ -768,8 +776,8 @@ impl Default for FirmConfig {
     /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_PROFIT_SHARE`] is 0.10,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`SUBSISTENCE_COVER_SHARE`] is
     /// 0.5, [`SHORT_DAYS_TO_COMPETE`] is 5, [`FIRM_DEMAND_WINDOW_DAYS`] is
-    /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, and [`FIRM_MIN_LINE_TARGET`]
-    /// is 1.
+    /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
+    /// and [`FIRM_WAGE_RESERVE_DAYS`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -780,6 +788,7 @@ impl Default for FirmConfig {
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
+            wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
         }
     }
 }
@@ -791,7 +800,8 @@ impl FirmConfig {
     /// below 0, when `owner_profit_share`, `stock_offer_share`,
     /// or `subsistence_cover_share` is outside 0 to 1,
     /// when `demand_window_days` is not finite or below 1, or when
-    /// `demand_headroom` or `min_line_target` is not finite or below 0.
+    /// `demand_headroom`, `min_line_target` or `wage_reserve_days` is not
+    /// finite or below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -809,6 +819,7 @@ impl FirmConfig {
         at_least(problems, "firm.demand_window_days", self.demand_window_days, 1.0);
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
+        at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
     }
 }
 
@@ -974,6 +985,7 @@ mod config_should {
             ("firm.demand_window_days", (|cfg: &mut GameConfig| cfg.firm.demand_window_days = 0.5) as fn(&mut GameConfig)),
             ("firm.demand_headroom", |cfg| cfg.firm.demand_headroom = -0.1),
             ("firm.min_line_target", |cfg| cfg.firm.min_line_target = -1.0),
+            ("firm.wage_reserve_days", |cfg| cfg.firm.wage_reserve_days = -1.0),
         ] {
             let mut cfg = GameConfig::default();
             change(&mut cfg);
