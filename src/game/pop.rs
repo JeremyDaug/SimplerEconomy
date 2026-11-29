@@ -9,7 +9,7 @@ use crate::game::config::{
     BASIC_UNMET_SENTIMENT, BUY_OVERSHOOT, COMMON_SENTIMENT, CONTENTMENT_PULL, CURRENCY_STEP,
     FIRM_BUY_PAD,
     LUXURY_SENTIMENT, PLAN_OFFER_DWARF, PLAN_SALABILITY_NAY, PLAN_SALABILITY_YAY, PLAN_SELL_NAY,
-    PLAN_RUN_NEAR, PLAN_SELL_YAY, PLAN_SOL_NAY_CAP, PLAN_SOL_VOTE, PLAN_STEP_SHARE,
+    PLAN_RUN_NEAR, PLAN_SELL_YAY, PLAN_SOL_NAY_CAP, PLAN_SOL_VOTE,
     PLAN_STOCK_COVER,
     BULK_HAUL_SHARE, PopConfig, SOL_AVERAGE_DAYS, SOL_CHANGE_SENTIMENT, TRANSACTION_COST,
     WEALTH_SENTIMENT,
@@ -18,7 +18,7 @@ use crate::game::effects::DesireEffect;
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::good::{GoodTag, TIME};
-use crate::game::market::Market;
+use crate::game::market::{Market, MarketGood};
 use crate::game::process::{
     fit_removal, InputEffect, InputType, Process, ProcessInput, ProcessResult,
 };
@@ -2013,16 +2013,18 @@ impl Pop {
     ///
     /// `factuals` supplies processes, goods, and the morning time grant.
     /// `market` prices goods. A missing market prices every good at 1.
-    /// Desire time aims at [`Self::time_consumed`] plus one [`PLAN_STEP_SHARE`]
-    /// of the grant. Haul time aims at [`Self::transport_spent`] minus
+    /// One step is `pop.plan_step_share` of the grant. Desire time aims at
+    /// [`Self::time_consumed`] plus one step. Haul time aims at [`Self::transport_spent`] minus
     /// [`Self::transport_purchased`], and not below 0, plus that same share.
     /// Each hold moves toward its aim by [`rise_or_step_down`]. The two holds
     /// shrink when they ask for more than the grant. Each job line takes
     /// one step from [`plan_votes`]. Its current time is rounded to a whole
-    /// number of steps of this grant first. A positive answer steps up one
-    /// whole step when the grant still has one. A negative answer steps down
-    /// one whole step. Zero holds that step. A line never takes a fraction of
-    /// a step. Then each line's sales window, see [`judge_craft`], can
+    /// number of steps of this grant first. A positive answer steps up and
+    /// a negative answer steps down, by the whole steps [`sized_steps`]
+    /// sizes to yesterday's sales and the market's unmet bids, at most
+    /// `pop.plan_max_steps`; an increase takes only the steps the grant
+    /// still has. Zero holds that step. A line never takes a fraction of a
+    /// step. Then each line's sales window, see [`judge_craft`], can
     /// override that answer, for crafts and labor alike. A line that makes money counts what it made as sold. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
@@ -2061,7 +2063,9 @@ impl Pop {
         debug_assert!(self.time_consumed.is_finite() && self.time_consumed >= 0.0);
         debug_assert!(self.transport_spent.is_finite() && self.transport_spent >= 0.0);
         debug_assert!(self.transport_purchased.is_finite() && self.transport_purchased >= 0.0);
-        let step = PLAN_STEP_SHARE * budget;
+        let step_share = factuals.config.pop.plan_step_share;
+        let max_steps = factuals.config.pop.plan_max_steps as i32;
+        let step = step_share * budget;
         // Yesterday's use, plus one step so a small change still has time.
         let desire_goal = self.time_consumed + step;
         let haul = (self.transport_spent - self.transport_purchased).max(0.0);
@@ -2077,7 +2081,7 @@ impl Pop {
         }
         let bar = self.subsistence_per_time(factuals, market);
         // The grant is this many whole steps. An increase cannot pass it.
-        let cap = (1.0 / PLAN_STEP_SHARE).round() as i32;
+        let cap = (1.0 / step_share).round() as i32;
         // A pop with no subsistence keeps some craft work through a sales cut.
         let owner = market.is_some_and(|market| market.holds_shares(self.id));
         let craft_floor = if owner {
@@ -2131,6 +2135,12 @@ impl Pop {
             if self.craft_held[index] && direction > 0 {
                 direction = 0;
             }
+            let units_per_step = match (output, time_per > 0.0) {
+                (Some(output), true) => step / time_per * output.amount,
+                _ => 0.0,
+            };
+            let row = output.and_then(|output| market?.goods.get(&output.good));
+            let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
             planned.push(LinePlan {
                 index,
                 value: line_value(process, market).per_time,
@@ -2139,6 +2149,7 @@ impl Pop {
                 steps,
                 time_per,
                 direction,
+                size,
             });
         }
         // A line far behind the other in profit per time gives it a step.
@@ -2150,8 +2161,12 @@ impl Pop {
                 let ahead = rest.value < share * best.value
                     || (best.short && best.value >= share * rest.value);
                 if best.open && best.value > 0.0 && ahead && rest.steps > craft_floor {
-                    planned[better].direction = planned[better].direction.max(1);
+                    if planned[better].direction <= 0 {
+                        planned[better].direction = 1;
+                        planned[better].size = 1;
+                    }
                     planned[worse].direction = -1;
+                    planned[worse].size = 1;
                     break;
                 }
             }
@@ -2161,17 +2176,18 @@ impl Pop {
             for line in &mut planned {
                 if !line.short && line.value < share * bar && line.steps > craft_floor {
                     line.direction = -1;
+                    line.size = 1;
                 }
             }
         }
-        // Decreases first, one whole step, so an increase can use a freed step the same day.
+        // Decreases first, in whole steps, so an increase can use a freed step the same day.
         for line in &mut planned {
             if line.direction < 0 {
-                line.steps = (line.steps - 1).max(0);
+                line.steps = (line.steps - line.size).max(0);
             }
         }
         let mut used_steps: i32 = planned.iter().map(|line| line.steps).sum();
-        // An increase takes one whole step while the grant still has one.
+        // An increase takes its whole steps while the grant still has them.
         for line in &mut planned {
             if line.direction <= 0 {
                 continue;
@@ -2179,8 +2195,9 @@ impl Pop {
             if used_steps >= cap {
                 break;
             }
-            line.steps += 1;
-            used_steps += 1;
+            let taken = line.size.min(cap - used_steps);
+            line.steps += taken;
+            used_steps += taken;
         }
         let craft_time = used_steps as f64 * step;
         // Holds yield so the lines stay on their steps.
@@ -5043,6 +5060,44 @@ struct LinePlan {
     steps: i32,
     time_per: f64,
     direction: i32,
+    /// Whole steps the line moves in `direction`, from [`sized_steps`].
+    size: i32,
+}
+
+/// # Sized Steps
+///
+/// How many whole steps a job line moves today.
+///
+/// `steps` is the line's current steps and `direction` its answer, +1 to
+/// grow, -1 to shrink, 0 to hold. `units_per_step` is the output one step
+/// makes. `sold` is the units of that output the pop sold yesterday, and
+/// `row` is the output's market row. `max_steps` is the most it may move.
+///
+/// A line growing aims at `sold` plus its share of the bids the market
+/// left unmet, `sought` less `volume`. Its share is `sold` over `volume`,
+/// or all of it when nothing traded. A line shrinking aims at `sold`. The
+/// aim in steps is that output over `units_per_step`, rounded up. The line
+/// moves the steps between its current steps and that aim in its
+/// direction, at least 1 and at most `max_steps`. A hold, no market row,
+/// or no output per step moves 1. Returns that count.
+fn sized_steps(
+    steps: i32, direction: i32, units_per_step: f64, sold: f64, row: Option<&MarketGood>, max_steps: i32,
+) -> i32 {
+    let Some(row) = row else {
+        return 1;
+    };
+    if direction == 0 || units_per_step <= 0.0 {
+        return 1;
+    }
+    let aim = if direction > 0 {
+        let share = if row.volume > 0.0 { (sold / row.volume).min(1.0) } else { 1.0 };
+        sold + share * (row.sought - row.volume).max(0.0)
+    } else {
+        sold
+    };
+    let aim_steps = (aim / units_per_step - 1e-9).ceil().max(0.0);
+    let gap = if direction > 0 { aim_steps - steps as f64 } else { steps as f64 - aim_steps };
+    (gap.min(max_steps as f64) as i32).clamp(1, max_steps.max(1))
 }
 
 /// Grow and decline votes for one job line.
@@ -8239,9 +8294,11 @@ mod planning_should {
         }
     }
 
+    /// Steps of 2.5% of the grant, so one step of a grant of 10 is 0.25.
     fn world(goods: &[(usize, f64)]) -> Factuals {
         let mut factuals = Factuals::new();
         factuals.config.labor.time_per_labor = 10.0;
+        factuals.config.pop.plan_step_share = 0.025;
         for &(id, decay) in goods {
             factuals.goods.insert(id, good(id, decay));
         }
@@ -8394,12 +8451,34 @@ mod planning_should {
     }
 
     #[test]
+    fn size_a_step_to_sales_and_unmet_bids() {
+        // Each step makes 2 units. Selling 4 with 6 more sought than traded,
+        // and all the volume ours, aims at 10 units, 5 steps, so a line on
+        // 2 steps grows 3.
+        let row = MarketGood { sought: 10.0, volume: 4.0, ..MarketGood::new() };
+        assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, Some(&row), 5), 3);
+        // Half the volume is ours, so half the unmet bids: 4 + 3 = 7 units,
+        // 4 steps, so it grows 2.
+        let row = MarketGood { sought: 14.0, volume: 8.0, ..MarketGood::new() };
+        assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, Some(&row), 5), 2);
+        // Shrinking aims at the 4 units sold, 2 steps, so 9 steps drop the
+        // most a day allows.
+        assert_eq!(super::sized_steps(9, -1, 2.0, 4.0, Some(&row), 5), 5);
+        assert_eq!(super::sized_steps(4, -1, 2.0, 4.0, Some(&row), 5), 2);
+        // An aim already met, a hold, or no market moves one step.
+        assert_eq!(super::sized_steps(9, 1, 2.0, 4.0, Some(&row), 5), 1);
+        assert_eq!(super::sized_steps(2, 0, 2.0, 4.0, Some(&row), 5), 1);
+        assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, None, 5), 1);
+    }
+
+    #[test]
     fn a_negative_direction_steps_down() {
         let mut pop = worker();
         pop.desires[0].push(desire(6.0, 1));
         pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
         pop.job.lines[0].completed = 1.0;
         // The finished run rotted, so decay nays with the cold market and the living drop.
+        // It sold none, so it shrinks the most steps a day, five of 0.25.
         pop.property.insert(1, PopPRow::new(0.0).with_lost(4.0));
         pop.sol_samples.push_back(6.0);
         pop.sol_samples.push_back(5.0);
@@ -8411,7 +8490,7 @@ mod planning_should {
         let mut market = Market::new(1);
         market.goods.insert(1, MarketGood::new().with_salability(0.2));
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 3.75);
+        near(pop.job.lines[0].target.unwrap(), 2.75);
         assert_eq!(pop.line_votes[0].direction, -1);
     }
 

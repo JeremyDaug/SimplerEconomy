@@ -8,7 +8,6 @@ use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
 use crate::game::firm::{Firm, FirmPRow, ProductionLine};
 use crate::game::good::TIME;
-use crate::game::config::PLAN_STEP_SHARE;
 use crate::game::job::{Job, JobLine};
 use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnershipSubject};
 use crate::game::pop::{line_value, purchase_cost, Pop};
@@ -837,7 +836,7 @@ impl PlayState {
             }
             let mut worker = pop.split_off(new_id, households, &currencies);
             let labor = &self.factuals.processes[&process];
-            let step = PLAN_STEP_SHARE * worker.time_grant(&self.factuals);
+            let step = self.factuals.config.pop.plan_step_share * worker.time_grant(&self.factuals);
             let time_per = labor.required_time();
             let iterations = if time_per > 0.0 { step / time_per } else { step };
             let optional: Vec<usize> = labor
