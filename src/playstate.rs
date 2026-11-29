@@ -6,8 +6,10 @@ use rand::SeedableRng;
 use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
-use crate::game::market::Market;
+use crate::game::firm::{Firm, FirmPRow, ProductionLine};
+use crate::game::market::{FirmFounding, Market, OwnershipSubject};
 use crate::game::pop::Pop;
+use crate::game::process::ProcessTag;
 
 /// # Play State
 ///
@@ -51,8 +53,9 @@ impl PlayState {
     /// 11. Rescale.
     /// 12. Record keeping.
     /// 13. Planning.
+    /// 14. Firm founding.
     ///
-    /// The coin ledger opens before step 1 and closes after step 13, and
+    /// The coin ledger opens before step 1 and closes after step 14, and
     /// the day is pushed onto [`Self::ledger`]. Debug builds check that
     /// each currency's day balances.
     pub fn advance_turn(&mut self) {
@@ -75,6 +78,7 @@ impl PlayState {
         self.rescale();
         self.record_keeping();
         self.planning();
+        self.found_firm();
         self.close_ledger_day(&mut day);
         for (good, flows) in &day.coins {
             debug_assert!(
@@ -422,6 +426,134 @@ impl PlayState {
     fn planning(&mut self) {
         self.actors.planning(&self.factuals, &self.market);
     }
+
+    /// # Found Firm
+    ///
+    /// Lets the richest pop with spare coin found a firm for a good that
+    /// has stayed short.
+    ///
+    /// Nothing happens when `firm.found_short_days` is 0 or the market has
+    /// no principal currency. The good is one whose market row has been
+    /// short at least `found_short_days` days in a row, that no living firm
+    /// on the market makes, and that the first output of a
+    /// [`ProcessTag::Industrial`] process is. The longest short wins, and a
+    /// lower good id breaks a tie. The process is the lowest such id. The
+    /// founder is a listed pop with no firm share, with at least
+    /// `found_households` plus one households, whose principal holding
+    /// less `pop.starting_coin_days` of [`Pop::day_savings`] is at least
+    /// `found_capital`. The most of that spare coin wins, and a lower id
+    /// breaks a tie. The founder pays `found_capital` into the new firm and
+    /// splits `found_households` off with [`Pop::split_off`], which takes
+    /// their share of its coin. The new pop owns the whole firm. The firm
+    /// runs the process with a target of `firm.min_line_target`. Both join
+    /// the market and the actors with the next free ids, and the founding
+    /// is pushed onto [`Market::foundings`]. A firm id with shares still on
+    /// issue is not free. Coin only moves between listed
+    /// actors, so the ledger books nothing. At most one firm is founded a
+    /// day.
+    fn found_firm(&mut self) {
+        let config = &self.factuals.config;
+        let short_days = config.firm.found_short_days;
+        let capital = config.firm.found_capital;
+        let households = config.firm.found_households;
+        let reserve_days = config.pop.starting_coin_days;
+        let target = config.firm.min_line_target;
+        let Some(principal) = self.market.principal() else {
+            return;
+        };
+        if short_days == 0 {
+            return;
+        }
+        let mut served = HashSet::new();
+        for id in &self.market.firms {
+            if let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) {
+                served.extend(firm.produced_goods(&self.factuals));
+            }
+        }
+        let maker = |good: usize| {
+            let mut ids: Vec<usize> = self
+                .factuals
+                .processes
+                .values()
+                .filter(|process| {
+                    process
+                        .process_tags
+                        .iter()
+                        .any(|tag| matches!(tag, ProcessTag::Industrial))
+                        && process.outputs.first().is_some_and(|output| output.good == good)
+                })
+                .map(|process| process.id)
+                .collect();
+            ids.sort_unstable();
+            ids.first().copied()
+        };
+        let mut goods: Vec<(u32, usize, usize)> = self
+            .market
+            .goods
+            .iter()
+            .filter(|(good, row)| row.short_days >= short_days && !served.contains(*good))
+            .filter_map(|(&good, row)| maker(good).map(|process| (row.short_days, good, process)))
+            .collect();
+        goods.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let Some(&(_, good, process)) = goods.first() else {
+            return;
+        };
+        let mut founders: Vec<(f64, usize)> = self
+            .market
+            .pops
+            .iter()
+            .filter_map(|id| self.actors.pops.get(id))
+            .filter(|pop| {
+                !self.market.holds_shares(pop.id)
+                    && pop.demographics.household.count >= households + 1.0
+            })
+            .map(|pop| {
+                let spare = pop.holding(principal) - reserve_days * pop.day_savings(&self.market);
+                (spare, pop.id)
+            })
+            .filter(|(spare, _)| *spare >= capital)
+            .collect();
+        founders.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let Some(&(_, founder)) = founders.first() else {
+            return;
+        };
+        let removed = self.market.pop_removals().iter().map(|row| row.id);
+        let pop_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
+        let listed = self.market.firms.iter().copied();
+        let mut firm_id = self.actors.firms.keys().copied().chain(listed).max().unwrap_or(0) + 1;
+        // An id with shares still on issue belongs to an old firm.
+        while self.market.issued_ownership(OwnershipSubject::Firm(firm_id)) > 0.0 {
+            firm_id += 1;
+        }
+        let currencies = self.market.currencies.clone();
+        let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
+        payer.pay_out(principal, capital);
+        let owner = payer.split_off(pop_id, households, &currencies);
+        let name = self.factuals.goods.get(&good).map_or("good", |row| row.name.as_str());
+        let mut firm = Firm::new(firm_id, format!("{name} works"));
+        firm.property
+            .insert(principal, FirmPRow::new().with_quantity(capital));
+        firm.production_line.push(ProductionLine {
+            process,
+            target: Some(target),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        self.market.pops.insert(pop_id);
+        self.market.firms.insert(firm_id);
+        self.market
+            .issue_ownership(OwnershipSubject::Firm(firm_id), pop_id, 1.0);
+        self.market.foundings.push(FirmFounding {
+            turn: self.turn,
+            firm: firm_id,
+            owner: pop_id,
+            founder,
+            good,
+        });
+        self.actors.pops.insert(pop_id, owner);
+        self.actors.firms.insert(firm_id, firm);
+    }
 }
 
 /// # Merge Target
@@ -491,10 +623,10 @@ mod coin_ledger_should {
     use crate::game::household::Household;
     use crate::game::job::{Job, JobLine};
     use crate::game::ledger::{CoinFlows, CoinLedger};
-    use crate::game::market::{Market, OwnershipSubject};
+    use crate::game::market::{FirmFounding, Market, MarketGood, OwnershipSubject};
     use crate::game::pop::Pop;
     use crate::game::pop_property::PopPRow;
-    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
     use crate::game::scalingfactor::ScalingFactor;
 
     pub(super) const DUCKATS: usize = 1;
@@ -647,6 +779,58 @@ mod coin_ledger_should {
             (end - expected).abs() <= 1e-9 * start.max(end),
             "{end} != {expected}"
         );
+    }
+
+    #[test]
+    fn found_a_firm_for_a_good_short_long_enough() {
+        // The bakery is gone, and bread has been short for 10 days. An oven
+        // makes it. Pop 2 has the most spare coin, and pop 1 owns a share.
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.actors.firms.clear();
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 30.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(500.0));
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        let mut row = MarketGood::new();
+        row.short_days = 9;
+        state.market.goods.insert(BREAD, row);
+        let before = state.coin_holdings()[&DUCKATS];
+        // Nine days short is one too few.
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        state.market.goods.get_mut(&BREAD).unwrap().short_days = 10;
+        state.found_firm();
+        assert_eq!(
+            state.market.foundings,
+            vec![FirmFounding { turn: 0, firm: 2, owner: 4, founder: 2, good: BREAD }]
+        );
+        // Firm 1's shares are still on issue, so the new firm is 2.
+        let firm = &state.actors.firms[&2];
+        assert_eq!(firm.holding(DUCKATS), 30.0);
+        assert_eq!(firm.production_line[0].process, OVEN);
+        assert_eq!(firm.production_line[0].target, Some(1.0));
+        assert!(state.market.firms.contains(&2));
+        // One household splits off to own the firm, with its tenth of what is left.
+        let owner = state.actors.pop(4);
+        assert_eq!(owner.demographics.household.count, 1.0);
+        assert!((owner.holding(DUCKATS) - 7.0).abs() < 1e-9);
+        assert!(owner.holding(BREAD) == 0.0);
+        assert!(state.market.pops.contains(&4));
+        assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(2), Actor::Pop(4)), 1.0);
+        let founder = state.actors.pop(2);
+        assert_eq!(founder.demographics.household.count, 9.0);
+        assert!((founder.holding(DUCKATS) - 63.0).abs() < 1e-9);
+        assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
+        // The oven now makes bread, so no second firm is founded for it.
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
     }
 
     #[test]
