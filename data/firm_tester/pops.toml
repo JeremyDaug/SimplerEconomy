@@ -15,9 +15,13 @@
 # bronze jewelry, and bronze mirrors: the gold token pop can also make
 # jewelry, and the mirror pop bronze jewelry. One pop hauls cargo. One other
 # pop sells only farmhand labor and may draw farming skill. One pop sells
-# only millhand labor and may draw clothworking skill. The bread pop also
-# sells kitchen labor and may draw baking skill, and the wood tools pop
-# also sells craftsman labor and may draw woodworking skill. One pop owns
+# only millhand labor and may draw clothworking skill. Each other firm's
+# labor has one seller among the craft pops, which may draw the skill of
+# that labor: the bread pop sells baker labor, the beer pop brewer labor,
+# the water pop kitchen labor, the cotton pop picker labor, the thread pop
+# spinner labor, the fabric pop weaver labor, and the wood tools pop
+# craftsman labor. Those labor lines start at 4 runs, so each labor is on
+# offer from the first day. One pop owns
 # Agribusiness and has no craft. One pop owns the Clothes Mill and has no
 # craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
 # owns the Fabric Mill. One pop owns the Tool Shop, one owns the Granary,
@@ -37,8 +41,8 @@ process = "make bread"
 target = 0
 
 [[pops.lines]]
-process = "kitchen labor"
-target = 0
+process = "baker labor"
+target = 4
 inputs = ["baking"]
 
 [[pops]]
@@ -61,6 +65,11 @@ households = 10
 process = "make water"
 target = 0
 
+[[pops.lines]]
+process = "kitchen labor"
+target = 4
+inputs = ["baking"]
+
 [[pops]]
 id = 4
 species = "human"
@@ -80,6 +89,11 @@ households = 10
 [[pops.lines]]
 process = "make beer"
 target = 0
+
+[[pops.lines]]
+process = "brewer labor"
+target = 4
+inputs = ["brewing"]
 
 [[pops]]
 id = 6
@@ -116,6 +130,11 @@ households = 10
 process = "make cotton"
 target = 0
 
+[[pops.lines]]
+process = "picker labor"
+target = 4
+inputs = ["farming"]
+
 [[pops]]
 id = 9
 species = "human"
@@ -126,6 +145,11 @@ households = 10
 process = "make thread"
 target = 0
 
+[[pops.lines]]
+process = "spinner labor"
+target = 4
+inputs = ["clothworking"]
+
 [[pops]]
 id = 10
 species = "human"
@@ -135,6 +159,11 @@ households = 10
 [[pops.lines]]
 process = "make fabric"
 target = 0
+
+[[pops.lines]]
+process = "weaver labor"
+target = 4
+inputs = ["clothworking"]
 
 [[pops]]
 id = 11
@@ -277,7 +306,7 @@ target = 0
 
 [[pops.lines]]
 process = "craftsman labor"
-target = 0
+target = 4
 inputs = ["woodworking"]
 
 [[pops]]
