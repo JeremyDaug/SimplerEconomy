@@ -407,6 +407,78 @@ impl Pop {
         self.property.entry(good).or_default().quantity += amount;
     }
 
+    /// # Pay Out
+    ///
+    /// Takes `amount` of `good` out of this pop to pay another actor.
+    ///
+    /// Units come from [`Self::property`] first, then from currency
+    /// savings. The caller hands them to the payee, so nothing is booked as
+    /// spent. `amount` must be at most [`Self::holding`].
+    pub fn pay_out(&mut self, good: usize, amount: f64) {
+        debug_assert!(amount.is_finite() && amount >= 0.0);
+        debug_assert!(amount <= self.holding(good) + 1e-9);
+        let mut left = amount;
+        if let Some(row) = self.property.get_mut(&good) {
+            let taken = left.min(row.quantity);
+            row.quantity -= taken;
+            left -= taken;
+        }
+        if left > 0.0 {
+            if let Some(saved) = self.savings.get_mut(&good) {
+                let taken = left.min(*saved);
+                *saved -= taken;
+            }
+        }
+    }
+
+    /// # Split Off
+    ///
+    /// Splits `households` off this pop into a new pop `id` with no job.
+    ///
+    /// The new pop is a copy of this one with that many households. Both
+    /// pops rescale their desires and plans to their new people through
+    /// [`Self::rescale`]. The new pop holds none of the goods except its
+    /// share, households over the old count, of each currency in
+    /// `currencies`, which moves from this pop. Its job, plans, windows,
+    /// offer records and stored effects start empty. A population cap is
+    /// split by the same share. `households` must be above 0 and leave this
+    /// pop at least one. Returns the new pop.
+    pub fn split_off(&mut self, id: usize, households: f64, currencies: &[usize]) -> Pop {
+        let count = self.demographics.household.count;
+        debug_assert!(households > 0.0 && count - households >= 1.0);
+        let share = households / count;
+        let before = self.demographics.total_population();
+        let mut new = self.clone();
+        new.id = id;
+        self.pre_growth_population = before;
+        new.pre_growth_population = before;
+        self.demographics.household.count = count - households;
+        new.demographics.household.count = households;
+        self.rescale();
+        new.rescale();
+        new.property = HashMap::new();
+        new.savings = HashMap::new();
+        new.effective_savings = 0.0;
+        for &coin in currencies {
+            let moved = share * self.holding(coin);
+            self.pay_out(coin, moved);
+            new.receive_payment(coin, moved);
+        }
+        new.job = Job::none();
+        new.subsistence_rate = 0.0;
+        new.line_votes = [PlanVotes::default(); 2];
+        new.craft_window = [Vec::new(), Vec::new()];
+        new.craft_held = [false; 2];
+        new.offer_records = HashMap::new();
+        new.stored_effects = Vec::new();
+        if let Some(cap) = self.population_cap.as_mut() {
+            let part = *cap * share;
+            *cap -= part;
+            new.population_cap = Some(part);
+        }
+        new
+    }
+
     /// # Split Goods Sale Reserve
     ///
     /// Splits this pop's property into reserves and sell offers.

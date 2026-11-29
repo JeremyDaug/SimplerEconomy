@@ -40,6 +40,20 @@ pub enum PopExit {
     Merged { into: usize },
 }
 
+/// A firm a pop founded.
+///
+/// `turn` is the day it was founded. `firm` is the new firm, `owner` the
+/// pop split off to own it, `founder` the pop that paid for it, and `good`
+/// the short good it makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirmFounding {
+    pub turn: u64,
+    pub firm: usize,
+    pub owner: usize,
+    pub founder: usize,
+    pub good: usize,
+}
+
 /// A pop removed today.
 ///
 /// `id` is the pop. `why` is the rule that removed it.
@@ -77,6 +91,8 @@ pub struct Market {
     pop_removals: Vec<PopRemoval>,
     /// Rights in special goods. Empty means none are issued.
     ownership: Vec<OwnershipRight>,
+    /// Firms founded here, oldest first.
+    pub foundings: Vec<FirmFounding>,
 }
 
 /// A special good whose holders this market records.
@@ -152,6 +168,7 @@ impl Market {
             currencies: Vec::new(),
             pop_removals: Vec::new(),
             ownership: Vec::new(),
+            foundings: Vec::new(),
         }
     }
 
@@ -230,22 +247,6 @@ impl Market {
         self.ownership
             .iter()
             .any(|row| row.subject == subject && row.fraction > 0.0)
-    }
-
-    /// # Competes With Subsistence
-    ///
-    /// Whether a firm making `good` here would compete with pops' subsistence.
-    ///
-    /// `factuals` supplies `firm.subsistence_cover_share` and
-    /// `firm.short_days_to_compete`. True when the good is covered, see
-    /// [`MarketGood::is_covered`], and has been short fewer days in a row
-    /// than `short_days_to_compete`. A good with no record is false.
-    pub fn competes_with_subsistence(&self, factuals: &Factuals, good: usize) -> bool {
-        let config = &factuals.config.firm;
-        self.goods.get(&good).is_some_and(|row| {
-            row.is_covered(config.subsistence_cover_share)
-                && row.short_days < config.short_days_to_compete
-        })
     }
 
     /// # Holds Shares
@@ -1212,16 +1213,6 @@ impl MarketGood {
         self
     }
 
-    /// # Is Covered
-    ///
-    /// Whether pops make most of what they eat of this good themselves.
-    ///
-    /// `share` is `firm.subsistence_cover_share`. Returns true when pops ate
-    /// some today and subsistence made at least `share` of it.
-    pub fn is_covered(&self, share: f64) -> bool {
-        self.eaten > 0.0 && self.subsisted + 1e-9 >= share * self.eaten
-    }
-
     /// # Is Active
     ///
     /// Whether this good traded, or had posted supply or demand, today.
@@ -1441,37 +1432,6 @@ mod orders_should {
         book.sought.insert(GRAIN, 2.0);
         market.consolidate(&offered, &book);
         assert_eq!(market.goods[&GRAIN].short_days, 0);
-    }
-
-    #[test]
-    fn compete_with_subsistence_only_while_covered_and_not_short_for_long() {
-        let factuals = Factuals::new();
-        let mut market = Market::new(1);
-        // Pops ate four and made two themselves: half, which counts as most.
-        market.goods.insert(GRAIN, MarketGood {
-            subsisted: 2.0,
-            eaten: 4.0,
-            short_days: 4,
-            ..MarketGood::new()
-        });
-        assert!(market.competes_with_subsistence(&factuals, GRAIN));
-        // Five short days in a row opens the good to firms.
-        market.goods.get_mut(&GRAIN).unwrap().short_days = 5;
-        assert!(!market.competes_with_subsistence(&factuals, GRAIN));
-        // Under half made by subsistence is not covered.
-        market.goods.insert(GRAIN, MarketGood {
-            subsisted: 1.9,
-            eaten: 4.0,
-            ..MarketGood::new()
-        });
-        assert!(!market.competes_with_subsistence(&factuals, GRAIN));
-        // Nothing eaten, or no record, is not covered.
-        market.goods.insert(GRAIN, MarketGood {
-            subsisted: 1.0,
-            ..MarketGood::new()
-        });
-        assert!(!market.competes_with_subsistence(&factuals, GRAIN));
-        assert!(!market.competes_with_subsistence(&factuals, 99));
     }
 
     #[test]

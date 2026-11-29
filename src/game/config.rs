@@ -249,12 +249,6 @@ pub const OWNER_PROFIT_SHARE: f64 = 0.10;
 /// Share of a firm's held output stock it offers each day, on top of the last day's output.
 pub const FIRM_STOCK_OFFER_SHARE: f64 = 0.10;
 
-/// Share of what pops eat of a good that their subsistence must make for the good to count as covered.
-pub const SUBSISTENCE_COVER_SHARE: f64 = 0.5;
-
-/// Days in a row a covered good must be short before firms make it.
-pub const SHORT_DAYS_TO_COMPETE: u32 = 5;
-
 /// Days a firm's average sales look back over. Each day moves the average one part in this many.
 pub const FIRM_DEMAND_WINDOW_DAYS: f64 = 3.0;
 
@@ -266,6 +260,15 @@ pub const FIRM_MIN_LINE_TARGET: f64 = 1.0;
 
 /// Days of its last owner wage a firm keeps back when it plans how many runs it can buy inputs for.
 pub const FIRM_WAGE_RESERVE_DAYS: f64 = 1.0;
+
+/// Coin a pop puts into a firm it founds.
+pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
+
+/// Days in a row a good no firm makes must be short before a pop founds a firm for it. 0 never founds.
+pub const FIRM_FOUND_SHORT_DAYS: u32 = 10;
+
+/// Households a founding pop splits off to own the new firm.
+pub const FIRM_FOUND_HOUSEHOLDS: f64 = 1.0;
 
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
@@ -734,9 +737,6 @@ impl LaborConfig {
 /// its owner pops each morning, read by
 /// [`crate::game::market::Market::pay_owners`]. `stock_offer_share` sets
 /// how much held stock [`crate::game::firm::Firm::post_sale_offers`] lists.
-/// `subsistence_cover_share` and `short_days_to_compete` decide when
-/// [`crate::game::firm::Firm::planning`] idles a line that would compete
-/// with subsistence.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FirmConfig {
@@ -752,15 +752,6 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_STOCK_OFFER_SHARE`].
     pub stock_offer_share: f64,
-    /// Share of what pops eat of a good that subsistence must make for it
-    /// to count as covered. Must be from 0 to 1.
-    ///
-    /// The default is [`SUBSISTENCE_COVER_SHARE`].
-    pub subsistence_cover_share: f64,
-    /// Days in a row a covered good must be short before firms make it.
-    ///
-    /// The default is [`SHORT_DAYS_TO_COMPETE`].
-    pub short_days_to_compete: u32,
     /// Days a firm's average sales look back over. Must be `>= 1`.
     ///
     /// The default is [`FIRM_DEMAND_WINDOW_DAYS`].
@@ -779,27 +770,43 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_WAGE_RESERVE_DAYS`].
     pub wage_reserve_days: f64,
+    /// Coin a pop puts into a firm it founds. Must be `>= 0`.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] founds firms. The
+    /// default is [`FIRM_FOUND_CAPITAL`].
+    pub found_capital: f64,
+    /// Days in a row a good no firm makes must be short before a pop
+    /// founds a firm for it. 0 never founds.
+    ///
+    /// The default is [`FIRM_FOUND_SHORT_DAYS`].
+    pub found_short_days: u32,
+    /// Households a founding pop splits off to own the new firm. Must be
+    /// above 0.
+    ///
+    /// The default is [`FIRM_FOUND_HOUSEHOLDS`].
+    pub found_households: f64,
 }
 
 impl Default for FirmConfig {
     /// # Default
     ///
     /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_PROFIT_SHARE`] is 0.10,
-    /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`SUBSISTENCE_COVER_SHARE`] is
-    /// 0.5, [`SHORT_DAYS_TO_COMPETE`] is 5, [`FIRM_DEMAND_WINDOW_DAYS`] is
+    /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
-    /// and [`FIRM_WAGE_RESERVE_DAYS`] is 1.
+    /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
+    /// [`FIRM_FOUND_SHORT_DAYS`] is 10, and [`FIRM_FOUND_HOUSEHOLDS`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
             owner_profit_share: OWNER_PROFIT_SHARE,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
-            subsistence_cover_share: SUBSISTENCE_COVER_SHARE,
-            short_days_to_compete: SHORT_DAYS_TO_COMPETE,
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
+            found_capital: FIRM_FOUND_CAPITAL,
+            found_short_days: FIRM_FOUND_SHORT_DAYS,
+            found_households: FIRM_FOUND_HOUSEHOLDS,
         }
     }
 }
@@ -808,11 +815,12 @@ impl FirmConfig {
     /// # Validate
     ///
     /// Appends a problem when `owner_wage_basic_days` is not finite or is
-    /// below 0, when `owner_profit_share`, `stock_offer_share`,
-    /// or `subsistence_cover_share` is outside 0 to 1,
+    /// below 0, when `owner_profit_share` or `stock_offer_share` is outside
+    /// 0 to 1,
     /// when `demand_window_days` is not finite or below 1, or when
-    /// `demand_headroom`, `min_line_target` or `wage_reserve_days` is not
-    /// finite or below 0.
+    /// `demand_headroom`, `min_line_target`, `wage_reserve_days` or
+    /// `found_capital` is not finite or below 0, or when `found_households`
+    /// is not finite or not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -822,15 +830,12 @@ impl FirmConfig {
         );
         unit_share(problems, "firm.owner_profit_share", self.owner_profit_share);
         unit_share(problems, "firm.stock_offer_share", self.stock_offer_share);
-        unit_share(
-            problems,
-            "firm.subsistence_cover_share",
-            self.subsistence_cover_share,
-        );
         at_least(problems, "firm.demand_window_days", self.demand_window_days, 1.0);
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
+        at_least(problems, "firm.found_capital", self.found_capital, 0.0);
+        above(problems, "firm.found_households", self.found_households, 0.0);
     }
 }
 
@@ -1005,11 +1010,6 @@ mod config_should {
         }
 
         let mut cfg = GameConfig::default();
-        cfg.firm.subsistence_cover_share = 2.0;
-        let msg = message(cfg);
-        assert!(msg.contains("firm.subsistence_cover_share"), "{msg}");
-
-        let mut cfg = GameConfig::default();
         cfg.firm.owner_wage_basic_days = 0.0;
         cfg.firm.owner_profit_share = 1.0;
         cfg.firm.stock_offer_share = 1.0;
@@ -1057,6 +1057,16 @@ mod config_should {
         cfg.pop.switch_share = 1.2;
         let msg = message(cfg);
         assert!(msg.contains("pop.switch_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.found_capital = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.found_capital"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.found_households = 0.0;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.found_households"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.subsistence_stock_days = -1.0;
