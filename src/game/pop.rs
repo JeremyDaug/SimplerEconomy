@@ -5331,9 +5331,10 @@ fn dear_targets(desire: &Desire, factuals: &Factuals, market: &Market) -> Vec<bo
 /// made nothing but sold at least what the pop still holds has sold out
 /// its pile: it counts as selling well. Any other window that made nothing
 /// returns the steps and vote as they are. Sales under `craft_sold_share`
-/// of what was made cut the steps by `craft_cut` of them, at least one,
-/// and not below `floor` or the steps the line had, whichever is lower,
-/// and the vote becomes a hold. Sales of at least `craft_recover_share` of
+/// of what was made cut the steps. The share cut is the larger of
+/// `craft_cut` and `craft_unsold_cut` times the share of what was made that
+/// did not sell. The cut is at least one step, it stops at `floor` or the
+/// steps the line had, whichever is lower, and the vote becomes a hold. Sales of at least `craft_recover_share` of
 /// what was made turn a hold or a cut into a step up, unless `barred`.
 /// Returns the steps, the vote, and the [`CraftVerdict`].
 fn judge_craft(
@@ -5363,7 +5364,9 @@ fn judge_craft(
         return (steps, direction, CraftVerdict::Open);
     }
     if sold + 1e-9 < config.craft_sold_share * made {
-        let cut = ((steps as f64 * config.craft_cut).floor() as i32).max(1);
+        let unsold = 1.0 - sold / made;
+        let share = config.craft_cut.max(config.craft_unsold_cut * unsold);
+        let cut = ((steps as f64 * share).floor() as i32).max(1);
         return ((steps - cut).max(floor.min(steps)), 0, CraftVerdict::Cut);
     }
     if sold + 1e-9 >= config.craft_recover_share * made {
@@ -8648,8 +8651,8 @@ mod planning_should {
         factuals.processes.insert(2, labor);
         let market = band(&[5]);
         pop.planning(&factuals, Some(&market));
-        // Half the steps go, and the line is held down.
-        near(pop.job.lines[1].target.unwrap(), 2.0);
+        // Nothing sold, so every step goes, and the line is held down.
+        near(pop.job.lines[1].target.unwrap(), 0.0);
         assert!(pop.craft_held[1]);
         assert!(pop.craft_window[1].is_empty());
     }
@@ -10762,13 +10765,23 @@ mod judge_craft_should {
     }
 
     #[test]
-    fn cut_half_the_steps_after_a_window_that_sold_under_half() {
+    fn cut_to_the_share_that_sold_after_a_window_that_sold_under_half() {
         let mut window = Vec::new();
         // Two days are not a full window.
         assert_eq!(run(&mut window, 2, 10.0, 1.0, 0), (8, 0, CraftVerdict::Open));
-        // The third day judges 3 sold of 30 made: half of 8 steps go.
-        assert_eq!(run(&mut window, 1, 10.0, 1.0, 0), (4, 0, CraftVerdict::Cut));
+        // The third day judges 3 sold of 30 made: 90% did not sell, so 7 of
+        // 8 steps go.
+        assert_eq!(run(&mut window, 1, 10.0, 1.0, 0), (1, 0, CraftVerdict::Cut));
         assert!(window.is_empty());
+        // Selling 40% leaves 60% unsold, so 4 of 8 steps go, and with the
+        // unsold weight off the cut is half.
+        assert_eq!(run(&mut window, 3, 10.0, 4.0, 0), (4, 0, CraftVerdict::Cut));
+        let config = PopConfig { craft_unsold_cut: 0.0, ..PopConfig::default() };
+        let mut last = (8, 0, CraftVerdict::Open);
+        for _ in 0..3 {
+            last = judge_craft(&mut window, &config, (10.0, 1.0, 100.0), false, (8, 0), 0);
+        }
+        assert_eq!(last, (4, 0, CraftVerdict::Cut));
     }
 
     #[test]

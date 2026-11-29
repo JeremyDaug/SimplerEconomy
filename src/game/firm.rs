@@ -778,7 +778,8 @@ impl Firm {
     /// market, the lines whose process is there are then held to what the
     /// firm can buy inputs for, see [`Self::cap_to_purse`]. Last, when
     /// every such line is under `firm.min_line_target`, the first of them
-    /// is raised to it, so the firm keeps working.
+    /// is raised to it, so the firm keeps working. The held stock comes off each line's demand spread over
+    /// `firm.unsold_stock_days`.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -830,7 +831,7 @@ impl Firm {
             let demand = if pulled {
                 None
             } else {
-                self.demand_target(process, headroom, factuals.config.firm.demand_window_days)
+                self.demand_target(process, headroom, factuals.config.firm.unsold_stock_days)
             };
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
@@ -896,15 +897,15 @@ impl Firm {
     /// The process's first output is the good it is planned for. Its
     /// [`FirmPRow::sold_avg`] is raised by `headroom` so the line can grow
     /// into new demand. The stock of that good the firm still holds, spread
-    /// over `window` days, comes off, so unsold stock is sold down before
-    /// more is made. What is left, at least 0, is divided by that output's
+    /// over `stock_days` days, comes off, so unsold stock is sold down
+    /// before more is made. What is left, at least 0, is divided by that output's
     /// amount per iteration. Returns `None` when the process has no output
     /// or the good has no sales record yet.
-    fn demand_target(&self, process: &Process, headroom: f64, window: f64) -> Option<f64> {
+    fn demand_target(&self, process: &Process, headroom: f64, stock_days: f64) -> Option<f64> {
         let output = process.outputs.first()?;
         let row = self.property.get(&output.good)?;
         let sold = row.sold_avg?;
-        let want = (sold * (1.0 + headroom) - row.quantity / window).max(0.0);
+        let want = (sold * (1.0 + headroom) - row.quantity / stock_days).max(0.0);
         Some(want / output.amount)
     }
 
@@ -1528,14 +1529,20 @@ mod plan_should {
 
     #[test]
     fn unsold_stock_comes_off_the_demand_target() {
-        // Sales of 4 with a tenth of headroom want 4.4 units. Three units
-        // still held, over a three-day window, take 1 off: 3.4 units, 1.7
-        // runs of 2.
-        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
-        firm.property.insert(
-            OUTPUT,
-            FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() },
-        );
+        // Sales of 4 with a tenth of headroom want 4.4 units. The three
+        // units still held all come off: 1.4 units, 0.7 runs of 2.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.min_line_target = 0.0;
+        let stock = FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() };
+        firm.property.insert(OUTPUT, stock.clone());
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 0.7);
+        // Spread over three days, the stock takes 1 off: 1.7 runs.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.min_line_target = 0.0;
+        factuals.config.firm.unsold_stock_days = 3.0;
+        firm.property.insert(OUTPUT, stock);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
         near(firm.production_line[0].target.unwrap(), 1.7);
