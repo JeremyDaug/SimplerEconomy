@@ -137,6 +137,9 @@ pub const SWAP_PRICE_SHARE: f64 = 0.8;
 /// Share of a better job line's profit per time under which another line gives it a step.
 pub const SWITCH_SHARE: f64 = 0.5;
 
+/// Whether a pop with no labor line may choose one in planning.
+pub const CHOOSE_LABOR_LINE: bool = true;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -416,6 +419,12 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::planning`] reads this. The default is
     /// [`SWITCH_SHARE`].
     pub switch_share: f64,
+    /// Whether a pop with no labor line may choose one in planning. A pop
+    /// whose choice makes it match another pop merges into that pop.
+    ///
+    /// [`crate::game::pop::Pop::choose_labor_line`] reads this. The
+    /// default is [`CHOOSE_LABOR_LINE`].
+    pub choose_labor_line: bool,
 }
 
 impl Default for PopConfig {
@@ -432,7 +441,8 @@ impl Default for PopConfig {
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
     /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
-    /// switch share is [`SWITCH_SHARE`].
+    /// switch share is [`SWITCH_SHARE`]. Labor choice is
+    /// [`CHOOSE_LABOR_LINE`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -456,6 +466,7 @@ impl Default for PopConfig {
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
             switch_share: SWITCH_SHARE,
+            choose_labor_line: CHOOSE_LABOR_LINE,
         }
     }
 }

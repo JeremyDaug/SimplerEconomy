@@ -35,6 +35,9 @@ fn posted_offers(offers: &[SellOffer]) -> HashMap<usize, f64> {
 pub enum PopExit {
     /// Household count was under 1 after growth and the population cap.
     UnderOneHousehold,
+    /// The pop chose a labor line that made it match pop `into`, and
+    /// merged into it.
+    Merged { into: usize },
 }
 
 /// A pop removed today.
@@ -921,6 +924,21 @@ impl Market {
             self.pop_removals.push(PopRemoval {
                 id,
                 why: PopExit::UnderOneHousehold,
+            });
+        }
+    }
+
+    /// # Unlist Merged
+    ///
+    /// Unlists member pop `id`, which merged into pop `into`.
+    ///
+    /// The removal is [`PopExit::Merged`]. A pop that is not a member is
+    /// left alone. The caller drops the actor.
+    pub fn unlist_merged(&mut self, id: usize, into: usize) {
+        if self.pops.remove(&id) {
+            self.pop_removals.push(PopRemoval {
+                id,
+                why: PopExit::Merged { into },
             });
         }
     }

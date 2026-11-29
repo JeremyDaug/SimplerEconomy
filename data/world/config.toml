@@ -23,6 +23,7 @@
 # swap_price_share = 0.8
 # subsistence_stock_days = 5.0
 # switch_share = 0.5
+# choose_labor_line = true
 
 # [market]
 # amv_epsilon = 1e-9

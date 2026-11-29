@@ -136,6 +136,10 @@ pub struct Pop {
     /// clears it once the line sells well or its output runs short on the
     /// market. A held line does not step up.
     pub craft_held: [bool; 2],
+    /// Whether today's [`Self::planning`] gave this pop a labor line.
+    ///
+    /// [`Self::choose_labor_line`] sets it. Planning clears it first.
+    pub chose_labor: bool,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -194,7 +198,7 @@ enum DesireFill {
 /// The subsistence type the pop has access to, changing it's outputs, requriments and rules.
 /// 
 /// This may be replaced by a more flexible system later.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubsistenceType {
     // Default option, used for agrarian
     Basic,
@@ -258,6 +262,7 @@ impl Pop {
             offer_records: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
+            chose_labor: false,
         }
     }
 
@@ -1945,10 +1950,12 @@ impl Pop {
     /// ask for more than the grant, and the lines stay on their steps.
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
-    /// `Some(0)`. A grant of 0 clears the plan.
+    /// `Some(0)`. A grant of 0 clears the plan. Before the lines are read,
+    /// [`Self::choose_labor_line`] may fill an empty line with labor.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let budget = self.time_grant(factuals);
         self.line_votes = [PlanVotes::default(); 2];
+        self.chose_labor = false;
         if budget == 0.0 {
             self.subsistence_rate = 0.0;
             self.held_desire_time = 0.0;
@@ -1976,6 +1983,9 @@ impl Pop {
             spare = budget;
         }
         let bar = self.subsistence_per_time(factuals, market);
+        if factuals.config.pop.choose_labor_line {
+            self.choose_labor_line(factuals, market, bar, step);
+        }
         // The grant is this many whole steps. An increase cannot pass it.
         let cap = (1.0 / PLAN_STEP_SHARE).round() as i32;
         // A pop with no subsistence keeps some craft work through a sales cut.
@@ -2110,6 +2120,84 @@ impl Pop {
         let free = (budget - spare - craft_time).max(0.0);
         // An owner lives off its firm and buys what it needs.
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
+    }
+
+    /// # Choose Labor Line
+    ///
+    /// Gives a pop with no labor line the best paying labor, once.
+    ///
+    /// `factuals` supplies the processes. `market` prices them and lists
+    /// the goods on sale. `bar` is [`Self::subsistence_per_time`] and
+    /// `step` is one plan step of time. A pop with a labor line already, no
+    /// empty line, no market, or a firm share on `market` keeps its job. The candidates are the
+    /// [`Process::is_labor`] processes whose first output is a good on
+    /// `market`. The best is the highest [`line_value`] per time, and a
+    /// lower process id breaks a tie. It is chosen when it pays more per
+    /// time than `bar` and than every craft line the pop has. The chosen
+    /// process fills the first empty line with one step of time, and
+    /// [`Self::chose_labor`] is set. The line is then part of the job like
+    /// any other, so a pop does not choose again. Returns whether a line
+    /// was chosen.
+    pub fn choose_labor_line(
+        &mut self,
+        factuals: &Factuals,
+        market: Option<&Market>,
+        bar: f64,
+        step: f64,
+    ) -> bool {
+        let Some(market) = market else {
+            return false;
+        };
+        // An owner lives off its firm.
+        if market.holds_shares(self.id) {
+            return false;
+        }
+        let mut empty = None;
+        let mut rival = bar;
+        for (index, line) in self.job.lines.iter().enumerate() {
+            match factuals.get_process(line.process) {
+                Some(process) if process.is_labor() => return false,
+                Some(process) => rival = rival.max(line_value(process, Some(market)).per_time),
+                None => {
+                    if empty.is_none() {
+                        empty = Some(index);
+                    }
+                }
+            }
+        }
+        let Some(empty) = empty else {
+            return false;
+        };
+        let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
+        ids.sort_unstable();
+        let mut best: Option<(usize, f64)> = None;
+        for id in ids {
+            let process = &factuals.processes[&id];
+            let on_sale = process
+                .outputs
+                .first()
+                .is_some_and(|output| market.goods.contains_key(&output.good));
+            if !process.is_labor() || !on_sale {
+                continue;
+            }
+            let value = line_value(process, Some(market)).per_time;
+            if best.is_none_or(|(_, top)| value > top) {
+                best = Some((id, value));
+            }
+        }
+        let Some((id, value)) = best else {
+            return false;
+        };
+        if value <= rival {
+            return false;
+        }
+        let time_per = factuals.processes[&id].required_time();
+        let iterations = if time_per > 0.0 { step / time_per } else { step };
+        self.job.lines[empty] = JobLine::new(id, Some(iterations), Vec::new());
+        self.craft_window[empty].clear();
+        self.craft_held[empty] = false;
+        self.chose_labor = true;
+        true
     }
 
     /// # Subsistence Per Time
@@ -8223,6 +8311,45 @@ mod planning_should {
         market.goods.insert(1, MarketGood::new().with_salability(1.0));
         pop.planning(&factuals, Some(&market));
         near(pop.job.lines[0].target.unwrap(), 0.25);
+    }
+
+    #[test]
+    fn choose_the_best_paying_labor_once_when_it_beats_craft_and_subsistence() {
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0), (6, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
+        // Labor 2 pays 6 an hour and labor 3 pays 5. Labor 4's good is not on the market.
+        for (id, good, amount) in [(2, 5, 6.0), (3, 6, 5.0), (4, 7, 9.0)] {
+            let mut labor = process(id, vec![input(TIME, 1.0)], good, amount);
+            labor.process_tags.push(ProcessTag::Labor);
+            factuals.processes.insert(id, labor);
+        }
+        let market = band(&[1, 5, 6]);
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
+        assert!(pop.choose_labor_line(&factuals, Some(&market), 0.0, 0.25));
+        assert!(pop.chose_labor);
+        assert_eq!(pop.job.lines[1].process, 2);
+        assert_eq!(pop.job.lines[1].target, Some(0.25));
+        // A pop with a labor line keeps it.
+        pop.chose_labor = false;
+        assert!(!pop.choose_labor_line(&factuals, Some(&market), 0.0, 0.25));
+        assert_eq!(pop.job.lines[1].process, 2);
+
+        // Labor under the craft or under subsistence is not chosen.
+        let mut crafter = worker();
+        crafter.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
+        factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 7.0;
+        assert!(!crafter.choose_labor_line(&factuals, Some(&market), 0.0, 0.25));
+        let mut idle = worker();
+        assert!(!idle.choose_labor_line(&factuals, Some(&market), 6.5, 0.25));
+        assert!(!idle.chose_labor);
+        // Planning chooses when the switch is on, and not when it is off.
+        idle.planning(&factuals, Some(&market));
+        assert_eq!(idle.job.lines[0].process, 2);
+        let mut off = worker();
+        factuals.config.pop.choose_labor_line = false;
+        off.planning(&factuals, Some(&market));
+        assert_eq!(off.job.lines[0].process, 0);
     }
 
     #[test]
