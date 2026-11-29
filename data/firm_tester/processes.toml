@@ -28,20 +28,28 @@
 # time to make 1 clothes. The Clothes Mill spends 4 cotton, 8 millhand
 # labor, and 1 wood tool and yields 5 clothes.
 #
-# The Tool Shop is industrial. It spends 25 millhand labor and 2 wood, with
+# Craftsman labor and kitchen labor take 1 time and yield 0.5 labor, like
+# the other two. Craftsman labor may draw woodworking skill and kitchen
+# labor baking skill, 2 per run, which triples the labor the same way.
+# Each firm hires the labor its work is closest to, so the firms spread
+# over four labor goods: farmhand for the farms, millhand for the cloth
+# mills, craftsman for the Tool Shop, and kitchen for the Granary, the
+# Bakery and the Brewery.
+#
+# The Tool Shop is industrial. It spends 25 craftsman labor and 2 wood, with
 # one wood tool used and returned, and yields 4 wood tools. Every firm
 # holds a wood tool as capital, and tools decay, so the firms need a steady
 # supply. Make wood_tools spends 8 time and 1 wood for 1 tool.
 #
-# The Granary is industrial. It spends 2 millhand labor and 20 grain, with
+# The Granary is industrial. It spends 2 kitchen labor and 20 grain, with
 # one wood tool used and returned, and yields 20 hardtack. Pops grow more
 # grain than they eat, and hardtack is the only good for provisions.
 #
 # The Bakery and the Brewery are industrial and sell the same basic food
 # pops make by subsistence and craft, so they compete with both. The Bakery
-# spends 4 millhand labor, 10 grain, 10 water and 2 wood, with one wood
+# spends 4 kitchen labor, 10 grain, 10 water and 2 wood, with one wood
 # tool used and returned, and yields 120 bread, which make bread needs 20
-# time for. The Brewery spends 4 millhand labor, 10 grain and 10 water,
+# time for. The Brewery spends 4 kitchen labor, 10 grain and 10 water,
 # with one wood tool used and returned, and yields 80 beer, which make beer
 # needs 30 time for.
 
@@ -139,7 +147,7 @@ id = 54
 name = "tool shop"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 25.0 },
+    { good = 51, amount = 25.0 },
     { good = 7, amount = 2.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -152,7 +160,7 @@ id = 55
 name = "granary"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 2.0 },
+    { good = 52, amount = 2.0 },
     { good = 1, amount = 20.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -180,7 +188,7 @@ id = 57
 name = "bakery"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 4.0 },
+    { good = 52, amount = 4.0 },
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
     { good = 7, amount = 2.0 },
@@ -195,11 +203,37 @@ id = 58
 name = "brewery"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 4.0 },
+    { good = 52, amount = 4.0 },
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 25, amount = 80.0 },
+]
+
+[[processes]]
+id = 59
+name = "craftsman labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 33, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 51, amount = 0.5 },
+    { good = 33, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 60
+name = "kitchen labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 31, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 31, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 52, amount = 0.5 },
+    { good = 31, amount = 0.01, fixed = true },
 ]
