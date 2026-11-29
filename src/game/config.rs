@@ -234,8 +234,11 @@ pub const PLAN_SOL_NAY_CAP: i32 = 2;
 /// Share of the morning grant that one planning step moves.
 ///
 /// A desire or haul hold keeps this much beyond yesterday's use.
-/// A craft or labor line moves by this much of the grant.
-pub const PLAN_STEP_SHARE: f64 = 0.025;
+/// A craft or labor line moves in steps of this much of the grant.
+pub const PLAN_STEP_SHARE: f64 = 0.01;
+
+/// Most planning steps a job line moves in one day when it sizes its output to demand.
+pub const PLAN_MAX_STEPS: u32 = 5;
 
 /// Minimum gain on one iteration's input cost that a firm plan expands toward.
 ///
@@ -437,6 +440,19 @@ pub struct PopConfig {
     ///
     /// The default is [`CRAFT_MIN_STEPS`].
     pub craft_min_steps: u32,
+    /// Share of the morning grant one planning step moves. Desire and haul
+    /// holds keep one step beyond yesterday's use, and job lines run whole
+    /// steps. Must be above 0 and at most 1.
+    ///
+    /// The default is [`PLAN_STEP_SHARE`].
+    pub plan_step_share: f64,
+    /// Most steps a job line moves in one day. A line voting to grow or
+    /// shrink moves as many steps as bring its output to what it sold,
+    /// plus its share of the unmet bids when it grows, from 1 up to this.
+    /// Must be at least 1.
+    ///
+    /// The default is [`PLAN_MAX_STEPS`].
+    pub plan_max_steps: u32,
     /// Most another good of a desire may cost per satisfaction, as a share
     /// of a held good's cost, for the pop to sell the held good and buy the
     /// other. Must be from 0 to 1. 0 never swaps.
@@ -521,7 +537,8 @@ impl Default for PopConfig {
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
-    /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
+    /// [`CRAFT_MIN_STEPS`]. The plan keys are [`PLAN_STEP_SHARE`] and
+    /// [`PLAN_MAX_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
     /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
@@ -548,6 +565,8 @@ impl Default for PopConfig {
             craft_cut: CRAFT_CUT,
             craft_recover_share: CRAFT_RECOVER_SHARE,
             craft_min_steps: CRAFT_MIN_STEPS,
+            plan_step_share: PLAN_STEP_SHARE,
+            plan_max_steps: PLAN_MAX_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
             switch_share: SWITCH_SHARE,
@@ -573,9 +592,10 @@ impl PopConfig {
     /// `starting_coin_days`, `subsistence_stock_days` or a luxury save
     /// step is not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
-    /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
-    /// share, `swap_price_share`, `switch_share` or `labor_split_share` is
-    /// outside 0 to 1.
+    /// or `offer_scale_min` is not above 0 and at most 1, when
+    /// `plan_step_share` is not above 0 and at most 1, when
+    /// `plan_max_steps` is 0, or when a craft share, `swap_price_share`,
+    /// `switch_share` or `labor_split_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
@@ -615,6 +635,9 @@ impl PopConfig {
         if self.craft_window_days == 0 {
             problems.push("pop.craft_window_days must be at least 1".to_string());
         }
+        if self.plan_max_steps == 0 {
+            problems.push("pop.plan_max_steps must be at least 1".to_string());
+        }
         unit_share(problems, "pop.craft_sold_share", self.craft_sold_share);
         unit_share(problems, "pop.craft_cut", self.craft_cut);
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
@@ -624,6 +647,7 @@ impl PopConfig {
         for (name, value) in [
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
+            ("pop.plan_step_share", self.plan_step_share),
         ] {
             above(problems, name, value, 0.0);
             unit_share(problems, name, value);
@@ -1183,6 +1207,16 @@ mod config_should {
         cfg.pop.craft_window_days = 0;
         let msg = message(cfg);
         assert!(msg.contains("pop.craft_window_days"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.plan_max_steps = 0;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.plan_max_steps"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.plan_step_share = 0.0;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.plan_step_share"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.craft_cut = 1.5;
