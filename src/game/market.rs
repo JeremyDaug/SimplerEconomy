@@ -547,8 +547,9 @@ impl Market {
     ///
     /// Pops review and clear yesterday's sales, run subsistence, and post
     /// sell offers at this market's prices, see [`Pop::split_priced_goods`],
-    /// scaled by [`Pop::scale_offers`]. Currencies and time are
-    /// never scaled. Owners are paid from firm stock, then firms clear yesterday's sales
+    /// scaled by [`Pop::scale_offers`]. Currencies, time, and goods with a
+    /// decay rate of 1 or more are never scaled, since a good gone by night
+    /// is worth nothing held back. Owners are paid from firm stock, then firms clear yesterday's sales
     /// and post sell offers. That posted book is what consolidation records.
     /// Then firms and pops trade.
     /// Prices move in record keeping, after the rest of the day.
@@ -573,10 +574,15 @@ impl Market {
             pop.run_subsistence(factuals);
         }
         // Each pop sorts its property into reserves and sell offers, then
-        // scales back goods that have not been selling. Coin and time are
-        // always offered whole.
+        // scales back goods that have not been selling. Coin, time, and any
+        // good that is gone by night are always offered whole.
         let mut exempt = self.currencies.clone();
         exempt.push(TIME);
+        for (&id, good) in &factuals.goods {
+            if good.decay_rate >= 1.0 && !exempt.contains(&id) {
+                exempt.push(id);
+            }
+        }
         let mut offers = Vec::new();
         for pop in pops.iter_mut() {
             let mut pop_offers = pop.split_priced_goods(factuals, Some(self));

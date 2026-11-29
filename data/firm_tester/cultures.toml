@@ -54,3 +54,10 @@ desire = "tools"
 tier = 2
 priority = 2
 amount = 5
+
+[[cultures.desires]]
+id = 8
+desire = "adornment"
+tier = 2
+priority = 3
+amount = 2
