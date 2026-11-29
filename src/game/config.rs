@@ -258,6 +258,12 @@ pub const FIRM_MIN_LINE_TARGET: f64 = 1.0;
 /// Days of its last owner wage a firm keeps back when it plans how many runs it can buy inputs for.
 pub const FIRM_WAGE_RESERVE_DAYS: f64 = 1.0;
 
+/// Days of its owner wage a firm may hold before it counts as flush and hires extra labor.
+pub const FIRM_FLUSH_WAGE_DAYS: f64 = 100.0;
+
+/// Share of the profit it kept yesterday a flush firm spends on extra labor.
+pub const FIRM_FLUSH_LABOR_SHARE: f64 = 0.5;
+
 /// Coin a pop puts into a firm it founds.
 pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
 
@@ -759,6 +765,18 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_WAGE_RESERVE_DAYS`].
     pub wage_reserve_days: f64,
+    /// Days of today's owner wage a firm may hold in coin before it counts
+    /// as flush. Must be `>= 0`.
+    ///
+    /// [`crate::game::pop`]'s firm shop reads this. The default is
+    /// [`FIRM_FLUSH_WAGE_DAYS`].
+    pub flush_wage_days: f64,
+    /// Share of the profit it kept yesterday a flush firm spends on extra
+    /// labor, as a gift to workers. Must be from 0 to 1. 0 never buys
+    /// extra.
+    ///
+    /// The default is [`FIRM_FLUSH_LABOR_SHARE`].
+    pub flush_labor_share: f64,
     /// Coin a pop puts into a firm it founds. Must be `>= 0`.
     ///
     /// [`crate::playstate::PlayState::advance_turn`] founds firms. The
@@ -782,7 +800,8 @@ impl Default for FirmConfig {
     /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_PROFIT_SHARE`] is 0.10,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
-    /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
+    /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FLUSH_WAGE_DAYS`] is 100,
+    /// [`FIRM_FLUSH_LABOR_SHARE`] is 0.5, [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, and [`FIRM_FOUND_HOUSEHOLDS`] is 1.
     fn default() -> Self {
         Self {
@@ -793,6 +812,8 @@ impl Default for FirmConfig {
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
+            flush_wage_days: FIRM_FLUSH_WAGE_DAYS,
+            flush_labor_share: FIRM_FLUSH_LABOR_SHARE,
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
             found_households: FIRM_FOUND_HOUSEHOLDS,
@@ -804,11 +825,12 @@ impl FirmConfig {
     /// # Validate
     ///
     /// Appends a problem when `owner_wage_basic_days` is not finite or is
-    /// below 0, when `owner_profit_share` or `stock_offer_share` is outside
-    /// 0 to 1,
+    /// below 0, when `owner_profit_share`, `stock_offer_share` or
+    /// `flush_labor_share` is outside 0 to 1,
     /// when `demand_window_days` is not finite or below 1, or when
-    /// `demand_headroom`, `min_line_target`, `wage_reserve_days` or
-    /// `found_capital` is not finite or below 0, or when `found_households`
+    /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
+    /// `flush_wage_days` or `found_capital` is not finite or below 0, or
+    /// when `found_households`
     /// is not finite or not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
@@ -823,6 +845,8 @@ impl FirmConfig {
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
+        at_least(problems, "firm.flush_wage_days", self.flush_wage_days, 0.0);
+        unit_share(problems, "firm.flush_labor_share", self.flush_labor_share);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         above(problems, "firm.found_households", self.found_households, 0.0);
     }
@@ -991,6 +1015,8 @@ mod config_should {
             ("firm.demand_headroom", |cfg| cfg.firm.demand_headroom = -0.1),
             ("firm.min_line_target", |cfg| cfg.firm.min_line_target = -1.0),
             ("firm.wage_reserve_days", |cfg| cfg.firm.wage_reserve_days = -1.0),
+            ("firm.flush_wage_days", |cfg| cfg.firm.flush_wage_days = -1.0),
+            ("firm.flush_labor_share", |cfg| cfg.firm.flush_labor_share = 1.5),
         ] {
             let mut cfg = GameConfig::default();
             change(&mut cfg);

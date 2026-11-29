@@ -2581,7 +2581,8 @@ pub(crate) fn buy_from_offers(
 /// [`funded_iterations`]. A set target is that many iterations. Each
 /// uncovered need rounds up onto the buy step. After those needs are
 /// bought, the shop asks for [`FIRM_BUY_PAD`] more of each required input.
-/// A short purse on that extra does not stop the walk. No tender buys
+/// A short purse on that extra does not stop the walk. Last, a flush firm
+/// buys the extra labor [`flush_labor_buys`] names. No tender buys
 /// nothing. The firm does not buy its own offer. Returns the bids and the
 /// completed exchanges.
 pub(crate) fn shop_firm(
@@ -2697,7 +2698,73 @@ pub(crate) fn shop_firm(
             );
         }
     }
+    // A flush firm hires past its needs, so its spare coin reaches workers.
+    for (good, units) in flush_labor_buys(firm, market, factuals) {
+        let covered = claimed.get(&good).copied().unwrap_or(0.0);
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, covered + units);
+    }
     ctx.book
+}
+
+/// # Flush Labor Buys
+///
+/// Extra labor a firm with far more coin than it needs buys as it shops.
+///
+/// `firm` is the buyer, `market` prices the goods and names the principal
+/// currency, and `factuals` supplies the processes. The firm is flush when
+/// its principal holding is over `firm.flush_wage_days` days of today's
+/// owner wage, [`crate::game::firm::FirmBudget::wage`]. A firm that paid
+/// no wage, a dead firm, a market with no principal currency, or a
+/// `firm.flush_labor_share` of 0 buys none. The firm spends
+/// `flush_labor_share` of the profit it kept yesterday,
+/// [`crate::game::firm::FirmBudget::profit`] less the dividend, and no
+/// more than its coin over the line. A firm that did not profit buys none,
+/// so the gift never eats into the coin it already had. The spend is split
+/// evenly over the labor goods its lines use. A labor good is the first output of a
+/// [`Process::is_labor`] process, and a line uses it when it is a required
+/// input. Each good gets that coin divided by [`Market::price`] in units.
+/// The labor is not needed for any run, so this is a gift to the workers
+/// paid as wages. Returns the goods and units, lowest good id first.
+pub(crate) fn flush_labor_buys(firm: &Firm, market: &Market, factuals: &Factuals) -> Vec<(usize, f64)> {
+    let config = &factuals.config.firm;
+    let Some(principal) = market.principal() else {
+        return Vec::new();
+    };
+    if firm.is_dead() || config.flush_labor_share == 0.0 || firm.budget.wage <= 0.0 {
+        return Vec::new();
+    }
+    let spare = firm.holding(principal) - config.flush_wage_days * firm.budget.wage;
+    let kept = firm.budget.profit - firm.budget.dividend;
+    let spend = (config.flush_labor_share * kept).min(spare);
+    if spend <= 0.0 {
+        return Vec::new();
+    }
+    let labor: Vec<usize> = factuals
+        .processes
+        .values()
+        .filter(|process| process.is_labor())
+        .filter_map(|process| process.outputs.first().map(|output| output.good))
+        .collect();
+    let mut used: Vec<usize> = firm
+        .production_line
+        .iter()
+        .filter_map(|line| factuals.get_process(line.process))
+        .flat_map(|process| process.inputs.iter())
+        .filter(|input| !input.is_optional() && labor.contains(&input.good))
+        .map(|input| input.good)
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    if used.is_empty() {
+        return Vec::new();
+    }
+    let each = spend / used.len() as f64;
+    used.into_iter()
+        .filter_map(|good| {
+            let price = market.price(good);
+            (price.is_finite() && price > 0.0).then(|| (good, each / price))
+        })
+        .collect()
 }
 
 /// # Shop Iterations
@@ -10656,5 +10723,84 @@ mod split_priced_goods_should {
         let mut dear = grain_holder();
         dear.split_priced_goods(&factuals, Some(&market(1.0, 4.0, 5.0)));
         assert!((reserved(&dear, GRAIN) - reserved(&kept, GRAIN)).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod flush_labor_buys_should {
+    use super::flush_labor_buys;
+    use crate::game::factuals::Factuals;
+    use crate::game::firm::{Firm, FirmPRow, ProductionLine};
+    use crate::game::good::TIME;
+    use crate::game::market::Market;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
+
+    const COIN: usize = 1;
+    const LABOR: usize = 5;
+
+    /// A firm with `coin` that paid `wage` today, kept a profit of 20, and
+    /// runs a mill on labor.
+    fn setup(coin: f64, wage: f64) -> (Firm, Market, Factuals) {
+        let mut factuals = Factuals::new();
+        let mut work = Process::new(2, "work", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(LABOR, 1.0, false));
+        work.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, work);
+        factuals.processes.insert(
+            3,
+            Process::new(3, "mill", 0)
+                .with_input(ProcessInput::new(LABOR, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(6, 1.0, false)),
+        );
+        let mut market = Market::new(1);
+        market.currencies.push(COIN);
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(coin));
+        firm.budget.wage = wage;
+        firm.budget.profit = 25.0;
+        firm.budget.dividend = 5.0;
+        firm.production_line.push(ProductionLine {
+            process: 3,
+            target: Some(1.0),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        (firm, market, factuals)
+    }
+
+    #[test]
+    fn spend_a_share_of_the_kept_profit_on_its_labor_when_flush() {
+        // 1000 coin is over 100 days of a wage of 2. Half of the 20 kept is 10 labor at price 1.
+        let (firm, market, mut factuals) = setup(1000.0, 2.0);
+        factuals.config.firm.flush_labor_share = 0.5;
+        let buys = flush_labor_buys(&firm, &market, &factuals);
+        assert_eq!(buys.len(), 1);
+        assert_eq!(buys[0].0, LABOR);
+        assert!((buys[0].1 - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn spend_no_more_than_the_coin_over_the_line() {
+        // 204 coin is 4 over 100 days of a wage of 2.
+        let (firm, market, mut factuals) = setup(204.0, 2.0);
+        factuals.config.firm.flush_labor_share = 0.5;
+        let buys = flush_labor_buys(&firm, &market, &factuals);
+        assert!((buys[0].1 - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn buy_nothing_under_the_line_with_no_wage_no_profit_or_a_share_of_zero() {
+        let (firm, market, factuals) = setup(150.0, 2.0);
+        assert!(flush_labor_buys(&firm, &market, &factuals).is_empty());
+        let (firm, market, factuals) = setup(1000.0, 0.0);
+        assert!(flush_labor_buys(&firm, &market, &factuals).is_empty());
+        let (mut firm, market, factuals) = setup(1000.0, 2.0);
+        firm.budget.profit = 0.0;
+        assert!(flush_labor_buys(&firm, &market, &factuals).is_empty());
+        let (firm, market, mut factuals) = setup(1000.0, 2.0);
+        factuals.config.firm.flush_labor_share = 0.0;
+        assert!(flush_labor_buys(&firm, &market, &factuals).is_empty());
     }
 }

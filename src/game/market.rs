@@ -443,8 +443,8 @@ impl Market {
     /// wage, and not below 0. A firm that did not profit pays no dividend.
     /// The wage is paid first. Tender is spent least durable first, in
     /// [`CURRENCY_STEP`] units, and only up to the units on hand. Each
-    /// firm's budget is cleared, then the wage and dividend that left are
-    /// stored on it.
+    /// firm's budget is cleared, then that profit and the wage and dividend
+    /// that left are stored on it.
     /// A holder who is not in `pops` is skipped.
     /// A dead firm pays nothing. Each pop's
     /// [`crate::game::pop::PopRecords::owner_pay`] is set to the value it
@@ -481,7 +481,7 @@ impl Market {
             let Some(firm_at) = firms.iter().position(|firm| firm.id == firm_id) else {
                 continue;
             };
-            firms[firm_at].budget = FirmBudget::default();
+            firms[firm_at].budget = FirmBudget { profit, ..FirmBudget::default() };
             if firms[firm_at].is_dead() {
                 continue;
             }

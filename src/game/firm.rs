@@ -15,8 +15,8 @@ use crate::game::actor::Actor;
 
 /// The day's money, in abstract value.
 ///
-/// [`Market::pay_owners`] clears this and writes the wage and dividend that
-/// were paid. A sale adds [`Self::sold_value`] at the price then.
+/// [`Market::pay_owners`] clears this and writes the profit it closed and
+/// the wage and dividend that were paid. A sale adds [`Self::sold_value`] at the price then.
 /// [`Firm::produce`] adds the input cost and the output value.
 /// [`Firm::record_keeping`] leaves it.
 #[derive(Debug, Clone, Copy, Default)]
@@ -33,6 +33,9 @@ pub struct FirmBudget {
     pub wage: f64,
     /// Tender paid as the owner dividend.
     pub dividend: f64,
+    /// Profit of the day this budget was cleared, from
+    /// [`crate::game::market::Market::pay_owners`].
+    pub profit: f64,
 }
 
 /// A firm is one workshop: production and stock.
