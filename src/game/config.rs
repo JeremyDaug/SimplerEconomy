@@ -266,6 +266,9 @@ pub const FIRM_BUY_PAD: f64 = 0.01;
 /// Days of the owner pop's basic desires that one firm pays its owners as a wage.
 pub const OWNER_WAGE_BASIC_DAYS: f64 = 3.0;
 
+/// Days of a firm's margin, sold value less input cost, its owner wage is capped by. 0 sets no cap.
+pub const OWNER_WAGE_MARGIN_DAYS: u32 = 30;
+
 /// Share of a firm's daily profit paid to its owners as a dividend.
 pub const OWNER_PROFIT_SHARE: f64 = 0.10;
 
@@ -863,6 +866,13 @@ pub struct FirmConfig {
     ///
     /// The default is [`OWNER_WAGE_BASIC_DAYS`].
     pub owner_wage_basic_days: f64,
+    /// Days of margin the owner wage is capped by. Each day a firm records
+    /// its sold value less its input cost, keeping this many days, and the
+    /// wage it pays is at most their average, and not below 0. 0 sets no
+    /// cap.
+    ///
+    /// The default is [`OWNER_WAGE_MARGIN_DAYS`].
+    pub owner_wage_margin_days: u32,
     /// Share of the firm's profit paid as the dividend. Must be from 0 to 1.
     ///
     /// The default is [`OWNER_PROFIT_SHARE`].
@@ -933,7 +943,8 @@ pub struct FirmConfig {
 impl Default for FirmConfig {
     /// # Default
     ///
-    /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_PROFIT_SHARE`] is 0.10,
+    /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_WAGE_MARGIN_DAYS`] is 30,
+    /// [`OWNER_PROFIT_SHARE`] is 0.10,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
@@ -944,6 +955,7 @@ impl Default for FirmConfig {
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
+            owner_wage_margin_days: OWNER_WAGE_MARGIN_DAYS,
             owner_profit_share: OWNER_PROFIT_SHARE,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,

@@ -47,6 +47,7 @@
 
 # [firm]
 # owner_wage_basic_days = 3.0
+# owner_wage_margin_days = 30
 # owner_profit_share = 0.10
 # stock_offer_share = 0.10
 # demand_window_days = 3.0

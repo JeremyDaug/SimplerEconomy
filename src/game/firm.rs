@@ -52,6 +52,11 @@ pub struct Firm {
     /// [`Self::planning`] writes it. A dead firm does not plan, shop,
     /// produce, or pay its owners.
     pub dead: bool,
+    /// Sold value less input cost on each of the last days its budget
+    /// closed, oldest first.
+    ///
+    /// [`Self::record_margin`] adds a day. [`Self::wage_cap`] reads them.
+    pub margins: Vec<f64>,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -126,7 +131,37 @@ impl Firm {
             production_line: vec![],
             budget: FirmBudget::default(),
             dead: false,
+            margins: Vec::new(),
         }
+    }
+
+    /// # Record Margin
+    ///
+    /// Adds the day [`Self::budget`] closed on to [`Self::margins`].
+    ///
+    /// The day's margin is [`FirmBudget::sold_value`] less
+    /// [`FirmBudget::input_cost`]. Only the last `days` margins are kept,
+    /// and `days` of 0 keeps none.
+    pub fn record_margin(&mut self, days: usize) {
+        self.margins.push(self.budget.sold_value - self.budget.input_cost);
+        if self.margins.len() > days {
+            let extra = self.margins.len() - days;
+            self.margins.drain(..extra);
+        }
+    }
+
+    /// # Wage Cap
+    ///
+    /// The most this firm pays its owners as a wage today.
+    ///
+    /// The average of [`Self::margins`], and not below 0. Returns that, or
+    /// `None` when no margins are kept, which sets no cap.
+    pub fn wage_cap(&self) -> Option<f64> {
+        if self.margins.is_empty() {
+            return None;
+        }
+        let total: f64 = self.margins.iter().sum();
+        Some((total / self.margins.len() as f64).max(0.0))
     }
 
     /// # Is Dead
