@@ -137,6 +137,11 @@ pub const SWAP_PRICE_SHARE: f64 = 0.8;
 /// Share of a better job line's profit per time under which another line gives it a step.
 pub const SWITCH_SHARE: f64 = 0.5;
 
+/// Days of basic savings a pop adds after each luxury level past the first.
+pub const LUXURY_SAVE_STEP_DAYS: f64 = 2.0;
+
+/// Days of basic savings an owner pop adds after each luxury level past the first.
+pub const OWNER_LUXURY_SAVE_STEP_DAYS: f64 = 1.0;
 /// Share of a pop's households that split off at once to work labor. 0 never splits.
 pub const LABOR_SPLIT_SHARE: f64 = 0.1;
 
@@ -428,6 +433,18 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::planning`] reads this. The default is
     /// [`SWITCH_SHARE`].
     pub switch_share: f64,
+    /// Days of basic savings a pop adds after each luxury level past the
+    /// first. Must be `>= 0`.
+    ///
+    /// The shop in [`crate::game::pop`] reads this. The default is
+    /// [`LUXURY_SAVE_STEP_DAYS`].
+    pub luxury_save_step_days: f64,
+    /// Days of basic savings a pop that holds a firm share adds after each
+    /// luxury level past the first, so owners spend more of what their
+    /// firms pay them. Must be `>= 0`.
+    ///
+    /// The default is [`OWNER_LUXURY_SAVE_STEP_DAYS`].
+    pub owner_luxury_save_step_days: f64,
     /// Share of a pop's households that split off at once to work a labor
     /// line, at least one. Must be from 0 to 1. 0 never splits.
     ///
@@ -460,9 +477,10 @@ impl Default for PopConfig {
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
     /// [`CRAFT_MIN_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
-    /// switch share is [`SWITCH_SHARE`]. The labor split keys are
-    /// [`LABOR_SPLIT_SHARE`], [`LABOR_SPLIT_WAIT_DAYS`], and
-    /// [`LABOR_TRADE_DAYS`].
+    /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
+    /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
+    /// labor split keys are [`LABOR_SPLIT_SHARE`],
+    /// [`LABOR_SPLIT_WAIT_DAYS`], and [`LABOR_TRADE_DAYS`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -486,6 +504,8 @@ impl Default for PopConfig {
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
             switch_share: SWITCH_SHARE,
+            luxury_save_step_days: LUXURY_SAVE_STEP_DAYS,
+            owner_luxury_save_step_days: OWNER_LUXURY_SAVE_STEP_DAYS,
             labor_split_share: LABOR_SPLIT_SHARE,
             labor_split_wait_days: LABOR_SPLIT_WAIT_DAYS,
             labor_trade_days: LABOR_TRADE_DAYS,
@@ -500,8 +520,8 @@ impl PopConfig {
     /// not finite or not above 0, when a share is outside 0 to 1, when
     /// `turn_length` is not finite or below 1, when the desire share
     /// minimum divisor is not 0 and not at least 1, when
-    /// `starting_coin_days` or `subsistence_stock_days` is not finite or
-    /// below 0, when
+    /// `starting_coin_days`, `subsistence_stock_days` or a luxury save
+    /// step is not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, or when a craft
     /// share, `swap_price_share`, `switch_share` or `labor_split_share` is
@@ -531,6 +551,13 @@ impl PopConfig {
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
         at_least(problems, "pop.subsistence_stock_days", self.subsistence_stock_days, 0.0);
+        at_least(problems, "pop.luxury_save_step_days", self.luxury_save_step_days, 0.0);
+        at_least(
+            problems,
+            "pop.owner_luxury_save_step_days",
+            self.owner_luxury_save_step_days,
+            0.0,
+        );
         if self.offer_window_days == 0 {
             problems.push("pop.offer_window_days must be at least 1".to_string());
         }
@@ -1078,6 +1105,11 @@ mod config_should {
         cfg.pop.switch_share = 1.2;
         let msg = message(cfg);
         assert!(msg.contains("pop.switch_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.owner_luxury_save_step_days = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.owner_luxury_save_step_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.firm.found_capital = -1.0;

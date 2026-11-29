@@ -2580,7 +2580,8 @@ impl ShopBook {
 /// order. Each pop finishes its walk before the next pop starts: production
 /// inputs, basic desires, one day of basic savings, common desires, three
 /// days of basic savings, then one luxury level and its savings. The first
-/// finished luxury level saves five days and each later level adds two.
+/// finished luxury level saves five days and each later level adds the
+/// step [`luxury_save_days`] names.
 /// No tender buys nothing, and those pops stay [`ShopStop::Idle`]. A pop
 /// does not buy its own offer. A bid is recorded before its take. The take
 /// is capped by that bid, then by the purse and by transport cover. Each
@@ -3322,6 +3323,23 @@ fn spend_transport_units_firm(firm: &mut Firm, offers: &mut [SellOffer], good: u
     reduce_offer(offers, Actor::Firm(firm.id), good, units);
 }
 
+/// # Luxury Save Days
+///
+/// Days of basic savings pop `pop` holds after luxury level `level`.
+///
+/// The first level is 5 days. Each later level adds
+/// `config.luxury_save_step_days`, or `config.owner_luxury_save_step_days`
+/// when the pop holds a firm share on `market`, since an owner lives off
+/// its firm. Returns that total.
+fn luxury_save_days(market: &Market, config: &PopConfig, pop: usize, level: f64) -> f64 {
+    let step = if market.holds_shares(pop) {
+        config.owner_luxury_save_step_days
+    } else {
+        config.luxury_save_step_days
+    };
+    5.0 + (level - 1.0) * step
+}
+
 /// # Shop One
 ///
 /// One pop's purchases from the open offers in `ctx`.
@@ -3329,7 +3347,8 @@ fn spend_transport_units_firm(firm: &mut Firm, offers: &mut [SellOffer], good: u
 /// Inputs run first. A desire tier runs only when the phase before it
 /// finished. Savings after a finished tier is a total in days of basic
 /// desires: 1 after basic, 3 after common, and 5 after the first luxury
-/// level, plus 2 for each luxury level after that. Yesterday's haul is
+/// level, plus a step for each luxury level after that, see
+/// [`luxury_save_days`]. Yesterday's haul is
 /// cleared, then today's cover is added as it is spent. A short haul buys
 /// transport and retries before the walk stops. The walk stops when the
 /// purse or the haul cannot pay the next purchase, or when a phase is
@@ -3373,8 +3392,7 @@ fn shop_one(
         if !phase_done(&mut pops[buyer_at], luxury, 2) {
             return;
         }
-        // Five days after the first finished level, then two more each level.
-        let days = 5.0 + (level - 1.0) * 2.0;
+        let days = luxury_save_days(ctx.market, &ctx.factuals.config.pop, pops[buyer_at].id, level);
         if !saved_through(pops, buyer_at, ctx, days) {
             return;
         }
@@ -10742,5 +10760,23 @@ mod split_priced_goods_should {
         let mut dear = grain_holder();
         dear.split_priced_goods(&factuals, Some(&market(1.0, 4.0, 5.0)));
         assert!((reserved(&dear, GRAIN) - reserved(&kept, GRAIN)).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod luxury_save_days_should {
+    use super::luxury_save_days;
+    use crate::game::config::PopConfig;
+    use crate::game::market::{Market, OwnershipSubject};
+
+    #[test]
+    fn step_one_day_a_level_for_an_owner_and_two_for_another_pop() {
+        let mut market = Market::new(1);
+        market.firms.insert(1);
+        market.issue_ownership(OwnershipSubject::Firm(1), 1, 1.0);
+        let config = PopConfig::default();
+        assert_eq!(luxury_save_days(&market, &config, 1, 1.0), 5.0);
+        assert_eq!(luxury_save_days(&market, &config, 1, 3.0), 7.0);
+        assert_eq!(luxury_save_days(&market, &config, 2, 3.0), 9.0);
     }
 }
