@@ -520,7 +520,7 @@ What exists in the repo now (checked on the `EconCiv-3-The-Reckoning` branch at 
 - **AMV pricing** (`market.rs`). Per-good AMV, updated at end of day from supply and demand in `Market::record_keeping`, with a `MIN_PRICE` floor. This becomes the local price step, and with a much smaller sensitivity, the External price step.
 - **Currency handling** (`market.rs`, `config.rs`). The market already has a currency list, and payment uses currency goods in `CURRENCY_STEP` units. Coin as a good with a decay rate is how the optional coin decay can work.
 - **Firms** (`firm.rs`). `Firm`, `ProductionLine`, `FirmBudget` (input cost, output value, sold value, dividend), production, sell offers, record keeping and planning. `Market::pay_owners` pays the owner wage and dividend (see Firm Ownership) from firm stock. That pays out of goods the firm actually has, so it already respects conservation.
-- **Processes and goods** (`process.rs`, `good.rs`), and the data loaders and the `pop_tester` and `firm_tester` examples, which are a good base for headless V1 test runs.
+- **Processes and goods** (`process.rs`, `good.rs`), and the data loaders and the `pop_tester` and `firm_tester` examples, which are a good base for headless V1 test runs. On quitting, the firm tester prints a work split: each pop's planned subsistence, craft and labor shares of its time, and the days it went full labor (no subsistence, no craft, some labor), to track step 3.
 - **Tech node** (`tech.rs`). `Technology` already has a cost, parents, children, a tier, and unlocks for processes and goods. `techtree.rs` is an empty shell.
 
 ## Needs Rework
