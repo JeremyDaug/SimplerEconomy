@@ -151,6 +151,9 @@ pub const LABOR_SPLIT_WAIT_DAYS: u32 = 30;
 /// Days in a row a labor good must trade before a pop splits off to work it.
 pub const LABOR_TRADE_DAYS: u32 = 30;
 
+/// Pops that may split off to one labor in a day. 0 sets no limit.
+pub const LABOR_SPLITS_PER_DAY: u32 = 1;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -470,6 +473,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::labor_to_split_for`] reads this. The
     /// default is [`LABOR_TRADE_DAYS`].
     pub labor_trade_days: u32,
+    /// Pops that may split off to one labor process in a day. Once a labor
+    /// has that many, later pops that day take their next best labor, so
+    /// pops that see the same prices do not all pour into one labor. 0
+    /// sets no limit.
+    ///
+    /// The default is [`LABOR_SPLITS_PER_DAY`].
+    pub labor_splits_per_day: u32,
 }
 
 impl Default for PopConfig {
@@ -489,7 +499,8 @@ impl Default for PopConfig {
     /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
-    /// [`LABOR_SPLIT_WAIT_DAYS`], and [`LABOR_TRADE_DAYS`].
+    /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`], and
+    /// [`LABOR_SPLITS_PER_DAY`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -518,6 +529,7 @@ impl Default for PopConfig {
             labor_split_share: LABOR_SPLIT_SHARE,
             labor_split_wait_days: LABOR_SPLIT_WAIT_DAYS,
             labor_trade_days: LABOR_TRADE_DAYS,
+            labor_splits_per_day: LABOR_SPLITS_PER_DAY,
         }
     }
 }

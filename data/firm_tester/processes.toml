@@ -19,22 +19,24 @@
 # Millhand labor takes 1 time and yields 0.5 millhand labor. Clothworking
 # skill is optional, 2 per run, and triples the labor the same way farming
 # does. The cloth firms are industrial. Make cotton spends 3 time for 6
-# cotton. The Cotton Farm spends 6 farmhand labor and 1 wood tool, used and
+# cotton. The Cotton Farm spends 6 picker labor and 1 wood tool, used and
 # returned, and yields 30 cotton. Make thread spends 2 cotton and 1 time
-# for 1 thread. The Thread Mill spends 2 cotton, 4 millhand labor, and 1
+# for 1 thread. The Thread Mill spends 2 cotton, 4 spinner labor, and 1
 # wood tool and yields 5 thread. Make fabric spends 2 thread and 1 time
-# for 2 fabric. The Fabric Mill spends 2 thread, 4 millhand labor, and 1
+# for 2 fabric. The Fabric Mill spends 2 thread, 4 weaver labor, and 1
 # wood tool and yields 10 fabric. The cottage chain spends 4 cotton and 5
 # time to make 1 clothes. The Clothes Mill spends 4 cotton, 8 millhand
 # labor, and 1 wood tool and yields 5 clothes.
 #
-# Craftsman labor and kitchen labor take 1 time and yield 0.5 labor, like
-# the other two. Craftsman labor may draw woodworking skill and kitchen
-# labor baking skill, 2 per run, which triples the labor the same way.
-# Each firm hires the labor its work is closest to, so the firms spread
-# over four labor goods: farmhand for the farms, millhand for the cloth
-# mills, craftsman for the Tool Shop, and kitchen for the Granary, the
-# Bakery and the Brewery.
+# Every other labor takes 1 time and yields 0.5 labor, like those two, and
+# may draw a skill, 2 per run, which triples the labor the same way.
+# Picker labor draws farming, spinner and weaver labor clothworking,
+# craftsman labor woodworking, kitchen and baker labor baking, and brewer
+# labor brewing. Each firm hires a labor of its own trade, so the firms
+# spread over nine labor goods: farmhand for Agribusiness, picker for the
+# Cotton Farm, spinner for the Thread Mill, weaver for the Fabric Mill,
+# millhand for the Clothes Mill, craftsman for the Tool Shop, kitchen for
+# the Granary, baker for the Bakery, and brewer for the Brewery.
 #
 # The Tool Shop is industrial. It spends 25 craftsman labor and 2 wood, with
 # one wood tool used and returned, and yields 4 wood tools. Every firm
@@ -47,9 +49,9 @@
 #
 # The Bakery and the Brewery are industrial and sell the same basic food
 # pops make by subsistence and craft, so they compete with both. The Bakery
-# spends 4 kitchen labor, 10 grain, 10 water and 2 wood, with one wood
+# spends 4 baker labor, 10 grain, 10 water and 2 wood, with one wood
 # tool used and returned, and yields 120 bread, which make bread needs 20
-# time for. The Brewery spends 4 kitchen labor, 10 grain and 10 water,
+# time for. The Brewery spends 4 brewer labor, 10 grain and 10 water,
 # with one wood tool used and returned, and yields 80 beer, which make beer
 # needs 30 time for.
 
@@ -109,7 +111,7 @@ id = 51
 name = "cotton farm"
 tags = ["industrial"]
 inputs = [
-    { good = 47, amount = 6.0 },
+    { good = 53, amount = 6.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
 outputs = [
@@ -121,7 +123,7 @@ id = 52
 name = "thread mill"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 4.0 },
+    { good = 54, amount = 4.0 },
     { good = 39, amount = 2.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -134,7 +136,7 @@ id = 53
 name = "fabric mill"
 tags = ["industrial"]
 inputs = [
-    { good = 48, amount = 4.0 },
+    { good = 55, amount = 4.0 },
     { good = 40, amount = 2.0 },
     { good = 9, amount = 1.0, type = "capital" },
 ]
@@ -188,7 +190,7 @@ id = 57
 name = "bakery"
 tags = ["industrial"]
 inputs = [
-    { good = 52, amount = 4.0 },
+    { good = 56, amount = 4.0 },
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
     { good = 7, amount = 2.0 },
@@ -203,7 +205,7 @@ id = 58
 name = "brewery"
 tags = ["industrial"]
 inputs = [
-    { good = 52, amount = 4.0 },
+    { good = 57, amount = 4.0 },
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
     { good = 9, amount = 1.0, type = "capital" },
@@ -236,4 +238,69 @@ inputs = [
 outputs = [
     { good = 52, amount = 0.5 },
     { good = 31, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 61
+name = "picker labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 29, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 29, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 53, amount = 0.5 },
+    { good = 29, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 62
+name = "spinner labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 43, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 54, amount = 0.5 },
+    { good = 43, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 63
+name = "weaver labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 43, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 55, amount = 0.5 },
+    { good = 43, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 64
+name = "baker labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 31, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 31, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 56, amount = 0.5 },
+    { good = 31, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 65
+name = "brewer labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 38, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 38, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 57, amount = 0.5 },
+    { good = 38, amount = 0.01, fixed = true },
 ]
