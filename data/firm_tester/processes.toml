@@ -36,6 +36,14 @@
 # The Granary is industrial. It spends 2 millhand labor and 20 grain, with
 # one wood tool used and returned, and yields 20 hardtack. Pops grow more
 # grain than they eat, and hardtack is the only good for provisions.
+#
+# The Bakery and the Brewery are industrial and sell the same basic food
+# pops make by subsistence and craft, so they compete with both. The Bakery
+# spends 4 millhand labor, 10 grain, 10 water and 2 wood, with one wood
+# tool used and returned, and yields 120 bread, which make bread needs 20
+# time for. The Brewery spends 4 millhand labor, 10 grain and 10 water,
+# with one wood tool used and returned, and yields 80 beer, which make beer
+# needs 30 time for.
 
 [[processes]]
 id = 47
@@ -165,4 +173,33 @@ inputs = [
 outputs = [
     { good = 50, amount = 1.0 },
     { good = 35, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 57
+name = "bakery"
+tags = ["industrial"]
+inputs = [
+    { good = 48, amount = 4.0 },
+    { good = 1, amount = 10.0 },
+    { good = 2, amount = 10.0 },
+    { good = 7, amount = 2.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 3, amount = 120.0 },
+]
+
+[[processes]]
+id = 58
+name = "brewery"
+tags = ["industrial"]
+inputs = [
+    { good = 48, amount = 4.0 },
+    { good = 1, amount = 10.0 },
+    { good = 2, amount = 10.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 25, amount = 80.0 },
 ]

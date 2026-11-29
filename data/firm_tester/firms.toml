@@ -171,3 +171,65 @@ amount = 20
 [[firms.stock]]
 good = "duckats"
 amount = 2000
+
+[[firms]]
+id = 8
+name = "Bakery"
+owners = [38]
+
+[[firms.lines]]
+process = "bakery"
+
+# One wood tool, one millhand labor, and the bakery inputs cover the first run.
+[[firms.stock]]
+good = "wood_tools"
+amount = 1
+
+[[firms.stock]]
+good = "millhand_labor"
+amount = 1
+
+[[firms.stock]]
+good = "grain"
+amount = 10
+
+[[firms.stock]]
+good = "water"
+amount = 10
+
+[[firms.stock]]
+good = "wood"
+amount = 2
+
+[[firms.stock]]
+good = "duckats"
+amount = 2000
+
+[[firms]]
+id = 9
+name = "Brewery"
+owners = [39]
+
+[[firms.lines]]
+process = "brewery"
+
+# One wood tool, one millhand labor, and the brewery inputs cover the first run.
+[[firms.stock]]
+good = "wood_tools"
+amount = 1
+
+[[firms.stock]]
+good = "millhand_labor"
+amount = 1
+
+[[firms.stock]]
+good = "grain"
+amount = 10
+
+[[firms.stock]]
+good = "water"
+amount = 10
+
+[[firms.stock]]
+good = "duckats"
+amount = 2000
