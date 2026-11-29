@@ -141,6 +141,12 @@ pub struct Pop {
     /// [`crate::playstate::PlayState::advance_turn`] sets it after a split
     /// and counts it down each day.
     pub labor_split_wait: u32,
+    /// Days in a row this pop's craft line has finished no runs while it
+    /// also runs a labor line.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] counts it each day and
+    /// reads it to tell when the craft is dying.
+    pub craft_idle_days: u32,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -264,6 +270,7 @@ impl Pop {
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
             labor_split_wait: 0,
+            craft_idle_days: 0,
         }
     }
 
@@ -466,6 +473,7 @@ impl Pop {
             new.receive_payment(coin, moved);
         }
         new.job = Job::none();
+        new.craft_idle_days = 0;
         new.subsistence_rate = 0.0;
         new.line_votes = [PlanVotes::default(); 2];
         new.craft_window = [Vec::new(), Vec::new()];
@@ -2188,6 +2196,30 @@ impl Pop {
         let free = (budget - spare - craft_time).max(0.0);
         // An owner lives off its firm and buys what it needs.
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
+    }
+
+    /// # Craft And Labor
+    ///
+    /// Where this pop's craft line and labor line sit in its job.
+    ///
+    /// `factuals` supplies the processes. The craft is the first line whose
+    /// process is known and is not [`Process::is_labor`], and the labor is
+    /// the first line whose process is. A line with an unknown process,
+    /// such as an empty one, is neither. Returns the two line indexes, each
+    /// `None` when there is no such line.
+    pub fn craft_and_labor(&self, factuals: &Factuals) -> (Option<usize>, Option<usize>) {
+        let (mut craft, mut labor) = (None, None);
+        for (index, line) in self.job.lines.iter().enumerate() {
+            let Some(process) = factuals.get_process(line.process) else {
+                continue;
+            };
+            if process.is_labor() {
+                labor = labor.or(Some(index));
+            } else {
+                craft = craft.or(Some(index));
+            }
+        }
+        (craft, labor)
     }
 
     /// # Labor To Split For

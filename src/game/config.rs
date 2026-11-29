@@ -151,6 +151,9 @@ pub const LABOR_SPLIT_WAIT_DAYS: u32 = 30;
 /// Days in a row a labor good must trade before a pop splits off to work it.
 pub const LABOR_TRADE_DAYS: u32 = 30;
 
+/// Days in a row a craft beside a labor line runs nothing before it counts as dying.
+pub const CRAFT_DYING_DAYS: u32 = 30;
+
 /// A good on a market's tender list is bought, and every bill is paid, in thousandths.
 pub const CURRENCY_STEP: f64 = 0.001;
 
@@ -464,6 +467,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::labor_to_split_for`] reads this. The
     /// default is [`LABOR_TRADE_DAYS`].
     pub labor_trade_days: u32,
+    /// Days in a row the craft of a pop that also works labor may finish
+    /// no runs before it counts as dying. A pop with a dying craft gives it
+    /// up for a more successful craft beside the same labor, or for that
+    /// labor alone. 0 never counts a craft as dying.
+    ///
+    /// The default is [`CRAFT_DYING_DAYS`].
+    pub craft_dying_days: u32,
 }
 
 impl Default for PopConfig {
@@ -483,7 +493,8 @@ impl Default for PopConfig {
     /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
-    /// [`LABOR_SPLIT_WAIT_DAYS`], and [`LABOR_TRADE_DAYS`].
+    /// [`LABOR_SPLIT_WAIT_DAYS`], and [`LABOR_TRADE_DAYS`]. A craft is dying
+    /// after [`CRAFT_DYING_DAYS`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -512,6 +523,7 @@ impl Default for PopConfig {
             labor_split_share: LABOR_SPLIT_SHARE,
             labor_split_wait_days: LABOR_SPLIT_WAIT_DAYS,
             labor_trade_days: LABOR_TRADE_DAYS,
+            craft_dying_days: CRAFT_DYING_DAYS,
         }
     }
 }
