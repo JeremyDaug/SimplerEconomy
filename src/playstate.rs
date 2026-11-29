@@ -598,7 +598,8 @@ impl PlayState {
     /// `firm.found_cooldown_days` days. The most of that spare coin wins,
     /// and a lower id breaks a tie. The firm founded is for the first good
     /// in that order that is viable: `found_capital` covers
-    /// [`founding_cost`] for `firm.found_viable_days` days. A good that is
+    /// [`founding_cost`] for `firm.found_viable_days` days, and its
+    /// [`founding_margin`] is above `firm.found_min_margin`. A good that is
     /// not viable is passed over. The founder pays `found_capital` into the new firm and
     /// splits `found_households` off with [`Pop::split_off`], which takes
     /// their share of its coin. The new pop owns the whole firm. The firm
@@ -617,6 +618,7 @@ impl PlayState {
         let reserve_days = config.pop.starting_coin_days;
         let target = config.firm.min_line_target;
         let viable_days = config.firm.found_viable_days;
+        let min_margin = config.firm.found_min_margin;
         let cooldown = config.firm.found_cooldown_days;
         let wage_days = config.firm.owner_wage_basic_days;
         let Some(principal) = self.market.principal() else {
@@ -714,7 +716,7 @@ impl PlayState {
         let viable = goods.iter().find(|&&(_, _, _, process)| {
             let process = &self.factuals.processes[&process];
             let cost = founding_cost(process, target, &self.market, &self.factuals, wage, viable_days);
-            capital + 1e-9 >= cost
+            capital + 1e-9 >= cost && founding_margin(process, target, &self.market, wage) > min_margin
         });
         let Some(&(_, _, good, process)) = viable else {
             return;
@@ -972,6 +974,19 @@ fn founding_cost(
     first + (days - 1.0).max(0.0) * later + days * wage
 }
 
+/// # Founding Margin
+///
+/// What a new firm would clear a day running `process` at its least output.
+///
+/// `target` is the runs a day, `market` prices the goods, and `wage` is
+/// the owner wage a day. A run's output value and the cost of the required
+/// inputs it spends come from [`line_value`]. The margin is `target` times
+/// their difference, less `wage`. Returns that margin.
+fn founding_margin(process: &Process, target: f64, market: &Market, wage: f64) -> f64 {
+    let value = line_value(process, Some(market));
+    target * (value.output - value.cost) - wage
+}
+
 /// # Merge Target
 ///
 /// The pop that takes in dying pop `id`.
@@ -1028,7 +1043,7 @@ fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize>) -> Vec<T
 mod coin_ledger_should {
     use std::collections::{HashMap, HashSet};
 
-    use super::PlayState;
+    use super::{founding_margin, PlayState};
     use crate::game::actor::Actor;
     use crate::game::actors::Actors;
     use crate::game::demographic_source::DemographicSource;
@@ -1040,7 +1055,7 @@ mod coin_ledger_should {
     use crate::game::job::{Job, JobLine};
     use crate::game::ledger::{CoinFlows, CoinLedger};
     use crate::game::market::{FirmFounding, Market, MarketGood, OwnershipSubject};
-    use crate::game::pop::Pop;
+    use crate::game::pop::{line_value, Pop};
     use crate::game::pop_property::PopPRow;
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
     use crate::game::scalingfactor::ScalingFactor;
@@ -1322,6 +1337,7 @@ mod coin_ledger_should {
     fn found_only_when_the_capital_runs_the_firm_for_the_viable_days() {
         // The oven needs 10 wheat a run at price 1. Thirty coin buys three
         // days of that, so five viable days is too many and three is not.
+        // Its 20 bread pay for the wheat, so the margin passes.
         const OVEN: usize = 5;
         const WHEAT: usize = 9;
         let mut state = closed_market();
@@ -1330,7 +1346,7 @@ mod coin_ledger_should {
         let mut oven = Process::new(OVEN, "oven", 0)
             .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
             .with_input(ProcessInput::new(WHEAT, 10.0, false, InputType::Destroyed, false))
-            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+            .with_output(ProcessOutput::new(BREAD, 20.0, false));
         oven.process_tags.push(ProcessTag::Industrial);
         state.factuals.processes.insert(OVEN, oven);
         state.factuals.config.firm.found_capital = 30.0;
@@ -1344,6 +1360,43 @@ mod coin_ledger_should {
         state.found_firm();
         assert!(state.market.foundings.is_empty());
         state.factuals.config.firm.found_viable_days = 3.0;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+    }
+
+    #[test]
+    fn found_only_when_the_least_output_clears_its_inputs_and_owner_wage() {
+        // The oven turns 10 wheat into 20 bread. Its daily margin at one
+        // run, less the owner wage, must beat the configured floor.
+        const OVEN: usize = 5;
+        const WHEAT: usize = 9;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.actors.firms.clear();
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(ProcessInput::new(WHEAT, 10.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 20.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        let value = line_value(&oven, Some(&state.market));
+        let margin = founding_margin(&oven, 1.0, &state.market, 0.0);
+        assert_eq!(margin, value.output - value.cost);
+        assert_eq!(founding_margin(&oven, 1.0, &state.market, 2.0), margin - 2.0);
+        assert!(margin > 0.0);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 100.0;
+        state.factuals.config.firm.found_viable_days = 0.0;
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        state.factuals.config.firm.min_line_target = 1.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        state.market.goods.insert(BREAD, row);
+        state.factuals.config.firm.found_min_margin = margin;
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        state.factuals.config.firm.found_min_margin = margin - 1.0;
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
     }
