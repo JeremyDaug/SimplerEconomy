@@ -62,6 +62,7 @@ It should not be grindingly difficult, but there should be real challenge and ri
 V1 uses a handful of goods (see Suggested V1 Scope). Goods keep their V3 rules: an id, a name, a decay rate, tags, and the processes that make and use them. Labor is a good that firms buy from pops (see Labor). The trade facilities and longshoremen behind imports and exports also run on pop labor (see Trade Facilities, Transport and Tariffs).
 
 - **Durable goods wear.** A durable good, such as clothes, huts or tools, meets a desire by being used, not eaten. The pop keeps it and it wears out at the good's decay rate each day, so the pop buys only what wore out. Fresh units skip their first night. Wear from use is not modeled.
+- **Adornment goods.** Jewelry is a second use for gold beside coin. Bronze jewelry is a cheaper kind cast from bronze. Both, and the bronze mirror, meet an adornment luxury desire by being kept, and they wear at their decay rate.
 
 ---
 

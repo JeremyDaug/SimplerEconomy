@@ -147,3 +147,18 @@ inputs = [
 outputs = [
     { good = 49, amount = 20.0 },
 ]
+
+# Make bronze_jewelry spends 4 time and 1 bronze for 1 bronze jewelry.
+# Metalworking skill is optional and adds half again, as for the mirror.
+[[processes]]
+id = 56
+name = "make bronze_jewelry"
+inputs = [
+    { good = 0, amount = 4.0 },
+    { good = 15, amount = 1.0 },
+    { good = 35, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 35, amount = 1.1 } }, { output = 0.5 }] },
+]
+outputs = [
+    { good = 50, amount = 1.0 },
+    { good = 35, amount = 0.01, fixed = true },
+]
