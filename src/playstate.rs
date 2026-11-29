@@ -1435,6 +1435,29 @@ mod closed_market_should {
     }
 
     #[test]
+    fn let_an_owner_buy_bread_from_its_own_firm_at_the_market_price() {
+        // Pop 1 owns the bakery and is the only pop with coin, so the bakery
+        // is its only seller. It pays for the bread like any buyer: the
+        // coin it spends is what the bakery takes in.
+        let mut state = closed_market();
+        state.factuals.config.pop.subsistence_anchor = 1e12;
+        state.factuals.config.firm.stock_offer_share = 1.0;
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        for id in [2, 3] {
+            state.actors.pop_mut(id).property.remove(&DUCKATS);
+        }
+        let owner_coin = state.actors.pop(1).holding(DUCKATS);
+        let firm_coin = state.actors.firm(1).holding(DUCKATS);
+        state.market_day();
+        let bought = state.actors.pop(1).holding(BREAD);
+        assert!(bought > 0.0);
+        let paid = owner_coin - state.actors.pop(1).holding(DUCKATS);
+        assert!(paid > 0.0);
+        assert!((state.actors.firm(1).holding(DUCKATS) - firm_coin - paid).abs() < 1e-9);
+        assert!((paid - bought * state.market.price(BREAD)).abs() <= 0.001 + 1e-9);
+    }
+
+    #[test]
     fn eat_the_bread_it_buys() {
         // No pop bakes and subsistence makes next to nothing, so all bread
         // comes from the firm. Bought bread is held for the bread desire and
