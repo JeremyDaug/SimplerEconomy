@@ -435,12 +435,17 @@ impl PlayState {
     /// Lets the richest pop with spare coin found a firm for a good that
     /// has stayed short.
     ///
-    /// Nothing happens when `firm.found_short_days` is 0 or the market has
-    /// no principal currency. The good is one whose market row has been
-    /// short at least `found_short_days` days in a row, that no living firm
-    /// on the market makes, and that the first output of a
-    /// [`ProcessTag::Industrial`] process is. The longest short wins, and a
-    /// lower good id breaks a tie. The process is the lowest such id. The
+    /// Nothing happens when the market has no principal currency. The good
+    /// is the first output of a [`ProcessTag::Industrial`] process, and its
+    /// market row has been short some days in a row. A good no living firm
+    /// on the market makes needs `firm.found_short_days` days. A good a
+    /// living firm makes needs `firm.found_served_short_days` days, at
+    /// least one firm making it made a profit today
+    /// ([`Firm::made_a_profit`]), and no firm was founded for it in that
+    /// many days before today. A window of 0 turns that kind off. The
+    /// longer window founds for a served good at a lower rate. A good no
+    /// firm makes wins over one a firm makes, then the longest short wins,
+    /// and a lower good id breaks a tie. The process is the lowest such id. The
     /// founder is a listed pop with no firm share, with at least
     /// `found_households` plus one households, whose principal holding
     /// less `pop.starting_coin_days` of [`Pop::day_savings`] is at least
@@ -457,6 +462,7 @@ impl PlayState {
     fn found_firm(&mut self) {
         let config = &self.factuals.config;
         let short_days = config.firm.found_short_days;
+        let served_days = config.firm.found_served_short_days;
         let capital = config.firm.found_capital;
         let households = config.firm.found_households;
         let reserve_days = config.pop.starting_coin_days;
@@ -464,15 +470,36 @@ impl PlayState {
         let Some(principal) = self.market.principal() else {
             return;
         };
-        if short_days == 0 {
+        if short_days == 0 && served_days == 0 {
             return;
         }
         let mut served = HashSet::new();
+        let mut profitable = HashSet::new();
         for id in &self.market.firms {
             if let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) {
-                served.extend(firm.produced_goods(&self.factuals));
+                let goods = firm.produced_goods(&self.factuals);
+                if firm.made_a_profit() {
+                    profitable.extend(goods.iter().copied());
+                }
+                served.extend(goods);
             }
         }
+        let turn = self.turn;
+        let founded_lately = |good: usize| {
+            self.market.foundings.iter().any(|row| {
+                row.good == good && turn.saturating_sub(row.turn) < u64::from(served_days)
+            })
+        };
+        let ready = |good: usize, short: u32| {
+            if served.contains(&good) {
+                served_days > 0
+                    && short >= served_days
+                    && profitable.contains(&good)
+                    && !founded_lately(good)
+            } else {
+                short_days > 0 && short >= short_days
+            }
+        };
         let maker = |good: usize| {
             let mut ids: Vec<usize> = self
                 .factuals
@@ -490,15 +517,17 @@ impl PlayState {
             ids.sort_unstable();
             ids.first().copied()
         };
-        let mut goods: Vec<(u32, usize, usize)> = self
+        let mut goods: Vec<(bool, u32, usize, usize)> = self
             .market
             .goods
             .iter()
-            .filter(|(good, row)| row.short_days >= short_days && !served.contains(*good))
-            .filter_map(|(&good, row)| maker(good).map(|process| (row.short_days, good, process)))
+            .filter(|(good, row)| ready(**good, row.short_days))
+            .filter_map(|(&good, row)| {
+                maker(good).map(|process| (served.contains(&good), row.short_days, good, process))
+            })
             .collect();
-        goods.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        let Some(&(_, good, process)) = goods.first() else {
+        goods.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        let Some(&(_, _, good, process)) = goods.first() else {
             return;
         };
         let mut founders: Vec<(f64, usize)> = self
@@ -988,6 +1017,75 @@ mod coin_ledger_should {
         // The oven now makes bread, so no second firm is founded for it.
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
+    }
+
+    #[test]
+    fn found_a_firm_for_a_served_good_that_stays_short_while_its_maker_profits() {
+        // The bakery makes bread, so bread needs 30 short days and a bakery in profit.
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 10.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+        let mut row = MarketGood::new();
+        row.short_days = 30;
+        state.market.goods.insert(BREAD, row);
+        // A bakery that made no profit founds nothing.
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        let bakery = state.actors.firms.get_mut(&1).unwrap();
+        bakery.budget.sold_value = 10.0;
+        bakery.budget.input_cost = 1.0;
+        // Twenty-nine days short is one too few.
+        state.market.goods.get_mut(&BREAD).unwrap().short_days = 29;
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        state.market.goods.get_mut(&BREAD).unwrap().short_days = 30;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        assert_eq!(state.market.foundings[0].good, BREAD);
+        assert_eq!(state.market.foundings[0].founder, 2);
+        // Bread founds again only once 30 days have passed.
+        state.turn = 29;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        state.turn = 30;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 2);
+    }
+
+    #[test]
+    fn found_for_a_good_no_firm_makes_before_a_served_good() {
+        // Bread is served and short longer. Beer has no maker, so it goes first.
+        const OVEN: usize = 5;
+        const BREWERY: usize = 6;
+        const BEER: usize = 7;
+        let mut state = closed_market();
+        for (id, good) in [(OVEN, BREAD), (BREWERY, BEER)] {
+            let mut process = Process::new(id, "works", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(good, 1.0, false));
+            process.process_tags.push(ProcessTag::Industrial);
+            state.factuals.processes.insert(id, process);
+        }
+        state.factuals.config.firm.found_capital = 10.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+        let bakery = state.actors.firms.get_mut(&1).unwrap();
+        bakery.budget.sold_value = 10.0;
+        let mut bread = MarketGood::new();
+        bread.short_days = 50;
+        state.market.goods.insert(BREAD, bread);
+        let mut beer = MarketGood::new();
+        beer.short_days = 10;
+        state.market.goods.insert(BEER, beer);
+        state.found_firm();
+        assert_eq!(state.market.foundings[0].good, BEER);
     }
 
     #[test]

@@ -876,7 +876,7 @@ impl Firm {
     ///
     /// [`FirmBudget::sold_value`] less [`FirmBudget::input_cost`] and
     /// [`FirmBudget::wage`] is above 0. Returns that.
-    fn made_a_profit(&self) -> bool {
+    pub(crate) fn made_a_profit(&self) -> bool {
         let budget = &self.budget;
         budget.sold_value - budget.input_cost - budget.wage > 1e-9
     }
