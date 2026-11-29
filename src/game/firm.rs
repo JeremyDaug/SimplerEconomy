@@ -7,7 +7,8 @@ use crate::game::factuals::Factuals;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
 use crate::game::pop::{
-    can_fund_one, market_price, optional_keeps_value, shop_firm, Pop, SellOffer, ShopBook,
+    affordable_runs, can_fund_one, firm_purse, market_price, optional_keeps_value, purchase_cost,
+    shop_firm, Pop, SellOffer, ShopBook,
 };
 use crate::game::process::{InputType, Process, ProcessResult};
 use crate::game::actor::Actor;
@@ -731,12 +732,17 @@ impl Firm {
     /// line with no target takes the demand target. When the firm
     /// [`Self::made_a_profit`] and its line's first output had more sought
     /// than offered on `market`, the line is not held to demand, so it can
-    /// grow past its sales. Next, any line whose
+    /// grow past its sales. When the firm did not make a profit and that
+    /// output was not short, the line first gives up one iteration, down to
+    /// [`FIRM_MIN_TARGET`], so a losing firm works back toward breaking
+    /// even. Next, any line whose
     /// process puts out a good that would compete with subsistence on
     /// `market`, see [`Market::competes_with_subsistence`], is set to
-    /// `Some(0)`. Last, when every other line is under
-    /// `firm.min_line_target`, the first of them is raised to it, so the
-    /// firm keeps working. A firm whose every line competes stays idle.
+    /// `Some(0)`. With a market, the open lines are then held to what the
+    /// firm can buy inputs for, see [`Self::cap_to_purse`]. Last, when
+    /// every other line is under `firm.min_line_target`, the first of them
+    /// is raised to it, so the firm keeps working. A firm whose every line
+    /// competes stays idle.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -776,17 +782,27 @@ impl Firm {
             let Some(process) = factuals.get_process(self.production_line[at].process) else {
                 continue;
             };
+            let short = market.is_some_and(|market| {
+                process
+                    .outputs
+                    .first()
+                    .and_then(|output| market.goods.get(&output.good))
+                    .is_some_and(|row| row.short_days > 0)
+            });
             // A profitable firm whose good buyers want more of plans past its sales.
-            let pulled = profitable
-                && market.is_some_and(|market| {
-                    process
-                        .outputs
-                        .first()
-                        .and_then(|output| market.goods.get(&output.good))
-                        .is_some_and(|row| row.short_days > 0)
-                });
-            let demand = if pulled { None } else { self.demand_target(process, headroom) };
+            let pulled = profitable && short;
+            let demand = if pulled {
+                None
+            } else {
+                self.demand_target(process, headroom, factuals.config.firm.demand_window_days)
+            };
             let line = &mut self.production_line[at];
+            // A firm losing money on a good buyers have enough of gives up a run.
+            if !profitable && !short && market.is_some() {
+                if let Some(target) = line.target {
+                    line.target = Some((target - 1.0).max(FIRM_MIN_TARGET));
+                }
+            }
             line.target = match (line.target, demand) {
                 (Some(target), Some(demand)) => Some(target.min(demand)),
                 (None, demand) => demand,
@@ -804,6 +820,9 @@ impl Firm {
                 open.push(at);
             }
         }
+        if let Some(market) = market {
+            self.cap_to_purse(factuals, market, &open);
+        }
         let floor = factuals.config.firm.min_line_target;
         let working = open.iter().any(|&at| {
             self.production_line[at]
@@ -815,19 +834,52 @@ impl Firm {
         }
     }
 
+    /// # Cap To Purse
+    ///
+    /// Holds the lines at `open` to the runs this firm can buy inputs for.
+    ///
+    /// The budget is the firm's purse at `market` prices, less
+    /// `firm.wage_reserve_days` days of its last owner wage
+    /// ([`FirmBudget::wage`]) from `factuals`. The lines are taken in
+    /// order. A line with a target keeps the most runs of it, up to that
+    /// target, whose inputs the budget can buy, see [`affordable_runs`].
+    /// The [`purchase_cost`] of those runs then comes out of the budget for
+    /// the next line. A line with no target or a missing process is left as it is.
+    /// A firm that grows only while it can still pay for its inputs and
+    /// its wage does not plan itself into a day it cannot buy for.
+    fn cap_to_purse(&mut self, factuals: &Factuals, market: &Market, open: &[usize]) {
+        let reserve = factuals.config.firm.wage_reserve_days * self.budget.wage;
+        let mut budget = firm_purse(self, market, factuals) - reserve;
+        for &at in open {
+            let Some(target) = self.production_line[at].target else {
+                continue;
+            };
+            let Some(process) = factuals.get_process(self.production_line[at].process) else {
+                continue;
+            };
+            let runs = affordable_runs(self, process, market, factuals, budget, target);
+            budget -= purchase_cost(self, process, market, factuals, runs);
+            self.production_line[at].target = Some(runs);
+        }
+    }
+
     /// # Demand Target
     ///
     /// Iterations of `process` that would cover recent sales.
     ///
     /// The process's first output is the good it is planned for. Its
-    /// [`FirmPRow::sold_avg`], raised by `headroom` so the line can grow
-    /// into new demand, is divided by that output's amount per iteration.
-    /// Returns `None` when the process has no output or the good has no
-    /// sales record yet.
-    fn demand_target(&self, process: &Process, headroom: f64) -> Option<f64> {
+    /// [`FirmPRow::sold_avg`] is raised by `headroom` so the line can grow
+    /// into new demand. The stock of that good the firm still holds, spread
+    /// over `window` days, comes off, so unsold stock is sold down before
+    /// more is made. What is left, at least 0, is divided by that output's
+    /// amount per iteration. Returns `None` when the process has no output
+    /// or the good has no sales record yet.
+    fn demand_target(&self, process: &Process, headroom: f64, window: f64) -> Option<f64> {
         let output = process.outputs.first()?;
-        let sold = self.property.get(&output.good)?.sold_avg?;
-        Some(sold * (1.0 + headroom) / output.amount)
+        let row = self.property.get(&output.good)?;
+        let sold = row.sold_avg?;
+        let want = (sold * (1.0 + headroom) - row.quantity / window).max(0.0);
+        Some(want / output.amount)
     }
 
     /// # Made A Profit
@@ -1430,7 +1482,9 @@ mod plan_should {
         let mut market = Market::new(1);
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        market.currencies.push(1);
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
@@ -1438,11 +1492,76 @@ mod plan_should {
 
         // Sales that do not cover the inputs and the owner wage keep the hold.
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.budget.wage = 1.0;
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[0].target.unwrap(), 2.2);
+    }
+
+    #[test]
+    fn unsold_stock_comes_off_the_demand_target() {
+        // Sales of 4 with a tenth of headroom want 4.4 units. Three units
+        // still held, over a three-day window, take 1 off: 3.4 units, 1.7
+        // runs of 2.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(
+            OUTPUT,
+            FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() },
+        );
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 1.7);
+    }
+
+    #[test]
+    fn hold_runs_to_what_the_purse_buys_after_the_wage() {
+        // Three marks make 5. Five coins less one day of a 2 coin wage
+        // leave 3, and each run needs one input at a price of 1.
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.remove(&INPUT);
+        firm.property.insert(1, FirmPRow::new().with_quantity(5.0));
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 15.0);
+        firm.budget.wage = 2.0;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 3.0);
+
+        // With no wage kept back the five coins buy all five runs.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.wage_reserve_days = 0.0;
+        firm.property.remove(&INPUT);
+        firm.property.insert(1, FirmPRow::new().with_quantity(5.0));
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 15.0);
+        firm.budget.wage = 2.0;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 5.0);
+    }
+
+    #[test]
+    fn a_losing_firm_gives_up_a_run_unless_its_good_is_short() {
+        // Three marks make 5, but sales of 10.5 do not cover inputs of 10
+        // and a wage of 1, and buyers had enough, so the line drops to 4.
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.goods.insert(OUTPUT, MarketGood::new());
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.budget.wage = 1.0;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 4.0);
+
+        // A short good keeps the run.
+        market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.budget.wage = 1.0;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 5.0);
     }
 
     #[test]
@@ -1622,7 +1741,7 @@ mod plan_should {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(2.0));
         firm.property.remove(&INPUT);
         firm.property
-            .insert(1, FirmPRow::new().with_quantity(1.0));
+            .insert(1, FirmPRow::new().with_quantity(10.0));
         ran(&mut firm, 2.0, 2.0, 1.0, 2.0, 2.0);
         firm.planning(&factuals, Some(&market));
         assert!(!firm.is_dead());
