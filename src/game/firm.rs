@@ -735,14 +735,12 @@ impl Firm {
     /// grow past its sales. When the firm did not make a profit and that
     /// output was not short, the line first gives up one iteration, down to
     /// [`FIRM_MIN_TARGET`], so a losing firm works back toward breaking
-    /// even. Next, any line whose
-    /// process puts out a good that would compete with subsistence on
-    /// `market`, see [`Market::competes_with_subsistence`], is set to
-    /// `Some(0)`. With a market, the open lines are then held to what the
+    /// even. A firm competes with subsistence like any other seller, so a
+    /// good pops also make for themselves is planned the same way. With a
+    /// market, the lines whose process is there are then held to what the
     /// firm can buy inputs for, see [`Self::cap_to_purse`]. Last, when
-    /// every other line is under `firm.min_line_target`, the first of them
-    /// is raised to it, so the firm keeps working. A firm whose every line
-    /// competes stays idle.
+    /// every such line is under `firm.min_line_target`, the first of them
+    /// is raised to it, so the firm keeps working.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -776,7 +774,7 @@ impl Firm {
         self.production_line[0].target = Some(next);
         let headroom = factuals.config.firm.demand_headroom;
         let profitable = self.made_a_profit();
-        // Lines free to run: their process is there and does not compete.
+        // Lines free to run: their process is there.
         let mut open = Vec::new();
         for at in 0..self.production_line.len() {
             let Some(process) = factuals.get_process(self.production_line[at].process) else {
@@ -808,17 +806,7 @@ impl Firm {
                 (None, demand) => demand,
                 (target, None) => target,
             };
-            let competes = market.is_some_and(|market| {
-                process
-                    .outputs
-                    .iter()
-                    .any(|output| market.competes_with_subsistence(factuals, output.good))
-            });
-            if competes {
-                line.target = Some(0.0);
-            } else {
-                open.push(at);
-            }
+            open.push(at);
         }
         if let Some(market) = market {
             self.cap_to_purse(factuals, market, &open);
@@ -1707,31 +1695,6 @@ mod plan_should {
         broke.planning(&factuals, None);
         assert!(broke.is_dead());
         near(broke.production_line[0].target.unwrap(), 3.0);
-    }
-
-    #[test]
-    fn idle_a_line_that_competes_with_subsistence_until_the_good_runs_short() {
-        let mut market = Market::new(1);
-        market.currencies.push(1);
-        market.goods.insert(OUTPUT, crate::game::market::MarketGood {
-            subsisted: 3.0,
-            eaten: 4.0,
-            ..crate::game::market::MarketGood::new()
-        });
-        let (mut firm, factuals) = workshop(2.0, 1.0, Some(2.0));
-        firm.property.insert(1, FirmPRow::new().with_quantity(10.0));
-        ran(&mut firm, 2.0, 2.0, 1.0, 2.0, 2.0);
-        firm.planning(&factuals, Some(&market));
-        assert!(!firm.is_dead());
-        near(firm.production_line[0].target.unwrap(), 0.0);
-
-        // Short five days in a row: the firm plans as usual again.
-        market.goods.get_mut(&OUTPUT).unwrap().short_days = 5;
-        let (mut firm, factuals) = workshop(2.0, 1.0, Some(2.0));
-        firm.property.insert(1, FirmPRow::new().with_quantity(10.0));
-        ran(&mut firm, 2.0, 2.0, 1.0, 2.0, 2.0);
-        firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 3.0);
     }
 
     #[test]
