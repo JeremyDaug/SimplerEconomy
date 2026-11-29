@@ -7,7 +7,7 @@ use rand::RngCore;
 use crate::game::actor::Actor;
 use crate::game::firm::{Firm, FirmBudget};
 use crate::game::good::TIME;
-use crate::game::pop::{buy_from_offers, grid_down, Pop, SellOffer, ShopBook};
+use crate::game::pop::{buy_from_offers, grid_down, shop_firm_gift, Pop, SellOffer, ShopBook};
 use crate::game::process::InputType;
 use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
@@ -557,7 +557,9 @@ impl Market {
     ///
     /// `factuals` supplies the world. `pops` and `firms` are the members
     /// handed to this market. Firms shop in the order given, through
-    /// [`Firm::market_day`]. Pops shop through [`buy_from_offers`],
+    /// [`Firm::market_day`]. Then, in the same order, flush firms buy
+    /// extra labor from what is left, see [`shop_firm_gift`]. Pops shop
+    /// through [`buy_from_offers`],
     /// wealthiest household first. `rng` picks the sellers.
     /// Offers, bids, completed exchanges, and currency paid, owner pay
     /// included, are written after the shops.
@@ -608,6 +610,12 @@ impl Market {
             let (before, rest) = firms.split_at_mut(index);
             let (firm, after) = rest.split_first_mut().expect("firm index is in range");
             book.absorb(firm.market_day(self, factuals, &mut offers, pops, before, after, rng));
+        }
+        // Flush firms give extra labor only after every firm has bought its own.
+        for index in 0..firms.len() {
+            let (before, rest) = firms.split_at_mut(index);
+            let (firm, after) = rest.split_first_mut().expect("firm index is in range");
+            book.absorb(shop_firm_gift(firm, before, after, pops, self, factuals, &mut offers, rng));
         }
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));

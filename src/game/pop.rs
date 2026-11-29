@@ -2581,8 +2581,7 @@ pub(crate) fn buy_from_offers(
 /// [`funded_iterations`]. A set target is that many iterations. Each
 /// uncovered need rounds up onto the buy step. After those needs are
 /// bought, the shop asks for [`FIRM_BUY_PAD`] more of each required input.
-/// A short purse on that extra does not stop the walk. Last, a flush firm
-/// buys the extra labor [`flush_labor_buys`] names. No tender buys
+/// A short purse on that extra does not stop the walk. No tender buys
 /// nothing. The firm does not buy its own offer. Returns the bids and the
 /// completed exchanges.
 pub(crate) fn shop_firm(
@@ -2698,10 +2697,36 @@ pub(crate) fn shop_firm(
             );
         }
     }
-    // A flush firm hires past its needs, so its spare coin reaches workers.
+    ctx.book
+}
+
+/// # Shop Firm Gift
+///
+/// Buys the extra labor a flush firm gives to workers.
+///
+/// The inputs are those of [`shop_firm`]. The goods and units are
+/// [`flush_labor_buys`], each bought with [`buy_firm_gift`]. The market
+/// runs this after every firm has shopped for its own needs, so the gift
+/// takes only labor no firm needed. No tender or a dead firm buys nothing.
+/// Returns the completed exchanges.
+pub(crate) fn shop_firm_gift(
+    firm: &mut Firm, firms_before: &mut [Firm], firms_after: &mut [Firm], pops: &mut [Pop],
+    market: &Market, factuals: &Factuals, offers: &mut Vec<SellOffer>, rng: &mut dyn RngCore,
+) -> ShopBook {
+    if market.currencies.is_empty() || firm.is_dead() {
+        return ShopBook::default();
+    }
+    let mut ctx = ShopCtx {
+        market,
+        factuals,
+        offers,
+        book: ShopBook::default(),
+        rng,
+        firms_before,
+        firms_after,
+    };
     for (good, units) in flush_labor_buys(firm, market, factuals) {
-        let covered = claimed.get(&good).copied().unwrap_or(0.0);
-        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, covered + units);
+        buy_firm_gift(firm, pops, &mut ctx, good, units);
     }
     ctx.book
 }
@@ -2720,11 +2745,12 @@ pub(crate) fn shop_firm(
 /// [`crate::game::firm::FirmBudget::profit`] less the dividend, and no
 /// more than its coin over the line. A firm that did not profit buys none,
 /// so the gift never eats into the coin it already had. The spend is split
-/// evenly over the labor goods its lines use. A labor good is the first output of a
-/// [`Process::is_labor`] process, and a line uses it when it is a required
-/// input. Each good gets that coin divided by [`Market::price`] in units.
-/// The labor is not needed for any run, so this is a gift to the workers
-/// paid as wages. Returns the goods and units, lowest good id first.
+/// evenly over the labor goods its lines use. A labor good is the first
+/// output of a [`Process::is_labor`] process, and a line uses it when it
+/// is a required input. Each good gets that coin divided by
+/// [`Market::price`] in units. The labor is not needed for any run, so
+/// this is a gift to the workers paid as wages, and [`buy_firm_gift`]
+/// buys it. Returns the goods and units, lowest good id first.
 pub(crate) fn flush_labor_buys(firm: &Firm, market: &Market, factuals: &Factuals) -> Vec<(usize, f64)> {
     let config = &factuals.config.firm;
     let Some(principal) = market.principal() else {
@@ -3056,6 +3082,28 @@ fn buy_firm_input(
         *claimed.entry(good).or_insert(0.0) += take.units;
     }
     take.walk
+}
+
+/// # Buy Firm Gift
+///
+/// Buys up to `units` of `good` that `firm` does not need, from what is
+/// still offered.
+///
+/// The units round down onto [`buy_step`], whole units for a whole good,
+/// and a good that cannot be bought is skipped. Unlike
+/// [`buy_firm_input`], nothing is added to the book's bid, so the gift
+/// takes only labor that is already on offer and does not push its price
+/// up for firms that need it.
+fn buy_firm_gift(firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, units: f64) {
+    let step = buy_step(ctx.market, ctx.factuals, good);
+    if step <= 0.0 || !ctx.factuals.is_for_sale(good) {
+        return;
+    }
+    let want = (units / step).floor() * step;
+    if want <= 0.0 {
+        return;
+    }
+    let _ = take_for_firm(firm, pops, ctx, good, want);
 }
 
 /// # Take For Firm
