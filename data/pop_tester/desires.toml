@@ -60,6 +60,9 @@ efficiency = 1
 good = "beer"
 efficiency = 1.5
 
+# Cotton, thread and fabric name a minimum of 0, so pops fill clothing with
+# clothes first, up to the whole desire, and use the raw cloth only when
+# clothes cannot cover it.
 [[desires]]
 id = 5
 name = "clothing"
@@ -69,14 +72,17 @@ scalar = "household"
 [[desires.goods]]
 good = "cotton"
 efficiency = 0.5
+minimum = 0
 
 [[desires.goods]]
 good = "thread"
 efficiency = 1.5
+minimum = 0
 
 [[desires.goods]]
 good = "fabric"
 efficiency = 3
+minimum = 0
 
 [[desires.goods]]
 good = "clothes"

@@ -6541,6 +6541,7 @@ mod consume_should {
     #[test]
     fn a_zero_minimum_waits_until_the_other_goods_cannot_cover() {
         // Three goods, equal efficiency. Good 1 names no floor. The other two fill the level.
+        // Good 1 gives up its 1/6 floor, so good 2 can fill 5 of the 6.
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(
             6.0,
@@ -6551,8 +6552,8 @@ mod consume_should {
         pop.property.insert(3, PopPRow::new(10.0));
         pop.consume(&world(vec![]));
         near(row(&pop, 1).consumed, 0.0);
-        near(row(&pop, 2).consumed, 4.0);
-        near(row(&pop, 3).consumed, 2.0);
+        near(row(&pop, 2).consumed, 5.0);
+        near(row(&pop, 3).consumed, 1.0);
         near(pop.desires[0][0].satisfaction, 6.0);
     }
 
