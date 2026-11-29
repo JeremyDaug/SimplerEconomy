@@ -35,7 +35,7 @@ fn posted_offers(offers: &[SellOffer]) -> HashMap<usize, f64> {
 pub enum PopExit {
     /// Household count was under 1 after growth and the population cap.
     UnderOneHousehold,
-    /// The pop chose a labor line that made it match pop `into`, and
+    /// The pop split off to work a labor line, matched pop `into`, and
     /// merged into it.
     Merged { into: usize },
 }
@@ -52,6 +52,21 @@ pub struct FirmFounding {
     pub owner: usize,
     pub founder: usize,
     pub good: usize,
+}
+
+/// Households that split off a pop to work a labor line.
+///
+/// `turn` is the day. `from` is the pop they left and `pop` the new pop.
+/// `process` is the labor line it runs. `merged_into` is the pop it merged
+/// into that same day, or `None` when it stayed its own pop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaborSplit {
+    pub turn: u64,
+    pub from: usize,
+    pub pop: usize,
+    pub households: f64,
+    pub process: usize,
+    pub merged_into: Option<usize>,
 }
 
 /// A pop removed today.
@@ -93,6 +108,8 @@ pub struct Market {
     ownership: Vec<OwnershipRight>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
+    /// Labor splits here, oldest first.
+    pub labor_splits: Vec<LaborSplit>,
 }
 
 /// A special good whose holders this market records.
@@ -146,6 +163,10 @@ pub struct MarketGood {
     ///
     /// [`Market::market_day`] counts it. A day that is not short resets it to 0.
     pub short_days: u32,
+    /// Days in a row that some of the good traded.
+    ///
+    /// [`Market::market_day`] counts it. A day with no trade resets it to 0.
+    pub trade_days: u32,
 }
 
 impl Market {
@@ -169,6 +190,7 @@ impl Market {
             pop_removals: Vec::new(),
             ownership: Vec::new(),
             foundings: Vec::new(),
+            labor_splits: Vec::new(),
         }
     }
 
@@ -670,6 +692,7 @@ impl Market {
             } else {
                 0
             };
+            row.trade_days = if row.volume > 0.0 { row.trade_days + 1 } else { 0 };
         }
     }
 
@@ -1193,6 +1216,7 @@ impl Default for MarketGood {
             subsisted: 0.0,
             eaten: 0.0,
             short_days: 0,
+            trade_days: 0,
         }
     }
 }
