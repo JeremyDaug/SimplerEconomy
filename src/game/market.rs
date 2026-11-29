@@ -37,6 +37,20 @@ pub enum PopExit {
     UnderOneHousehold,
 }
 
+/// A firm a pop founded.
+///
+/// `turn` is the day it was founded. `firm` is the new firm, `owner` the
+/// pop split off to own it, `founder` the pop that paid for it, and `good`
+/// the short good it makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirmFounding {
+    pub turn: u64,
+    pub firm: usize,
+    pub owner: usize,
+    pub founder: usize,
+    pub good: usize,
+}
+
 /// A pop removed today.
 ///
 /// `id` is the pop. `why` is the rule that removed it.
@@ -74,6 +88,8 @@ pub struct Market {
     pop_removals: Vec<PopRemoval>,
     /// Rights in special goods. Empty means none are issued.
     ownership: Vec<OwnershipRight>,
+    /// Firms founded here, oldest first.
+    pub foundings: Vec<FirmFounding>,
 }
 
 /// A special good whose holders this market records.
@@ -149,6 +165,7 @@ impl Market {
             currencies: Vec::new(),
             pop_removals: Vec::new(),
             ownership: Vec::new(),
+            foundings: Vec::new(),
         }
     }
 

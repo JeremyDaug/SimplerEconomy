@@ -60,6 +60,9 @@
 //! it held. A good with no stored value prints `-`. The first stored
 //! value has no mark. Time and skills are left out.
 //!
+//! When a pop founds a firm, a `founded:` line names the turn, the firm,
+//! its good, the founder and the new owner pop.
+//!
 //! Above the pops, an info table lists one household of each demographic.
 //! Subsistence is that household's value per unit of time. Day savings is
 //! one day of its basic desires.
@@ -110,6 +113,7 @@ fn main() {
     // pass, so `earlier` stays put until that print.
     let mut earlier = Prices::default();
     let mut latest = Prices::default();
+    let mut founded = 0;
     loop {
         if days == 0 {
             if !live && !rows.is_empty() {
@@ -134,6 +138,7 @@ fn main() {
         }
         assign_ceilings(&mut state, args.cap_multiplier);
         state.advance_turn();
+        print_foundings(&state, &mut founded);
         rows = pop_rows(&state);
         earlier = std::mem::replace(&mut latest, snapshot_prices(&state));
         if live {
@@ -141,6 +146,24 @@ fn main() {
         }
         days -= 1;
     }
+}
+
+/// # Print Foundings
+///
+/// Prints each firm founded since the last call.
+///
+/// `seen` is how many of [`Market::foundings`] were printed before. Each
+/// newer one prints its turn, firm, good, founder and owner pop, and
+/// `seen` moves past them.
+fn print_foundings(state: &PlayState, seen: &mut usize) {
+    for row in &state.market.foundings[*seen..] {
+        let good = state.factuals.goods.get(&row.good).map_or("?", |good| good.name.as_str());
+        println!(
+            "founded: turn {} firm {} for {good} by pop {}, owned by new pop {}",
+            row.turn, row.firm, row.founder, row.owner
+        );
+    }
+    *seen = state.market.foundings.len();
 }
 
 /// Days to run, and how wide each pop's ceiling share is.
