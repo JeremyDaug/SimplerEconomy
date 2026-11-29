@@ -497,8 +497,18 @@ impl Market {
     /// that fraction of [`Firm::wage_cap`]. A holder's dividend is that fraction of
     /// `owner_profit_share` times the firm's profit. Profit is the budget
     /// the firm closed yesterday: sold value less input cost less the owner
-    /// wage, and not below 0. A firm that did not profit pays no dividend.
-    /// The wage is paid first. Tender is spent least durable first, in
+    /// wage, and not below 0. A firm that did not profit, or whose
+    /// [`Firm::average_margin`] is 0 or below, pays no profit dividend.
+    /// The wage is paid first. The firm also records the day's input cost
+    /// and wage with [`Firm::record_cost`], keeping `dividend_cost_days`
+    /// days. After the wage and that dividend, the firm values its tender at
+    /// [`Self::price`] and keeps back `dividend_buffer_days` of its running
+    /// cost a day. That cost is the larger of [`Firm::day_cost`] and its
+    /// planned runs, [`Firm::planned_input_cost`] with the first line at
+    /// least `min_line_target`, plus the holders' wages before the cap, so
+    /// a new or idle firm keeps what it needs to run. It pays
+    /// `dividend_excess_share` of the rest as a further dividend, each
+    /// holder its fraction, whatever its margin. Tender is spent least durable first, in
     /// [`CURRENCY_STEP`] units, and only up to the units on hand. Each
     /// firm's budget is cleared, then the wage and dividend that left are
     /// stored on it.
@@ -513,6 +523,10 @@ impl Market {
         let wage_days = factuals.config.firm.owner_wage_basic_days;
         let margin_days = factuals.config.firm.owner_wage_margin_days as usize;
         let profit_share = factuals.config.firm.owner_profit_share;
+        let buffer_days = factuals.config.firm.dividend_buffer_days;
+        let excess_share = factuals.config.firm.dividend_excess_share;
+        let cost_days = factuals.config.firm.dividend_cost_days as usize;
+        let min_line = factuals.config.firm.min_line_target;
         let mut paid = HashMap::new();
         for pop in pops.iter_mut() {
             pop.records.owner_pay = 0.0;
@@ -544,14 +558,23 @@ impl Market {
                 continue;
             }
             firms[firm_at].record_margin(margin_days);
+            firms[firm_at].record_cost(cost_days);
             let cap = firms[firm_at].wage_cap();
+            // The profit dividend waits for a positive recent margin.
+            let profit = if firms[firm_at].average_margin().is_none_or(|margin| margin > 0.0) {
+                profit
+            } else {
+                0.0
+            };
             firms[firm_at].budget = FirmBudget::default();
-            for (pop, fraction) in holders {
+            let mut full_wage = 0.0;
+            for &(pop, fraction) in &holders {
                 let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
                     continue;
                 };
                 // The wage is paid before any share of profit.
                 let mut wage_bill = fraction * wage_days * pops[pop_at].day_savings(self);
+                full_wage += wage_bill;
                 if let Some(cap) = cap {
                     wage_bill = wage_bill.min(fraction * cap);
                 }
@@ -569,6 +592,31 @@ impl Market {
                     &mut pops[pop_at],
                     &tender,
                     fraction * profit * profit_share,
+                    &mut paid,
+                );
+                firms[firm_at].budget.dividend += dividend;
+                pops[pop_at].records.owner_pay += dividend;
+            }
+            // Coin above the buffer goes out after the wage and profit dividend.
+            let planned = firms[firm_at].planned_input_cost(factuals, self, min_line) + full_wage;
+            let day_cost = firms[firm_at].day_cost().unwrap_or(0.0).max(planned);
+            let purse: f64 = tender
+                .iter()
+                .map(|(good, price)| firms[firm_at].property.get(good).map_or(0.0, |row| row.quantity) * price)
+                .sum();
+            let excess = (purse - buffer_days * day_cost).max(0.0) * excess_share;
+            if excess <= 0.0 {
+                continue;
+            }
+            for &(pop, fraction) in &holders {
+                let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
+                    continue;
+                };
+                let dividend = pay_tender(
+                    &mut firms[firm_at],
+                    &mut pops[pop_at],
+                    &tender,
+                    fraction * excess,
                     &mut paid,
                 );
                 firms[firm_at].budget.dividend += dividend;
@@ -2345,10 +2393,18 @@ mod pay_should {
         firm
     }
 
-    /// Factuals with no cap on the owner wage.
+    /// Factuals with no cap on the owner wage and no excess dividend.
     fn uncapped() -> Factuals {
         let mut factuals = Factuals::new();
         factuals.config.firm.owner_wage_margin_days = 0;
+        factuals.config.firm.dividend_excess_share = 0.0;
+        factuals
+    }
+
+    /// Factuals with no excess dividend.
+    fn no_excess() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.config.firm.dividend_excess_share = 0.0;
         factuals
     }
 
@@ -2401,6 +2457,95 @@ mod pay_should {
     }
 
     #[test]
+    fn pay_most_of_the_coin_above_the_buffer_as_a_dividend() {
+        // With no owner wage, yesterday's input cost of 2 is the running
+        // cost, and 20 days of it is a buffer of 40. There is no profit, so
+        // of the 100 coins, the 60 above the buffer pay half, 30.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.wage, 0.0);
+        near(firms[0].budget.dividend, 30.0);
+        near(held(&firms[0], COIN), 70.0);
+        near(purse(&pops[0], COIN), 30.0);
+        assert_eq!(firms[0].costs, vec![2.0]);
+    }
+
+    #[test]
+    fn keep_coin_under_the_buffer_and_split_the_excess_by_share() {
+        // Costs of 4 a day make a buffer of 80, so half of the 20 above it,
+        // 10, goes out: 70% to pop 30, 30% to pop 31. A share of 0 pays no
+        // excess.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 0.7);
+        market.issue_ownership(OwnershipSubject::Firm(1), 31, 0.3);
+        let mut firms = [stocked(100.0, 0.0, 0.0, 4.0, 0.0)];
+        let mut pops = [owner(30, GRAIN, 3.0), owner(31, GRAIN, 3.0)];
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        // Each payment rounds to the currency step.
+        let close = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 0.002, "{actual} != {expected}");
+        close(firms[0].budget.dividend, 10.0);
+        close(pops[0].records.owner_pay, 0.7 * 10.0);
+        close(pops[1].records.owner_pay, 0.3 * 10.0);
+        let mut firms = [stocked(100.0, 0.0, 0.0, 4.0, 0.0)];
+        factuals.config.firm.dividend_excess_share = 0.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 0.0);
+    }
+
+    #[test]
+    fn pay_the_profit_dividend_only_after_a_positive_recent_margin() {
+        // Yesterday sold 30 on inputs of 10 and a wage of 6, a profit of 14.
+        // With its margin of 20, the recent margins still average a loss, so
+        // no tenth of it is paid. The excess is off until the last case.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.config.firm.dividend_excess_share = 0.0;
+        let mut firms = [stocked(100.0, 0.0, 30.0, 10.0, 6.0)];
+        firms[0].margins = vec![-40.0, -10.0];
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 0.0);
+        // With a positive average the tenth is paid.
+        let mut firms = [stocked(100.0, 0.0, 30.0, 10.0, 6.0)];
+        firms[0].margins = vec![-10.0, 10.0];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 1.4);
+        // A losing margin still pays the excess.
+        factuals.config.firm.dividend_excess_share = 0.5;
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].margins = vec![-40.0];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 30.0);
+    }
+
+    #[test]
+    fn keep_a_buffer_of_the_full_owner_wage_with_no_cost_recorded() {
+        // No cost is recorded, so the running cost is the owner's wage of 9
+        // before the cap, a buffer of 180. The 91 coins left after the
+        // wage stay in the firm.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut firms = [stocked(100.0, 0.0, 0.0, 0.0, 0.0)];
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_margin_days = 0;
+        factuals.config.firm.dividend_cost_days = 0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.wage, 9.0);
+        near(firms[0].budget.dividend, 0.0);
+        near(held(&firms[0], COIN), 91.0);
+    }
+
+    #[test]
     fn cap_the_wage_at_the_average_margin() {
         // The wage would be 9, but the firm cleared 4 then 2 over inputs, so
         // the second day's wage is capped at their average of 3. Its
@@ -2409,7 +2554,7 @@ mod pay_should {
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut firms = [stocked(100.0, 0.0, 6.0, 2.0, 0.0)];
         let mut pops = [owner(30, GRAIN, 3.0)];
-        let mut factuals = Factuals::new();
+        let mut factuals = no_excess();
         factuals.config.firm.owner_profit_share = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(firms[0].budget.wage, 4.0);
@@ -2429,7 +2574,7 @@ mod pay_should {
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut firms = [stocked(100.0, 0.0, 20.0, 0.0, 0.0)];
         let mut pops = [owner(30, GRAIN, 3.0)];
-        let mut factuals = Factuals::new();
+        let mut factuals = no_excess();
         factuals.config.firm.owner_wage_margin_days = 1;
         factuals.config.firm.owner_profit_share = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
