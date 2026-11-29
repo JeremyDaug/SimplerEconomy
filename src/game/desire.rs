@@ -687,16 +687,24 @@ impl Desire {
     ///
     /// Share of this desire `slot` may fill.
     ///
-    /// The lower of that target's stored cap and [`Self::implicit_cap`].
-    /// A divisor of 0 keeps the stored cap. `config` supplies the divisor.
+    /// The lower of that target's stored cap and [`Self::implicit_cap`]
+    /// plus the share the other goods give up. A good gives up the amount
+    /// its [`Self::minimum`] sits below [`Self::implicit_minimum`], so a
+    /// bucket whose other goods name a minimum of 0 lets this good fill the
+    /// whole desire. A divisor of 0 keeps the stored cap. `config` supplies
+    /// the divisor.
     pub fn cap(&self, slot: usize, config: &PopConfig) -> f64 {
         let defined = self.target[slot].cap;
         debug_assert!(defined.is_finite() && defined >= 0.0);
         if config.desire_share_minimum_divisor == 0.0 {
-            defined
-        } else {
-            defined.min(self.implicit_cap(config))
+            return defined;
         }
+        let implicit = self.implicit_minimum(config);
+        let given_up: f64 = (0..self.target.len())
+            .filter(|&other| other != slot)
+            .map(|other| (implicit - self.minimum(other, config)).max(0.0))
+            .sum();
+        defined.min(self.implicit_cap(config) + given_up)
     }
 
     /// # Get Bonus Satisfaction
@@ -881,6 +889,22 @@ mod share_should {
         near(desire.minimum(0, &config), 0.0);
         near(desire.minimum(1, &config), 0.1);
         near(desire.minimum(2, &config), desire.implicit_minimum(&config));
+    }
+
+    #[test]
+    fn a_minimum_given_up_raises_the_other_caps() {
+        // Four goods at the default divisor: each minimum is 1/8 and each
+        // cap 5/8. Three goods at 0 give up 3/8, so the fourth can fill all.
+        let desire = bucket(vec![
+            target(1).with_min(0.0),
+            target(2).with_min(0.0),
+            target(3).with_min(0.0),
+            target(4),
+        ]);
+        let config = PopConfig::default();
+        near(desire.cap(3, &config), 1.0);
+        // A good at 0 gains what the other two at 0 give up: 5/8 + 2/8.
+        near(desire.cap(0, &config), 0.875);
     }
 
     #[test]

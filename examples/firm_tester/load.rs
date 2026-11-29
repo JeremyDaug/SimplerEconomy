@@ -112,6 +112,9 @@ struct GoodRow {
     efficiency: f64,
     #[serde(default, rename = "type")]
     kind: Option<String>,
+    /// Omitted leaves the implicit share. `0` is stored as a share of none.
+    #[serde(default)]
+    minimum: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -378,7 +381,19 @@ fn build_platonic(path: &Path, row: PlatonicRow, goods: &HashMap<String, usize>)
                 path.display(), row.name, good.good
             )));
         }
-        desire = desire.with_good(DesireTarget::new(id, desire_kind(path, &row.name, &good.kind)?, good.efficiency));
+        let mut target = DesireTarget::new(id, desire_kind(path, &row.name, &good.kind)?, good.efficiency);
+        if let Some(minimum) = good.minimum {
+            if !minimum.is_finite() || minimum < 0.0 {
+                return Err(ScenarioError::new(format!(
+                    "{}: desire {} good {} minimum must be 0 or more",
+                    path.display(),
+                    row.name,
+                    good.good
+                )));
+            }
+            target = target.with_min(minimum);
+        }
+        desire = desire.with_good(target);
     }
     Ok(desire)
 }

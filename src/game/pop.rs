@@ -2811,6 +2811,79 @@ pub(crate) fn can_fund_one(
     true
 }
 
+/// # Affordable Runs
+///
+/// The most runs of `process` that `firm` could buy inputs for.
+///
+/// `budget` is the tender the runs may spend, valued at `market` prices.
+/// The cost of a number of runs is [`purchase_cost`]. `limit` is the most
+/// runs asked about. When `limit` fits the budget it is returned whole.
+/// Otherwise the count is found by halving the range between 0 and
+/// `limit` forty times and keeping the largest count that fits. A budget
+/// that cannot pay for any purchase gives the runs the stock on hand
+/// covers, which may be 0. Returns that count.
+pub(crate) fn affordable_runs(
+    firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, budget: f64,
+    limit: f64,
+) -> f64 {
+    debug_assert!(limit.is_finite() && limit >= 0.0);
+    if purchase_cost(firm, process, market, factuals, limit) <= budget + 1e-9 {
+        return limit;
+    }
+    let (mut low, mut high) = (0.0, limit);
+    for _ in 0..40 {
+        let mid = (low + high) / 2.0;
+        if purchase_cost(firm, process, market, factuals, mid) <= budget + 1e-9 {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// # Purchase Cost
+///
+/// What buying the inputs for `runs` of `process` costs `firm`.
+///
+/// Each required input's need is `runs` times its amount. A factor is
+/// needed whole once `runs` is positive. [`TIME`] and optional inputs are
+/// left out. Stock the firm holds comes off the need. The gap rounds up
+/// onto the buy step from `factuals`, the way a purchase does, and is
+/// priced by [`Market::price`]. A missing or non-positive price adds
+/// nothing. Returns that cost.
+pub(crate) fn purchase_cost(
+    firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
+) -> f64 {
+    let mut cost = 0.0;
+    for input in &process.inputs {
+        if input.is_optional() || input.good == TIME {
+            continue;
+        }
+        let need = if matches!(input.input_type, InputType::Factor) {
+            if runs <= 0.0 { 0.0 } else { input.amount }
+        } else {
+            runs * input.amount
+        };
+        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
+        let gap = grid_up((need - have).max(0.0), buy_step(market, factuals, input.good));
+        let price = market.price(input.good);
+        if gap > 0.0 && price.is_finite() && price > 0.0 {
+            cost += gap * price;
+        }
+    }
+    cost
+}
+
+/// # Firm Purse
+///
+/// Loose tender `firm` holds, at [`Market::price`].
+///
+/// This is [`purse_value`] with no good left out. Returns that value.
+pub(crate) fn firm_purse(firm: &Firm, market: &Market, factuals: &Factuals) -> f64 {
+    purse_value(firm, market, factuals, usize::MAX, None)
+}
+
 /// # Buy Firm Input
 ///
 /// Buys the gap between `need` and stock already claimed.
@@ -6541,6 +6614,7 @@ mod consume_should {
     #[test]
     fn a_zero_minimum_waits_until_the_other_goods_cannot_cover() {
         // Three goods, equal efficiency. Good 1 names no floor. The other two fill the level.
+        // Good 1 gives up its 1/6 floor, so good 2 can fill 5 of the 6.
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(
             6.0,
@@ -6551,8 +6625,8 @@ mod consume_should {
         pop.property.insert(3, PopPRow::new(10.0));
         pop.consume(&world(vec![]));
         near(row(&pop, 1).consumed, 0.0);
-        near(row(&pop, 2).consumed, 4.0);
-        near(row(&pop, 3).consumed, 2.0);
+        near(row(&pop, 2).consumed, 5.0);
+        near(row(&pop, 3).consumed, 1.0);
         near(pop.desires[0][0].satisfaction, 6.0);
     }
 
