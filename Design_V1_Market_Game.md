@@ -341,6 +341,7 @@ The player is one firm. It buys, produces, and sells. Its spending options are: 
 
 - A firm that goes out of business stops paying its owners. Whatever coin it has left goes to its owner pops.
 - Like a buyout, the owners can live off it or start again.
+- A firm goes out of business when it can't start one run of its first line: its purse can't buy what one run still needs. A worn capital good still runs, so it needs no purchase. A tool worn down to a trace counts as gone: the firm has to buy a whole new one, and dies only if its purse can't. Before this, a trace left a gap just under one tool, which rounded down to buying nothing, so the firm tester's Joinery died with 413 coin when its one starting tool wore to a trace on day 198.
 
 > **Open question:** What happens to the failed firm's workers, stock and facilities?
 > **Proposal:** Its workers are released back into the labor pool, and its stock and facilities are sold off into the market over a few days, with the proceeds going to the owner pops. Nothing is destroyed.

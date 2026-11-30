@@ -3164,8 +3164,10 @@ fn buy_gap_cost(
 /// one. `factuals` chooses the buy step. Time, factors, and optional inputs
 /// are left out. The purse has to cover [`buy_gap_cost`] of one run. An
 /// input the firm already holds, including a worn capital good, needs no
-/// purchase. An input it does not hold must be bought in whole steps.
-/// Returns whether that run can start.
+/// purchase. An input it does not hold must be bought in whole steps. A
+/// holding so worn that the gap rounds down to no step, such as a tool
+/// worn to a trace, counts as not held: one whole step is bought, and the
+/// purse has to cover that too. Returns whether that run can start.
 pub(crate) fn can_fund_one(
     firm: &Firm, process: &Process, market: Option<&Market>, factuals: &Factuals,
 ) -> bool {
@@ -3181,17 +3183,13 @@ pub(crate) fn can_fund_one(
     if physical.is_empty() {
         return true;
     }
-    let (cost, purse) = if let Some(market) = market {
-        (
-            buy_gap_cost(firm, process, market, factuals, 1.0),
-            purse_value(firm, market, factuals, usize::MAX, None),
-        )
-    } else {
-        (0.0, 0.0)
+    let Some(market) = market else {
+        // No market buys nothing, so every input has to be on hand.
+        return physical.iter().all(|input| {
+            firm.property.get(&input.good).is_some_and(|row| row.quantity > 1e-9)
+        });
     };
-    if cost > purse + 1e-9 {
-        return false;
-    }
+    let mut cost = buy_gap_cost(firm, process, market, factuals, 1.0);
     for input in physical {
         debug_assert!(input.amount.is_finite() && input.amount > 0.0);
         let have = firm
@@ -3199,18 +3197,17 @@ pub(crate) fn can_fund_one(
             .get(&input.good)
             .map(|row| row.quantity)
             .unwrap_or(0.0);
-        let bought = match market {
-            Some(market) => {
-                let gap = (input.amount - have).max(0.0);
-                grid_down(gap, buy_step(market, factuals, input.good))
-            }
-            None => 0.0,
-        };
-        if have + bought <= 1e-9 {
-            return false;
+        let step = buy_step(market, factuals, input.good);
+        let gap = (input.amount - have).max(0.0);
+        if have + grid_down(gap, step) > 1e-9 {
+            continue;
+        }
+        let price = market.price(input.good);
+        if price.is_finite() && price > 0.0 {
+            cost += grid_up(gap, step) * price;
         }
     }
-    true
+    cost <= purse_value(firm, market, factuals, usize::MAX, None) + 1e-9
 }
 
 /// # Affordable Runs

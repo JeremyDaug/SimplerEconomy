@@ -2370,6 +2370,38 @@ mod plan_should {
     }
 
     #[test]
+    fn a_tool_worn_to_a_trace_is_bought_again_while_the_purse_covers_it() {
+        // A tool worn to a trace has a gap just under one step, so no whole tool fits it.
+        // With coin, the firm buys a whole tool and lives. Without coin, it dies.
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        let tool_price = market.price(9);
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(INPUT, 1.0, true, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(9, 1.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let traced = |coin: f64| {
+            let mut firm = Firm::new(1, "mill".into());
+            firm.property.insert(INPUT, FirmPRow::new().with_quantity(1.0));
+            firm.property.insert(9, FirmPRow::new().with_quantity(1e-12));
+            firm.property.insert(1, FirmPRow::new().with_quantity(coin));
+            firm.production_line.push(line(Some(1.0)));
+            firm
+        };
+        let mut paid = traced(tool_price * 2.0);
+        paid.planning(&factuals, Some(&market));
+        assert!(!paid.is_dead());
+
+        let mut broke = traced(tool_price * 0.5);
+        broke.planning(&factuals, Some(&market));
+        assert!(broke.is_dead());
+    }
+
+    #[test]
     fn coins_fund_one_run_and_a_short_purse_does_not() {
         let mut market = Market::new(1);
         market.currencies.push(1);
