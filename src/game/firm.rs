@@ -115,11 +115,15 @@ pub struct Firm {
     /// It is a split on the books only: the units stay in the good's row.
     /// [`Self::book_rot`] keeps it.
     pub own_capital: HashMap<usize, f64>,
-    /// Founding capital, in principal value, held out of the excess
-    /// dividend while [`Self::held_days`] last.
-    pub held_capital: f64,
-    /// Days of [`Market::pay_owners`] left before [`Self::held_capital`]
-    /// is released.
+    /// The coin this firm started with, in principal value, held out of
+    /// the excess dividend while [`Self::held_days`] last.
+    ///
+    /// A founding sets it to the founding capital. Otherwise
+    /// [`Market::pay_owners`] sets it to the firm's tender on its first
+    /// day. `None` until then.
+    pub starting_capital: Option<f64>,
+    /// Days of [`Market::pay_owners`] left before all of
+    /// [`Self::starting_capital`] is released.
     pub held_days: u32,
 }
 
@@ -200,7 +204,7 @@ impl Firm {
             capital_costs: Vec::new(),
             capital_seeded: false,
             own_capital: HashMap::new(),
-            held_capital: 0.0,
+            starting_capital: None,
             held_days: 0,
         }
     }

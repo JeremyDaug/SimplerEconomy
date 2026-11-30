@@ -1,7 +1,7 @@
 # Goods added by the firm tester. World goods stay in data/world.
 #
-# Farmhand, picker, millhand, spinner, weaver, craftsman, kitchen, baker
-# and brewer labor are a day's work. They are traded.
+# Farmhand, picker, millhand, spinner, weaver, craftsman, kitchen, baker,
+# brewer and joiner labor are a day's work. They are traded.
 # Decay 1.0 clears whatever is still on hand at the end of the day, the
 # same as time and cargo.
 #
@@ -10,6 +10,9 @@
 #
 # Hardtack is industrial, so no pop makes it by subsistence, and no pop
 # craft makes it. Only the Granary does, from grain. It keeps well.
+#
+# Furniture is industrial too. Only the Joinery makes it, from wood. It is
+# kept and wears slowly.
 
 [[goods]]
 id = 47
@@ -88,3 +91,18 @@ name = "brewer_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
+
+[[goods]]
+id = 58
+name = "joiner_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+
+[[goods]]
+id = 59
+name = "furniture"
+mass = 3.0
+volume = 0.006
+decay_rate = 0.02
+tags = ["industrial"]

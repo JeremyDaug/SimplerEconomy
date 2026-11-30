@@ -331,7 +331,8 @@ pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 /// Households a founding pop splits off to own the new firm.
 pub const FIRM_FOUND_HOUSEHOLDS: f64 = 5.0;
 
-/// Days a new firm holds its founding capital out of the excess dividend.
+/// Days over which a new firm releases its starting capital to the excess
+/// dividend.
 pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
 
 /// Share of the pop moved into anger and into fear for each full share of
@@ -1020,9 +1021,10 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_HOUSEHOLDS`].
     pub found_households: f64,
-    /// Days a new firm treats its founding capital as starting capital.
-    /// Until they pass, that capital is held out of the coin the excess
-    /// dividend pays from. 0 holds nothing.
+    /// Days over which a new firm releases its starting capital to the
+    /// coin the excess dividend pays from. It holds all of it on its first
+    /// day and an even share less each day after, so none is held once the
+    /// days pass. 0 holds nothing.
     ///
     /// [`crate::game::market::Market::pay_owners`] reads the hold. The
     /// default is [`FIRM_FOUND_HOLD_DAYS`].

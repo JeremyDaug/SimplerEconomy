@@ -608,8 +608,8 @@ impl PlayState {
     /// [`founding_cost`] for `firm.found_viable_days` days, and its
     /// [`founding_margin`] is above `firm.found_min_margin`. A good that is
     /// not viable is passed over. The founder pays `found_capital` into the
-    /// new firm, which holds it out of its excess dividend for
-    /// `firm.found_hold_days` days. A founder with no firm share then splits `found_households`
+    /// new firm as its starting capital, held out of its excess dividend
+    /// and released evenly over `firm.found_hold_days` days. A founder with no firm share then splits `found_households`
     /// off with [`Pop::split_off`], which takes their share of its coin,
     /// and the new pop owns the whole firm. A refounding owner keeps its
     /// households and owns the whole firm, and its owner wage in the checks
@@ -765,7 +765,7 @@ impl PlayState {
         let mut firm = Firm::new(firm_id, format!("{name} works"));
         firm.property
             .insert(principal, FirmPRow::new().with_quantity(capital));
-        firm.held_capital = capital;
+        firm.starting_capital = Some(capital);
         firm.held_days = hold_days;
         firm.production_line.push(ProductionLine {
             process,
@@ -1324,8 +1324,8 @@ mod coin_ledger_should {
         // Firm 1's shares are still on issue, so the new firm is 2.
         let firm = &state.actors.firms[&2];
         assert_eq!(firm.holding(DUCKATS), 30.0);
-        // The capital is held out of the excess dividend for 30 days.
-        assert_eq!(firm.held_capital, 30.0);
+        // The capital is its starting capital, released over 30 days.
+        assert_eq!(firm.starting_capital, Some(30.0));
         assert_eq!(firm.held_days, 30);
         assert_eq!(firm.production_line[0].process, OVEN);
         assert_eq!(firm.production_line[0].target, Some(1.0));
