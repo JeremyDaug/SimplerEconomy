@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use rand::seq::SliceRandom;
 use rand::RngCore;
 
 use crate::game::actor::Actor;
@@ -2856,12 +2857,11 @@ impl ShopBook {
 
 /// # Buy From Offers
 ///
-/// Pops buy from `offers`, wealthiest household first.
+/// Pops buy from `offers`, in an order `rng` shuffles.
 ///
 /// `pops` are the market's pops. `market` prices the goods and supplies the
-/// tender. `factuals` supplies processes and goods. `rng` draws the seller.
-/// Wealth is ranked once, before any purchase. Equal wealth shops in id
-/// order. Each pop finishes its walk before the next pop starts: production
+/// tender. `factuals` supplies processes and goods. `rng` draws the
+/// shopping order once, before any purchase, and then each seller. Each pop finishes its walk before the next pop starts: production
 /// inputs, basic desires, one day of basic savings, common desires, three
 /// days of basic savings, then one luxury level and its savings. The first
 /// finished luxury level saves five days and each later level adds the
@@ -2879,18 +2879,9 @@ pub(crate) fn buy_from_offers(
     if market.currencies.is_empty() {
         return ShopBook::default();
     }
+    // The day's rng shuffles the shopping order, so no pop goes first every day.
     let mut order: Vec<usize> = (0..pops.len()).collect();
-    let wealth: Vec<f64> = pops
-        .iter()
-        .map(|pop| pop.wealth_per_household(Some(market)))
-        .collect();
-    // The wealthiest household shops first. The same wealth shops in id order.
-    order.sort_by(|&left, &right| {
-        wealth[right]
-            .partial_cmp(&wealth[left])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(pops[left].id.cmp(&pops[right].id))
-    });
+    order.shuffle(rng);
     let mut none: [Firm; 0] = [];
     let mut ctx = ShopCtx {
         market,
@@ -9611,23 +9602,30 @@ mod buy_should {
     }
 
     #[test]
-    fn the_wealthier_pop_buys_first() {
-        // One loaf is offered. The pop holding jewelry is wealthier and takes it.
+    fn the_rng_draws_which_pop_buys_first() {
+        // One loaf is offered to two pops that each want it. The seed picks who shops first.
+        // Both pops win under some seed, and one seed always picks the same pop.
         let factuals = world(&[]);
         let market = market();
-        let mut poor = with_grain(1, 5.0);
-        poor.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
-        let mut rich = with_grain(2, 1.0);
-        rich.property.insert(6, PopPRow::new(10.0));
-        rich.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
-        let mut seller = Pop::new(3);
-        seller.property.insert(BREAD, PopPRow::new(1.0));
-        let mut pops = [poor, rich, seller];
-        let mut offers = vec![offer(3, BREAD, 1.0)];
-        shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[1], BREAD), 1.0);
-        near(qty(&pops[0], BREAD), 0.0);
-        near(offers[0].amount, 0.0);
+        let winner = |seed: u64| {
+            let mut first = with_grain(1, 5.0);
+            first.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
+            let mut second = with_grain(2, 5.0);
+            second.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
+            let mut seller = Pop::new(3);
+            seller.property.insert(BREAD, PopPRow::new(1.0));
+            let mut pops = [first, second, seller];
+            let mut offers = vec![offer(3, BREAD, 1.0)];
+            let mut rng = StdRng::seed_from_u64(seed);
+            buy_from_offers(&mut pops, &mut [], &market, &factuals, &mut offers, &mut rng);
+            near(qty(&pops[0], BREAD) + qty(&pops[1], BREAD), 1.0);
+            if qty(&pops[0], BREAD) > 0.5 { 1 } else { 2 }
+        };
+        let winners: Vec<u8> = (0..32).map(winner).collect();
+        assert!(winners.contains(&1) && winners.contains(&2), "{winners:?}");
+        for seed in 0..32 {
+            assert_eq!(winner(seed), winners[seed as usize]);
+        }
     }
 
     #[test]
