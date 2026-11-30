@@ -275,6 +275,15 @@ pub const OWNER_WAGE_MARGIN_DAYS: u32 = 30;
 /// Share of a firm's daily profit paid to its owners as a dividend.
 pub const OWNER_PROFIT_SHARE: f64 = 0.10;
 
+/// Days of a firm's recent running cost, inputs and owner wage, it keeps back before paying out its excess coin.
+pub const DIVIDEND_BUFFER_DAYS: f64 = 20.0;
+
+/// Share of a firm's coin above its buffer paid to its owners as a dividend each day.
+pub const DIVIDEND_EXCESS_SHARE: f64 = 0.5;
+
+/// Days of running cost a firm averages to size its dividend buffer.
+pub const DIVIDEND_COST_DAYS: u32 = 30;
+
 /// Share of a firm's held output stock it offers each day, on top of the last day's output.
 pub const FIRM_STOCK_OFFER_SHARE: f64 = 0.10;
 
@@ -893,6 +902,24 @@ pub struct FirmConfig {
     ///
     /// The default is [`OWNER_PROFIT_SHARE`].
     pub owner_profit_share: f64,
+    /// Days of running cost a firm keeps back as a buffer before it pays
+    /// out excess coin. The running cost is the average of its last
+    /// `dividend_cost_days` days of input cost and owner wage. Must be
+    /// `>= 0`.
+    ///
+    /// The default is [`DIVIDEND_BUFFER_DAYS`].
+    pub dividend_buffer_days: f64,
+    /// Share of the coin above the buffer a firm pays its owners as a
+    /// dividend each day, after the wage and the profit dividend. Must be
+    /// from 0 to 1. 0 pays no excess.
+    ///
+    /// The default is [`DIVIDEND_EXCESS_SHARE`].
+    pub dividend_excess_share: f64,
+    /// Days of input cost and owner wage a firm averages for its running
+    /// cost. 0 pays no excess.
+    ///
+    /// The default is [`DIVIDEND_COST_DAYS`].
+    pub dividend_cost_days: u32,
     /// Share of held output stock offered each day. Must be from 0 to 1.
     ///
     /// The default is [`FIRM_STOCK_OFFER_SHARE`].
@@ -967,7 +994,8 @@ impl Default for FirmConfig {
     /// # Default
     ///
     /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_WAGE_MARGIN_DAYS`] is 30,
-    /// [`OWNER_PROFIT_SHARE`] is 0.10,
+    /// [`OWNER_PROFIT_SHARE`] is 0.10, [`DIVIDEND_BUFFER_DAYS`] is 20,
+    /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
     /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
@@ -981,6 +1009,9 @@ impl Default for FirmConfig {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
             owner_wage_margin_days: OWNER_WAGE_MARGIN_DAYS,
             owner_profit_share: OWNER_PROFIT_SHARE,
+            dividend_buffer_days: DIVIDEND_BUFFER_DAYS,
+            dividend_excess_share: DIVIDEND_EXCESS_SHARE,
+            dividend_cost_days: DIVIDEND_COST_DAYS,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,
             demand_headroom: FIRM_DEMAND_HEADROOM,
@@ -1001,9 +1032,10 @@ impl Default for FirmConfig {
 impl FirmConfig {
     /// # Validate
     ///
-    /// Appends a problem when `owner_wage_basic_days` is not finite or is
-    /// below 0, when `owner_profit_share` or `stock_offer_share` is outside
-    /// 0 to 1,
+    /// Appends a problem when `owner_wage_basic_days` or
+    /// `dividend_buffer_days` is not finite or is below 0, when
+    /// `owner_profit_share`, `dividend_excess_share` or `stock_offer_share`
+    /// is outside 0 to 1,
     /// when `demand_window_days` or `unsold_stock_days` is not finite or
     /// below 1, or when
     /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
@@ -1018,6 +1050,8 @@ impl FirmConfig {
             0.0,
         );
         unit_share(problems, "firm.owner_profit_share", self.owner_profit_share);
+        at_least(problems, "firm.dividend_buffer_days", self.dividend_buffer_days, 0.0);
+        unit_share(problems, "firm.dividend_excess_share", self.dividend_excess_share);
         unit_share(problems, "firm.stock_offer_share", self.stock_offer_share);
         at_least(problems, "firm.demand_window_days", self.demand_window_days, 1.0);
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
@@ -1178,6 +1212,16 @@ mod config_should {
         let msg = message(cfg);
         assert!(msg.contains("firm.owner_wage_basic_days"), "{msg}");
         assert!(msg.contains("must be >= 0"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.dividend_buffer_days = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.dividend_buffer_days"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.dividend_excess_share = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.dividend_excess_share"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.firm.owner_profit_share = 1.5;

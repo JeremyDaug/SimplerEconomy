@@ -1788,6 +1788,7 @@ mod closed_market_should {
         state.factuals.config.pop.subsistence_anchor = 1e12;
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        state.factuals.config.firm.dividend_excess_share = 0.0;
         for id in [2, 3] {
             state.actors.pop_mut(id).property.remove(&DUCKATS);
         }
