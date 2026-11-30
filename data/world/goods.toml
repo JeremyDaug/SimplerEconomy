@@ -361,13 +361,13 @@ decay_rate = 0.03
 tags = ["restricted", "immobile"]
 
 # A minted coin, the Duckat. make duckats is process 45. One coin takes 16 time.
-# Coin does not decay for now, since little is minted to replace it.
+# Coin decays by one millionth a day, since little is minted to replace it.
 [[goods]]
 id = 45
 name = "duckats"
 mass = 1.0
 volume = 0.00001
-decay_rate = 0.0
+decay_rate = 0.000001
 tags = ["money"]
 
 # A haul service. make cargo is process 46. One unit covers 4 time of transport.
