@@ -33,12 +33,13 @@
 # Every other labor takes 1 time and yields 0.5 labor, like those two, and
 # may draw a skill, 2 per run, which triples the labor the same way.
 # Picker labor draws farming, spinner and weaver labor clothworking,
-# craftsman labor woodworking, kitchen and baker labor baking, and brewer
-# labor brewing. Each firm hires a labor of its own trade, so the firms
-# spread over nine labor goods: farmhand for Agribusiness, picker for the
-# Cotton Farm, spinner for the Thread Mill, weaver for the Fabric Mill,
-# millhand for the Clothes Mill, craftsman for the Tool Shop, kitchen for
-# the Granary, baker for the Bakery, and brewer for the Brewery.
+# craftsman and joiner labor woodworking, kitchen and baker labor baking,
+# and brewer labor brewing. Each firm hires a labor of its own trade, so
+# the firms spread over ten labor goods: farmhand for Agribusiness, picker
+# for the Cotton Farm, spinner for the Thread Mill, weaver for the Fabric
+# Mill, millhand for the Clothes Mill, craftsman for the Tool Shop, kitchen
+# for the Granary, baker for the Bakery, brewer for the Brewery, and joiner
+# for the Joinery.
 #
 # The Tool Shop is industrial. It spends 50 craftsman labor and 2 wood, with
 # one wood tool used and returned, and yields 4 wood tools. Every firm
@@ -56,6 +57,11 @@
 # time for. The Brewery spends 8 brewer labor, 10 grain and 10 water,
 # with one wood tool used and returned, and yields 80 beer, which make beer
 # needs 30 time for.
+#
+# The Joinery is industrial. It spends 16 joiner labor and 4 wood, with one
+# wood tool used and returned, and yields 4 furniture. No pop makes
+# furniture, so pops buy all of their furnishing from the Joinery, and its
+# labor is the only way a pop's time turns into furniture.
 #
 # The Landowner rents out its land. Rent land holds one land, used and
 # returned, and yields one land use, so the land stays with the firm and
@@ -309,6 +315,32 @@ inputs = [
 outputs = [
     { good = 57, amount = 0.5 },
     { good = 38, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 66
+name = "joiner labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 33, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 2.2 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 58, amount = 0.5 },
+    { good = 33, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 67
+name = "joinery"
+tags = ["industrial"]
+inputs = [
+    { good = 58, amount = 16.0 },
+    { good = 7, amount = 4.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 59, amount = 4.0 },
 ]
 
 [[processes]]

@@ -119,6 +119,20 @@ scalar = "household"
 good = "hardtack"
 efficiency = 1
 
+# Common. Furniture is kept. Only the Joinery makes it, so pops buy all of
+# their furnishing from a firm.
+
+[[desires]]
+id = 12
+name = "furnishing"
+decay = 1
+scalar = "household"
+
+[[desires.goods]]
+good = "furniture"
+efficiency = 1
+type = "use"
+
 # Luxury. Storage and tools are kept. Trinkets are used up.
 # Huts and cabins satisfy more of storage than pots and buckets.
 # Each trinket satisfies the same, and each tool satisfies the same.

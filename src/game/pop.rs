@@ -138,6 +138,12 @@ pub struct Pop {
     /// clears it once the line sells well or its output runs short on the
     /// market. A held line does not step up.
     pub craft_held: [bool; 2],
+    /// Share of what each job line made that sold, averaged over its recent
+    /// days. `None` until the line has made something.
+    ///
+    /// Index matches [`Job::lines`]. [`Self::planning`] keeps it, and
+    /// [`Self::line_per_time`] reads it.
+    pub sell_through: [Option<f64>; 2],
     /// Days before this pop may split off another labor pop.
     ///
     /// [`crate::playstate::PlayState::advance_turn`] sets it after a split
@@ -283,6 +289,7 @@ impl Pop {
             offer_records: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
+            sell_through: [None; 2],
             labor_split_wait: 0,
             craft_idle_days: 0,
             craft_books: Vec::new(),
@@ -487,11 +494,12 @@ impl Pop {
     /// pops rescale their desires and plans to their new people through
     /// [`Self::rescale`]. The new pop holds none of the goods except its
     /// share, households over the old count, of each currency in
-    /// `currencies`, which moves from this pop. Its job, plans, windows,
-    /// offer records and stored effects start empty. A population cap is
-    /// split by the same share. `households` must be above 0 and leave this
-    /// pop at least one. Returns the new pop.
-    pub fn split_off(&mut self, id: usize, households: f64, currencies: &[usize]) -> Pop {
+    /// `currencies` and of each skill in `skills`, which moves from this
+    /// pop, so the households take their skill with them. Its job, plans,
+    /// windows, sell-through, offer records and stored effects start empty.
+    /// A population cap is split by the same share. `households` must be
+    /// above 0 and leave this pop at least one. Returns the new pop.
+    pub fn split_off(&mut self, id: usize, households: f64, currencies: &[usize], skills: &[usize]) -> Pop {
         let count = self.demographics.household.count;
         debug_assert!(households > 0.0 && count - households >= 1.0);
         let share = households / count;
@@ -507,10 +515,12 @@ impl Pop {
         new.property = HashMap::new();
         new.savings = HashMap::new();
         new.effective_savings = 0.0;
-        for &coin in currencies {
-            let moved = share * self.holding(coin);
-            self.pay_out(coin, moved);
-            new.receive_payment(coin, moved);
+        for &good in currencies.iter().chain(skills) {
+            let moved = share * self.holding(good);
+            if moved > 0.0 {
+                self.pay_out(good, moved);
+                new.receive_payment(good, moved);
+            }
         }
         new.job = Job::none();
         new.craft_idle_days = 0;
@@ -520,6 +530,7 @@ impl Pop {
         new.line_votes = [PlanVotes::default(); 2];
         new.craft_window = [Vec::new(), Vec::new()];
         new.craft_held = [false; 2];
+        new.sell_through = [None; 2];
         new.offer_records = HashMap::new();
         new.stored_effects = Vec::new();
         if let Some(cap) = self.population_cap.as_mut() {
@@ -2084,11 +2095,16 @@ impl Pop {
     /// `pop.switch_share` of the other line's, when that line is not held and
     /// subsistence did not bar it, steps down one whole step, down to
     /// `craft_min_steps` in a pop that holds a firm share, and the other
-    /// steps up one. A line whose output is short on `market` takes that
-    /// step from a line paying up to `1 / pop.switch_share` times its profit.
-    /// A line whose profit per time is under `pop.switch_share` of
-    /// [`Self::subsistence_per_time`], and whose output is not short, steps
-    /// down one whole step, down to `craft_min_steps` in a pop that holds a
+    /// steps up one. The two lines compare profit per time at what they
+    /// sell, [`Self::line_per_time`], so a craft whose output isn't selling
+    /// is weighed at its real income. Each line that made something first
+    /// adds the day to its [`Self::sell_through`], weighing the day at
+    /// `pop.craft_sales_weight`. A line whose output is short on `market`
+    /// takes that step from a line paying up to `1 / pop.switch_share`
+    /// times its profit. A line whose profit per time is under
+    /// `pop.switch_share` of [`Self::marginal_subsistence_per_time`], what
+    /// the next step of subsistence would make, and whose output is not
+    /// short, steps down one whole step, down to `craft_min_steps` in a pop that holds a
     /// firm share, and the time goes to subsistence. Decreases run first. Holds shrink again when they and the lines
     /// ask for more than the grant, and the lines stay on their steps.
     /// Subsistence takes the time left, except in a pop that holds a firm
@@ -2125,7 +2141,7 @@ impl Pop {
             self.held_transport_time *= scale;
             spare = budget;
         }
-        let bar = self.subsistence_per_time(factuals, market);
+        let bar = self.marginal_subsistence_per_time(factuals, market);
         // The grant is this many whole steps. An increase cannot pass it.
         let cap = (1.0 / step_share).round() as i32;
         // A pop with no subsistence keeps some craft work through a sales cut.
@@ -2154,6 +2170,12 @@ impl Pop {
             // Money is not sold. Making it is the income.
             if output.is_some_and(|output| factuals.is_money(output.good)) {
                 sold = made;
+            }
+            if made > 0.0 {
+                let weight = factuals.config.pop.craft_sales_weight;
+                let today = (sold / made).min(1.0);
+                let through = &mut self.sell_through[index];
+                *through = Some(through.map_or(today, |share| share + weight * (today - share)));
             }
             let (steps, mut direction, verdict) = judge_craft(
                 &mut self.craft_window[index],
@@ -2190,6 +2212,7 @@ impl Pop {
             planned.push(LinePlan {
                 index,
                 value: line_value(process, market).per_time,
+                earned: self.line_per_time(index, process, factuals, market),
                 open: !self.craft_held[index] && !votes.barred,
                 short,
                 steps,
@@ -2204,9 +2227,9 @@ impl Pop {
             for (better, worse) in [(0, 1), (1, 0)] {
                 let (best, rest) = (&planned[better], &planned[worse]);
                 // A short good is not far behind when it earns near the other line.
-                let ahead = rest.value < share * best.value
-                    || (best.short && best.value >= share * rest.value);
-                if best.open && best.value > 0.0 && ahead && rest.steps > craft_floor {
+                let ahead = rest.earned < share * best.earned
+                    || (best.short && best.earned >= share * rest.earned);
+                if best.open && best.earned > 0.0 && ahead && rest.steps > craft_floor {
                     if planned[better].direction <= 0 {
                         planned[better].direction = 1;
                         planned[better].size = 1;
@@ -2333,48 +2356,131 @@ impl Pop {
     ///
     /// `factuals` supplies the processes and `market` prices them. A pop
     /// with a labor line, a firm share on `market`, or no time grant has
-    /// none. The candidates are the [`Process::is_labor`] processes not in
-    /// `full` whose first output has traded on `market` at least
-    /// `pop.labor_trade_days` days in a row, so its price is a real one. The best is the highest
-    /// [`line_value`] per time at that price, and a lower process id breaks
-    /// a tie. It counts only when it pays more per time than
-    /// [`Self::subsistence_per_time`] and than every craft line the pop
-    /// runs. Returns that process id, or `None`.
+    /// none. The rival is the most the households' time earns where it is:
+    /// [`Self::marginal_subsistence_per_time`], or a craft line's
+    /// [`Self::line_per_time`] when that is more. The candidates are the
+    /// [`Process::is_labor`] processes not in `full` whose [`line_value`]
+    /// per time beats the rival and whose first output has traded on
+    /// `market` for enough days in a row that its price is a real one:
+    /// `pop.labor_trade_days` times the square of the rival over that pay,
+    /// rounded up, and at least `pop.labor_trade_min_days`. A rival of 0 or
+    /// less needs the fewest days. The best is the highest pay, and a lower
+    /// process id breaks a tie. Returns that process id, or `None`.
     pub fn labor_to_split_for(
         &self, factuals: &Factuals, market: &Market, full: &HashSet<usize>,
     ) -> Option<usize> {
         if market.holds_shares(self.id) || self.time_grant(factuals) == 0.0 {
             return None;
         }
-        let mut rival = self.subsistence_per_time(factuals, Some(market));
-        for line in &self.job.lines {
+        let mut rival = self.marginal_subsistence_per_time(factuals, Some(market));
+        for (index, line) in self.job.lines.iter().enumerate() {
             if let Some(process) = factuals.get_process(line.process) {
                 if process.is_labor() {
                     return None;
                 }
-                rival = rival.max(line_value(process, Some(market)).per_time);
+                rival = rival.max(self.line_per_time(index, process, factuals, Some(market)));
             }
         }
-        let days = factuals.config.pop.labor_trade_days;
+        let days = factuals.config.pop.labor_trade_days as f64;
+        let min_days = factuals.config.pop.labor_trade_min_days;
         let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
         ids.sort_unstable();
         let mut best: Option<(usize, f64)> = None;
         for id in ids {
             let process = &factuals.processes[&id];
+            if !process.is_labor() || full.contains(&id) {
+                continue;
+            }
+            let value = line_value(process, Some(market)).per_time;
+            if value <= rival {
+                continue;
+            }
+            // A larger gain needs fewer days of trade to trust.
+            let needed = if rival > 0.0 {
+                ((days * (rival / value).powi(2)).ceil() as u32).max(min_days)
+            } else {
+                min_days
+            };
             let traded = process
                 .outputs
                 .first()
                 .and_then(|output| market.goods.get(&output.good))
-                .is_some_and(|row| row.trade_days >= days);
-            if !process.is_labor() || !traded || full.contains(&id) {
-                continue;
-            }
-            let value = line_value(process, Some(market)).per_time;
-            if best.is_none_or(|(_, top)| value > top) {
+                .is_some_and(|row| row.trade_days >= needed);
+            if traded && best.is_none_or(|(_, top)| value > top) {
                 best = Some((id, value));
             }
         }
-        best.filter(|&(_, value)| value > rival).map(|(id, _)| id)
+        best.map(|(id, _)| id)
+    }
+
+    /// # Line Per Time
+    ///
+    /// Profit per unit of time of job line `index` running `process`, at
+    /// what it sells.
+    ///
+    /// `factuals` tells money apart and `market` prices the goods. The
+    /// value is [`line_value`], with the output of a line that is not labor
+    /// and does not make money counted at its [`Self::sell_through`], so a
+    /// craft whose output isn't selling is weighed at its real income. A
+    /// line with no sell-through yet, or whose output is short on `market`,
+    /// counts all its output, since what it makes would sell. Returns the
+    /// output less the cost, over the process's time, or 0 when it needs no
+    /// time.
+    pub fn line_per_time(
+        &self, index: usize, process: &Process, factuals: &Factuals, market: Option<&Market>,
+    ) -> f64 {
+        let value = line_value(process, market);
+        let money = process.outputs.first().is_some_and(|output| factuals.is_money(output.good));
+        if process.is_labor() || money {
+            return value.per_time;
+        }
+        let time = process.required_time();
+        if time == 0.0 {
+            return 0.0;
+        }
+        let short = process
+            .outputs
+            .first()
+            .and_then(|output| market?.goods.get(&output.good))
+            .is_some_and(|row| row.short_days > 0);
+        let share = if short { 1.0 } else { self.sell_through.get(index).copied().flatten().unwrap_or(1.0) };
+        (value.output * share - value.cost) / time
+    }
+
+    /// # Marginal Subsistence Per Time
+    ///
+    /// Value per unit of time of the next step of subsistence.
+    ///
+    /// Like [`Self::subsistence_per_time`], but each desire's goods are
+    /// scaled by its [`subsistence_idle`] share, so goods the pop already
+    /// holds enough of add nothing, and the next step is worth only what it
+    /// still makes. A grant of 0 returns 0. Returns that value divided by
+    /// the anchor share of the grant.
+    pub fn marginal_subsistence_per_time(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        let budget = self.time_grant(factuals);
+        if budget == 0.0 {
+            return 0.0;
+        }
+        let anchor = factuals.config.pop.subsistence_anchor;
+        let common_share = factuals.config.pop.subsistence_common_share;
+        let mut value = 0.0;
+        for (tier, desires) in self.desires.iter().enumerate() {
+            let cover = subsistence_cover(tier, anchor, anchor, common_share);
+            if cover == 0.0 {
+                continue;
+            }
+            for desire in desires {
+                if desire.amount == 0.0 {
+                    continue;
+                }
+                let share = subsistence_idle(self, factuals, desire);
+                for (good, amount) in subsistence_batch(factuals, desire, cover * share) {
+                    value += amount * market_price(market, good);
+                }
+            }
+        }
+        debug_assert!(value.is_finite() && value >= 0.0);
+        value / (anchor * budget)
     }
 
     /// # Subsistence Per Time
@@ -5153,6 +5259,8 @@ struct LinePlan {
     index: usize,
     /// Profit per time of the line's recipe, see [`line_value`].
     value: f64,
+    /// Profit per time at what the line sells, see [`Pop::line_per_time`].
+    earned: f64,
     /// Whether the line may take more time: it is not held and subsistence did not bar it.
     open: bool,
     /// Whether more of the line's output is sought than offered.
@@ -5244,8 +5352,9 @@ pub struct PlanVotes {
 /// line's target. `market` prices the goods and supplies salability.
 /// `factuals` supplies the default
 /// salability and the other lines' processes. `bar` is
-/// [`Pop::subsistence_per_time`]. The votes are profit, salability, existing
-/// demand, luck, decay, price durability, living, and idle job shares.
+/// [`Pop::marginal_subsistence_per_time`]. The votes are profit,
+/// salability, existing demand, luck, decay, price durability, living,
+/// and idle job shares.
 /// Demand is [`offer_demand`]. Luck is [`sell_luck`], and a finish under
 /// [`PLAN_RUN_NEAR`] of the ask votes to contract. That line does not
 /// expand. Living is [`living_vote`]. Each vote is +1, -1,
@@ -6156,6 +6265,20 @@ mod run_subsistence_should {
         // Common has no stock, so the full rate of time is still spent.
         near(quantity(&pop, 4), 4.0);
         near(quantity(&pop, TIME), 10.0 * (1.0 - SUBSISTENCE_ANCHOR));
+    }
+
+    #[test]
+    fn value_the_next_step_of_subsistence_at_what_it_still_makes() {
+        // With no stock the next step makes the whole pass: basic 6 of
+        // good 1 and 3 of good 2, and common 4 of good 4, all at price 1.
+        let mut pop = stocked();
+        let factuals = world();
+        let full = pop.subsistence_per_time(&factuals, None);
+        near(pop.marginal_subsistence_per_time(&factuals, None), full);
+        // Half the stock days of basic leave half its goods, 4.5, beside
+        // common's 4.
+        pop.property.insert(1, PopPRow::new(30.0));
+        near(pop.marginal_subsistence_per_time(&factuals, None), full * 8.5 / 13.0);
     }
 
     #[test]
@@ -8693,6 +8816,7 @@ mod planning_should {
     fn split_for_the_best_paying_labor_that_has_traded_long_enough() {
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0), (6, 0.0), (7, 0.0)]);
         factuals.config.pop.labor_trade_days = 3;
+        factuals.config.pop.labor_trade_min_days = 3;
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
         // Labor 2 pays 6 an hour and labor 3 pays 5. Labor 4 pays 9, but its
         // good has traded only 2 days in a row.
@@ -8719,8 +8843,52 @@ mod planning_should {
         factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 4.0;
         assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::from([2])), Some(3));
         // Nor is labor whose good has not traded long enough.
-        factuals.config.pop.labor_trade_days = 4;
+        factuals.config.pop.labor_trade_min_days = 4;
         assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        // Labor 4 pays more than twice the craft's 4, so it needs 3 times
+        // (4 / 9) squared, rounded up, one day. Its 2 days are enough.
+        factuals.config.pop.labor_trade_min_days = 1;
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(4));
+    }
+
+    #[test]
+    fn weigh_a_craft_at_what_it_sold_unless_its_good_is_short() {
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0)]);
+        let craft = process(1, vec![input(TIME, 1.0)], 1, 4.0);
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 6.0);
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(1, craft.clone());
+        let mut market = band(&[1, 5]);
+        let mut pop = worker();
+        let full = super::line_value(&craft, Some(&market));
+        // With no sales yet the craft counts all its output.
+        near(pop.line_per_time(0, &craft, &factuals, Some(&market)), full.per_time);
+        // Selling half of it counts half the output against the whole cost.
+        pop.sell_through[0] = Some(0.5);
+        let time = craft.required_time();
+        near(pop.line_per_time(0, &craft, &factuals, Some(&market)), (full.output * 0.5 - full.cost) / time);
+        // Labor is paid at its price.
+        pop.sell_through[1] = Some(0.5);
+        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), super::line_value(&labor, Some(&market)).per_time);
+        // A short good would sell, so all of it counts.
+        market.goods.get_mut(&1).unwrap().short_days = 1;
+        near(pop.line_per_time(0, &craft, &factuals, Some(&market)), full.per_time);
+    }
+
+    #[test]
+    fn take_the_households_share_of_skill_and_money_into_a_split() {
+        let mut pop = worker();
+        pop.demographics.household.count = 10.0;
+        pop.property.insert(5, PopPRow::new(100.0));
+        pop.property.insert(9, PopPRow::new(10.0));
+        pop.property.insert(1, PopPRow::new(50.0));
+        let new = pop.split_off(2, 2.0, &[5], &[9]);
+        near(new.holding(5), 20.0);
+        near(new.holding(9), 2.0);
+        near(new.holding(1), 0.0);
+        near(pop.holding(5), 80.0);
+        near(pop.holding(9), 8.0);
+        near(pop.holding(1), 50.0);
     }
 
     #[test]
