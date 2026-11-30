@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rand::seq::SliceRandom;
 use rand::RngCore;
 
 use crate::game::actor::Actor;
@@ -699,9 +700,10 @@ impl Market {
     /// Prices move in record keeping, after the rest of the day.
     ///
     /// `factuals` supplies the world. `pops` and `firms` are the members
-    /// handed to this market. Firms shop in the order given, through
-    /// [`Firm::market_day`]. Pops shop through [`buy_from_offers`],
-    /// wealthiest household first. `rng` picks the sellers.
+    /// handed to this market. Firms shop in an order `rng` shuffles each
+    /// day, through [`Firm::market_day`]. Pops then shop through
+    /// [`buy_from_offers`], also in a shuffled order. `rng` picks the
+    /// sellers too.
     /// Offers, bids, completed exchanges, and currency paid, owner pay
     /// included, are written after the shops.
     pub fn market_day(
@@ -742,12 +744,14 @@ impl Market {
         }
         // The book is the offers as posted. Later takes reduce what is left.
         let offered = posted_offers(&offers);
-        // Firms shop in the order they were handed in.
+        // Firms shop in an order drawn from the day's rng, so no id goes first every day.
         let mut book = ShopBook::default();
         for (good, units) in owner_paid {
             book.note_paid(good, units);
         }
-        for index in 0..firms.len() {
+        let mut firm_order: Vec<usize> = (0..firms.len()).collect();
+        firm_order.shuffle(rng);
+        for index in firm_order {
             let (before, rest) = firms.split_at_mut(index);
             let (firm, after) = rest.split_first_mut().expect("firm index is in range");
             book.absorb(firm.market_day(self, factuals, &mut offers, pops, before, after, rng));
