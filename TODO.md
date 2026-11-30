@@ -36,5 +36,7 @@ The V1 build order from [Design_V1_Market_Game.md](Design_V1_Market_Game.md) (Bu
 - [ ] Subsistence time limiter: a cap on how much of a pop's time subsistence can take.
 - [ ] Three levels of good complexity, each made from the level below.
 - [ ] Tech rating: how advanced a process or good is, gating what can be made.
+- [ ] In-kind payment: pay with any good instead of coin, at twice its AMV in goods.
+- [ ] Land types, such as fields, forests, and buildings and workshops, each with its own upkeep and the processes that need it.
 
 Open questions that a step needs are listed in the design doc's Open Questions (Summary). Answer or adopt the proposal before that step starts.
