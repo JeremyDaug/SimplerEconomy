@@ -64,8 +64,12 @@
 # labor is the only way a pop's time turns into furniture.
 #
 # The Landowner rents out its land. Rent land holds one land, used and
-# returned, and yields one land use, so the land stays with the firm and
-# only its use is sold.
+# returned, so the land stays with the firm and only its use is sold.
+# Unkept land yields a quarter of a land use. Upkeep, half a farmhand
+# labor for the land's day, adds three quarters, bringing it to one land
+# use. Improvement, four times that work in craftsman labor, two craftsman
+# labor, adds one more, so kept and improved land yields two. Both are
+# optional, so unkept land still rents and is never lost.
 
 [[processes]]
 id = 47
@@ -348,7 +352,9 @@ id = 68
 name = "rent land"
 inputs = [
     { good = 60, amount = 1.0, type = "capital" },
+    { good = 47, amount = 0.5, optional = true, optional_effects = [{ output = 3.0 }] },
+    { good = 51, amount = 2.0, optional = true, optional_effects = [{ output = 4.0 }] },
 ]
 outputs = [
-    { good = 61, amount = 1.0 },
+    { good = 61, amount = 0.25 },
 ]

@@ -10,7 +10,7 @@ use crate::game::pop::{
     affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value, purchase_cost,
     shop_firm, Pop, SellOffer, ShopBook,
 };
-use crate::game::process::{fit_removal, InputType, Process, ProcessResult};
+use crate::game::process::{fit_removal, InputEffect, InputType, Process, ProcessResult};
 use crate::game::actor::Actor;
 
 /// The day's money, in abstract value.
@@ -920,9 +920,11 @@ impl Firm {
     /// is raised to it, so the firm keeps working. The held stock comes off each line's demand spread over
     /// `firm.unsold_stock_days`. A line whose process needs only capital,
     /// such as land rented out, costs nothing more to run, so it skips all
-    /// of that and its target is [`Self::capital_runs`], held to
-    /// `firm.rent_offer_share` of what was sought of its first output on
-    /// `market` when that is above 0 and some was sought.
+    /// of that and its target is [`Self::capital_runs`], held to the runs
+    /// that make `firm.rent_offer_share` of what was sought of its first
+    /// output on `market`, at what a run with its listed optional inputs
+    /// makes, see [`Self::planned_per_run`], when that share is above 0 and
+    /// some was sought.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -971,7 +973,7 @@ impl Firm {
                     .and_then(|(market, output)| market.goods.get(&output.good))
                     .map_or(0.0, |row| row.sought);
                 if share > 0.0 && sought > 0.0 {
-                    let made = process.outputs.first().map_or(1.0, |output| output.amount);
+                    let made = self.planned_per_run(at, process, market);
                     runs = runs.min(share * sought / made);
                 }
                 self.production_line[at].target = Some(runs);
@@ -1018,6 +1020,41 @@ impl Firm {
         if let (false, Some(&first)) = (working, open.first()) {
             self.production_line[first].target = Some(floor);
         }
+    }
+
+    /// # Planned Per Run
+    ///
+    /// Units of its first output one run of line `at`, running `process`,
+    /// makes with the optional inputs the line lists.
+    ///
+    /// Each listed optional of `process` that keeps its value at `market`
+    /// prices, see [`optional_keeps_value`], adds its
+    /// [`InputEffect::Output`] share to the recipe's amount, as a run that
+    /// gets them all would. A fixed output takes no share. The firm may not
+    /// buy them all, so it can make less than this, but not more. Returns
+    /// that, or 1 for a process with no output.
+    fn planned_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
+        let Some(output) = process.outputs.first() else {
+            return 1.0;
+        };
+        if output.fixed {
+            return output.amount;
+        }
+        let mut mult = 1.0;
+        for good in &self.production_line[at].inputs {
+            let Some(input) = process.inputs.iter().find(|input| input.good == *good && input.is_optional()) else {
+                continue;
+            };
+            if !optional_keeps_value(process, input, market) {
+                continue;
+            }
+            for effect in input.optional_effects().into_iter().flatten() {
+                if let InputEffect::Output(share) = effect {
+                    mult += share;
+                }
+            }
+        }
+        output.amount * mult
     }
 
     /// # Capital Runs
@@ -2199,6 +2236,40 @@ mod plan_should {
         near(firm.production_line[0].target.unwrap(), 3.5);
         let (mill, factuals) = workshop(2.0, 1.0, Some(4.0));
         assert_eq!(mill.capital_runs(&factuals.processes[&1]), None);
+    }
+
+    #[test]
+    fn plan_land_runs_at_what_kept_land_yields() {
+        // Unkept land yields 0.25, and upkeep listed on the line adds 3
+        // shares, so a kept run yields 1. Buyers sought 5, so 5 of the 7
+        // land run, not the 20 unkept runs 5 would take.
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent land", 0)
+                .with_input(ProcessInput::new(OTHER, 1.0, true, InputType::Capital, false))
+                .with_input(
+                    ProcessInput::new(INPUT, 0.5, true, InputType::Destroyed, true)
+                        .with_optional(crate::game::process::InputEffect::Output(3.0)),
+                )
+                .with_output(ProcessOutput::new(OUTPUT, 0.25, false)),
+        );
+        let mut firm = Firm::new(1, "landowner".into());
+        firm.property
+            .insert(OTHER, FirmPRow::new().with_quantity(7.0));
+        firm.production_line.push(ProductionLine { inputs: vec![INPUT], ..line(Some(1.0)) });
+        let mut market = Market::new(1);
+        let mut row = MarketGood::new();
+        row.sought = 5.0;
+        market.goods.insert(OUTPUT, row);
+        market.set_amv(OUTPUT, 1.0);
+        market.set_amv(INPUT, 0.1);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 5.0);
+        // Upkeep that costs more than it adds is not counted.
+        market.set_amv(INPUT, 10.0);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 7.0);
     }
 
     #[test]

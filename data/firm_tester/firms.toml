@@ -268,6 +268,7 @@ owners = [41]
 [[firms.lines]]
 process = "rent land"
 target = 2000
+inputs = ["farmhand_labor", "craftsman_labor"]
 
 [[firms.stock]]
 good = "land"
