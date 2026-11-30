@@ -906,9 +906,10 @@ impl Firm {
     /// [`FirmBudget::input_cost`]. A later line starts from its own target.
     ///
     /// Each line is then held to demand, see [`Self::demand_target`]. A
-    /// line with no target takes the demand target. When the firm
-    /// [`Self::made_a_profit`] and its line's first output had more sought
-    /// than offered on `market`, the line is not held to demand, so it can
+    /// line with no target takes the demand target. When the line's first
+    /// output had more sought than offered on `market` and the firm
+    /// [`Self::made_a_profit`] or its runs paid at market value, see
+    /// [`Self::output_paid`], the line is not held to demand, so it can
     /// grow past its sales. When the firm did not make a profit and that
     /// output was not short, the line first gives up one iteration, down to
     /// [`FIRM_MIN_TARGET`], so a losing firm works back toward breaking
@@ -987,8 +988,9 @@ impl Firm {
                     .and_then(|output| market.goods.get(&output.good))
                     .is_some_and(|row| row.short_days > 0)
             });
-            // A profitable firm whose good buyers want more of plans past its sales.
-            let pulled = profitable && short;
+            // A profitable firm whose good buyers want more of plans past its
+            // sales. Short output sells, so today's runs at market value count.
+            let pulled = short && (profitable || self.output_paid());
             let demand = if pulled {
                 None
             } else {
@@ -1137,6 +1139,22 @@ impl Firm {
     pub(crate) fn made_a_profit(&self) -> bool {
         let budget = &self.budget;
         budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage
+            > 1e-9
+    }
+
+    /// # Output Paid
+    ///
+    /// Whether today's runs, at market value, paid for today's inputs, rot,
+    /// depreciation, and the owner wage.
+    ///
+    /// Like [`Self::made_a_profit`], with [`FirmBudget::output_value`] in
+    /// place of [`FirmBudget::sold_value`]. A run's output sells on a later
+    /// market day, so a firm that just stepped up sells yesterday's smaller
+    /// output against today's larger cost, and its sales alone would read as
+    /// a loss. Returns that check.
+    pub(crate) fn output_paid(&self) -> bool {
+        let budget = &self.budget;
+        budget.output_value - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage
             > 1e-9
     }
 
@@ -2037,6 +2055,16 @@ mod plan_should {
         firm.budget.wage = 1.0;
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[0].target.unwrap(), 2.2);
+
+        // Sales of 8 miss the inputs and wage of 11, but the day's runs are
+        // worth 14, so the short good still frees the line. Two marks hold 4.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
+        ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
+        firm.budget.wage = 1.0;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 4.0);
     }
 
     #[test]
