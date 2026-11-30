@@ -1,6 +1,7 @@
 //! The firm tester. `data/firm_tester` adds farmhand labor, agribusiness,
 //! millhand labor, the cotton farm, the thread mill, the fabric mill, the
-//! clothes mill, the tool shop, the granary, the bakery, and the brewery.
+//! clothes mill, the tool shop, the granary, the bakery, the brewery, and
+//! the joinery.
 //! Each firm hires a labor of its own trade. The grain pop and one other
 //! pop sell farmhand labor, which agribusiness hires. The clothes pop and
 //! one other pop sell millhand labor, which the clothes mill hires. The
@@ -10,13 +11,15 @@
 //! water pop kitchen labor to the granary, the bread pop baker labor to
 //! the bakery, and the beer pop brewer labor to the brewery. The cabins
 //! pop also sells spinner labor, the huts pop weaver labor, and the coal
-//! pop baker labor.
+//! pop baker labor. The wood pop and the buckets pop sell joiner labor to
+//! the joinery.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
 //! hardtack for the common provisions desire. Pop 38 owns the Bakery and
-//! pop 39 the Brewery, which compete with bread and beer subsistence. It
-//! runs the current turn.
+//! pop 39 the Brewery, which compete with bread and beer subsistence. Pop
+//! 40 owns the Joinery, the only maker of furniture for the common
+//! furnishing desire. It runs the current turn.
 //!
 //! Loads `data/world`, then `goods.toml`, `processes.toml`, `desires.toml`,
 //! `species.toml`, `cultures.toml`, `pops.toml`, `market.toml`, and

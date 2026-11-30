@@ -233,3 +233,28 @@ amount = 10
 [[firms.stock]]
 good = "duckats"
 amount = 1000
+
+[[firms]]
+id = 10
+name = "Joinery"
+owners = [40]
+
+[[firms.lines]]
+process = "joinery"
+
+# One wood tool, one joiner labor, and 4 wood cover one furniture run.
+[[firms.stock]]
+good = "wood_tools"
+amount = 1
+
+[[firms.stock]]
+good = "joiner_labor"
+amount = 1
+
+[[firms.stock]]
+good = "wood"
+amount = 4
+
+[[firms.stock]]
+good = "duckats"
+amount = 1000
