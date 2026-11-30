@@ -13,6 +13,11 @@
 #
 # Furniture is industrial too. Only the Joinery makes it, from wood. It is
 # kept and wears slowly.
+#
+# Land is finite: no process makes it, and it does not wear, so the
+# Landowner's 2000 units are all there is. Land use is a day of one unit's
+# use, rented from the Landowner on the open market. Subsistence needs it,
+# and it is gone by night, like labor.
 
 [[goods]]
 id = 47
@@ -106,3 +111,19 @@ mass = 3.0
 volume = 0.006
 decay_rate = 0.02
 tags = ["industrial"]
+
+[[goods]]
+id = 60
+name = "land"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["restricted", "immobile"]
+
+[[goods]]
+id = 61
+name = "land_use"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["land_use"]

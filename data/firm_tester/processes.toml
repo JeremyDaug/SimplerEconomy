@@ -62,6 +62,10 @@
 # wood tool used and returned, and yields 4 furniture. No pop makes
 # furniture, so pops buy all of their furnishing from the Joinery, and its
 # labor is the only way a pop's time turns into furniture.
+#
+# The Landowner rents out its land. Rent land holds one land, used and
+# returned, and yields one land use, so the land stays with the firm and
+# only its use is sold.
 
 [[processes]]
 id = 47
@@ -337,4 +341,14 @@ inputs = [
 ]
 outputs = [
     { good = 59, amount = 4.0 },
+]
+
+[[processes]]
+id = 68
+name = "rent land"
+inputs = [
+    { good = 60, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 61, amount = 1.0 },
 ]

@@ -162,6 +162,11 @@ pub struct Pop {
     /// most `pop.craft_loss_days` of them, and reads them to tell when the
     /// craft is dying.
     pub craft_books: Vec<(f64, f64)>,
+    /// Units of land use rented for the next subsistence.
+    ///
+    /// [`Self::consume`] moves the land use the pop holds here, and
+    /// [`Self::run_subsistence`] spends it.
+    pub land_rented: f64,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -288,6 +293,7 @@ impl Pop {
             labor_split_wait: 0,
             craft_idle_days: 0,
             craft_books: Vec::new(),
+            land_rented: 0.0,
         }
     }
 
@@ -357,11 +363,21 @@ impl Pop {
     /// of those shares among desires subsistence makes goods for, or the
     /// whole rate when it makes none. That time is removed from `quantity`
     /// and added to `spent`, and the rest is left idle. Each good made is
-    /// also counted in [`PopPRow::subsisted`]. A rate of 0 adds nothing and
+    /// also counted in [`PopPRow::subsisted`]. When
+    /// [`Factuals::land_use`] names a good and `pop.subsistence_land` is
+    /// above 0, the rate needs that much land per household, and
+    /// [`Self::land_rented`] covering only part of it cuts the rate to
+    /// that part. The rent is spent either way. A rate of 0 adds nothing and
     /// spends no time. Desire satisfaction is left unchanged.
     pub fn run_subsistence(&mut self, factuals: &Factuals) {
-        let rate = self.subsistence_rate;
+        let mut rate = self.subsistence_rate;
         debug_assert!(rate.is_finite() && rate >= 0.0);
+        let rented = std::mem::take(&mut self.land_rented);
+        let need = self.land_need(factuals, rate);
+        // Without the land it needs, subsistence covers only the land rented.
+        if need > 0.0 {
+            rate *= (rented / need).min(1.0);
+        }
         if rate == 0.0 {
             return;
         }
@@ -399,6 +415,20 @@ impl Pop {
                 row.subsisted += amount;
             }
         }
+    }
+
+    /// # Land Need
+    ///
+    /// Land use this pop rents to run subsistence at `rate`.
+    ///
+    /// `factuals` supplies `pop.subsistence_land` and the
+    /// [`Factuals::land_use`] good. The need is that setting times the
+    /// pop's households times `rate`. No land use good returns 0.
+    pub fn land_need(&self, factuals: &Factuals, rate: f64) -> f64 {
+        if factuals.land_use().is_none() {
+            return 0.0;
+        }
+        factuals.config.pop.subsistence_land * self.demographics.household.count * rate
     }
 
     /// # Add Made
@@ -495,6 +525,7 @@ impl Pop {
         new.job = Job::none();
         new.craft_idle_days = 0;
         new.craft_books = Vec::new();
+        new.land_rented = 0.0;
         new.subsistence_rate = 0.0;
         new.line_votes = [PlanVotes::default(); 2];
         new.craft_window = [Vec::new(), Vec::new()];
@@ -950,7 +981,8 @@ impl Pop {
     ///
     /// Each of `other`'s rows is added onto this pop's row for that good
     /// with [`PopPRow::absorb`]. Its currency savings and their value add
-    /// to this pop's. `other` is left holding nothing.
+    /// to this pop's, and so does its [`Self::land_rented`]. `other` is left
+    /// holding nothing.
     pub fn absorb_property(&mut self, other: &mut Pop) {
         debug_assert!(self.id != other.id);
         for (good, row) in std::mem::take(&mut other.property) {
@@ -961,6 +993,7 @@ impl Pop {
         }
         self.effective_savings += other.effective_savings;
         other.effective_savings = 0.0;
+        self.land_rented += std::mem::take(&mut other.land_rented);
     }
 
     /// # Store Desire Hold
@@ -1206,10 +1239,23 @@ impl Pop {
     /// `factuals` supplies the goods. The tiers are walked by
     /// [`Self::fill_tiers`], and each good taken goes through
     /// [`Self::take_for_desire`]. Effects other steps spend are then stored
-    /// by [`Self::record_desire_effects`].
+    /// by [`Self::record_desire_effects`]. Then the
+    /// [`Factuals::land_use`] good the pop holds is consumed and added to
+    /// [`Self::land_rented`], so it covers the next subsistence before it
+    /// rots.
     pub fn consume(&mut self, factuals: &Factuals) {
         self.fill_tiers(factuals, DesireFill::Take, None);
         self.record_desire_effects();
+        if let Some(row) = factuals.land_use().and_then(|land| self.property.get_mut(&land)) {
+            let rented = row.quantity;
+            if rented > 0.0 {
+                row.spend_aged_first(rented);
+                row.quantity = 0.0;
+                row.consumed += rented;
+                row.reserved = 0.0;
+                self.land_rented += rented;
+            }
+        }
     }
 
     /// # Record Desire Effects
@@ -2408,8 +2454,9 @@ impl Pop {
     /// Like [`Self::subsistence_per_time`], but each desire's goods are
     /// scaled by its [`subsistence_idle`] share, so goods the pop already
     /// holds enough of add nothing, and the next step is worth only what it
-    /// still makes. A grant of 0 returns 0. Returns that value divided by
-    /// the anchor share of the grant.
+    /// still makes, less the rent of the pass's [`Self::land_need`] at the
+    /// land use price, and at least 0. A grant of 0 returns 0. Returns that
+    /// value divided by the anchor share of the grant.
     pub fn marginal_subsistence_per_time(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
         let budget = self.time_grant(factuals);
         if budget == 0.0 {
@@ -2433,6 +2480,9 @@ impl Pop {
                 }
             }
         }
+        if let Some(land) = factuals.land_use() {
+            value = (value - self.land_need(factuals, anchor) * market_price(market, land)).max(0.0);
+        }
         debug_assert!(value.is_finite() && value >= 0.0);
         value / (anchor * budget)
     }
@@ -2445,7 +2495,9 @@ impl Pop {
     /// goods. A missing market prices every good at 1. The pass uses
     /// [`subsistence_cover`] with the rate set to the anchor, so the goods
     /// are the ones [`Pop::run_subsistence`] would add at that rate. The
-    /// time charged is the anchor share of [`Self::time_grant`]. A grant of
+    /// time charged is the anchor share of [`Self::time_grant`]. The value
+    /// is [`Self::subsistence_pass_value`], less the rent of the pass's
+    /// [`Self::land_need`] at the land use price, and at least 0. A grant of
     /// 0 returns 0, and so do no priced goods. Returns value divided by that
     /// time.
     pub fn subsistence_per_time(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
@@ -2454,9 +2506,42 @@ impl Pop {
             return 0.0;
         }
         let anchor = factuals.config.pop.subsistence_anchor;
-        let common_share = factuals.config.pop.subsistence_common_share;
         let time = anchor * budget;
         debug_assert!(time.is_finite() && time > 0.0);
+        let mut value = self.subsistence_pass_value(factuals, market);
+        if let Some(land) = factuals.land_use() {
+            value = (value - self.land_need(factuals, anchor) * market_price(market, land)).max(0.0);
+        }
+        debug_assert!(value.is_finite() && value >= 0.0);
+        value / time
+    }
+
+    /// # Subsistence Land Value
+    ///
+    /// What one unit of land use is worth to this pop's subsistence.
+    ///
+    /// [`Self::subsistence_pass_value`] over the [`Self::land_need`] of an
+    /// anchor pass. Returns that, or 0 when the pass needs no land.
+    pub fn subsistence_land_value(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        let need = self.land_need(factuals, factuals.config.pop.subsistence_anchor);
+        if need <= 0.0 {
+            return 0.0;
+        }
+        self.subsistence_pass_value(factuals, market) / need
+    }
+
+    /// # Subsistence Pass Value
+    ///
+    /// Value of the goods one anchor pass of subsistence makes.
+    ///
+    /// `factuals` supplies the goods and the anchor. `market` prices the
+    /// goods. A missing market prices every good at 1. The pass uses
+    /// [`subsistence_cover`] with the rate set to the anchor, so the goods
+    /// are the ones [`Pop::run_subsistence`] would add at that rate. Returns
+    /// that value.
+    pub fn subsistence_pass_value(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        let anchor = factuals.config.pop.subsistence_anchor;
+        let common_share = factuals.config.pop.subsistence_common_share;
         let mut value = 0.0;
         for (tier, desires) in self.desires.iter().enumerate() {
             let cover = subsistence_cover(tier, anchor, anchor, common_share);
@@ -2474,7 +2559,7 @@ impl Pop {
             }
         }
         debug_assert!(value.is_finite() && value >= 0.0);
-        value / time
+        value
     }
 
     /// # Day Savings
@@ -3666,15 +3751,33 @@ fn note_broke(pop: &mut Pop, walk: Walk) {
 ///
 /// Buys job inputs the plan still needs.
 ///
-/// Required inputs on every line are bought before any optional. Time is
-/// not bought. A listed optional is bought only when [`optional_keeps_value`]
-/// keeps it. A gap below one buy step is left, and the walk continues.
+/// The land [`Pop::land_need`] asks for at the pop's subsistence rate is
+/// rented first, while its price is at most
+/// [`Pop::subsistence_land_value`] and only as much as the purse covers at
+/// that price. Required inputs on every line are bought before any
+/// optional. Time is not bought. A listed optional is bought only when
+/// [`optional_keeps_value`] keeps it. A gap below one buy step is left, and the walk continues.
 /// Returns [`Walk::Broke`] when the purse or the haul cannot pay the next
 /// unit. Bids land in `ctx`.
 fn shop_inputs(
     pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
 ) -> Walk {
     let (market, factuals) = (ctx.market, ctx.factuals);
+    // Subsistence rents its land before any line buys, while the land pays its rent.
+    if let Some(land) = factuals.land_use() {
+        let pop = &pops[buyer_at];
+        let price = market.price(land);
+        let mut need = pop.land_need(factuals, pop.subsistence_rate);
+        if price > 0.0 {
+            need = need.min(purse_value(pop, market, factuals, land, None) / price);
+        }
+        if need > 0.0 && price <= pop.subsistence_land_value(factuals, Some(market)) {
+            let walk = buy_input(pops, buyer_at, claimed, ctx, land, need);
+            if walk.is_broke() {
+                return walk;
+            }
+        }
+    }
     let lines: Vec<(usize, Option<f64>, Vec<usize>)> = pops[buyer_at]
         .job
         .lines
@@ -6081,6 +6184,69 @@ mod run_subsistence_should {
         // Common is half of 8. Luxury does not add more of good 1.
         near(quantity(&pop, 4), 4.0);
         near(pop.desires[0][0].satisfaction, 0.0);
+    }
+
+    #[test]
+    fn half_the_land_it_needs_makes_half_the_goods() {
+        // Two households at the anchor rate need 1.5 land use. Rented 0.75
+        // runs subsistence at half the rate, and the rent is spent.
+        let mut factuals = world();
+        let mut land = plain_good(5, false);
+        land.tags.insert(GoodTag::LandUse);
+        factuals.goods.insert(5, land);
+        factuals.config.pop.subsistence_land = 1.0;
+        let mut pop = stocked();
+        pop.demographics.household.count = 2.0;
+        near(pop.land_need(&factuals, SUBSISTENCE_ANCHOR), 1.5);
+        pop.land_rented = 0.75;
+        pop.run_subsistence(&factuals);
+        near(pop.land_rented, 0.0);
+        near(quantity(&pop, TIME), 10.0 * (1.0 - SUBSISTENCE_ANCHOR * 0.5));
+        near(quantity(&pop, 1), 3.0);
+        near(quantity(&pop, 4), 2.0);
+        // Without a land use good, no land is needed.
+        factuals.goods.remove(&5);
+        near(pop.land_need(&factuals, SUBSISTENCE_ANCHOR), 0.0);
+    }
+
+    #[test]
+    fn consume_rents_the_land_use_it_holds_for_the_next_subsistence() {
+        let mut factuals = world();
+        let mut land = plain_good(5, false);
+        land.tags.insert(GoodTag::LandUse);
+        factuals.goods.insert(5, land);
+        let mut pop = stocked();
+        pop.property.insert(5, PopPRow::new(3.0));
+        pop.consume(&factuals);
+        near(pop.land_rented, 3.0);
+        near(quantity(&pop, 5), 0.0);
+        near(pop.property[&5].consumed, 3.0);
+    }
+
+    #[test]
+    fn rent_comes_off_subsistence_per_time() {
+        // The anchor pass makes 6 of good 1, 3 of good 2 and 4 of good 4,
+        // 13 at a price of 1, over 7.5 time. Two households rent 1.5 land
+        // use at 2, so 10 is left.
+        let mut factuals = world();
+        let mut land = plain_good(5, false);
+        land.tags.insert(GoodTag::LandUse);
+        factuals.goods.insert(5, land);
+        factuals.config.pop.subsistence_land = 1.0;
+        factuals.config.labor.time_per_labor = 1.0;
+        let mut market = Market::new(1);
+        for good in [1, 2, 4] {
+            market.set_amv(good, 1.0);
+        }
+        market.set_amv(5, 2.0);
+        let mut pop = stocked();
+        pop.demographics.household.count = 2.0;
+        let time = SUBSISTENCE_ANCHOR * pop.time_grant(&factuals);
+        near(pop.subsistence_pass_value(&factuals, Some(&market)), 13.0);
+        near(pop.subsistence_per_time(&factuals, Some(&market)), 10.0 / time);
+        near(pop.subsistence_land_value(&factuals, Some(&market)), 13.0 / 1.5);
+        // With no stock the next step makes the whole pass and pays the same rent.
+        near(pop.marginal_subsistence_per_time(&factuals, Some(&market)), 10.0 / time);
     }
 
     #[test]

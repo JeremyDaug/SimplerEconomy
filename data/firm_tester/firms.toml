@@ -258,3 +258,21 @@ amount = 4
 [[firms.stock]]
 good = "duckats"
 amount = 1000
+
+[[firms]]
+id = 11
+name = "Landowner"
+owners = [41]
+
+# All the land there is. Rent land starts at all of it.
+[[firms.lines]]
+process = "rent land"
+target = 2000
+
+[[firms.stock]]
+good = "land"
+amount = 2000
+
+[[firms.stock]]
+good = "duckats"
+amount = 1000

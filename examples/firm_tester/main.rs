@@ -19,7 +19,9 @@
 //! hardtack for the common provisions desire. Pop 38 owns the Bakery and
 //! pop 39 the Brewery, which compete with bread and beer subsistence. Pop
 //! 40 owns the Joinery, the only maker of furniture for the common
-//! furnishing desire. It runs the current turn.
+//! furnishing desire. Pop 41 owns the Landowner, which holds all the land
+//! and rents its use to the pops that need it for subsistence. It runs the
+//! current turn.
 //!
 //! Loads `data/world`, then `goods.toml`, `processes.toml`, `desires.toml`,
 //! `species.toml`, `cultures.toml`, `pops.toml`, `market.toml`, and

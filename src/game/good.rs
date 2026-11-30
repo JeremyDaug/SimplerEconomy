@@ -148,6 +148,13 @@ impl Good {
         self.tags.contains(&GoodTag::Industrial)
     }
 
+    /// # Is Land Use
+    ///
+    /// True when this good is tagged [`GoodTag::LandUse`].
+    pub fn is_land_use(&self) -> bool {
+        self.tags.contains(&GoodTag::LandUse)
+    }
+
     /// # Is Money
     ///
     /// True when this good is tagged [`GoodTag::Money`].
@@ -261,6 +268,9 @@ pub enum GoodTag {
     Skill,
     /// An industrial good. Capital-intensive, and not made by subsistence.
     Industrial,
+    /// A day's use of land, rented from the land's owner. Subsistence needs
+    /// it, see [`crate::game::config::PopConfig::subsistence_land`].
+    LandUse,
     /// A good capable of being used as a money. Allows trade and division down to
     /// 1 / 1000th of a unit.
     Money,
@@ -331,6 +341,7 @@ impl PartialEq for GoodTag {
             | (Self::Untradeable, Self::Untradeable)
             | (Self::Skill, Self::Skill)
             | (Self::Industrial, Self::Industrial)
+            | (Self::LandUse, Self::LandUse)
             | (Self::Money, Self::Money) => true,
             (Self::Token(a), Self::Token(b)) => a == b,
             (Self::Credit(a), Self::Credit(b)) => a == b,

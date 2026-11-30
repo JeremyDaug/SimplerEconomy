@@ -98,6 +98,9 @@ pub const SUBSISTENCE_COMMON_SHARE: f64 = 0.5;
 /// Days of a desire's need held in stock at which subsistence stops making goods for it.
 pub const SUBSISTENCE_STOCK_DAYS: f64 = 5.0;
 
+/// Land use one household rents for a whole day of subsistence. 0 needs none.
+pub const SUBSISTENCE_LAND: f64 = 0.0;
+
 /// Divisor for a desire's implicit minimum and cap.
 pub const DESIRE_SHARE_MINIMUM_DIVISOR: f64 = 2.0;
 
@@ -335,6 +338,10 @@ pub const FIRM_FOUND_HOUSEHOLDS: f64 = 5.0;
 /// dividend.
 pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
 
+/// Most a capital-only line offers, as a share of what buyers sought of its
+/// good on the last market day.
+pub const FIRM_RENT_OFFER_SHARE: f64 = 1.0;
+
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
 pub const BASIC_UNMET_SENTIMENT: f64 = 0.04;
@@ -500,6 +507,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
     /// is [`SUBSISTENCE_STOCK_DAYS`].
     pub subsistence_stock_days: f64,
+    /// Units of the [`crate::game::factuals::Factuals::land_use`] good one
+    /// household rents for a whole day of subsistence. Must be `>= 0`. 0, or
+    /// no land use good, needs no land.
+    ///
+    /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
+    /// is [`SUBSISTENCE_LAND`].
+    pub subsistence_land: f64,
     /// Share of a line's profit per time that another line must stay under
     /// for the pop to move a step of time from it to the other line. Must be
     /// from 0 to 1. 0 never switches.
@@ -588,8 +602,9 @@ impl Default for PopConfig {
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_UNSOLD_CUT`],
     /// [`CRAFT_RECOVER_SHARE`], and
     /// [`CRAFT_MIN_STEPS`]. The plan keys are [`PLAN_STEP_SHARE`] and
-    /// [`PLAN_MAX_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
-    /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
+    /// [`PLAN_MAX_STEPS`]. Subsistence rents [`SUBSISTENCE_LAND`] land. The
+    /// swap share is [`SWAP_PRICE_SHARE`] and the switch share is
+    /// [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
     /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`],
@@ -622,6 +637,7 @@ impl Default for PopConfig {
             plan_max_steps: PLAN_MAX_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
+            subsistence_land: SUBSISTENCE_LAND,
             switch_share: SWITCH_SHARE,
             luxury_save_step_days: LUXURY_SAVE_STEP_DAYS,
             owner_luxury_save_step_days: OWNER_LUXURY_SAVE_STEP_DAYS,
@@ -644,8 +660,8 @@ impl PopConfig {
     /// not finite or not above 0, when a share is outside 0 to 1, when
     /// `turn_length` is not finite or below 1, when the desire share
     /// minimum divisor is not 0 and not at least 1, when
-    /// `starting_coin_days`, `subsistence_stock_days` or a luxury save
-    /// step is not finite or below 0, when
+    /// `starting_coin_days`, `subsistence_stock_days`, `subsistence_land` or
+    /// a luxury save step is not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, when
     /// `plan_step_share` is not above 0 and at most 1, when
@@ -677,6 +693,7 @@ impl PopConfig {
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
         at_least(problems, "pop.subsistence_stock_days", self.subsistence_stock_days, 0.0);
+        at_least(problems, "pop.subsistence_land", self.subsistence_land, 0.0);
         at_least(problems, "pop.luxury_save_step_days", self.luxury_save_step_days, 0.0);
         at_least(
             problems,
@@ -1029,6 +1046,15 @@ pub struct FirmConfig {
     /// [`crate::game::market::Market::pay_owners`] reads the hold. The
     /// default is [`FIRM_FOUND_HOLD_DAYS`].
     pub found_hold_days: u32,
+    /// Most a line whose process needs only capital, such as land rented
+    /// out, runs, as a share of what buyers sought of its good on the last
+    /// market day. The firm holds back the rest of its capital, so a glut
+    /// of rent doesn't drive the price to the floor. 0 sets no limit. Must
+    /// not be below 0.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_RENT_OFFER_SHARE`].
+    pub rent_offer_share: f64,
 }
 
 impl Default for FirmConfig {
@@ -1044,7 +1070,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_HOUSEHOLDS`] is 5,
-    /// and [`FIRM_FOUND_HOLD_DAYS`] is 30.
+    /// [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1067,6 +1093,7 @@ impl Default for FirmConfig {
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_households: FIRM_FOUND_HOUSEHOLDS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
+            rent_offer_share: FIRM_RENT_OFFER_SHARE,
         }
     }
 }
@@ -1081,7 +1108,8 @@ impl FirmConfig {
     /// when `demand_window_days` or `unsold_stock_days` is not finite or
     /// below 1, or when
     /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
-    /// `found_capital` or `found_viable_days` is not finite or below 0,
+    /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
+    /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_households` is
     /// not finite or not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
@@ -1102,6 +1130,7 @@ impl FirmConfig {
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
+        at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);
         finite(problems, "firm.found_min_margin", self.found_min_margin);
         above(problems, "firm.found_households", self.found_households, 0.0);
     }

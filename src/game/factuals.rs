@@ -257,6 +257,16 @@ impl Factuals {
         self.get_good(good).is_some_and(|good| good.is_buyable())
     }
 
+    /// # Land Use
+    ///
+    /// The good subsistence rents land as.
+    ///
+    /// Returns the lowest id of a good [`Good::is_land_use`] takes, or
+    /// `None` when no good is.
+    pub fn land_use(&self) -> Option<usize> {
+        self.goods.iter().filter(|(_, good)| good.is_land_use()).map(|(&id, _)| id).min()
+    }
+
     /// # Is Money
     ///
     /// Whether `good` is tagged money.

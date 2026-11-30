@@ -918,7 +918,11 @@ impl Firm {
     /// firm can buy inputs for, see [`Self::cap_to_purse`]. Last, when
     /// every such line is under `firm.min_line_target`, the first of them
     /// is raised to it, so the firm keeps working. The held stock comes off each line's demand spread over
-    /// `firm.unsold_stock_days`.
+    /// `firm.unsold_stock_days`. A line whose process needs only capital,
+    /// such as land rented out, costs nothing more to run, so it skips all
+    /// of that and its target is [`Self::capital_runs`], held to
+    /// `firm.rent_offer_share` of what was sought of its first output on
+    /// `market` when that is above 0 and some was sought.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -958,6 +962,22 @@ impl Firm {
             let Some(process) = factuals.get_process(self.production_line[at].process) else {
                 continue;
             };
+            // A run of capital alone costs nothing, so the capital runs up to
+            // a share of what buyers sought, and the rest is held back.
+            if let Some(mut runs) = self.capital_runs(process) {
+                let share = factuals.config.firm.rent_offer_share;
+                let sought = market
+                    .zip(process.outputs.first())
+                    .and_then(|(market, output)| market.goods.get(&output.good))
+                    .map_or(0.0, |row| row.sought);
+                if share > 0.0 && sought > 0.0 {
+                    let made = process.outputs.first().map_or(1.0, |output| output.amount);
+                    runs = runs.min(share * sought / made);
+                }
+                self.production_line[at].target = Some(runs);
+                open.push(at);
+                continue;
+            }
             let short = market.is_some_and(|market| {
                 process
                     .outputs
@@ -998,6 +1018,27 @@ impl Firm {
         if let (false, Some(&first)) = (working, open.first()) {
             self.production_line[first].target = Some(floor);
         }
+    }
+
+    /// # Capital Runs
+    ///
+    /// Runs of `process` the capital this firm holds covers, when that
+    /// capital is all the process needs.
+    ///
+    /// Every required input must be [`InputType::Capital`], and there must
+    /// be at least one. Each gives the units [`Self::holding`] over its
+    /// amount. Returns the fewest of those, or `None` when the process needs
+    /// anything else.
+    pub fn capital_runs(&self, process: &Process) -> Option<f64> {
+        let mut runs: Option<f64> = None;
+        for input in process.inputs.iter().filter(|input| !input.is_optional()) {
+            if !matches!(input.input_type, InputType::Capital) || input.amount <= 0.0 {
+                return None;
+            }
+            let covered = self.holding(input.good) / input.amount;
+            runs = Some(runs.map_or(covered, |least: f64| least.min(covered)));
+        }
+        runs
     }
 
     /// # Cap To Purse
@@ -2136,6 +2177,59 @@ mod plan_should {
         ran(&mut firm, 2.0, 2.0, 1.0, 2.0, 3.0);
         firm.planning(&factuals, None);
         near(firm.production_line[0].target.unwrap(), 3.0);
+    }
+
+    #[test]
+    fn run_all_its_land_when_capital_is_all_a_line_needs() {
+        // Rent land holds 2 land a run. 7 land is 3.5 runs, whatever the day
+        // sold, and a mill that also spends input is planned as before.
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent land", 0)
+                .with_input(ProcessInput::new(OTHER, 2.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let mut firm = Firm::new(1, "landowner".into());
+        firm.property
+            .insert(OTHER, FirmPRow::new().with_quantity(7.0));
+        firm.production_line.push(line(Some(1.0)));
+        ran(&mut firm, 1.0, 1.0, 0.0, 2.0, 0.0);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 3.5);
+        let (mill, factuals) = workshop(2.0, 1.0, Some(4.0));
+        assert_eq!(mill.capital_runs(&factuals.processes[&1]), None);
+    }
+
+    #[test]
+    fn hold_back_the_land_buyers_did_not_seek() {
+        // Buyers sought 5 land use, so the land runs 2.5 times for 5 of it,
+        // and the rest of the 7 land is held back.
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent land", 0)
+                .with_input(ProcessInput::new(OTHER, 2.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let mut firm = Firm::new(1, "landowner".into());
+        firm.property
+            .insert(OTHER, FirmPRow::new().with_quantity(7.0));
+        firm.production_line.push(line(Some(1.0)));
+        let mut market = Market::new(1);
+        let mut row = MarketGood::new();
+        row.sought = 5.0;
+        market.goods.insert(OUTPUT, row);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 2.5);
+        // Half that share offers half as much.
+        factuals.config.firm.rent_offer_share = 0.5;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 1.25);
+        // A share of 0 sets no limit, and all the land runs.
+        factuals.config.firm.rent_offer_share = 0.0;
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 3.5);
     }
 
     #[test]
