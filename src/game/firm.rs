@@ -109,6 +109,12 @@ pub struct Firm {
     /// Whether the capital this firm started with has been put on
     /// [`Self::capital_costs`].
     pub capital_seeded: bool,
+    /// Units of each good this firm makes that are booked as its own
+    /// capital rather than sale stock. See [`Self::is_own_capital`].
+    ///
+    /// It is a split on the books only: the units stay in the good's row.
+    /// [`Self::book_rot`] keeps it.
+    pub own_capital: HashMap<usize, f64>,
     /// Founding capital, in principal value, held out of the excess
     /// dividend while [`Self::held_days`] last.
     pub held_capital: f64,
@@ -193,6 +199,7 @@ impl Firm {
             costs: Vec::new(),
             capital_costs: Vec::new(),
             capital_seeded: false,
+            own_capital: HashMap::new(),
             held_capital: 0.0,
             held_days: 0,
         }
@@ -1059,8 +1066,8 @@ impl Firm {
     /// `factuals` supplies the processes and goods. That is a good one of
     /// its lines takes as required [`InputType::Capital`], that none of its
     /// lines puts out, and that rots, see [`capital_life_days`]. Capital the
-    /// firm makes itself is its own stock, and its rot is booked. Returns
-    /// that check.
+    /// firm makes itself is split from its stock on the books instead, see
+    /// [`Self::is_own_capital`]. Returns that check.
     pub fn is_depreciated(&self, factuals: &Factuals, good: usize) -> bool {
         let rots = factuals
             .get_good(good)
@@ -1082,6 +1089,59 @@ impl Firm {
             });
         }
         capital
+    }
+
+    /// # Is Own Capital
+    ///
+    /// Whether `good` is capital this firm makes for itself.
+    ///
+    /// `factuals` supplies the processes and goods. That is a good one of
+    /// its lines takes as required [`InputType::Capital`], that one of its
+    /// lines puts out, and that rots, see [`capital_life_days`]. Returns
+    /// that check.
+    pub fn is_own_capital(&self, factuals: &Factuals, good: usize) -> bool {
+        let rots = factuals
+            .get_good(good)
+            .and_then(|spec| capital_life_days(spec.decay_rate))
+            .is_some();
+        let mut makes = false;
+        let mut capital = false;
+        for line in &self.production_line {
+            let Some(process) = factuals.get_process(line.process) else {
+                continue;
+            };
+            makes |= process.outputs.iter().any(|row| row.good == good);
+            capital |= process.inputs.iter().any(|input| {
+                input.good == good && !input.is_optional() && matches!(input.input_type, InputType::Capital)
+            });
+        }
+        rots && makes && capital
+    }
+
+    /// # Capital Need
+    ///
+    /// Units of `good` this firm's lines keep as capital.
+    ///
+    /// `factuals` supplies the processes. Each line whose process takes
+    /// `good` as required [`InputType::Capital`] needs its runs, its target
+    /// or what it attempted when it has none, times that amount. Returns the
+    /// sum.
+    pub fn capital_need(&self, factuals: &Factuals, good: usize) -> f64 {
+        self.production_line
+            .iter()
+            .filter_map(|line| {
+                let process = factuals.get_process(line.process)?;
+                let amount: f64 = process
+                    .inputs
+                    .iter()
+                    .filter(|input| {
+                        input.good == good && !input.is_optional() && matches!(input.input_type, InputType::Capital)
+                    })
+                    .map(|input| input.amount)
+                    .sum();
+                Some(line.target.unwrap_or(line.attempted) * amount)
+            })
+            .sum()
     }
 
     /// # Note Capital
@@ -1110,19 +1170,53 @@ impl Firm {
     /// good at 1 without one, and `factuals` supplies the goods and
     /// processes. Each good's [`FirmPRow::lost`] at that price is added to
     /// [`FirmBudget::rot_cost`], except a good [`Self::is_depreciated`]
-    /// takes. The first night, the capital the firm holds beyond the units
+    /// takes. A good [`Self::is_own_capital`] takes is split on the books:
+    /// its [`Self::own_capital`] units lose their share of the night's rot,
+    /// up to their units times the decay rate, and that share is not booked.
+    /// The rest of the rot is the stock's and is booked. Then the own units,
+    /// at most the row's quantity, are topped up from stock to
+    /// [`Self::capital_need`], and the units moved are put on
+    /// [`Self::capital_costs`] at that price over [`capital_life_days`].
+    /// The first night, the capital the firm holds beyond the units
     /// already noted is put on [`Self::capital_costs`] at that price with
     /// [`Self::note_capital`], so capital it started with is depreciated
     /// too. Then each capital cost adds its `per_day` to
     /// [`FirmBudget::depreciation`] and loses a day, and a cost with no days
     /// left is dropped.
     pub fn book_rot(&mut self, market: Option<&Market>, factuals: &Factuals) {
-        let rot: f64 = self
-            .property
-            .iter()
-            .filter(|&(&good, _)| !self.is_depreciated(factuals, good))
-            .map(|(&good, row)| row.lost * market_price(market, good))
-            .sum();
+        let mut goods: Vec<usize> = self.property.keys().copied().collect();
+        goods.sort_unstable();
+        let mut rot = 0.0;
+        for good in goods {
+            if self.is_depreciated(factuals, good) {
+                continue;
+            }
+            let price = market_price(market, good);
+            let (lost, quantity) = {
+                let row = &self.property[&good];
+                (row.lost, row.quantity)
+            };
+            if !self.is_own_capital(factuals, good) {
+                rot += lost * price;
+                continue;
+            }
+            let Some(days) = factuals.get_good(good).and_then(|spec| capital_life_days(spec.decay_rate)) else {
+                rot += lost * price;
+                continue;
+            };
+            let rate = factuals.get_good(good).map_or(0.0, |spec| spec.decay_rate);
+            let own = self.own_capital.get(&good).copied().unwrap_or(0.0);
+            // The own tools' share of tonight's rot is depreciated, not booked.
+            let own_lost = lost.min(own * rate);
+            rot += (lost - own_lost) * price;
+            let kept = (own - own_lost).min(quantity).max(0.0);
+            let moved = (self.capital_need(factuals, good).min(quantity) - kept).max(0.0);
+            if moved > 0.0 && price > 0.0 {
+                let cost = moved * price;
+                self.capital_costs.push(CapitalCost { good, units: moved, per_day: cost / days as f64, days_left: days });
+            }
+            self.own_capital.insert(good, kept + moved);
+        }
         debug_assert!(rot.is_finite() && rot >= 0.0);
         self.budget.rot_cost += rot;
         if !self.capital_seeded {
@@ -1419,8 +1513,12 @@ mod day_should {
     }
 
     #[test]
-    fn book_the_rot_of_capital_the_firm_makes() {
-        // The mill puts out the good it keeps as capital, so it is stock.
+    fn split_own_tools_from_stock_and_depreciate_them() {
+        // The mill puts out the good it keeps as capital, and its one run
+        // keeps one. The first night all 0.2 of rot is stock's, and one unit
+        // moves to its own tools at 1, spread over 10 nights. The next night
+        // the own tool's 0.1 of the 0.18 rotted is depreciated, the other
+        // 0.08 is booked, and 0.1 more moves over.
         let mut factuals = Factuals::new();
         factuals.goods.insert(INPUT, good(INPUT, 0.0));
         factuals.goods.insert(OUTPUT, good(OUTPUT, 0.1));
@@ -1436,14 +1534,22 @@ mod day_should {
             attempted: 0.0,
             completed: 0.0,
         });
+        assert!(firm.is_own_capital(&factuals, OUTPUT));
+        assert!(!firm.is_depreciated(&factuals, OUTPUT));
         let mut stock = FirmPRow::new().with_quantity(2.0);
         stock.lost = 0.2;
         firm.property.insert(OUTPUT, stock);
-        firm.note_capital(&factuals, OUTPUT, 1.0, 5.0);
         firm.book_rot(None, &factuals);
-        assert!(firm.capital_costs.is_empty());
         near(firm.budget.rot_cost, 0.2);
-        near(firm.budget.depreciation, 0.0);
+        near(firm.budget.depreciation, 0.1);
+        near(firm.own_capital[&OUTPUT], 1.0);
+        let row = firm.property.get_mut(&OUTPUT).unwrap();
+        row.quantity = 1.8;
+        row.lost = 0.18;
+        firm.book_rot(None, &factuals);
+        near(firm.budget.rot_cost, 0.28);
+        near(firm.budget.depreciation, 0.21);
+        near(firm.own_capital[&OUTPUT], 1.0);
     }
 
     #[test]
