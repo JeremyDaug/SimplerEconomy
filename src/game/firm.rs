@@ -67,6 +67,12 @@ pub struct Firm {
     ///
     /// [`Self::record_cost`] adds a day. [`Self::day_cost`] reads them.
     pub costs: Vec<f64>,
+    /// Founding capital, in principal value, held out of the excess
+    /// dividend while [`Self::held_days`] last.
+    pub held_capital: f64,
+    /// Days of [`Market::pay_owners`] left before [`Self::held_capital`]
+    /// is released.
+    pub held_days: u32,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -131,8 +137,8 @@ impl Firm {
     ///
     /// A firm with this id and name.
     ///
-    /// An empty budget, and no property or production lines. It is not
-    /// dead.
+    /// An empty budget, and no property, production lines or held
+    /// capital. It is not dead.
     pub fn new(id: usize, name: String) -> Self {
         Self {
             id,
@@ -143,6 +149,8 @@ impl Firm {
             dead: false,
             margins: Vec::new(),
             costs: Vec::new(),
+            held_capital: 0.0,
+            held_days: 0,
         }
     }
 

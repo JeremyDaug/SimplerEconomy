@@ -522,7 +522,9 @@ impl Market {
     /// cost a day. That cost is the larger of [`Firm::day_cost`] and its
     /// planned runs, [`Firm::planned_input_cost`] with the first line at
     /// least `min_line_target`, plus the holders' wages before the cap, so
-    /// a new or idle firm keeps what it needs to run. It pays
+    /// a new or idle firm keeps what it needs to run. While
+    /// [`Firm::held_days`] is above 0 it also keeps back
+    /// [`Firm::held_capital`], and the day counts down by one. It pays
     /// `dividend_excess_share` of the rest as a further dividend, each
     /// holder its fraction, whatever its margin. Tender is spent least durable first, in
     /// [`CURRENCY_STEP`] units, and only up to the units on hand. Each
@@ -620,7 +622,10 @@ impl Market {
                 .iter()
                 .map(|(good, price)| firms[firm_at].property.get(good).map_or(0.0, |row| row.quantity) * price)
                 .sum();
-            let excess = (purse - buffer_days * day_cost).max(0.0) * excess_share;
+            // Founding capital stays in the firm until its hold runs out.
+            let held = if firms[firm_at].held_days > 0 { firms[firm_at].held_capital } else { 0.0 };
+            firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
+            let excess = (purse - held - buffer_days * day_cost).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }
@@ -2541,6 +2546,29 @@ mod pay_should {
         firms[0].margins = vec![-40.0];
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(firms[0].budget.dividend, 30.0);
+    }
+
+    #[test]
+    fn hold_founding_capital_out_of_the_excess_until_its_days_pass() {
+        // The firm runs on 2 a day, a buffer of 40. Of its 100 coins, 50
+        // are founding capital held for one more day, so half of the 10 left
+        // is paid. The next day the hold has passed, and half of the 55
+        // above the buffer is paid.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.config.firm.owner_profit_share = 0.0;
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].held_capital = 50.0;
+        firms[0].held_days = 1;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 5.0);
+        assert_eq!(firms[0].held_days, 0);
+        firms[0].budget.input_cost = 2.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 27.5);
     }
 
     #[test]
