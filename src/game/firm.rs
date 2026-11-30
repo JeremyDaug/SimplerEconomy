@@ -18,7 +18,8 @@ use crate::game::actor::Actor;
 /// [`Market::pay_owners`] clears this and writes the wage and dividend that
 /// were paid. A sale adds [`Self::sold_value`] at the price then.
 /// [`Firm::produce`] adds the input cost and the output value, and
-/// [`Firm::book_rot`] the rot. [`Firm::record_keeping`] leaves it.
+/// [`Firm::book_rot`] the rot and the depreciation. [`Firm::record_keeping`]
+/// leaves it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FirmBudget {
     /// Required inputs the runs destroyed or consumed.
@@ -33,11 +34,47 @@ pub struct FirmBudget {
     pub wage: f64,
     /// Tender paid as the owner dividend.
     pub dividend: f64,
-    /// Market value of the goods that rotted overnight, inputs, capital,
-    /// labor and unsold output alike. It is a pure loss.
+    /// Market value of the goods that rotted overnight, inputs, labor and
+    /// unsold output alike, but not the firm's bought capital. It is a pure
+    /// loss.
     ///
     /// [`Firm::book_rot`] adds it after decay.
     pub rot_cost: f64,
+    /// The day's share of what the firm's capital cost, spread over each
+    /// good's life. See [`Firm::is_depreciated`].
+    ///
+    /// [`Firm::book_rot`] adds it after decay.
+    pub depreciation: f64,
+}
+
+/// What some capital cost, still to be spread over the days left of its life.
+///
+/// [`Firm::note_capital`] adds one. [`Firm::book_rot`] books `per_day`
+/// each night until `days_left` runs out.
+#[derive(Debug, Clone, Copy)]
+pub struct CapitalCost {
+    /// The capital good.
+    pub good: usize,
+    /// Units the cost was paid for.
+    pub units: f64,
+    /// Cost booked each night.
+    pub per_day: f64,
+    /// Nights still to book.
+    pub days_left: u32,
+}
+
+/// # Capital Life Days
+///
+/// The days a capital good's cost is spread over.
+///
+/// `decay_rate` is the share of the good that rots a day. Its life is one
+/// over that rate, rounded up to whole days and at least 1. A good that
+/// does not rot has no life to spread over. Returns those days, or `None`.
+pub fn capital_life_days(decay_rate: f64) -> Option<u32> {
+    if !(decay_rate.is_finite() && decay_rate > 0.0) {
+        return None;
+    }
+    Some((1.0 / decay_rate).ceil().clamp(1.0, u32::MAX as f64) as u32)
 }
 
 /// A firm is one workshop: production and stock.
@@ -67,6 +104,11 @@ pub struct Firm {
     ///
     /// [`Self::record_cost`] adds a day. [`Self::day_cost`] reads them.
     pub costs: Vec<f64>,
+    /// Capital costs still being depreciated, oldest first.
+    pub capital_costs: Vec<CapitalCost>,
+    /// Whether the capital this firm started with has been put on
+    /// [`Self::capital_costs`].
+    pub capital_seeded: bool,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -143,6 +185,8 @@ impl Firm {
             dead: false,
             margins: Vec::new(),
             costs: Vec::new(),
+            capital_costs: Vec::new(),
+            capital_seeded: false,
         }
     }
 
@@ -203,11 +247,13 @@ impl Firm {
     /// Adds the day [`Self::budget`] closed on to [`Self::margins`].
     ///
     /// The day's margin is [`FirmBudget::sold_value`] less
-    /// [`FirmBudget::input_cost`] and [`FirmBudget::rot_cost`]. Only the
-    /// last `days` margins are kept, and `days` of 0 keeps none.
+    /// [`FirmBudget::input_cost`], [`FirmBudget::rot_cost`] and
+    /// [`FirmBudget::depreciation`]. Only the last `days` margins are kept,
+    /// and `days` of 0 keeps none.
     pub fn record_margin(&mut self, days: usize) {
         let budget = &self.budget;
-        self.margins.push(budget.sold_value - budget.input_cost - budget.rot_cost);
+        self.margins
+            .push(budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation);
         if self.margins.len() > days {
             let extra = self.margins.len() - days;
             self.margins.drain(..extra);
@@ -985,30 +1031,112 @@ impl Firm {
 
     /// # Made A Profit
     ///
-    /// Whether today's sales paid for today's inputs, rot, and the owner wage.
+    /// Whether today's sales paid for today's inputs, rot, depreciation, and
+    /// the owner wage.
     ///
     /// [`FirmBudget::sold_value`] less [`FirmBudget::input_cost`],
-    /// [`FirmBudget::rot_cost`] and [`FirmBudget::wage`] is above 0.
-    /// Returns that.
+    /// [`FirmBudget::rot_cost`], [`FirmBudget::depreciation`] and
+    /// [`FirmBudget::wage`] is above 0. Returns that.
     pub(crate) fn made_a_profit(&self) -> bool {
         let budget = &self.budget;
-        budget.sold_value - budget.input_cost - budget.rot_cost - budget.wage > 1e-9
+        budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage
+            > 1e-9
+    }
+
+    /// # Is Depreciated
+    ///
+    /// Whether this firm spreads the cost of `good` over its life instead
+    /// of booking its rot.
+    ///
+    /// `factuals` supplies the processes and goods. That is a good one of
+    /// its lines takes as required [`InputType::Capital`], that none of its
+    /// lines puts out, and that rots, see [`capital_life_days`]. Capital the
+    /// firm makes itself is its own stock, and its rot is booked. Returns
+    /// that check.
+    pub fn is_depreciated(&self, factuals: &Factuals, good: usize) -> bool {
+        let rots = factuals
+            .get_good(good)
+            .and_then(|spec| capital_life_days(spec.decay_rate))
+            .is_some();
+        if !rots {
+            return false;
+        }
+        let mut capital = false;
+        for line in &self.production_line {
+            let Some(process) = factuals.get_process(line.process) else {
+                continue;
+            };
+            if process.outputs.iter().any(|row| row.good == good) {
+                return false;
+            }
+            capital |= process.inputs.iter().any(|input| {
+                input.good == good && !input.is_optional() && matches!(input.input_type, InputType::Capital)
+            });
+        }
+        capital
+    }
+
+    /// # Note Capital
+    ///
+    /// Puts `units` of `good` that cost `cost` on [`Self::capital_costs`].
+    ///
+    /// `factuals` supplies the goods and processes. Only a good
+    /// [`Self::is_depreciated`] takes, with a positive cost and units, is
+    /// noted. The cost is spread evenly over [`capital_life_days`] of the
+    /// good's decay rate.
+    pub fn note_capital(&mut self, factuals: &Factuals, good: usize, units: f64, cost: f64) {
+        if !(units > 0.0 && cost > 0.0) || !self.is_depreciated(factuals, good) {
+            return;
+        }
+        let Some(days) = factuals.get_good(good).and_then(|spec| capital_life_days(spec.decay_rate)) else {
+            return;
+        };
+        self.capital_costs.push(CapitalCost { good, units, per_day: cost / days as f64, days_left: days });
     }
 
     /// # Book Rot
     ///
-    /// Adds the value of tonight's rot to [`FirmBudget::rot_cost`].
+    /// Books tonight's rot and the day's depreciation.
     ///
-    /// Run after [`Self::decay_goods`]. Each good's [`FirmPRow::lost`] is
-    /// priced at `market`, every good at 1 without one.
-    pub fn book_rot(&mut self, market: Option<&Market>) {
+    /// Run after [`Self::decay_goods`]. `market` prices the goods, every
+    /// good at 1 without one, and `factuals` supplies the goods and
+    /// processes. Each good's [`FirmPRow::lost`] at that price is added to
+    /// [`FirmBudget::rot_cost`], except a good [`Self::is_depreciated`]
+    /// takes. The first night, the capital the firm holds beyond the units
+    /// already noted is put on [`Self::capital_costs`] at that price with
+    /// [`Self::note_capital`], so capital it started with is depreciated
+    /// too. Then each capital cost adds its `per_day` to
+    /// [`FirmBudget::depreciation`] and loses a day, and a cost with no days
+    /// left is dropped.
+    pub fn book_rot(&mut self, market: Option<&Market>, factuals: &Factuals) {
         let rot: f64 = self
             .property
             .iter()
+            .filter(|&(&good, _)| !self.is_depreciated(factuals, good))
             .map(|(&good, row)| row.lost * market_price(market, good))
             .sum();
         debug_assert!(rot.is_finite() && rot >= 0.0);
         self.budget.rot_cost += rot;
+        if !self.capital_seeded {
+            self.capital_seeded = true;
+            let mut held: Vec<(usize, f64)> =
+                self.property.iter().map(|(&good, row)| (good, row.quantity)).collect();
+            held.sort_by_key(|&(good, _)| good);
+            for (good, quantity) in held {
+                let noted: f64 =
+                    self.capital_costs.iter().filter(|cost| cost.good == good).map(|cost| cost.units).sum();
+                let units = quantity - noted;
+                self.note_capital(factuals, good, units, units * market_price(market, good));
+            }
+        }
+        let mut depreciation = 0.0;
+        for cost in &mut self.capital_costs {
+            depreciation += cost.per_day;
+            cost.days_left -= 1;
+        }
+        self.capital_costs.retain(|cost| cost.days_left > 0);
+        debug_assert!(depreciation.is_finite() && depreciation >= 0.0);
+        self.budget.depreciation += depreciation;
     }
 
     /// # Day Marks
@@ -1224,6 +1352,90 @@ mod day_should {
             completed: 0.0,
         });
         (firm, factuals)
+    }
+
+    #[test]
+    fn spread_capital_over_its_life() {
+        use super::capital_life_days;
+        assert_eq!(capital_life_days(0.1), Some(10));
+        assert_eq!(capital_life_days(0.3), Some(4));
+        assert_eq!(capital_life_days(2.0), Some(1));
+        assert_eq!(capital_life_days(0.0), None);
+    }
+
+    #[test]
+    fn depreciate_bought_and_held_capital_instead_of_its_rot() {
+        // Tools rot at a tenth a day, so each cost spreads over 10 nights.
+        // One tool was bought for 5 and the firm holds two, so the other is
+        // seeded at the price of 1. The tool's rot is not booked. The input's
+        // rot is.
+        const TOOL: usize = 4;
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(INPUT, good(INPUT, 0.5));
+        factuals.goods.insert(OUTPUT, good(OUTPUT, 0.0));
+        factuals.goods.insert(TOOL, good(TOOL, 0.1));
+        factuals.processes.insert(
+            1,
+            mill(3.0).with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false)),
+        );
+        let mut firm = Firm::new(1, "mill".into());
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(1.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        let mut tools = FirmPRow::new().with_quantity(2.0);
+        tools.lost = 0.2;
+        firm.property.insert(TOOL, tools);
+        let mut input = FirmPRow::new().with_quantity(1.0);
+        input.lost = 3.0;
+        firm.property.insert(INPUT, input);
+        assert!(firm.is_depreciated(&factuals, TOOL));
+        assert!(!firm.is_depreciated(&factuals, INPUT));
+        firm.note_capital(&factuals, TOOL, 1.0, 5.0);
+        firm.book_rot(None, &factuals);
+        near(firm.budget.rot_cost, 3.0);
+        near(firm.budget.depreciation, 0.6);
+        for row in firm.property.values_mut() {
+            row.lost = 0.0;
+        }
+        for _ in 0..9 {
+            firm.book_rot(None, &factuals);
+        }
+        near(firm.budget.depreciation, 6.0);
+        assert!(firm.capital_costs.is_empty());
+        firm.book_rot(None, &factuals);
+        near(firm.budget.depreciation, 6.0);
+    }
+
+    #[test]
+    fn book_the_rot_of_capital_the_firm_makes() {
+        // The mill puts out the good it keeps as capital, so it is stock.
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(INPUT, good(INPUT, 0.0));
+        factuals.goods.insert(OUTPUT, good(OUTPUT, 0.1));
+        factuals.processes.insert(
+            1,
+            mill(3.0).with_input(ProcessInput::new(OUTPUT, 1.0, true, InputType::Capital, false)),
+        );
+        let mut firm = Firm::new(1, "mill".into());
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(1.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        let mut stock = FirmPRow::new().with_quantity(2.0);
+        stock.lost = 0.2;
+        firm.property.insert(OUTPUT, stock);
+        firm.note_capital(&factuals, OUTPUT, 1.0, 5.0);
+        firm.book_rot(None, &factuals);
+        assert!(firm.capital_costs.is_empty());
+        near(firm.budget.rot_cost, 0.2);
+        near(firm.budget.depreciation, 0.0);
     }
 
     #[test]
