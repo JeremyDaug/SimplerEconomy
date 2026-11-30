@@ -522,9 +522,9 @@ impl Market {
     /// cost a day. That cost is the larger of [`Firm::day_cost`] and its
     /// planned runs, [`Firm::planned_input_cost`] with the first line at
     /// least `min_line_target`, plus the holders' wages before the cap, so
-    /// a new or idle firm keeps what it needs to run. While
-    /// [`Firm::held_days`] is above 0 it also keeps back
-    /// [`Firm::held_capital`], and the day counts down by one. It pays
+    /// a new or idle firm keeps what it needs to run. It also always keeps
+    /// back [`Firm::starting_capital`], which a firm without one sets to its
+    /// tender, valued the same way, before its first wage. It pays
     /// `dividend_excess_share` of the rest as a further dividend, each
     /// holder its fraction, whatever its margin. Tender is spent least durable first, in
     /// [`CURRENCY_STEP`] units, and only up to the units on hand. Each
@@ -575,6 +575,10 @@ impl Market {
                 firms[firm_at].budget = FirmBudget::default();
                 continue;
             }
+            if firms[firm_at].starting_capital.is_none() {
+                let start = tender_value(&firms[firm_at], &tender);
+                firms[firm_at].starting_capital = Some(start);
+            }
             firms[firm_at].record_margin(margin_days);
             firms[firm_at].record_cost(cost_days);
             let cap = firms[firm_at].wage_cap();
@@ -618,14 +622,10 @@ impl Market {
             // Coin above the buffer goes out after the wage and profit dividend.
             let planned = firms[firm_at].planned_input_cost(factuals, self, min_line) + full_wage;
             let day_cost = firms[firm_at].day_cost().unwrap_or(0.0).max(planned);
-            let purse: f64 = tender
-                .iter()
-                .map(|(good, price)| firms[firm_at].property.get(good).map_or(0.0, |row| row.quantity) * price)
-                .sum();
-            // Founding capital stays in the firm until its hold runs out.
-            let held = if firms[firm_at].held_days > 0 { firms[firm_at].held_capital } else { 0.0 };
-            firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
-            let excess = (purse - held - buffer_days * day_cost).max(0.0) * excess_share;
+            let purse = tender_value(&firms[firm_at], &tender);
+            // Starting capital is a floor the excess never reaches.
+            let start = firms[firm_at].starting_capital.unwrap_or(0.0);
+            let excess = (purse - start - buffer_days * day_cost).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }
@@ -1085,6 +1085,20 @@ impl Market {
             .or_insert(MarketGood::new());
         row.stock += amount;
     }
+}
+
+/// # Tender Value
+///
+/// The value of the tender `firm` holds.
+///
+/// `tender` is each currency and its price, from
+/// [`Market::payment_tender`]. Each currency's quantity on the firm, 0 when
+/// it holds none, times its price. Returns the sum.
+fn tender_value(firm: &Firm, tender: &[(usize, f64)]) -> f64 {
+    tender
+        .iter()
+        .map(|(good, price)| firm.property.get(good).map_or(0.0, |row| row.quantity) * price)
+        .sum()
 }
 
 /// # Firm Profit
@@ -2398,9 +2412,11 @@ mod pay_should {
     }
 
     /// A firm holding `coins` and `tools` that closed yesterday with `sold`
-    /// sales, `inputs` of input cost, and a `wage` paid.
+    /// sales, `inputs` of input cost, and a `wage` paid. Its starting
+    /// capital is 0.
     fn stocked(coins: f64, tools: f64, sold: f64, inputs: f64, wage: f64) -> Firm {
         let mut firm = Firm::new(1, "agri".into());
+        firm.starting_capital = Some(0.0);
         if coins > 0.0 {
             firm.property
                 .insert(COIN, FirmPRow::new().with_quantity(coins));
@@ -2550,26 +2566,40 @@ mod pay_should {
     }
 
     #[test]
-    fn hold_founding_capital_out_of_the_excess_until_its_days_pass() {
+    fn never_pay_starting_capital_out_as_excess() {
         // The firm runs on 2 a day, a buffer of 40. Of its 100 coins, 50
-        // are founding capital held for one more day, so half of the 10 left
-        // is paid. The next day the hold has passed, and half of the 55
-        // above the buffer is paid.
+        // are starting capital, so half of the 10 left is paid. The next day
+        // the floor still holds, and half of the 5 above it is paid.
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut factuals = Factuals::new();
         factuals.config.firm.owner_wage_basic_days = 0.0;
         factuals.config.firm.owner_profit_share = 0.0;
         let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
-        firms[0].held_capital = 50.0;
-        firms[0].held_days = 1;
+        firms[0].starting_capital = Some(50.0);
         let mut pops = [owner(30, GRAIN, 3.0)];
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(firms[0].budget.dividend, 5.0);
-        assert_eq!(firms[0].held_days, 0);
         firms[0].budget.input_cost = 2.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.dividend, 27.5);
+        near(firms[0].budget.dividend, 2.5);
+    }
+
+    #[test]
+    fn take_a_firm_s_first_day_tender_as_its_starting_capital() {
+        // A firm with no starting capital takes its 100 coins as one, so
+        // nothing is paid as excess.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.config.firm.owner_profit_share = 0.0;
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].starting_capital = None;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        assert_eq!(firms[0].starting_capital, Some(100.0));
+        near(firms[0].budget.dividend, 0.0);
     }
 
     #[test]

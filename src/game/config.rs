@@ -323,9 +323,6 @@ pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 /// Households a founding pop splits off to own the new firm.
 pub const FIRM_FOUND_HOUSEHOLDS: f64 = 5.0;
 
-/// Days a new firm holds its founding capital out of the excess dividend.
-pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
-
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
 pub const BASIC_UNMET_SENTIMENT: f64 = 0.04;
@@ -991,13 +988,6 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_HOUSEHOLDS`].
     pub found_households: f64,
-    /// Days a new firm treats its founding capital as starting capital.
-    /// Until they pass, that capital is held out of the coin the excess
-    /// dividend pays from. 0 holds nothing.
-    ///
-    /// [`crate::game::market::Market::pay_owners`] reads the hold. The
-    /// default is [`FIRM_FOUND_HOLD_DAYS`].
-    pub found_hold_days: u32,
 }
 
 impl Default for FirmConfig {
@@ -1012,8 +1002,8 @@ impl Default for FirmConfig {
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
-    /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_HOUSEHOLDS`] is 5,
-    /// and [`FIRM_FOUND_HOLD_DAYS`] is 30.
+    /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, and [`FIRM_FOUND_HOUSEHOLDS`] is
+    /// 5.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1035,7 +1025,6 @@ impl Default for FirmConfig {
             found_min_margin: FIRM_FOUND_MIN_MARGIN,
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_households: FIRM_FOUND_HOUSEHOLDS,
-            found_hold_days: FIRM_FOUND_HOLD_DAYS,
         }
     }
 }

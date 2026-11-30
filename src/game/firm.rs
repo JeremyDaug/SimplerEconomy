@@ -109,12 +109,13 @@ pub struct Firm {
     /// Whether the capital this firm started with has been put on
     /// [`Self::capital_costs`].
     pub capital_seeded: bool,
-    /// Founding capital, in principal value, held out of the excess
-    /// dividend while [`Self::held_days`] last.
-    pub held_capital: f64,
-    /// Days of [`Market::pay_owners`] left before [`Self::held_capital`]
-    /// is released.
-    pub held_days: u32,
+    /// The coin this firm started with, in principal value. The excess
+    /// dividend never pays it out.
+    ///
+    /// A founding sets it to the founding capital. Otherwise
+    /// [`Market::pay_owners`] sets it to the firm's tender on its first
+    /// day. `None` until then.
+    pub starting_capital: Option<f64>,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -193,8 +194,7 @@ impl Firm {
             costs: Vec::new(),
             capital_costs: Vec::new(),
             capital_seeded: false,
-            held_capital: 0.0,
-            held_days: 0,
+            starting_capital: None,
         }
     }
 
