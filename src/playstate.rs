@@ -1152,6 +1152,8 @@ mod coin_ledger_should {
     /// Duckats decay at 0.001 a day. Nothing crosses the border.
     pub(super) fn closed_market() -> PlayState {
         let mut factuals = Factuals::new();
+        // Founding here splits one household off, so the founding sums stay small.
+        factuals.config.firm.found_households = 1.0;
         factuals.goods.insert(TIME, good(TIME, 1.0, HashSet::new()));
         factuals.goods.insert(DUCKATS, good(DUCKATS, 0.001, HashSet::from([GoodTag::Money])));
         factuals.goods.insert(BREAD, good(BREAD, 0.0, HashSet::new()));
@@ -1250,6 +1252,34 @@ mod coin_ledger_should {
             (end - expected).abs() <= 1e-9 * start.max(end),
             "{end} != {expected}"
         );
+    }
+
+    #[test]
+    fn split_five_households_off_to_own_a_new_firm_by_default() {
+        // Pop 2 has ten households and the most spare coin. The new owner
+        // takes five of them and half of what is left.
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.factuals.config.firm.found_households = crate::game::config::FIRM_FOUND_HOUSEHOLDS;
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 30.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        state.market.goods.insert(BREAD, row);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        let owner = state.actors.pop(state.market.foundings[0].owner);
+        assert_eq!(owner.demographics.household.count, 5.0);
+        assert!((owner.holding(DUCKATS) - 35.0).abs() < 1e-9);
+        assert_eq!(state.actors.pop(2).demographics.household.count, 5.0);
     }
 
     #[test]

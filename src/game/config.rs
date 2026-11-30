@@ -312,7 +312,7 @@ pub const FIRM_FOUND_COOLDOWN_DAYS: u32 = 30;
 pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
 /// Households a founding pop splits off to own the new firm.
-pub const FIRM_FOUND_HOUSEHOLDS: f64 = 1.0;
+pub const FIRM_FOUND_HOUSEHOLDS: f64 = 5.0;
 
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
@@ -975,7 +975,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, and [`FIRM_FOUND_HOUSEHOLDS`] is
-    /// 1.
+    /// 5.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
