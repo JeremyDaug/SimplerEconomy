@@ -41,6 +41,14 @@ pub struct Good {
     /// Missing world-data keys default to 1.0 (full daily decay).
     #[serde(default = "default_decay_rate")]
     pub decay_rate: f64,
+    /// Extra share of a unit lost on a day a process uses it as capital.
+    ///
+    /// [0, 1]
+    ///
+    /// It comes on top of [`Self::decay_rate`], so a tool at work wears
+    /// faster than one that sits idle. Missing world-data keys default to 0.
+    #[serde(default)]
+    pub wear_rate: f64,
     /// What the good decays into.
     ///
     /// General Rule 1, what it decays into should be of similar mass .
@@ -88,6 +96,22 @@ impl Good {
         debug_assert!(decay_rate >= 0.0 && decay_rate <= 1.0);
         self.decay_rate = decay_rate;
         self
+    }
+
+    pub fn with_wear_rate(mut self, wear_rate: f64) -> Self {
+        debug_assert!(wear_rate >= 0.0 && wear_rate <= 1.0);
+        self.wear_rate = wear_rate;
+        self
+    }
+
+    /// # Working Decay
+    ///
+    /// Share of a unit lost on a day a process uses it as capital.
+    ///
+    /// [`Self::decay_rate`] plus [`Self::wear_rate`], at most 1. Returns
+    /// that share.
+    pub fn working_decay(&self) -> f64 {
+        (self.decay_rate + self.wear_rate).min(1.0)
     }
 
     pub fn with_decay_result(mut self, decay_result: HashMap<usize, f64>) -> Self {

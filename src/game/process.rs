@@ -1274,6 +1274,7 @@ mod processes {
             class: None,
             tags: Default::default(),
             decay_rate: 0.0,
+            wear_rate: 0.0,
             decay_result,
             mass: 1.0,
             volume: 1.0,

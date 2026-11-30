@@ -1029,7 +1029,7 @@ fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &F
         .iter()
         .filter(|input| matches!(input.input_type, InputType::Capital) && !input.is_optional())
         .map(|input| {
-            let life = factuals.goods.get(&input.good).and_then(|good| capital_life_days(good.decay_rate));
+            let life = factuals.goods.get(&input.good).and_then(|good| capital_life_days(good.working_decay()));
             life.map_or(0.0, |days| target * input.amount * market.price(input.good) / days as f64)
         })
         .sum();
@@ -1120,6 +1120,7 @@ mod coin_ledger_should {
             name: format!("g{id}"),
             class: None,
             decay_rate,
+            wear_rate: 0.0,
             decay_result: HashMap::new(),
             mass: 1.0,
             volume: 0.0,
@@ -1912,6 +1913,7 @@ mod labor_market_should {
                 name: "labor".into(),
                 class: None,
                 decay_rate: 1.0,
+                wear_rate: 0.0,
                 decay_result: HashMap::new(),
                 mass: 0.0,
                 volume: 0.0,
