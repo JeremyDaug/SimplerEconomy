@@ -299,6 +299,9 @@ pub const FIRM_MIN_LINE_TARGET: f64 = 1.0;
 /// Days a firm spreads its unsold output stock over when it plans, so 1 takes it all off today's runs.
 pub const FIRM_UNSOLD_STOCK_DAYS: f64 = 1.0;
 
+/// Times the market price a firm pays for a unit of labor.
+pub const FIRM_LABOR_WAGE_MULTIPLIER: f64 = 2.0;
+
 /// Days of its last owner wage a firm keeps back when it plans how many runs it can buy inputs for.
 pub const FIRM_WAGE_RESERVE_DAYS: f64 = 1.0;
 
@@ -944,6 +947,13 @@ pub struct FirmConfig {
     /// [`crate::game::firm::Firm::planning`] reads this. The default is
     /// [`FIRM_UNSOLD_STOCK_DAYS`].
     pub unsold_stock_days: f64,
+    /// Times the market price a firm pays for each unit of a labor good.
+    /// Must be `>= 0`. The seller gets the whole payment, so a multiplier
+    /// above 1 moves more coin from firms to the pops that sell labor.
+    ///
+    /// [`crate::game::pop::firm_price`] reads this. The default is
+    /// [`FIRM_LABOR_WAGE_MULTIPLIER`].
+    pub labor_wage_multiplier: f64,
     /// Days of its last owner wage a firm keeps back when it plans how
     /// many runs it can buy inputs for. Must be `>= 0`.
     ///
@@ -998,7 +1008,7 @@ impl Default for FirmConfig {
     /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
-    /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
+    /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1, [`FIRM_LABOR_WAGE_MULTIPLIER`] is 2,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
@@ -1017,6 +1027,7 @@ impl Default for FirmConfig {
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
             unsold_stock_days: FIRM_UNSOLD_STOCK_DAYS,
+            labor_wage_multiplier: FIRM_LABOR_WAGE_MULTIPLIER,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
@@ -1038,8 +1049,8 @@ impl FirmConfig {
     /// is outside 0 to 1,
     /// when `demand_window_days` or `unsold_stock_days` is not finite or
     /// below 1, or when
-    /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
-    /// `found_capital` or `found_viable_days` is not finite or below 0,
+    /// `demand_headroom`, `min_line_target`, `labor_wage_multiplier`,
+    /// `wage_reserve_days`, `found_capital` or `found_viable_days` is not finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_households` is
     /// not finite or not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
@@ -1057,6 +1068,7 @@ impl FirmConfig {
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
         at_least(problems, "firm.unsold_stock_days", self.unsold_stock_days, 1.0);
+        at_least(problems, "firm.labor_wage_multiplier", self.labor_wage_multiplier, 0.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
@@ -1238,6 +1250,7 @@ mod config_should {
             ("firm.demand_headroom", |cfg| cfg.firm.demand_headroom = -0.1),
             ("firm.min_line_target", |cfg| cfg.firm.min_line_target = -1.0),
             ("firm.unsold_stock_days", |cfg| cfg.firm.unsold_stock_days = 0.5),
+            ("firm.labor_wage_multiplier", |cfg| cfg.firm.labor_wage_multiplier = -1.0),
             ("firm.wage_reserve_days", |cfg| cfg.firm.wage_reserve_days = -1.0),
         ] {
             let mut cfg = GameConfig::default();

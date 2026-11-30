@@ -86,14 +86,14 @@
 //!
 //! Under it, an income table splits pop income into wages, other sales,
 //! coin made, owner pay and subsistence, over every day run and over the
-//! last 100. Wages are labor goods sold. Other sales are every other good
-//! sold except coin. Coin made is what a money line made. Owner pay is
-//! what firms paid their owners. Subsistence is the planned subsistence
-//! time at that pop's market priced value per unit of time. The labor
-//! share is wages over the total, and the last line says whether it
-//! passes [`LABOR_INCOME_TARGET`], the step 3 test that wages are over
-//! half of pop income. Pops with any wages over the last 100 days are
-//! listed with their own labor share.
+//! last 100. Wages are labor goods sold, at what firms pay. Other sales
+//! are every other good sold except coin. Coin made is what a money line
+//! made. Owner pay is what firms paid their owners. Subsistence is the
+//! planned subsistence time at that pop's market priced value per unit of
+//! time. The labor share is wages over the total, and the last line says
+//! whether it passes [`LABOR_INCOME_TARGET`], the step 3 test that wages
+//! are over half of pop income. Pops with any wages over the last 100
+//! days are listed with their own labor share.
 //!
 //! ```text
 //! cargo run --example firm_tester
@@ -113,7 +113,7 @@ use simpler_economy::game::firm::Firm;
 use simpler_economy::game::good::TIME;
 use simpler_economy::game::ledger::CoinLedger;
 use simpler_economy::game::market::Market;
-use simpler_economy::game::pop::{line_value, market_price, Pop};
+use simpler_economy::game::pop::{firm_price, line_value, market_price, Pop};
 use simpler_economy::game::scalingfactor::ScalingFactor;
 use simpler_economy::playstate::PlayState;
 
@@ -329,8 +329,8 @@ struct IncomeTally {
 /// `pop`'s income on the day just run in `state`, by kind in
 /// [`INCOME_KINDS`] order, in the market's principal currency.
 ///
-/// Wages are the units of labor goods the pop sold that day times their
-/// price. A labor good is the first output of a labor process. Other sales
+/// Wages are the units of labor goods the pop sold that day times what a
+/// firm pays for them, [`firm_price`]. A labor good is the first output of a labor process. Other sales
 /// are the same for every other good, coin left out. Coin made is each
 /// money line's finished runs times its output and price. Owner pay is
 /// [`simpler_economy::game::pop::PopRecords::owner_pay`]. Subsistence is
@@ -350,11 +350,10 @@ fn pop_income(state: &PlayState, pop: &Pop) -> [f64; 5] {
         if row.sold <= 0.0 || factuals.is_money(*good) {
             continue;
         }
-        let value = row.sold * market_price(market, *good);
         if labor_goods.contains(good) {
-            income[0] += value;
+            income[0] += row.sold * firm_price(market, factuals, *good);
         } else {
-            income[1] += value;
+            income[1] += row.sold * market_price(market, *good);
         }
     }
     for line in &pop.job.lines {

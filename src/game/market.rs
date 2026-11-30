@@ -1457,7 +1457,7 @@ mod orders_should {
     use crate::game::good::{Good, GoodTag};
     use crate::game::pop::{Pop, ShopBook};
     use crate::game::pop_property::PopPRow;
-    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
     use crate::game::scalingfactor::ScalingFactor;
 
     const GRAIN: usize = 1;
@@ -1637,6 +1637,51 @@ mod orders_should {
         near(firms[0].property[&OUTPUT].quantity, 8.0);
         near(firms[0].property[&OUTPUT].produced, 8.0);
         near(firms[0].property[&OUTPUT].fresh, 8.0);
+    }
+
+    #[test]
+    fn a_firm_pays_twice_the_price_for_labor() {
+        // The input is labor, the output of a labor process, and the market
+        // prices it at 1. The firm buys the same three as a plain input,
+        // pays 2 a unit, and books 2 a unit as input cost.
+        const LABOR: usize = 4;
+        const OUTPUT: usize = 5;
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(GRAIN, plain(GRAIN));
+        factuals.goods.insert(LABOR, plain(LABOR));
+        factuals.goods.insert(OUTPUT, plain(OUTPUT));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(LABOR, 1.0, true, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(OUTPUT, 4.0, true)),
+        );
+        let mut work = Process::new(2, "work", 0).with_output(ProcessOutput::new(LABOR, 1.0, false));
+        work.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, work);
+        let mut market = Market::new(1);
+        market.currencies.push(GRAIN);
+        let mut seller = Pop::new(2);
+        seller.property.insert(LABOR, PopPRow::new(5.0));
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(10.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(2.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        let mut pops = [seller];
+        let mut firms = [firm];
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        near(firms[0].property[&LABOR].quantity, 3.0);
+        near(firms[0].property[&GRAIN].quantity, 4.0);
+        near(pops[0].property[&GRAIN].quantity, 6.0);
+        firms[0].produce(&factuals, Some(&market));
+        near(firms[0].budget.input_cost, 4.0);
+        near(firms[0].budget.output_value, 8.0);
     }
 
     /// # Haul Market

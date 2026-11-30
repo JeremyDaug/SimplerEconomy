@@ -10,7 +10,7 @@ use crate::game::firm::{Firm, FirmPRow, ProductionLine};
 use crate::game::good::TIME;
 use crate::game::job::{Job, JobLine};
 use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnershipSubject};
-use crate::game::pop::{line_value, purchase_cost, Pop};
+use crate::game::pop::{firm_input_value, line_value, purchase_cost, Pop};
 use crate::game::process::{InputType, Process, ProcessTag};
 
 /// # Play State
@@ -1007,8 +1007,9 @@ fn founding_cost(
 /// What a new firm would clear a day running `process` at its least output.
 ///
 /// `target` is the runs a day, `market` prices the goods, and `wage` is
-/// the owner wage a day. A run's output value and the cost of the required
-/// inputs it spends come from [`line_value`]. The capital the runs keep,
+/// the owner wage a day. A run's output value comes from [`line_value`],
+/// and the cost of the required inputs it spends from
+/// [`firm_input_value`]. The capital the runs keep,
 /// `target` times each required [`InputType::Capital`] amount, rots a day
 /// at its good's decay rate, priced at `market`. `factuals` supplies the
 /// rates, and a good it lacks does not rot. The margin is `target` times the value less the cost, less
@@ -1024,7 +1025,8 @@ fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &F
             target * input.amount * rate * market.price(input.good)
         })
         .sum();
-    target * (value.output - value.cost) - wear - wage
+    let cost = firm_input_value(process, Some(market), factuals, 1.0);
+    target * (value.output - cost) - wear - wage
 }
 
 /// # Merge Target

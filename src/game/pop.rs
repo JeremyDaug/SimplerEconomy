@@ -2870,13 +2870,13 @@ fn shop_iterations(
 /// Iterations an open line can cover from stock and from its coins.
 ///
 /// Stock already on hand counts, whether or not it is reserved. Coins buy
-/// the gap at [`Market::price`]. A recipe whose next
+/// the gap at [`firm_price`]. A recipe whose next
 /// iteration has no price stops at the stock. Returns that count.
 fn funded_iterations(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals,
 ) -> f64 {
     let stock = stock_iterations(firm, process);
-    let step_price = added_iteration_price(process, market);
+    let step_price = added_iteration_price(process, market, factuals);
     if step_price <= 0.0 {
         return stock;
     }
@@ -2925,15 +2925,15 @@ fn stock_iterations(firm: &Firm, process: &Process) -> f64 {
 /// What one more iteration costs.
 ///
 /// Required inputs that are not factors and not [`TIME`] are priced
-/// by [`Market::price`]. A missing or non-positive price adds nothing.
-/// Returns that cost.
-fn added_iteration_price(process: &Process, market: &Market) -> f64 {
+/// by [`firm_price`] with `market` and `factuals`. A missing or
+/// non-positive price adds nothing. Returns that cost.
+fn added_iteration_price(process: &Process, market: &Market, factuals: &Factuals) -> f64 {
     let mut cost = 0.0;
     for input in &process.inputs {
         if input.is_optional() || input.good == TIME || matches!(input.input_type, InputType::Factor) {
             continue;
         }
-        let price = market.price(input.good);
+        let price = firm_price(Some(market), factuals, input.good);
         if price.is_finite() && price > 0.0 {
             cost += input.amount * price;
         }
@@ -2946,8 +2946,8 @@ fn added_iteration_price(process: &Process, market: &Market) -> f64 {
 /// What `runs` still costs after the quantity already on hand.
 ///
 /// `factuals` chooses the buy step. Each required input's gap is truncated
-/// to that step. Factors are a lump once `runs` is positive. [`TIME`] is
-/// left out. Returns that cost.
+/// to that step and priced by [`firm_price`]. Factors are a lump once
+/// `runs` is positive. [`TIME`] is left out. Returns that cost.
 fn buy_gap_cost(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
 ) -> f64 {
@@ -2966,7 +2966,7 @@ fn buy_gap_cost(
         if gap <= 0.0 {
             continue;
         }
-        let price = market.price(input.good);
+        let price = firm_price(Some(market), factuals, input.good);
         if price.is_finite() && price > 0.0 {
             cost += gap * price;
         }
@@ -3070,7 +3070,7 @@ pub(crate) fn affordable_runs(
 /// needed whole once `runs` is positive. [`TIME`] and optional inputs are
 /// left out. Stock the firm holds comes off the need. The gap rounds up
 /// onto the buy step from `factuals`, the way a purchase does, and is
-/// priced by [`Market::price`]. A missing or non-positive price adds
+/// priced by [`firm_price`]. A missing or non-positive price adds
 /// nothing. Returns that cost.
 pub(crate) fn purchase_cost(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
@@ -3087,7 +3087,7 @@ pub(crate) fn purchase_cost(
         };
         let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
         let gap = grid_up((need - have).max(0.0), buy_step(market, factuals, input.good));
-        let price = market.price(input.good);
+        let price = firm_price(Some(market), factuals, input.good);
         if gap > 0.0 && price.is_finite() && price > 0.0 {
             cost += gap * price;
         }
@@ -3145,8 +3145,9 @@ fn buy_firm_input(
 ///
 /// The purse and the haul cap each meeting, the same way a pop's buy does.
 /// Bought inputs are reserved. Transport that was just bought is not, so
-/// it can pay its own flat fee. Coins go to the seller. Returns the units
-/// moved. [`Walk::Broke`] means the next step could not be paid.
+/// it can pay its own flat fee. Each unit costs [`firm_price`], and the
+/// coins go to the seller. Returns the units moved. [`Walk::Broke`] means
+/// the next step could not be paid.
 fn take_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
 ) -> Take {
@@ -3155,7 +3156,7 @@ fn take_for_firm(
     if want <= 0.0 || step <= 0.0 {
         return Take { units: 0.0, walk: Walk::Done };
     }
-    let price = market.price(good);
+    let price = firm_price(Some(market), factuals, good);
     if !(price.is_finite() && price > 0.0) {
         return Take { units: 0.0, walk: Walk::Done };
     }
@@ -5670,6 +5671,44 @@ fn line_time(target: Option<f64>, time_per: f64) -> f64 {
 /// Returns that value.
 pub fn market_price(market: Option<&Market>, good: usize) -> f64 {
     market.map_or(1.0, |market| market.price(good))
+}
+
+/// # Firm Price
+///
+/// What a firm pays for one unit of `good` on `market`.
+///
+/// The price is [`market_price`], times `firm.labor_wage_multiplier` from
+/// `factuals` when [`Factuals::is_labor_good`] says `good` is labor. No
+/// market prices every good at 1 before the multiplier. Returns that price.
+pub fn firm_price(market: Option<&Market>, factuals: &Factuals, good: usize) -> f64 {
+    let price = market_price(market, good);
+    if factuals.is_labor_good(good) {
+        price * factuals.config.firm.labor_wage_multiplier
+    } else {
+        price
+    }
+}
+
+/// # Firm Input Value
+///
+/// What a firm pays for the required inputs `iterations` runs of `process` spend.
+///
+/// The rows are the ones [`spent_input_value`] counts, each priced by
+/// [`firm_price`] with `market` and `factuals`. Returns the sum.
+pub(crate) fn firm_input_value(
+    process: &Process, market: Option<&Market>, factuals: &Factuals, iterations: f64,
+) -> f64 {
+    let mut value = 0.0;
+    for input in &process.inputs {
+        if input.good == TIME || input.is_optional() {
+            continue;
+        }
+        if !matches!(input.input_type, InputType::Destroyed | InputType::Consumed) {
+            continue;
+        }
+        value += input.amount * iterations * firm_price(market, factuals, input.good);
+    }
+    value
 }
 
 /// # Optional Keeps Value

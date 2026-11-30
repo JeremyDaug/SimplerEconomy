@@ -257,6 +257,19 @@ impl Factuals {
         self.get_good(good).is_some_and(|good| good.is_buyable())
     }
 
+    /// # Is Labor Good
+    ///
+    /// Whether `good` is labor.
+    ///
+    /// A good is labor when a process tagged labor, see
+    /// [`Process::is_labor`], puts it out as an output that is not fixed.
+    /// Returns that check.
+    pub fn is_labor_good(&self, good: usize) -> bool {
+        self.processes.values().any(|process| {
+            process.is_labor() && process.outputs.iter().any(|row| row.good == good && !row.fixed)
+        })
+    }
+
     /// # Is Money
     ///
     /// Whether `good` is tagged money.
@@ -432,6 +445,20 @@ mod factuals_should {
 
     fn repo_world_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/world")
+    }
+
+    #[test]
+    fn name_the_unfixed_outputs_of_labor_processes_labor() {
+        use crate::game::process::{ProcessOutput, ProcessTag};
+        let mut work = Process::new(1, "work", 0)
+            .with_output(ProcessOutput::new(47, 0.5, false))
+            .with_output(ProcessOutput::new(29, 0.01, true));
+        work.process_tags.push(ProcessTag::Labor);
+        let mill = Process::new(2, "mill", 0).with_output(ProcessOutput::new(5, 1.0, false));
+        let factuals = Factuals::new().with_process(work).with_process(mill);
+        assert!(factuals.is_labor_good(47));
+        assert!(!factuals.is_labor_good(29));
+        assert!(!factuals.is_labor_good(5));
     }
 
     #[test]

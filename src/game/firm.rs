@@ -7,7 +7,7 @@ use crate::game::factuals::Factuals;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
 use crate::game::pop::{
-    affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value, purchase_cost,
+    affordable_runs, can_fund_one, firm_input_value, firm_price, firm_purse, market_price, optional_keeps_value, purchase_cost,
     shop_firm, Pop, SellOffer, ShopBook,
 };
 use crate::game::process::{fit_removal, InputType, Process, ProcessResult};
@@ -180,8 +180,8 @@ impl Firm {
     ///
     /// Each line's runs are its target, or what it attempted when it has
     /// none, and the first line runs at least `floor`. A run's cost is the
-    /// required inputs it spends, from [`line_value`] at `market` prices,
-    /// and `factuals` supplies the processes. A line whose process is
+    /// required inputs it spends, from [`firm_input_value`] at `market`
+    /// prices, and `factuals` supplies the processes. A line whose process is
     /// missing costs nothing. Returns the sum.
     pub fn planned_input_cost(&self, factuals: &Factuals, market: &Market, floor: f64) -> f64 {
         self.production_line
@@ -193,7 +193,7 @@ impl Firm {
                 if at == 0 {
                     runs = runs.max(floor);
                 }
-                Some(runs * line_value(process, Some(market)).cost)
+                Some(firm_input_value(process, Some(market), factuals, runs))
             })
             .sum()
     }
@@ -525,7 +525,7 @@ impl Firm {
             let inputs = self.line_inputs(process, &optional);
             let result = process.do_process(&inputs, run_target, factuals);
             self.apply_result(&result);
-            self.note_run(&result, market);
+            self.note_run(&result, market, factuals);
             self.record_run(index, attempted, result.iterations);
         }
     }
@@ -725,14 +725,15 @@ impl Firm {
     /// Adds `result` to this firm's budget.
     ///
     /// `market` prices the goods. No market prices every good at 1.
-    /// [`FirmBudget::input_cost`] gains each spent input.
-    /// [`FirmBudget::output_value`] gains the goods put out. Time is skipped.
-    fn note_run(&mut self, result: &ProcessResult, market: Option<&Market>) {
+    /// [`FirmBudget::input_cost`] gains each spent input at [`firm_price`],
+    /// with `factuals`. [`FirmBudget::output_value`] gains the goods put
+    /// out at the market price. Time is skipped.
+    fn note_run(&mut self, result: &ProcessResult, market: Option<&Market>, factuals: &Factuals) {
         for (&good, &spent) in &result.spent {
             if good == TIME || spent <= 0.0 {
                 continue;
             }
-            self.budget.input_cost += spent * market_price(market, good);
+            self.budget.input_cost += spent * firm_price(market, factuals, good);
         }
         for (&good, &change) in &result.changes {
             if good == TIME {
