@@ -9,18 +9,21 @@
 # a day. Their makers, and the cloth chain behind them, yield little per
 # run to match.
 #
-# Farmhand labor takes 1 time and yields 0.5 farmhand labor. Farming skill
-# is optional, 2 per run. Meeting it adds output 2.0 on top of the base 1,
-# which triples the labor. The run also returns that skill: 2.2 is the 2
-# fed plus a tenth, the same return the other skills use, and the flat
-# 0.01 is on top of that.
+# Farmhand labor takes 1 time and yields 0.75 farmhand labor. Farming
+# skill is optional, 4 per run. Meeting it adds output 2.0 on top of the
+# base 1, which triples the labor, and runs short of it get the bonus for
+# the share of runs the skill covers. So a pop with no skill makes 0.75 an
+# hour, half the 1.5 of a pop holding the normal 2 skill per run, and a pop
+# holding twice that makes 2.25, half again. The run also returns that
+# skill: 4.4 is the 4 fed plus a tenth, the same return the other skills
+# use, and the flat 0.1 is on top of that.
 #
 # Agribusiness is industrial. Twenty farmhand labor and one wood tool, used
 # and returned, yield 400 grain. Make grain yields 40 for 5 time.
 #
-# Millhand labor takes 1 time and yields 0.5 millhand labor. Clothworking
-# skill is optional, 2 per run, and triples the labor the same way farming
-# does. The cloth firms are industrial. Make cotton spends 3 time for 6
+# Millhand labor takes 1 time and yields 0.75 millhand labor.
+# Clothworking skill is optional, 4 per run, and scales the labor the same
+# way farming does. The cloth firms are industrial. Make cotton spends 3 time for 6
 # cotton. The Cotton Farm spends 12 picker labor and 1 wood tool, used and
 # returned, and yields 30 cotton. Make thread spends 2 cotton and 1 time
 # for 1 thread. The Thread Mill spends 2 cotton, 8 spinner labor, and 1
@@ -30,8 +33,8 @@
 # time to make 1 clothes. The Clothes Mill spends 4 cotton, 16 millhand
 # labor, and 1 wood tool and yields 5 clothes.
 #
-# Every other labor takes 1 time and yields 0.5 labor, like those two, and
-# may draw a skill, 2 per run, which triples the labor the same way.
+# Every other labor takes 1 time and yields 0.75 labor, like those two,
+# and may draw a skill, 4 per run, which scales the labor the same way.
 # Picker labor draws farming, spinner and weaver labor clothworking,
 # craftsman and joiner labor woodworking, kitchen and baker labor baking,
 # and brewer labor brewing. Each firm hires a labor of its own trade, so
@@ -73,11 +76,11 @@ name = "farmhand labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 29, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 29, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 29, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 29, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 47, amount = 0.5 },
-    { good = 29, amount = 0.01, fixed = true },
+    { good = 47, amount = 0.75 },
+    { good = 29, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -98,11 +101,11 @@ name = "millhand labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 43, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 43, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 48, amount = 0.5 },
-    { good = 43, amount = 0.01, fixed = true },
+    { good = 48, amount = 0.75 },
+    { good = 43, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -232,11 +235,11 @@ name = "craftsman labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 33, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 33, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 51, amount = 0.5 },
-    { good = 33, amount = 0.01, fixed = true },
+    { good = 51, amount = 0.75 },
+    { good = 33, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -245,11 +248,11 @@ name = "kitchen labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 31, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 31, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 31, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 31, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 52, amount = 0.5 },
-    { good = 31, amount = 0.01, fixed = true },
+    { good = 52, amount = 0.75 },
+    { good = 31, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -258,11 +261,11 @@ name = "picker labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 29, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 29, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 29, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 29, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 53, amount = 0.5 },
-    { good = 29, amount = 0.01, fixed = true },
+    { good = 53, amount = 0.75 },
+    { good = 29, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -271,11 +274,11 @@ name = "spinner labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 43, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 43, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 54, amount = 0.5 },
-    { good = 43, amount = 0.01, fixed = true },
+    { good = 54, amount = 0.75 },
+    { good = 43, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -284,11 +287,11 @@ name = "weaver labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 43, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 43, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 55, amount = 0.5 },
-    { good = 43, amount = 0.01, fixed = true },
+    { good = 55, amount = 0.75 },
+    { good = 43, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -297,11 +300,11 @@ name = "baker labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 31, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 31, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 31, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 31, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 56, amount = 0.5 },
-    { good = 31, amount = 0.01, fixed = true },
+    { good = 56, amount = 0.75 },
+    { good = 31, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -310,11 +313,11 @@ name = "brewer labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 38, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 38, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 38, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 38, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 57, amount = 0.5 },
-    { good = 38, amount = 0.01, fixed = true },
+    { good = 57, amount = 0.75 },
+    { good = 38, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -323,11 +326,11 @@ name = "joiner labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 33, amount = 2.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 2.2 } }, { output = 2.0 }] },
+    { good = 33, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
-    { good = 58, amount = 0.5 },
-    { good = 33, amount = 0.01, fixed = true },
+    { good = 58, amount = 0.75 },
+    { good = 33, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
