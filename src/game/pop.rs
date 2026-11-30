@@ -3145,8 +3145,9 @@ fn buy_firm_input(
 ///
 /// The purse and the haul cap each meeting, the same way a pop's buy does.
 /// Bought inputs are reserved. Transport that was just bought is not, so
-/// it can pay its own flat fee. Coins go to the seller. Returns the units
-/// moved. [`Walk::Broke`] means the next step could not be paid.
+/// it can pay its own flat fee. Coins go to the seller. Capital bought is
+/// noted with [`Firm::note_capital`] at `price`. Returns the units moved.
+/// [`Walk::Broke`] means the next step could not be paid.
 fn take_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
 ) -> Take {
@@ -3190,6 +3191,7 @@ fn take_for_firm(
         }
         pay_from_firm(firm, pops, ctx, seller, &priced.coins);
         pull_from_seller(pops, ctx, seller, good, priced.units);
+        firm.note_capital(factuals, good, priced.units, priced.units * price);
         if transport.is_some() {
             let row = firm.property.entry(good).or_default();
             row.quantity += priced.units;
