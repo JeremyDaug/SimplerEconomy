@@ -512,8 +512,8 @@ impl Market {
     /// keeping `owner_wage_margin_days` days, and a holder's wage is at most
     /// that fraction of [`Firm::wage_cap`]. A holder's dividend is that fraction of
     /// `owner_profit_share` times the firm's profit. Profit is the budget
-    /// the firm closed yesterday: sold value less input cost, rot, and the
-    /// owner wage, and not below 0. A firm that did not profit, or whose
+    /// the firm closed yesterday: sold value less input cost, rot,
+    /// depreciation and the owner wage, and not below 0. A firm that did not profit, or whose
     /// [`Firm::average_margin`] is 0 or below, pays no profit dividend.
     /// The wage is paid first. The firm also records the day's input cost
     /// and wage with [`Firm::record_cost`], keeping `dividend_cost_days`
@@ -1091,11 +1091,12 @@ impl Market {
 ///
 /// What `firm` earned on the day its budget closed.
 ///
-/// Sold value less input cost, rot, and the owner wage, from
+/// Sold value less input cost, rot, depreciation, and the owner wage, from
 /// [`Firm::budget`]. A loss is 0. Returns that profit.
 fn firm_profit(firm: &Firm) -> f64 {
     let budget = &firm.budget;
-    (budget.sold_value - budget.input_cost - budget.rot_cost - budget.wage).max(0.0)
+    (budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage)
+        .max(0.0)
 }
 
 /// # Pay Tender
@@ -2681,7 +2682,7 @@ mod pay_should {
         let mut grain = FirmPRow::new().with_quantity(1.0);
         grain.lost = 3.0;
         firm.property.insert(GRAIN, grain);
-        firm.book_rot(Some(&market));
+        firm.book_rot(Some(&market), &Factuals::new());
         near(firm.budget.rot_cost, 13.0);
         assert!(!firm.made_a_profit());
         firm.record_margin(30);

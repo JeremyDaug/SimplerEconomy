@@ -6,7 +6,7 @@ use rand::SeedableRng;
 use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
-use crate::game::firm::{Firm, FirmPRow, ProductionLine};
+use crate::game::firm::{capital_life_days, Firm, FirmPRow, ProductionLine};
 use crate::game::good::TIME;
 use crate::game::job::{Job, JobLine};
 use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnershipSubject};
@@ -387,13 +387,13 @@ impl PlayState {
     /// Decays goods and desires.
     ///
     /// Hands the pops and firms to [`Actors::decay`]. Each firm then books
-    /// what rotted as a loss with [`Firm::book_rot`], priced on the market
-    /// when it is listed there.
+    /// what rotted and the day's depreciation as losses with
+    /// [`Firm::book_rot`], priced on the market when it is listed there.
     fn decay(&mut self) {
         self.actors.decay(&self.factuals);
         for (id, firm) in self.actors.firms.iter_mut() {
             let market = self.market.firms.contains(id).then_some(&self.market);
-            firm.book_rot(market);
+            firm.book_rot(market, &self.factuals);
         }
     }
 
@@ -1013,10 +1013,12 @@ fn founding_cost(
 /// `target` is the runs a day, `market` prices the goods, and `wage` is
 /// the owner wage a day. A run's output value and the cost of the required
 /// inputs it spends come from [`line_value`]. The capital the runs keep,
-/// `target` times each required [`InputType::Capital`] amount, rots a day
-/// at its good's decay rate, priced at `market`. `factuals` supplies the
-/// rates, and a good it lacks does not rot. The margin is `target` times the value less the cost, less
-/// that rot and `wage`. Returns that margin.
+/// `target` times each required [`InputType::Capital`] amount, depreciates
+/// a day by its cost at `market` over [`capital_life_days`] of its good's
+/// decay rate. `factuals` supplies the rates, and a good it lacks or that
+/// does not rot does not depreciate. The margin is `target` times the
+/// value less the cost, less that depreciation and `wage`. Returns that
+/// margin.
 fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64) -> f64 {
     let value = line_value(process, Some(market));
     let wear: f64 = process
@@ -1024,8 +1026,8 @@ fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &F
         .iter()
         .filter(|input| matches!(input.input_type, InputType::Capital) && !input.is_optional())
         .map(|input| {
-            let rate = factuals.goods.get(&input.good).map_or(0.0, |good| good.decay_rate);
-            target * input.amount * rate * market.price(input.good)
+            let life = factuals.goods.get(&input.good).and_then(|good| capital_life_days(good.decay_rate));
+            life.map_or(0.0, |days| target * input.amount * market.price(input.good) / days as f64)
         })
         .sum();
     target * (value.output - value.cost) - wear - wage
