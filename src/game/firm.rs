@@ -17,8 +17,8 @@ use crate::game::actor::Actor;
 ///
 /// [`Market::pay_owners`] clears this and writes the wage and dividend that
 /// were paid. A sale adds [`Self::sold_value`] at the price then.
-/// [`Firm::produce`] adds the input cost and the output value.
-/// [`Firm::record_keeping`] leaves it.
+/// [`Firm::produce`] adds the input cost and the output value, and
+/// [`Firm::book_rot`] the rot. [`Firm::record_keeping`] leaves it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FirmBudget {
     /// Required inputs the runs destroyed or consumed.
@@ -33,6 +33,11 @@ pub struct FirmBudget {
     pub wage: f64,
     /// Tender paid as the owner dividend.
     pub dividend: f64,
+    /// Market value of the goods that rotted overnight, inputs, capital,
+    /// labor and unsold output alike. It is a pure loss.
+    ///
+    /// [`Firm::book_rot`] adds it after decay.
+    pub rot_cost: f64,
 }
 
 /// A firm is one workshop: production and stock.
@@ -140,10 +145,11 @@ impl Firm {
     /// Adds the day [`Self::budget`] closed on to [`Self::margins`].
     ///
     /// The day's margin is [`FirmBudget::sold_value`] less
-    /// [`FirmBudget::input_cost`]. Only the last `days` margins are kept,
-    /// and `days` of 0 keeps none.
+    /// [`FirmBudget::input_cost`] and [`FirmBudget::rot_cost`]. Only the
+    /// last `days` margins are kept, and `days` of 0 keeps none.
     pub fn record_margin(&mut self, days: usize) {
-        self.margins.push(self.budget.sold_value - self.budget.input_cost);
+        let budget = &self.budget;
+        self.margins.push(budget.sold_value - budget.input_cost - budget.rot_cost);
         if self.margins.len() > days {
             let extra = self.margins.len() - days;
             self.margins.drain(..extra);
@@ -778,7 +784,8 @@ impl Firm {
     /// market, the lines whose process is there are then held to what the
     /// firm can buy inputs for, see [`Self::cap_to_purse`]. Last, when
     /// every such line is under `firm.min_line_target`, the first of them
-    /// is raised to it, so the firm keeps working.
+    /// is raised to it, so the firm keeps working. The held stock comes off each line's demand spread over
+    /// `firm.unsold_stock_days`.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -830,7 +837,7 @@ impl Firm {
             let demand = if pulled {
                 None
             } else {
-                self.demand_target(process, headroom, factuals.config.firm.demand_window_days)
+                self.demand_target(process, headroom, factuals.config.firm.unsold_stock_days)
             };
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
@@ -896,27 +903,44 @@ impl Firm {
     /// The process's first output is the good it is planned for. Its
     /// [`FirmPRow::sold_avg`] is raised by `headroom` so the line can grow
     /// into new demand. The stock of that good the firm still holds, spread
-    /// over `window` days, comes off, so unsold stock is sold down before
-    /// more is made. What is left, at least 0, is divided by that output's
+    /// over `stock_days` days, comes off, so unsold stock is sold down
+    /// before more is made. What is left, at least 0, is divided by that output's
     /// amount per iteration. Returns `None` when the process has no output
     /// or the good has no sales record yet.
-    fn demand_target(&self, process: &Process, headroom: f64, window: f64) -> Option<f64> {
+    fn demand_target(&self, process: &Process, headroom: f64, stock_days: f64) -> Option<f64> {
         let output = process.outputs.first()?;
         let row = self.property.get(&output.good)?;
         let sold = row.sold_avg?;
-        let want = (sold * (1.0 + headroom) - row.quantity / window).max(0.0);
+        let want = (sold * (1.0 + headroom) - row.quantity / stock_days).max(0.0);
         Some(want / output.amount)
     }
 
     /// # Made A Profit
     ///
-    /// Whether today's sales paid for today's inputs and the owner wage.
+    /// Whether today's sales paid for today's inputs, rot, and the owner wage.
     ///
-    /// [`FirmBudget::sold_value`] less [`FirmBudget::input_cost`] and
-    /// [`FirmBudget::wage`] is above 0. Returns that.
+    /// [`FirmBudget::sold_value`] less [`FirmBudget::input_cost`],
+    /// [`FirmBudget::rot_cost`] and [`FirmBudget::wage`] is above 0.
+    /// Returns that.
     pub(crate) fn made_a_profit(&self) -> bool {
         let budget = &self.budget;
-        budget.sold_value - budget.input_cost - budget.wage > 1e-9
+        budget.sold_value - budget.input_cost - budget.rot_cost - budget.wage > 1e-9
+    }
+
+    /// # Book Rot
+    ///
+    /// Adds the value of tonight's rot to [`FirmBudget::rot_cost`].
+    ///
+    /// Run after [`Self::decay_goods`]. Each good's [`FirmPRow::lost`] is
+    /// priced at `market`, every good at 1 without one.
+    pub fn book_rot(&mut self, market: Option<&Market>) {
+        let rot: f64 = self
+            .property
+            .iter()
+            .map(|(&good, row)| row.lost * market_price(market, good))
+            .sum();
+        debug_assert!(rot.is_finite() && rot >= 0.0);
+        self.budget.rot_cost += rot;
     }
 
     /// # Day Marks
@@ -1528,14 +1552,20 @@ mod plan_should {
 
     #[test]
     fn unsold_stock_comes_off_the_demand_target() {
-        // Sales of 4 with a tenth of headroom want 4.4 units. Three units
-        // still held, over a three-day window, take 1 off: 3.4 units, 1.7
-        // runs of 2.
-        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
-        firm.property.insert(
-            OUTPUT,
-            FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() },
-        );
+        // Sales of 4 with a tenth of headroom want 4.4 units. The three
+        // units still held all come off: 1.4 units, 0.7 runs of 2.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.min_line_target = 0.0;
+        let stock = FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() };
+        firm.property.insert(OUTPUT, stock.clone());
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 0.7);
+        // Spread over three days, the stock takes 1 off: 1.7 runs.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.min_line_target = 0.0;
+        factuals.config.firm.unsold_stock_days = 3.0;
+        firm.property.insert(OUTPUT, stock);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
         near(firm.production_line[0].target.unwrap(), 1.7);

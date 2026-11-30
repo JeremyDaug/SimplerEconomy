@@ -386,9 +386,15 @@ impl PlayState {
     ///
     /// Decays goods and desires.
     ///
-    /// Hands the pops and firms to [`Actors::decay`].
+    /// Hands the pops and firms to [`Actors::decay`]. Each firm then books
+    /// what rotted as a loss with [`Firm::book_rot`], priced on the market
+    /// when it is listed there.
     fn decay(&mut self) {
         self.actors.decay(&self.factuals);
+        for (id, firm) in self.actors.firms.iter_mut() {
+            let market = self.market.firms.contains(id).then_some(&self.market);
+            firm.book_rot(market);
+        }
     }
 
     /// # Rescale
@@ -590,18 +596,23 @@ impl PlayState {
     /// firm makes wins over one a firm makes, then the longest short wins,
     /// and a lower good id breaks a tie. The process is the lowest such id.
     ///
-    /// The founder is a listed pop with no firm share, with at least
-    /// `found_households` plus one households, whose principal holding
-    /// less `pop.starting_coin_days` of [`Pop::day_savings`] is at least
-    /// `found_capital`, and that has not founded a firm in the last
-    /// `firm.found_cooldown_days` days. The most of that spare coin wins,
-    /// and a lower id breaks a tie. The firm founded is for the first good
+    /// The founder is a listed pop with no share in a living firm, whose
+    /// principal holding less `pop.starting_coin_days` of
+    /// [`Pop::day_savings`] is at least `found_capital`, and that has not
+    /// founded a firm in the last `firm.found_cooldown_days` days. A pop
+    /// with no firm share needs at least `found_households` plus one
+    /// households. An owner whose firms have all died needs one household
+    /// and refounds: it owns the new firm itself. The most of that spare
+    /// coin wins, and a lower id breaks a tie. The firm founded is for the first good
     /// in that order that is viable: `found_capital` covers
     /// [`founding_cost`] for `firm.found_viable_days` days, and its
     /// [`founding_margin`] is above `firm.found_min_margin`. A good that is
-    /// not viable is passed over. The founder pays `found_capital` into the new firm and
-    /// splits `found_households` off with [`Pop::split_off`], which takes
-    /// their share of its coin. The new pop owns the whole firm. The firm
+    /// not viable is passed over. The founder pays `found_capital` into the
+    /// new firm. A founder with no firm share then splits `found_households`
+    /// off with [`Pop::split_off`], which takes their share of its coin,
+    /// and the new pop owns the whole firm. A refounding owner keeps its
+    /// households and owns the whole firm, and its owner wage in the checks
+    /// covers all of them. The firm
     /// runs the process with a target of `firm.min_line_target`. Both join
     /// the market and the actors with the next free ids, and the founding
     /// is pushed onto [`Market::foundings`]. A firm id with shares still on
@@ -688,15 +699,26 @@ impl PlayState {
                 row.founder == pop && turn.saturating_sub(row.turn) < u64::from(cooldown)
             })
         };
+        // An owner whose firms have all died may found again.
+        let idle_owner = |pop: usize| {
+            let held = self.market.firms_held_by(pop);
+            !held.is_empty()
+                && held
+                    .iter()
+                    .all(|id| self.actors.firms.get(id).is_none_or(|firm| firm.is_dead()))
+        };
         let mut founders: Vec<(f64, usize)> = self
             .market
             .pops
             .iter()
             .filter_map(|id| self.actors.pops.get(id))
             .filter(|pop| {
-                !self.market.holds_shares(pop.id)
-                    && pop.demographics.household.count >= households + 1.0
-                    && !founded_recently(pop.id)
+                let room = if idle_owner(pop.id) {
+                    pop.demographics.household.count >= 1.0
+                } else {
+                    !self.market.holds_shares(pop.id) && pop.demographics.household.count >= households + 1.0
+                };
+                room && !founded_recently(pop.id)
             })
             .map(|pop| {
                 let spare = pop.holding(principal) - reserve_days * pop.day_savings(&self.market);
@@ -708,20 +730,25 @@ impl PlayState {
         let Some(&(_, founder)) = founders.first() else {
             return;
         };
+        let refound = idle_owner(founder);
         // The owner's wage is its share of the founder's basic day.
         let payer = &self.actors.pops[&founder];
-        let wage = wage_days * payer.day_savings(&self.market) * households
-            / payer.demographics.household.count;
+        let share = if refound { 1.0 } else { households / payer.demographics.household.count };
+        let wage = wage_days * payer.day_savings(&self.market) * share;
         let viable = goods.iter().find(|&&(_, _, _, process)| {
             let process = &self.factuals.processes[&process];
             let cost = founding_cost(process, target, &self.market, &self.factuals, wage, viable_days);
-            capital + 1e-9 >= cost && founding_margin(process, target, &self.market, wage) > min_margin
+            capital + 1e-9 >= cost && founding_margin(process, target, &self.market, &self.factuals, wage) > min_margin
         });
         let Some(&(_, _, good, process)) = viable else {
             return;
         };
         let removed = self.market.pop_removals().iter().map(|row| row.id);
-        let pop_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
+        let pop_id = if refound {
+            founder
+        } else {
+            self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1
+        };
         let listed = self.market.firms.iter().copied();
         let mut firm_id = self.actors.firms.keys().copied().chain(listed).max().unwrap_or(0) + 1;
         // An id with shares still on issue belongs to an old firm.
@@ -731,7 +758,7 @@ impl PlayState {
         let currencies = self.market.currencies.clone();
         let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
         payer.pay_out(principal, capital);
-        let owner = payer.split_off(pop_id, households, &currencies);
+        let owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies));
         let name = self.factuals.goods.get(&good).map_or("good", |row| row.name.as_str());
         let mut firm = Firm::new(firm_id, format!("{name} works"));
         firm.property
@@ -743,7 +770,10 @@ impl PlayState {
             attempted: 0.0,
             completed: 0.0,
         });
-        self.market.pops.insert(pop_id);
+        if let Some(owner) = owner {
+            self.market.pops.insert(pop_id);
+            self.actors.pops.insert(pop_id, owner);
+        }
         self.market.firms.insert(firm_id);
         self.market
             .issue_ownership(OwnershipSubject::Firm(firm_id), pop_id, 1.0);
@@ -754,7 +784,6 @@ impl PlayState {
             founder,
             good,
         });
-        self.actors.pops.insert(pop_id, owner);
         self.actors.firms.insert(firm_id, firm);
     }
 
@@ -979,11 +1008,23 @@ fn founding_cost(
 ///
 /// `target` is the runs a day, `market` prices the goods, and `wage` is
 /// the owner wage a day. A run's output value and the cost of the required
-/// inputs it spends come from [`line_value`]. The margin is `target` times
-/// their difference, less `wage`. Returns that margin.
-fn founding_margin(process: &Process, target: f64, market: &Market, wage: f64) -> f64 {
+/// inputs it spends come from [`line_value`]. The capital the runs keep,
+/// `target` times each required [`InputType::Capital`] amount, rots a day
+/// at its good's decay rate, priced at `market`. `factuals` supplies the
+/// rates, and a good it lacks does not rot. The margin is `target` times the value less the cost, less
+/// that rot and `wage`. Returns that margin.
+fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64) -> f64 {
     let value = line_value(process, Some(market));
-    target * (value.output - value.cost) - wage
+    let wear: f64 = process
+        .inputs
+        .iter()
+        .filter(|input| matches!(input.input_type, InputType::Capital) && !input.is_optional())
+        .map(|input| {
+            let rate = factuals.goods.get(&input.good).map_or(0.0, |good| good.decay_rate);
+            target * input.amount * rate * market.price(input.good)
+        })
+        .sum();
+    target * (value.output - value.cost) - wear - wage
 }
 
 /// # Merge Target
@@ -1243,12 +1284,12 @@ mod coin_ledger_should {
 
     #[test]
     fn found_a_firm_for_a_good_short_long_enough() {
-        // The bakery is gone, and bread has been short for 10 days. An oven
-        // makes it. Pop 2 has the most spare coin, and pop 1 owns a share.
+        // The bakery left the market, and bread has been short for 10 days.
+        // An oven makes it. Pop 2 has the most spare coin, and pop 1 owns a
+        // share of the bakery, which still lives.
         const OVEN: usize = 5;
         let mut state = closed_market();
         state.market.firms.clear();
-        state.actors.firms.clear();
         let mut oven = Process::new(OVEN, "oven", 0)
             .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
             .with_output(ProcessOutput::new(BREAD, 2.0, false));
@@ -1394,6 +1435,46 @@ mod coin_ledger_should {
     }
 
     #[test]
+    fn let_an_owner_whose_firm_died_found_and_own_a_new_firm() {
+        // Pop 1 owns the bakery, which has died. Bread is short, and pop 1
+        // has the most spare coin, so it refounds without splitting and
+        // owns the new firm itself. Its first firm's shares stay on issue.
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.actors.firms.get_mut(&1).expect("bakery").dead = true;
+        // Its wage would cover all its households, so this oven pays none.
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 30.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(500.0));
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        let households = state.actors.pop(1).demographics.household.count;
+        let pops = state.actors.pops.len();
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        state.market.goods.insert(BREAD, row);
+        let before = state.coin_holdings()[&DUCKATS];
+        state.found_firm();
+        assert_eq!(
+            state.market.foundings,
+            vec![FirmFounding { turn: 0, firm: 2, owner: 1, founder: 1, good: BREAD }]
+        );
+        assert_eq!(state.actors.pops.len(), pops);
+        let owner = state.actors.pop(1);
+        assert_eq!(owner.demographics.household.count, households);
+        assert!((owner.holding(DUCKATS) - 470.0).abs() < 1e-9);
+        assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(2), Actor::Pop(1)), 1.0);
+        assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(1), Actor::Pop(1)), 1.0);
+        assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
+    }
+
+    #[test]
     fn found_only_when_the_least_output_clears_its_inputs_and_owner_wage() {
         // The oven turns 10 wheat into 20 bread. Its daily margin at one
         // run, less the owner wage, must beat the configured floor.
@@ -1408,9 +1489,9 @@ mod coin_ledger_should {
             .with_output(ProcessOutput::new(BREAD, 20.0, false));
         oven.process_tags.push(ProcessTag::Industrial);
         let value = line_value(&oven, Some(&state.market));
-        let margin = founding_margin(&oven, 1.0, &state.market, 0.0);
+        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
         assert_eq!(margin, value.output - value.cost);
-        assert_eq!(founding_margin(&oven, 1.0, &state.market, 2.0), margin - 2.0);
+        assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 2.0), margin - 2.0);
         assert!(margin > 0.0);
         state.factuals.processes.insert(OVEN, oven);
         state.factuals.config.firm.found_capital = 100.0;
@@ -1428,6 +1509,30 @@ mod coin_ledger_should {
         state.factuals.config.firm.found_min_margin = margin - 1.0;
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
+    }
+
+    #[test]
+    fn count_the_rot_of_the_kept_capital_against_the_founding_margin() {
+        // Two runs keep 6 tools. At a tenth a day they lose 0.6 tools, which
+        // the founding margin pays for at the tool's price.
+        const OVEN: usize = 5;
+        const TOOLS: usize = 9;
+        let mut state = closed_market();
+        let mut tool = state.factuals.find_good(BREAD).clone();
+        tool.id = TOOLS;
+        tool.decay_rate = 0.1;
+        state.factuals.goods.insert(TOOLS, tool);
+        let plain = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 20.0, false));
+        let oven = plain
+            .clone()
+            .with_input(ProcessInput::new(TOOLS, 3.0, false, InputType::Capital, false));
+        let bare = founding_margin(&plain, 2.0, &state.market, &state.factuals, 0.0);
+        let worn = founding_margin(&oven, 2.0, &state.market, &state.factuals, 0.0);
+        let wear = 0.6 * state.market.price(TOOLS);
+        assert!(wear > 0.0);
+        assert!((bare - worn - wear).abs() < 1e-9);
     }
 
     #[test]
