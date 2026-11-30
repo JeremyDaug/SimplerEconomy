@@ -311,6 +311,22 @@ impl Market {
             .any(|row| row.holder == Actor::Pop(pop) && row.fraction > 0.0)
     }
 
+    /// # Firms Held By
+    ///
+    /// The firms pop `pop` owns part of on this market.
+    ///
+    /// Returns the ids of the firms it holds a fraction above 0 of, in
+    /// ownership order.
+    pub fn firms_held_by(&self, pop: usize) -> Vec<usize> {
+        self.ownership
+            .iter()
+            .filter(|row| row.holder == Actor::Pop(pop) && row.fraction > 0.0)
+            .map(|row| match row.subject {
+                OwnershipSubject::Firm(id) => id,
+            })
+            .collect()
+    }
+
     /// # Ownership Of
     ///
     /// The fraction of `subject` that `holder` owns.
