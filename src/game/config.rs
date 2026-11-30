@@ -151,8 +151,16 @@ pub const LABOR_SPLIT_SHARE: f64 = 0.1;
 /// Days a pop waits after a labor split before it may split again.
 pub const LABOR_SPLIT_WAIT_DAYS: u32 = 30;
 
-/// Days in a row a labor good must trade before a pop splits off to work it.
+/// Days in a row a labor good must trade before a pop splits off to work it,
+/// when it pays just what the pop's best other use of time pays.
 pub const LABOR_TRADE_DAYS: u32 = 30;
+
+/// Fewest days in a row a labor good must trade before a pop splits off to
+/// work it.
+pub const LABOR_TRADE_MIN_DAYS: u32 = 3;
+
+/// Weight of the newest day in a craft line's sell-through.
+pub const CRAFT_SALES_WEIGHT: f64 = 0.2;
 
 /// Pops that may split off to one labor in a day. 0 sets no limit.
 pub const LABOR_SPLITS_PER_DAY: u32 = 1;
@@ -522,11 +530,26 @@ pub struct PopConfig {
     /// The default is [`LABOR_SPLIT_WAIT_DAYS`].
     pub labor_split_wait_days: u32,
     /// Days in a row a labor good must trade before a pop splits off to
-    /// work it, so the split follows a real price.
+    /// work it, so the split follows a real price, when the labor pays just
+    /// what the pop's best other use of time pays. A labor that pays more
+    /// needs these days times the square of that other pay over the
+    /// labor's, so a large gain splits sooner.
     ///
     /// [`crate::game::pop::Pop::labor_to_split_for`] reads this. The
     /// default is [`LABOR_TRADE_DAYS`].
     pub labor_trade_days: u32,
+    /// Fewest days in a row a labor good must trade before a pop splits
+    /// off to work it, however much it pays.
+    ///
+    /// [`crate::game::pop::Pop::labor_to_split_for`] reads this. The
+    /// default is [`LABOR_TRADE_MIN_DAYS`].
+    pub labor_trade_min_days: u32,
+    /// Weight of the newest day in each craft line's sell-through, the
+    /// share of what it made that sold. Must be above 0 and at most 1.
+    ///
+    /// [`crate::game::pop::Pop::planning`] keeps it. The default is
+    /// [`CRAFT_SALES_WEIGHT`].
+    pub craft_sales_weight: f64,
     /// Pops that may split off to one labor process in a day. Once a labor
     /// has that many, later pops that day take their next best labor, so
     /// pops that see the same prices do not all pour into one labor. 0
@@ -569,9 +592,11 @@ impl Default for PopConfig {
     /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
-    /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`], and
-    /// [`LABOR_SPLITS_PER_DAY`]. A craft is dying after
-    /// [`CRAFT_DYING_DAYS`] idle days, or at a loss over [`CRAFT_LOSS_DAYS`].
+    /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`],
+    /// [`LABOR_TRADE_MIN_DAYS`], and [`LABOR_SPLITS_PER_DAY`]. A craft's
+    /// sell-through weighs the newest day at [`CRAFT_SALES_WEIGHT`]. A
+    /// craft is dying after [`CRAFT_DYING_DAYS`] idle days, or at a loss
+    /// over [`CRAFT_LOSS_DAYS`].
     fn default() -> Self {
         Self {
             childhood_years: 20.0,
@@ -603,6 +628,8 @@ impl Default for PopConfig {
             labor_split_share: LABOR_SPLIT_SHARE,
             labor_split_wait_days: LABOR_SPLIT_WAIT_DAYS,
             labor_trade_days: LABOR_TRADE_DAYS,
+            labor_trade_min_days: LABOR_TRADE_MIN_DAYS,
+            craft_sales_weight: CRAFT_SALES_WEIGHT,
             labor_splits_per_day: LABOR_SPLITS_PER_DAY,
             craft_dying_days: CRAFT_DYING_DAYS,
             craft_loss_days: CRAFT_LOSS_DAYS,
@@ -622,8 +649,9 @@ impl PopConfig {
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, when
     /// `plan_step_share` is not above 0 and at most 1, when
-    /// `plan_max_steps` is 0, or when a craft share, `swap_price_share`,
-    /// `switch_share` or `labor_split_share` is outside 0 to 1.
+    /// `plan_max_steps` is 0, when a craft share, `swap_price_share`,
+    /// `switch_share` or `labor_split_share` is outside 0 to 1, or when
+    /// `craft_sales_weight` is not above 0 and at most 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
@@ -677,6 +705,7 @@ impl PopConfig {
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
             ("pop.plan_step_share", self.plan_step_share),
+            ("pop.craft_sales_weight", self.craft_sales_weight),
         ] {
             above(problems, name, value, 0.0);
             unit_share(problems, name, value);
