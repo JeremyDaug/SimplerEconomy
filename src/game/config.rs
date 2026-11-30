@@ -338,6 +338,10 @@ pub const FIRM_FOUND_HOUSEHOLDS: f64 = 5.0;
 /// dividend.
 pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
 
+/// Most a capital-only line offers, as a share of what buyers sought of its
+/// good on the last market day.
+pub const FIRM_RENT_OFFER_SHARE: f64 = 1.0;
+
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
 pub const BASIC_UNMET_SENTIMENT: f64 = 0.04;
@@ -1042,6 +1046,15 @@ pub struct FirmConfig {
     /// [`crate::game::market::Market::pay_owners`] reads the hold. The
     /// default is [`FIRM_FOUND_HOLD_DAYS`].
     pub found_hold_days: u32,
+    /// Most a line whose process needs only capital, such as land rented
+    /// out, runs, as a share of what buyers sought of its good on the last
+    /// market day. The firm holds back the rest of its capital, so a glut
+    /// of rent doesn't drive the price to the floor. 0 sets no limit. Must
+    /// not be below 0.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_RENT_OFFER_SHARE`].
+    pub rent_offer_share: f64,
 }
 
 impl Default for FirmConfig {
@@ -1057,7 +1070,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_HOUSEHOLDS`] is 5,
-    /// and [`FIRM_FOUND_HOLD_DAYS`] is 30.
+    /// [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1080,6 +1093,7 @@ impl Default for FirmConfig {
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_households: FIRM_FOUND_HOUSEHOLDS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
+            rent_offer_share: FIRM_RENT_OFFER_SHARE,
         }
     }
 }
@@ -1094,7 +1108,8 @@ impl FirmConfig {
     /// when `demand_window_days` or `unsold_stock_days` is not finite or
     /// below 1, or when
     /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
-    /// `found_capital` or `found_viable_days` is not finite or below 0,
+    /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
+    /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_households` is
     /// not finite or not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
@@ -1115,6 +1130,7 @@ impl FirmConfig {
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
+        at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);
         finite(problems, "firm.found_min_margin", self.found_min_margin);
         above(problems, "firm.found_households", self.found_households, 0.0);
     }

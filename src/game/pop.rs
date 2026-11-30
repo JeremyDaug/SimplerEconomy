@@ -2454,8 +2454,9 @@ impl Pop {
     /// Like [`Self::subsistence_per_time`], but each desire's goods are
     /// scaled by its [`subsistence_idle`] share, so goods the pop already
     /// holds enough of add nothing, and the next step is worth only what it
-    /// still makes. A grant of 0 returns 0. Returns that value divided by
-    /// the anchor share of the grant.
+    /// still makes, less the rent of the pass's [`Self::land_need`] at the
+    /// land use price, and at least 0. A grant of 0 returns 0. Returns that
+    /// value divided by the anchor share of the grant.
     pub fn marginal_subsistence_per_time(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
         let budget = self.time_grant(factuals);
         if budget == 0.0 {
@@ -2478,6 +2479,9 @@ impl Pop {
                     value += amount * market_price(market, good);
                 }
             }
+        }
+        if let Some(land) = factuals.land_use() {
+            value = (value - self.land_need(factuals, anchor) * market_price(market, land)).max(0.0);
         }
         debug_assert!(value.is_finite() && value >= 0.0);
         value / (anchor * budget)
@@ -6241,6 +6245,8 @@ mod run_subsistence_should {
         near(pop.subsistence_pass_value(&factuals, Some(&market)), 13.0);
         near(pop.subsistence_per_time(&factuals, Some(&market)), 10.0 / time);
         near(pop.subsistence_land_value(&factuals, Some(&market)), 13.0 / 1.5);
+        // With no stock the next step makes the whole pass and pays the same rent.
+        near(pop.marginal_subsistence_per_time(&factuals, Some(&market)), 10.0 / time);
     }
 
     #[test]
