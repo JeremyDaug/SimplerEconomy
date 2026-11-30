@@ -760,7 +760,7 @@ impl PlayState {
         let currencies = self.market.currencies.clone();
         let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
         payer.pay_out(principal, capital);
-        let owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies));
+        let owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies, &[]));
         let name = self.factuals.goods.get(&good).map_or("good", |row| row.name.as_str());
         let mut firm = Firm::new(firm_id, format!("{name} works"));
         firm.property
@@ -804,9 +804,9 @@ impl PlayState {
     /// splits today is full, and later pops pass it over (0 sets no
     /// limit). `labor_split_share` of its households, at least one, go
     /// to a new pop through [`Pop::split_off`], which takes their share of
-    /// its coin. The new pop keeps the old pop's craft, its first line that
-    /// is not labor, with that line's target cut to the households that
-    /// left. Beside it, the new pop runs the labor line with one plan step
+    /// its coin and of its skills. The new pop keeps the old pop's craft,
+    /// its first line that is not labor, with that line's target cut to
+    /// the households that left. Beside it, the new pop runs the labor line with one plan step
     /// of its time and the process's optional inputs. A pop with no craft
     /// gives the new pop only the labor line. The new pop joins the market
     /// and the actors with the next free id. The old pop waits
@@ -834,6 +834,9 @@ impl PlayState {
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         let currencies = self.market.currencies.clone();
+        let mut skills: Vec<usize> =
+            self.factuals.goods.iter().filter(|(_, good)| good.is_skill()).map(|(&id, _)| id).collect();
+        skills.sort_unstable();
         for id in ids {
             let Some(pop) = self.actors.pops.get_mut(&id) else {
                 continue;
@@ -867,7 +870,7 @@ impl PlayState {
             if per_day > 0 && *count >= per_day {
                 full.insert(process);
             }
-            let mut worker = pop.split_off(new_id, households, &currencies);
+            let mut worker = pop.split_off(new_id, households, &currencies, &skills);
             let labor = &self.factuals.processes[&process];
             let step = self.factuals.config.pop.plan_step_share * worker.time_grant(&self.factuals);
             let time_per = labor.required_time();
@@ -2084,6 +2087,7 @@ mod labor_market_should {
         // runs only the work line.
         let mut state = labor_market(1);
         state.factuals.config.pop.labor_trade_days = 5;
+        state.factuals.config.pop.labor_trade_min_days = 5;
         let people: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
         let (runs, _, _) = run(&mut state, 100);
         assert!(runs > 0.0);

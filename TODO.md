@@ -29,5 +29,12 @@ The V1 build order from [Design_V1_Market_Game.md](Design_V1_Market_Game.md) (Bu
 ## Later
 
 - [ ] Let players rename the currency.
+- [ ] Steadier wages, such as labor contracts a firm holds for several days.
+- [ ] Shortage bidding: a buyer raises its bid for a good it couldn't get.
+- [ ] More firm-only goods beyond furniture.
+- [ ] Subsistence wage: a pop's labor asks at least what subsistence would make in that time.
+- [ ] Subsistence time limiter: a cap on how much of a pop's time subsistence can take.
+- [ ] Three levels of good complexity, each made from the level below.
+- [ ] Tech rating: how advanced a process or good is, gating what can be made.
 
 Open questions that a step needs are listed in the design doc's Open Questions (Summary). Answer or adopt the proposal before that step starts.
