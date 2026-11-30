@@ -17,8 +17,8 @@ use crate::game::actor::Actor;
 ///
 /// [`Market::pay_owners`] clears this and writes the wage and dividend that
 /// were paid. A sale adds [`Self::sold_value`] at the price then.
-/// [`Firm::produce`] adds the input cost and the output value.
-/// [`Firm::record_keeping`] leaves it.
+/// [`Firm::produce`] adds the input cost and the output value, and
+/// [`Firm::book_rot`] the rot. [`Firm::record_keeping`] leaves it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FirmBudget {
     /// Required inputs the runs destroyed or consumed.
@@ -33,6 +33,11 @@ pub struct FirmBudget {
     pub wage: f64,
     /// Tender paid as the owner dividend.
     pub dividend: f64,
+    /// Market value of the goods that rotted overnight, inputs, capital,
+    /// labor and unsold output alike. It is a pure loss.
+    ///
+    /// [`Firm::book_rot`] adds it after decay.
+    pub rot_cost: f64,
 }
 
 /// A firm is one workshop: production and stock.
@@ -140,10 +145,11 @@ impl Firm {
     /// Adds the day [`Self::budget`] closed on to [`Self::margins`].
     ///
     /// The day's margin is [`FirmBudget::sold_value`] less
-    /// [`FirmBudget::input_cost`]. Only the last `days` margins are kept,
-    /// and `days` of 0 keeps none.
+    /// [`FirmBudget::input_cost`] and [`FirmBudget::rot_cost`]. Only the
+    /// last `days` margins are kept, and `days` of 0 keeps none.
     pub fn record_margin(&mut self, days: usize) {
-        self.margins.push(self.budget.sold_value - self.budget.input_cost);
+        let budget = &self.budget;
+        self.margins.push(budget.sold_value - budget.input_cost - budget.rot_cost);
         if self.margins.len() > days {
             let extra = self.margins.len() - days;
             self.margins.drain(..extra);
@@ -911,13 +917,30 @@ impl Firm {
 
     /// # Made A Profit
     ///
-    /// Whether today's sales paid for today's inputs and the owner wage.
+    /// Whether today's sales paid for today's inputs, rot, and the owner wage.
     ///
-    /// [`FirmBudget::sold_value`] less [`FirmBudget::input_cost`] and
-    /// [`FirmBudget::wage`] is above 0. Returns that.
+    /// [`FirmBudget::sold_value`] less [`FirmBudget::input_cost`],
+    /// [`FirmBudget::rot_cost`] and [`FirmBudget::wage`] is above 0.
+    /// Returns that.
     pub(crate) fn made_a_profit(&self) -> bool {
         let budget = &self.budget;
-        budget.sold_value - budget.input_cost - budget.wage > 1e-9
+        budget.sold_value - budget.input_cost - budget.rot_cost - budget.wage > 1e-9
+    }
+
+    /// # Book Rot
+    ///
+    /// Adds the value of tonight's rot to [`FirmBudget::rot_cost`].
+    ///
+    /// Run after [`Self::decay_goods`]. Each good's [`FirmPRow::lost`] is
+    /// priced at `market`, every good at 1 without one.
+    pub fn book_rot(&mut self, market: Option<&Market>) {
+        let rot: f64 = self
+            .property
+            .iter()
+            .map(|(&good, row)| row.lost * market_price(market, good))
+            .sum();
+        debug_assert!(rot.is_finite() && rot >= 0.0);
+        self.budget.rot_cost += rot;
     }
 
     /// # Day Marks

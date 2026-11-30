@@ -3,6 +3,6 @@
 
 [pop]
 # Days of each pop's basic desires held as starting coin. The world default
-# is 10. Sixty days is about two months of basics, so pops can shop while
+# is 10. Thirty days is about a month of basics, so pops can shop while
 # crafts find prices.
-starting_coin_days = 60.0
+starting_coin_days = 30.0

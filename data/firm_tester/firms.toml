@@ -3,7 +3,7 @@
 # owners are pop ids. The market records them. One owner holds the firm.
 # Several hold equal parts.
 # stock is opening property. Each firm notes the pile that covers its first
-# run. Labor decays at 1, so a larger pile would rot that night. The 2000
+# run. Labor decays at 1, so a larger pile would rot that night. The 1000
 # Duckats are the starter purse. They pay the owner and buy later inputs.
 
 [[firms]]
@@ -24,7 +24,7 @@ amount = 1
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 2
@@ -49,7 +49,7 @@ amount = 4
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 3
@@ -70,7 +70,7 @@ amount = 1
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 4
@@ -95,7 +95,7 @@ amount = 2
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 5
@@ -120,7 +120,7 @@ amount = 2
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 6
@@ -145,7 +145,7 @@ amount = 2
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 7
@@ -170,7 +170,7 @@ amount = 20
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 8
@@ -203,7 +203,7 @@ amount = 2
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
 
 [[firms]]
 id = 9
@@ -232,4 +232,4 @@ amount = 10
 
 [[firms.stock]]
 good = "duckats"
-amount = 2000
+amount = 1000
