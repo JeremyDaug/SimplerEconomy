@@ -386,9 +386,15 @@ impl PlayState {
     ///
     /// Decays goods and desires.
     ///
-    /// Hands the pops and firms to [`Actors::decay`].
+    /// Hands the pops and firms to [`Actors::decay`]. Each firm then books
+    /// what rotted as a loss with [`Firm::book_rot`], priced on the market
+    /// when it is listed there.
     fn decay(&mut self) {
         self.actors.decay(&self.factuals);
+        for (id, firm) in self.actors.firms.iter_mut() {
+            let market = self.market.firms.contains(id).then_some(&self.market);
+            firm.book_rot(market);
+        }
     }
 
     /// # Rescale
@@ -732,7 +738,7 @@ impl PlayState {
         let viable = goods.iter().find(|&&(_, _, _, process)| {
             let process = &self.factuals.processes[&process];
             let cost = founding_cost(process, target, &self.market, &self.factuals, wage, viable_days);
-            capital + 1e-9 >= cost && founding_margin(process, target, &self.market, wage) > min_margin
+            capital + 1e-9 >= cost && founding_margin(process, target, &self.market, &self.factuals, wage) > min_margin
         });
         let Some(&(_, _, good, process)) = viable else {
             return;
@@ -1002,11 +1008,23 @@ fn founding_cost(
 ///
 /// `target` is the runs a day, `market` prices the goods, and `wage` is
 /// the owner wage a day. A run's output value and the cost of the required
-/// inputs it spends come from [`line_value`]. The margin is `target` times
-/// their difference, less `wage`. Returns that margin.
-fn founding_margin(process: &Process, target: f64, market: &Market, wage: f64) -> f64 {
+/// inputs it spends come from [`line_value`]. The capital the runs keep,
+/// `target` times each required [`InputType::Capital`] amount, rots a day
+/// at its good's decay rate, priced at `market`. `factuals` supplies the
+/// rates, and a good it lacks does not rot. The margin is `target` times the value less the cost, less
+/// that rot and `wage`. Returns that margin.
+fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64) -> f64 {
     let value = line_value(process, Some(market));
-    target * (value.output - value.cost) - wage
+    let wear: f64 = process
+        .inputs
+        .iter()
+        .filter(|input| matches!(input.input_type, InputType::Capital) && !input.is_optional())
+        .map(|input| {
+            let rate = factuals.goods.get(&input.good).map_or(0.0, |good| good.decay_rate);
+            target * input.amount * rate * market.price(input.good)
+        })
+        .sum();
+    target * (value.output - value.cost) - wear - wage
 }
 
 /// # Merge Target
@@ -1441,9 +1459,9 @@ mod coin_ledger_should {
             .with_output(ProcessOutput::new(BREAD, 20.0, false));
         oven.process_tags.push(ProcessTag::Industrial);
         let value = line_value(&oven, Some(&state.market));
-        let margin = founding_margin(&oven, 1.0, &state.market, 0.0);
+        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
         assert_eq!(margin, value.output - value.cost);
-        assert_eq!(founding_margin(&oven, 1.0, &state.market, 2.0), margin - 2.0);
+        assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 2.0), margin - 2.0);
         assert!(margin > 0.0);
         state.factuals.processes.insert(OVEN, oven);
         state.factuals.config.firm.found_capital = 100.0;
@@ -1461,6 +1479,30 @@ mod coin_ledger_should {
         state.factuals.config.firm.found_min_margin = margin - 1.0;
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
+    }
+
+    #[test]
+    fn count_the_rot_of_the_kept_capital_against_the_founding_margin() {
+        // Two runs keep 6 tools. At a tenth a day they lose 0.6 tools, which
+        // the founding margin pays for at the tool's price.
+        const OVEN: usize = 5;
+        const TOOLS: usize = 9;
+        let mut state = closed_market();
+        let mut tool = state.factuals.find_good(BREAD).clone();
+        tool.id = TOOLS;
+        tool.decay_rate = 0.1;
+        state.factuals.goods.insert(TOOLS, tool);
+        let plain = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 20.0, false));
+        let oven = plain
+            .clone()
+            .with_input(ProcessInput::new(TOOLS, 3.0, false, InputType::Capital, false));
+        let bare = founding_margin(&plain, 2.0, &state.market, &state.factuals, 0.0);
+        let worn = founding_margin(&oven, 2.0, &state.market, &state.factuals, 0.0);
+        let wear = 0.6 * state.market.price(TOOLS);
+        assert!(wear > 0.0);
+        assert!((bare - worn - wear).abs() < 1e-9);
     }
 
     #[test]
