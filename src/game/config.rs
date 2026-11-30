@@ -125,6 +125,9 @@ pub const CRAFT_SOLD_SHARE: f64 = 0.5;
 /// Share of its time steps a job line loses after a window that sold too little.
 pub const CRAFT_CUT: f64 = 0.5;
 
+/// Weight on the unsold share of a job line's output in a cut. At 1 a line cuts to the share that sold.
+pub const CRAFT_UNSOLD_CUT: f64 = 1.0;
+
 /// Share of a job line's output sold over the window that lets the line grow a step.
 pub const CRAFT_RECOVER_SHARE: f64 = 0.9;
 
@@ -293,6 +296,9 @@ pub const FIRM_DEMAND_HEADROOM: f64 = 0.10;
 /// Iterations a firm keeps on one line when demand would idle every line.
 pub const FIRM_MIN_LINE_TARGET: f64 = 1.0;
 
+/// Days a firm spreads its unsold output stock over when it plans, so 1 takes it all off today's runs.
+pub const FIRM_UNSOLD_STOCK_DAYS: f64 = 1.0;
+
 /// Days of its last owner wage a firm keeps back when it plans how many runs it can buy inputs for.
 pub const FIRM_WAGE_RESERVE_DAYS: f64 = 1.0;
 
@@ -315,7 +321,7 @@ pub const FIRM_FOUND_COOLDOWN_DAYS: u32 = 30;
 pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
 /// Households a founding pop splits off to own the new firm.
-pub const FIRM_FOUND_HOUSEHOLDS: f64 = 1.0;
+pub const FIRM_FOUND_HOUSEHOLDS: f64 = 5.0;
 
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
@@ -438,6 +444,13 @@ pub struct PopConfig {
     ///
     /// The default is [`CRAFT_CUT`].
     pub craft_cut: f64,
+    /// Weight on the unsold share of a line's output over the window when
+    /// it is cut. The cut is the larger of `craft_cut` and this times the
+    /// share that did not sell, so at 1 the line keeps the share that
+    /// sold. Must be from 0 to 1, and 0 cuts by `craft_cut` alone.
+    ///
+    /// The default is [`CRAFT_UNSOLD_CUT`].
+    pub craft_unsold_cut: f64,
     /// Share of a line's output sold over the window that lets it grow a
     /// step. Must be from 0 to 1.
     ///
@@ -545,7 +558,8 @@ impl Default for PopConfig {
     /// [`STARTING_COIN_DAYS`] of basic desires in coin. The offer keys are
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
-    /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_RECOVER_SHARE`], and
+    /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_UNSOLD_CUT`],
+    /// [`CRAFT_RECOVER_SHARE`], and
     /// [`CRAFT_MIN_STEPS`]. The plan keys are [`PLAN_STEP_SHARE`] and
     /// [`PLAN_MAX_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
     /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
@@ -572,6 +586,7 @@ impl Default for PopConfig {
             craft_window_days: CRAFT_WINDOW_DAYS,
             craft_sold_share: CRAFT_SOLD_SHARE,
             craft_cut: CRAFT_CUT,
+            craft_unsold_cut: CRAFT_UNSOLD_CUT,
             craft_recover_share: CRAFT_RECOVER_SHARE,
             craft_min_steps: CRAFT_MIN_STEPS,
             plan_step_share: PLAN_STEP_SHARE,
@@ -649,6 +664,7 @@ impl PopConfig {
         }
         unit_share(problems, "pop.craft_sold_share", self.craft_sold_share);
         unit_share(problems, "pop.craft_cut", self.craft_cut);
+        unit_share(problems, "pop.craft_unsold_cut", self.craft_unsold_cut);
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
         unit_share(problems, "pop.swap_price_share", self.swap_price_share);
         unit_share(problems, "pop.switch_share", self.switch_share);
@@ -921,6 +937,13 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_MIN_LINE_TARGET`].
     pub min_line_target: f64,
+    /// Days a firm spreads the output stock it still holds over when it
+    /// plans against its sales. Must be `>= 1`. At 1 the whole stock comes
+    /// off today's runs.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_UNSOLD_STOCK_DAYS`].
+    pub unsold_stock_days: f64,
     /// Days of its last owner wage a firm keeps back when it plans how
     /// many runs it can buy inputs for. Must be `>= 0`.
     ///
@@ -975,11 +998,12 @@ impl Default for FirmConfig {
     /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
+    /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, and [`FIRM_FOUND_HOUSEHOLDS`] is
-    /// 1.
+    /// 5.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -992,6 +1016,7 @@ impl Default for FirmConfig {
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
+            unsold_stock_days: FIRM_UNSOLD_STOCK_DAYS,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
@@ -1011,7 +1036,8 @@ impl FirmConfig {
     /// `dividend_buffer_days` is not finite or is below 0, when
     /// `owner_profit_share`, `dividend_excess_share` or `stock_offer_share`
     /// is outside 0 to 1,
-    /// when `demand_window_days` is not finite or below 1, or when
+    /// when `demand_window_days` or `unsold_stock_days` is not finite or
+    /// below 1, or when
     /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
     /// `found_capital` or `found_viable_days` is not finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_households` is
@@ -1030,6 +1056,7 @@ impl FirmConfig {
         at_least(problems, "firm.demand_window_days", self.demand_window_days, 1.0);
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
+        at_least(problems, "firm.unsold_stock_days", self.unsold_stock_days, 1.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
@@ -1210,6 +1237,7 @@ mod config_should {
             ("firm.demand_window_days", (|cfg: &mut GameConfig| cfg.firm.demand_window_days = 0.5) as fn(&mut GameConfig)),
             ("firm.demand_headroom", |cfg| cfg.firm.demand_headroom = -0.1),
             ("firm.min_line_target", |cfg| cfg.firm.min_line_target = -1.0),
+            ("firm.unsold_stock_days", |cfg| cfg.firm.unsold_stock_days = 0.5),
             ("firm.wage_reserve_days", |cfg| cfg.firm.wage_reserve_days = -1.0),
         ] {
             let mut cfg = GameConfig::default();
@@ -1246,6 +1274,11 @@ mod config_should {
         cfg.pop.offer_sold_share = -0.1;
         let msg = message(cfg);
         assert!(msg.contains("pop.offer_sold_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.craft_unsold_cut = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.craft_unsold_cut"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.craft_window_days = 0;

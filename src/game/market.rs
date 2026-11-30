@@ -311,6 +311,22 @@ impl Market {
             .any(|row| row.holder == Actor::Pop(pop) && row.fraction > 0.0)
     }
 
+    /// # Firms Held By
+    ///
+    /// The firms pop `pop` owns part of on this market.
+    ///
+    /// Returns the ids of the firms it holds a fraction above 0 of, in
+    /// ownership order.
+    pub fn firms_held_by(&self, pop: usize) -> Vec<usize> {
+        self.ownership
+            .iter()
+            .filter(|row| row.holder == Actor::Pop(pop) && row.fraction > 0.0)
+            .map(|row| match row.subject {
+                OwnershipSubject::Firm(id) => id,
+            })
+            .collect()
+    }
+
     /// # Ownership Of
     ///
     /// The fraction of `subject` that `holder` owns.
@@ -496,8 +512,8 @@ impl Market {
     /// keeping `owner_wage_margin_days` days, and a holder's wage is at most
     /// that fraction of [`Firm::wage_cap`]. A holder's dividend is that fraction of
     /// `owner_profit_share` times the firm's profit. Profit is the budget
-    /// the firm closed yesterday: sold value less input cost less the owner
-    /// wage, and not below 0. A firm that did not profit, or whose
+    /// the firm closed yesterday: sold value less input cost, rot, and the
+    /// owner wage, and not below 0. A firm that did not profit, or whose
     /// [`Firm::average_margin`] is 0 or below, pays no profit dividend.
     /// The wage is paid first. The firm also records the day's input cost
     /// and wage with [`Firm::record_cost`], keeping `dividend_cost_days`
@@ -1070,11 +1086,11 @@ impl Market {
 ///
 /// What `firm` earned on the day its budget closed.
 ///
-/// Sold value less input cost less the owner wage, from
+/// Sold value less input cost, rot, and the owner wage, from
 /// [`Firm::budget`]. A loss is 0. Returns that profit.
 fn firm_profit(firm: &Firm) -> f64 {
     let budget = &firm.budget;
-    (budget.sold_value - budget.input_cost - budget.wage).max(0.0)
+    (budget.sold_value - budget.input_cost - budget.rot_cost - budget.wage).max(0.0)
 }
 
 /// # Pay Tender
@@ -2611,6 +2627,37 @@ mod pay_should {
         near(held(&firms[0], COIN), 91.0);
         near(firms[0].budget.wage, 9.0);
         near(firms[0].budget.dividend, 0.0);
+    }
+
+    #[test]
+    fn rot_cuts_the_profit_the_dividend_is_paid_from() {
+        // Of the profit of 14, 4 rotted, so the dividend is a tenth of 10.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut firms = [stocked(100.0, 10.0, 30.0, 10.0, 6.0)];
+        firms[0].budget.rot_cost = 4.0;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&Factuals::new(), &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 1.0);
+        near(firms[0].budget.rot_cost, 0.0);
+    }
+
+    #[test]
+    fn book_rot_prices_every_lost_good_as_a_loss() {
+        // Two tools at 5 and three grain at 1 rotted, a loss of 13. A firm
+        // that sold 15 against 5 of inputs and a wage of 3 is then at a loss.
+        let market = priced();
+        let mut firm = stocked(0.0, 10.0, 15.0, 5.0, 3.0);
+        assert!(firm.made_a_profit());
+        firm.property.get_mut(&TOOL).unwrap().lost = 2.0;
+        let mut grain = FirmPRow::new().with_quantity(1.0);
+        grain.lost = 3.0;
+        firm.property.insert(GRAIN, grain);
+        firm.book_rot(Some(&market));
+        near(firm.budget.rot_cost, 13.0);
+        assert!(!firm.made_a_profit());
+        firm.record_margin(30);
+        near(firm.margins[0], -3.0);
     }
 
     #[test]

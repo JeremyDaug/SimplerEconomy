@@ -30,7 +30,7 @@
 # one owns the Bakery, and one owns the Brewery. None of those owners has a
 # craft. A pop buys the goods its own craft does not make. Every pop but
 # the nine owners holds ten households.
-# An owner is one household, so its wage stays small next to its firm.
+# An owner is five households, so its wage stays small next to its firm.
 
 [[pops]]
 id = 1
@@ -395,6 +395,7 @@ inputs = ["farming"]
 id = 30
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 31
@@ -411,38 +412,46 @@ inputs = ["clothworking"]
 id = 32
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 33
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 34
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 35
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 36
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 37
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 38
 species = "human"
 culture = "village"
+households = 5
 
 [[pops]]
 id = 39
 species = "human"
 culture = "village"
+households = 5
