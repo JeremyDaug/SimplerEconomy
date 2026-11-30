@@ -6,3 +6,6 @@
 # is 10. Thirty days is about a month of basics, so pops can shop while
 # crafts find prices.
 starting_coin_days = 30.0
+# One household rents one land use for a whole day of subsistence, so
+# the Landowner's 200 land covers about 200 households of subsistence.
+subsistence_land = 1.0

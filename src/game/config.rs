@@ -98,6 +98,9 @@ pub const SUBSISTENCE_COMMON_SHARE: f64 = 0.5;
 /// Days of a desire's need held in stock at which subsistence stops making goods for it.
 pub const SUBSISTENCE_STOCK_DAYS: f64 = 5.0;
 
+/// Land use one household rents for a whole day of subsistence. 0 needs none.
+pub const SUBSISTENCE_LAND: f64 = 0.0;
+
 /// Divisor for a desire's implicit minimum and cap.
 pub const DESIRE_SHARE_MINIMUM_DIVISOR: f64 = 2.0;
 
@@ -491,6 +494,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
     /// is [`SUBSISTENCE_STOCK_DAYS`].
     pub subsistence_stock_days: f64,
+    /// Units of the [`crate::game::factuals::Factuals::land_use`] good one
+    /// household rents for a whole day of subsistence. Must be `>= 0`. 0, or
+    /// no land use good, needs no land.
+    ///
+    /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
+    /// is [`SUBSISTENCE_LAND`].
+    pub subsistence_land: f64,
     /// Share of a line's profit per time that another line must stay under
     /// for the pop to move a step of time from it to the other line. Must be
     /// from 0 to 1. 0 never switches.
@@ -564,8 +574,9 @@ impl Default for PopConfig {
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_UNSOLD_CUT`],
     /// [`CRAFT_RECOVER_SHARE`], and
     /// [`CRAFT_MIN_STEPS`]. The plan keys are [`PLAN_STEP_SHARE`] and
-    /// [`PLAN_MAX_STEPS`]. The swap share is [`SWAP_PRICE_SHARE`] and the
-    /// switch share is [`SWITCH_SHARE`]. The luxury save steps are
+    /// [`PLAN_MAX_STEPS`]. Subsistence rents [`SUBSISTENCE_LAND`] land. The
+    /// swap share is [`SWAP_PRICE_SHARE`] and the switch share is
+    /// [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
     /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`], and
@@ -596,6 +607,7 @@ impl Default for PopConfig {
             plan_max_steps: PLAN_MAX_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
+            subsistence_land: SUBSISTENCE_LAND,
             switch_share: SWITCH_SHARE,
             luxury_save_step_days: LUXURY_SAVE_STEP_DAYS,
             owner_luxury_save_step_days: OWNER_LUXURY_SAVE_STEP_DAYS,
@@ -616,8 +628,8 @@ impl PopConfig {
     /// not finite or not above 0, when a share is outside 0 to 1, when
     /// `turn_length` is not finite or below 1, when the desire share
     /// minimum divisor is not 0 and not at least 1, when
-    /// `starting_coin_days`, `subsistence_stock_days` or a luxury save
-    /// step is not finite or below 0, when
+    /// `starting_coin_days`, `subsistence_stock_days`, `subsistence_land` or
+    /// a luxury save step is not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, when
     /// `plan_step_share` is not above 0 and at most 1, when
@@ -648,6 +660,7 @@ impl PopConfig {
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
         at_least(problems, "pop.subsistence_stock_days", self.subsistence_stock_days, 0.0);
+        at_least(problems, "pop.subsistence_land", self.subsistence_land, 0.0);
         at_least(problems, "pop.luxury_save_step_days", self.luxury_save_step_days, 0.0);
         at_least(
             problems,

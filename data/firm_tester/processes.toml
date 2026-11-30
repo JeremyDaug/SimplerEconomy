@@ -56,6 +56,10 @@
 # time for. The Brewery spends 8 brewer labor, 10 grain and 10 water,
 # with one wood tool used and returned, and yields 80 beer, which make beer
 # needs 30 time for.
+#
+# The Landowner rents out its land. Rent land holds one land, used and
+# returned, and yields one land use, so the land stays with the firm and
+# only its use is sold.
 
 [[processes]]
 id = 47
@@ -305,4 +309,14 @@ inputs = [
 outputs = [
     { good = 57, amount = 0.5 },
     { good = 38, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 68
+name = "rent land"
+inputs = [
+    { good = 60, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 61, amount = 1.0 },
 ]

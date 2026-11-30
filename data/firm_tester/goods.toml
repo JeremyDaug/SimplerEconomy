@@ -10,6 +10,11 @@
 #
 # Hardtack is industrial, so no pop makes it by subsistence, and no pop
 # craft makes it. Only the Granary does, from grain. It keeps well.
+#
+# Land is finite: no process makes it, and it does not wear, so the
+# Landowner's 200 units are all there is. Land use is a day of one unit's
+# use, rented from the Landowner on the open market. Subsistence needs it,
+# and it is gone by night, like labor.
 
 [[goods]]
 id = 47
@@ -88,3 +93,19 @@ name = "brewer_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
+
+[[goods]]
+id = 60
+name = "land"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["restricted", "immobile"]
+
+[[goods]]
+id = 61
+name = "land_use"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["land_use"]

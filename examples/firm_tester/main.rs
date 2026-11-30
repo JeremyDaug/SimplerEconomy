@@ -15,8 +15,9 @@
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
 //! hardtack for the common provisions desire. Pop 38 owns the Bakery and
-//! pop 39 the Brewery, which compete with bread and beer subsistence. It
-//! runs the current turn.
+//! pop 39 the Brewery, which compete with bread and beer subsistence. Pop
+//! 41 owns the Landowner, which holds all the land and rents its use to
+//! the pops that need it for subsistence. It runs the current turn.
 //!
 //! Loads `data/world`, then `goods.toml`, `processes.toml`, `desires.toml`,
 //! `species.toml`, `cultures.toml`, `pops.toml`, `market.toml`, and
