@@ -1013,7 +1013,7 @@ fn craft_rows(state: &PlayState) -> Vec<CraftRow> {
                 continue;
             }
             let votes = pop.line_votes[index];
-            let value = line_value(process, market);
+            let value = line_value(process, market, &state.factuals);
             let time = planned_time(line.target, process.required_time());
             rows.push(CraftRow {
                 pop: id.to_string(),
