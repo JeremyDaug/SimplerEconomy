@@ -1115,8 +1115,8 @@ impl Firm {
     ///   least `firm.growth_sell_share` of its [`FirmPRow::made_trend`], so
     ///   the firm has been selling what it makes over the growth window.
     /// - **Lasting shortage.** When that good is short on `market`,
-    ///   [`Self::unmet_trend`] is at least one run's output, see
-    ///   [`Self::planned_per_run`], so a one-day spike in demand doesn't
+    ///   [`Self::unmet_trend`] is at least one run's output as its runs
+    ///   have been making it, see [`Self::realized_per_run`], so a one-day spike in demand doesn't
     ///   add a run. A good that is not short is held to its sales by
     ///   [`Self::demand_target`] instead.
     /// - **Cash runway.** With `market` and a positive
@@ -1142,7 +1142,7 @@ impl Firm {
         let short = market.goods.get(&output.good).is_some_and(|row| row.short_days > 0);
         if short {
             if let Some(unmet) = self.unmet_trend {
-                if unmet + 1e-9 < self.planned_per_run(0, process, Some(market)) {
+                if unmet + 1e-9 < self.realized_per_run(0, process, Some(market)) {
                     return false;
                 }
             }
@@ -2387,6 +2387,16 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[0].target.unwrap(), 5.0);
+
+        // Runs that have been making 4 each, not the recipe's 2, need 4
+        // unmet a day, so the same 3 holds 4.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.unmet_trend = Some(3.0);
+        firm.yields.insert(0, 4.0);
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 4.0);
     }
 
     #[test]
