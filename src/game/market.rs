@@ -8,7 +8,7 @@ use rand::RngCore;
 use crate::game::actor::Actor;
 use crate::game::firm::{Firm, FirmBudget};
 use crate::game::good::TIME;
-use crate::game::pop::{buy_from_offers, grid_down, Pop, SellOffer, ShopBook};
+use crate::game::pop::{buy_from_offers, grid_down, whole_offers, Pop, SellOffer, ShopBook};
 use crate::game::process::InputType;
 use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
@@ -704,10 +704,10 @@ impl Market {
     ///
     /// Pops review and clear yesterday's sales, run subsistence, and post
     /// sell offers at this market's prices, see [`Pop::split_priced_goods`],
-    /// scaled by [`Pop::scale_offers`]. Currencies, time, and goods with a
+    /// scaled by [`Pop::scale_offers`] and rounded by [`Pop::whole_offers`]. Currencies, time, and goods with a
     /// decay rate of 1 or more are never scaled, since a good gone by night
     /// is worth nothing held back. Owners are paid from firm stock, then firms clear yesterday's sales
-    /// and post sell offers. That posted book is what consolidation records.
+    /// and post sell offers, rounded onto whole units by [`whole_offers`]. That posted book is what consolidation records.
     /// Then firms and pops trade.
     /// Prices move in record keeping, after the rest of the day.
     ///
@@ -745,6 +745,7 @@ impl Market {
         for pop in pops.iter_mut() {
             let mut pop_offers = pop.split_priced_goods(factuals, Some(self));
             pop.scale_offers(&mut pop_offers, &exempt);
+            pop.whole_offers(&mut pop_offers, self, factuals);
             offers.extend(pop_offers);
         }
         // Owners are paid from opening stock, before the firm reserves or sells.
@@ -752,7 +753,9 @@ impl Market {
         // Firms list what they will sell the same morning.
         for firm in firms.iter_mut() {
             firm.clear_sold();
-            offers.extend(firm.post_sale_offers(factuals));
+            let mut firm_offers = firm.post_sale_offers(factuals);
+            whole_offers(&*firm, &mut firm_offers, self, factuals);
+            offers.extend(firm_offers);
         }
         // The book is the offers as posted. Later takes reduce what is left.
         let offered = posted_offers(&offers);
@@ -1843,6 +1846,86 @@ mod orders_should {
         near(firms[0].property[&INPUT_A].quantity, 1.0);
         near(firms[0].property[&INPUT_B].quantity, 1.0);
         near(firms[0].property[&GRAIN].quantity, 0.0);
+    }
+
+    #[test]
+    fn a_buy_pad_covers_a_nights_decay_of_what_lasts_the_night() {
+        // Each run needs 4 of a good losing 30% a night and 4 labor gone by
+        // night. The spare on the first is 30%, 1.2 rounded up to 2. Labor
+        // cannot be carried, so its spare is the base 1%, rounded up to 1.
+        const STOCK: usize = 4;
+        const LABOR: usize = 6;
+        const OUTPUT: usize = 5;
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(GRAIN, plain(GRAIN));
+        let mut stock = plain(STOCK);
+        stock.decay_rate = 0.3;
+        factuals.goods.insert(STOCK, stock);
+        let mut labor = plain(LABOR);
+        labor.decay_rate = 1.0;
+        factuals.goods.insert(LABOR, labor);
+        factuals.goods.insert(OUTPUT, plain(OUTPUT));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(STOCK, 4.0, true, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(LABOR, 4.0, true, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(OUTPUT, 1.0, true)),
+        );
+        let mut market = Market::new(1);
+        market.currencies.push(GRAIN);
+        let mut seller = Pop::new(2);
+        seller.property.insert(STOCK, PopPRow::new(20.0));
+        seller.property.insert(LABOR, PopPRow::new(20.0));
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(100.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(1.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        let mut pops = [seller];
+        let mut firms = [firm];
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        near(firms[0].property[&STOCK].quantity, 6.0);
+        near(firms[0].property[&LABOR].quantity, 5.0);
+    }
+
+    #[test]
+    fn a_firm_offers_its_stock_in_whole_units() {
+        // The bakery made nothing yesterday and holds 5 bread. A tenth of
+        // that is half a loaf, which rounds up to one.
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(GRAIN, plain(GRAIN));
+        factuals.goods.insert(BREAD, plain(BREAD));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "bake", 0).with_output(ProcessOutput::new(BREAD, 1.0, true)),
+        );
+        let mut market = Market::new(1);
+        market.currencies.push(GRAIN);
+        let mut firm = Firm::new(1, "bakery".into());
+        firm.property.insert(BREAD, FirmPRow::new().with_quantity(5.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(0.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        let mut pops: [Pop; 0] = [];
+        let mut firms = [firm];
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        near(market.goods[&BREAD].offered, 1.0);
+
+        // Under one loaf held offers nothing.
+        firms[0].property.get_mut(&BREAD).unwrap().quantity = 0.6;
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        near(market.goods.get(&BREAD).map_or(0.0, |row| row.offered), 0.0);
     }
 
     #[test]

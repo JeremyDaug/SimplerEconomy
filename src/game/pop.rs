@@ -1616,6 +1616,27 @@ impl Pop {
         }
     }
 
+    /// # Whole Offers
+    ///
+    /// Rounds this pop's offers of whole goods onto whole units.
+    ///
+    /// `offers` are this pop's scaled offers. They round as
+    /// [`whole_offers`] says, and a good with an [`OfferRecord`] stores the
+    /// rounded offer as its [`OfferRecord::last_offered`].
+    pub(crate) fn whole_offers(
+        &mut self, offers: &mut Vec<SellOffer>, market: &Market, factuals: &Factuals,
+    ) {
+        whole_offers(&*self, offers, market, factuals);
+        for record in self.offer_records.values_mut() {
+            record.last_offered = 0.0;
+        }
+        for offer in offers.iter() {
+            if let Some(record) = self.offer_records.get_mut(&offer.good) {
+                record.last_offered = offer.amount;
+            }
+        }
+    }
+
     /// # Clear Sold
     ///
     /// Sets every property row's `sold` back to 0.
@@ -2786,7 +2807,7 @@ struct Take {
 ///
 /// Pops and firms both shop through this. `available` is the unreserved
 /// quantity. `stacks` is every good that still has some.
-trait Stock {
+pub(crate) trait Stock {
     /// The actor spending this stock.
     fn actor(&self) -> Actor;
     /// Unreserved units of `good`. A missing good is 0.
@@ -2994,7 +3015,10 @@ pub(crate) fn buy_from_offers(
 /// [`optional_keeps_value`] keeps it. An open line's ask is
 /// [`funded_iterations`]. A set target is that many iterations. Each
 /// uncovered need rounds up onto the buy step. After those needs are
-/// bought, the shop asks for [`FIRM_BUY_PAD`] more of each required input.
+/// bought, the shop asks for more of each required input: the larger of
+/// [`FIRM_BUY_PAD`] and the good's daily decay rate, as a share of the
+/// recipe. A good gone by night, such as labor, cannot carry a spare to
+/// the next run, so it asks only for [`FIRM_BUY_PAD`].
 /// A short purse on that extra does not stop the walk. No tender buys
 /// nothing. The firm does not buy its own offer. Returns the bids and the
 /// completed exchanges.
@@ -3101,13 +3125,16 @@ pub(crate) fn shop_firm(
             if covered + 1e-9 < recipe {
                 continue;
             }
+            // The spare covers at least a night's decay of a good that lasts the night.
+            let decay = factuals.get_good(input.good).map_or(0.0, |spec| spec.decay_rate);
+            let pad = if decay < 1.0 { FIRM_BUY_PAD.max(decay) } else { FIRM_BUY_PAD };
             let _ = buy_firm_input(
                 firm,
                 pops,
                 &mut ctx,
                 &mut claimed,
                 input.good,
-                recipe * (1.0 + FIRM_BUY_PAD),
+                recipe * (1.0 + pad),
             );
         }
     }
@@ -3211,8 +3238,8 @@ fn added_iteration_price(process: &Process, market: &Market) -> f64 {
 ///
 /// What `runs` still costs after the quantity already on hand.
 ///
-/// `factuals` chooses the buy step. Each required input's gap is truncated
-/// to that step. Factors are a lump once `runs` is positive. [`TIME`] is
+/// `factuals` chooses the buy step. Each required input's gap rounds up
+/// onto that step, as the shop buys it, see [`buy_units_up`]. Factors are a lump once `runs` is positive. [`TIME`] is
 /// left out. Returns that cost.
 fn buy_gap_cost(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
@@ -3228,7 +3255,8 @@ fn buy_gap_cost(
             runs * input.amount
         };
         let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
-        let gap = grid_down((need - have).max(0.0), buy_step(market, factuals, input.good));
+        let short = (need - have).max(0.0);
+        let gap = if short <= 1e-9 { 0.0 } else { buy_units_up(short, buy_step(market, factuals, input.good)) };
         if gap <= 0.0 {
             continue;
         }
@@ -3371,8 +3399,8 @@ pub(crate) fn firm_purse(firm: &Firm, market: &Market, factuals: &Factuals) -> f
 ///
 /// Buys the gap between `need` and stock already claimed.
 ///
-/// The gap rounds up onto [`buy_step`]. A gap of a billionth or less buys
-/// nothing. A whole good uses [`whole_units_up`]. A good that cannot be
+/// The gap rounds up onto [`buy_step`], see [`buy_units_up`]. A gap of a
+/// billionth or less buys nothing. A good that cannot be
 /// bought is skipped. Bought units are claimed. Returns [`Walk::Broke`]
 /// when the purse or the haul cannot pay the next step. `want` is added
 /// to the book before the take.
@@ -3385,12 +3413,7 @@ fn buy_firm_input(
     if gap <= 1e-12 {
         return Walk::Done;
     }
-    let step = buy_step(ctx.market, ctx.factuals, good);
-    let want = if step >= 1.0 {
-        whole_units_up(gap)
-    } else {
-        grid_up(gap, step)
-    };
+    let want = buy_units_up(gap, buy_step(ctx.market, ctx.factuals, good));
     if want <= 0.0 || !ctx.factuals.is_for_sale(good) {
         return Walk::Done;
     }
@@ -3431,7 +3454,7 @@ fn take_for_firm(
             return Take { units: got, walk: Walk::Done };
         };
         let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
-        let limit = (want - got).min(room);
+        let limit = (want - got).max(smallest_lot(price, step)).min(room);
         let priced = match quote.meeting(limit) {
             Meeting::Stop => return Take { units: got, walk: Walk::Done },
             Meeting::Halt(Halt::Transport) => {
@@ -3916,9 +3939,9 @@ fn shop_inputs(
 ///
 /// Buys the gap between `need` and stock already claimed.
 ///
-/// The gap is truncated to [`buy_step`], so a purchase does not pass the
-/// plan. A gap below that step buys nothing. A good that cannot be bought
-/// is skipped. Bought units are claimed. Returns [`Walk::Broke`] when the
+/// The gap rounds up onto [`buy_step`], see [`buy_units_up`], so a plan
+/// short of a fraction still buys what it needs to run. A gap of a
+/// billionth or less buys nothing. A good that cannot be bought is skipped. Bought units are claimed. Returns [`Walk::Broke`] when the
 /// purse or the haul cannot pay the next step. `want` is added to `ctx`
 /// before the take.
 fn buy_input(
@@ -3926,7 +3949,11 @@ fn buy_input(
     good: usize, need: f64,
 ) -> Walk {
     let covered = claimed.get(&good).copied().unwrap_or(0.0);
-    let want = grid_down((need - covered).max(0.0), buy_step(ctx.market, ctx.factuals, good));
+    let gap = (need - covered).max(0.0);
+    if gap <= 1e-9 {
+        return Walk::Done;
+    }
+    let want = buy_units_up(gap, buy_step(ctx.market, ctx.factuals, good));
     if want <= 0.0 || !ctx.factuals.is_for_sale(good) {
         return Walk::Done;
     }
@@ -4450,7 +4477,7 @@ fn take_from_offers(
             return Take { units: got, walk: Walk::Done };
         };
         let quote = Quote { stock: &pops[buyer_at], market, factuals, good, price, step, below };
-        let limit = (want - got).min(room);
+        let limit = (want - got).max(smallest_lot(price, step)).min(room);
         let priced = match quote.meeting(limit) {
             Meeting::Stop => return Take { units: got, walk: Walk::Done },
             Meeting::Halt(Halt::Transport) => {
@@ -5311,6 +5338,75 @@ fn tender_order(market: &Market, factuals: &Factuals) -> Vec<usize> {
             .then(left.cmp(&right))
     });
     ids
+}
+
+/// # Buy Units Up
+///
+/// `gap` rounded up onto the buy `step`.
+///
+/// The gap rounds up onto the grid with [`grid_up`], whose tolerance
+/// keeps a gap a hair over a whole step from buying one more. Returns that
+/// quantity.
+fn buy_units_up(gap: f64, step: f64) -> f64 {
+    grid_up(gap, step)
+}
+
+/// # Smallest Lot
+///
+/// The fewest units of a good that one meeting buys.
+///
+/// `price` is the good's market price and `step` its buy grid. A buyer
+/// that wants less than one step, or less than a bill of one
+/// [`CURRENCY_STEP`], rounds up to the smaller of those that pays at
+/// least one coin step, so a fractional want still buys. Returns that
+/// quantity on the grid.
+fn smallest_lot(price: f64, step: f64) -> f64 {
+    debug_assert!(price.is_finite() && price > 0.0);
+    debug_assert!(step.is_finite() && step > 0.0);
+    let lot = grid_up(CURRENCY_STEP / price, step).max(step);
+    // The grid can land a hair under one coin step.
+    if grid_down(lot * price, CURRENCY_STEP) <= 0.0 { lot + step } else { lot }
+}
+
+/// # Whole Offers
+///
+/// Rounds `stock`'s offers of whole goods onto whole units.
+///
+/// A good bought on a [`buy_step`] of 1 is whole. Its offer rounds up to
+/// the next whole unit when that many unreserved units are held, and
+/// otherwise down to the whole units held. Several offers of one good
+/// round in turn against the units the earlier ones left. Less than one
+/// unit held offers nothing, and that offer is dropped. Divisible goods
+/// are left as they are.
+pub(crate) fn whole_offers(
+    stock: &dyn Stock, offers: &mut Vec<SellOffer>, market: &Market, factuals: &Factuals,
+) {
+    // Two offers of one good share its stock, so each rounds against what the others left.
+    let mut left: HashMap<usize, f64> = HashMap::new();
+    for offer in offers.iter_mut() {
+        if offer.seller != stock.actor() || buy_step(market, factuals, offer.good) < 1.0 {
+            continue;
+        }
+        let held = left.entry(offer.good).or_insert_with(|| stock.available(offer.good));
+        offer.amount = whole_offer(offer.amount, *held);
+        *held -= offer.amount;
+    }
+    offers.retain(|offer| offer.amount > 0.0);
+}
+
+/// # Whole Offer
+///
+/// `amount` offered from `held` units, in whole units.
+///
+/// The offer rounds up to the next whole unit, capped at the whole units
+/// held. No amount, or less than one unit held, is 0. Returns that offer.
+fn whole_offer(amount: f64, held: f64) -> f64 {
+    let whole = (held + 1e-9).floor();
+    if amount <= 1e-9 || whole < 1.0 {
+        return 0.0;
+    }
+    // A stock a hair under a whole unit offers no more than it holds.
+    (amount - 1e-9).ceil().min(whole).min(held)
 }
 
 /// # Buy Step
@@ -10040,8 +10136,8 @@ mod buy_should {
     }
 
     #[test]
-    fn an_input_below_one_whole_unit_does_not_stop_the_desire() {
-        // 0.4 wood truncates to no purchase. The bread desire still buys.
+    fn an_input_below_one_whole_unit_rounds_up_and_the_desire_still_buys() {
+        // 0.4 wood rounds up to one unit. The bread desire still buys.
         let mut factuals = world(&[]);
         factuals.processes.insert(1, bake(vec![destroyed(WOOD, 0.4, false)]));
         let market = market();
@@ -10054,16 +10150,16 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, WOOD, 5.0), offer(2, BREAD, 5.0)];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[0], WOOD), 0.0);
+        near(qty(&pops[0], WOOD), 1.0);
         near(qty(&pops[0], BREAD), 2.0);
         // One day costs one coin. The three-day total parks three.
-        near(qty(&pops[0], GRAIN), 5.0);
+        near(qty(&pops[0], GRAIN), 4.0);
         near(saved(&pops[0], GRAIN), 3.0);
     }
 
     #[test]
-    fn an_input_is_truncated_to_the_plan() {
-        // 1.2 wood truncates to one unit. The leftover fraction is not rounded up.
+    fn an_input_rounds_up_to_whole_units() {
+        // 1.2 wood rounds up to two units, so the run is not left short.
         let mut factuals = world(&[]);
         factuals.processes.insert(1, bake(vec![destroyed(WOOD, 1.2, false)]));
         let market = market();
@@ -10074,9 +10170,9 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, WOOD, 5.0)];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[0], WOOD), 1.0);
-        near(qty(&pops[0], GRAIN), 9.0);
-        near(offers[0].amount, 4.0);
+        near(qty(&pops[0], WOOD), 2.0);
+        near(qty(&pops[0], GRAIN), 8.0);
+        near(offers[0].amount, 3.0);
     }
 
     #[test]
@@ -11590,5 +11686,52 @@ mod luxury_save_days_should {
         assert_eq!(luxury_save_days(&market, &config, 1, 1.0), 5.0);
         assert_eq!(luxury_save_days(&market, &config, 1, 3.0), 7.0);
         assert_eq!(luxury_save_days(&market, &config, 2, 3.0), 9.0);
+    }
+}
+
+#[cfg(test)]
+mod whole_unit_trades_should {
+    use super::{smallest_lot, whole_offer, whole_offers, Pop, SellOffer};
+    use crate::game::actor::Actor;
+    use crate::game::factuals::Factuals;
+    use crate::game::market::Market;
+    use crate::game::pop_property::PopPRow;
+
+    #[test]
+    fn round_an_offer_up_to_the_whole_units_held() {
+        // A tenth of 5 held is half a unit, which offers 1.
+        assert_eq!(whole_offer(0.5, 5.0), 1.0);
+        // 2.5 offered from 2.7 held is capped at the 2 whole units held.
+        assert_eq!(whole_offer(2.5, 2.7), 2.0);
+        assert_eq!(whole_offer(3.0, 3.0), 3.0);
+        // Under one unit held, nothing sells.
+        assert_eq!(whole_offer(0.6, 0.6), 0.0);
+        assert_eq!(whole_offer(0.0, 4.0), 0.0);
+        // A stock a hair under 4 offers no more than it holds.
+        let held = 4.0 - 1e-12;
+        assert!(whole_offer(4.0, held) <= held);
+    }
+
+    #[test]
+    fn share_one_stock_between_two_offers_of_a_good() {
+        // One loaf held and two half-loaf offers: the first rounds up to the
+        // loaf and the second has nothing left.
+        let mut pop = Pop::new(1);
+        pop.property.insert(3, PopPRow::new(1.0));
+        let half = SellOffer { seller: Actor::Pop(1), good: 3, amount: 0.5 };
+        let mut offers = vec![half.clone(), half];
+        whole_offers(&pop, &mut offers, &Market::new(1), &Factuals::new());
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].amount, 1.0);
+    }
+
+    #[test]
+    fn buy_at_least_one_coin_step() {
+        // A divisible good at 0.0005 needs 2 units for one coin step.
+        assert!((smallest_lot(0.0005, 0.001) - 2.0).abs() < 1e-9);
+        // A good worth more than a coin step per grid step buys one step.
+        assert!((smallest_lot(3.0, 0.001) - 0.001).abs() < 1e-12);
+        // A whole good buys at least one unit.
+        assert_eq!(smallest_lot(0.5, 1.0), 1.0);
     }
 }
