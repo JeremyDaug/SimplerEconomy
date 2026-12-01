@@ -1550,6 +1550,7 @@ mod orders_should {
 
     fn bread_desire(amount: f64) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -2510,6 +2511,7 @@ mod pay_should {
     fn owner(id: usize, good: usize, amount: f64) -> Pop {
         let mut pop = Pop::new(id);
         pop.desires[0].push(Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
