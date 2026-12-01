@@ -3916,9 +3916,70 @@ fn later_floor_room(
     room
 }
 
+/// # Price Shares
+///
+/// Share of one level each good in `ranked` aims at, by price.
+///
+/// Each good that can be bought weighs one over its cost per satisfaction,
+/// so a good at half the cost weighs twice as much. The shares follow the
+/// weights, held between each good's [`Desire::minimum`] and
+/// [`Desire::cap`], read with `config`: a good pushed past either bound is
+/// fixed there, and the rest of the level is split again among the others
+/// by weight. Time and a good that cannot be bought get 0. Returns the
+/// shares in `ranked` order.
+fn price_shares(
+    desire: &Desire, factuals: &Factuals, config: &PopConfig, ranked: &[(usize, usize, f64, f64)],
+) -> Vec<f64> {
+    let mut shares = vec![0.0; ranked.len()];
+    let mut free: Vec<usize> = (0..ranked.len())
+        .filter(|&at| ranked[at].1 != TIME && factuals.is_for_sale(ranked[at].1))
+        .collect();
+    let mut fixed: f64 = 0.0;
+    while !free.is_empty() {
+        let weight = |at: usize| 1.0 / ranked[at].3.max(1e-12);
+        let total: f64 = free.iter().map(|&at| weight(at)).sum();
+        let left = (1.0 - fixed).max(0.0);
+        let mut below = Vec::new();
+        let mut above = Vec::new();
+        for &at in &free {
+            let share = left * weight(at) / total;
+            let slot = ranked[at].0;
+            if share < desire.minimum(slot, config) {
+                below.push(at);
+            } else if share > desire.cap(slot, config) {
+                above.push(at);
+            }
+            shares[at] = share;
+        }
+        // Raising a good to its minimum takes from the rest, so those go first.
+        let pinned = if !below.is_empty() { below } else { above };
+        if pinned.is_empty() {
+            break;
+        }
+        for &at in &pinned {
+            let slot = ranked[at].0;
+            let bound = if shares[at] < desire.minimum(slot, config) {
+                desire.minimum(slot, config)
+            } else {
+                desire.cap(slot, config)
+            };
+            shares[at] = bound;
+            fixed += bound;
+        }
+        free.retain(|at| !pinned.contains(at));
+    }
+    shares
+}
+
 /// # Shop Desire
 ///
 /// Covers one level of one desire from holdings, then from the open offers.
+///
+/// With `pop.desire_share_by_price`, each good aims at its share from
+/// [`price_shares`], cheapest first, plus what earlier goods missed, up to
+/// its cap. A good that runs short passes its miss on to the next. When
+/// the level is still not covered, each good is tried again, cheapest
+/// first, up to its cap. The rest of this describes the rule without it.
 ///
 /// Goods are taken lowest cost per satisfaction first. A good that kept
 /// the implicit floor ranks ahead of one that named a lower minimum when
@@ -3984,6 +4045,13 @@ fn shop_desire(
             declined += (implicit - floor) * amount;
         }
     }
+    let by_price = config.desire_share_by_price;
+    let shares = if by_price {
+        price_shares(&pops[buyer_at].desires[tier][index], factuals, config, &ranked)
+    } else {
+        Vec::new()
+    };
+    let mut covered_by = vec![0.0; ranked.len()];
     let mut gained = 0.0;
     let mut carry = 0.0;
     let mut best = true;
@@ -3998,7 +4066,10 @@ fn shop_desire(
             continue;
         }
         // A declined share goes to a kept floor, and to a lower minimum only when that room is gone.
-        let aim = {
+        let aim = if by_price {
+            let cap_sat = amount * pops[buyer_at].desires[tier][index].cap(slot, config);
+            (shares[idx] * amount + carry).min(cap_sat).min(remaining)
+        } else {
             let desire = &pops[buyer_at].desires[tier][index];
             let cap_sat = amount * desire.cap(slot, config);
             let min_sat = amount * desire.minimum(slot, config);
@@ -4042,8 +4113,46 @@ fn shop_desire(
         // The miss is the unmet aim. Units bought past the aim do not reduce it below 0.
         carry = (aim - covered).max(0.0);
         gained += covered;
+        covered_by[idx] += covered;
         if take.walk.is_broke() {
             return take.walk;
+        }
+    }
+    // A good that ran short leaves room another good may still fill.
+    if by_price {
+        for idx in 0..ranked.len() {
+            let (slot, good, efficiency, _) = ranked[idx];
+            let credit = level_credit(&pops[buyer_at], tier, index, level);
+            let remaining = amount - credit - gained;
+            if remaining <= 1e-9 {
+                break;
+            }
+            if good == TIME || !factuals.is_for_sale(good) {
+                continue;
+            }
+            let cap_sat = amount * pops[buyer_at].desires[tier][index].cap(slot, config);
+            let aim = (cap_sat - covered_by[idx]).max(0.0).min(remaining);
+            if aim <= 1e-12 {
+                continue;
+            }
+            let needed = aim / efficiency;
+            let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
+            let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
+            let take = if buy > 0.0 {
+                ctx.book.note_sought(good, buy);
+                take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
+            } else {
+                Take { units: 0.0, walk: Walk::Done }
+            };
+            if take.units > 0.0 {
+                *claimed.entry(good).or_insert(0.0) += take.units;
+            }
+            let covered = (held + take.units) * efficiency;
+            gained += covered;
+            covered_by[idx] += covered;
+            if take.walk.is_broke() {
+                return take.walk;
+            }
         }
     }
     let credit = level_credit(&pops[buyer_at], tier, index, level);
@@ -9429,7 +9538,8 @@ mod buy_should {
     #[test]
     fn a_zero_minimum_is_not_bought_when_another_good_can_cover() {
         // Equal prices. Good 13 names no floor. Good 11 takes the cap and good 12 takes the rest.
-        let (factuals, row) = three_goods(0.0);
+        let (mut factuals, row) = three_goods(0.0);
+        factuals.config.pop.desire_share_by_price = false;
         let market = market();
         let mut buyer = with_grain(1, 20.0);
         buyer.desires[0].push(row);
@@ -9446,6 +9556,56 @@ mod buy_should {
         near(pops[0].property[&13].reserved, 0.0);
         near(qty(&pops[0], 13), 5.0);
         near(offers[0].amount, 5.0);
+    }
+
+    #[test]
+    fn by_price_equal_prices_split_evenly_and_half_price_takes_double() {
+        // Three goods at equal prices weigh the same, so each takes a third
+        // of the level of 6: 2 each. Halving good 13's price doubles its
+        // weight, so it takes half, 3, and the others a quarter, 1.5 each.
+        let (factuals, row) = three_goods(0.0);
+        let mut market = market();
+        let mut buyer = with_grain(1, 20.0);
+        buyer.desires[0].push(row.clone());
+        for good in [11, 12, 13] {
+            buyer.property.insert(good, PopPRow::new(5.0));
+        }
+        let mut pops = [buyer];
+        let mut offers = vec![];
+        shop(&mut pops, &market, &factuals, &mut offers);
+        for good in [11, 12, 13] {
+            near(pops[0].property[&good].reserved, 2.0);
+        }
+        market.set_amv(13, 0.5);
+        let mut buyer = with_grain(1, 20.0);
+        buyer.desires[0].push(row);
+        for good in [11, 12, 13] {
+            buyer.property.insert(good, PopPRow::new(5.0));
+        }
+        let mut pops = [buyer];
+        shop(&mut pops, &market, &factuals, &mut offers);
+        near(pops[0].property[&13].reserved, 3.0);
+        near(pops[0].property[&11].reserved, 1.5);
+        near(pops[0].property[&12].reserved, 1.5);
+    }
+
+    #[test]
+    fn by_price_a_good_that_runs_short_leaves_its_share_to_the_others() {
+        // Equal prices, but only 1 of good 11 is held, so the other two
+        // cover the rest of the level of 6 up to their caps.
+        let (factuals, row) = three_goods(0.0);
+        let market = market();
+        let mut buyer = with_grain(1, 20.0);
+        buyer.desires[0].push(row);
+        buyer.property.insert(11, PopPRow::new(1.0));
+        buyer.property.insert(12, PopPRow::new(5.0));
+        buyer.property.insert(13, PopPRow::new(5.0));
+        let mut pops = [buyer];
+        let mut offers = vec![];
+        shop(&mut pops, &market, &factuals, &mut offers);
+        near(pops[0].property[&11].reserved, 1.0);
+        let rest = pops[0].property[&12].reserved + pops[0].property[&13].reserved;
+        near(rest, 5.0);
     }
 
     #[test]
@@ -9892,7 +10052,8 @@ mod buy_should {
     #[test]
     fn savings_follow_an_even_split_of_basic_desires() {
         // Holdings cover the level. One day prices half the satisfaction on each good, and that is 3.
-        let factuals = world(&[]);
+        let mut factuals = world(&[]);
+        factuals.config.pop.desire_share_by_price = false;
         let market = market();
         let mut buyer = with_grain(1, 10.0);
         buyer.property.insert(BREAD, PopPRow::new(1.0));

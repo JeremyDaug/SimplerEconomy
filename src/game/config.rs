@@ -104,6 +104,10 @@ pub const SUBSISTENCE_LAND: f64 = 0.0;
 /// Divisor for a desire's implicit minimum and cap.
 pub const DESIRE_SHARE_MINIMUM_DIVISOR: f64 = 2.0;
 
+/// Whether a desire with several goods splits its level by price, see
+/// [`PopConfig::desire_share_by_price`].
+pub const DESIRE_SHARE_BY_PRICE: bool = true;
+
 /// Days of basic desires every pop holds in the principal currency when the game starts.
 pub const STARTING_COIN_DAYS: f64 = 10.0;
 
@@ -421,6 +425,14 @@ pub struct PopConfig {
     /// [`crate::game::desire::Desire::implicit_minimum`] reads this value.
     /// The default is [`DESIRE_SHARE_MINIMUM_DIVISOR`].
     pub desire_share_minimum_divisor: f64,
+    /// Whether a desire with several goods splits each level among them by
+    /// price.
+    ///
+    /// When true, each good aims at a share in inverse proportion to its
+    /// cost per satisfaction, held between its minimum and cap. When false,
+    /// the cheapest good aims at its cap and the others at their minimums.
+    /// The default is [`DESIRE_SHARE_BY_PRICE`].
+    pub desire_share_by_price: bool,
     /// Days of basic desires each pop holds in the principal currency on
     /// the first day. Must be `>= 0`.
     ///
@@ -622,6 +634,7 @@ impl Default for PopConfig {
             subsistence_anchor: SUBSISTENCE_ANCHOR,
             subsistence_common_share: SUBSISTENCE_COMMON_SHARE,
             desire_share_minimum_divisor: DESIRE_SHARE_MINIMUM_DIVISOR,
+            desire_share_by_price: DESIRE_SHARE_BY_PRICE,
             starting_coin_days: STARTING_COIN_DAYS,
             offer_window_days: OFFER_WINDOW_DAYS,
             offer_sold_share: OFFER_SOLD_SHARE,
