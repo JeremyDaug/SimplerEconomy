@@ -312,6 +312,50 @@ impl Market {
             .any(|row| row.holder == Actor::Pop(pop) && row.fraction > 0.0)
     }
 
+    /// # Worker Day Wage
+    ///
+    /// What one worker household earned for its labor on the last market
+    /// day, on average.
+    ///
+    /// The labor pay is the volume of each good a [`crate::game::process::Process::is_labor`]
+    /// process outputs, at [`Self::price`]. The workers are the households
+    /// of the pops in `pops` that hold no firm share, see
+    /// [`Self::holds_shares`]. Returns the pay over those households, or
+    /// `None` when there are none or no labor traded.
+    pub fn worker_day_wage<'a>(&self, factuals: &Factuals, pops: impl IntoIterator<Item = &'a Pop>) -> Option<f64> {
+        let mut labor = HashSet::new();
+        for process in factuals.each_process().filter(|process| process.is_labor()) {
+            labor.extend(process.outputs.iter().map(|row| row.good));
+        }
+        let pay: f64 = labor
+            .iter()
+            .filter_map(|good| self.goods.get(good).map(|row| row.volume * self.price(*good)))
+            .sum();
+        let households: f64 = pops
+            .into_iter()
+            .filter(|pop| !self.holds_shares(pop.id))
+            .map(|pop| pop.demographics.household.count)
+            .sum();
+        (pay > 0.0 && households > 0.0).then(|| pay / households)
+    }
+
+    /// # Owner Day Wage
+    ///
+    /// The wage a firm pays `owner` for a whole share, before its cap.
+    ///
+    /// With `firm.owner_wage_worker_multiple` above 0 and a `worker` day
+    /// wage, see [`Self::worker_day_wage`], it is that multiple of it for
+    /// each of the owner's households. Otherwise it is
+    /// `firm.owner_wage_basic_days` of the owner's
+    /// [`Pop::day_savings`]. Returns that wage.
+    pub fn owner_day_wage(&self, factuals: &Factuals, worker: Option<f64>, owner: &Pop) -> f64 {
+        let multiple = factuals.config.firm.owner_wage_worker_multiple;
+        match worker {
+            Some(wage) if multiple > 0.0 => multiple * wage * owner.demographics.household.count,
+            _ => factuals.config.firm.owner_wage_basic_days * owner.day_savings(self),
+        }
+    }
+
     /// # Firms Held By
     ///
     /// The firms pop `pop` owns part of on this market.
@@ -506,9 +550,9 @@ impl Market {
     /// `factuals` orders tender by durability and supplies
     /// [`crate::game::config::FirmConfig`]. `pops` receive the payment.
     /// `firms` pay it. A holder's wage is that fraction of
-    /// `owner_wage_basic_days` times the holder's basic day,
-    /// [`Pop::day_savings`]. That day covers every household in the holder,
-    /// so the wage grows with them. Before its budget is cleared, each
+    /// [`Self::owner_day_wage`], read with the [`Self::worker_day_wage`]
+    /// of `pops`. It covers every household in the holder, so the wage
+    /// grows with them. Before its budget is cleared, each
     /// living firm records the day's margin with [`Firm::record_margin`],
     /// keeping `owner_wage_margin_days` days, and a holder's wage is at most
     /// that fraction of [`Firm::wage_cap`]. A holder's dividend is that fraction of
@@ -542,7 +586,7 @@ impl Market {
         &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm],
     ) -> HashMap<usize, f64> {
         let tender = self.payment_tender(factuals);
-        let wage_days = factuals.config.firm.owner_wage_basic_days;
+        let worker = self.worker_day_wage(factuals, pops.iter());
         let margin_days = factuals.config.firm.owner_wage_margin_days as usize;
         let profit_share = factuals.config.firm.owner_profit_share;
         let buffer_days = factuals.config.firm.dividend_buffer_days;
@@ -600,7 +644,7 @@ impl Market {
                     continue;
                 };
                 // The wage is paid before any share of profit.
-                let mut wage_bill = fraction * wage_days * pops[pop_at].day_savings(self);
+                let mut wage_bill = fraction * self.owner_day_wage(factuals, worker, &pops[pop_at]);
                 full_wage += wage_bill;
                 if let Some(cap) = cap {
                     wage_bill = wage_bill.min(fraction * cap);
@@ -2382,7 +2426,8 @@ mod ownership_should {
 mod pay_should {
     use std::collections::{HashMap, HashSet};
 
-    use super::{Market, OwnershipSubject};
+    use super::{Market, MarketGood, OwnershipSubject};
+    use crate::game::process::{Process, ProcessOutput, ProcessTag};
     use crate::game::demographic_source::DemographicSource;
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
     use crate::game::factuals::Factuals;
@@ -2394,6 +2439,7 @@ mod pay_should {
     const COIN: usize = 45;
     const TOOL: usize = 9;
     const GRAIN: usize = 1;
+    const LABOR: usize = 20;
 
     fn near(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
@@ -2481,6 +2527,33 @@ mod pay_should {
             tags: HashSet::new(),
             categories: vec![],
         }
+    }
+
+    #[test]
+    fn the_owner_wage_is_a_multiple_of_the_worker_day_wage() {
+        // 10 labor traded at 0.5 is 5 of pay over the 4 worker households,
+        // 1.25 a household. Pop 30 owns the firm and does not count. Its 2
+        // households at 10 times that are a wage of 25.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        let mut labor = Process::new(5, "labor", 0).with_output(ProcessOutput::new(LABOR, 1.0, false));
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(5, labor);
+        market.set_amv(LABOR, 0.5);
+        market.goods.insert(LABOR, MarketGood { volume: 10.0, ..MarketGood::new() });
+        let mut boss = owner(30, GRAIN, 3.0);
+        boss.demographics.household.count = 2.0;
+        let mut worker = Pop::new(31);
+        worker.demographics.household.count = 4.0;
+        let worker_wage = market.worker_day_wage(&factuals, [&boss, &worker]);
+        near(worker_wage.unwrap(), 1.25);
+        near(market.owner_day_wage(&factuals, worker_wage, &boss), 25.0);
+        // With no labor traded the wage is three basic days, 9.
+        near(market.owner_day_wage(&factuals, None, &boss), 9.0);
+        // A multiple of 0 keeps the basic days.
+        factuals.config.firm.owner_wage_worker_multiple = 0.0;
+        near(market.owner_day_wage(&factuals, worker_wage, &boss), 9.0);
     }
 
     #[test]

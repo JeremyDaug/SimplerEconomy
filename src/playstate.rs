@@ -631,7 +631,6 @@ impl PlayState {
         let viable_days = config.firm.found_viable_days;
         let min_margin = config.firm.found_min_margin;
         let cooldown = config.firm.found_cooldown_days;
-        let wage_days = config.firm.owner_wage_basic_days;
         let hold_days = config.firm.found_hold_days;
         let Some(principal) = self.market.principal() else {
             return;
@@ -733,10 +732,12 @@ impl PlayState {
             return;
         };
         let refound = idle_owner(founder);
-        // The owner's wage is its share of the founder's basic day.
+        // The owner's wage is the founder's, for the households that will own the firm.
         let payer = &self.actors.pops[&founder];
         let share = if refound { 1.0 } else { households / payer.demographics.household.count };
-        let wage = wage_days * payer.day_savings(&self.market) * share;
+        let listed = self.market.pops.iter().filter_map(|id| self.actors.pops.get(id));
+        let worker = self.market.worker_day_wage(&self.factuals, listed);
+        let wage = self.market.owner_day_wage(&self.factuals, worker, payer) * share;
         let viable = goods.iter().find(|&&(_, _, _, process)| {
             let process = &self.factuals.processes[&process];
             let cost = founding_cost(process, target, &self.market, &self.factuals, wage, viable_days);

@@ -280,6 +280,9 @@ pub const FIRM_BUY_PAD: f64 = 0.01;
 /// Days of the owner pop's basic desires that one firm pays its owners as a wage.
 pub const OWNER_WAGE_BASIC_DAYS: f64 = 3.0;
 
+/// Owner wage per owner household, in average worker day wages.
+pub const OWNER_WAGE_WORKER_MULTIPLE: f64 = 10.0;
+
 /// Days of a firm's margin, sold value less input cost, its owner wage is capped by. 0 sets no cap.
 pub const OWNER_WAGE_MARGIN_DAYS: u32 = 30;
 
@@ -941,6 +944,13 @@ pub struct FirmConfig {
     ///
     /// The default is [`OWNER_WAGE_BASIC_DAYS`].
     pub owner_wage_basic_days: f64,
+    /// Owner wage per owner household, in average worker day wages, see
+    /// [`crate::game::market::Market::worker_day_wage`]. Must be `>= 0`.
+    ///
+    /// Above 0, and with a worker day wage to read, it sets the owner wage
+    /// in place of `owner_wage_basic_days`. The default is
+    /// [`OWNER_WAGE_WORKER_MULTIPLE`].
+    pub owner_wage_worker_multiple: f64,
     /// Days of margin the owner wage is capped by. Each day a firm records
     /// its sold value less its input cost, keeping this many days, and the
     /// wage it pays is at most their average, and not below 0. 0 sets no
@@ -1074,6 +1084,7 @@ impl Default for FirmConfig {
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
+            owner_wage_worker_multiple: OWNER_WAGE_WORKER_MULTIPLE,
             owner_wage_margin_days: OWNER_WAGE_MARGIN_DAYS,
             owner_profit_share: OWNER_PROFIT_SHARE,
             dividend_buffer_days: DIVIDEND_BUFFER_DAYS,
@@ -1101,8 +1112,9 @@ impl Default for FirmConfig {
 impl FirmConfig {
     /// # Validate
     ///
-    /// Appends a problem when `owner_wage_basic_days` or
-    /// `dividend_buffer_days` is not finite or is below 0, when
+    /// Appends a problem when `owner_wage_basic_days`,
+    /// `owner_wage_worker_multiple` or `dividend_buffer_days` is not finite
+    /// or is below 0, when
     /// `owner_profit_share`, `dividend_excess_share` or `stock_offer_share`
     /// is outside 0 to 1,
     /// when `demand_window_days` or `unsold_stock_days` is not finite or
@@ -1117,6 +1129,12 @@ impl FirmConfig {
             problems,
             "firm.owner_wage_basic_days",
             self.owner_wage_basic_days,
+            0.0,
+        );
+        at_least(
+            problems,
+            "firm.owner_wage_worker_multiple",
+            self.owner_wage_worker_multiple,
             0.0,
         );
         unit_share(problems, "firm.owner_profit_share", self.owner_profit_share);
