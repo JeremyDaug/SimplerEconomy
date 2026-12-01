@@ -1143,6 +1143,7 @@ mod coin_ledger_should {
 
     fn bread_desire() -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
