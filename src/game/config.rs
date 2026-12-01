@@ -104,6 +104,9 @@ pub const SUBSISTENCE_LAND: f64 = 0.0;
 /// Divisor for a desire's implicit minimum and cap.
 pub const DESIRE_SHARE_MINIMUM_DIVISOR: f64 = 2.0;
 
+/// Lowest desire tier whose desires take the implicit minimum and cap.
+pub const DESIRE_SHARE_MINIMUM_TIER: usize = 1;
+
 /// Whether a desire with several goods splits its level by price, see
 /// [`PopConfig::desire_share_by_price`].
 pub const DESIRE_SHARE_BY_PRICE: bool = true;
@@ -447,6 +450,12 @@ pub struct PopConfig {
     /// [`crate::game::desire::Desire::implicit_minimum`] reads this value.
     /// The default is [`DESIRE_SHARE_MINIMUM_DIVISOR`].
     pub desire_share_minimum_divisor: f64,
+    /// Lowest desire tier whose desires take the implicit minimum and cap.
+    ///
+    /// Desires in a lower tier split among their goods by price alone, as
+    /// if the divisor were `0`. The default is [`DESIRE_SHARE_MINIMUM_TIER`],
+    /// so basic desires take any mix of their goods.
+    pub desire_share_minimum_tier: usize,
     /// Whether a desire with several goods splits each level among them by
     /// price.
     ///
@@ -629,7 +638,8 @@ impl Default for PopConfig {
     /// one day, so a year is [`TURNS_PER_YEAR`] turns. The
     /// subsistence anchor is [`SUBSISTENCE_ANCHOR`] and the common share is
     /// [`SUBSISTENCE_COMMON_SHARE`]. The desire share minimum divisor is
-    /// [`DESIRE_SHARE_MINIMUM_DIVISOR`]. Pops start with
+    /// [`DESIRE_SHARE_MINIMUM_DIVISOR`] from tier
+    /// [`DESIRE_SHARE_MINIMUM_TIER`]. Pops start with
     /// [`STARTING_COIN_DAYS`] of basic desires in coin. The offer keys are
     /// [`OFFER_WINDOW_DAYS`], [`OFFER_SOLD_SHARE`], [`OFFER_CUT`], and
     /// [`OFFER_SCALE_MIN`]. The craft keys are [`CRAFT_WINDOW_DAYS`],
@@ -656,6 +666,7 @@ impl Default for PopConfig {
             subsistence_anchor: SUBSISTENCE_ANCHOR,
             subsistence_common_share: SUBSISTENCE_COMMON_SHARE,
             desire_share_minimum_divisor: DESIRE_SHARE_MINIMUM_DIVISOR,
+            desire_share_minimum_tier: DESIRE_SHARE_MINIMUM_TIER,
             desire_share_by_price: DESIRE_SHARE_BY_PRICE,
             starting_coin_days: STARTING_COIN_DAYS,
             offer_window_days: OFFER_WINDOW_DAYS,
