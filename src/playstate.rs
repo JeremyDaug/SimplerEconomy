@@ -538,7 +538,7 @@ impl PlayState {
                 let rank = match other_craft {
                     Some(at) if !dying_ids.contains(&other.id) => {
                         let process = &self.factuals.processes[&other.job.lines[at].process];
-                        (true, line_value(process, Some(&self.market)).per_time)
+                        (true, line_value(process, Some(&self.market), &self.factuals).per_time)
                     }
                     Some(_) => continue,
                     None => (false, 0.0),
@@ -1023,7 +1023,7 @@ fn founding_cost(
 /// value less the cost, less that depreciation and `wage`. Returns that
 /// margin.
 fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64) -> f64 {
-    let value = line_value(process, Some(market));
+    let value = line_value(process, Some(market), factuals);
     let wear: f64 = process
         .inputs
         .iter()
@@ -1500,7 +1500,7 @@ mod coin_ledger_should {
             .with_input(ProcessInput::new(WHEAT, 10.0, false, InputType::Destroyed, false))
             .with_output(ProcessOutput::new(BREAD, 20.0, false));
         oven.process_tags.push(ProcessTag::Industrial);
-        let value = line_value(&oven, Some(&state.market));
+        let value = line_value(&oven, Some(&state.market), &state.factuals);
         let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
         assert_eq!(margin, value.output - value.cost);
         assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 2.0), margin - 2.0);

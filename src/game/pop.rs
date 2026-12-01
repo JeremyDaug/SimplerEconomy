@@ -2212,7 +2212,7 @@ impl Pop {
             let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
             planned.push(LinePlan {
                 index,
-                value: line_value(process, market).per_time,
+                value: line_value(process, market, factuals).per_time,
                 earned: self.line_per_time(index, process, factuals, market),
                 open: !self.craft_held[index] && !votes.barred,
                 short,
@@ -2392,7 +2392,7 @@ impl Pop {
             if !process.is_labor() || full.contains(&id) {
                 continue;
             }
-            let value = line_value(process, Some(market)).per_time;
+            let value = line_value(process, Some(market), factuals).per_time;
             if value <= rival {
                 continue;
             }
@@ -2430,7 +2430,7 @@ impl Pop {
     pub fn line_per_time(
         &self, index: usize, process: &Process, factuals: &Factuals, market: Option<&Market>,
     ) -> f64 {
-        let value = line_value(process, market);
+        let value = line_value(process, market, factuals);
         let money = process.outputs.first().is_some_and(|output| factuals.is_money(output.good));
         if process.is_labor() || money {
             return value.per_time;
@@ -5472,7 +5472,7 @@ pub fn plan_votes(
     debug_assert!(line.attempted.is_finite() && line.attempted >= 0.0);
     debug_assert!(line.completed.is_finite() && line.completed >= 0.0);
     debug_assert!(bar.is_finite());
-    let profit = line_value(process, market).per_time;
+    let profit = line_value(process, market, factuals).per_time;
     // The largest non-time output is the good these votes measure.
     let mut output_good = None;
     let mut output_amount = 0.0;
@@ -5891,11 +5891,13 @@ impl LineValue {
 ///
 /// The numbers in [`LineValue`] for one job process.
 ///
-/// `process` is the recipe. `market` prices the goods. Returns that value.
-pub fn line_value(process: &Process, market: Option<&Market>) -> LineValue {
+/// `process` is the recipe. `market` prices the goods. An output
+/// `factuals` lists as not for sale, such as a skill, is left out: it has
+/// no buyer, so a price it carries is not income. Returns that value.
+pub fn line_value(process: &Process, market: Option<&Market>, factuals: &Factuals) -> LineValue {
     let mut output = 0.0;
     for row in &process.outputs {
-        if row.good == TIME {
+        if row.good == TIME || factuals.get_good(row.good).is_some_and(|good| !good.is_buyable()) {
             continue;
         }
         output += row.amount * market_price(market, row.good);
@@ -8062,12 +8064,14 @@ mod record_keeping_should {
 
 #[cfg(test)]
 mod plan_votes_should {
+    use std::collections::HashSet;
+
     use super::{line_value, plan_votes, Pop, PopPRow};
     use crate::game::demographic_source::DemographicSource;
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
     use crate::game::effects::DesireEffect;
     use crate::game::factuals::Factuals;
-    use crate::game::good::TIME;
+    use crate::game::good::{Good, GoodTag, TIME};
     use crate::game::job::JobLine;
     use crate::game::market::{Market, MarketGood};
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
@@ -8619,7 +8623,7 @@ mod plan_votes_should {
         let pop = Pop::new(1);
         // Prices are 1, and one iteration takes 1 time.
         let gain_process = craft(4.0, 1.0);
-        let gain = line_value(&gain_process, None);
+        let gain = line_value(&gain_process, None, &Factuals::new());
         assert_eq!(gain.output, 4.0);
         assert_eq!(gain.cost, 1.0);
         assert_eq!(gain.per_time, 3.0);
@@ -8628,13 +8632,13 @@ mod plan_votes_should {
         assert_eq!(gain_votes.profit, 1);
         // A paper loss is a negative percentage, and the profit vote follows it.
         let loss_process = craft(1.0, 2.0);
-        let loss = line_value(&loss_process, None);
+        let loss = line_value(&loss_process, None, &Factuals::new());
         assert_eq!(loss.per_time, -1.0);
         assert_eq!(loss.margin_percent(), Some(-50.0));
         let loss_votes = plan_votes(&pop, &loss_process, &line(0.0), None, &Factuals::new(), 0.0);
         assert_eq!(loss_votes.profit, -1);
         // Time is the only input, so the percentage has no cost to stand on.
-        let free = line_value(&craft(4.0, 0.0), None);
+        let free = line_value(&craft(4.0, 0.0), None, &Factuals::new());
         assert_eq!(free.per_time, 4.0);
         assert_eq!(free.margin_percent(), None);
         // Labor is its output per unit of time. A destroyed input is not a cost.
@@ -8643,10 +8647,38 @@ mod plan_votes_should {
             .with_input(ProcessInput::new(2, 5.0, false, InputType::Destroyed, false))
             .with_output(ProcessOutput::new(5, 4.0, false));
         labor.process_tags.push(ProcessTag::Labor);
-        let wage = line_value(&labor, None);
+        let wage = line_value(&labor, None, &Factuals::new());
         assert_eq!(wage.cost, 0.0);
         assert_eq!(wage.per_time, 2.0);
         assert_eq!(wage.margin_percent(), None);
+    }
+
+    #[test]
+    fn leave_an_output_nobody_can_buy_out_of_line_value() {
+        // Labor makes 4 labor and 1 skill in 2 time. The skill is
+        // untradeable, so only the labor counts, though both price at 1.
+        let mut labor = Process::new(2, "labor", 0)
+            .with_input(ProcessInput::new(TIME, 2.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(5, 4.0, false))
+            .with_output(ProcessOutput::new(6, 1.0, false));
+        labor.process_tags.push(ProcessTag::Labor);
+        assert_eq!(line_value(&labor, None, &Factuals::new()).per_time, 2.5);
+        let mut factuals = Factuals::new();
+        let skill = Good {
+            id: 6,
+            name: "skill".to_string(),
+            class: None,
+            decay_rate: 0.0,
+            decay_result: Default::default(),
+            mass: 0.0,
+            volume: 0.0,
+            tags: HashSet::from([GoodTag::Untradeable]),
+            categories: vec![],
+        };
+        factuals.goods.insert(6, skill);
+        let value = line_value(&labor, None, &factuals);
+        assert_eq!(value.output, 4.0);
+        assert_eq!(value.per_time, 2.0);
     }
 }
 
@@ -8963,7 +8995,7 @@ mod planning_should {
         factuals.processes.insert(1, craft.clone());
         let mut market = band(&[1, 5]);
         let mut pop = worker();
-        let full = super::line_value(&craft, Some(&market));
+        let full = super::line_value(&craft, Some(&market), &factuals);
         // With no sales yet the craft counts all its output.
         near(pop.line_per_time(0, &craft, &factuals, Some(&market)), full.per_time);
         // Selling half of it counts half the output against the whole cost.
@@ -8972,7 +9004,7 @@ mod planning_should {
         near(pop.line_per_time(0, &craft, &factuals, Some(&market)), (full.output * 0.5 - full.cost) / time);
         // Labor is paid at its price.
         pop.sell_through[1] = Some(0.5);
-        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), super::line_value(&labor, Some(&market)).per_time);
+        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), super::line_value(&labor, Some(&market), &factuals).per_time);
         // A short good would sell, so all of it counts.
         market.goods.get_mut(&1).unwrap().short_days = 1;
         near(pop.line_per_time(0, &craft, &factuals, Some(&market)), full.per_time);
