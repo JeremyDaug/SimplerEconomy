@@ -1600,18 +1600,22 @@ impl Pop {
     ///
     /// End-of-day decay for this pop's stock.
     ///
-    /// `factuals` supplies each good. `used` returns to `quantity`, then the
-    /// aging part of `quantity` decays by the good's rate. [`PopPRow::fresh`]
+    /// `factuals` supplies each good. `used` returns to `quantity`, less
+    /// the good's [`crate::game::good::Good::wear_rate`] of it, then the aging part of
+    /// `quantity` decays by the good's rate. [`PopPRow::fresh`]
     /// stays. [`GoodTag::Exposure`] skips decay while the good is owned.
     /// Byproducts are credited into `quantity`. [`PopPRow::lost`] is the
-    /// units that rotted. A stored [`PopEffect::BonusGood`] is added after
+    /// units that wore or rotted. A stored [`PopEffect::BonusGood`] is added after
     /// the rot and removed. Other stored effects stay.
     pub fn decay_goods(&mut self, factuals: &Factuals) {
         let mut gains: HashMap<usize, f64> = HashMap::new();
         for (&good_id, row) in self.property.iter_mut() {
             debug_assert!(row.used.is_finite() && row.used >= 0.0);
+            let good = factuals.find_good(good_id);
+            // Capital a run used today wears on top of its decay.
+            let worn = row.used * good.wear_rate;
             if row.used > 0.0 {
-                row.quantity += row.used;
+                row.quantity += row.used - worn;
                 row.used = 0.0;
             }
 
@@ -1619,16 +1623,18 @@ impl Pop {
             row.keep_fresh_inside();
             debug_assert!(row.fresh.is_finite() && row.fresh >= 0.0);
             debug_assert!(row.fresh <= row.quantity);
-            let good = factuals.find_good(good_id);
             let exposure = good.tags.contains(&GoodTag::Exposure);
             // Fresh stock stays whole. Only the older pile rots.
             let fresh = row.fresh;
             let aging = row.quantity - fresh;
             debug_assert!(good.decay_rate.is_finite() && good.decay_rate >= 0.0);
-            let mut lost = 0.0;
+            let mut lost = worn;
             if !exposure && good.decay_rate > 0.0 && aging > 0.0 {
-                lost = aging * good.decay_rate;
-                row.quantity -= lost;
+                let rotted = aging * good.decay_rate;
+                row.quantity -= rotted;
+                lost += rotted;
+            }
+            if lost > 0.0 {
                 for (&byproduct, &ratio) in &good.decay_result {
                     debug_assert!(ratio.is_finite() && ratio >= 0.0);
                     if ratio > 0.0 && lost > 0.0 {
@@ -6216,6 +6222,7 @@ mod run_subsistence_should {
             name: format!("good {id}"),
             class: None,
             decay_rate: 0.0,
+            wear_rate: 0.0,
             decay_result: Default::default(),
             mass: 1.0,
             volume: 1.0,
@@ -7163,6 +7170,7 @@ mod consume_should {
             name: format!("good {id}"),
             class: None,
             decay_rate: 0.0,
+            wear_rate: 0.0,
             decay_result: HashMap::new(),
             mass: 1.0,
             volume: 1.0,
@@ -7764,6 +7772,7 @@ mod decay_should {
             name: format!("good {id}"),
             class: None,
             decay_rate,
+            wear_rate: 0.0,
             decay_result: HashMap::new(),
             mass: 1.0,
             volume: 1.0,
@@ -8669,6 +8678,7 @@ mod plan_votes_should {
             name: "skill".to_string(),
             class: None,
             decay_rate: 0.0,
+            wear_rate: 0.0,
             decay_result: Default::default(),
             mass: 0.0,
             volume: 0.0,
@@ -8709,6 +8719,7 @@ mod planning_should {
             name: format!("g{id}"),
             class: None,
             decay_rate: decay,
+            wear_rate: 0.0,
             decay_result: HashMap::new(),
             mass: 1.0,
             volume: 0.0,
@@ -9259,6 +9270,7 @@ mod buy_should {
             name: format!("g{id}"),
             class: None,
             decay_rate: 0.0,
+            wear_rate: 0.0,
             decay_result: Default::default(),
             mass: 1.0,
             volume: 0.0,
@@ -11388,6 +11400,7 @@ mod split_priced_goods_should {
             name: format!("good {id}"),
             class: None,
             decay_rate: 0.0,
+            wear_rate: 0.0,
             decay_result: HashMap::new(),
             mass: 1.0,
             volume: 1.0,

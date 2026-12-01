@@ -92,7 +92,10 @@ id = 9
 name = "wood_tools"
 mass = 1.5
 volume = 0.002
-decay_rate = 0.10
+# A tool sitting idle loses 2% a day, about 50 days of life. A day of
+# use as capital wears another 3%, so a tool in daily use lasts 20 days.
+decay_rate = 0.02
+wear_rate = 0.03
 
 [[goods]]
 id = 10
