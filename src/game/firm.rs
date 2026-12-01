@@ -263,7 +263,7 @@ impl Firm {
                 if at == 0 {
                     runs = runs.max(floor);
                 }
-                Some(runs * line_value(process, Some(market)).cost)
+                Some(runs * line_value(process, Some(market), factuals).cost)
             })
             .sum()
     }
