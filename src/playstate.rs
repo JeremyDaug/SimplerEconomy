@@ -1015,8 +1015,8 @@ fn founding_cost(
 ///
 /// `target` is the runs a day, `market` prices the goods, and `wage` is
 /// the owner wage a day. Each output other than [`TIME`] is expected to
-/// sell only as much as the market left unbought today, what was sought
-/// less the volume traded, up to `target` times its amount; that much at
+/// sell only as much as the market has averaged leaving unbought, its
+/// [`crate::game::market::MarketGood::unmet`], up to `target` times its amount; that much at
 /// today's price is the expected revenue. The cost of the required inputs a
 /// run spends comes from [`line_value`] and is paid on all `target` runs.
 /// The capital the runs keep, `target` times each required
@@ -1032,7 +1032,7 @@ fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &F
         .iter()
         .filter(|row| row.good != TIME)
         .map(|row| {
-            let unmet = market.goods.get(&row.good).map_or(0.0, |good| (good.sought - good.volume).max(0.0));
+            let unmet = market.goods.get(&row.good).map_or(0.0, |good| good.unmet);
             (target * row.amount).min(unmet) * market.price(row.good)
         })
         .sum();
@@ -1294,7 +1294,7 @@ mod coin_ledger_should {
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
         let mut row = MarketGood::new();
         row.short_days = 10;
-        row.sought = 10.0;
+        row.unmet = 10.0;
         state.market.goods.insert(BREAD, row);
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
@@ -1323,7 +1323,7 @@ mod coin_ledger_should {
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
         let mut row = MarketGood::new();
         row.short_days = 9;
-        row.sought = 10.0;
+        row.unmet = 10.0;
         state.market.goods.insert(BREAD, row);
         let before = state.coin_holdings()[&DUCKATS];
         // Nine days short is one too few.
@@ -1375,7 +1375,7 @@ mod coin_ledger_should {
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
         let mut row = MarketGood::new();
         row.short_days = 30;
-        row.sought = 10.0;
+        row.unmet = 10.0;
         state.market.goods.insert(BREAD, row);
         // A bakery that made no profit founds nothing.
         state.found_firm();
@@ -1422,11 +1422,11 @@ mod coin_ledger_should {
         bakery.budget.sold_value = 10.0;
         let mut bread = MarketGood::new();
         bread.short_days = 50;
-        bread.sought = 10.0;
+        bread.unmet = 10.0;
         state.market.goods.insert(BREAD, bread);
         let mut beer = MarketGood::new();
         beer.short_days = 10;
-        beer.sought = 10.0;
+        beer.unmet = 10.0;
         state.market.goods.insert(BEER, beer);
         state.found_firm();
         assert_eq!(state.market.foundings[0].good, BEER);
@@ -1455,7 +1455,7 @@ mod coin_ledger_should {
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
         let mut row = MarketGood::new();
         row.short_days = 10;
-        row.sought = 20.0;
+        row.unmet = 20.0;
         state.market.goods.insert(BREAD, row);
         state.factuals.config.firm.found_viable_days = 5.0;
         state.found_firm();
@@ -1489,7 +1489,7 @@ mod coin_ledger_should {
         let pops = state.actors.pops.len();
         let mut row = MarketGood::new();
         row.short_days = 10;
-        row.sought = 10.0;
+        row.unmet = 10.0;
         state.market.goods.insert(BREAD, row);
         let before = state.coin_holdings()[&DUCKATS];
         state.found_firm();
@@ -1523,7 +1523,7 @@ mod coin_ledger_should {
         oven.process_tags.push(ProcessTag::Industrial);
         let mut row = MarketGood::new();
         row.short_days = 10;
-        row.sought = 20.0;
+        row.unmet = 20.0;
         state.market.goods.insert(BREAD, row);
         let value = line_value(&oven, Some(&state.market), &state.factuals);
         let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
@@ -1547,22 +1547,23 @@ mod coin_ledger_should {
 
     #[test]
     fn count_only_the_output_the_market_left_unbought_toward_the_founding_margin() {
-        // Bread was sought 25 times and 20 traded, so only 5 of the oven's
-        // 20 bread are expected to sell. None sought is no revenue.
+        // Bread has averaged 5 sought past what traded, so only 5 of the
+        // oven's 20 bread are expected to sell. No unmet demand is no
+        // revenue, even on a day 25 are sought.
         const OVEN: usize = 5;
         let mut state = closed_market();
         let oven = Process::new(OVEN, "oven", 0)
             .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
             .with_output(ProcessOutput::new(BREAD, 20.0, false));
         let mut row = MarketGood::new();
+        row.unmet = 5.0;
         row.sought = 25.0;
-        row.volume = 20.0;
         state.market.goods.insert(BREAD, row);
         let price = state.market.price(BREAD);
         assert!(price > 0.0);
         let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
         assert!((margin - 5.0 * price).abs() < 1e-9);
-        state.market.goods.get_mut(&BREAD).unwrap().sought = 0.0;
+        state.market.goods.get_mut(&BREAD).unwrap().unmet = 0.0;
         assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0), 0.0);
     }
 
@@ -1613,13 +1614,13 @@ mod coin_ledger_should {
         state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(1.0));
         let mut bread = MarketGood::new();
         bread.short_days = 20;
-        bread.sought = 10.0;
+        bread.unmet = 10.0;
         state.market.goods.insert(BREAD, bread);
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
         let mut beer = MarketGood::new();
         beer.short_days = 10;
-        beer.sought = 10.0;
+        beer.unmet = 10.0;
         state.market.goods.insert(BEER, beer);
         state.turn = 29;
         state.found_firm();
