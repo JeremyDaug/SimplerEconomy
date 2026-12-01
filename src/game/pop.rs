@@ -2128,7 +2128,9 @@ impl Pop {
     /// sold well turns a hold or a cut into a step up unless subsistence
     /// barred it. The freed time goes to subsistence. A cut can take a line
     /// to 0 steps, except in a pop that holds a firm share, which runs no
-    /// subsistence and keeps at least `pop.craft_min_steps`. A cut line is
+    /// subsistence and keeps at least `pop.craft_min_steps`. A line whose
+    /// output is short on `market` keeps at least one step through any cut
+    /// or step down. A cut line is
     /// held, see [`Self::craft_held`], and takes no step up until a window
     /// sells well or more of its output is sought than offered on
     /// `market`. That shortage releases the hold and steps the line up
@@ -2136,7 +2138,8 @@ impl Pop {
     /// `pop.switch_share` of the other line's, when that line is not held and
     /// subsistence did not bar it, steps down one whole step, down to
     /// `craft_min_steps` in a pop that holds a firm share, and the other
-    /// steps up one. The two lines compare profit per time at what they
+    /// steps up one. The better-paid line is weighed first, so when either
+    /// could take the step, pay decides. The two lines compare profit per time at what they
     /// sell, [`Self::line_per_time`], so a craft whose output isn't selling
     /// is weighed at its real income. Each line that made something first
     /// adds the day to its [`Self::sell_through`], weighing the day at
@@ -2230,17 +2233,19 @@ impl Pop {
             let pay = self.line_per_time(index, process, factuals, market);
             let votes = plan_votes(self, process, line, market, factuals, bar, Some(pay));
             self.line_votes[index] = votes;
+            let short = output
+                .and_then(|output| market?.goods.get(&output.good))
+                .is_some_and(|row| row.short_days > 0);
+            // A line whose good is short keeps its last step through any cut.
+            let floor = if short { craft_floor.max(1) } else { craft_floor };
             let (steps, mut direction, verdict) = judge_craft(
                 &mut self.craft_window[index],
                 &factuals.config.pop,
                 (made, sold, held),
                 votes.barred,
                 (steps, votes.direction),
-                craft_floor,
+                floor,
             );
-            let short = output
-                .and_then(|output| market?.goods.get(&output.good))
-                .is_some_and(|row| row.short_days > 0);
             match verdict {
                 CraftVerdict::Cut => self.craft_held[index] = true,
                 CraftVerdict::Sold => self.craft_held[index] = false,
@@ -2280,12 +2285,19 @@ impl Pop {
         // A line far behind the other in profit per time gives it a step.
         let share = factuals.config.pop.switch_share;
         if share > 0.0 && planned.len() == 2 {
-            for (better, worse) in [(0, 1), (1, 0)] {
+            // The better-paid line is weighed first, so a tie between two short goods goes to pay.
+            let order = if planned[1].earned > planned[0].earned {
+                [(1, 0), (0, 1)]
+            } else {
+                [(0, 1), (1, 0)]
+            };
+            for (better, worse) in order {
                 let (best, rest) = (&planned[better], &planned[worse]);
                 // A short good is not far behind when it earns near the other line.
                 let ahead = rest.earned < share * best.earned
                     || (best.short && best.earned >= share * rest.earned);
-                if best.open && best.earned > 0.0 && ahead && rest.steps > craft_floor {
+                let rest_floor = if rest.short { craft_floor.max(1) } else { craft_floor };
+                if best.open && best.earned > 0.0 && ahead && rest.steps > rest_floor {
                     if planned[better].direction <= 0 {
                         planned[better].direction = 1;
                         planned[better].size = 1;
@@ -2306,9 +2318,11 @@ impl Pop {
             }
         }
         // Decreases first, in whole steps, so an increase can use a freed step the same day.
+        // A line whose good is short keeps its last step.
         for line in &mut planned {
             if line.direction < 0 {
-                line.steps = (line.steps - line.size).max(0);
+                let keep = if line.short { line.steps.min(1) } else { 0 };
+                line.steps = (line.steps - line.size).max(keep);
             }
         }
         let mut used_steps: i32 = planned.iter().map(|line| line.steps).sum();
@@ -5497,14 +5511,16 @@ fn step_units(step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>)
 /// aim in steps is that output over `units_per_step`, rounded up. The line
 /// moves the steps between its current steps and that aim in its
 /// direction, at least 1 and at most `max_steps`. A hold, no market row,
-/// or no output per step moves 1. Returns that count.
+/// no output per step, or a line growing from no steps moves 1. Returns
+/// that count.
 fn sized_steps(
     steps: i32, direction: i32, units_per_step: f64, sold: f64, row: Option<&MarketGood>, max_steps: i32,
 ) -> i32 {
     let Some(row) = row else {
         return 1;
     };
-    if direction == 0 || units_per_step <= 0.0 {
+    // A line with no time restarts on one step and grows from what it sells.
+    if direction == 0 || units_per_step <= 0.0 || (direction > 0 && steps == 0) {
         return 1;
     }
     let aim = if direction > 0 {
@@ -9030,6 +9046,8 @@ mod planning_should {
         assert_eq!(super::sized_steps(9, 1, 2.0, 4.0, Some(&row), 5), 1);
         assert_eq!(super::sized_steps(2, 0, 2.0, 4.0, Some(&row), 5), 1);
         assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, None, 5), 1);
+        // A line growing from no steps takes one.
+        assert_eq!(super::sized_steps(0, 1, 2.0, 4.0, Some(&row), 5), 1);
     }
 
     #[test]
@@ -9308,6 +9326,49 @@ mod planning_should {
         level.planning(&factuals, Some(&market));
         near(level.job.lines[0].target.unwrap(), 4.0);
         near(level.job.lines[1].target.unwrap(), 4.0);
+    }
+
+    #[test]
+    fn the_better_paid_short_line_takes_the_step() {
+        // Both goods are short. Labor earns 3 an hour against the craft's 2,
+        // so labor takes the step.
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
+        pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0), (5, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 2.0));
+        let mut labor = process(2, vec![input(TIME, 1.0)], 5, 3.0);
+        labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(2, labor);
+        let mut market = band(&[1, 5]);
+        market.goods.get_mut(&1).unwrap().short_days = 1;
+        market.goods.get_mut(&5).unwrap().short_days = 1;
+        pop.planning(&factuals, Some(&market));
+        near(pop.job.lines[0].target.unwrap(), 3.75);
+        near(pop.job.lines[1].target.unwrap(), 4.25);
+    }
+
+    #[test]
+    fn a_short_line_keeps_its_last_step_through_a_cut() {
+        // One step of craft sold a tenth of what it made over the window,
+        // but buyers want more than is offered, so the step stays.
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(0.25), vec![]);
+        pop.job.lines[0].completed = 0.25;
+        pop.line_made[0] = 1.0;
+        pop.craft_window[0] = vec![(1.0, 0.1), (1.0, 0.1)];
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
+        let mut market = band(&[1]);
+        market.goods.get_mut(&1).unwrap().short_days = 1;
+        let mut glut = pop.clone();
+        pop.planning(&factuals, Some(&market));
+        assert!(pop.job.lines[0].target.unwrap() >= 0.25 - 1e-9);
+
+        // Without a shortage the cut takes the line to nothing.
+        market.goods.get_mut(&1).unwrap().short_days = 0;
+        glut.planning(&factuals, Some(&market));
+        near(glut.job.lines[0].target.unwrap(), 0.0);
     }
 
     #[test]
