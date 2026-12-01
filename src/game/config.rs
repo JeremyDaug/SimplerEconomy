@@ -374,6 +374,15 @@ pub const CONTENTMENT_PULL: f64 = 0.15;
 /// Share above the dearest method's unit cost where an opening price sits and a rising price stops.
 pub const COST_MARGIN: f64 = 0.10;
 
+/// Share of the dearest unit cost a short good's rise stop lifts a day, at a full shortage.
+pub const CAP_LIFT_STEP: f64 = 0.01;
+
+/// Share of the dearest unit cost a good's lift falls on a day that is not short.
+pub const CAP_LIFT_FALL: f64 = 0.05;
+
+/// Most a good's rise stop lifts, as a share of its dearest unit cost.
+pub const CAP_LIFT_MAX: f64 = 1.0;
+
 /// Largest daily fall of a good that was offered and did not trade.
 pub const UNSOLD_FALL: f64 = 0.005;
 
@@ -736,8 +745,9 @@ impl PopConfig {
 /// `amv_epsilon` is the half-width of the stored-AMV dead zone.
 /// `price_gain` and `price_cap` scale the daily surplus and shortage step.
 /// `cost_margin` is the share above a good's cost where a price opens and a
-/// rise stops. `unsold_fall` is the largest daily fall of a good that was
-/// offered and did not trade.
+/// rise stops. `cap_lift_step`, `cap_lift_fall` and `cap_lift_max` lift
+/// that stop while a good stays short. `unsold_fall` is the largest daily
+/// fall of a good that was offered and did not trade.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MarketConfig {
@@ -761,6 +771,21 @@ pub struct MarketConfig {
     ///
     /// The default is 0.10. At 0 a price opens at cost and rises no higher.
     pub cost_margin: f64,
+    /// Share of a good's dearest unit cost its rise stop lifts on a short
+    /// day, times the share of what was sought that went unmet. Must be `>= 0`.
+    ///
+    /// The default is [`CAP_LIFT_STEP`]. At 0 the stop stays at
+    /// `cost_margin`.
+    pub cap_lift_step: f64,
+    /// Share of a good's dearest unit cost its lift falls on a day that is
+    /// not short, down to 0. Must be `>= 0`.
+    ///
+    /// The default is [`CAP_LIFT_FALL`].
+    pub cap_lift_fall: f64,
+    /// Most the lift reaches, as a share of the dearest unit cost. Must be `>= 0`.
+    ///
+    /// The default is [`CAP_LIFT_MAX`].
+    pub cap_lift_max: f64,
     /// Largest daily fall of a good that was offered and did not trade. Must be from 0 to 1.
     ///
     /// The default is 0.005, a quarter of the largest daily rise. A larger
@@ -773,7 +798,9 @@ impl Default for MarketConfig {
     ///
     /// The AMV dead zone is `1e-9`. Salability starts at one. Price
     /// gain is 0.10, the price cap is 0.20, the cost margin is
-    /// [`COST_MARGIN`] and the unsold fall is [`UNSOLD_FALL`].
+    /// [`COST_MARGIN`], the cap lift keys are [`CAP_LIFT_STEP`],
+    /// [`CAP_LIFT_FALL`] and [`CAP_LIFT_MAX`], and the unsold fall is
+    /// [`UNSOLD_FALL`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -781,6 +808,9 @@ impl Default for MarketConfig {
             price_gain: 0.10,
             price_cap: 0.20,
             cost_margin: COST_MARGIN,
+            cap_lift_step: CAP_LIFT_STEP,
+            cap_lift_fall: CAP_LIFT_FALL,
+            cap_lift_max: CAP_LIFT_MAX,
             unsold_fall: UNSOLD_FALL,
         }
     }
@@ -792,8 +822,8 @@ impl MarketConfig {
     /// Appends a problem when `amv_epsilon` is not finite or not above 0,
     /// when `salability_default` is outside 0 to 1, when `price_gain` is not
     /// above 0, when `price_cap` is not above 0 and at most 1, or when
-    /// `cost_margin` is not finite or is below 0, or when `unsold_fall` is
-    /// outside 0 to 1.
+    /// `cost_margin`, `cap_lift_step`, `cap_lift_fall` or `cap_lift_max` is
+    /// not finite or is below 0, or when `unsold_fall` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -804,6 +834,9 @@ impl MarketConfig {
         above(problems, "market.price_gain", self.price_gain, 0.0);
         above(problems, "market.price_cap", self.price_cap, 0.0);
         at_least(problems, "market.cost_margin", self.cost_margin, 0.0);
+        at_least(problems, "market.cap_lift_step", self.cap_lift_step, 0.0);
+        at_least(problems, "market.cap_lift_fall", self.cap_lift_fall, 0.0);
+        at_least(problems, "market.cap_lift_max", self.cap_lift_max, 0.0);
         unit_share(problems, "market.unsold_fall", self.unsold_fall);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
