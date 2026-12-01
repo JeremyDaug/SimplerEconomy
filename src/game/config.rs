@@ -104,6 +104,10 @@ pub const SUBSISTENCE_LAND: f64 = 0.0;
 /// Divisor for a desire's implicit minimum and cap.
 pub const DESIRE_SHARE_MINIMUM_DIVISOR: f64 = 2.0;
 
+/// Divisor for a basic desire's implicit minimum and cap. 0 sets no
+/// minimum and lets one good fill the whole desire.
+pub const BASIC_SHARE_MINIMUM_DIVISOR: f64 = 0.0;
+
 /// Days of basic desires every pop holds in the principal currency when the game starts.
 pub const STARTING_COIN_DAYS: f64 = 10.0;
 
@@ -421,6 +425,13 @@ pub struct PopConfig {
     /// [`crate::game::desire::Desire::implicit_minimum`] reads this value.
     /// The default is [`DESIRE_SHARE_MINIMUM_DIVISOR`].
     pub desire_share_minimum_divisor: f64,
+    /// Divisor for a basic desire's implicit minimum and cap, in place of
+    /// `desire_share_minimum_divisor`. Must be `0` or at least `1`.
+    ///
+    /// See [`Self::for_tier`]. The default is
+    /// [`BASIC_SHARE_MINIMUM_DIVISOR`], so a basic desire such as
+    /// sustenance can come wholly from bread.
+    pub basic_share_minimum_divisor: f64,
     /// Days of basic desires each pop holds in the principal currency on
     /// the first day. Must be `>= 0`.
     ///
@@ -622,6 +633,7 @@ impl Default for PopConfig {
             subsistence_anchor: SUBSISTENCE_ANCHOR,
             subsistence_common_share: SUBSISTENCE_COMMON_SHARE,
             desire_share_minimum_divisor: DESIRE_SHARE_MINIMUM_DIVISOR,
+            basic_share_minimum_divisor: BASIC_SHARE_MINIMUM_DIVISOR,
             starting_coin_days: STARTING_COIN_DAYS,
             offer_window_days: OFFER_WINDOW_DAYS,
             offer_sold_share: OFFER_SOLD_SHARE,
@@ -654,12 +666,29 @@ impl Default for PopConfig {
 }
 
 impl PopConfig {
+    /// # For Tier
+    ///
+    /// These keys as a desire of tier `tier` reads them.
+    ///
+    /// Tier 0, the basic desires, reads `basic_share_minimum_divisor` as
+    /// its `desire_share_minimum_divisor`. Any other tier reads these keys
+    /// as they are. Returns that view.
+    pub fn for_tier(&self, tier: usize) -> std::borrow::Cow<'_, PopConfig> {
+        if tier == 0 && self.basic_share_minimum_divisor != self.desire_share_minimum_divisor {
+            let mut basic = self.clone();
+            basic.desire_share_minimum_divisor = self.basic_share_minimum_divisor;
+            std::borrow::Cow::Owned(basic)
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
+    }
+
     /// # Validate
     ///
     /// Appends a problem when an age length or the subsistence anchor is
     /// not finite or not above 0, when a share is outside 0 to 1, when
-    /// `turn_length` is not finite or below 1, when the desire share
-    /// minimum divisor is not 0 and not at least 1, when
+    /// `turn_length` is not finite or below 1, when the desire or basic
+    /// share minimum divisor is not 0 and not at least 1, when
     /// `starting_coin_days`, `subsistence_stock_days`, `subsistence_land` or
     /// a luxury save step is not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
@@ -689,6 +718,12 @@ impl PopConfig {
             problems,
             "pop.desire_share_minimum_divisor",
             self.desire_share_minimum_divisor,
+            1.0,
+        );
+        zero_or_at_least(
+            problems,
+            "pop.basic_share_minimum_divisor",
+            self.basic_share_minimum_divisor,
             1.0,
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
@@ -1182,6 +1217,17 @@ mod config_should {
         cfg.pop.child_sex_ratio = 0.0;
         cfg.pop.partnership_trend = 1.0;
         cfg.validate().expect("share ends");
+    }
+
+    #[test]
+    fn the_basic_tier_reads_its_own_share_divisor() {
+        let mut cfg = GameConfig::default();
+        cfg.pop.basic_share_minimum_divisor = 4.0;
+        assert_eq!(cfg.pop.for_tier(0).desire_share_minimum_divisor, 4.0);
+        assert_eq!(cfg.pop.for_tier(1).desire_share_minimum_divisor, 2.0);
+        cfg.pop.basic_share_minimum_divisor = 0.5;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.basic_share_minimum_divisor"), "{msg}");
     }
 
     #[test]

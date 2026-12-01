@@ -786,9 +786,11 @@ impl Pop {
                 (slot, target.good, target.efficiency, target.desire_type)
             })
             .collect();
+        let config = factuals.config.pop.for_tier(tier);
+        let config = config.as_ref();
         // Each good gets a turn at its preferred minimum before efficiency.
         for (slot, good, efficiency, kind) in &order {
-            let share = self.desires[tier][index].minimum(*slot, &factuals.config.pop);
+            let share = self.desires[tier][index].minimum(*slot, config);
             self.fill_toward(
                 factuals, fill, tier, index, level, *slot, *good, *efficiency, *kind,
                 goal * share, &mut taken,
@@ -801,7 +803,6 @@ impl Pop {
                 .partial_cmp(&left.2)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| {
-                    let config = &factuals.config.pop;
                     let desire = &self.desires[tier][index];
                     let left_kept = kept_implicit_floor(desire, left.0, config);
                     let right_kept = kept_implicit_floor(desire, right.0, config);
@@ -810,7 +811,7 @@ impl Pop {
                 .then(left.1.cmp(&right.1))
         });
         for (slot, good, efficiency, kind) in &order {
-            let share = self.desires[tier][index].cap(*slot, &factuals.config.pop);
+            let share = self.desires[tier][index].cap(*slot, config);
             self.fill_toward(
                 factuals, fill, tier, index, level, *slot, *good, *efficiency, *kind,
                 goal * share, &mut taken,
@@ -3897,10 +3898,9 @@ fn kept_implicit_floor(desire: &Desire, slot: usize, config: &PopConfig) -> bool
 /// is one level. Time and a good that cannot be bought are left out.
 /// Returns that room in satisfaction.
 fn later_floor_room(
-    desire: &Desire, factuals: &Factuals, ranked: &[(usize, usize, f64, f64)], from: usize,
-    amount: f64,
+    desire: &Desire, factuals: &Factuals, config: &PopConfig, ranked: &[(usize, usize, f64, f64)],
+    from: usize, amount: f64,
 ) -> f64 {
-    let config = &factuals.config.pop;
     let mut room = 0.0;
     for (slot, good, _, _) in ranked.iter().skip(from) {
         if *good == TIME || !factuals.is_for_sale(*good) {
@@ -3952,7 +3952,8 @@ fn shop_desire(
             (slot, target.good, target.efficiency, price / target.efficiency)
         })
         .collect();
-    let config = &factuals.config.pop;
+    let tier_config = factuals.config.pop.for_tier(tier);
+    let config = tier_config.as_ref();
     // A lower minimum ranks after a kept floor when the cost ties.
     ranked.sort_by(|left, right| {
         left.3
@@ -4013,7 +4014,7 @@ fn shop_desire(
                 if kept_implicit_floor(desire, slot, config) {
                     boost = declined.min(room);
                 } else {
-                    let later = later_floor_room(desire, factuals, &ranked, idx + 1, amount);
+                    let later = later_floor_room(desire, factuals, config, &ranked, idx + 1, amount);
                     if declined > later + 1e-12 {
                         boost = (declined - later).min(room);
                     }
@@ -6423,8 +6424,10 @@ mod split_goods_sale_reserve_should {
             .unwrap_or(0.0)
     }
 
+    /// Factuals with `processes`. A basic desire splits its goods as any other tier does.
     fn world(processes: Vec<Process>) -> Factuals {
         let mut factuals = Factuals::new();
+        factuals.config.pop.basic_share_minimum_divisor = 2.0;
         for process in processes {
             factuals.processes.insert(process.id, process);
         }
@@ -6804,8 +6807,10 @@ mod produce_should {
         process
     }
 
+    /// Factuals with `processes`. A basic desire splits its goods as any other tier does.
     fn world(processes: Vec<Process>) -> Factuals {
         let mut factuals = Factuals::new();
+        factuals.config.pop.basic_share_minimum_divisor = 2.0;
         for process in processes {
             factuals.processes.insert(process.id, process);
         }
@@ -7060,8 +7065,10 @@ mod consume_should {
         }
     }
 
+    /// Factuals with `goods`. A basic desire splits its goods as any other tier does.
     fn world(goods: Vec<Good>) -> Factuals {
         let mut factuals = Factuals::new();
+        factuals.config.pop.basic_share_minimum_divisor = 2.0;
         for good in goods {
             factuals.goods.insert(good.id, good);
         }
@@ -7185,6 +7192,27 @@ mod consume_should {
         near(row(&pop, 2).consumed, 5.0);
         near(row(&pop, 3).consumed, 1.0);
         near(pop.desires[0][0].satisfaction, 6.0);
+    }
+
+    #[test]
+    fn a_basic_desire_can_come_wholly_from_one_good() {
+        // A basic desire has no minimum by default, so the more efficient
+        // good 2 covers all 6 with 3 units and good 1 is left. In the common
+        // tier good 1 still takes its minimum quarter, 1.5.
+        let mut pop = Pop::new(1);
+        pop.desires[0].push(desire(6.0, vec![target(1, 1.0), target(2, 2.0)]));
+        pop.property.insert(1, PopPRow::new(10.0));
+        pop.property.insert(2, PopPRow::new(10.0));
+        pop.consume(&Factuals::new());
+        near(row(&pop, 1).consumed, 0.0);
+        near(row(&pop, 2).consumed, 3.0);
+        let mut pop = Pop::new(1);
+        pop.desires[1].push(desire(6.0, vec![target(1, 1.0), target(2, 2.0)]));
+        pop.property.insert(1, PopPRow::new(10.0));
+        pop.property.insert(2, PopPRow::new(10.0));
+        pop.consume(&Factuals::new());
+        near(row(&pop, 1).consumed, 1.5);
+        near(row(&pop, 2).consumed, 2.25);
     }
 
     #[test]
@@ -9401,7 +9429,8 @@ mod buy_should {
     #[test]
     fn cheapest_satisfaction_is_bought() {
         // Beer satisfies twice what bread does, at the same price, so the pop buys beer.
-        let factuals = world(&[]);
+        let mut factuals = world(&[]);
+        factuals.config.pop.basic_share_minimum_divisor = 2.0;
         let market = market();
         let mut buyer = with_grain(1, 10.0);
         buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0), (BEER, 2.0)]));
@@ -9451,7 +9480,8 @@ mod buy_should {
     #[test]
     fn a_zero_minimum_is_bought_when_it_is_the_cheapest() {
         // Good 13 is half the price of the others, so the no-floor good takes the cap.
-        let (factuals, row) = three_goods(0.0);
+        let (mut factuals, row) = three_goods(0.0);
+        factuals.config.pop.basic_share_minimum_divisor = 2.0;
         let mut market = market();
         market.set_amv(13, 0.5);
         let mut buyer = with_grain(1, 20.0);
@@ -9474,7 +9504,8 @@ mod buy_should {
     #[test]
     fn a_zero_minimum_covers_what_the_other_goods_miss() {
         // Goods 11 and 12 are not for sale and not on hand. Good 13 fills up to its cap.
-        let (factuals, row) = three_goods(0.0);
+        let (mut factuals, row) = three_goods(0.0);
+        factuals.config.pop.basic_share_minimum_divisor = 2.0;
         let market = market();
         let mut buyer = with_grain(1, 20.0);
         buyer.desires[0].push(row);
@@ -9892,7 +9923,8 @@ mod buy_should {
     #[test]
     fn savings_follow_an_even_split_of_basic_desires() {
         // Holdings cover the level. One day prices half the satisfaction on each good, and that is 3.
-        let factuals = world(&[]);
+        let mut factuals = world(&[]);
+        factuals.config.pop.basic_share_minimum_divisor = 2.0;
         let market = market();
         let mut buyer = with_grain(1, 10.0);
         buyer.property.insert(BREAD, PopPRow::new(1.0));
