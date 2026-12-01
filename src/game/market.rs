@@ -196,6 +196,12 @@ pub struct MarketGood {
     ///
     /// [`Market::market_day`] counts it. A day with no trade resets it to 0.
     pub trade_days: u32,
+    /// Share of the dearest unit cost added to `market.cost_margin` where
+    /// a rising price stops.
+    ///
+    /// [`Market::move_prices`] moves it: up on a short day, down on a day
+    /// that is not short.
+    pub cap_lift: f64,
 }
 
 impl Market {
@@ -885,11 +891,14 @@ impl Market {
     ///
     /// Moves one abstract value per good.
     ///
-    /// `factuals` supplies the processes and `market.price_gain`,
-    /// `market.price_cap`, `market.cost_margin` and `market.unsold_fall`. A
-    /// good with volume above 0, or with a stored value and more sought than
-    /// offered, is priced by [`traded_price`], and a rise stops at its cost,
-    /// see [`capped_rise`]. A good with a stored value, volume 0 and more
+    /// `factuals` supplies the processes and the `market.*` keys. First each
+    /// good's [`MarketGood::cap_lift`] moves. On a day with more sought than
+    /// offered it rises `market.cap_lift_step` times the unmet share of
+    /// what was sought, up to `market.cap_lift_max`. On any other day it
+    /// falls `market.cap_lift_fall`, down to 0. A good with volume above 0,
+    /// or with a stored value and more sought than offered, is priced by
+    /// [`traded_price`], and a rise stops at its cost, see [`capped_rise`],
+    /// with `market.cost_margin` plus the good's lift as the margin. A good with a stored value, volume 0 and more
     /// offered than sought is priced by [`unsold_price`]. Any other good with
     /// a stored value keeps its morning value. A good with volume 0,
     /// posted supply or demand and no value opens at [`opening_price`]. The
@@ -903,6 +912,17 @@ impl Market {
         let fall = factuals.config.market.unsold_fall;
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
+        let step = factuals.config.market.cap_lift_step;
+        let lift_fall = factuals.config.market.cap_lift_fall;
+        let lift_max = factuals.config.market.cap_lift_max;
+        for row in self.goods.values_mut() {
+            row.cap_lift = if row.sought > row.offered + 1e-9 {
+                let unmet = (row.sought - row.offered) / row.sought;
+                (row.cap_lift + step * unmet).min(lift_max)
+            } else {
+                (row.cap_lift - lift_fall).max(0.0)
+            };
+        }
         let mut priced = Vec::new();
         for good in self.goods_to_price() {
             if self.principal() == Some(good) {
@@ -927,7 +947,7 @@ impl Market {
                 } else {
                     morning
                 };
-                Some(capped_rise(morning, next, cost, margin))
+                Some(capped_rise(morning, next, cost, margin + row.cap_lift))
             };
             if let Some(amv) = next {
                 priced.push((good, amv));
@@ -1354,6 +1374,7 @@ impl Default for MarketGood {
             eaten: 0.0,
             short_days: 0,
             trade_days: 0,
+            cap_lift: 0.0,
         }
     }
 }
@@ -2089,6 +2110,7 @@ mod move_prices_should {
         market.goods.insert(6, short);
         market.goods.insert(8, super::MarketGood::new());
         let mut factuals = Factuals::new();
+        factuals.config.market.cap_lift_step = 0.0;
         for (id, good) in [(1, 2), (2, 4), (3, 6)] {
             factuals.processes.insert(id, method(id, vec![input(1, 4.0, false)], good, 1.0));
         }
@@ -2141,6 +2163,7 @@ mod move_prices_should {
             super::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..super::MarketGood::new() },
         );
         let mut factuals = Factuals::new();
+        factuals.config.market.cap_lift_step = 0.0;
         factuals.config.market.cost_margin = 0.5;
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
         factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
@@ -2148,6 +2171,53 @@ mod move_prices_should {
 
         near(market.stored_amv(2).unwrap(), 3.0);
         near(market.stored_amv(4).unwrap(), 3.0);
+    }
+
+    #[test]
+    fn a_short_good_lifts_its_stop_and_a_met_good_lets_it_fall() {
+        // Good 2 costs 2 a unit and buyers got none of the 10 they sought, so
+        // its lift rises a whole step of 0.05 and its stop is 2 * 1.15 = 2.3.
+        // Good 4 got 5 of 10, so its lift rises half a step from 1.0, and
+        // good 7 was met, so its lift falls 0.1 from 0.3.
+        let mut market = Market::new(1);
+        market.set_amv(1, 0.5);
+        market.set_amv(2, 2.29);
+        market.set_amv(4, 2.0);
+        market.set_amv(7, 2.0);
+        market.goods.insert(2, super::MarketGood { sought: 10.0, ..super::MarketGood::new() });
+        market.goods.insert(
+            4,
+            super::MarketGood { sought: 10.0, offered: 5.0, volume: 5.0, cap_lift: 1.0, ..super::MarketGood::new() },
+        );
+        market.goods.insert(
+            7,
+            super::MarketGood { sought: 5.0, offered: 5.0, volume: 5.0, cap_lift: 0.3, ..super::MarketGood::new() },
+        );
+        let mut factuals = Factuals::new();
+        factuals.config.market.cap_lift_step = 0.05;
+        factuals.config.market.cap_lift_fall = 0.1;
+        factuals.config.market.cap_lift_max = 10.0;
+        factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
+        factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
+        factuals.processes.insert(3, method(3, vec![input(1, 4.0, false)], 7, 1.0));
+        market.move_prices(&factuals);
+
+        near(market.goods[&2].cap_lift, 0.05);
+        near(market.goods[&4].cap_lift, 1.025);
+        near(market.goods[&7].cap_lift, 0.2);
+        near(market.stored_amv(2).unwrap(), 2.3);
+    }
+
+    #[test]
+    fn the_lift_stops_at_its_most() {
+        let mut market = Market::new(1);
+        market.set_amv(2, 1.0);
+        market.goods.insert(2, super::MarketGood { sought: 10.0, cap_lift: 0.99, ..super::MarketGood::new() });
+        let mut factuals = Factuals::new();
+        factuals.config.market.cap_lift_max = 1.0;
+        market.move_prices(&factuals);
+
+        near(market.goods[&2].cap_lift, 1.0);
     }
 
     #[test]
@@ -2170,6 +2240,7 @@ mod move_prices_should {
             super::MarketGood { sought: 1.0, offered: 10.0, volume: 1.0, ..super::MarketGood::new() },
         );
         let mut factuals = Factuals::new();
+        factuals.config.market.cap_lift_step = 0.0;
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
         factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
         factuals.processes.insert(3, method(3, vec![input(1, 4.0, false)], 7, 1.0));
