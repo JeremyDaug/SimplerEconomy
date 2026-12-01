@@ -72,6 +72,8 @@ V1 uses a handful of goods (see Suggested V1 Scope). Goods keep their V3 rules: 
 
 Money is the heart of V1. V1's one coin is the **Duckat**, a gold coin named as a nod to the ducat. Players may be able to rename the currency later. The core idea: **money is conserved**. It moves between actors, and it is only created or destroyed in a few named ways. Pops in the market are not "magic boxes" that produce or swallow coin.
 
+- **A currency is money the market takes.** A good counts as currency only when it is tagged money and is on the market's currency list. A currency divides to `CURRENCY_STEP` and a line that makes it counts what it made as income. A money-tagged good the market does not take, such as grain beside Duckats, trades in whole units like any other good, and a line making it is weighed on its expected sales. Grain keeps its money tag so a market can still take it as currency.
+
 ## The External Market
 
 - The External Market stands in for the rest of the world.

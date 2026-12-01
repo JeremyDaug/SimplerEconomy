@@ -2207,8 +2207,8 @@ impl Pop {
             let (mut sold, held) = output
                 .and_then(|output| self.property.get(&output.good))
                 .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
-            // Money is not sold. Making it is the income.
-            if output.is_some_and(|output| factuals.is_money(output.good)) {
+            // Currency is not sold. Making it is the income.
+            if output.is_some_and(|output| is_currency(market, factuals, output.good)) {
                 sold = made;
             }
             let weight = factuals.config.pop.craft_sales_weight;
@@ -2382,7 +2382,7 @@ impl Pop {
     /// `index` is the line in [`Self::job`], `factuals` supplies its
     /// process, and `market` prices the goods, every good at 1 without one.
     /// The revenue is the units of the line's first output sold that day
-    /// times its price; for money the units made count as sold. The cost
+    /// times its price; for a currency of `market`, see [`Market::is_currency`], the units made count as sold. The cost
     /// is the market value of the required inputs the runs it finished
     /// spent, see [`spent_input_value`]. A line with an unknown process has
     /// neither. Returns `(revenue, cost)`.
@@ -2392,7 +2392,7 @@ impl Pop {
             return (0.0, 0.0);
         };
         let revenue = process.outputs.first().map_or(0.0, |output| {
-            let sold = if factuals.is_money(output.good) {
+            let sold = if is_currency(market, factuals, output.good) {
                 line.completed * output.amount
             } else {
                 self.property.get(&output.good).map_or(0.0, |row| row.sold)
@@ -2489,8 +2489,10 @@ impl Pop {
     /// what it is worth shows as that larger output. The labor line is
     /// worth the higher of that potential times its sell-through and
     /// today's price times its [`Self::sold_per_time`], the units it has
-    /// been selling an hour, and never more than the potential. Money
-    /// counts in full, since the coin made is the income. A line with no
+    /// been selling an hour, and never more than the potential. A currency
+    /// of `market`, see [`Market::is_currency`], counts in full, since the
+    /// coin made is the income. A money good the market does not take is
+    /// weighed at its sales like any other output. A line with no
     /// sell-through yet, or whose output is short on `market`, counts all
     /// its output, since what it makes would sell. Returns the output less
     /// the cost, over the process's time, or 0 when it needs no time.
@@ -2498,7 +2500,7 @@ impl Pop {
         &self, index: usize, process: &Process, factuals: &Factuals, market: Option<&Market>,
     ) -> f64 {
         let value = line_value(process, market, factuals);
-        let money = process.outputs.first().is_some_and(|output| factuals.is_money(output.good));
+        let money = process.outputs.first().is_some_and(|output| is_currency(market, factuals, output.good));
         if money {
             return value.per_time;
         }
@@ -5313,14 +5315,23 @@ fn tender_order(market: &Market, factuals: &Factuals) -> Vec<usize> {
     ids
 }
 
+/// # Is Currency
+///
+/// Whether `good` is a currency of `market`, see [`Market::is_currency`].
+///
+/// No market has no currency. Returns that check.
+fn is_currency(market: Option<&Market>, factuals: &Factuals, good: usize) -> bool {
+    market.is_some_and(|market| market.is_currency(factuals, good))
+}
+
 /// # Buy Step
 ///
 /// The grid `good` is bought on.
 ///
-/// A good [`Factuals::is_money`] accepts, or a good on `market`'s tender
-/// list, uses [`CURRENCY_STEP`]. Any other good uses 1. Returns that step.
+/// A currency of `market`, see [`Market::is_currency`], uses
+/// [`CURRENCY_STEP`]. Any other good uses 1. Returns that step.
 fn buy_step(market: &Market, factuals: &Factuals, good: usize) -> f64 {
-    if factuals.is_money(good) || market.currencies.contains(&good) {
+    if market.is_currency(factuals, good) {
         CURRENCY_STEP
     } else {
         1.0
@@ -9277,10 +9288,18 @@ mod planning_should {
         let mut factuals = world(&[(TIME, 0.0), (5, 1.0)]);
         factuals.goods.get_mut(&5).unwrap().tags.insert(GoodTag::Money);
         factuals.processes.insert(2, process(2, vec![input(TIME, 1.0)], 5, 1.0));
-        let market = band(&[5]);
+        let mut market = band(&[5]);
+        let mut uncoined = pop.clone();
+        market.currencies.push(5);
         pop.planning(&factuals, Some(&market));
         assert!(pop.job.lines[1].target.unwrap() >= 4.0);
         assert!(!pop.craft_held[1]);
+
+        // A market that does not take the coin weighs it at its sales, and
+        // the unsold half cuts the line.
+        market.currencies.clear();
+        uncoined.planning(&factuals, Some(&market));
+        assert!(uncoined.job.lines[1].target.unwrap() < 4.0);
     }
 
     #[test]
@@ -9389,7 +9408,16 @@ mod buy_should {
         for id in [GRAIN, BREAD, BEER, CABIN, 7] {
             factuals.goods.insert(id, plain(id, untradeable.contains(&id)));
         }
+        // Grain is the market's currency, so it carries the money tag.
+        factuals.goods.get_mut(&GRAIN).expect("grain").tags.insert(GoodTag::Money);
         factuals
+    }
+
+    /// A gold coin: money the market can take as a currency.
+    fn gold() -> Good {
+        let mut gold = plain(GOLD, false);
+        gold.tags.insert(GoodTag::Money);
+        gold
     }
 
     fn market() -> Market {
@@ -10129,7 +10157,7 @@ mod buy_should {
     fn a_currency_input_is_bought_in_thousandths() {
         // The plan needs 1.234 grain. Gold pays that, truncated to a thousandth.
         let mut factuals = world(&[]);
-        factuals.goods.insert(GOLD, plain(GOLD, false));
+        factuals.goods.insert(GOLD, gold());
         factuals.processes.insert(1, bake(vec![destroyed(GRAIN, 1.234, false)]));
         let mut market = market();
         market.currencies.push(GOLD);
@@ -10154,7 +10182,7 @@ mod buy_should {
     fn a_currency_food_is_bought_in_thousandths() {
         // One grain of food rounds up by 2% to 1.020. Gold pays it.
         let mut factuals = world(&[]);
-        factuals.goods.insert(GOLD, plain(GOLD, false));
+        factuals.goods.insert(GOLD, gold());
         let mut market = market();
         market.currencies.push(GOLD);
         let mut buyer = Pop::new(1);
@@ -10230,7 +10258,7 @@ mod buy_should {
         // One basic day costs 1.234. Three days buy 3.702 gold into savings, and the gold stays out of property.
         let mut factuals = world(&[]);
         factuals.goods.get_mut(&GRAIN).expect("grain").decay_rate = 0.4;
-        factuals.goods.insert(GOLD, plain(GOLD, false));
+        factuals.goods.insert(GOLD, gold());
         let mut market = market();
         market.currencies.push(GOLD);
         let mut buyer = with_grain(1, 10.0);
@@ -10709,14 +10737,16 @@ mod buy_should {
     }
 
     #[test]
-    fn a_money_good_buys_in_thousandths() {
-        // Half a loaf is below one whole unit. The money tag buys that half.
+    fn a_currency_buys_in_thousandths() {
+        // Half a loaf is below one whole unit. A money loaf the market
+        // takes as currency buys that half.
         let mut factuals = world(&[]);
         let mut loaf = plain(BREAD, false);
         loaf.tags.insert(GoodTag::Money);
         factuals.goods.insert(BREAD, loaf);
         factuals.processes.insert(1, bake(vec![destroyed(BREAD, 0.5, false)]));
-        let market = market();
+        let mut market = market();
+        market.currencies.push(BREAD);
         let mut buyer = with_grain(1, 10.0);
         plan(&mut buyer, vec![]);
         let mut seller = Pop::new(2);
@@ -10725,6 +10755,26 @@ mod buy_should {
         let mut offers = vec![offer(2, BREAD, 0.5)];
         let book = shop_book(&mut pops, &market, &factuals, &mut offers);
         near(*book.volume.get(&BREAD).unwrap_or(&0.0), 0.5);
+    }
+
+    #[test]
+    fn a_money_good_the_market_does_not_take_buys_whole_units() {
+        // The loaf is tagged money, but the market's only currency is
+        // grain. Of the 2.5 loaves offered, only the 2 whole ones sell.
+        let mut factuals = world(&[]);
+        let mut loaf = plain(BREAD, false);
+        loaf.tags.insert(GoodTag::Money);
+        factuals.goods.insert(BREAD, loaf);
+        factuals.processes.insert(1, bake(vec![destroyed(BREAD, 2.5, false)]));
+        let market = market();
+        let mut buyer = with_grain(1, 10.0);
+        plan(&mut buyer, vec![]);
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(2.5));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 2.5)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(*book.volume.get(&BREAD).unwrap_or(&0.0), 2.0);
     }
 }
 
