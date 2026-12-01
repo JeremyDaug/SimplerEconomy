@@ -65,6 +65,7 @@ V1 uses a handful of goods (see Suggested V1 Scope). Goods keep their V3 rules: 
 
 - **Durable goods wear.** A durable good, such as clothes, huts or tools, meets a desire by being used, not eaten. The pop keeps it and it wears out at the good's decay rate each day, so the pop buys only what wore out. Fresh units skip their first night. A good can also wear from use: on a day a process uses a unit as capital, it loses the good's `wear_rate` on top of its decay. Wood tools decay 2% a day and wear 3% more on a day of work, so an idle tool lasts about 50 days and one in daily use about 20. Before this they lost 10% a day either way, and a firm holding spare tools paid for their rot as if they were at work. Other goods have no wear yet. Their makers yield few per run to match: pops make 1 clothes from 2 fabric, the Clothes Mill makes 5 clothes and the Tool Shop 4 wood tools a run, and the cloth chain behind them yields half what it did.
 - **Adornment goods.** Jewelry is a second use for gold beside coin. Bronze jewelry is a cheaper kind cast from bronze. Both, and the bronze mirror, meet an adornment luxury desire by being kept, and they wear at their decay rate.
+- **Bread and beer keep about a week.** Both lose 10% a day. At 30% and 22%, a bakery or brewery that missed a day of labor lost most of what it held before it could sell it, so the town's food swung with every labor gap. A bakery's run of 120 loaves and a brewery's 80 pints stay: firms run fractional iterations, so the run size only sets the ratio of inputs to output.
 
 ---
 
