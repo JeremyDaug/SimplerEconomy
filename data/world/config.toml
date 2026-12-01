@@ -10,6 +10,7 @@
 # subsistence_anchor = 0.75
 # subsistence_common_share = 0.5
 # desire_share_minimum_divisor = 2.0
+# desire_share_minimum_tier = 1
 # starting_coin_days = 10.0
 # offer_window_days = 3
 # offer_sold_share = 0.5
