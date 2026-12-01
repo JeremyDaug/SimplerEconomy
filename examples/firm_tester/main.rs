@@ -356,7 +356,7 @@ fn pop_income(state: &PlayState, pop: &Pop) -> [f64; 5] {
         .collect();
     let mut income = [0.0; 5];
     for (good, row) in &pop.property {
-        if row.sold <= 0.0 || factuals.is_money(*good) {
+        if row.sold <= 0.0 || state.market.is_currency(factuals, *good) {
             continue;
         }
         let value = row.sold * market_price(market, *good);
@@ -371,7 +371,7 @@ fn pop_income(state: &PlayState, pop: &Pop) -> [f64; 5] {
             continue;
         };
         for output in &process.outputs {
-            if factuals.is_money(output.good) {
+            if state.market.is_currency(factuals, output.good) {
                 income[2] += line.completed * output.amount * market_price(market, output.good);
             }
         }

@@ -452,6 +452,17 @@ impl Market {
         ids
     }
 
+    /// # Is Currency
+    ///
+    /// Whether `good` is a currency here.
+    ///
+    /// A currency is tagged money in `factuals` and is on this market's
+    /// currency list. A money good the market does not take is traded like
+    /// any other good. Returns that check.
+    pub fn is_currency(&self, factuals: &Factuals, good: usize) -> bool {
+        factuals.is_money(good) && self.currencies.contains(&good)
+    }
+
     /// # Price
     ///
     /// The abstract market value of one unit of `good`.
