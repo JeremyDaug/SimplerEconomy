@@ -145,6 +145,13 @@ pub struct Pop {
     /// Index matches [`Job::lines`]. [`Self::planning`] keeps it, and
     /// [`Self::line_per_time`] reads it.
     pub sell_through: [Option<f64>; 2],
+    /// Units of its first output each job line sold per unit of time it
+    /// worked, averaged over its recent days. `None` until the line has
+    /// worked.
+    ///
+    /// Index matches [`Job::lines`]. [`Self::planning`] keeps it, and
+    /// [`Self::line_per_time`] reads it for a labor line.
+    pub sold_per_time: [Option<f64>; 2],
     /// Days before this pop may split off another labor pop.
     ///
     /// [`crate::playstate::PlayState::advance_turn`] sets it after a split
@@ -291,6 +298,7 @@ impl Pop {
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
             sell_through: [None; 2],
+            sold_per_time: [None; 2],
             labor_split_wait: 0,
             craft_idle_days: 0,
             craft_books: Vec::new(),
@@ -532,6 +540,7 @@ impl Pop {
         new.craft_window = [Vec::new(), Vec::new()];
         new.craft_held = [false; 2];
         new.sell_through = [None; 2];
+        new.sold_per_time = [None; 2];
         new.offer_records = HashMap::new();
         new.stored_effects = Vec::new();
         if let Some(cap) = self.population_cap.as_mut() {
@@ -2178,11 +2187,17 @@ impl Pop {
             if output.is_some_and(|output| factuals.is_money(output.good)) {
                 sold = made;
             }
+            let weight = factuals.config.pop.craft_sales_weight;
             if made > 0.0 {
-                let weight = factuals.config.pop.craft_sales_weight;
                 let today = (sold / made).min(1.0);
                 let through = &mut self.sell_through[index];
                 *through = Some(through.map_or(today, |share| share + weight * (today - share)));
+            }
+            let worked = line.completed * time_per;
+            if worked > 0.0 {
+                let today = sold / worked;
+                let rate = &mut self.sold_per_time[index];
+                *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
             }
             let (steps, mut direction, verdict) = judge_craft(
                 &mut self.craft_window[index],
@@ -2218,7 +2233,11 @@ impl Pop {
             let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
             planned.push(LinePlan {
                 index,
-                value: line_value(process, market, factuals).per_time,
+                value: if process.is_labor() {
+                    self.line_per_time(index, process, factuals, market)
+                } else {
+                    line_value(process, market, factuals).per_time
+                },
                 earned: self.line_per_time(index, process, factuals, market),
                 open: !self.craft_held[index] && !votes.barred,
                 short,
@@ -2367,7 +2386,8 @@ impl Pop {
     /// [`Self::marginal_subsistence_per_time`], or a craft line's
     /// [`Self::line_per_time`] when that is more. The candidates are the
     /// [`Process::is_labor`] processes not in `full` whose [`line_value`]
-    /// per time beats the rival and whose first output has traded on
+    /// per time, times the salability of its first output on `market` (the
+    /// share of what is offered that sells), beats the rival and whose first output has traded on
     /// `market` for enough days in a row that its price is a real one:
     /// `pop.labor_trade_days` times the square of the rival over that pay,
     /// rounded up, and at least `pop.labor_trade_min_days`. A rival of 0 or
@@ -2398,7 +2418,13 @@ impl Pop {
             if !process.is_labor() || full.contains(&id) {
                 continue;
             }
-            let value = line_value(process, Some(market), factuals).per_time;
+            // Labor is worth what of it sells on the market, not all a pop offers.
+            let sold = process
+                .outputs
+                .first()
+                .and_then(|output| market.goods.get(&output.good))
+                .map_or(1.0, |row| row.salability.clamp(0.0, 1.0));
+            let value = line_value(process, Some(market), factuals).per_time * sold;
             if value <= rival {
                 continue;
             }
@@ -2426,19 +2452,23 @@ impl Pop {
     /// what it sells.
     ///
     /// `factuals` tells money apart and `market` prices the goods. The
-    /// value is [`line_value`], with the output of a line that is not labor
-    /// and does not make money counted at its [`Self::sell_through`], so a
-    /// craft whose output isn't selling is weighed at its real income. A
-    /// line with no sell-through yet, or whose output is short on `market`,
-    /// counts all its output, since what it makes would sell. Returns the
-    /// output less the cost, over the process's time, or 0 when it needs no
-    /// time.
+    /// value is [`line_value`], with the output of a line that does not
+    /// make money counted at its [`Self::sell_through`], so a line whose
+    /// output isn't selling is weighed at its expected income, not all it
+    /// could sell. A labor line is worth the higher of that and today's
+    /// price of its first output times its [`Self::sold_per_time`], the
+    /// units it has been selling an hour, which counts the extra output
+    /// optional inputs give. Money counts in full, since the coin made is
+    /// the income. A line with no sell-through yet, or whose output is
+    /// short on `market`, counts all its output, since what it makes would
+    /// sell. Returns the output less the cost, over the process's time, or
+    /// 0 when it needs no time.
     pub fn line_per_time(
         &self, index: usize, process: &Process, factuals: &Factuals, market: Option<&Market>,
     ) -> f64 {
         let value = line_value(process, market, factuals);
         let money = process.outputs.first().is_some_and(|output| factuals.is_money(output.good));
-        if process.is_labor() || money {
+        if money {
             return value.per_time;
         }
         let time = process.required_time();
@@ -2450,8 +2480,17 @@ impl Pop {
             .first()
             .and_then(|output| market?.goods.get(&output.good))
             .is_some_and(|row| row.short_days > 0);
-        let share = if short { 1.0 } else { self.sell_through.get(index).copied().flatten().unwrap_or(1.0) };
-        (value.output * share - value.cost) / time
+        let through = self.sell_through.get(index).copied().flatten();
+        let share = if short { 1.0 } else { through.unwrap_or(1.0) };
+        let per_time = (value.output * share - value.cost) / time;
+        if !process.is_labor() || short || through.is_none() {
+            return per_time;
+        }
+        let selling = match (process.outputs.first(), self.sold_per_time.get(index).copied().flatten()) {
+            (Some(output), Some(rate)) => rate * market_price(market, output.good),
+            _ => 0.0,
+        };
+        per_time.max(selling)
     }
 
     /// # Marginal Subsistence Per Time
@@ -8973,7 +9012,9 @@ mod planning_should {
         }
         let mut market = band(&[1, 5, 6, 7]);
         for (good, days) in [(5, 3), (6, 3), (7, 2)] {
-            market.goods.get_mut(&good).unwrap().trade_days = days;
+            let row = market.goods.get_mut(&good).unwrap();
+            row.trade_days = days;
+            row.salability = 1.0;
         }
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
@@ -8982,6 +9023,10 @@ mod planning_should {
         let mut labored = pop.clone();
         labored.job.lines[1] = JobLine::new(3, Some(1.0), vec![]);
         assert_eq!(labored.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
+        // Labor 2 selling a third of what is offered pays 2, under labor 3.
+        market.goods.get_mut(&5).unwrap().salability = 1.0 / 3.0;
+        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(3));
+        market.goods.get_mut(&5).unwrap().salability = 1.0;
         // Labor under the craft is not worth leaving for.
         factuals.processes.get_mut(&1).unwrap().outputs[0].amount = 7.0;
         assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), None);
@@ -9013,9 +9058,16 @@ mod planning_should {
         pop.sell_through[0] = Some(0.5);
         let time = craft.required_time();
         near(pop.line_per_time(0, &craft, &factuals, Some(&market)), (full.output * 0.5 - full.cost) / time);
-        // Labor is paid at its price.
+        // Labor selling half of what it offers is worth half its output.
+        let wage = super::line_value(&labor, Some(&market), &factuals);
         pop.sell_through[1] = Some(0.5);
-        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), super::line_value(&labor, Some(&market), &factuals).per_time);
+        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), wage.per_time * 0.5);
+        // Selling 4.5 an hour, more than its recipe's half, it is worth that at its price.
+        pop.sold_per_time[1] = Some(4.5);
+        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), 4.5 * market.price(5));
+        // A short labor good would sell, so all of it counts.
+        market.goods.get_mut(&5).unwrap().short_days = 1;
+        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), wage.per_time);
         // A short good would sell, so all of it counts.
         market.goods.get_mut(&1).unwrap().short_days = 1;
         near(pop.line_per_time(0, &craft, &factuals, Some(&market)), full.per_time);
