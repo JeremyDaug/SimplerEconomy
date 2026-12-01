@@ -176,6 +176,10 @@ pub struct Desire {
     ///
     /// Satisfaction kept is multiplied by `1.0 - decay`.
     pub decay: f64,
+
+    /// Tier the desire sits in: 0 basic, 1 common, 2 luxury. Copied from
+    /// the demographic desire.
+    pub tier: usize,
 }
 
 /// # Desire Target
@@ -569,6 +573,7 @@ impl DemoDesire {
             effect: self.scaled_effects(scale),
             scalar: self.scalar,
             decay: self.decay,
+            tier: self.tier,
         }
     }
 }
@@ -630,16 +635,30 @@ impl Desire {
         targets
     }
 
+    /// # Share Divisor
+    ///
+    /// Divisor this desire's implicit minimum and cap use.
+    ///
+    /// [`PopConfig::desire_share_minimum_divisor`] when [`Self::tier`] is at
+    /// least [`PopConfig::desire_share_minimum_tier`], and `0` below it.
+    pub fn share_divisor(&self, config: &PopConfig) -> f64 {
+        if self.tier < config.desire_share_minimum_tier {
+            0.0
+        } else {
+            config.desire_share_minimum_divisor
+        }
+    }
+
     /// # Implicit Minimum
     ///
     /// Preferred share of this desire for each good in the bucket.
     ///
-    /// `config` supplies [`PopConfig::desire_share_minimum_divisor`]. `0`
+    /// `config` supplies [`Self::share_divisor`]. `0`
     /// turns this off and returns 0. At `1` or above, the share is
     /// `1 / (divisor * goods)`. `goods` is the number of targets. An empty
     /// bucket returns 0.
     pub fn implicit_minimum(&self, config: &PopConfig) -> f64 {
-        let divisor = config.desire_share_minimum_divisor;
+        let divisor = self.share_divisor(config);
         debug_assert!(divisor.is_finite() && (divisor == 0.0 || divisor >= 1.0));
         let goods = self.target.len();
         if divisor == 0.0 || goods == 0 {
@@ -657,7 +676,7 @@ impl Desire {
     /// `0` turns this off and returns 1. At `1` or above, the share is
     /// `1 / divisor` plus the implicit minimum. An empty bucket returns 1.
     pub fn implicit_cap(&self, config: &PopConfig) -> f64 {
-        let divisor = config.desire_share_minimum_divisor;
+        let divisor = self.share_divisor(config);
         debug_assert!(divisor.is_finite() && (divisor == 0.0 || divisor >= 1.0));
         if divisor == 0.0 || self.target.is_empty() {
             1.0
@@ -696,7 +715,7 @@ impl Desire {
     pub fn cap(&self, slot: usize, config: &PopConfig) -> f64 {
         let defined = self.target[slot].cap;
         debug_assert!(defined.is_finite() && defined >= 0.0);
-        if config.desire_share_minimum_divisor == 0.0 {
+        if self.share_divisor(config) == 0.0 {
             return defined;
         }
         let implicit = self.implicit_minimum(config);
@@ -814,6 +833,7 @@ mod share_should {
 
     fn bucket(targets: Vec<DesireTarget>) -> Desire {
         Desire {
+            tier: 1,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -857,6 +877,17 @@ mod share_should {
         let config = PopConfig::default();
         near(desire.implicit_minimum(&config), 0.5);
         near(desire.implicit_cap(&config), 1.0);
+    }
+
+    #[test]
+    fn a_basic_desire_takes_no_minimum_or_cap() {
+        let mut desire = bucket(vec![target(1), target(2)]);
+        desire.tier = 0;
+        let config = PopConfig::default();
+        near(desire.implicit_minimum(&config), 0.0);
+        near(desire.implicit_cap(&config), 1.0);
+        near(desire.minimum(0, &config), 0.0);
+        near(desire.cap(0, &config), 1.0);
     }
 
     #[test]
