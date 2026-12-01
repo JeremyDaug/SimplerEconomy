@@ -323,6 +323,9 @@ pub const FIRM_GROWTH_WINDOW_DAYS: f64 = 7.0;
 /// Share of its average output a firm must average in sales before it adds a run.
 pub const FIRM_GROWTH_SELL_SHARE: f64 = 0.9;
 
+/// Days a new firm counts a day as profitable on its whole output value, before its sales record says what sells.
+pub const FIRM_SALES_GRACE_DAYS: f64 = 14.0;
+
 /// Days of running costs at one more run a firm's purse must cover before it adds that run. 0 skips the check.
 pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
 
@@ -1080,6 +1083,12 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_GROWTH_SELL_SHARE`].
     pub growth_sell_share: f64,
+    /// Days a new firm counts a day as profitable on its whole output
+    /// value before its sales record scales it. Must be `>= 0`.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_SALES_GRACE_DAYS`].
+    pub sales_grace_days: f64,
     /// Days of running costs at one more run that a firm's purse must cover
     /// before it adds that run. Running costs are the inputs, the wear on
     /// its capital and the owner wage. Must be `>= 0`. 0 skips the check.
@@ -1154,7 +1163,8 @@ impl Default for FirmConfig {
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
     /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_GROWTH_WINDOW_DAYS`] is 7,
-    /// [`FIRM_GROWTH_SELL_SHARE`] is 0.9, [`FIRM_GROWTH_RUNWAY_DAYS`] is 10,
+    /// [`FIRM_GROWTH_SELL_SHARE`] is 0.9, [`FIRM_SALES_GRACE_DAYS`] is 14,
+    /// [`FIRM_GROWTH_RUNWAY_DAYS`] is 10,
     /// [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
@@ -1176,6 +1186,7 @@ impl Default for FirmConfig {
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             growth_window_days: FIRM_GROWTH_WINDOW_DAYS,
             growth_sell_share: FIRM_GROWTH_SELL_SHARE,
+            sales_grace_days: FIRM_SALES_GRACE_DAYS,
             growth_runway_days: FIRM_GROWTH_RUNWAY_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
@@ -1200,7 +1211,7 @@ impl FirmConfig {
     /// when `demand_window_days`, `unsold_stock_days` or
     /// `growth_window_days` is not finite or below 1, or when
     /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
-    /// `growth_runway_days`,
+    /// `growth_runway_days`, `sales_grace_days`,
     /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
     /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_households` is
@@ -1223,6 +1234,7 @@ impl FirmConfig {
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.growth_window_days", self.growth_window_days, 1.0);
         unit_share(problems, "firm.growth_sell_share", self.growth_sell_share);
+        at_least(problems, "firm.sales_grace_days", self.sales_grace_days, 0.0);
         at_least(problems, "firm.growth_runway_days", self.growth_runway_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
@@ -1408,6 +1420,7 @@ mod config_should {
             ("firm.wage_reserve_days", |cfg| cfg.firm.wage_reserve_days = -1.0),
             ("firm.growth_window_days", |cfg| cfg.firm.growth_window_days = 0.5),
             ("firm.growth_sell_share", |cfg| cfg.firm.growth_sell_share = 1.5),
+            ("firm.sales_grace_days", |cfg| cfg.firm.sales_grace_days = -1.0),
             ("firm.growth_runway_days", |cfg| cfg.firm.growth_runway_days = -1.0),
         ] {
             let mut cfg = GameConfig::default();

@@ -137,6 +137,11 @@ pub struct Firm {
     /// Days of [`Market::pay_owners`] left before all of
     /// [`Self::starting_capital`] is released.
     pub held_days: u32,
+    /// Days this firm has kept records.
+    ///
+    /// [`Self::record_keeping`] adds one each day. [`Self::day_marks`]
+    /// reads it against `firm.sales_grace_days`.
+    pub days_kept: u32,
     /// Average units of its first line's first output that buyers sought
     /// past what was offered, over `firm.growth_window_days`.
     ///
@@ -238,6 +243,7 @@ impl Firm {
             own_capital: HashMap::new(),
             starting_capital: None,
             held_days: 0,
+            days_kept: 0,
             unmet_trend: None,
             yields: HashMap::new(),
         }
@@ -656,12 +662,13 @@ impl Firm {
     /// demand window's share of the way toward it, and `sold_trend` one
     /// growth window's share. Today's `produced` moves `made_trend` the same
     /// way. The first day sets each to today's value. `produced` is copied
-    /// to `made`. Then `produced`,
+    /// to `made`. [`Self::days_kept`] goes up by one. Then `produced`,
     /// `consumed`, `spent`, `lost`, `reserve`, and `fresh` return to 0.
     /// `sold` stays. Quantity stays. The budget stays.
     pub fn record_keeping(&mut self, factuals: &Factuals) {
         let window = factuals.config.firm.demand_window_days;
         let growth = factuals.config.firm.growth_window_days;
+        self.days_kept = self.days_kept.saturating_add(1);
         for row in self.property.values_mut() {
             row.sold_avg = Some(match row.sold_avg {
                 Some(avg) => avg + (row.sold - avg) / window,
@@ -1001,7 +1008,10 @@ impl Firm {
         if let Some(market) = market {
             self.note_unmet(process, market, factuals.config.firm.growth_window_days);
         }
-        let marks = self.day_marks(process.outputs.first().map(|output| output.good));
+        let marks = self.day_marks(
+            process.outputs.first().map(|output| output.good),
+            factuals.config.firm.sales_grace_days,
+        );
         let current = match self.production_line[0].target {
             Some(n) => {
                 debug_assert!(n.is_finite() && n >= 0.0);
@@ -1537,17 +1547,22 @@ impl Firm {
     /// Profitable is a positive expected sales value at least
     /// [`FIRM_MIN_MARGIN`] above [`FirmBudget::input_cost`]. The expected
     /// sales value is [`FirmBudget::output_value`] scaled by the share of
-    /// the day's units of `good`, the first line's first output, that its
-    /// [`FirmPRow::sold_avg`] would sell, at most all of them: today's
-    /// prices times recent sales, not all it made. With no sales record or
-    /// nothing made yet, or no `good`, it is the whole output value. Finished is
+    /// its units of `good`, the first line's first output, that sell: its
+    /// [`FirmPRow::sold_trend`] over its [`FirmPRow::made_trend`], at most
+    /// all of them. Both averages take in days it made or sold nothing, so a
+    /// firm that runs every other day and sells each batch the next day
+    /// sells all it makes. Until [`Self::days_kept`] reaches
+    /// `sales_grace_days`, or with no averages, nothing made on average, or
+    /// no `good`, it is the whole output value: a new firm's first market
+    /// day comes after its first run, so its sales record starts at 0.
+    /// Finished is
     /// [`ProductionLine::completed`] covering the ask past
     /// [`FIRM_FINISH_GRACE`] when that ask is positive. Selling is
     /// [`FirmBudget::sold_value`] covering the higher of the input cost and
     /// [`FIRM_SELL_SHARE`] of the output value. A day with neither bar earns
     /// no selling mark. A firm with no line earns none. Returns that count,
     /// from 0 to 3.
-    fn day_marks(&self, good: Option<usize>) -> u8 {
+    fn day_marks(&self, good: Option<usize>, sales_grace_days: f64) -> u8 {
         let Some(line) = self.production_line.first() else {
             return 0;
         };
@@ -1555,9 +1570,11 @@ impl Firm {
         let cost = self.budget.input_cost;
         let output = self.budget.output_value;
         let share = good
+            .filter(|_| f64::from(self.days_kept) >= sales_grace_days)
             .and_then(|good| self.property.get(&good))
-            .and_then(|row| row.sold_avg.filter(|_| row.made > 1e-9).map(|sold| (sold / row.made).min(1.0)))
-            .unwrap_or(1.0);
+            .and_then(|row| row.sold_trend.zip(row.made_trend))
+            .filter(|(_, made)| *made > 1e-9)
+            .map_or(1.0, |(sold, made)| (sold / made).min(1.0));
         let expected = output * share;
         if expected > 0.0 && expected + 1e-9 >= cost * (1.0 + FIRM_MIN_MARGIN) {
             marks += 1;
@@ -2213,18 +2230,27 @@ mod plan_should {
 
     #[test]
     fn mark_a_day_profitable_on_what_recent_sales_would_sell() {
-        // The day's 8 units are worth 14 against inputs of 10. Selling 2 a
-        // day of late, a quarter of them would sell: 3.5 earns no mark.
+        // The day's units are worth 14 against inputs of 10. Making 8 a day
+        // and selling 2 a day of late, a quarter sells: 3.5 earns no mark.
         let (mut firm, _) = workshop(2.0, 1.0, Some(4.0));
         ran(&mut firm, 0.0, 0.0, 10.0, 14.0, 0.0);
-        firm.property.insert(OUTPUT, FirmPRow { made: 8.0, sold_avg: Some(2.0), ..FirmPRow::new() });
-        assert_eq!(firm.day_marks(Some(OUTPUT)), 0);
-        // Selling all 8 of late, the whole 14 is expected and earns it.
-        firm.property.get_mut(&OUTPUT).unwrap().sold_avg = Some(8.0);
-        assert_eq!(firm.day_marks(Some(OUTPUT)), 1);
+        firm.days_kept = 14;
+        let row = FirmPRow { made: 8.0, sold_trend: Some(2.0), made_trend: Some(8.0), ..FirmPRow::new() };
+        firm.property.insert(OUTPUT, row);
+        assert_eq!(firm.day_marks(Some(OUTPUT), 14.0), 0);
+        // Running every other day, it averages 4 made and 4 sold: all sells.
+        let row = firm.property.get_mut(&OUTPUT).unwrap();
+        row.sold_trend = Some(4.0);
+        row.made_trend = Some(4.0);
+        assert_eq!(firm.day_marks(Some(OUTPUT), 14.0), 1);
         // With no record of what sells, the day's runs are taken at their worth.
-        firm.property.get_mut(&OUTPUT).unwrap().sold_avg = None;
-        assert_eq!(firm.day_marks(Some(OUTPUT)), 1);
+        let row = firm.property.get_mut(&OUTPUT).unwrap();
+        row.sold_trend = Some(2.0);
+        row.made_trend = Some(8.0);
+        assert_eq!(firm.day_marks(Some(OUTPUT), 15.0), 1);
+        let row = firm.property.get_mut(&OUTPUT).unwrap();
+        row.sold_trend = None;
+        assert_eq!(firm.day_marks(Some(OUTPUT), 14.0), 1);
     }
 
     #[test]
