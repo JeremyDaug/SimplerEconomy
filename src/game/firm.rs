@@ -125,6 +125,12 @@ pub struct Firm {
     /// Days of [`Market::pay_owners`] left before all of
     /// [`Self::starting_capital`] is released.
     pub held_days: u32,
+    /// Units of its first output each production line made per finished
+    /// run, smoothed over `firm.demand_window_days`, by line index.
+    ///
+    /// [`Self::produce`] writes it. [`Self::planning`] reads it through
+    /// [`Self::realized_per_run`].
+    pub yields: HashMap<usize, f64>,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -206,6 +212,7 @@ impl Firm {
             own_capital: HashMap::new(),
             starting_capital: None,
             held_days: 0,
+            yields: HashMap::new(),
         }
     }
 
@@ -256,7 +263,7 @@ impl Firm {
                 if at == 0 {
                     runs = runs.max(floor);
                 }
-                Some(runs * line_value(process, Some(market)).cost)
+                Some(runs * line_value(process, Some(market), factuals).cost)
             })
             .sum()
     }
@@ -553,8 +560,11 @@ impl Firm {
     /// A missing process is skipped. `Some(0)` does not run. `None` runs
     /// as many iterations as the required inputs on hand allow. Each line
     /// records the iterations it was asked for and the iterations it
-    /// finished. Process effects are not stored. A dead firm records a run
-    /// of 0 on every line.
+    /// finished. A line that finished some runs moves its entry in
+    /// [`Self::yields`] one `firm.demand_window_days` share of the way
+    /// toward the units of its first output it made per run; the first
+    /// such day sets it. Process effects are not stored. A dead firm
+    /// records a run of 0 on every line.
     pub fn produce(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             // Yesterday's ask would still be on the line.
@@ -592,6 +602,15 @@ impl Firm {
             self.apply_result(&result);
             self.note_run(&result, market);
             self.record_run(index, attempted, result.iterations);
+            if let Some(output) = process.outputs.first() {
+                if result.iterations > 1e-9 {
+                    let made = result.changes.get(&output.good).copied().unwrap_or(0.0).max(0.0)
+                        / result.iterations;
+                    let window = factuals.config.firm.demand_window_days.max(1.0);
+                    let entry = self.yields.entry(index).or_insert(made);
+                    *entry += (made - *entry) / window;
+                }
+            }
         }
     }
 
@@ -923,9 +942,9 @@ impl Firm {
     /// such as land rented out, costs nothing more to run, so it skips all
     /// of that and its target is [`Self::capital_runs`], held to the runs
     /// that make `firm.rent_offer_share` of what was sought of its first
-    /// output on `market`, at what a run with its listed optional inputs
-    /// makes, see [`Self::planned_per_run`], when that share is above 0 and
-    /// some was sought.
+    /// output on `market`, at what a run of the line makes, see
+    /// [`Self::realized_per_run`], when that share is above 0 and some was
+    /// sought.
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -974,8 +993,10 @@ impl Firm {
                     .and_then(|(market, output)| market.goods.get(&output.good))
                     .map_or(0.0, |row| row.sought);
                 if share > 0.0 && sought > 0.0 {
-                    let made = self.planned_per_run(at, process, market);
-                    runs = runs.min(share * sought / made);
+                    let made = self.realized_per_run(at, process, market);
+                    if made > 1e-9 {
+                        runs = runs.min(share * sought / made);
+                    }
                 }
                 self.production_line[at].target = Some(runs);
                 open.push(at);
@@ -994,7 +1015,8 @@ impl Firm {
             let demand = if pulled {
                 None
             } else {
-                self.demand_target(process, headroom, factuals.config.firm.unsold_stock_days)
+                let made = self.realized_per_run(at, process, market);
+                self.demand_target(process, made, headroom, factuals.config.firm.unsold_stock_days)
             };
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
@@ -1021,6 +1043,21 @@ impl Firm {
         });
         if let (false, Some(&first)) = (working, open.first()) {
             self.production_line[first].target = Some(floor);
+        }
+    }
+
+    /// # Realized Per Run
+    ///
+    /// Units of its first output one run of line `at`, running `process`,
+    /// is planned to make.
+    ///
+    /// The line's entry in [`Self::yields`], what its runs have made, when
+    /// it has one. Otherwise [`Self::planned_per_run`], what a run with
+    /// the line's listed optional inputs makes. Returns that.
+    fn realized_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
+        match self.yields.get(&at) {
+            Some(&made) => made,
+            None => self.planned_per_run(at, process, market),
         }
     }
 
@@ -1117,15 +1154,19 @@ impl Firm {
     /// [`FirmPRow::sold_avg`] is raised by `headroom` so the line can grow
     /// into new demand. The stock of that good the firm still holds, spread
     /// over `stock_days` days, comes off, so unsold stock is sold down
-    /// before more is made. What is left, at least 0, is divided by that output's
-    /// amount per iteration. Returns `None` when the process has no output
-    /// or the good has no sales record yet.
-    fn demand_target(&self, process: &Process, headroom: f64, stock_days: f64) -> Option<f64> {
+    /// before more is made. What is left, at least 0, is divided by `made`,
+    /// the units of that output a run makes, see [`Self::realized_per_run`].
+    /// Returns `None` when the process has no output or the good has no
+    /// sales record yet, and 0 when a run makes nothing.
+    fn demand_target(&self, process: &Process, made: f64, headroom: f64, stock_days: f64) -> Option<f64> {
         let output = process.outputs.first()?;
         let row = self.property.get(&output.good)?;
         let sold = row.sold_avg?;
         let want = (sold * (1.0 + headroom) - row.quantity / stock_days).max(0.0);
-        Some(want / output.amount)
+        if made <= 1e-9 {
+            return Some(0.0);
+        }
+        Some(want / made)
     }
 
     /// # Made A Profit
@@ -2329,6 +2370,53 @@ mod plan_should {
         factuals.config.firm.rent_offer_share = 0.0;
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[0].target.unwrap(), 3.5);
+    }
+
+    #[test]
+    fn plan_land_from_what_a_run_made() {
+        // A run is listed to make 2 land use, but runs have been making 1,
+        // so 2 runs offer the 2 buyers sought.
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent land", 0)
+                .with_input(ProcessInput::new(OTHER, 2.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let mut firm = Firm::new(1, "landowner".into());
+        firm.property
+            .insert(OTHER, FirmPRow::new().with_quantity(7.0));
+        firm.production_line.push(line(Some(1.0)));
+        firm.yields.insert(0, 1.0);
+        let mut market = Market::new(1);
+        let mut row = MarketGood::new();
+        row.sought = 2.0;
+        market.goods.insert(OUTPUT, row);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 2.0);
+    }
+
+    #[test]
+    fn a_run_moves_the_yield_toward_what_it_made() {
+        // Each run makes 2. The first day sets the yield, and a later day
+        // moves a window's share of the way from a yield of 1.
+        let mut factuals = Factuals::new();
+        factuals.config.firm.demand_window_days = 4.0;
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent land", 0)
+                .with_input(ProcessInput::new(OTHER, 2.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let mut firm = Firm::new(1, "landowner".into());
+        firm.property
+            .insert(OTHER, FirmPRow::new().with_quantity(8.0));
+        firm.production_line.push(line(Some(2.0)));
+        firm.produce(&factuals, None);
+        near(firm.yields[&0], 2.0);
+        firm.yields.insert(0, 1.0);
+        firm.produce(&factuals, None);
+        near(firm.yields[&0], 1.25);
     }
 
     #[test]
