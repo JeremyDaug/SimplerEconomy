@@ -326,6 +326,9 @@ const INCOME_KINDS: [&str; 5] = ["wages", "other sales", "coin made", "owner pay
 struct IncomeTally {
     all: [f64; 5],
     recent: VecDeque<[f64; 5]>,
+    /// The same for pops that hold no firm share.
+    workers_all: [f64; 5],
+    workers_recent: VecDeque<[f64; 5]>,
     /// Each pop's recent days of wages, then the rest of its income.
     pops: HashMap<usize, VecDeque<(f64, f64)>>,
 }
@@ -385,10 +388,12 @@ fn pop_income(state: &PlayState, pop: &Pop) -> [f64; 5] {
 /// Adds the day just run to `tally`.
 ///
 /// Each pop listed on the market adds its [`pop_income`] to the run total
-/// and to today's sum, kept for the last [`RECENT_WORK_DAYS`] days. Each pop
+/// and to today's sum, kept for the last [`RECENT_WORK_DAYS`] days. A pop
+/// that holds no firm share adds it to the workers' totals as well. Each pop
 /// keeps that many days of its wages and the rest of its income.
 fn record_income(state: &PlayState, tally: &mut IncomeTally) {
     let mut today = [0.0; 5];
+    let mut workers = [0.0; 5];
     for (id, pop) in &state.actors.pops {
         if !state.market.pops.contains(id) {
             continue;
@@ -396,6 +401,11 @@ fn record_income(state: &PlayState, tally: &mut IncomeTally) {
         let income = pop_income(state, pop);
         for (sum, value) in today.iter_mut().zip(income) {
             *sum += value;
+        }
+        if !state.market.holds_shares(*id) {
+            for (sum, value) in workers.iter_mut().zip(income) {
+                *sum += value;
+            }
         }
         let days = tally.pops.entry(*id).or_default();
         days.push_back((income[0], income[1..].iter().sum()));
@@ -410,6 +420,13 @@ fn record_income(state: &PlayState, tally: &mut IncomeTally) {
     if tally.recent.len() > RECENT_WORK_DAYS {
         tally.recent.pop_front();
     }
+    for (sum, value) in tally.workers_all.iter_mut().zip(workers) {
+        *sum += value;
+    }
+    tally.workers_recent.push_back(workers);
+    if tally.workers_recent.len() > RECENT_WORK_DAYS {
+        tally.workers_recent.pop_front();
+    }
 }
 
 /// # Print Income
@@ -418,7 +435,11 @@ fn record_income(state: &PlayState, tally: &mut IncomeTally) {
 ///
 /// One row per kind gives its value and share over all days and over the
 /// recent days. Then the labor share line says pass when the recent wage
-/// share is over [`LABOR_INCOME_TARGET`], and fail otherwise. Each pop with
+/// share is over [`LABOR_INCOME_TARGET`], and fail otherwise. Two more lines
+/// give the wage share of the income of pops that hold no firm share, and
+/// of cash income, everything but subsistence, for all pops and for those
+/// pops. Subsistence is valued at market prices, so it can swamp the
+/// other kinds. Each pop with
 /// recent wages follows, lowest id first, with its recent wage share.
 fn print_income(tally: &IncomeTally) {
     let mut recent = [0.0; 5];
@@ -448,6 +469,26 @@ fn print_income(tally: &IncomeTally) {
         share(tally.all[0], total_all),
         wage_share,
         LABOR_INCOME_TARGET * 100.0
+    );
+    let mut workers = [0.0; 5];
+    for day in &tally.workers_recent {
+        for (sum, value) in workers.iter_mut().zip(day) {
+            *sum += value;
+        }
+    }
+    let whole = |kinds: &[f64; 5]| kinds.iter().sum::<f64>();
+    let cash = |kinds: &[f64; 5]| kinds[..4].iter().sum::<f64>();
+    println!(
+        "labor share of non-owner income: all days {:.1}%, last {RECENT_WORK_DAYS} {:.1}%",
+        share(tally.workers_all[0], whole(&tally.workers_all)),
+        share(workers[0], whole(&workers))
+    );
+    println!(
+        "labor share of cash income (no subsistence): all pops {:.1}% / last {RECENT_WORK_DAYS} {:.1}%; non-owners {:.1}% / last {RECENT_WORK_DAYS} {:.1}%",
+        share(tally.all[0], cash(&tally.all)),
+        share(recent[0], cash(&recent)),
+        share(tally.workers_all[0], cash(&tally.workers_all)),
+        share(workers[0], cash(&workers))
     );
     let mut ids: Vec<usize> = tally.pops.keys().copied().collect();
     ids.sort_unstable();
