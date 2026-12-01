@@ -2373,6 +2373,53 @@ mod plan_should {
     }
 
     #[test]
+    fn plan_land_from_what_a_run_made() {
+        // A run is listed to make 2 land use, but runs have been making 1,
+        // so 2 runs offer the 2 buyers sought.
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent land", 0)
+                .with_input(ProcessInput::new(OTHER, 2.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let mut firm = Firm::new(1, "landowner".into());
+        firm.property
+            .insert(OTHER, FirmPRow::new().with_quantity(7.0));
+        firm.production_line.push(line(Some(1.0)));
+        firm.yields.insert(0, 1.0);
+        let mut market = Market::new(1);
+        let mut row = MarketGood::new();
+        row.sought = 2.0;
+        market.goods.insert(OUTPUT, row);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 2.0);
+    }
+
+    #[test]
+    fn a_run_moves_the_yield_toward_what_it_made() {
+        // Each run makes 2. The first day sets the yield, and a later day
+        // moves a window's share of the way from a yield of 1.
+        let mut factuals = Factuals::new();
+        factuals.config.firm.demand_window_days = 4.0;
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent land", 0)
+                .with_input(ProcessInput::new(OTHER, 2.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let mut firm = Firm::new(1, "landowner".into());
+        firm.property
+            .insert(OTHER, FirmPRow::new().with_quantity(8.0));
+        firm.production_line.push(line(Some(2.0)));
+        firm.produce(&factuals, None);
+        near(firm.yields[&0], 2.0);
+        firm.yields.insert(0, 1.0);
+        firm.produce(&factuals, None);
+        near(firm.yields[&0], 1.25);
+    }
+
+    #[test]
     fn one_mark_holds() {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         ran(&mut firm, 4.0, 0.0, 10.0, 10.0, 10.0);
