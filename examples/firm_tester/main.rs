@@ -949,7 +949,7 @@ fn pop_row(state: &PlayState, pop: &Pop) -> PopRow {
             labor_lines = true;
             continue;
         }
-        let value = line_value(process, market);
+        let value = line_value(process, market, &state.factuals);
         craft = plan_text(
             Some(process.name.clone()),
             time_share(time, budget),
