@@ -1,7 +1,7 @@
 # Goods added by the firm tester. World goods stay in data/world.
 #
 # Farmhand, picker, millhand, spinner, weaver, craftsman, kitchen, baker,
-# brewer and joiner labor are a day's work. They are traded.
+# brewer, joiner, miner and carrier labor are a day's work. They are traded.
 # Decay 1.0 clears whatever is still on hand at the end of the day, the
 # same as time and cargo.
 #
@@ -127,3 +127,17 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["land_use"]
+
+[[goods]]
+id = 62
+name = "miner_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+
+[[goods]]
+id = 63
+name = "carrier_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0

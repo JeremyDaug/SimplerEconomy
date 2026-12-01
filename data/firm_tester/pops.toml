@@ -23,8 +23,10 @@
 # craftsman labor. The wood pop and the buckets pop sell joiner labor.
 # Spinner, weaver, and baker labor have a second seller:
 # the cabins pop sells spinner labor, the huts pop weaver labor, and the
-# coal pop baker labor. Those labor lines start at 4 runs, so each labor
-# is on offer from the first day. One pop owns
+# coal pop baker labor. The iron pop sells miner labor and the clay pop
+# carrier labor, for a coal mine or water works a founder may open. Those
+# labor lines start at 4 runs, so each labor is on offer from the first
+# day. One pop owns
 # Agribusiness and has no craft. One pop owns the Clothes Mill and has no
 # craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
 # owns the Fabric Mill. One pop owns the Tool Shop, one owns the Granary,
@@ -234,6 +236,11 @@ households = 10
 process = "make clay"
 target = 0
 
+[[pops.lines]]
+process = "carrier labor"
+target = 4
+inputs = ["watering"]
+
 [[pops]]
 id = 15
 species = "human"
@@ -268,6 +275,11 @@ households = 10
 [[pops.lines]]
 process = "make iron"
 target = 0
+
+[[pops.lines]]
+process = "miner labor"
+target = 4
+inputs = ["mining"]
 
 [[pops]]
 id = 18

@@ -66,6 +66,16 @@
 # furniture, so pops buy all of their furnishing from the Joinery, and its
 # labor is the only way a pop's time turns into furniture.
 #
+# The coal mine and the water works are industrial, and no firm starts
+# with them: a founder opens one when coal or water stays short. They
+# follow the firm norm, two fifths of a labor for each hour the craft
+# takes for the same output, which is twice the labor they would first
+# have taken, plus one wood tool used and returned. The coal mine spends
+# 20 miner labor for 50 coal, which make coal needs 50 time for. The water
+# works spends 8 carrier labor for 80 water, which make water needs 20
+# time for. Miner labor draws mining skill and carrier labor watering
+# skill.
+#
 # The Landowner rents out its land. Rent land holds one land, used and
 # returned, so the land stays with the firm and only its use is sold.
 # Unkept land yields a quarter of a land use. Upkeep, half a farmhand
@@ -360,4 +370,54 @@ inputs = [
 ]
 outputs = [
     { good = 61, amount = 0.25 },
+]
+
+[[processes]]
+id = 69
+name = "miner labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 36, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 36, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 62, amount = 0.75 },
+    { good = 36, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 70
+name = "carrier labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 30, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 30, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 63, amount = 0.75 },
+    { good = 30, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 71
+name = "coal mine"
+tags = ["industrial"]
+inputs = [
+    { good = 62, amount = 20.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 23, amount = 50.0 },
+]
+
+[[processes]]
+id = 72
+name = "water works"
+tags = ["industrial"]
+inputs = [
+    { good = 63, amount = 8.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 2, amount = 80.0 },
 ]
