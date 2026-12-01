@@ -202,6 +202,12 @@ pub struct MarketGood {
     /// [`Market::move_prices`] moves it: up on a short day, down on a day
     /// that is not short.
     pub cap_lift: f64,
+    /// Average units sought past what traded, a day.
+    ///
+    /// [`Market::market_day`] moves it one part in
+    /// `market.unmet_window_days` toward the day's unmet demand, so one
+    /// busy day doesn't stand for a lasting want.
+    pub unmet: f64,
 }
 
 impl Market {
@@ -765,7 +771,7 @@ impl Market {
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Write the offers, the bids, and the completed exchanges.
-        self.consolidate(&offered, &book);
+        self.consolidate(&offered, &book, factuals.config.market.unmet_window_days);
     }
 
     /// # Consolidate
@@ -780,8 +786,10 @@ impl Market {
     /// that share and today's volume over the units offered, posted plus
     /// listed later. A good not offered today keeps its salability. A good
     /// with more sought than offered adds one to its short days. Any other
-    /// good's short days return to 0.
-    fn consolidate(&mut self, offered: &HashMap<usize, f64>, book: &ShopBook) {
+    /// good's short days return to 0. Each good's average unmet demand
+    /// moves one part in `window` toward what was sought less what traded,
+    /// at least 0.
+    fn consolidate(&mut self, offered: &HashMap<usize, f64>, book: &ShopBook, window: f64) {
         for row in self.goods.values_mut() {
             row.offered = 0.0;
             row.sought = 0.0;
@@ -821,6 +829,8 @@ impl Market {
                 0
             };
             row.trade_days = if row.volume > 0.0 { row.trade_days + 1 } else { 0 };
+            let unmet = (row.sought - row.volume).max(0.0);
+            row.unmet += (unmet - row.unmet) / window.max(1.0);
         }
     }
 
@@ -1375,6 +1385,7 @@ impl Default for MarketGood {
             short_days: 0,
             trade_days: 0,
             cap_lift: 0.0,
+            unmet: 0.0,
         }
     }
 }
@@ -1603,17 +1614,33 @@ mod orders_should {
     }
 
     #[test]
+    fn average_unmet_demand_over_the_window() {
+        // Over a window of 4, a day with 8 sought past what traded moves the
+        // average a quarter of the way, and a met day moves it back a quarter.
+        let mut market = Market::new(1);
+        let offered = HashMap::from([(GRAIN, 2.0)]);
+        let mut book = ShopBook::default();
+        book.sought.insert(GRAIN, 10.0);
+        book.volume.insert(GRAIN, 2.0);
+        market.consolidate(&offered, &book, 4.0);
+        near(market.goods[&GRAIN].unmet, 2.0);
+        book.sought.insert(GRAIN, 2.0);
+        market.consolidate(&offered, &book, 4.0);
+        near(market.goods[&GRAIN].unmet, 1.5);
+    }
+
+    #[test]
     fn count_short_days_and_reset_them_on_a_day_that_is_not_short() {
         let mut market = Market::new(1);
         let offered = HashMap::from([(GRAIN, 2.0)]);
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 5.0);
-        market.consolidate(&offered, &book);
-        market.consolidate(&offered, &book);
+        market.consolidate(&offered, &book, 1.0);
+        market.consolidate(&offered, &book, 1.0);
         assert_eq!(market.goods[&GRAIN].short_days, 2);
         // Sought equal to offered is not short.
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &book);
+        market.consolidate(&offered, &book, 1.0);
         assert_eq!(market.goods[&GRAIN].short_days, 0);
     }
 
@@ -1627,7 +1654,7 @@ mod orders_should {
         let mut book = ShopBook::default();
         book.volume.insert(GRAIN, 12.0);
         book.raised.insert(GRAIN, 6.0);
-        market.consolidate(&offered, &book);
+        market.consolidate(&offered, &book, 1.0);
         near(market.goods[&GRAIN].offered, 10.0);
         near(market.goods[&GRAIN].volume, 12.0);
         near(market.goods[&GRAIN].salability, (0.5 + 12.0 / 16.0) / 2.0);
