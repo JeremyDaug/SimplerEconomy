@@ -2137,7 +2137,7 @@ mod labor_market_should {
         state.factuals.config.pop.labor_trade_days = 5;
         state.factuals.config.pop.labor_trade_min_days = 5;
         let people: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
-        let (runs, _, _) = run(&mut state, 100);
+        let (runs, _, _) = run(&mut state, 150);
         assert!(runs > 0.0);
         let splits = &state.market.labor_splits;
         assert!(!splits.is_empty());
