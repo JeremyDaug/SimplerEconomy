@@ -384,8 +384,9 @@ pub const CAP_LIFT_STEP: f64 = 0.01;
 /// Share of the dearest unit cost a good's lift falls on a day that is not short.
 pub const CAP_LIFT_FALL: f64 = 0.05;
 
-/// Most a good's rise stop lifts, as a share of its dearest unit cost.
-pub const CAP_LIFT_MAX: f64 = 1.0;
+/// Most a good's rise stop lifts, as a share of its dearest unit cost. With
+/// the default [`COST_MARGIN`] the stop reaches five times the cost.
+pub const CAP_LIFT_MAX: f64 = 3.9;
 
 /// Largest daily fall of a good that was offered and did not trade.
 pub const UNSOLD_FALL: f64 = 0.005;
