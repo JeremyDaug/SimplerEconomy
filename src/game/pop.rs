@@ -152,6 +152,18 @@ pub struct Pop {
     /// Index matches [`Job::lines`]. [`Self::planning`] keeps it, and
     /// [`Self::line_per_time`] reads it for a labor line.
     pub sold_per_time: [Option<f64>; 2],
+    /// Units of its first output each job line made per unit of time it
+    /// worked, averaged over its recent days, with whatever optional inputs
+    /// its runs drew. `None` until the line has worked.
+    ///
+    /// Index matches [`Job::lines`]. [`Self::planning`] keeps it, and
+    /// [`Self::line_per_time`] reads it for a labor line.
+    pub made_per_time: [Option<f64>; 2],
+    /// Units of its first output each job line made in the last
+    /// production, optional inputs' extra output included.
+    ///
+    /// Index matches [`Job::lines`]. [`Self::produce`] writes it.
+    pub line_made: [f64; 2],
     /// Days before this pop may split off another labor pop.
     ///
     /// [`crate::playstate::PlayState::advance_turn`] sets it after a split
@@ -299,6 +311,8 @@ impl Pop {
             craft_held: [false; 2],
             sell_through: [None; 2],
             sold_per_time: [None; 2],
+            made_per_time: [None; 2],
+            line_made: [0.0; 2],
             labor_split_wait: 0,
             craft_idle_days: 0,
             craft_books: Vec::new(),
@@ -541,6 +555,8 @@ impl Pop {
         new.craft_held = [false; 2];
         new.sell_through = [None; 2];
         new.sold_per_time = [None; 2];
+        new.made_per_time = [None; 2];
+        new.line_made = [0.0; 2];
         new.offer_records = HashMap::new();
         new.stored_effects = Vec::new();
         if let Some(cap) = self.population_cap.as_mut() {
@@ -1115,7 +1131,7 @@ impl Pop {
             .collect();
         for (index, (process_id, target, optional)) in lines.into_iter().enumerate() {
             let Some(process) = factuals.get_process(process_id) else {
-                self.record_run(index, 0.0, 0.0);
+                self.record_run(index, 0.0, 0.0, 0.0);
                 continue;
             };
             // The ask is measured before the run spends inputs.
@@ -1124,7 +1140,7 @@ impl Pop {
                 Some(n) => {
                     debug_assert!(n.is_finite() && n >= 0.0);
                     if n == 0.0 {
-                        self.record_run(index, 0.0, 0.0);
+                        self.record_run(index, 0.0, 0.0, 0.0);
                         continue;
                     }
                     Some(n)
@@ -1134,7 +1150,11 @@ impl Pop {
             let inputs = self.job_inputs(process, &optional);
             let result = process.do_process(&inputs, run_target, factuals);
             self.apply_job_result(&result);
-            self.record_run(index, attempted, result.iterations);
+            let made = process.outputs.first().map_or(0.0, |output| {
+                let change = result.changes.get(&output.good).copied().unwrap_or(0.0);
+                (change + result.spent.get(&output.good).copied().unwrap_or(0.0)).max(0.0)
+            });
+            self.record_run(index, attempted, result.iterations, made);
         }
     }
 
@@ -1143,12 +1163,15 @@ impl Pop {
     /// Stores one job line's ask and its finish.
     ///
     /// `index` selects the line. `attempted` is the iterations it was asked
-    /// for. `completed` is the iterations it finished.
-    fn record_run(&mut self, index: usize, attempted: f64, completed: f64) {
+    /// for. `completed` is the iterations it finished. `made` is the units
+    /// of its first output those runs made, see [`Self::line_made`].
+    fn record_run(&mut self, index: usize, attempted: f64, completed: f64, made: f64) {
         debug_assert!(attempted.is_finite() && attempted >= 0.0);
         debug_assert!(completed.is_finite() && completed >= 0.0);
+        debug_assert!(made.is_finite() && made >= 0.0);
         self.job.lines[index].attempted = attempted;
         self.job.lines[index].completed = completed;
+        self.line_made[index] = made;
     }
 
     /// # Job Inputs
@@ -2179,7 +2202,8 @@ impl Pop {
             // Whole steps of this grant, so a hold cannot drift off the increment.
             let steps = time_steps(line_time(line.target, time_per), step);
             let output = process.outputs.first();
-            let made = line.completed * output.map_or(0.0, |output| output.amount);
+            // What the runs made, with any optional inputs' extra output.
+            let made = self.line_made[index];
             let (mut sold, held) = output
                 .and_then(|output| self.property.get(&output.good))
                 .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
@@ -2197,6 +2221,9 @@ impl Pop {
             if worked > 0.0 {
                 let today = sold / worked;
                 let rate = &mut self.sold_per_time[index];
+                *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
+                let today = made / worked;
+                let rate = &mut self.made_per_time[index];
                 *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
             }
             let (steps, mut direction, verdict) = judge_craft(
@@ -2455,14 +2482,18 @@ impl Pop {
     /// value is [`line_value`], with the output of a line that does not
     /// make money counted at its [`Self::sell_through`], so a line whose
     /// output isn't selling is weighed at its expected income, not all it
-    /// could sell. A labor line is worth the higher of that and today's
-    /// price of its first output times its [`Self::sold_per_time`], the
-    /// units it has been selling an hour, which counts the extra output
-    /// optional inputs give. Money counts in full, since the coin made is
-    /// the income. A line with no sell-through yet, or whose output is
-    /// short on `market`, counts all its output, since what it makes would
-    /// sell. Returns the output less the cost, over the process's time, or
-    /// 0 when it needs no time.
+    /// could sell. A labor line's potential is today's price of its first
+    /// output times its [`Self::made_per_time`], what its runs have made an
+    /// hour with the optional inputs they drew, such as a skill. A skill
+    /// has no price and its runs give it back, so it costs nothing here;
+    /// what it is worth shows as that larger output. The labor line is
+    /// worth the higher of that potential times its sell-through and
+    /// today's price times its [`Self::sold_per_time`], the units it has
+    /// been selling an hour, and never more than the potential. Money
+    /// counts in full, since the coin made is the income. A line with no
+    /// sell-through yet, or whose output is short on `market`, counts all
+    /// its output, since what it makes would sell. Returns the output less
+    /// the cost, over the process's time, or 0 when it needs no time.
     pub fn line_per_time(
         &self, index: usize, process: &Process, factuals: &Factuals, market: Option<&Market>,
     ) -> f64 {
@@ -2483,14 +2514,22 @@ impl Pop {
         let through = self.sell_through.get(index).copied().flatten();
         let share = if short { 1.0 } else { through.unwrap_or(1.0) };
         let per_time = (value.output * share - value.cost) / time;
-        if !process.is_labor() || short || through.is_none() {
+        if !process.is_labor() || through.is_none() {
             return per_time;
         }
-        let selling = match (process.outputs.first(), self.sold_per_time.get(index).copied().flatten()) {
-            (Some(output), Some(rate)) => rate * market_price(market, output.good),
-            _ => 0.0,
+        let Some(output) = process.outputs.first() else {
+            return per_time;
         };
-        per_time.max(selling)
+        let price = market_price(market, output.good);
+        let potential = match self.made_per_time.get(index).copied().flatten() {
+            Some(rate) => rate * price,
+            None => value.per_time,
+        };
+        if short {
+            return potential;
+        }
+        let selling = self.sold_per_time.get(index).copied().flatten().map_or(0.0, |rate| rate * price);
+        (potential * share).max(selling).min(potential)
     }
 
     /// # Marginal Subsistence Per Time
@@ -7093,6 +7132,8 @@ mod produce_should {
         near(row(&pop, 5).quantity, 0.0);
         near(row(&pop, 5).spent, 1.0);
         near(row(&pop, 2).quantity, 4.0);
+        // The line records the units its runs made.
+        near(pop.line_made[0], 4.0);
     }
 
     #[test]
@@ -8950,6 +8991,7 @@ mod planning_should {
         pop.desires[0].push(desire(6.0, 1));
         pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
         pop.job.lines[0].completed = 1.0;
+        pop.line_made[0] = 4.0;
         // The finished run rotted, so decay nays with the cold market and the living drop.
         // It sold none, so it shrinks the most steps a day, five of 0.25.
         pop.property.insert(1, PopPRow::new(0.0).with_lost(4.0));
@@ -9065,6 +9107,15 @@ mod planning_should {
         // Selling 4.5 an hour, more than its recipe's half, it is worth that at its price.
         pop.sold_per_time[1] = Some(4.5);
         near(pop.line_per_time(1, &labor, &factuals, Some(&market)), 4.5 * market.price(5));
+        // Runs drawing a skill have made 18 an hour, so selling 4.5 of them
+        // is a quarter, under the half its sell-through gives: 9 an hour.
+        pop.made_per_time[1] = Some(18.0);
+        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), 9.0 * market.price(5));
+        // Selling never counts for more than the runs made.
+        pop.sold_per_time[1] = Some(30.0);
+        near(pop.line_per_time(1, &labor, &factuals, Some(&market)), 18.0 * market.price(5));
+        pop.made_per_time[1] = None;
+        pop.sold_per_time[1] = Some(4.5);
         // A short labor good would sell, so all of it counts.
         market.goods.get_mut(&5).unwrap().short_days = 1;
         near(pop.line_per_time(1, &labor, &factuals, Some(&market)), wage.per_time);
@@ -9172,6 +9223,7 @@ mod planning_should {
         // Sixteen steps of labor, and none of it sold over the window.
         pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
         pop.job.lines[1].completed = 4.0;
+        pop.line_made[1] = 4.0;
         pop.craft_window[1] = vec![(4.0, 0.0), (4.0, 0.0)];
         let mut factuals = world(&[(TIME, 0.0), (5, 1.0)]);
         let mut labor = process(2, vec![input(TIME, 1.0)], 5, 1.0);
@@ -9220,6 +9272,7 @@ mod planning_should {
         let mut pop = worker();
         pop.job.lines[1] = JobLine::new(2, Some(4.0), vec![]);
         pop.job.lines[1].completed = 4.0;
+        pop.line_made[1] = 4.0;
         pop.craft_window[1] = vec![(4.0, 2.0), (4.0, 2.0)];
         let mut factuals = world(&[(TIME, 0.0), (5, 1.0)]);
         factuals.goods.get_mut(&5).unwrap().tags.insert(GoodTag::Money);
