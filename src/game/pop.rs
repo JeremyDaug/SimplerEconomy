@@ -6338,6 +6338,7 @@ mod run_subsistence_should {
 
     fn desire(amount: f64, targets: Vec<DesireTarget>) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -6605,6 +6606,7 @@ mod split_goods_sale_reserve_should {
 
     fn desire(amount: f64, targets: Vec<DesireTarget>) -> Desire {
         Desire {
+            tier: 1,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -7070,6 +7072,7 @@ mod produce_should {
         pop.property.insert(TIME, PopPRow::new(10.0));
         pop.property.insert(1, PopPRow::new(10.0));
         pop.desires[0].push(Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -7254,6 +7257,7 @@ mod consume_should {
 
     fn desire(amount: f64, targets: Vec<DesireTarget>) -> Desire {
         Desire {
+            tier: 1,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -7458,6 +7462,19 @@ mod consume_should {
         near(pop.desires[0][0].satisfaction, 6.0);
         near(row(&pop, 3).quantity, 4.0);
         near(pop.desires[1][0].satisfaction, 0.0);
+    }
+
+    #[test]
+    fn one_good_covers_a_basic_desire_alone() {
+        let mut pop = Pop::new(1);
+        let mut basic = desire(8.0, vec![target(1, 1.0), target(2, 1.0)]);
+        basic.tier = 0;
+        pop.desires[0].push(basic);
+        pop.property.insert(1, PopPRow::new(100.0));
+        pop.consume(&world(vec![]));
+        // A basic desire has no cap below the whole desire, so the held good meets all of it.
+        near(row(&pop, 1).consumed, 8.0);
+        near(pop.desires[0][0].satisfaction, 8.0);
     }
 
     #[test]
@@ -7721,6 +7738,7 @@ mod apply_demographic_changes_should {
 
     fn pop_desire(source: DemographicSource, goods: Vec<DesireTarget>, amount: f64) -> Desire {
         Desire {
+            tier: 0,
             source,
             demo_desire_id: 1,
             priority: 3,
@@ -7890,6 +7908,7 @@ mod decay_should {
 
     fn desire(amount: f64, satisfaction: f64, decay: f64) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 1,
@@ -8042,6 +8061,7 @@ mod rescale_should {
 
     fn desire(amount: f64, satisfaction: f64) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 1,
@@ -8117,6 +8137,7 @@ mod record_keeping_should {
 
     fn desire(satisfaction: f64) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 1,
@@ -8348,6 +8369,7 @@ mod plan_votes_should {
     /// A desire of amount 5 with no satisfaction effects.
     fn level_desire(id: usize) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: id,
             priority: 0,
@@ -8859,6 +8881,7 @@ mod planning_should {
 
     fn desire(amount: f64, good_id: usize) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -9489,6 +9512,7 @@ mod buy_should {
 
     fn desire(amount: f64, targets: Vec<(usize, f64)>) -> Desire {
         Desire {
+            tier: 1,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
@@ -10864,6 +10888,7 @@ mod sentiments_should {
 
     fn desire(id: usize, targets: Vec<DesireTarget>, amount: f64) -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: id,
             priority: 0,
@@ -11594,6 +11619,7 @@ mod split_priced_goods_should {
 
     fn food() -> Desire {
         Desire {
+            tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
