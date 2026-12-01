@@ -369,17 +369,21 @@ impl Firm {
     ///
     /// End-of-day decay for this firm's stock.
     ///
-    /// `factuals` supplies each good. `used` returns to `quantity`, then the
-    /// aging part of `quantity` decays by the good's rate. [`FirmPRow::fresh`]
+    /// `factuals` supplies each good. `used` returns to `quantity`, less
+    /// the good's [`crate::game::good::Good::wear_rate`] of it, then the aging part of
+    /// `quantity` decays by the good's rate. [`FirmPRow::fresh`]
     /// stays. [`GoodTag::Exposure`] skips decay while the good is owned.
     /// Byproducts are credited into `quantity`. [`FirmPRow::lost`] is the
-    /// units that rotted.
+    /// units that wore or rotted.
     pub fn decay_goods(&mut self, factuals: &Factuals) {
         let mut gains: HashMap<usize, f64> = HashMap::new();
         for (&good_id, row) in self.property.iter_mut() {
             debug_assert!(row.used.is_finite() && row.used >= 0.0);
+            let good = factuals.find_good(good_id);
+            // Capital a run used today wears on top of its decay.
+            let worn = row.used * good.wear_rate;
             if row.used > 0.0 {
-                row.quantity += row.used;
+                row.quantity += row.used - worn;
                 row.used = 0.0;
             }
 
@@ -387,16 +391,18 @@ impl Firm {
             row.keep_fresh_inside();
             debug_assert!(row.fresh.is_finite() && row.fresh >= 0.0);
             debug_assert!(row.fresh <= row.quantity);
-            let good = factuals.find_good(good_id);
             let exposure = good.tags.contains(&GoodTag::Exposure);
             // Fresh stock stays whole. Only the older pile rots.
             let fresh = row.fresh;
             let aging = row.quantity - fresh;
             debug_assert!(good.decay_rate.is_finite() && good.decay_rate >= 0.0);
-            let mut lost = 0.0;
+            let mut lost = worn;
             if !exposure && good.decay_rate > 0.0 && aging > 0.0 {
-                lost = aging * good.decay_rate;
-                row.quantity -= lost;
+                let rotted = aging * good.decay_rate;
+                row.quantity -= rotted;
+                lost += rotted;
+            }
+            if lost > 0.0 {
                 for (&byproduct, &ratio) in &good.decay_result {
                     debug_assert!(ratio.is_finite() && ratio >= 0.0);
                     if ratio > 0.0 && lost > 0.0 {
@@ -1353,7 +1359,7 @@ impl Firm {
     pub fn is_depreciated(&self, factuals: &Factuals, good: usize) -> bool {
         let rots = factuals
             .get_good(good)
-            .and_then(|spec| capital_life_days(spec.decay_rate))
+            .and_then(|spec| capital_life_days(spec.working_decay()))
             .is_some();
         if !rots {
             return false;
@@ -1384,7 +1390,7 @@ impl Firm {
     pub fn is_own_capital(&self, factuals: &Factuals, good: usize) -> bool {
         let rots = factuals
             .get_good(good)
-            .and_then(|spec| capital_life_days(spec.decay_rate))
+            .and_then(|spec| capital_life_days(spec.working_decay()))
             .is_some();
         let mut makes = false;
         let mut capital = false;
@@ -1438,7 +1444,7 @@ impl Firm {
         if !(units > 0.0 && cost > 0.0) || !self.is_depreciated(factuals, good) {
             return;
         }
-        let Some(days) = factuals.get_good(good).and_then(|spec| capital_life_days(spec.decay_rate)) else {
+        let Some(days) = factuals.get_good(good).and_then(|spec| capital_life_days(spec.working_decay())) else {
             return;
         };
         self.capital_costs.push(CapitalCost { good, units, per_day: cost / days as f64, days_left: days });
@@ -1454,7 +1460,8 @@ impl Firm {
     /// [`FirmBudget::rot_cost`], except a good [`Self::is_depreciated`]
     /// takes. A good [`Self::is_own_capital`] takes is split on the books:
     /// its [`Self::own_capital`] units lose their share of the night's rot,
-    /// up to their units times the decay rate, and that share is not booked.
+    /// up to their units times [`crate::game::good::Good::working_decay`], and that share is
+    /// not booked.
     /// The rest of the rot is the stock's and is booked. Then the own units,
     /// at most the row's quantity, are topped up from stock to
     /// [`Self::capital_need`], and the units moved are put on
@@ -1482,11 +1489,11 @@ impl Firm {
                 rot += lost * price;
                 continue;
             }
-            let Some(days) = factuals.get_good(good).and_then(|spec| capital_life_days(spec.decay_rate)) else {
+            let Some(days) = factuals.get_good(good).and_then(|spec| capital_life_days(spec.working_decay())) else {
                 rot += lost * price;
                 continue;
             };
-            let rate = factuals.get_good(good).map_or(0.0, |spec| spec.decay_rate);
+            let rate = factuals.get_good(good).map_or(0.0, |spec| spec.working_decay());
             let own = self.own_capital.get(&good).copied().unwrap_or(0.0);
             // The own tools' share of tonight's rot is depreciated, not booked.
             let own_lost = lost.min(own * rate);
@@ -1705,6 +1712,7 @@ mod day_should {
             name: format!("good {id}"),
             class: None,
             decay_rate,
+            wear_rate: 0.0,
             decay_result: HashMap::new(),
             mass: 1.0,
             volume: 1.0,
@@ -1885,6 +1893,38 @@ mod day_should {
         near(firm.production_line[1].attempted, 0.0);
         near(firm.production_line[1].completed, 0.0);
         assert!(firm.property.get(&OUTPUT).is_none());
+    }
+
+    #[test]
+    fn a_tool_at_work_wears_faster_than_an_idle_one() {
+        // Two tools at 2% decay and 3% wear: one runs the mill, one sits.
+        // The working tool loses 0.03 to wear, then both decay 2%: 0.97 and
+        // 1 leave 1.97, less 0.0394, so 1.9306 stay and 0.0694 are lost.
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(INPUT, good(INPUT, 0.0));
+        factuals.goods.insert(OUTPUT, good(OUTPUT, 0.0));
+        const TOOL: usize = 9;
+        factuals.goods.insert(TOOL, good(TOOL, 0.02).with_wear_rate(0.03));
+        factuals.processes.insert(
+            1,
+            mill(3.0).with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false)),
+        );
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
+        firm.property.insert(TOOL, FirmPRow::new().with_quantity(2.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(1.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.produce(&factuals, None);
+        near(firm.property[&TOOL].used, 1.0);
+        firm.decay_goods(&factuals);
+        near(firm.property[&TOOL].quantity, 1.9306);
+        near(firm.property[&TOOL].lost, 0.0694);
+        assert_eq!(super::capital_life_days(factuals.goods[&TOOL].working_decay()), Some(20));
     }
 
     #[test]
