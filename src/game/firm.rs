@@ -77,6 +77,18 @@ pub fn capital_life_days(decay_rate: f64) -> Option<u32> {
     Some((1.0 / decay_rate).ceil().clamp(1.0, u32::MAX as f64) as u32)
 }
 
+/// # Trend Step
+///
+/// Moves an average `avg` one part in `window` toward `today`.
+///
+/// No average yet starts at `today`. Returns the new average.
+fn trend_step(avg: Option<f64>, today: f64, window: f64) -> f64 {
+    match avg {
+        Some(avg) => avg + (today - avg) / window,
+        None => today,
+    }
+}
+
 /// A firm is one workshop: production and stock.
 ///
 /// Labor is a process input bought on the market. This firm does not keep
@@ -125,6 +137,12 @@ pub struct Firm {
     /// Days of [`Market::pay_owners`] left before all of
     /// [`Self::starting_capital`] is released.
     pub held_days: u32,
+    /// Average units of its first line's first output that buyers sought
+    /// past what was offered, over `firm.growth_window_days`.
+    ///
+    /// [`Self::planning`] moves it each day it has a market. `None` until
+    /// then.
+    pub unmet_trend: Option<f64>,
     /// Units of its first output each production line made per finished
     /// run, smoothed over `firm.demand_window_days`, by line index.
     ///
@@ -188,6 +206,14 @@ pub struct FirmPRow {
     ///
     /// `None` until [`Firm::record_keeping`] records the first day.
     pub sold_avg: Option<f64>,
+    /// Average units sold a day over `firm.growth_window_days`.
+    ///
+    /// `None` until [`Firm::record_keeping`] records the first day.
+    pub sold_trend: Option<f64>,
+    /// Average units made a day over `firm.growth_window_days`.
+    ///
+    /// `None` until [`Firm::record_keeping`] records the first day.
+    pub made_trend: Option<f64>,
 }
 
 impl Firm {
@@ -212,6 +238,7 @@ impl Firm {
             own_capital: HashMap::new(),
             starting_capital: None,
             held_days: 0,
+            unmet_trend: None,
             yields: HashMap::new(),
         }
     }
@@ -624,18 +651,24 @@ impl Firm {
     ///
     /// Clears this firm's day counters.
     ///
-    /// `factuals` supplies `firm.demand_window_days`. Today's `sold` moves
-    /// `sold_avg` one window's share of the way toward it. The first day
-    /// sets it to `sold`. `produced` is copied to `made`. Then `produced`,
+    /// `factuals` supplies `firm.demand_window_days` and
+    /// `firm.growth_window_days`. Today's `sold` moves `sold_avg` one
+    /// demand window's share of the way toward it, and `sold_trend` one
+    /// growth window's share. Today's `produced` moves `made_trend` the same
+    /// way. The first day sets each to today's value. `produced` is copied
+    /// to `made`. Then `produced`,
     /// `consumed`, `spent`, `lost`, `reserve`, and `fresh` return to 0.
     /// `sold` stays. Quantity stays. The budget stays.
     pub fn record_keeping(&mut self, factuals: &Factuals) {
         let window = factuals.config.firm.demand_window_days;
+        let growth = factuals.config.firm.growth_window_days;
         for row in self.property.values_mut() {
             row.sold_avg = Some(match row.sold_avg {
                 Some(avg) => avg + (row.sold - avg) / window,
                 None => row.sold,
             });
+            row.sold_trend = Some(trend_step(row.sold_trend, row.sold, growth));
+            row.made_trend = Some(trend_step(row.made_trend, row.produced, growth));
             row.made = row.produced;
             row.produced = 0.0;
             row.consumed = 0.0;
@@ -925,7 +958,7 @@ impl Firm {
     ///
     /// The first line plans from the iterations it was asked to run. It
     /// rises by one when the day was profitable, the run finished, and the
-    /// firm sold. It holds when one or two of those are true. It falls by
+    /// firm sold, and [`Self::may_grow`] lets it. It holds when one or two of those are true. It falls by
     /// one when none are, and it stops at [`FIRM_MIN_TARGET`]. Profitable
     /// means [`FirmBudget::output_value`] cleared [`FIRM_MIN_MARGIN`] on
     /// [`FirmBudget::input_cost`]. A later line starts from its own target.
@@ -965,6 +998,9 @@ impl Firm {
             self.dead = true;
             return;
         }
+        if let Some(market) = market {
+            self.note_unmet(process, market, factuals.config.firm.growth_window_days);
+        }
         let marks = self.day_marks();
         let current = match self.production_line[0].target {
             Some(n) => {
@@ -974,7 +1010,7 @@ impl Firm {
             None => self.production_line[0].attempted,
         };
         debug_assert!(current.is_finite() && current >= 0.0);
-        let next = if marks == 3 {
+        let next = if marks == 3 && self.may_grow(process, current, market, factuals) {
             current + 1.0
         } else if marks == 0 {
             (current - 1.0).max(FIRM_MIN_TARGET)
@@ -1050,6 +1086,111 @@ impl Firm {
         if let (false, Some(&first)) = (working, open.first()) {
             self.production_line[first].target = Some(floor);
         }
+    }
+
+    /// # Note Unmet
+    ///
+    /// Moves [`Self::unmet_trend`] toward today's unmet demand.
+    ///
+    /// Unmet demand is the units of `process`'s first output that buyers
+    /// sought on `market` past what was offered, at least 0. It moves the
+    /// trend one part in `window`. The first day sets it. A process with no
+    /// output, or a good the market has no row for, counts as 0.
+    fn note_unmet(&mut self, process: &Process, market: &Market, window: f64) {
+        let unmet = process
+            .outputs
+            .first()
+            .and_then(|output| market.goods.get(&output.good))
+            .map_or(0.0, |row| (row.sought - row.offered).max(0.0));
+        self.unmet_trend = Some(trend_step(self.unmet_trend, unmet, window));
+    }
+
+    /// # May Grow
+    ///
+    /// Whether the first line, at `current` runs of `process`, may add one.
+    ///
+    /// Three checks, each passed when it has nothing to read:
+    ///
+    /// - **Steady sales.** The first output's [`FirmPRow::sold_trend`] is at
+    ///   least `firm.growth_sell_share` of its [`FirmPRow::made_trend`], so
+    ///   the firm has been selling what it makes over the growth window.
+    /// - **Lasting shortage.** When that good is short on `market`,
+    ///   [`Self::unmet_trend`] is at least one run's output, see
+    ///   [`Self::planned_per_run`], so a one-day spike in demand doesn't
+    ///   add a run. A good that is not short is held to its sales by
+    ///   [`Self::demand_target`] instead.
+    /// - **Cash runway.** With `market` and a positive
+    ///   `firm.growth_runway_days`, the firm's purse covers that many days
+    ///   of [`Self::running_cost`] at `current + 1` runs.
+    ///
+    /// `factuals` supplies the `firm.*` keys. Returns whether all pass.
+    fn may_grow(&self, process: &Process, current: f64, market: Option<&Market>, factuals: &Factuals) -> bool {
+        let config = &factuals.config.firm;
+        let Some(output) = process.outputs.first() else {
+            return true;
+        };
+        if let Some(row) = self.property.get(&output.good) {
+            if let (Some(sold), Some(made)) = (row.sold_trend, row.made_trend) {
+                if made > 1e-9 && sold + 1e-9 < config.growth_sell_share * made {
+                    return false;
+                }
+            }
+        }
+        let Some(market) = market else {
+            return true;
+        };
+        let short = market.goods.get(&output.good).is_some_and(|row| row.short_days > 0);
+        if short {
+            if let Some(unmet) = self.unmet_trend {
+                if unmet + 1e-9 < self.planned_per_run(0, process, Some(market)) {
+                    return false;
+                }
+            }
+        }
+        let days = config.growth_runway_days;
+        if days <= 0.0 {
+            return true;
+        }
+        firm_purse(self, market, factuals) + 1e-9 >= days * self.running_cost(process, current + 1.0, market, factuals)
+    }
+
+    /// # Running Cost
+    ///
+    /// One day of `runs` runs of `process` at `market` prices, before what
+    /// the firm holds.
+    ///
+    /// Each required input that is not capital costs `runs` times its
+    /// amount. A factor costs its amount once `runs` is positive. Capital
+    /// costs its wear: `runs` times its amount, over its life in days, see
+    /// [`capital_life_days`]. Capital that doesn't rot costs nothing. Time
+    /// and optional inputs are left out, and a missing or non-positive
+    /// price adds nothing. The owner wage, [`FirmBudget::wage`], is added.
+    /// `factuals` supplies the goods. Returns that cost.
+    fn running_cost(&self, process: &Process, runs: f64, market: &Market, factuals: &Factuals) -> f64 {
+        let mut cost = self.budget.wage.max(0.0);
+        for input in &process.inputs {
+            if input.is_optional() || input.good == TIME {
+                continue;
+            }
+            let price = market.price(input.good);
+            if !(price.is_finite() && price > 0.0) {
+                continue;
+            }
+            let units = match input.input_type {
+                InputType::Factor => {
+                    if runs > 0.0 { input.amount } else { 0.0 }
+                }
+                InputType::Capital => {
+                    let life = factuals
+                        .get_good(input.good)
+                        .and_then(|spec| capital_life_days(spec.decay_rate));
+                    life.map_or(0.0, |days| runs * input.amount / f64::from(days))
+                }
+                _ => runs * input.amount,
+            };
+            cost += units * price;
+        }
+        cost
     }
 
     /// # Realized Per Run
@@ -2036,6 +2177,8 @@ mod plan_should {
 
     fn workshop(output: f64, input_amount: f64, target: Option<f64>) -> (Firm, Factuals) {
         let mut factuals = Factuals::new();
+        // The cash runway is tested on its own, so these plans skip it.
+        factuals.config.firm.growth_runway_days = 0.0;
         factuals.processes.insert(
             1,
             Process::new(1, "mill", 0)
@@ -2120,6 +2263,7 @@ mod plan_should {
         let mut market = Market::new(1);
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        market.goods.get_mut(&OUTPUT).expect("row").sought = 10.0;
         market.currencies.push(1);
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
@@ -2195,6 +2339,76 @@ mod plan_should {
     }
 
     #[test]
+    fn grow_only_after_selling_what_it_makes() {
+        // Three marks would make 5. Sales averaging half of output hold 4;
+        // sales of nine tenths of output let the line grow.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.property.insert(
+            OUTPUT,
+            FirmPRow { sold_trend: Some(4.0), made_trend: Some(8.0), ..FirmPRow::new() },
+        );
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 4.0);
+
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.property.insert(
+            OUTPUT,
+            FirmPRow { sold_trend: Some(7.2), made_trend: Some(8.0), ..FirmPRow::new() },
+        );
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 5.0);
+    }
+
+    #[test]
+    fn grow_into_a_shortage_only_when_it_lasts() {
+        // A short good frees the line, but one day's unmet demand of 3 moves
+        // a trend of 0 to 3/7, under the 2 units a run makes, so it holds 4.
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.goods.insert(OUTPUT, MarketGood::new());
+        market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        market.goods.get_mut(&OUTPUT).expect("row").sought = 3.0;
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.unmet_trend = Some(0.0);
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, Some(&market));
+        near(firm.unmet_trend.unwrap(), 3.0 / 7.0);
+        near(firm.production_line[0].target.unwrap(), 4.0);
+
+        // Unmet demand that has averaged 3 a day grows the line.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.unmet_trend = Some(3.0);
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 5.0);
+    }
+
+    #[test]
+    fn grow_only_with_coin_for_the_runway() {
+        // Five runs need 5 input a day at a price of 1, plus a 1 coin wage:
+        // 6 a day, 60 for ten days. 50 coins hold 4 runs; 70 grow to 5.
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(INPUT, 1.0);
+        for (coin, runs) in [(50.0, 4.0), (70.0, 5.0)] {
+            let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+            factuals.config.firm.growth_runway_days = 10.0;
+            firm.property.remove(&INPUT);
+            firm.property.insert(1, FirmPRow::new().with_quantity(coin));
+            ran(&mut firm, 4.0, 4.0, 4.0, 10.5, 10.5);
+            firm.budget.wage = 1.0;
+            firm.planning(&factuals, Some(&market));
+            near(firm.production_line[0].target.unwrap(), runs);
+        }
+    }
+
+    #[test]
     fn a_losing_firm_gives_up_a_run_unless_its_good_is_short() {
         // Three marks make 5, but sales of 10.5 do not cover inputs of 10
         // and a wage of 1, and buyers had enough, so the line drops to 4.
@@ -2210,6 +2424,7 @@ mod plan_should {
 
         // A short good keeps the run.
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        market.goods.get_mut(&OUTPUT).expect("row").sought = 10.0;
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
