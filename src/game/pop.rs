@@ -8678,6 +8678,7 @@ mod plan_votes_should {
             name: "skill".to_string(),
             class: None,
             decay_rate: 0.0,
+            wear_rate: 0.0,
             decay_result: Default::default(),
             mass: 0.0,
             volume: 0.0,
