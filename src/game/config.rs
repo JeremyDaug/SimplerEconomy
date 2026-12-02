@@ -617,9 +617,13 @@ pub struct PopConfig {
     /// default is [`LABOR_TRADE_MIN_DAYS`].
     pub labor_trade_min_days: u32,
     /// Weight of the newest day in each craft line's sell-through, the
-    /// share of what it made that sold. Must be above 0 and at most 1.
+    /// share of what it made that sold or was used at home, and in each
+    /// good's realized trends, see
+    /// [`crate::game::pop_property::PopPRow::realized_share`]. Must be above
+    /// 0 and at most 1.
     ///
-    /// [`crate::game::pop::Pop::planning`] keeps it. The default is
+    /// [`crate::game::pop::Pop::planning`] and
+    /// [`crate::game::pop::Pop::record_keeping`] keep them. The default is
     /// [`CRAFT_SALES_WEIGHT`].
     pub craft_sales_weight: f64,
     /// Pops that may split off to one labor process in a day. Once a labor
