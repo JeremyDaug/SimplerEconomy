@@ -440,31 +440,31 @@ impl PlayState {
 
     /// # Drop Dying Crafts
     ///
-    /// Lets a pop that works labor beside a dying craft give the craft up.
+    /// Takes a pop that works labor beside a dying craft off the craft, and
+    /// keeps the craft line.
     ///
     /// Nothing happens when `pop.craft_dying_days` and `pop.craft_loss_days`
-    /// are both 0. First, each listed pop that runs both a craft and a
-    /// labor line, see [`Pop::craft_and_labor`], judges its craft. It counts
+    /// are both 0. Each listed pop that runs both a craft and a labor line,
+    /// see [`Pop::craft_and_labor`], judges its craft. A pop without both
+    /// lines, or whose craft line has a target of 0 today, clears
+    /// [`Pop::craft_idle_days`] and [`Pop::craft_books`], since a line that
+    /// is off is not dying. Otherwise it counts
     /// [`Pop::craft_idle_days`]: a day the craft finished a run resets it to
     /// 0, and any other day adds one. It adds the day's revenue and input
     /// cost from [`Pop::craft_day_books`] to [`Pop::craft_books`], keeping
-    /// the last `craft_loss_days`. A pop without both lines clears both.
-    /// The craft is dying when it has been idle `craft_dying_days` days in a
-    /// row (0 skips this), or when its books hold `craft_loss_days` days
-    /// (0 skips this) and their revenue is below their cost.
+    /// the last `craft_loss_days`. The craft is dying when it has been idle
+    /// `craft_dying_days` days in a row (0 skips this), or when its books
+    /// hold `craft_loss_days` days (0 skips this) and their revenue is below
+    /// their cost.
     ///
-    /// Then each pop with no firm share and a dying craft, lowest id first,
-    /// looks for another listed pop with no firm share, at least one
-    /// household, the same species, culture, subsistence type and
-    /// population cap kind, and a line running the same labor. A pop whose
-    /// other craft is not dying beats one that runs the labor alone. Among
-    /// pops with a craft, the craft that pays the most per time at
-    /// [`line_value`] wins, and a lower id breaks a tie. The pop merges into
-    /// that one the way a split pop does. With no such pop, it empties its
-    /// craft line and runs only its labor, and it then merges into a pop
-    /// [`matching_pop`] names, if any. Each drop is pushed onto
-    /// [`Market::craft_drops`]. Coin only moves between listed pops, so the
-    /// ledger books nothing.
+    /// A pop with no firm share and a dying craft cuts the craft line to a
+    /// target of 0 and holds it, see [`Pop::craft_held`], and clears its
+    /// idle days and books. The line keeps its process, the pop keeps its
+    /// households, and the time goes to subsistence from the next plan. The
+    /// held line takes no step up until a window sells well or more of its
+    /// output is sought than offered, see [`Pop::planning`], so a craft that
+    /// becomes worth running again can be stood back up. Each drop is pushed
+    /// onto [`Market::craft_drops`]. No coin moves.
     fn drop_dying_crafts(&mut self) {
         let dying_days = self.factuals.config.pop.craft_dying_days;
         let loss_days = self.factuals.config.pop.craft_loss_days as usize;
@@ -473,10 +473,8 @@ impl PlayState {
         }
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
-        // Judge every pop's craft first, so no pop is judged on a stale count.
-        let mut dying = Vec::new();
-        let mut dying_ids = HashSet::new();
-        for &id in &ids {
+        for id in ids {
+            let holds_shares = self.market.holds_shares(id);
             let Some(pop) = self.actors.pops.get_mut(&id) else {
                 continue;
             };
@@ -486,6 +484,11 @@ impl PlayState {
                 pop.craft_books.clear();
                 continue;
             };
+            if pop.job.lines[craft_at].target == Some(0.0) {
+                pop.craft_idle_days = 0;
+                pop.craft_books.clear();
+                continue;
+            }
             if pop.job.lines[craft_at].completed > 0.0 {
                 pop.craft_idle_days = 0;
             } else {
@@ -507,75 +510,16 @@ impl PlayState {
             } else {
                 continue;
             };
-            dying_ids.insert(id);
-            if !self.market.holds_shares(id) {
-                dying.push((id, craft_at, labor_at, cause));
-            }
-        }
-        for (id, craft_at, labor_at, cause) in dying {
-            let Some(pop) = self.actors.pops.get(&id) else {
+            if holds_shares {
                 continue;
-            };
+            }
             let craft = pop.job.lines[craft_at].process;
             let labor = pop.job.lines[labor_at].process;
-            let mut best: Option<(bool, f64, usize)> = None;
-            for other in self.actors.pops.values() {
-                let fits = other.id != id
-                    && self.market.pops.contains(&other.id)
-                    && !self.market.holds_shares(other.id)
-                    && other.demographics.household.count >= 1.0
-                    && other.demographics.species == pop.demographics.species
-                    && other.demographics.culture == pop.demographics.culture
-                    && other.subsistence_type == pop.subsistence_type
-                    && other.population_cap.is_some() == pop.population_cap.is_some();
-                if !fits {
-                    continue;
-                }
-                let (other_craft, other_labor) = other.craft_and_labor(&self.factuals);
-                if other_labor.is_none_or(|at| other.job.lines[at].process != labor) {
-                    continue;
-                }
-                let rank = match other_craft {
-                    Some(at) if !dying_ids.contains(&other.id) => {
-                        let process = &self.factuals.processes[&other.job.lines[at].process];
-                        (true, line_value(process, Some(&self.market), &self.factuals).per_time)
-                    }
-                    Some(_) => continue,
-                    None => (false, 0.0),
-                };
-                let better = best.is_none_or(|(crafted, value, best_id)| {
-                    (rank.0, rank.1) > (crafted, value)
-                        || ((rank.0, rank.1) == (crafted, value) && other.id < best_id)
-                });
-                if better {
-                    best = Some((rank.0, rank.1, other.id));
-                }
-            }
-            let merged_into = match best {
-                Some((_, _, target)) => {
-                    self.merge_into(id, target);
-                    Some(target)
-                }
-                None => {
-                    let pop = self.actors.pops.get_mut(&id).expect("pop is present");
-                    pop.job.lines[craft_at] = JobLine::new(0, None, Vec::new());
-                    pop.craft_idle_days = 0;
-                    pop.craft_books.clear();
-                    let target = matching_pop(&self.actors.pops, &self.market, &self.factuals, id);
-                    if let Some(target) = target {
-                        self.merge_into(id, target);
-                    }
-                    target
-                }
-            };
-            self.market.craft_drops.push(CraftDrop {
-                turn: self.turn,
-                pop: id,
-                craft,
-                labor,
-                cause,
-                merged_into,
-            });
+            pop.job.lines[craft_at].target = Some(0.0);
+            pop.craft_held[craft_at] = true;
+            pop.craft_idle_days = 0;
+            pop.craft_books.clear();
+            self.market.craft_drops.push(CraftDrop { turn: self.turn, pop: id, craft, labor, cause });
         }
     }
 
@@ -800,26 +744,30 @@ impl PlayState {
 
     /// # Split For Labor
     ///
-    /// Splits households off pops to work labor that pays, and merges each
-    /// new pop into a pop it matches.
+    /// Splits households off pops to run a labor or craft that pays, and
+    /// merges each new pop into a pop it matches.
     ///
     /// Nothing happens when `pop.labor_split_share` is 0. Each listed pop,
     /// lowest id first, counts its [`Pop::labor_split_wait`] down by one
     /// day, and a pop still waiting does not split. A pop splits when
     /// [`Pop::labor_to_split_for`] names a process and [`split_households`]
     /// finds households to split off, which takes `pop.split_min_households`
-    /// households in the pop and leaves at least one. A labor process that
-    /// has taken `pop.labor_splits_per_day` splits today is full, and later pops pass it over (0 sets no
-    /// limit). `labor_split_share` of its households, at least one, go
-    /// to a new pop through [`Pop::split_off`], which takes their share of
-    /// its coin and of its skills. The new pop keeps the old pop's craft,
-    /// its first line that is not labor, with that line's target cut to
-    /// the households that left. Beside it, the new pop runs the labor line with one plan step
-    /// of its time and the process's optional inputs. A pop with no craft
-    /// gives the new pop only the labor line. The new pop joins the market
-    /// and the actors with the next free id. The old pop waits
-    /// `pop.labor_split_wait_days` before it may split again. The split is
-    /// pushed onto [`Market::labor_splits`].
+    /// households in the pop and leaves at least one. That process may be a labor or a craft the pop does not run,
+    /// whether or not it already runs a labor line. A process that has taken
+    /// `pop.labor_splits_per_day` splits today is full, and later pops pass
+    /// it over (0 sets no limit). `labor_split_share` of its households, at
+    /// least one, go to a new pop through [`Pop::split_off`], which takes
+    /// their share of its coin and of its skills. The new pop runs the
+    /// named process with one plan step of its time. A labor line draws the
+    /// process's optional inputs, such as a skill, and a craft line draws
+    /// none. A new labor keeps the old pop's craft, its first line that is not
+    /// labor, with that line's target cut to the households that left,
+    /// beside it; a pop with no craft gives the new pop only the labor line.
+    /// A new craft runs alone, with an empty second line, so every pop that
+    /// splits for that craft matches the same pop and the pops do not
+    /// multiply by labor. The new pop joins the market and the actors with
+    /// the next free id. The old pop waits `pop.labor_split_wait_days` before
+    /// it may split again. The split is pushed onto [`Market::labor_splits`].
     ///
     /// The new pop then merges into the pop [`matching_pop`] names, if any.
     /// The target first takes the households through
@@ -861,8 +809,9 @@ impl PlayState {
             let Some(households) = split_households(share, count, min_households) else {
                 continue;
             };
-            // The craft goes with the households that leave, at their share of it.
-            let craft = pop.craft_and_labor(&self.factuals).0.map(|index| {
+            // A new labor keeps the craft of the households that leave, at their share of it. A new craft keeps no labor, so crafts do not multiply into one pop for each labor.
+            let replaces_labor = self.factuals.processes[&process].is_labor();
+            let craft = if replaces_labor { pop.craft_and_labor(&self.factuals).0 } else { None }.map(|index| {
                 let mut line = pop.job.lines[index].clone();
                 line.target = line.target.map(|target| target * households / count);
                 line.attempted = 0.0;
@@ -879,20 +828,21 @@ impl PlayState {
                 full.insert(process);
             }
             let mut worker = pop.split_off(new_id, households, &currencies, &skills);
-            let labor = &self.factuals.processes[&process];
+            let named = &self.factuals.processes[&process];
             let step = self.factuals.config.pop.plan_step_share * worker.time_grant(&self.factuals);
-            let time_per = labor.required_time();
+            let time_per = named.required_time();
             let iterations = if time_per > 0.0 { step / time_per } else { step };
-            let optional: Vec<usize> = labor
-                .inputs
-                .iter()
-                .filter(|input| input.is_optional())
-                .map(|input| input.good)
-                .collect();
-            let labor_line = JobLine::new(process, Some(iterations), optional);
+            // A labor line may draw its optional inputs, such as a skill. A craft line draws none, like the pops' starting crafts.
+            let optional: Vec<usize> = if replaces_labor {
+                named.inputs.iter().filter(|input| input.is_optional()).map(|input| input.good).collect()
+            } else {
+                Vec::new()
+            };
+            let line = JobLine::new(process, Some(iterations), optional);
+            let empty = JobLine::new(0, None, Vec::new());
             worker.job = match craft {
-                Some(craft) => Job::new([craft, labor_line]),
-                None => Job::new([labor_line, JobLine::new(0, None, Vec::new())]),
+                Some(craft) => Job::new([craft, line]),
+                None => Job::new([line, empty]),
             };
             self.market.pops.insert(new_id);
             self.actors.pops.insert(new_id, worker);
@@ -2111,66 +2061,71 @@ mod labor_market_should {
     }
 
     #[test]
-    fn drop_a_dying_craft_for_a_craft_that_still_runs_beside_the_same_labor() {
+    fn cut_a_dying_craft_to_nothing_and_keep_the_line_and_the_pop() {
         // Pop 5 bakes beside work, but baking has run nothing for 29 days,
         // so today makes 30 and it is dying. Pop 6 mints beside work and
-        // its craft is alive, so pop 5 merges into pop 6, not pop 4.
+        // its craft is alive. Pop 5 stays a pop, with the baking line at a
+        // target of 0 and held, and pop 6 is left alone.
         let mut state = labor_market(1);
-        add_pop(&mut state, 5, [JobLine::new(BAKE, Some(0.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
+        add_pop(&mut state, 5, [JobLine::new(BAKE, Some(1.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
         add_pop(&mut state, 6, [JobLine::new(MINT, Some(1.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
         state.actors.pop_mut(5).craft_idle_days = 29;
+        state.actors.pop_mut(6).job.lines[0].completed = 1.0;
         let before = state.coin_holdings()[&DUCKATS];
         state.drop_dying_crafts();
-        assert!(!state.actors.pops.contains_key(&5));
-        assert_eq!(state.actors.pop(6).demographics.household.count, 20.0);
+        let cut = state.actors.pop(5);
+        assert_eq!(cut.job.lines[0].process, BAKE);
+        assert_eq!(cut.job.lines[0].target, Some(0.0));
+        assert!(cut.craft_held[0]);
+        assert_eq!(cut.craft_idle_days, 0);
+        assert!(cut.craft_books.is_empty());
+        assert_eq!(cut.job.lines[1].process, WORK);
+        assert_eq!(cut.demographics.household.count, 10.0);
+        let kept = state.actors.pop(6);
+        assert_eq!((kept.job.lines[0].target, kept.craft_held[0]), (Some(1.0), false));
+        assert!(state.market.pops.contains(&5));
         assert_eq!(state.market.craft_drops.len(), 1);
         let drop = &state.market.craft_drops[0];
-        assert_eq!((drop.pop, drop.craft, drop.labor, drop.merged_into), (5, BAKE, WORK, Some(6)));
+        assert_eq!((drop.pop, drop.craft, drop.labor, drop.cause), (5, BAKE, WORK, CraftDeath::Idle));
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
+        // A craft left at a target of 0 is off, not dying, and is not cut again.
+        state.actors.pop_mut(5).craft_idle_days = 29;
+        state.drop_dying_crafts();
+        assert_eq!(state.actors.pop(5).craft_idle_days, 0);
+        assert_eq!(state.market.craft_drops.len(), 1);
     }
 
     #[test]
-    fn drop_a_dying_craft_into_the_labor_alone_and_keep_a_live_one() {
-        // Pops 5 and 6 both bake beside work and both crafts die today, so
-        // neither counts as a craft to join and both merge into pop 4,
-        // which works alone.
-        let mut state = labor_market(1);
-        add_pop(&mut state, 5, [JobLine::new(BAKE, Some(0.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
-        add_pop(&mut state, 6, [JobLine::new(BAKE, Some(0.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
-        state.actors.pop_mut(5).craft_idle_days = 29;
-        state.actors.pop_mut(6).craft_idle_days = 29;
-        state.drop_dying_crafts();
-        assert!(!state.actors.pops.contains_key(&5));
-        assert!(!state.actors.pops.contains_key(&6));
-        let merged: Vec<_> = state.market.craft_drops.iter().map(|drop| drop.merged_into).collect();
-        assert_eq!(merged, vec![Some(4), Some(4)]);
-        // A craft that ran today keeps its line and restarts its count.
+    fn keep_a_craft_that_ran_and_one_in_a_pop_with_a_firm_share() {
+        // A craft that finished a run today keeps its line and restarts its count.
         let mut state = labor_market(1);
         add_pop(&mut state, 5, [JobLine::new(BAKE, Some(1.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
         state.actors.pop_mut(5).craft_idle_days = 29;
         state.actors.pop_mut(5).job.lines[0].completed = 1.0;
         state.drop_dying_crafts();
         assert_eq!(state.actors.pop(5).craft_idle_days, 0);
-        assert_eq!(state.actors.pop(5).job.lines[0].process, BAKE);
+        assert_eq!(state.actors.pop(5).job.lines[0].target, Some(1.0));
         assert!(state.market.craft_drops.is_empty());
-        // With no labor pop to join, the craft is emptied and the pop stays.
-        let mut state = labor_market(0);
-        add_pop(&mut state, 5, [JobLine::new(BAKE, Some(0.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
-        state.actors.pop_mut(5).craft_idle_days = 29;
+        // A pop that owns a firm keeps a dying craft.
+        state.actors.pop_mut(1).job = Job::new([
+            JobLine::new(BAKE, Some(1.0), Vec::new()),
+            JobLine::new(WORK, Some(1.0), Vec::new()),
+        ]);
+        assert!(state.market.holds_shares(1));
+        state.actors.pop_mut(1).craft_idle_days = 29;
         state.drop_dying_crafts();
-        assert_eq!(state.actors.pop(5).job.lines[0].process, 0);
-        assert_eq!(state.actors.pop(5).job.lines[1].process, WORK);
-        assert_eq!(state.market.craft_drops[0].merged_into, None);
+        assert_eq!(state.actors.pop(1).job.lines[0].target, Some(1.0));
+        assert!(state.market.craft_drops.is_empty());
     }
 
     #[test]
-    fn drop_a_craft_that_ran_at_a_loss_and_keep_one_that_pays() {
+    fn cut_a_craft_that_ran_at_a_loss_and_keep_one_that_pays() {
         // Here baking spends a unit of labor. Both pops bake beside work
         // every day and sell no bread today, so today's books are no
         // revenue against the labor the run spent. Pop 5's earlier 29 days
         // also lost, so its craft is dying for its losses though it never
         // sat idle. Pop 6's earlier days paid well enough to cover today,
-        // so it keeps baking, and pop 5 joins it as the craft that pays.
+        // so it keeps baking.
         let mut state = labor_market(1);
         let bake = state.factuals.processes.get_mut(&BAKE).expect("bake is loaded");
         bake.inputs.push(ProcessInput::new(LABOR, 1.0, false, InputType::Destroyed, false));
@@ -2184,13 +2139,15 @@ mod labor_market_should {
         state.actors.pop_mut(5).craft_books = vec![(0.0, cost); 29];
         state.actors.pop_mut(6).craft_books = vec![(3.0 * cost, cost); 29];
         state.drop_dying_crafts();
-        assert!(!state.actors.pops.contains_key(&5));
-        let drop = &state.market.craft_drops[0];
-        assert_eq!((drop.pop, drop.cause, drop.merged_into), (5, CraftDeath::Loss, Some(6)));
         assert_eq!(state.market.craft_drops.len(), 1);
+        let drop = &state.market.craft_drops[0];
+        assert_eq!((drop.pop, drop.cause), (5, CraftDeath::Loss));
+        let cut = state.actors.pop(5);
+        assert_eq!((cut.job.lines[0].process, cut.job.lines[0].target), (BAKE, Some(0.0)));
+        assert_eq!(cut.demographics.household.count, 10.0);
         let kept = state.actors.pop(6);
-        assert_eq!(kept.job.lines[0].process, BAKE);
-        assert_eq!(kept.demographics.household.count, 20.0);
+        assert_eq!(kept.job.lines[0].target, Some(1.0));
+        assert_eq!(kept.demographics.household.count, 10.0);
         assert_eq!(kept.craft_books.len(), 30);
         assert_eq!(kept.craft_idle_days, 0);
     }
@@ -2214,6 +2171,7 @@ mod labor_market_should {
     #[test]
     fn stop_production_when_no_pop_sells_labor() {
         let mut state = labor_market(0);
+        state.factuals.config.pop.labor_split_share = 0.0;
         let (runs, hired, sought) = run(&mut state, 100);
         assert_eq!(runs, 0.0);
         assert_eq!(hired, 0.0);
@@ -2222,15 +2180,28 @@ mod labor_market_should {
     }
 
     #[test]
-    fn split_bakers_off_with_their_craft_and_drop_it_into_the_worker_once_it_dies() {
+    fn take_up_a_labor_nobody_sells_once_the_bakery_stays_short_of_it() {
+        // No pop sells labor, so the bakery asks and finds none. That
+        // shortage lasts long enough that its wage is a real one, and a pop
+        // that runs no labor line splits households off to sell it.
+        let mut state = labor_market(0);
+        let (runs, hired, sought) = run(&mut state, 200);
+        assert!(state.market.labor_splits.iter().any(|row| row.process == WORK));
+        assert!(runs > 0.0 && hired > 0.0);
+        assert!(sought > 0);
+    }
+
+    #[test]
+    fn split_bakers_off_with_their_craft_and_let_a_worker_take_up_baking() {
         // Labor trades from the start, since pop 4 sells it. Once it has
         // traded five days in a row and pays more than baking and
         // subsistence, a tenth of a baker pop splits off to work and keeps
         // baking beside it. Splits from both bakers run the same two lines,
-        // so they merge into one pop. The bakers want no bread, so what they
-        // bake neither sells nor is used, and their craft goes idle. After 30
-        // days it is dying: that pop drops it and merges into pop 4, which
-        // runs only the work line.
+        // so they merge into one pop. Pop 4 only works, and baking pays more
+        // than the rival it weighs, so it splits households off to bake
+        // alone, and the baking pops the split makes match one another and
+        // merge. The bakers' craft sits at a target of 0, so it is off, not
+        // dying, and is never cut.
         let mut state = labor_market(1);
         for id in [2, 3] {
             state.actors.pop_mut(id).desires[0].clear();
@@ -2242,29 +2213,29 @@ mod labor_market_should {
         assert!(runs > 0.0);
         let splits = &state.market.labor_splits;
         assert!(!splits.is_empty());
-        assert!(splits.iter().all(|row| row.turn > 5 && row.process == WORK));
+        assert!(splits.iter().all(|row| row.turn > 5));
+        // Bakers split off to work, and the pop that only works splits off to bake.
+        assert!(splits.iter().filter(|row| row.from != 4).all(|row| row.process == WORK));
+        assert!(splits.iter().filter(|row| row.from == 4).all(|row| row.process == BAKE));
+        assert!(splits.iter().any(|row| row.from == 4));
         assert!(splits.iter().all(|row| row.households >= 1.0));
-        // A split pop keeps the craft, so it never merges into pop 4 that day.
+        // A new pop never merges into pop 4. One that bakes alone has no labor line.
         assert!(splits.iter().all(|row| row.merged_into != Some(4)));
         assert!(splits.iter().any(|row| row.merged_into.is_some()));
-        let drops = &state.market.craft_drops;
-        assert!(!drops.is_empty());
-        for drop in drops {
-            assert_eq!((drop.craft, drop.labor, drop.merged_into), (BAKE, WORK, Some(4)));
-            let split = splits.iter().find(|row| row.pop == drop.pop).expect("dropped pop split off");
-            assert!(drop.turn >= split.turn + 30);
-            assert!(!state.actors.pops.contains_key(&drop.pop));
+        let alone = |pop: &Pop| pop.job.lines[0].process == BAKE && pop.job.lines[1].process == 0;
+        let bakers: Vec<usize> = splits.iter().filter(|row| row.from == 4).map(|row| row.merged_into.unwrap_or(row.pop)).collect();
+        assert!(bakers.iter().all(|id| alone(state.actors.pop(*id))));
+        assert!(state.market.craft_drops.is_empty());
+        // Only one pop a day splits off to the one process.
+        for process in [WORK, BAKE] {
+            let turns: Vec<u64> = splits.iter().filter(|row| row.process == process).map(|row| row.turn).collect();
+            assert!(turns.windows(2).all(|pair| pair[0] < pair[1]));
         }
-        // Only one pop a day splits off to the one labor.
-        let mut turns: Vec<u64> = splits.iter().map(|row| row.turn).collect();
-        turns.dedup();
-        assert_eq!(turns.len(), splits.len());
         // A pop waits between splits.
-        for from in [2, 3] {
+        for from in [2, 3, 4] {
             let turns: Vec<u64> = splits.iter().filter(|row| row.from == from).map(|row| row.turn).collect();
             assert!(turns.windows(2).all(|pair| pair[1] - pair[0] > 10), "{turns:?}");
         }
-        assert!(state.actors.pop(4).demographics.household.count > 10.0);
         let after: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
         assert!(after > 0.5 * people);
     }
