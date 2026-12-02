@@ -1529,10 +1529,15 @@ impl Pop {
     /// Satisfaction is the sum across every desire. A pop with no desires
     /// stores infinity. The time row's `consumed` is copied to
     /// [`Self::time_consumed`] before the counters clear. A day with no
-    /// time row stores 0. `produced`, `consumed`, `spent`, `lost`,
-    /// `reserved`, `fresh`, and `subsisted` return to 0. `sold` stays.
-    /// Quantity stays.
-    pub fn record_keeping(&mut self) {
+    /// time row stores 0. Each row's `day_used` takes the day's
+    /// `consumed`, `spent` and `worn`. Its `use_trend` moves `weight` of the
+    /// way toward that plus `sold`, and its `rot_trend` toward `lost` less
+    /// `worn`, see [`PopPRow::realized_share`]. The first day with a sale,
+    /// a use or rot sets each, and a row without one yet starts neither. Then
+    /// `produced`, `consumed`, `spent`, `lost`, `worn`, `reserved`, `fresh`,
+    /// and `subsisted` return to 0. `sold` stays. Quantity stays.
+    pub fn record_keeping(&mut self, weight: f64) {
+        debug_assert!(weight.is_finite() && weight > 0.0 && weight <= 1.0);
         let mut satisfaction = 0.0;
         let mut any = false;
         for tier in &self.desires {
@@ -1546,10 +1551,19 @@ impl Pop {
         // Planning runs after this clear, so the time it needs has to outlive the row.
         self.time_consumed = self.property.get(&TIME).map(|row| row.consumed).unwrap_or(0.0);
         for row in self.property.values_mut() {
+            row.day_used = row.consumed + row.spent + row.worn;
+            let realized = row.sold + row.day_used;
+            let rotted = (row.lost - row.worn).max(0.0);
+            // A good that has only sat in stock has nothing to average yet.
+            if realized > 0.0 || rotted > 0.0 || row.use_trend.is_some() {
+                row.use_trend = Some(trend(row.use_trend, realized, weight));
+                row.rot_trend = Some(trend(row.rot_trend, rotted, weight));
+            }
             row.produced = 0.0;
             row.consumed = 0.0;
             row.spent = 0.0;
             row.lost = 0.0;
+            row.worn = 0.0;
             row.reserved = 0.0;
             row.fresh = 0.0;
             row.subsisted = 0.0;
@@ -1675,6 +1689,7 @@ impl Pop {
                 }
             }
             row.lost = lost;
+            row.worn = worn;
         }
 
         for (good_id, amount) in gains {
@@ -2123,7 +2138,9 @@ impl Pop {
     /// `pop.plan_max_steps`; an increase takes only the steps the grant
     /// still has. Zero holds that step. A line never takes a fraction of a
     /// step. Then each line's sales window, see [`judge_craft`], can
-    /// override that answer, for crafts and labor alike. A line that makes money counts what it made as sold. A window that sold too little cuts the line
+    /// override that answer, for crafts and labor alike. A line's sales are
+    /// its [`Self::realized_units`], so what the pop used of its own output
+    /// counts as sold. A line that makes money counts what it made as sold. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
     /// barred it. The freed time goes to subsistence. A cut can take a line
@@ -2207,9 +2224,11 @@ impl Pop {
             let output = process.outputs.first();
             // What the runs made, with any optional inputs' extra output.
             let made = self.line_made[index];
-            let (mut sold, held) = output
+            // A good used at home counts as sold.
+            let mut sold = output.map_or(0.0, |output| self.realized_units(output.good, made));
+            let held = output
                 .and_then(|output| self.property.get(&output.good))
-                .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
+                .map_or(0.0, |row| row.quantity);
             // Currency is not sold. Making it is the income.
             if output.is_some_and(|output| is_currency(market, factuals, output.good)) {
                 sold = made;
@@ -2398,10 +2417,13 @@ impl Pop {
     ///
     /// `index` is the line in [`Self::job`], `factuals` supplies its
     /// process, and `market` prices the goods, every good at 1 without one.
-    /// The revenue is the units of the line's first output sold that day
-    /// times its price; for a currency of `market`, see [`Market::is_currency`], the units made count as sold. The cost
-    /// is the market value of the required inputs the runs it finished
-    /// spent, see [`spent_input_value`]. A line with an unknown process has
+    /// The revenue is the line's first output sold or used at home that
+    /// day, its [`Self::realized_units`], times its price; for a currency of
+    /// `market`, see [`Market::is_currency`], the units made count as sold.
+    /// The cost is the market value of the required inputs the runs it
+    /// finished spent, see [`spent_input_value`]. Units left unsold in stock
+    /// earn nothing until they sell or are used, and units that rot never
+    /// do, so their inputs stay a loss. A line with an unknown process has
     /// neither. Returns `(revenue, cost)`.
     pub fn craft_day_books(&self, index: usize, factuals: &Factuals, market: Option<&Market>) -> (f64, f64) {
         let line = &self.job.lines[index];
@@ -2409,15 +2431,44 @@ impl Pop {
             return (0.0, 0.0);
         };
         let revenue = process.outputs.first().map_or(0.0, |output| {
+            let made = line.completed * output.amount;
             let sold = if is_currency(market, factuals, output.good) {
-                line.completed * output.amount
+                made
             } else {
-                self.property.get(&output.good).map_or(0.0, |row| row.sold)
+                self.realized_units(output.good, made)
             };
             sold * market_price(market, output.good)
         });
         let cost = spent_input_value(process, market, line.completed);
         (revenue, cost)
+    }
+
+    /// # Realized Units
+    ///
+    /// Units of `good` that earned their value on the last day.
+    ///
+    /// A unit used at home is a sale made without the market: the good's
+    /// `sold` plus its [`PopPRow::day_used`], with the use counted up to
+    /// `made`, the units the line made that day, so goods the pop bought
+    /// and used are not its line's income. A good with no row has none.
+    /// Returns those units.
+    pub fn realized_units(&self, good: usize, made: f64) -> f64 {
+        debug_assert!(made.is_finite());
+        self.property
+            .get(&good)
+            .map_or(0.0, |row| row.sold + row.day_used.min(made.max(0.0)))
+    }
+
+    /// # Realized Price
+    ///
+    /// What one more unit of `good` made here is worth to this pop.
+    ///
+    /// The `market` price times the good's [`PopPRow::realized_share`], the
+    /// share of its units that sell or are used rather than rot. A good the
+    /// pop has no row for counts at its full price. Returns that value.
+    pub fn realized_price(&self, market: Option<&Market>, good: usize) -> f64 {
+        let share = self.property.get(&good).map_or(1.0, |row| row.realized_share());
+        market_price(market, good) * share
     }
 
     /// # Labor To Split For
@@ -2558,7 +2609,7 @@ impl Pop {
     /// Like [`Self::subsistence_per_time`], but each desire's goods are
     /// scaled by its [`subsistence_idle`] share, so goods the pop already
     /// holds enough of add nothing, and the next step is worth only what it
-    /// still makes, less the rent of the pass's [`Self::land_need`] at the
+    /// still makes, each good at its [`Self::realized_price`], less the rent of the pass's [`Self::land_need`] at the
     /// land use price, and at least 0. A grant of 0 returns 0. Returns that
     /// value divided by the anchor share of the grant.
     pub fn marginal_subsistence_per_time(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
@@ -2580,7 +2631,7 @@ impl Pop {
                 }
                 let share = subsistence_idle(self, factuals, desire);
                 for (good, amount) in subsistence_batch(factuals, desire, cover * share) {
-                    value += amount * market_price(market, good);
+                    value += amount * self.realized_price(market, good);
                 }
             }
         }
@@ -2639,7 +2690,9 @@ impl Pop {
     /// Value of the goods one anchor pass of subsistence makes.
     ///
     /// `factuals` supplies the goods and the anchor. `market` prices the
-    /// goods. A missing market prices every good at 1. The pass uses
+    /// goods. A missing market prices every good at 1. Each good counts at
+    /// its [`Self::realized_price`], so output that would rot is worth
+    /// nothing. The pass uses
     /// [`subsistence_cover`] with the rate set to the anchor, so the goods
     /// are the ones [`Pop::run_subsistence`] would add at that rate. Returns
     /// that value.
@@ -2658,7 +2711,7 @@ impl Pop {
                     continue;
                 }
                 for (good, amount) in subsistence_batch(factuals, desire, cover) {
-                    value += amount * market_price(market, good);
+                    value += amount * self.realized_price(market, good);
                 }
             }
         }
@@ -6257,6 +6310,18 @@ fn subsistence_idle(pop: &Pop, factuals: &Factuals, desire: &Desire) -> f64 {
     (1.0 - days / full).clamp(0.0, 1.0)
 }
 
+/// # Trend
+///
+/// Moves an average `avg` the share `weight` of the way toward `today`.
+///
+/// No average yet starts at `today`. Returns the new average.
+fn trend(avg: Option<f64>, today: f64, weight: f64) -> f64 {
+    match avg {
+        Some(avg) => avg + weight * (today - avg),
+        None => today,
+    }
+}
+
 /// # Subsistence Batch
 ///
 /// The goods one desire receives at `cover`.
@@ -6485,6 +6550,35 @@ mod run_subsistence_should {
         near(pop.subsistence_land_value(&factuals, Some(&market)), 13.0 / 1.5);
         // With no stock the next step makes the whole pass and pays the same rent.
         near(pop.marginal_subsistence_per_time(&factuals, Some(&market)), 10.0 / time);
+    }
+
+    #[test]
+    fn value_subsistence_goods_at_the_share_that_does_not_rot() {
+        // Half of what leaves the pop's good 1 rots, so its 6 units count
+        // as 3, and the pass is worth 10 of the 13 at full price.
+        let mut factuals = world();
+        let mut land = plain_good(5, false);
+        land.tags.insert(GoodTag::LandUse);
+        factuals.goods.insert(5, land);
+        factuals.config.pop.subsistence_land = 1.0;
+        factuals.config.labor.time_per_labor = 1.0;
+        let mut market = Market::new(1);
+        for good in [1, 2, 4] {
+            market.set_amv(good, 1.0);
+        }
+        market.set_amv(5, 2.0);
+        let mut pop = stocked();
+        pop.demographics.household.count = 2.0;
+        let row = pop.property.entry(1).or_default();
+        row.use_trend = Some(1.0);
+        row.rot_trend = Some(1.0);
+        let time = SUBSISTENCE_ANCHOR * pop.time_grant(&factuals);
+        near(pop.subsistence_pass_value(&factuals, Some(&market)), 10.0);
+        near(pop.subsistence_per_time(&factuals, Some(&market)), 7.0 / time);
+        near(pop.marginal_subsistence_per_time(&factuals, Some(&market)), 7.0 / time);
+        // A good that only rots adds nothing.
+        pop.property.get_mut(&1).unwrap().use_trend = Some(0.0);
+        near(pop.subsistence_pass_value(&factuals, Some(&market)), 7.0);
     }
 
     #[test]
@@ -8193,7 +8287,7 @@ mod record_keeping_should {
                 .with_reserve(2.0)
                 .with_used(1.0),
         );
-        pop.record_keeping();
+        pop.record_keeping(0.2);
         assert_eq!(pop.records.satisfaction, 10.0);
         let row = pop.property[&1];
         assert_eq!(row.quantity, 7.0);
@@ -8210,7 +8304,7 @@ mod record_keeping_should {
     fn sold_survives_until_the_next_market_day() {
         let mut pop = Pop::new(1);
         pop.property.insert(1, PopPRow::new(4.0).with_sold(3.0).with_consumed(1.0));
-        pop.record_keeping();
+        pop.record_keeping(0.2);
         assert_eq!(pop.property[&1].sold, 3.0);
         assert_eq!(pop.property[&1].consumed, 0.0);
         pop.clear_sold();
@@ -8218,9 +8312,36 @@ mod record_keeping_should {
     }
 
     #[test]
+    fn keep_the_day_use_and_average_what_sells_is_used_and_rots() {
+        let mut pop = Pop::new(1);
+        let mut row = PopPRow::new(4.0).with_sold(1.0).with_consumed(2.0).with_spent(1.0).with_lost(1.5);
+        row.worn = 0.5;
+        pop.property.insert(1, row);
+        pop.property.insert(2, PopPRow::new(5.0));
+        pop.record_keeping(0.2);
+        let row = pop.property[&1];
+        assert_eq!(row.day_used, 3.5);
+        assert_eq!(row.worn, 0.0);
+        assert_eq!(row.use_trend, Some(4.5));
+        assert_eq!(row.rot_trend, Some(1.0));
+        assert!((row.realized_share() - 4.5 / 5.5).abs() < 1e-12);
+        // A quiet day moves both averages toward 0 and keeps the share.
+        pop.clear_sold();
+        pop.record_keeping(0.2);
+        let row = pop.property[&1];
+        assert_eq!(row.day_used, 0.0);
+        assert!((row.use_trend.unwrap() - 3.6).abs() < 1e-12);
+        assert!((row.realized_share() - 4.5 / 5.5).abs() < 1e-12);
+        // Stock that has never left starts no averages and counts in full.
+        let row = pop.property[&2];
+        assert_eq!((row.use_trend, row.rot_trend), (None, None));
+        assert_eq!(row.realized_share(), 1.0);
+    }
+
+    #[test]
     fn a_pop_with_no_desires_is_fully_satisfied() {
         let mut pop = Pop::new(1);
-        pop.record_keeping();
+        pop.record_keeping(0.2);
         assert!(pop.records.satisfaction.is_infinite());
     }
 }
@@ -8980,12 +9101,12 @@ mod planning_should {
     #[test]
     fn consumed_time_is_held_after_record_keeping() {
         let mut empty = worker();
-        empty.record_keeping();
+        empty.record_keeping(0.2);
         assert_eq!(empty.time_consumed, 0.0);
 
         let mut pop = worker();
         pop.property.insert(TIME, PopPRow::new(10.0).with_consumed(4.0));
-        pop.record_keeping();
+        pop.record_keeping(0.2);
         assert_eq!(pop.time_consumed, 4.0);
         assert_eq!(pop.property[&TIME].consumed, 0.0);
         pop.planning(&world(&[]), None);

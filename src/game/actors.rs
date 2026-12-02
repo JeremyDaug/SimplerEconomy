@@ -98,13 +98,14 @@ impl Actors {
     /// Closes the day for each pop and each firm.
     ///
     /// `factuals` supplies the world. Each pop runs [`Pop::record_keeping`]
-    /// on its own thread. Each firm then runs [`Firm::record_keeping`] on
+    /// on its own thread, weighing the day at `pop.craft_sales_weight`. Each firm then runs [`Firm::record_keeping`] on
     /// its own thread.
     pub fn record_keeping(&mut self, factuals: &Factuals) {
         let pops = &mut self.pops;
+        let weight = factuals.config.pop.craft_sales_weight;
         std::thread::scope(|scope| {
             for pop in pops.values_mut() {
-                scope.spawn(|| pop.record_keeping());
+                scope.spawn(|| pop.record_keeping(weight));
             }
         });
         let firms = &mut self.firms;
