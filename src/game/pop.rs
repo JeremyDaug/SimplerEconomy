@@ -4273,8 +4273,9 @@ fn price_shares(
 /// this desire.
 ///
 /// Either way, a level still short then gets a second walk. Each good is
-/// tried again, cheapest first, with no cap, for whatever the level still
-/// needs. A pop wants a mix, but takes one good when the others cannot be
+/// tried again in the same [`desire_ranked`] order, cheapest per
+/// satisfaction first, with no cap and nothing held back for another
+/// good's minimum, for whatever the level still needs. A pop wants a mix, but takes one good when the others cannot be
 /// had. The second walk ends when the level is covered, when no offer is
 /// left for any good (an absolute shortage, which is still sought), or when
 /// the purse or the haul cannot pay ([`Walk::Broke`]). It runs without
@@ -10401,6 +10402,44 @@ mod buy_should {
             near(pops[0].property[&BREAD].reserved, qty(&pops[0], BREAD));
             near(qty(&pops[0], BEER), 0.0);
         }
+    }
+
+    #[test]
+    fn the_second_walk_goes_cheapest_per_satisfaction_first_and_ignores_minimums() {
+        // Three goods share a level of 120. The first walk aims the best good at its cap of 80 and
+        // each other good at its minimum of 20, each rounded up to whole units. Wood, the dearest,
+        // is not offered, so the level is left short. The second walk gives the rest to the
+        // cheapest per satisfaction, past its cap, and holds nothing back for the other minimums.
+        let mut factuals = world(&[]);
+        factuals.config.pop.desire_share_by_price = false;
+        let run = |bread_price: f64, beer_price: f64, beer_efficiency: f64| {
+            let mut market = market();
+            market.set_amv(BREAD, bread_price);
+            market.set_amv(BEER, beer_price);
+            market.set_amv(WOOD, 4.0);
+            let mut buyer = with_grain(1, 1000.0);
+            buyer.desires[0].push(desire(
+                120.0,
+                vec![(BREAD, 1.0), (BEER, beer_efficiency), (WOOD, 1.0)],
+            ));
+            let mut seller = Pop::new(2);
+            seller.property.insert(BREAD, PopPRow::new(500.0));
+            seller.property.insert(BEER, PopPRow::new(500.0));
+            let mut pops = [buyer, seller];
+            let mut offers = vec![offer(2, BREAD, 500.0), offer(2, BEER, 500.0)];
+            shop(&mut pops, &market, &factuals, &mut offers);
+            (qty(&pops[0], BREAD), qty(&pops[0], BEER), qty(&pops[0], WOOD))
+        };
+        // Bread costs 1 a satisfaction and beer 2: bread goes past its cap to 100. Beer keeps its minimum.
+        let (bread, beer, wood) = run(1.0, 2.0, 1.0);
+        near(bread, 100.0);
+        near(beer, 21.0);
+        near(wood, 0.0);
+        // Beer at 1.5 a unit and twice the satisfaction costs 0.75 a satisfaction, so it goes first.
+        let (bread, beer, wood) = run(1.0, 1.5, 2.0);
+        near(bread, 21.0);
+        near(beer, 50.0);
+        near(wood, 0.0);
     }
 
     #[test]
