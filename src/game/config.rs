@@ -159,7 +159,12 @@ pub const OWNER_LUXURY_SAVE_STEP_DAYS: f64 = 1.0;
 pub const LABOR_SPLIT_SHARE: f64 = 0.1;
 
 /// Days a pop waits after a labor split before it may split again.
-pub const LABOR_SPLIT_WAIT_DAYS: u32 = 30;
+pub const LABOR_SPLIT_WAIT_DAYS: u32 = 10;
+
+/// Fewest households a pop holds to split households off, for labor or to
+/// found a firm. A smaller pop is too small to lose a share and keep a
+/// working pop.
+pub const POP_SPLIT_MIN_HOUSEHOLDS: f64 = 25.0;
 
 /// Days in a row a labor good must trade before a pop splits off to work it,
 /// when it pays just what the pop's best other use of time pays.
@@ -350,8 +355,8 @@ pub const FIRM_FOUND_COOLDOWN_DAYS: u32 = 30;
 /// Days in a row a good a firm already makes must be short, with a maker in profit, before a pop founds another firm for it.
 pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
-/// Households a founding pop splits off to own the new firm.
-pub const FIRM_FOUND_HOUSEHOLDS: f64 = 5.0;
+/// Share of a founding pop's households that split off to own the new firm.
+pub const FIRM_FOUND_SHARE: f64 = 0.1;
 
 /// Days over which a new firm releases its starting capital to the excess
 /// dividend.
@@ -589,6 +594,13 @@ pub struct PopConfig {
     ///
     /// The default is [`LABOR_SPLIT_WAIT_DAYS`].
     pub labor_split_wait_days: u32,
+    /// Fewest households a pop holds to split any off, for labor or to
+    /// found a firm. A pop under it never splits, and a refounding owner
+    /// that splits nothing off is not held to it. Must be `>= 0`.
+    ///
+    /// [`crate::playstate::PlayState::advance_turn`] reads this for both
+    /// splits. The default is [`POP_SPLIT_MIN_HOUSEHOLDS`].
+    pub split_min_households: f64,
     /// Days in a row a labor good must trade before a pop splits off to
     /// work it, so the split follows a real price, when the labor pays just
     /// what the pop's best other use of time pays. A labor that pays more
@@ -659,7 +671,8 @@ impl Default for PopConfig {
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
     /// [`LABOR_SPLIT_WAIT_DAYS`], [`LABOR_TRADE_DAYS`],
-    /// [`LABOR_TRADE_MIN_DAYS`], and [`LABOR_SPLITS_PER_DAY`]. A craft's
+    /// [`LABOR_TRADE_MIN_DAYS`], and [`LABOR_SPLITS_PER_DAY`]. A pop splits
+    /// only at [`POP_SPLIT_MIN_HOUSEHOLDS`] households. A craft's
     /// sell-through weighs the newest day at [`CRAFT_SALES_WEIGHT`]. A
     /// craft is dying after [`CRAFT_DYING_DAYS`] idle days, or at a loss
     /// over [`CRAFT_LOSS_DAYS`].
@@ -696,6 +709,7 @@ impl Default for PopConfig {
             owner_luxury_save_step_days: OWNER_LUXURY_SAVE_STEP_DAYS,
             labor_split_share: LABOR_SPLIT_SHARE,
             labor_split_wait_days: LABOR_SPLIT_WAIT_DAYS,
+            split_min_households: POP_SPLIT_MIN_HOUSEHOLDS,
             labor_trade_days: LABOR_TRADE_DAYS,
             labor_trade_min_days: LABOR_TRADE_MIN_DAYS,
             craft_sales_weight: CRAFT_SALES_WEIGHT,
@@ -719,7 +733,8 @@ impl PopConfig {
     /// or `offer_scale_min` is not above 0 and at most 1, when
     /// `plan_step_share` is not above 0 and at most 1, when
     /// `plan_max_steps` is 0, when a craft share, `swap_price_share`,
-    /// `switch_share` or `labor_split_share` is outside 0 to 1, or when
+    /// `switch_share` or `labor_split_share` is outside 0 to 1, when
+    /// `split_min_households` is not finite or below 0, or when
     /// `craft_sales_weight` is not above 0 and at most 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
@@ -771,6 +786,7 @@ impl PopConfig {
         unit_share(problems, "pop.swap_price_share", self.swap_price_share);
         unit_share(problems, "pop.switch_share", self.switch_share);
         unit_share(problems, "pop.labor_split_share", self.labor_split_share);
+        at_least(problems, "pop.split_min_households", self.split_min_households, 0.0);
         for (name, value) in [
             ("pop.offer_cut", self.offer_cut),
             ("pop.offer_scale_min", self.offer_scale_min),
@@ -1146,11 +1162,11 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_COOLDOWN_DAYS`].
     pub found_cooldown_days: u32,
-    /// Households a founding pop splits off to own the new firm. Must be
-    /// above 0.
+    /// Share of a founding pop's households that split off to own the new
+    /// firm, at least one household. Must be above 0 and at most 1.
     ///
-    /// The default is [`FIRM_FOUND_HOUSEHOLDS`].
-    pub found_households: f64,
+    /// The default is [`FIRM_FOUND_SHARE`].
+    pub found_share: f64,
     /// Days over which a new firm releases its starting capital to the
     /// coin the excess dividend pays from. It holds all of it on its first
     /// day and an even share less each day after, so none is held once the
@@ -1184,7 +1200,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
-    /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_HOUSEHOLDS`] is 5,
+    /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
     /// [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
     fn default() -> Self {
         Self {
@@ -1210,7 +1226,7 @@ impl Default for FirmConfig {
             found_viable_days: FIRM_FOUND_VIABLE_DAYS,
             found_min_margin: FIRM_FOUND_MIN_MARGIN,
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
-            found_households: FIRM_FOUND_HOUSEHOLDS,
+            found_share: FIRM_FOUND_SHARE,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
         }
@@ -1231,8 +1247,8 @@ impl FirmConfig {
     /// `growth_runway_days`,
     /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
     /// finite or below 0,
-    /// when `found_min_margin` is not finite, or when `found_households` is
-    /// not finite or not above 0.
+    /// when `found_min_margin` is not finite, or when `found_share` is not
+    /// above 0 and at most 1.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1258,7 +1274,8 @@ impl FirmConfig {
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);
         finite(problems, "firm.found_min_margin", self.found_min_margin);
-        above(problems, "firm.found_households", self.found_households, 0.0);
+        above(problems, "firm.found_share", self.found_share, 0.0);
+        unit_share(problems, "firm.found_share", self.found_share);
     }
 }
 
@@ -1273,6 +1290,15 @@ mod config_should {
     #[test]
     fn default_config_passes() {
         GameConfig::default().validate().expect("default");
+    }
+
+    #[test]
+    fn split_after_ten_days_and_only_from_twenty_five_households_by_default() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.pop.labor_split_wait_days, 10);
+        assert_eq!(cfg.pop.split_min_households, 25.0);
+        assert_eq!(cfg.pop.labor_split_share, 0.1);
+        assert_eq!(cfg.firm.found_share, 0.1);
     }
 
     #[test]
@@ -1536,9 +1562,19 @@ mod config_should {
         assert!(msg.contains("firm.found_min_margin"), "{msg}");
 
         let mut cfg = GameConfig::default();
-        cfg.firm.found_households = 0.0;
+        cfg.firm.found_share = 0.0;
         let msg = message(cfg);
-        assert!(msg.contains("firm.found_households"), "{msg}");
+        assert!(msg.contains("firm.found_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.found_share = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.found_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.pop.split_min_households = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("pop.split_min_households"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.pop.subsistence_stock_days = -1.0;

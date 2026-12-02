@@ -3,8 +3,12 @@
 # owners are pop ids. The market records them. One owner holds the firm.
 # Several hold equal parts.
 # stock is opening property. Each firm notes the pile that covers its first
-# run. Labor decays at 1, so a larger pile would rot that night. The 1000
+# five runs. Worker pops hold five times the households they once did, so the
+# firms start five times as large.
+# Labor decays at 1, so a larger pile would rot that night. The 5000
 # Duckats are the starter purse. They pay the owner and buy later inputs.
+# Land is the one pile that is not scaled: 2000 land covers the 1555
+# households at the start.
 
 [[firms]]
 id = 1
@@ -16,15 +20,15 @@ process = "agribusiness"
 
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "farmhand_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 2
@@ -34,22 +38,22 @@ owners = [32]
 [[firms.lines]]
 process = "clothes mill"
 
-# One wood tool, one millhand labor, and 4 cotton cover one mill run.
+# Five wood tools, five millhand labor, and 20 cotton cover five mill runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "millhand_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "cotton"
-amount = 4
+amount = 20
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 3
@@ -59,18 +63,18 @@ owners = [33]
 [[firms.lines]]
 process = "cotton farm"
 
-# One wood tool and one picker labor cover one cotton run.
+# Five wood tools and five picker labor cover five cotton runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "picker_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 4
@@ -80,22 +84,22 @@ owners = [34]
 [[firms.lines]]
 process = "thread mill"
 
-# One wood tool, one spinner labor, and 2 cotton cover one thread run.
+# Five wood tools, five spinner labor, and 10 cotton cover five thread runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "spinner_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "cotton"
-amount = 2
+amount = 10
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 5
@@ -105,22 +109,22 @@ owners = [35]
 [[firms.lines]]
 process = "fabric mill"
 
-# One wood tool, one weaver labor, and 2 thread cover one fabric run.
+# Five wood tools, five weaver labor, and 10 thread cover five fabric runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "weaver_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "thread"
-amount = 2
+amount = 10
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 6
@@ -130,22 +134,22 @@ owners = [36]
 [[firms.lines]]
 process = "tool shop"
 
-# One wood tool, one craftsman labor, and 2 wood cover one tool run.
+# Five wood tools, five craftsman labor, and 10 wood cover five tool runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "craftsman_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "wood"
-amount = 2
+amount = 10
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 7
@@ -155,22 +159,22 @@ owners = [37]
 [[firms.lines]]
 process = "granary"
 
-# One wood tool, one kitchen labor, and 20 grain cover one hardtack run.
+# Five wood tools, five kitchen labor, and 100 grain cover five hardtack runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "kitchen_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "grain"
-amount = 20
+amount = 100
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 8
@@ -180,30 +184,30 @@ owners = [38]
 [[firms.lines]]
 process = "bakery"
 
-# One wood tool, one baker labor, and the bakery inputs cover the first run.
+# Five wood tools, five baker labor, and the bakery inputs cover the first five runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "baker_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "grain"
-amount = 10
+amount = 50
 
 [[firms.stock]]
 good = "water"
-amount = 10
+amount = 50
 
 [[firms.stock]]
 good = "wood"
-amount = 2
+amount = 10
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 9
@@ -213,26 +217,26 @@ owners = [39]
 [[firms.lines]]
 process = "brewery"
 
-# One wood tool, one brewer labor, and the brewery inputs cover the first run.
+# Five wood tools, five brewer labor, and the brewery inputs cover the first five runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "brewer_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "grain"
-amount = 10
+amount = 50
 
 [[firms.stock]]
 good = "water"
-amount = 10
+amount = 50
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 10
@@ -242,22 +246,22 @@ owners = [40]
 [[firms.lines]]
 process = "joinery"
 
-# One wood tool, one joiner labor, and 4 wood cover one furniture run.
+# Five wood tools, five joiner labor, and 20 wood cover five furniture runs.
 [[firms.stock]]
 good = "wood_tools"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "joiner_labor"
-amount = 1
+amount = 5
 
 [[firms.stock]]
 good = "wood"
-amount = 4
+amount = 20
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
 
 [[firms]]
 id = 11
@@ -276,4 +280,4 @@ amount = 2000
 
 [[firms.stock]]
 good = "duckats"
-amount = 1000
+amount = 5000
