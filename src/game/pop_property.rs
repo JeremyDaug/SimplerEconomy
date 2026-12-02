@@ -61,6 +61,20 @@ pub struct PopPRow {
     ///
     /// [`crate::game::pop::Pop::record_keeping`] clears it.
     pub subsisted: f64,
+    /// Units worn off capital and used goods tonight. Also counted in `lost`.
+    ///
+    /// [`crate::game::pop::Pop::decay_goods`] writes this.
+    /// [`crate::game::pop::Pop::record_keeping`] clears it.
+    pub worn: f64,
+    /// Units put to this pop's own use on the last day, `consumed`, `spent`
+    /// and `worn`, past the units subsistence made that day. Subsistence
+    /// makes for use, so its units are the first used, and what is left is
+    /// the use a job line's output covered.
+    ///
+    /// [`crate::game::pop::Pop::record_keeping`] writes it before the day's
+    /// counters clear, so planning can read the day. A good used at home
+    /// counts as sold, see [`crate::game::pop::Pop::realized_units`].
+    pub day_used: f64,
 }
 
 /// Records kept on a pop.
@@ -153,6 +167,8 @@ impl PopPRow {
         self.spent += other.spent;
         self.used += other.used;
         self.subsisted += other.subsisted;
+        self.worn += other.worn;
+        self.day_used += other.day_used;
     }
 
     /// # With Reserve

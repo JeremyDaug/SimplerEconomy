@@ -28,7 +28,9 @@ pub struct FirmBudget {
     pub input_cost: f64,
     /// Goods the runs put out.
     pub output_value: f64,
-    /// Goods sold, at the price when they sold.
+    /// Goods sold, at the price when they sold, and the firm's own output
+    /// put to its own use, at the price then. A good used where it was
+    /// made is a sale without the market.
     pub sold_value: f64,
     /// Tender paid as the owner wage.
     pub wage: f64,
@@ -634,6 +636,7 @@ impl Firm {
             }
             return;
         }
+        let makes = self.produced_goods(factuals);
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
             .production_line
             .iter()
@@ -660,7 +663,7 @@ impl Firm {
             let inputs = self.line_inputs(process, &optional);
             let result = process.do_process(&inputs, run_target, factuals);
             self.apply_result(&result);
-            self.note_run(&result, market);
+            self.note_run(&result, market, &makes);
             self.record_run(index, attempted, result.iterations);
             if let Some(output) = process.outputs.first() {
                 if result.iterations > 1e-9 {
@@ -875,14 +878,20 @@ impl Firm {
     /// Adds `result` to this firm's budget.
     ///
     /// `market` prices the goods. No market prices every good at 1.
-    /// [`FirmBudget::input_cost`] gains each spent input.
+    /// [`FirmBudget::input_cost`] gains each spent input. A spent input in
+    /// `makes`, a good this firm puts out, is its own output put to use,
+    /// so [`FirmBudget::sold_value`] gains it at the same price.
     /// [`FirmBudget::output_value`] gains the goods put out. Time is skipped.
-    fn note_run(&mut self, result: &ProcessResult, market: Option<&Market>) {
+    fn note_run(&mut self, result: &ProcessResult, market: Option<&Market>, makes: &HashSet<usize>) {
         for (&good, &spent) in &result.spent {
             if good == TIME || spent <= 0.0 {
                 continue;
             }
-            self.budget.input_cost += spent * market_price(market, good);
+            let value = spent * market_price(market, good);
+            self.budget.input_cost += value;
+            if makes.contains(&good) {
+                self.budget.sold_value += value;
+            }
         }
         for (&good, &change) in &result.changes {
             if good == TIME {
@@ -1504,6 +1513,8 @@ impl Firm {
     /// at most the row's quantity, are topped up from stock to
     /// [`Self::capital_need`], and the units moved are put on
     /// [`Self::capital_costs`] at that price over [`capital_life_days`].
+    /// The moved units are the firm's own output put to use, so
+    /// [`FirmBudget::sold_value`] gains them at that price.
     /// The first night, the capital the firm holds beyond the units
     /// already noted is put on [`Self::capital_costs`] at that price with
     /// [`Self::note_capital`], so capital it started with is depreciated
@@ -1540,6 +1551,8 @@ impl Firm {
             let moved = (self.capital_need(factuals, good).min(quantity) - kept).max(0.0);
             if moved > 0.0 && price > 0.0 {
                 let cost = moved * price;
+                // Its own output put to its own use is a sale without the market.
+                self.budget.sold_value += cost;
                 self.capital_costs.push(CapitalCost { good, units: moved, per_day: cost / days as f64, days_left: days });
             }
             self.own_capital.insert(good, kept + moved);
@@ -1734,7 +1747,7 @@ mod day_should {
     use crate::game::market::Market;
     use crate::game::factuals::Factuals;
     use crate::game::good::{Good, GoodTag};
-    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessResult};
     
     const INPUT: usize = 2;
     const OUTPUT: usize = 3;
@@ -1883,6 +1896,8 @@ mod day_should {
         near(firm.budget.rot_cost, 0.2);
         near(firm.budget.depreciation, 0.1);
         near(firm.own_capital[&OUTPUT], 1.0);
+        // The unit moved to its own capital is its output put to use, a sale at its price.
+        near(firm.budget.sold_value, 1.0);
         let row = firm.property.get_mut(&OUTPUT).unwrap();
         row.quantity = 1.8;
         row.lost = 0.18;
@@ -1890,6 +1905,39 @@ mod day_should {
         near(firm.budget.rot_cost, 0.28);
         near(firm.budget.depreciation, 0.21);
         near(firm.own_capital[&OUTPUT], 1.0);
+    }
+
+    #[test]
+    fn book_its_own_output_spent_in_a_run_as_used() {
+        // A second line makes the mill's input, so the input the mill
+        // spends is the firm's own output put to use.
+        let (mut firm, mut factuals) = firm_with(Some(1.0), 0.0);
+        let result = ProcessResult {
+            iterations: 2.0,
+            changes: HashMap::from([(INPUT, -2.0), (OUTPUT, 6.0)]),
+            spent: HashMap::from([(INPUT, 2.0)]),
+            used_inputs: HashMap::new(),
+            effects: vec![],
+            missing_goods: vec![],
+        };
+        firm.note_run(&result, None, &firm.produced_goods(&factuals));
+        near(firm.budget.input_cost, 2.0);
+        near(firm.budget.sold_value, 0.0);
+        near(firm.budget.output_value, 6.0);
+        factuals.processes.insert(
+            2,
+            Process::new(2, "press", 0).with_output(ProcessOutput::new(INPUT, 1.0, true)),
+        );
+        firm.production_line.push(ProductionLine {
+            process: 2,
+            target: None,
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.note_run(&result, None, &firm.produced_goods(&factuals));
+        near(firm.budget.input_cost, 4.0);
+        near(firm.budget.sold_value, 2.0);
     }
 
     #[test]
