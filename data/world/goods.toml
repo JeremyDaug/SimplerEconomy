@@ -48,7 +48,7 @@ id = 3
 name = "bread"
 mass = 0.5
 volume = 0.001
-decay_rate = 0.30
+decay_rate = 0.10
 
 [[goods]]
 id = 4
@@ -211,7 +211,7 @@ id = 25
 name = "beer"
 mass = 1.0
 volume = 0.001
-decay_rate = 0.22
+decay_rate = 0.10
 
 [[goods]]
 id = 26
