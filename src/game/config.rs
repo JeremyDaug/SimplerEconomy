@@ -305,6 +305,9 @@ pub const DIVIDEND_COST_DAYS: u32 = 30;
 /// Share of a firm's held output stock it offers each day, on top of the last day's output.
 pub const FIRM_STOCK_OFFER_SHARE: f64 = 0.10;
 
+/// Share of a firm's output buffer that must survive decay while it waits to sell. Higher keeps a smaller buffer.
+pub const FIRM_STOCK_KEEP_SHARE: f64 = 0.9;
+
 /// Days a firm's average sales look back over. Each day moves the average one part in this many.
 pub const FIRM_DEMAND_WINDOW_DAYS: f64 = 3.0;
 
@@ -1053,6 +1056,14 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_STOCK_OFFER_SHARE`].
     pub stock_offer_share: f64,
+    /// Share of a firm's output buffer that must survive decay while it
+    /// waits to sell. The buffer holds the days of average sales over which
+    /// the good keeps this share, at most `growth_window_days`. Must be
+    /// above 0 and at most 1, and 1 keeps no buffer.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_STOCK_KEEP_SHARE`].
+    pub stock_keep_share: f64,
     /// Days a firm's average sales look back over. Must be `>= 1`.
     ///
     /// The default is [`FIRM_DEMAND_WINDOW_DAYS`].
@@ -1161,7 +1172,7 @@ impl Default for FirmConfig {
     /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_WAGE_MARGIN_DAYS`] is 30,
     /// [`OWNER_PROFIT_SHARE`] is 0.10, [`DIVIDEND_BUFFER_DAYS`] is 20,
     /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
-    /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_DEMAND_WINDOW_DAYS`] is
+    /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_STOCK_KEEP_SHARE`] is 0.9, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
     /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_GROWTH_WINDOW_DAYS`] is 7,
@@ -1180,6 +1191,7 @@ impl Default for FirmConfig {
             dividend_excess_share: DIVIDEND_EXCESS_SHARE,
             dividend_cost_days: DIVIDEND_COST_DAYS,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
+            stock_keep_share: FIRM_STOCK_KEEP_SHARE,
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
@@ -1207,7 +1219,8 @@ impl FirmConfig {
     /// Appends a problem when `owner_wage_basic_days` or
     /// `dividend_buffer_days` is not finite or is below 0, when
     /// `owner_profit_share`, `dividend_excess_share` or `stock_offer_share`
-    /// or `growth_sell_share` is outside 0 to 1,
+    /// or `growth_sell_share` is outside 0 to 1, when `stock_keep_share`
+    /// is not above 0 or is above 1,
     /// when `demand_window_days`, `unsold_stock_days` or
     /// `growth_window_days` is not finite or below 1, or when
     /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
@@ -1227,6 +1240,8 @@ impl FirmConfig {
         at_least(problems, "firm.dividend_buffer_days", self.dividend_buffer_days, 0.0);
         unit_share(problems, "firm.dividend_excess_share", self.dividend_excess_share);
         unit_share(problems, "firm.stock_offer_share", self.stock_offer_share);
+        unit_share(problems, "firm.stock_keep_share", self.stock_keep_share);
+        above(problems, "firm.stock_keep_share", self.stock_keep_share, 0.0);
         at_least(problems, "firm.demand_window_days", self.demand_window_days, 1.0);
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
@@ -1410,6 +1425,11 @@ mod config_should {
         cfg.firm.stock_offer_share = -0.1;
         let msg = message(cfg);
         assert!(msg.contains("firm.stock_offer_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.stock_keep_share = 0.0;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.stock_keep_share"), "{msg}");
 
         for (name, change) in [
             ("firm.demand_window_days", (|cfg: &mut GameConfig| cfg.firm.demand_window_days = 0.5) as fn(&mut GameConfig)),
