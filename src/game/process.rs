@@ -101,6 +101,21 @@ impl Process {
             .any(|tag| matches!(tag, ProcessTag::Labor))
     }
 
+    /// # Is Craft
+    ///
+    /// Whether a pop can run this process as a cottage craft.
+    ///
+    /// A craft is not subsistence, see [`Self::is_subsistence`], and not
+    /// [`Self::is_labor`] or [`ProcessTag::Industrial`], and it takes
+    /// required time, see [`Self::required_time`], since a pop's own time is
+    /// what a craft spends. Returns that check.
+    pub fn is_craft(&self) -> bool {
+        !self.is_subsistence()
+            && !self.is_labor()
+            && !self.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+            && self.required_time() > 0.0
+    }
+
     /// # Required Time
     ///
     /// Required good [`TIME`] one iteration consumes.
