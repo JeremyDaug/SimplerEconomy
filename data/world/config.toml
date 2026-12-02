@@ -58,6 +58,7 @@
 # dividend_excess_share = 0.5
 # dividend_cost_days = 30
 # stock_offer_share = 0.10
+# stock_keep_share = 0.9
 # demand_window_days = 3.0
 # demand_headroom = 0.10
 # min_line_target = 1.0

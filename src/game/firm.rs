@@ -77,6 +77,26 @@ pub fn capital_life_days(decay_rate: f64) -> Option<u32> {
     Some((1.0 / decay_rate).ceil().clamp(1.0, u32::MAX as f64) as u32)
 }
 
+/// # Buffer Days
+///
+/// Days of average sales a firm holds back as output stock.
+///
+/// `decay_rate` is the share of the good that rots a day and `keep` is
+/// `firm.stock_keep_share`. The buffer is held for as many days as the good
+/// takes to decay to `keep` of itself, `ln(keep) / ln(1 - decay_rate)`, at
+/// most `cap`. A good that rots in a day keeps none, and one that does not
+/// rot keeps `cap`. Returns those days.
+pub(crate) fn buffer_days(decay_rate: f64, keep: f64, cap: f64) -> f64 {
+    debug_assert!(keep > 0.0 && keep <= 1.0);
+    if !(decay_rate < 1.0) {
+        return 0.0;
+    }
+    if decay_rate <= 0.0 {
+        return cap.max(0.0);
+    }
+    (keep.ln() / (1.0 - decay_rate).ln()).clamp(0.0, cap.max(0.0))
+}
+
 /// # Trend Step
 ///
 /// Moves an average `avg` one part in `window` toward `today`.
@@ -512,7 +532,9 @@ impl Firm {
     /// Prices in that check are 1. An output with anything left unreserved
     /// becomes one offer: the units made on the last day, up to what is
     /// unreserved, plus `stock_offer_share` of the unreserved units left
-    /// over. The rest is held stock and stays off the book, as do other
+    /// over. An output that made nothing on the last day offers the larger
+    /// of that share and its [`FirmPRow::sold_avg`], up to what is
+    /// unreserved. The rest is held stock and stays off the book, as do other
     /// goods. A dead firm lists nothing. Returns those offers, in good-id
     /// order.
     pub fn post_sale_offers(&mut self, factuals: &Factuals) -> Vec<SellOffer> {
@@ -532,7 +554,12 @@ impl Firm {
             }
             let available = row.available();
             let made = row.made.min(available);
-            let amount = made + share * (available - made);
+            // A day without a run still offers its usual sales from stock.
+            let amount = if row.made > 0.0 {
+                made + share * (available - made)
+            } else {
+                (share * available).max(row.sold_avg.unwrap_or(0.0).min(available))
+            };
             if amount > 0.0 {
                 offers.push(SellOffer {
                     seller: Actor::Firm(self.id),
@@ -1058,7 +1085,13 @@ impl Firm {
                 None
             } else {
                 let made = self.realized_per_run(at, process, market);
-                self.demand_target(process, made, headroom, factuals.config.firm.unsold_stock_days)
+                let config = &factuals.config.firm;
+                let days = buffer_days(
+                    process.outputs.first().and_then(|output| factuals.get_good(output.good)).map_or(1.0, |good| good.decay_rate),
+                    config.stock_keep_share,
+                    config.growth_window_days,
+                );
+                self.demand_target(process, made, headroom, config.unsold_stock_days, days)
             };
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
@@ -1299,17 +1332,22 @@ impl Firm {
     ///
     /// The process's first output is the good it is planned for. Its
     /// [`FirmPRow::sold_avg`] is raised by `headroom` so the line can grow
-    /// into new demand. The stock of that good the firm still holds, spread
-    /// over `stock_days` days, comes off, so unsold stock is sold down
-    /// before more is made. What is left, at least 0, is divided by `made`,
+    /// into new demand. The buffer is `buffer_days` of that average. The
+    /// stock of that good the firm still holds past the buffer, spread over
+    /// `stock_days` days, comes off, so unsold stock is sold down before
+    /// more is made, and a stock under the buffer adds its gap the same
+    /// way. What is left, at least 0, is divided by `made`,
     /// the units of that output a run makes, see [`Self::realized_per_run`].
     /// Returns `None` when the process has no output or the good has no
     /// sales record yet, and 0 when a run makes nothing.
-    fn demand_target(&self, process: &Process, made: f64, headroom: f64, stock_days: f64) -> Option<f64> {
+    fn demand_target(
+        &self, process: &Process, made: f64, headroom: f64, stock_days: f64, buffer_days: f64,
+    ) -> Option<f64> {
         let output = process.outputs.first()?;
         let row = self.property.get(&output.good)?;
         let sold = row.sold_avg?;
-        let want = (sold * (1.0 + headroom) - row.quantity / stock_days).max(0.0);
+        let extra = row.quantity - sold * buffer_days;
+        let want = (sold * (1.0 + headroom) - extra / stock_days).max(0.0);
         if made <= 1e-9 {
             return Some(0.0);
         }
@@ -1811,7 +1849,19 @@ mod day_should {
         // 0.08 is booked, and 0.1 more moves over.
         let mut factuals = Factuals::new();
         factuals.goods.insert(INPUT, good(INPUT, 0.0));
-        factuals.goods.insert(OUTPUT, good(OUTPUT, 0.1));
+        let rots = Good {
+            id: OUTPUT,
+            name: "bread".into(),
+            class: None,
+            decay_rate: 0.1,
+            wear_rate: 0.0,
+            decay_result: std::collections::HashMap::new(),
+            mass: 1.0,
+            volume: 1.0,
+            tags: std::collections::HashSet::new(),
+            categories: vec![],
+        };
+        factuals.goods.insert(OUTPUT, rots);
         factuals.processes.insert(
             1,
             mill(3.0).with_input(ProcessInput::new(OUTPUT, 1.0, true, InputType::Capital, false)),
@@ -2073,6 +2123,15 @@ mod day_should {
         // More made than is on hand offers only what is on hand.
         firm.property.get_mut(&OUTPUT).unwrap().made = 9.0;
         near(firm.post_sale_offers(&factuals)[0].amount, 5.0);
+
+        // A day that made nothing still offers the usual sales of 2 from stock.
+        let row = firm.property.get_mut(&OUTPUT).unwrap();
+        row.made = 0.0;
+        row.sold_avg = Some(2.0);
+        near(firm.post_sale_offers(&factuals)[0].amount, 2.0);
+        // A day with a run keeps the share rule: 1 made and a tenth of the other 4.
+        firm.property.get_mut(&OUTPUT).unwrap().made = 1.0;
+        near(firm.post_sale_offers(&factuals)[0].amount, 1.4);
     }
 
     #[test]
@@ -2152,7 +2211,8 @@ mod day_should {
 #[cfg(test)]
 mod plan_should {
     
-    use super::{Firm, FirmPRow, ProductionLine};
+    use super::{buffer_days, Firm, FirmPRow, ProductionLine};
+    use crate::game::good::Good;
     use crate::game::factuals::Factuals;
     use crate::game::market::{Market, MarketGood};
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
@@ -2311,6 +2371,44 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
         near(firm.production_line[0].target.unwrap(), 1.7);
+    }
+
+    #[test]
+    fn a_decaying_output_keeps_a_buffer_of_sales() {
+        // The output loses a tenth a day, so at the default keep share it
+        // holds one day of sales: 4 units. The 3 held are 1 short of that,
+        // so the line makes 4.4 plus 1, 2.7 runs of 2.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.min_line_target = 0.0;
+        let rots = Good {
+            id: OUTPUT,
+            name: "bread".into(),
+            class: None,
+            decay_rate: 0.1,
+            wear_rate: 0.0,
+            decay_result: std::collections::HashMap::new(),
+            mass: 1.0,
+            volume: 1.0,
+            tags: std::collections::HashSet::new(),
+            categories: vec![],
+        };
+        factuals.goods.insert(OUTPUT, rots);
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() });
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 2.7);
+    }
+
+    #[test]
+    fn buffer_days_follow_the_decay_rate() {
+        near(buffer_days(0.1, 0.9, 7.0), 1.0);
+        // Slower rot keeps more days, up to the cap.
+        assert!(buffer_days(0.02, 0.9, 7.0) > 5.0);
+        near(buffer_days(0.001, 0.9, 7.0), 7.0);
+        near(buffer_days(0.0, 0.9, 7.0), 7.0);
+        // A good gone by night, or a keep share of 1, holds none.
+        near(buffer_days(1.0, 0.9, 7.0), 0.0);
+        near(buffer_days(0.1, 1.0, 7.0), 0.0);
     }
 
     #[test]
