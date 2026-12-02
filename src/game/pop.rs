@@ -2115,9 +2115,11 @@ impl Pop {
     /// Each hold moves toward its aim by [`rise_or_step_down`]. The two holds
     /// shrink when they ask for more than the grant. Each job line takes
     /// one step from [`plan_votes`]. Its current time is rounded to a whole
-    /// number of steps of this grant first. A positive answer steps up and
-    /// a negative answer steps down, by the whole steps [`sized_steps`]
-    /// sizes to yesterday's sales and the market's unmet bids, at most
+    /// number of steps of this grant first. Its votes take the pay
+    /// [`Self::line_per_time`] expects as the pay that must beat the bar. A
+    /// positive answer steps up and a negative answer steps down, by the
+    /// whole steps [`sized_steps`] sizes to yesterday's sales and the
+    /// market's unmet bids, with a step's units from [`step_units`], at most
     /// `pop.plan_max_steps`; an increase takes only the steps the grant
     /// still has. Zero holds that step. A line never takes a fraction of a
     /// step. Then each line's sales window, see [`judge_craft`], can
@@ -2200,8 +2202,6 @@ impl Pop {
                 continue;
             };
             let time_per = process.required_time();
-            let votes = plan_votes(self, process, line, market, factuals, bar);
-            self.line_votes[index] = votes;
             // Whole steps of this grant, so a hold cannot drift off the increment.
             let steps = time_steps(line_time(line.target, time_per), step);
             let output = process.outputs.first();
@@ -2229,6 +2229,10 @@ impl Pop {
                 let rate = &mut self.made_per_time[index];
                 *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
             }
+            // Growth must beat subsistence at the pay the line can expect, the same pay the switch rules weigh.
+            let pay = self.line_per_time(index, process, factuals, market);
+            let votes = plan_votes(self, process, line, market, factuals, bar, Some(pay));
+            self.line_votes[index] = votes;
             let short = output
                 .and_then(|output| market?.goods.get(&output.good))
                 .is_some_and(|row| row.short_days > 0);
@@ -2257,10 +2261,9 @@ impl Pop {
             if self.craft_held[index] && direction > 0 {
                 direction = 0;
             }
-            let units_per_step = match (output, time_per > 0.0) {
-                (Some(output), true) => step / time_per * output.amount,
-                _ => 0.0,
-            };
+            let units_per_step = output.map_or(0.0, |output| {
+                step_units(step, time_per, output.amount, self.made_per_time[index])
+            });
             let row = output.and_then(|output| market?.goods.get(&output.good));
             let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
             planned.push(LinePlan {
@@ -5483,6 +5486,27 @@ struct LinePlan {
     size: i32,
 }
 
+/// # Step Units
+///
+/// Units of its first output one step of a job line makes.
+///
+/// `step` is the time in one step, `time_per` the time one run takes, and
+/// `amount` the recipe's units per run. `made_per_time` is
+/// [`Pop::made_per_time`] for the line: the units it has been making per
+/// unit of time, optional inputs and skill included. A positive rate gives
+/// `step` times that rate. Otherwise the recipe gives `step / time_per`
+/// runs of `amount`. A run that takes no time makes no step units.
+/// Returns that count.
+fn step_units(step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>) -> f64 {
+    if time_per <= 0.0 {
+        return 0.0;
+    }
+    match made_per_time {
+        Some(rate) if rate > 0.0 => step * rate,
+        _ => step / time_per * amount,
+    }
+}
+
 /// # Sized Steps
 ///
 /// How many whole steps a job line moves today.
@@ -5574,11 +5598,13 @@ pub struct PlanVotes {
 /// at 0% each add one expand vote on a line in that share. Both add two.
 /// A total above 1 expands. A total below -1 contracts. A total between
 /// them holds.
-/// An expansion that does not beat `bar` holds. An expansion of a share that
-/// is still at 0% is kept. Returns those votes and that step.
+/// An expansion whose `pay` does not beat `bar` holds; `pay` is the line's
+/// profit per time at what it can expect to sell, [`Pop::line_per_time`],
+/// and `None` uses the recipe's profit per time. An expansion of a share
+/// that is still at 0% is kept. Returns those votes and that step.
 pub fn plan_votes(
     pop: &Pop, process: &Process, line: &JobLine, market: Option<&Market>,
-    factuals: &Factuals, bar: f64,
+    factuals: &Factuals, bar: f64, pay: Option<f64>,
 ) -> PlanVotes {
     debug_assert!(line.attempted.is_finite() && line.attempted >= 0.0);
     debug_assert!(line.completed.is_finite() && line.completed >= 0.0);
@@ -5680,7 +5706,7 @@ pub fn plan_votes(
         0
     };
     // Expansion has to beat subsistence per unit of time. A share at 0% keeps its expansion.
-    let barred = direction > 0 && profit <= bar && !line_idle;
+    let barred = direction > 0 && pay.unwrap_or(profit) <= bar && !line_idle;
     if barred {
         direction = 0;
     }
@@ -8287,7 +8313,7 @@ mod plan_votes_should {
     fn ask(
         pop: &Pop, process: &Process, completed: f64, market: Option<&Market>, bar: f64,
     ) -> i32 {
-        plan_votes(pop, process, &line(completed), market, &Factuals::new(), bar).direction
+        plan_votes(pop, process, &line(completed), market, &Factuals::new(), bar, None).direction
     }
 
     #[test]
@@ -8337,14 +8363,14 @@ mod plan_votes_should {
         for sample in [6.0, 6.0, 5.5, 5.5, 4.6] {
             slow.sol_samples.push_back(sample);
         }
-        let grind = plan_votes(&slow, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let grind = plan_votes(&slow, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(grind.living, -1);
         // Two full points under the mean contracts a break-even line.
         let mut drop = Pop::new(1);
         for sample in [8.0, 8.0, 6.0] {
             drop.sol_samples.push_back(sample);
         }
-        let deep = plan_votes(&drop, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let deep = plan_votes(&drop, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(deep.living, -2);
         assert_eq!(deep.direction, -1);
         // A deeper drop does not vote past two.
@@ -8352,14 +8378,14 @@ mod plan_votes_should {
         for sample in [8.0, 8.0, 4.0] {
             crash.sol_samples.push_back(sample);
         }
-        let capped = plan_votes(&crash, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let capped = plan_votes(&crash, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(capped.living, -2);
         // Two points above the mean is still one yay, so the line holds.
         let mut rise = Pop::new(1);
         for sample in [2.0, 2.0, 4.0] {
             rise.sol_samples.push_back(sample);
         }
-        let up = plan_votes(&rise, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let up = plan_votes(&rise, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(up.living, 1);
         assert_eq!(up.direction, 0);
     }
@@ -8399,12 +8425,12 @@ mod plan_votes_should {
             low.sol_samples.push_back(sample);
         }
         low.days_below_basic = 1;
-        let flat = plan_votes(&low, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let flat = plan_votes(&low, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(flat.living, -1);
         assert_eq!(flat.direction, 0);
         // The same flat reading, three days short. The count is the nay.
         low.days_below_basic = 3;
-        let longer = plan_votes(&low, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let longer = plan_votes(&low, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(longer.living, -3);
         assert_eq!(longer.direction, -1);
         // A rise that is still under full basic needs does not expand.
@@ -8415,7 +8441,7 @@ mod plan_votes_should {
             climbing.sol_samples.push_back(sample);
         }
         climbing.days_below_basic = 1;
-        let rising = plan_votes(&climbing, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let rising = plan_votes(&climbing, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(rising.living, -1);
         assert_eq!(rising.direction, 0);
         // Today at full basic needs leaves the trend in charge. A stale count does not vote.
@@ -8426,7 +8452,7 @@ mod plan_votes_should {
             steady.sol_samples.push_back(sample);
         }
         steady.days_below_basic = 4;
-        let quiet = plan_votes(&steady, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let quiet = plan_votes(&steady, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(quiet.living, 0);
         // The drop is past the trend cap, and this is the first short day.
         let mut deep = Pop::new(1);
@@ -8436,7 +8462,7 @@ mod plan_votes_should {
             deep.sol_samples.push_back(sample);
         }
         deep.days_below_basic = 1;
-        let stacked = plan_votes(&deep, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let stacked = plan_votes(&deep, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(stacked.living, -3);
         assert_eq!(stacked.direction, -1);
         // A satisfaction bonus raises the basic line. The common desire does not.
@@ -8450,7 +8476,7 @@ mod plan_votes_should {
             raised.sol_samples.push_back(sample);
         }
         raised.days_below_basic = 1;
-        let short = plan_votes(&raised, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0);
+        let short = plan_votes(&raised, &even, &line(0.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(short.living, -1);
     }
 
@@ -8497,18 +8523,18 @@ mod plan_votes_should {
         let even = craft(1.0, 1.0);
         // Buyers wanted more than traded. On a break-even line that is the only vote, so it holds.
         let short = book(0.5, 5.0, 3.0);
-        let votes = plan_votes(&pop, &even, &line(0.0), Some(&short), &Factuals::new(), 0.0);
+        let votes = plan_votes(&pop, &even, &line(0.0), Some(&short), &Factuals::new(), 0.0, None);
         assert_eq!(votes.demand, 1);
         assert_eq!(votes.direction, 0);
         // The bids were filled, so demand nays. One nay still holds.
         let filled = book(0.5, 5.0, 5.0);
-        let filled_votes = plan_votes(&pop, &even, &line(0.0), Some(&filled), &Factuals::new(), 0.0);
+        let filled_votes = plan_votes(&pop, &even, &line(0.0), Some(&filled), &Factuals::new(), 0.0, None);
         assert_eq!(filled_votes.demand, -1);
         assert_eq!(filled_votes.direction, 0);
         // No bids stay quiet. Profit alone still holds.
         let quiet = book(0.5, 0.0, 0.0);
         let quiet_votes = plan_votes(
-            &pop, &craft(4.0, 0.0), &line(0.0), Some(&quiet), &Factuals::new(), 0.0,
+            &pop, &craft(4.0, 0.0), &line(0.0), Some(&quiet), &Factuals::new(), 0.0, None,
         );
         assert_eq!(quiet_votes.demand, 0);
         assert_eq!(quiet_votes.direction, 0);
@@ -8525,12 +8551,12 @@ mod plan_votes_should {
         // Buyers still want more than traded, and the offer is many times the sale.
         let mut glut = book(0.5, 84.0, 11.0);
         glut.goods.get_mut(&1).unwrap().offered = 762.0;
-        let votes = plan_votes(&pop, &even, &line(0.0), Some(&glut), &Factuals::new(), 0.0);
+        let votes = plan_votes(&pop, &even, &line(0.0), Some(&glut), &Factuals::new(), 0.0, None);
         assert_eq!(votes.demand, -1);
         // The offer sold through. The open bid is the only vote, so the line holds.
         let mut short = book(0.5, 15.0, 10.0);
         short.goods.get_mut(&1).unwrap().offered = 10.0;
-        let open = plan_votes(&pop, &even, &line(0.0), Some(&short), &Factuals::new(), 0.0);
+        let open = plan_votes(&pop, &even, &line(0.0), Some(&short), &Factuals::new(), 0.0, None);
         assert_eq!(open.demand, 1);
         assert_eq!(open.direction, 0);
     }
@@ -8543,30 +8569,30 @@ mod plan_votes_should {
         // Sold the whole run, and the stock is within a few of those sales.
         let mut cleared = held(10.0, 0.0, 0.0, None);
         cleared.property.get_mut(&1).unwrap().sold = 10.0;
-        let yay = plan_votes(&cleared, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0);
+        let yay = plan_votes(&cleared, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(yay.luck, 1);
         // The same sales against a warehouse.
         let mut piled = held(100.0, 0.0, 0.0, None);
         piled.property.get_mut(&1).unwrap().sold = 10.0;
-        let heavy = plan_votes(&piled, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0);
+        let heavy = plan_votes(&piled, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(heavy.luck, -1);
         // Sold a small slice of the run.
         let mut slow = held(10.0, 0.0, 0.0, None);
         slow.property.get_mut(&1).unwrap().sold = 1.0;
-        let thin = plan_votes(&slow, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0);
+        let thin = plan_votes(&slow, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(thin.luck, -1);
         // Half the run sold, and the stock is not a warehouse. The band stays quiet.
         let mut mid = held(5.0, 0.0, 0.0, None);
         mid.property.get_mut(&1).unwrap().sold = 5.0;
-        let band_vote = plan_votes(&mid, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0);
+        let band_vote = plan_votes(&mid, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(band_vote.luck, 0);
         // Nothing sold, and the stock is only this run.
         let fresh = held(10.0, 0.0, 0.0, None);
-        let quiet = plan_votes(&fresh, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0);
+        let quiet = plan_votes(&fresh, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(quiet.luck, 0);
         // Nothing sold, and the stock is older than this run.
         let older = held(30.0, 0.0, 0.0, None);
-        let old = plan_votes(&older, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0);
+        let old = plan_votes(&older, &process, &line(1.0), Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(old.luck, -1);
     }
 
@@ -8580,26 +8606,26 @@ mod plan_votes_should {
         pop.property.get_mut(&1).unwrap().sold = 10.0;
         let mut short = line(1.0);
         short.attempted = 10.0;
-        let missed = plan_votes(&pop, &process, &short, Some(&band), &Factuals::new(), 0.0);
+        let missed = plan_votes(&pop, &process, &short, Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(missed.luck, -1);
         // The same sale, and the line finished the one iteration it was asked for.
         let mut met = line(1.0);
         met.attempted = 1.0;
-        let yay = plan_votes(&pop, &process, &met, Some(&band), &Factuals::new(), 0.0);
+        let yay = plan_votes(&pop, &process, &met, Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(yay.luck, 1);
         // Four fifths of the ask still leaves the sales check in charge.
         let mut near_ask = held(80.0, 0.0, 0.0, None);
         near_ask.property.get_mut(&1).unwrap().sold = 64.0;
         let mut almost = line(8.0);
         almost.attempted = 10.0;
-        let stood = plan_votes(&near_ask, &process, &almost, Some(&band), &Factuals::new(), 0.0);
+        let stood = plan_votes(&near_ask, &process, &almost, Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(stood.luck, 1);
         // One iteration under that share nays, even though those units sold.
         let mut under = held(70.0, 0.0, 0.0, None);
         under.property.get_mut(&1).unwrap().sold = 70.0;
         let mut shy = line(7.0);
         shy.attempted = 10.0;
-        let nays = plan_votes(&under, &process, &shy, Some(&band), &Factuals::new(), 0.0);
+        let nays = plan_votes(&under, &process, &shy, Some(&band), &Factuals::new(), 0.0, None);
         assert_eq!(nays.luck, -1);
         // The other yays would expand. A short finish keeps the target.
         let mut rising = held(10.0, 0.0, 0.0, Some((5.0, 6.0)));
@@ -8607,7 +8633,7 @@ mod plan_votes_should {
         let mut missed_run = line(1.0);
         missed_run.attempted = 10.0;
         let held_back = plan_votes(
-            &rising, &process, &missed_run, Some(&market_for(0.81)), &Factuals::new(), 0.0,
+            &rising, &process, &missed_run, Some(&market_for(0.81)), &Factuals::new(), 0.0, None,
         );
         assert_eq!(held_back.luck, -1);
         assert!(held_back.tally > 1);
@@ -8618,7 +8644,7 @@ mod plan_votes_should {
         let mut lost = line(1.0);
         lost.attempted = 10.0;
         let down = plan_votes(
-            &losing, &craft(1.0, 2.0), &lost, Some(&market_for(0.39)), &Factuals::new(), 0.0,
+            &losing, &craft(1.0, 2.0), &lost, Some(&market_for(0.39)), &Factuals::new(), 0.0, None,
         );
         assert_eq!(down.luck, -1);
         assert_eq!(down.direction, -1);
@@ -8686,14 +8712,14 @@ mod plan_votes_should {
         // Both shares are 0. The idle votes add three, and a full salability share joins
         // them, so a paper loss still expands. Subsistence does not take that expansion back.
         assert_eq!(
-            plan_votes(&Pop::new(1), &loss, &idle, Some(&hot), &Factuals::new(), 1000.0).direction,
+            plan_votes(&Pop::new(1), &loss, &idle, Some(&hot), &Factuals::new(), 1000.0, None).direction,
             1,
         );
         // Salability inside the band is silent. The loss is one nay and both idle shares
         // add three, so the line expands.
         let band = market_for(0.5);
         assert_eq!(
-            plan_votes(&Pop::new(1), &loss, &idle, Some(&band), &Factuals::new(), 0.0).direction,
+            plan_votes(&Pop::new(1), &loss, &idle, Some(&band), &Factuals::new(), 0.0, None).direction,
             1,
         );
         // Labor already has time, so the idle craft adds one vote. With a full share that holds.
@@ -8705,7 +8731,7 @@ mod plan_votes_should {
         factuals.processes.insert(2, labor);
         let mut pop = Pop::new(1);
         pop.job.lines[1] = JobLine::new(2, Some(1.0), vec![]);
-        assert_eq!(plan_votes(&pop, &loss, &idle, Some(&hot), &factuals, 0.0).direction, 0);
+        assert_eq!(plan_votes(&pop, &loss, &idle, Some(&hot), &factuals, 0.0, None).direction, 0);
     }
 
     #[test]
@@ -8714,7 +8740,7 @@ mod plan_votes_should {
         let idle = JobLine::new(1, Some(0.0), vec![]);
         let hot = market_for(1.0);
         // A paper loss, a full share, and both shares idle. Luck, rot, price, and living stay quiet.
-        let votes = plan_votes(&Pop::new(1), &loss, &idle, Some(&hot), &Factuals::new(), 1000.0);
+        let votes = plan_votes(&Pop::new(1), &loss, &idle, Some(&hot), &Factuals::new(), 1000.0, None);
         assert_eq!(votes.profit, -1);
         assert_eq!(votes.salability, 1);
         assert_eq!(votes.demand, 0);
@@ -8729,7 +8755,7 @@ mod plan_votes_should {
         // Two yays would expand, and the recipe does not beat the bar.
         let rose = held(0.0, 0.0, 0.0, Some((5.0, 6.0)));
         let blocked = plan_votes(
-            &rose, &craft(4.0, 0.0), &line(0.0), Some(&market_for(0.5)), &Factuals::new(), 1000.0,
+            &rose, &craft(4.0, 0.0), &line(0.0), Some(&market_for(0.5)), &Factuals::new(), 1000.0, None,
         );
         assert_eq!(blocked.profit, 1);
         assert_eq!(blocked.living, 1);
@@ -8737,6 +8763,27 @@ mod plan_votes_should {
         assert_eq!(blocked.tally, 2);
         assert_eq!(blocked.direction, 0);
         assert!(blocked.barred);
+        // The pay the line can expect, not the recipe, meets the bar.
+        let paid = plan_votes(
+            &rose, &craft(4.0, 0.0), &line(0.0), Some(&market_for(0.5)), &Factuals::new(), 1000.0, Some(1500.0),
+        );
+        assert_eq!(paid.direction, 1);
+        assert!(!paid.barred);
+        let unpaid = plan_votes(
+            &rose, &craft(4.0, 0.0), &line(0.0), Some(&market_for(0.5)), &Factuals::new(), 0.0, Some(0.0),
+        );
+        assert_eq!(unpaid.direction, 0);
+        assert!(unpaid.barred);
+    }
+
+    #[test]
+    fn a_step_makes_what_the_line_has_been_making() {
+        // A run of 4 hours makes 3 units. A 2-hour step makes 1.5 by the recipe.
+        assert_eq!(super::step_units(2.0, 4.0, 3.0, None), 1.5);
+        // A line making 2.25 units an hour with its skill makes 4.5 a step.
+        assert_eq!(super::step_units(2.0, 4.0, 3.0, Some(2.25)), 4.5);
+        assert_eq!(super::step_units(2.0, 4.0, 3.0, Some(0.0)), 1.5);
+        assert_eq!(super::step_units(2.0, 0.0, 3.0, Some(2.25)), 0.0);
     }
 
     #[test]
@@ -8766,14 +8813,14 @@ mod plan_votes_should {
         assert_eq!(gain.cost, 1.0);
         assert_eq!(gain.per_time, 3.0);
         assert_eq!(gain.margin_percent(), Some(300.0));
-        let gain_votes = plan_votes(&pop, &gain_process, &line(0.0), None, &Factuals::new(), 0.0);
+        let gain_votes = plan_votes(&pop, &gain_process, &line(0.0), None, &Factuals::new(), 0.0, None);
         assert_eq!(gain_votes.profit, 1);
         // A paper loss is a negative percentage, and the profit vote follows it.
         let loss_process = craft(1.0, 2.0);
         let loss = line_value(&loss_process, None, &Factuals::new());
         assert_eq!(loss.per_time, -1.0);
         assert_eq!(loss.margin_percent(), Some(-50.0));
-        let loss_votes = plan_votes(&pop, &loss_process, &line(0.0), None, &Factuals::new(), 0.0);
+        let loss_votes = plan_votes(&pop, &loss_process, &line(0.0), None, &Factuals::new(), 0.0, None);
         assert_eq!(loss_votes.profit, -1);
         // Time is the only input, so the percentage has no cost to stand on.
         let free = line_value(&craft(4.0, 0.0), None, &Factuals::new());
