@@ -7,5 +7,6 @@
 # crafts find prices.
 starting_coin_days = 30.0
 # One household rents one land use for a whole day of subsistence, so
-# the Landowner's 200 land covers about 200 households of subsistence.
+# the Landowner's 2000 land covers about 2000 households of subsistence,
+# against 1555 households at the start.
 subsistence_land = 1.0

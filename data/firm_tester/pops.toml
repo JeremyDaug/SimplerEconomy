@@ -36,14 +36,17 @@
 # one owns the Bakery, one owns the Brewery, one owns the Joinery, and one
 # owns the Landowner, which rents out all the land. None of those owners
 # has a craft. A pop buys the goods its own craft does not make. Every pop
-# but the eleven owners holds ten households.
+# but the eleven owners holds fifty households, the fewest a pop needs to
+# split any off (`pop.split_min_households`). A split takes a tenth, so a
+# pop that splits stays near fifty and the pops that take the households
+# grow.
 # An owner is five households, so its wage stays small next to its firm.
 
 [[pops]]
 id = 1
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make bread"
@@ -58,7 +61,7 @@ inputs = ["baking"]
 id = 2
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make cabins"
@@ -73,7 +76,7 @@ inputs = ["clothworking"]
 id = 3
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make water"
@@ -88,7 +91,7 @@ inputs = ["baking"]
 id = 4
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make coal"
@@ -103,7 +106,7 @@ inputs = ["baking"]
 id = 5
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make beer"
@@ -118,7 +121,7 @@ inputs = ["brewing"]
 id = 6
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make grain"
@@ -133,7 +136,7 @@ inputs = ["farming"]
 id = 7
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make huts"
@@ -148,7 +151,7 @@ inputs = ["clothworking"]
 id = 8
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make cotton"
@@ -163,7 +166,7 @@ inputs = ["farming"]
 id = 9
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make thread"
@@ -178,7 +181,7 @@ inputs = ["clothworking"]
 id = 10
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make fabric"
@@ -193,7 +196,7 @@ inputs = ["clothworking"]
 id = 11
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make clothes"
@@ -208,7 +211,7 @@ inputs = ["clothworking"]
 id = 12
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make duckats"
@@ -218,7 +221,7 @@ target = 0
 id = 13
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make wood"
@@ -233,7 +236,7 @@ inputs = ["woodworking"]
 id = 14
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make clay"
@@ -248,7 +251,7 @@ inputs = ["watering"]
 id = 15
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make pots"
@@ -263,7 +266,7 @@ inputs = ["pottery"]
 id = 16
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make buckets"
@@ -278,7 +281,7 @@ inputs = ["woodworking"]
 id = 17
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make iron"
@@ -293,7 +296,7 @@ inputs = ["mining"]
 id = 18
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make copper"
@@ -303,7 +306,7 @@ target = 0
 id = 19
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make tin"
@@ -313,7 +316,7 @@ target = 0
 id = 20
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make bronze"
@@ -328,7 +331,7 @@ inputs = ["metalworking"]
 id = 21
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make gold"
@@ -343,7 +346,7 @@ inputs = ["goldsmithing"]
 id = 22
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make gold_token"
@@ -357,7 +360,7 @@ target = 0
 id = 23
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make wood_tools"
@@ -372,7 +375,7 @@ inputs = ["woodworking"]
 id = 24
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make iron_tools"
@@ -387,7 +390,7 @@ inputs = ["smithing"]
 id = 25
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make bronze_tools"
@@ -402,7 +405,7 @@ inputs = ["metalworking"]
 id = 26
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make blades"
@@ -417,7 +420,7 @@ inputs = ["smithing"]
 id = 27
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make bronze_mirror"
@@ -431,7 +434,7 @@ target = 0
 id = 28
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "make cargo"
@@ -441,7 +444,7 @@ target = 0
 id = 29
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "farmhand labor"
@@ -458,7 +461,7 @@ households = 5
 id = 31
 species = "human"
 culture = "village"
-households = 10
+households = 50
 
 [[pops.lines]]
 process = "millhand labor"
