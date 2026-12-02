@@ -4266,15 +4266,23 @@ fn price_shares(
 ///
 /// With `pop.desire_share_by_price`, each good aims at its share from
 /// [`price_shares`], cheapest first, plus what earlier goods missed, up to
-/// its cap. A good that runs short passes its miss on to the next. When
-/// the level is still not covered, each good is tried again, cheapest
-/// first, up to its cap. What the morning reserve set aside for a good
-/// counts toward that good's aim, see [`Pop::cover_slot`]. What the walk
-/// claims and buys is added to that cover with [`note_cover`], so eating
-/// takes the goods the shop meant for this desire. The rest of this
-/// describes the rule without it.
+/// its cap. A good that runs short passes its miss on to the next. What
+/// the morning reserve set aside for a good counts toward that good's aim,
+/// see [`Pop::cover_slot`]. What the walk claims and buys is added to that
+/// cover with [`note_cover`], so eating takes the goods the shop meant for
+/// this desire.
 ///
-/// Goods are taken lowest cost per satisfaction first. A good that kept
+/// Either way, a level still short then gets a second walk. Each good is
+/// tried again in the same [`desire_ranked`] order, cheapest per
+/// satisfaction first, with no cap and nothing held back for another
+/// good's minimum, for whatever the level still needs. A pop wants a mix, but takes one good when the others cannot be
+/// had. The second walk ends when the level is covered, when no offer is
+/// left for any good (an absolute shortage, which is still sought), or when
+/// the purse or the haul cannot pay ([`Walk::Broke`]). It runs without
+/// `desire_share_by_price` too, since it only fills what the first walk left.
+///
+/// Without that setting the first walk is the minimum rule below. Goods
+/// are taken lowest cost per satisfaction first. A good that kept
 /// the implicit floor ranks ahead of one that named a lower minimum when
 /// that cost ties, and a lower good id breaks what remains. Satisfaction
 /// already on the desire, and the morning reserve, count before a purchase.
@@ -4328,6 +4336,8 @@ fn shop_desire(
         .map(|&(slot, ..)| pops[buyer_at].cover_slot(tier, index, level, slot))
         .collect();
     let mut covered_by = have.clone();
+    // Units the first walk sought of each good and did not get. The second walk does not seek them twice.
+    let mut missed = vec![0.0; ranked.len()];
     let mut gained = 0.0;
     let mut carry = 0.0;
     let mut best = true;
@@ -4385,6 +4395,7 @@ fn shop_desire(
         if take.units > 0.0 {
             *claimed.entry(good).or_insert(0.0) += take.units;
         }
+        missed[idx] = (buy - take.units).max(0.0);
         let covered = (held + take.units) * efficiency;
         // The miss is the unmet aim. Units bought past the aim do not reduce it below 0.
         carry = (aim - covered).max(0.0);
@@ -4395,42 +4406,35 @@ fn shop_desire(
             return take.walk;
         }
     }
-    // A good that ran short leaves room another good may still fill.
-    if by_price {
-        for idx in 0..ranked.len() {
-            let (slot, good, efficiency, _) = ranked[idx];
-            let credit = level_credit(&pops[buyer_at], tier, index, level);
-            let remaining = amount - credit - gained;
-            if remaining <= 1e-9 {
-                break;
-            }
-            if good == TIME || !factuals.is_for_sale(good) {
-                continue;
-            }
-            let cap_sat = amount * pops[buyer_at].desires[tier][index].cap(slot, config);
-            let aim = (cap_sat - covered_by[idx]).max(0.0).min(remaining);
-            if aim <= 1e-12 {
-                continue;
-            }
-            let needed = aim / efficiency;
-            let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
-            let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
-            let take = if buy > 0.0 {
-                ctx.book.note_sought(good, buy);
-                take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
-            } else {
-                Take { units: 0.0, walk: Walk::Done }
-            };
-            if take.units > 0.0 {
-                *claimed.entry(good).or_insert(0.0) += take.units;
-            }
-            let covered = (held + take.units) * efficiency;
-            gained += covered;
-            covered_by[idx] += covered;
-            if take.walk.is_broke() {
-                note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
-                return take.walk;
-            }
+    // A level still short is filled by whatever the bucket's goods can still give, past their caps.
+    for idx in 0..ranked.len() {
+        let (_, good, efficiency, _) = ranked[idx];
+        let credit = level_credit(&pops[buyer_at], tier, index, level);
+        let remaining = amount - credit - gained;
+        if remaining <= 1e-9 {
+            break;
+        }
+        if good == TIME || !factuals.is_for_sale(good) {
+            continue;
+        }
+        let needed = remaining / efficiency;
+        let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
+        let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
+        let take = if buy > 0.0 {
+            ctx.book.note_sought(good, (buy - missed[idx]).max(0.0));
+            take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
+        } else {
+            Take { units: 0.0, walk: Walk::Done }
+        };
+        if take.units > 0.0 {
+            *claimed.entry(good).or_insert(0.0) += take.units;
+        }
+        let covered = (held + take.units) * efficiency;
+        gained += covered;
+        covered_by[idx] += covered;
+        if take.walk.is_broke() {
+            note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
+            return take.walk;
         }
     }
     note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
@@ -10366,7 +10370,7 @@ mod buy_should {
 
     #[test]
     fn a_zero_minimum_covers_what_the_other_goods_miss() {
-        // Goods 11 and 12 are not for sale and not on hand. Good 13 fills up to its cap.
+        // Goods 11 and 12 are not for sale and not on hand. Good 13 is all that is left, so it fills the level.
         let (factuals, row) = three_goods(0.0);
         let market = market();
         let mut buyer = with_grain(1, 20.0);
@@ -10375,8 +10379,103 @@ mod buy_should {
         let mut pops = [buyer];
         let mut offers = vec![];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(pops[0].property[&13].reserved, 4.0);
+        near(pops[0].property[&13].reserved, 6.0);
         near(qty(&pops[0], 13), 10.0);
+    }
+
+    #[test]
+    fn a_missing_good_leaves_the_other_to_fill_the_full_level() {
+        // Bread and beer split the level, each capped at three of four. Nobody offers beer.
+        // The second walk drops the cap, so bread fills the whole level, with or without price shares.
+        for by_price in [true, false] {
+            let mut factuals = world(&[]);
+            factuals.config.pop.desire_share_by_price = by_price;
+            let market = market();
+            let mut buyer = with_grain(1, 20.0);
+            buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0), (BEER, 1.0)]));
+            let mut seller = Pop::new(2);
+            seller.property.insert(BREAD, PopPRow::new(10.0));
+            let mut pops = [buyer, seller];
+            let mut offers = vec![offer(2, BREAD, 10.0)];
+            shop(&mut pops, &market, &factuals, &mut offers);
+            assert!(qty(&pops[0], BREAD) > 3.5, "bread stopped at its cap, by_price {by_price}");
+            near(pops[0].property[&BREAD].reserved, qty(&pops[0], BREAD));
+            near(qty(&pops[0], BEER), 0.0);
+        }
+    }
+
+    #[test]
+    fn the_second_walk_goes_cheapest_per_satisfaction_first_and_ignores_minimums() {
+        // Three goods share a level of 120. The first walk aims the best good at its cap of 80 and
+        // each other good at its minimum of 20, each rounded up to whole units. Wood, the dearest,
+        // is not offered, so the level is left short. The second walk gives the rest to the
+        // cheapest per satisfaction, past its cap, and holds nothing back for the other minimums.
+        let mut factuals = world(&[]);
+        factuals.config.pop.desire_share_by_price = false;
+        let run = |bread_price: f64, beer_price: f64, beer_efficiency: f64| {
+            let mut market = market();
+            market.set_amv(BREAD, bread_price);
+            market.set_amv(BEER, beer_price);
+            market.set_amv(WOOD, 4.0);
+            let mut buyer = with_grain(1, 1000.0);
+            buyer.desires[0].push(desire(
+                120.0,
+                vec![(BREAD, 1.0), (BEER, beer_efficiency), (WOOD, 1.0)],
+            ));
+            let mut seller = Pop::new(2);
+            seller.property.insert(BREAD, PopPRow::new(500.0));
+            seller.property.insert(BEER, PopPRow::new(500.0));
+            let mut pops = [buyer, seller];
+            let mut offers = vec![offer(2, BREAD, 500.0), offer(2, BEER, 500.0)];
+            shop(&mut pops, &market, &factuals, &mut offers);
+            (qty(&pops[0], BREAD), qty(&pops[0], BEER), qty(&pops[0], WOOD))
+        };
+        // Bread costs 1 a satisfaction and beer 2: bread goes past its cap to 100. Beer keeps its minimum.
+        let (bread, beer, wood) = run(1.0, 2.0, 1.0);
+        near(bread, 100.0);
+        near(beer, 21.0);
+        near(wood, 0.0);
+        // Beer at 1.5 a unit and twice the satisfaction costs 0.75 a satisfaction, so it goes first.
+        let (bread, beer, wood) = run(1.0, 1.5, 2.0);
+        near(bread, 21.0);
+        near(beer, 50.0);
+        near(wood, 0.0);
+    }
+
+    #[test]
+    fn an_absolute_shortage_is_still_sought() {
+        // Nobody offers bread or beer. The pop seeks both, the walk stops short, and no good is
+        // sought twice over for the same level.
+        let factuals = world(&[]);
+        let market = market();
+        let mut buyer = with_grain(1, 20.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0), (BEER, 1.0)]));
+        let mut pops = [buyer];
+        let mut offers = vec![];
+        let sought = shop(&mut pops, &market, &factuals, &mut offers);
+        assert!(sought[&BREAD] > 0.0 && sought[&BREAD] <= 5.0 + 1e-9);
+        assert!(sought[&BEER] > 0.0 && sought[&BEER] <= 5.0 + 1e-9);
+        near(qty(&pops[0], GRAIN), 20.0);
+        assert_eq!(pops[0].shop_stop, ShopStop::Short { tier: 0 });
+    }
+
+    #[test]
+    fn the_second_walk_stops_when_the_purse_runs_out() {
+        // Bread costs two coins and beer is not offered. Three coins buy one loaf, and the
+        // second loaf the level still needs cannot be paid.
+        let factuals = world(&[]);
+        let mut market = market();
+        market.set_amv(BREAD, 2.0);
+        let mut buyer = with_grain(1, 3.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0), (BEER, 1.0)]));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(10.0));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 10.0)];
+        shop(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], BREAD), 1.0);
+        near(qty(&pops[0], GRAIN), 1.0);
+        assert_eq!(pops[0].shop_stop, ShopStop::Purse { good: BREAD });
     }
 
     #[test]

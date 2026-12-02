@@ -711,7 +711,8 @@ impl Desire {
     /// its [`Self::minimum`] sits below [`Self::implicit_minimum`], so a
     /// bucket whose other goods name a minimum of 0 lets this good fill the
     /// whole desire. A divisor of 0 keeps the stored cap. `config` supplies
-    /// the divisor.
+    /// the divisor. The shares of a shopping walk stop at this cap. Its second
+    /// walk, for a level still short, does not, see `shop_desire` in `pop.rs`.
     pub fn cap(&self, slot: usize, config: &PopConfig) -> f64 {
         let defined = self.target[slot].cap;
         debug_assert!(defined.is_finite() && defined >= 0.0);
