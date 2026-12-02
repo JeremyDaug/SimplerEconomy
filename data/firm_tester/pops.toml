@@ -24,9 +24,12 @@
 # Spinner, weaver, and baker labor have a second seller:
 # the cabins pop sells spinner labor, the huts pop weaver labor, and the
 # coal pop baker labor. The iron pop sells miner labor and the clay pop
-# carrier labor, for a coal mine or water works a founder may open. Those
-# labor lines start at 4 runs, so each labor is on offer from the first
-# day. One pop owns
+# carrier labor, for a coal mine or water works a founder may open. The
+# pots pop sells potter labor, the iron tools and blades pops smith labor,
+# the bronze and bronze tools pops metalworker labor, and the gold pop
+# goldsmith labor, for the firm recipes of their crafts a founder may
+# open. Those labor lines start at 4 runs, so each labor is on offer from
+# the first day. One pop owns
 # Agribusiness and has no craft. One pop owns the Clothes Mill and has no
 # craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
 # owns the Fabric Mill. One pop owns the Tool Shop, one owns the Granary,
@@ -251,6 +254,11 @@ households = 10
 process = "make pots"
 target = 0
 
+[[pops.lines]]
+process = "potter labor"
+target = 4
+inputs = ["pottery"]
+
 [[pops]]
 id = 16
 species = "human"
@@ -311,6 +319,11 @@ households = 10
 process = "make bronze"
 target = 0
 
+[[pops.lines]]
+process = "metalworker labor"
+target = 4
+inputs = ["metalworking"]
+
 [[pops]]
 id = 21
 species = "human"
@@ -320,6 +333,11 @@ households = 10
 [[pops.lines]]
 process = "make gold"
 target = 0
+
+[[pops.lines]]
+process = "goldsmith labor"
+target = 4
+inputs = ["goldsmithing"]
 
 [[pops]]
 id = 22
@@ -360,6 +378,11 @@ households = 10
 process = "make iron_tools"
 target = 0
 
+[[pops.lines]]
+process = "smith labor"
+target = 4
+inputs = ["smithing"]
+
 [[pops]]
 id = 25
 species = "human"
@@ -370,6 +393,11 @@ households = 10
 process = "make bronze_tools"
 target = 0
 
+[[pops.lines]]
+process = "metalworker labor"
+target = 4
+inputs = ["metalworking"]
+
 [[pops]]
 id = 26
 species = "human"
@@ -379,6 +407,11 @@ households = 10
 [[pops.lines]]
 process = "make blades"
 target = 0
+
+[[pops.lines]]
+process = "smith labor"
+target = 4
+inputs = ["smithing"]
 
 [[pops]]
 id = 27

@@ -37,7 +37,8 @@
 # and may draw a skill, 4 per run, which scales the labor the same way.
 # Picker labor draws farming, spinner and weaver labor clothworking,
 # craftsman and joiner labor woodworking, kitchen and baker labor baking,
-# and brewer labor brewing. Each firm hires a labor of its own trade, so
+# brewer labor brewing, potter labor pottery, smith labor smithing,
+# metalworker labor metalworking, and goldsmith labor goldsmithing. Each firm hires a labor of its own trade, so
 # the firms spread over ten labor goods: farmhand for Agribusiness, picker
 # for the Cotton Farm, spinner for the Thread Mill, weaver for the Fabric
 # Mill, millhand for the Clothes Mill, craftsman for the Tool Shop, kitchen
@@ -75,6 +76,36 @@
 # works spends 8 carrier labor for 80 water, which make water needs 20
 # time for. Miner labor draws mining skill and carrier labor watering
 # skill.
+#
+# Every craft whose good a desire targets, or that feeds such a recipe,
+# has a firm recipe too, since a firm buys labor where a craft spends a
+# pop's own time, which a firm does not have. Each is industrial, so a
+# founder may open one when its good stays short, and no firm starts with
+# one. Each follows the firm norm: two fifths of a labor for each hour the
+# craft takes for the same output, the craft's goods, and one wood tool
+# used and returned. Each hires the labor of its craft's skill: craftsman
+# labor for woodworking, potter labor for pottery, smith labor for
+# smithing, metalworker labor for metalworking, and goldsmith labor for
+# goldsmithing. The lumber camp spends 10 craftsman labor for 40 wood,
+# which make wood needs 25 time for. The cabin builder spends 8 craftsman
+# labor and 12 wood for 4 cabins. The hut builder spends 12 craftsman
+# labor and 10 wood for 10 huts. The cooperage spends 16 craftsman labor
+# and 10 wood for 10 buckets. The clay pit spends 16 potter labor for 20
+# clay. The pottery spends 16 potter labor, 10 clay and 10 coal for 10
+# pots. The ironworks spends 20 smith labor for 10 iron. The tool forge
+# spends 16 smith labor, 5 iron and 5 wood for 5 iron tools. The
+# bladesmith spends 16 smith labor and 5 iron for 5 blades. The copper
+# mine and the tin mine each spend 20 metalworker labor for 10 of their
+# metal, and the bronze foundry the same for 10 bronze. The bronze forge
+# spends 16 metalworker labor, 5 bronze and 5 wood for 5 bronze tools. The
+# mirror works spends 16 metalworker labor and 5 bronze for 5 bronze
+# mirrors. The bronze jeweler spends 16 metalworker labor and 10 bronze
+# for 10 bronze jewelry. The gold mine spends 20 goldsmith labor for 10
+# gold. The token works spends 16 goldsmith labor and 10 gold for 10 gold
+# tokens. The jeweler spends 10 goldsmith labor and 5 gold for 5 jewelry.
+# Cargo, charcoal, duckats and the metal tokens other than gold meet no
+# desire, so they have no firm recipe. Clothes, thread, fabric, hardtack
+# and furniture already have one each.
 #
 # The Landowner rents out its land. Rent land holds one land, used and
 # returned, so the land stays with the firm and only its use is sold.
@@ -420,4 +451,286 @@ inputs = [
 ]
 outputs = [
     { good = 2, amount = 80.0 },
+]
+
+[[processes]]
+id = 73
+name = "potter labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 37, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 37, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 64, amount = 0.75 },
+    { good = 37, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 74
+name = "smith labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 34, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 34, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 65, amount = 0.75 },
+    { good = 34, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 75
+name = "metalworker labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 35, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 35, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 66, amount = 0.75 },
+    { good = 35, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 76
+name = "goldsmith labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 32, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 32, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 67, amount = 0.75 },
+    { good = 32, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 77
+name = "lumber camp"
+tags = ["industrial"]
+inputs = [
+    { good = 51, amount = 10.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 7, amount = 40.0 },
+]
+
+[[processes]]
+id = 78
+name = "cabin builder"
+tags = ["industrial"]
+inputs = [
+    { good = 51, amount = 8.0 },
+    { good = 7, amount = 12.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 8, amount = 4.0 },
+]
+
+[[processes]]
+id = 79
+name = "hut builder"
+tags = ["industrial"]
+inputs = [
+    { good = 51, amount = 12.0 },
+    { good = 7, amount = 10.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 44, amount = 10.0 },
+]
+
+[[processes]]
+id = 80
+name = "cooperage"
+tags = ["industrial"]
+inputs = [
+    { good = 51, amount = 16.0 },
+    { good = 7, amount = 10.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 10, amount = 10.0 },
+]
+
+[[processes]]
+id = 81
+name = "clay pit"
+tags = ["industrial"]
+inputs = [
+    { good = 64, amount = 16.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 26, amount = 20.0 },
+]
+
+[[processes]]
+id = 82
+name = "pottery"
+tags = ["industrial"]
+inputs = [
+    { good = 64, amount = 16.0 },
+    { good = 26, amount = 10.0 },
+    { good = 23, amount = 10.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 27, amount = 10.0 },
+]
+
+[[processes]]
+id = 83
+name = "ironworks"
+tags = ["industrial"]
+inputs = [
+    { good = 65, amount = 20.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 11, amount = 10.0 },
+]
+
+[[processes]]
+id = 84
+name = "tool forge"
+tags = ["industrial"]
+inputs = [
+    { good = 65, amount = 16.0 },
+    { good = 11, amount = 5.0 },
+    { good = 7, amount = 5.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 12, amount = 5.0 },
+]
+
+[[processes]]
+id = 85
+name = "bladesmith"
+tags = ["industrial"]
+inputs = [
+    { good = 65, amount = 16.0 },
+    { good = 11, amount = 5.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 17, amount = 5.0 },
+]
+
+[[processes]]
+id = 86
+name = "copper mine"
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 20.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 13, amount = 10.0 },
+]
+
+[[processes]]
+id = 87
+name = "tin mine"
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 20.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 14, amount = 10.0 },
+]
+
+[[processes]]
+id = 88
+name = "bronze foundry"
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 20.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 15, amount = 10.0 },
+]
+
+[[processes]]
+id = 89
+name = "bronze forge"
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 16.0 },
+    { good = 15, amount = 5.0 },
+    { good = 7, amount = 5.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 16, amount = 5.0 },
+]
+
+[[processes]]
+id = 90
+name = "mirror works"
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 16.0 },
+    { good = 15, amount = 5.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 18, amount = 5.0 },
+]
+
+[[processes]]
+id = 91
+name = "bronze jeweler"
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 16.0 },
+    { good = 15, amount = 10.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 50, amount = 10.0 },
+]
+
+[[processes]]
+id = 92
+name = "gold mine"
+tags = ["industrial"]
+inputs = [
+    { good = 67, amount = 20.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 4, amount = 10.0 },
+]
+
+[[processes]]
+id = 93
+name = "token works"
+tags = ["industrial"]
+inputs = [
+    { good = 67, amount = 16.0 },
+    { good = 4, amount = 10.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 5, amount = 10.0 },
+]
+
+[[processes]]
+id = 94
+name = "jeweler"
+tags = ["industrial"]
+inputs = [
+    { good = 67, amount = 10.0 },
+    { good = 4, amount = 5.0 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 6, amount = 5.0 },
 ]
