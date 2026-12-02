@@ -1359,14 +1359,14 @@ mod coin_ledger_should {
 
     #[test]
     fn not_found_a_firm_from_a_pop_under_the_minimum_households() {
-        // Ten households is under the default minimum of 50, so the pop
-        // founds nothing, however much coin it holds. Fifty are enough.
+        // Ten households is under the default minimum of 25, so the pop
+        // founds nothing, however much coin it holds. Twenty-five are enough.
         let mut state = founding_market(10.0);
         state.factuals.config.pop.split_min_households = crate::game::config::POP_SPLIT_MIN_HOUSEHOLDS;
         state.found_firm();
         assert!(state.market.foundings.is_empty());
         assert_eq!(state.actors.pop(2).demographics.household.count, 10.0);
-        state.actors.pop_mut(2).demographics.household = Household::with_count(50.0);
+        state.actors.pop_mut(2).demographics.household = Household::with_count(25.0);
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
     }
@@ -2267,7 +2267,7 @@ mod labor_market_should {
 
     #[test]
     fn not_split_a_baker_pop_under_the_minimum_households() {
-        // The bakers hold ten households each, under a minimum of 50, so
+        // The bakers hold ten households each, under a minimum of 25, so
         // none splits off to work however much labor pays.
         let mut state = labor_market(1);
         state.factuals.config.pop.labor_trade_days = 5;

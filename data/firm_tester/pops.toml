@@ -36,10 +36,10 @@
 # one owns the Bakery, one owns the Brewery, one owns the Joinery, and one
 # owns the Landowner, which rents out all the land. None of those owners
 # has a craft. A pop buys the goods its own craft does not make. Every pop
-# but the eleven owners holds fifty households, the fewest a pop needs to
-# split any off (`pop.split_min_households`). A split takes a tenth, so a
-# pop that splits stays near fifty and the pops that take the households
-# grow.
+# but the eleven owners holds fifty households. The fewest a pop needs to
+# split any off (`pop.split_min_households`) is 25, half of that. A split takes
+# a tenth, so a pop splits about seven times before it falls under 25, and the
+# pops that take the households grow.
 # An owner is five households, so its wage stays small next to its firm.
 
 [[pops]]

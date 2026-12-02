@@ -164,7 +164,7 @@ pub const LABOR_SPLIT_WAIT_DAYS: u32 = 10;
 /// Fewest households a pop holds to split households off, for labor or to
 /// found a firm. A smaller pop is too small to lose a share and keep a
 /// working pop.
-pub const POP_SPLIT_MIN_HOUSEHOLDS: f64 = 50.0;
+pub const POP_SPLIT_MIN_HOUSEHOLDS: f64 = 25.0;
 
 /// Days in a row a labor good must trade before a pop splits off to work it,
 /// when it pays just what the pop's best other use of time pays.
@@ -1289,10 +1289,10 @@ mod config_should {
     }
 
     #[test]
-    fn split_after_ten_days_and_only_from_fifty_households_by_default() {
+    fn split_after_ten_days_and_only_from_twenty_five_households_by_default() {
         let cfg = GameConfig::default();
         assert_eq!(cfg.pop.labor_split_wait_days, 10);
-        assert_eq!(cfg.pop.split_min_households, 50.0);
+        assert_eq!(cfg.pop.split_min_households, 25.0);
         assert_eq!(cfg.pop.labor_split_share, 0.1);
         assert_eq!(cfg.firm.found_share, 0.1);
     }
