@@ -1,7 +1,8 @@
 # Goods added by the firm tester. World goods stay in data/world.
 #
 # Farmhand, picker, millhand, spinner, weaver, craftsman, kitchen, baker,
-# brewer, joiner, miner and carrier labor are a day's work. They are traded.
+# brewer, joiner, miner, carrier, potter, smith, metalworker and goldsmith
+# labor are a day's work. They are traded.
 # Decay 1.0 clears whatever is still on hand at the end of the day, the
 # same as time and cargo.
 #
@@ -138,6 +139,34 @@ decay_rate = 1.0
 [[goods]]
 id = 63
 name = "carrier_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+
+[[goods]]
+id = 64
+name = "potter_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+
+[[goods]]
+id = 65
+name = "smith_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+
+[[goods]]
+id = 66
+name = "metalworker_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+
+[[goods]]
+id = 67
+name = "goldsmith_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0

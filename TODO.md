@@ -32,6 +32,7 @@ The V1 build order from [Design_V1_Market_Game.md](Design_V1_Market_Game.md) (Bu
 - [ ] Steadier wages, such as labor contracts a firm holds for several days.
 - [ ] Shortage bidding: a buyer raises its bid for a good it couldn't get.
 - [ ] More firm-only goods beyond furniture.
+- [ ] Firms that add process lines, with diseconomies of scale as they do.
 - [ ] Subsistence wage: a pop's labor asks at least what subsistence would make in that time.
 - [ ] Subsistence time limiter: a cap on how much of a pop's time subsistence can take.
 - [ ] Three levels of good complexity, each made from the level below.

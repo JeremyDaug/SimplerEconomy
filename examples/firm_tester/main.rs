@@ -13,7 +13,11 @@
 //! pop also sells spinner labor, the huts pop weaver labor, and the coal
 //! pop baker labor. The wood pop and the buckets pop sell joiner labor to
 //! the joinery. The iron pop sells miner labor and the clay pop carrier
-//! labor, for a coal mine or water works a founder may open.
+//! labor, for a coal mine or water works a founder may open. The pots pop
+//! sells potter labor, the iron tools and blades pops smith labor, the
+//! bronze and bronze tools pops metalworker labor, and the gold pop
+//! goldsmith labor, for the firm recipes of their crafts, from the lumber
+//! camp to the jeweler, a founder may open.
 //! Pop 30 owns Agribusiness. Pop 32 owns the Clothes Mill. Pop 33 owns the
 //! Cotton Farm. Pop 34 owns the Thread Mill. Pop 35 owns the Fabric Mill.
 //! Pop 36 owns the Tool Shop. Pop 37 owns the Granary, the only maker of
