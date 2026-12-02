@@ -750,14 +750,15 @@ impl PlayState {
     /// it over (0 sets no limit). `labor_split_share` of its households, at
     /// least one, go to a new pop through [`Pop::split_off`], which takes
     /// their share of its coin and of its skills. The new pop runs the
-    /// named process with one plan step of its time, in the job slot of its
-    /// kind. A labor line draws the process's optional inputs, such as a
-    /// skill, and a craft line draws none. The other slot keeps the old pop's
-    /// line of the other kind, if it has one, with that line's target cut to
-    /// the households that left, so a new labor keeps the craft and a new
-    /// craft keeps the labor. A pop with no such line leaves that slot
-    /// empty. The new pop joins the market and the actors with the next free
-    /// id. The old pop waits `pop.labor_split_wait_days` before it may split
+    /// named process with one plan step of its time. A labor line draws the
+    /// process's optional inputs, such as a skill, and a craft line draws
+    /// none. A new labor keeps the old pop's craft, its first line that is not
+    /// labor, with that line's target cut to the households that left,
+    /// beside it; a pop with no craft gives the new pop only the labor line.
+    /// A new craft runs alone, with an empty second line, so every pop that
+    /// splits for that craft matches the same pop and the pops do not
+    /// multiply by labor. The new pop joins the market and the actors with
+    /// the next free id. The old pop waits `pop.labor_split_wait_days` before it may split
     /// again. The split is pushed onto [`Market::labor_splits`].
     ///
     /// The new pop then merges into the pop [`matching_pop`] names, if any.
@@ -800,10 +801,9 @@ impl PlayState {
             if count - households < 1.0 {
                 continue;
             }
-            // The line the new process does not replace goes with the households that leave, at their share of it.
-            let (craft_at, labor_at) = pop.craft_and_labor(&self.factuals);
+            // A new labor keeps the craft of the households that leave, at their share of it. A new craft keeps no labor, so crafts do not multiply into one pop for each labor.
             let replaces_labor = self.factuals.processes[&process].is_labor();
-            let kept = if replaces_labor { craft_at } else { None }.map(|index| {
+            let craft = if replaces_labor { pop.craft_and_labor(&self.factuals).0 } else { None }.map(|index| {
                 let mut line = pop.job.lines[index].clone();
                 line.target = line.target.map(|target| target * households / count);
                 line.attempted = 0.0;
@@ -832,11 +832,9 @@ impl PlayState {
             };
             let line = JobLine::new(process, Some(iterations), optional);
             let empty = JobLine::new(0, None, Vec::new());
-            worker.job = match (replaces_labor, kept) {
-                (true, Some(craft)) => Job::new([craft, line]),
-                (true, None) => Job::new([line, empty]),
-                (false, Some(labor)) => Job::new([line, labor]),
-                (false, None) => Job::new([line, empty]),
+            worker.job = match craft {
+                Some(craft) => Job::new([craft, line]),
+                None => Job::new([line, empty]),
             };
             self.market.pops.insert(new_id);
             self.actors.pops.insert(new_id, worker);
@@ -2105,9 +2103,9 @@ mod labor_market_should {
         // baking beside it. Splits from both bakers run the same two lines,
         // so they merge into one pop. Pop 4 only works, and baking pays more
         // than the rival it weighs, so it splits households off to bake
-        // beside the same labor, and they merge into that pop too. The
-        // bakers' craft sits at a target of 0, so it is off, not dying, and
-        // is never cut.
+        // alone, and the baking pops the split makes match one another and
+        // merge. The bakers' craft sits at a target of 0, so it is off, not
+        // dying, and is never cut.
         let mut state = labor_market(1);
         state.factuals.config.pop.labor_trade_days = 5;
         state.factuals.config.pop.labor_trade_min_days = 5;
@@ -2122,9 +2120,12 @@ mod labor_market_should {
         assert!(splits.iter().filter(|row| row.from == 4).all(|row| row.process == BAKE));
         assert!(splits.iter().any(|row| row.from == 4));
         assert!(splits.iter().all(|row| row.households >= 1.0));
-        // A new pop that bakes beside the work joins the pop that does the same, never pop 4.
+        // A new pop never merges into pop 4. One that bakes alone has no labor line.
         assert!(splits.iter().all(|row| row.merged_into != Some(4)));
         assert!(splits.iter().any(|row| row.merged_into.is_some()));
+        let alone = |pop: &Pop| pop.job.lines[0].process == BAKE && pop.job.lines[1].process == 0;
+        let bakers: Vec<usize> = splits.iter().filter(|row| row.from == 4).map(|row| row.merged_into.unwrap_or(row.pop)).collect();
+        assert!(bakers.iter().all(|id| alone(state.actors.pop(*id))));
         assert!(state.market.craft_drops.is_empty());
         // Only one pop a day splits off to the one process.
         for process in [WORK, BAKE] {
