@@ -275,14 +275,16 @@ impl PlayState {
     ///
     /// Pops consume for their desires.
     ///
-    /// Each pop runs on its own thread. They share `factuals` and do not
-    /// share their own goods.
+    /// Each pop runs on its own thread, through [`crate::game::pop::Pop::consume_at`].
+    /// They share `factuals` and the market's prices, which set the share
+    /// of each good a desire eats. They do not share their own goods.
     fn consumption(&mut self) {
         let factuals = &self.factuals;
+        let market = &self.market;
         let pops = &mut self.actors.pops;
         std::thread::scope(|scope| {
             for pop in pops.values_mut() {
-                scope.spawn(|| pop.consume(factuals));
+                scope.spawn(|| pop.consume_at(factuals, Some(market)));
             }
         });
     }

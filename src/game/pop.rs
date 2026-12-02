@@ -121,6 +121,14 @@ pub struct Pop {
     /// writes one level, and [`Self::desire_hold_at`] reads it.
     desire_hold: Vec<Vec<Vec<f64>>>,
 
+    /// Satisfaction each good is set to cover, by tier, level, desire, then target.
+    ///
+    /// The morning reserve writes it with [`Self::store_cover`], and the
+    /// shop adds what it claims and buys with [`Self::add_cover`]. Eating
+    /// reads it through [`Self::cover_slot`], so a desire eats the goods
+    /// that were set aside for it.
+    desire_cover: Vec<Vec<Vec<Vec<f64>>>>,
+
     /// Recent offers and sales, by good.
     ///
     /// [`Self::scale_offers`] writes the day's offers and
@@ -306,6 +314,7 @@ impl Pop {
             records: PopRecords::default(),
             line_votes: [PlanVotes::default(); 2],
             desire_hold: Vec::new(),
+            desire_cover: Vec::new(),
             offer_records: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
@@ -596,6 +605,7 @@ impl Pop {
     pub fn split_priced_goods(&mut self, factuals: &Factuals, market: Option<&Market>) -> Vec<SellOffer> {
         // This call is today's split. Earlier reserves do not carry in.
         self.desire_hold.clear();
+        self.desire_cover.clear();
         for row in self.property.values_mut() {
             row.reserved = 0.0;
         }
@@ -717,8 +727,8 @@ impl Pop {
     /// Basic runs first, and has to be covered before anything else runs.
     /// Common then fills one level from stock, and has to be covered before
     /// luxury runs. Luxury then repeats one level at a time until a level
-    /// cannot be finished. `market` prices the reserve, see
-    /// [`Self::fill_desire`].
+    /// cannot be finished. `market` prices the goods, see
+    /// [`Self::fill_tier`].
     fn fill_tiers(&mut self, factuals: &Factuals, fill: DesireFill, market: Option<&Market>) {
         if !self.fill_tier(factuals, fill, 0, 1.0, market) {
             return;
@@ -737,145 +747,192 @@ impl Pop {
 
     /// # Fill Tier
     ///
-    /// Walks one level of desire tier `tier` with `fill`.
+    /// Walks one level of desire tier `tier` with `fill`, in two passes.
     ///
-    /// `level` starts at 1. Desires are walked in stored order through
-    /// [`Self::fill_desire`]. `Reserve` stores that level's satisfaction
-    /// on [`Self::desire_hold`], leaves each desire's satisfaction alone,
-    /// and checks [`Self::tier_is_met`]. `Take` adds the satisfaction
-    /// gained to each desire and checks [`Self::is_level_met`]. Returns
-    /// whether every desire in the tier reached that level. An empty tier
-    /// is reached. `market` prices the reserve, see [`Self::fill_desire`].
+    /// `level` starts at 1. The first pass walks the desires in stored order
+    /// through [`Self::fill_shares`], so every desire takes the share of each
+    /// good that shopping aims at before any desire takes a second helping.
+    /// The second pass walks them again through [`Self::fill_rest`] and takes
+    /// whatever is still on hand toward the level. `Reserve` stores that
+    /// level's satisfaction on [`Self::desire_hold`], leaves each desire's
+    /// satisfaction alone, and checks [`Self::tier_is_met`]. `Take` adds the
+    /// satisfaction gained to each desire and checks [`Self::is_level_met`].
+    /// Returns whether every desire in the tier reached that level. An empty
+    /// tier is reached. `market` prices the goods, see [`desire_ranked`]. With
+    /// `Reserve`, a good [`dear_targets`] marks is not reserved.
     fn fill_tier(
         &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, level: f64,
         market: Option<&Market>,
     ) -> bool {
         let count = self.tier_len(tier);
+        let config = &factuals.config.pop;
+        let mut taken: Vec<Vec<f64>> = Vec::with_capacity(count);
+        let mut plans = Vec::with_capacity(count);
+        for index in 0..count {
+            let desire = &self.desires[tier][index];
+            taken.push(vec![0.0; desire.target.len()]);
+            // A good the market beats on price is offered, not kept.
+            let dear = match (fill, market) {
+                (DesireFill::Reserve, Some(market)) => dear_targets(desire, factuals, market),
+                _ => Vec::new(),
+            };
+            let ranked = desire_ranked(desire, factuals, market, &dear);
+            let shares = price_shares(desire, factuals, config, &ranked, false);
+            plans.push((ranked, shares));
+        }
+        if fill == DesireFill::Take {
+            for index in 0..count {
+                let (ranked, _) = &plans[index];
+                self.fill_cover(factuals, tier, index, level, ranked, &mut taken[index]);
+            }
+        }
+        for index in 0..count {
+            let (ranked, shares) = &plans[index];
+            self.fill_shares(factuals, fill, tier, index, level, ranked, shares, &mut taken[index]);
+        }
+        for index in 0..count {
+            let (ranked, _) = &plans[index];
+            self.fill_rest(factuals, fill, tier, index, level, ranked, &mut taken[index]);
+        }
+        let gained: Vec<f64> = taken.iter().map(|row| row.iter().sum()).collect();
         match fill {
             DesireFill::Reserve => {
-                let mut gained = Vec::with_capacity(count);
-                for index in 0..count {
-                    gained.push(self.fill_desire(factuals, fill, tier, index, level, market));
-                }
                 self.store_desire_hold(tier, level, &gained);
+                self.store_cover(tier, level, &taken);
                 self.tier_is_met(tier, level, &gained)
             }
             DesireFill::Take => {
-                for index in 0..count {
-                    let gained = self.fill_desire(factuals, fill, tier, index, level, market);
-                    self.desires[tier][index].satisfaction += gained;
+                for (index, gain) in gained.iter().enumerate() {
+                    self.desires[tier][index].satisfaction += gain;
                 }
                 self.is_level_met(tier, level)
             }
         }
     }
 
-    /// # Fill Desire
+    /// # Fill Cover
     ///
-    /// Reserves or takes property toward one level of one desire.
+    /// Takes the goods the morning reserve and the shop set aside for one desire.
     ///
-    /// `tier` and `index` pick the desire. `level` starts at 1, and one
-    /// level is the desire's amount. Satisfaction already held is spent on
-    /// earlier levels first. Each good is first
-    /// brought toward [`Desire::minimum`], in bucket order. The rest is
-    /// taken highest efficiency first. A good that kept the implicit floor
-    /// comes before one that named a lower minimum when efficiency ties,
-    /// and a lower good id breaks what remains.
-    /// A good stops at [`Desire::cap`]. Both read [`Factuals::config`].
-    /// With `Reserve` and a `market`, a good [`dear_targets`] marks is not
-    /// reserved. Returns the satisfaction filled on this level.
-    fn fill_desire(
-        &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, index: usize, level: f64,
-        market: Option<&Market>,
-    ) -> f64 {
-        let goal = self.desires[tier][index].amount;
-        debug_assert!(goal.is_finite() && goal > 0.0);
-        if self.desires[tier][index].target.is_empty() {
-            return 0.0;
-        }
-        let mut taken = vec![0.0; self.desires[tier][index].target.len()];
-        // A good the market beats on price is offered, not kept.
-        let dear = match (fill, market) {
-            (DesireFill::Reserve, Some(market)) => {
-                dear_targets(&self.desires[tier][index], factuals, market)
+    /// `tier`, `index`, `level`, `ranked` and `taken` are as in
+    /// [`Self::fill_shares`]. Each good is eaten up to the satisfaction
+    /// [`Self::cover_slot`] holds for it, cheapest first, and no more than
+    /// the level still needs, so what was bought for one desire is not
+    /// eaten by another. A desire that was not shopped has no cover and
+    /// takes nothing here.
+    fn fill_cover(
+        &mut self, factuals: &Factuals, tier: usize, index: usize, level: f64,
+        ranked: &[(usize, usize, f64, f64)], taken: &mut [f64],
+    ) {
+        let amount = self.desires[tier][index].amount;
+        debug_assert!(amount.is_finite() && amount > 0.0);
+        for &(slot, good, efficiency, _) in ranked {
+            let cover = self.cover_slot(tier, index, level, slot);
+            if cover <= 1e-12 {
+                continue;
             }
-            _ => vec![false; taken.len()],
-        };
-        let mut order: Vec<(usize, usize, f64, DesireTargetType)> = self.desires[tier][index]
-            .target
-            .iter()
-            .enumerate()
-            .filter(|(slot, _)| !dear[*slot])
-            .map(|(slot, target)| {
-                debug_assert!(target.efficiency.is_finite() && target.efficiency > 0.0);
-                (slot, target.good, target.efficiency, target.desire_type)
-            })
-            .collect();
-        // Each good gets a turn at its preferred minimum before efficiency.
-        for (slot, good, efficiency, kind) in &order {
-            let share = self.desires[tier][index].minimum(*slot, &factuals.config.pop);
-            self.fill_toward(
-                factuals, fill, tier, index, level, *slot, *good, *efficiency, *kind,
-                goal * share, &mut taken,
+            let remaining = amount - self.open_credit(tier, index, level) - taken.iter().sum::<f64>();
+            if remaining <= 1e-9 {
+                return;
+            }
+            let kind = self.desires[tier][index].target[slot].desire_type;
+            let got = self.move_for_desire(
+                factuals, DesireFill::Take, good, cover.min(remaining) / efficiency, kind,
             );
+            taken[slot] += got * efficiency;
         }
-        // A lower minimum waits behind a kept floor when efficiency ties.
-        order.sort_by(|left, right| {
-            right
-                .2
-                .partial_cmp(&left.2)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    let config = &factuals.config.pop;
-                    let desire = &self.desires[tier][index];
-                    let left_kept = kept_implicit_floor(desire, left.0, config);
-                    let right_kept = kept_implicit_floor(desire, right.0, config);
-                    right_kept.cmp(&left_kept)
-                })
-                .then(left.1.cmp(&right.1))
-        });
-        for (slot, good, efficiency, kind) in &order {
-            let share = self.desires[tier][index].cap(*slot, &factuals.config.pop);
-            self.fill_toward(
-                factuals, fill, tier, index, level, *slot, *good, *efficiency, *kind,
-                goal * share, &mut taken,
-            );
-        }
-        taken.iter().sum()
     }
 
-    /// # Fill Toward
+    /// # Fill Shares
     ///
-    /// Reserves or takes `good` up to `ceiling` satisfaction on this level.
+    /// Reserves or takes each good of one desire up to the share shopping aims at.
     ///
-    /// `taken` is the satisfaction already filled on this level, one entry
-    /// per bucket good. Stops at the satisfaction this level still needs.
-    /// Units moved are that satisfaction divided by `efficiency`. `Reserve`
-    /// goes through [`Self::reserve_up_to`]. `Take` goes through
-    /// [`Self::take_for_desire`] with `kind`.
-    fn fill_toward(
+    /// `tier` and `index` pick the desire, and `level` starts at 1. `ranked`
+    /// is [`desire_ranked`] and `shares` is [`price_shares`] for it, so a
+    /// good takes the same share of the level that [`shop_desire`] buys. A
+    /// good is walked cheapest first. What an earlier good could not cover
+    /// carries to the next, and no good passes its [`Desire::cap`]. Time and
+    /// a good that cannot be bought have no share and wait for
+    /// [`Self::fill_rest`]. `taken` is the satisfaction filled on this
+    /// level, one entry per bucket good, and this pass adds to it. A level
+    /// already covered by earlier levels' surplus takes nothing.
+    fn fill_shares(
         &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, index: usize, level: f64,
-        slot: usize, good: usize, efficiency: f64, kind: DesireTargetType, ceiling: f64,
-        taken: &mut [f64],
+        ranked: &[(usize, usize, f64, f64)], shares: &[f64], taken: &mut [f64],
     ) {
-        let remaining = self.desires[tier][index].amount
-            - self.open_credit(tier, index, level)
-            - taken.iter().sum::<f64>();
-        if remaining <= 0.0 {
-            return;
+        let config = &factuals.config.pop;
+        let amount = self.desires[tier][index].amount;
+        debug_assert!(amount.is_finite() && amount > 0.0);
+        let mut carry = 0.0;
+        for (at, &(slot, good, efficiency, _)) in ranked.iter().enumerate() {
+            let remaining = amount - self.open_credit(tier, index, level) - taken.iter().sum::<f64>();
+            if remaining <= 1e-9 {
+                return;
+            }
+            let cap = amount * self.desires[tier][index].cap(slot, config);
+            let aim = (shares[at] * amount + carry).min(cap - taken[slot]).min(remaining);
+            if aim <= 1e-12 {
+                continue;
+            }
+            let kind = self.desires[tier][index].target[slot].desire_type;
+            let got = self.move_for_desire(factuals, fill, good, aim / efficiency, kind);
+            taken[slot] += got * efficiency;
+            carry = (aim - got * efficiency).max(0.0);
         }
-        let room = ceiling - taken[slot];
-        if room <= 0.0 {
-            return;
+    }
+
+    /// # Fill Rest
+    ///
+    /// Reserves or takes whatever is on hand toward the rest of one level of one desire.
+    ///
+    /// `tier`, `index`, `level`, `ranked` and `taken` are as in
+    /// [`Self::fill_shares`]. Goods are walked cheapest first, and on the
+    /// first level one good may fill the whole of what is left, so a pop
+    /// that holds a single good of a desire still eats it. A later level is
+    /// luxury past the desire's need, so there a good still stops at its
+    /// [`Desire::cap`]. Stops at the satisfaction this level still needs.
+    fn fill_rest(
+        &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, index: usize, level: f64,
+        ranked: &[(usize, usize, f64, f64)], taken: &mut [f64],
+    ) {
+        let config = &factuals.config.pop;
+        let amount = self.desires[tier][index].amount;
+        debug_assert!(amount.is_finite() && amount > 0.0);
+        for &(slot, good, efficiency, _) in ranked {
+            let mut remaining = amount - self.open_credit(tier, index, level) - taken.iter().sum::<f64>();
+            if remaining <= 1e-9 {
+                return;
+            }
+            if level > 1.0 {
+                let cap = amount * self.desires[tier][index].cap(slot, config);
+                remaining = remaining.min(cap - taken[slot]);
+                if remaining <= 1e-12 {
+                    continue;
+                }
+            }
+            let kind = self.desires[tier][index].target[slot].desire_type;
+            let got = self.move_for_desire(factuals, fill, good, remaining / efficiency, kind);
+            taken[slot] += got * efficiency;
         }
-        debug_assert!(efficiency.is_finite() && efficiency > 0.0);
-        let units = remaining.min(room) / efficiency;
-        let take = match fill {
+    }
+
+    /// # Move For Desire
+    ///
+    /// Reserves or takes up to `units` of `good` for a desire.
+    ///
+    /// `Reserve` goes through [`Self::reserve_up_to`]. `Take` goes through
+    /// [`Self::take_for_desire`] with `kind`. Returns the units moved.
+    fn move_for_desire(
+        &mut self, factuals: &Factuals, fill: DesireFill, good: usize, units: f64,
+        kind: DesireTargetType,
+    ) -> f64 {
+        debug_assert!(units.is_finite() && units >= 0.0);
+        if units <= 0.0 {
+            return 0.0;
+        }
+        match fill {
             DesireFill::Reserve => self.reserve_up_to(good, units),
             DesireFill::Take => self.take_for_desire(factuals, good, units, kind),
-        };
-        if take > 0.0 {
-            taken[slot] += take * efficiency;
         }
     }
 
@@ -985,6 +1042,7 @@ impl Pop {
         }
         self.effective_savings = 0.0;
         self.desire_hold.clear();
+        self.desire_cover.clear();
         for row in self.property.values_mut() {
             row.reserved = 0.0;
         }
@@ -1057,6 +1115,74 @@ impl Pop {
             .get(tier)
             .and_then(|levels| levels.get(at))
             .and_then(|row| row.get(index))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// # Store Cover
+    ///
+    /// Records the satisfaction `taken` reserved for each good of each desire of one level.
+    ///
+    /// `level` starts at 1. `taken` is one row per desire, in stored order,
+    /// and one entry per target. A later reserve of the same level replaces it.
+    fn store_cover(&mut self, tier: usize, level: f64, taken: &[Vec<f64>]) {
+        debug_assert!(level.is_finite() && level >= 1.0);
+        let at = (level - 1.0) as usize;
+        if self.desire_cover.len() <= tier {
+            self.desire_cover.resize(tier + 1, Vec::new());
+        }
+        let levels = &mut self.desire_cover[tier];
+        if levels.len() <= at {
+            levels.resize(at + 1, Vec::new());
+        }
+        levels[at] = taken.to_vec();
+    }
+
+    /// # Add Cover
+    ///
+    /// Adds `sat` satisfaction that `slot`'s good covers for one level of one desire.
+    ///
+    /// `tier`, `index`, `level` and `slot` pick the entry. A missing entry is
+    /// made. Satisfaction that is not positive adds nothing.
+    fn add_cover(&mut self, tier: usize, index: usize, level: f64, slot: usize, sat: f64) {
+        debug_assert!(level.is_finite() && level >= 1.0);
+        if sat <= 0.0 {
+            return;
+        }
+        let at = (level - 1.0) as usize;
+        if self.desire_cover.len() <= tier {
+            self.desire_cover.resize(tier + 1, Vec::new());
+        }
+        let levels = &mut self.desire_cover[tier];
+        if levels.len() <= at {
+            levels.resize(at + 1, Vec::new());
+        }
+        let desires = &mut levels[at];
+        if desires.len() <= index {
+            desires.resize(index + 1, Vec::new());
+        }
+        let row = &mut desires[index];
+        if row.len() <= slot {
+            row.resize(slot + 1, 0.0);
+        }
+        row[slot] += sat;
+    }
+
+    /// # Cover Slot
+    ///
+    /// Satisfaction `slot`'s good is set to cover for one level of one desire.
+    ///
+    /// `tier`, `index`, `level` and `slot` pick the entry. `level` starts at
+    /// 1. A level, desire or target that was not covered is 0. Returns that
+    /// satisfaction.
+    fn cover_slot(&self, tier: usize, index: usize, level: f64, slot: usize) -> f64 {
+        debug_assert!(level.is_finite() && level >= 1.0);
+        let at = (level - 1.0) as usize;
+        self.desire_cover
+            .get(tier)
+            .and_then(|levels| levels.get(at))
+            .and_then(|desires| desires.get(index))
+            .and_then(|row| row.get(slot))
             .copied()
             .unwrap_or(0.0)
     }
@@ -1277,7 +1403,18 @@ impl Pop {
     /// [`Self::land_rented`], so it covers the next subsistence before it
     /// rots.
     pub fn consume(&mut self, factuals: &Factuals) {
-        self.fill_tiers(factuals, DesireFill::Take, None);
+        self.consume_at(factuals, None);
+    }
+
+    /// # Consume At
+    ///
+    /// [`Self::consume`] with the goods priced at `market`.
+    ///
+    /// Each desire eats the share of each good that shopping aimed at, see
+    /// [`Self::fill_tier`], so the prices that set what a pop bought set what
+    /// it eats. A missing market prices every good at 1.
+    pub fn consume_at(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        self.fill_tiers(factuals, DesireFill::Take, market);
         self.record_desire_effects();
         if let Some(row) = factuals.land_use().and_then(|land| self.property.get_mut(&land)) {
             let rented = row.quantity;
@@ -4024,23 +4161,67 @@ fn later_floor_room(
     room
 }
 
+/// # Desire Ranked
+///
+/// The goods of `desire`, cheapest per satisfaction first.
+///
+/// Each entry is the target's slot, its good, its efficiency, and its cost:
+/// the price over the efficiency, the Duckats one unit of satisfaction is
+/// worth. `market` supplies prices. A missing market prices every good at 1,
+/// so the goods rank by efficiency. `skip` flags targets to leave out, by
+/// slot, and a slot past its end is kept. A good that kept the implicit
+/// floor ranks ahead of one that named a lower minimum when the cost ties,
+/// and a lower good id breaks what remains. Shopping and eating both walk a
+/// desire in this order, with the shares of [`price_shares`]. Returns the
+/// ranked goods.
+fn desire_ranked(
+    desire: &Desire, factuals: &Factuals, market: Option<&Market>, skip: &[bool],
+) -> Vec<(usize, usize, f64, f64)> {
+    let config = &factuals.config.pop;
+    let mut ranked: Vec<(usize, usize, f64, f64)> = desire
+        .target
+        .iter()
+        .enumerate()
+        .filter(|(slot, _)| !skip.get(*slot).copied().unwrap_or(false))
+        .map(|(slot, target)| {
+            debug_assert!(target.efficiency.is_finite() && target.efficiency > 0.0);
+            let price = market.map_or(1.0, |market| market.price(target.good));
+            (slot, target.good, target.efficiency, price / target.efficiency)
+        })
+        .collect();
+    ranked.sort_by(|left, right| {
+        left.3
+            .partial_cmp(&right.3)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                let left_kept = kept_implicit_floor(desire, left.0, config);
+                let right_kept = kept_implicit_floor(desire, right.0, config);
+                right_kept.cmp(&left_kept)
+            })
+            .then(left.1.cmp(&right.1))
+    });
+    ranked
+}
+
 /// # Price Shares
 ///
 /// Share of one level each good in `ranked` aims at, by price.
 ///
-/// Each good that can be bought weighs one over its cost per satisfaction,
-/// so a good at half the cost weighs twice as much. The shares follow the
-/// weights, held between each good's [`Desire::minimum`] and
-/// [`Desire::cap`], read with `config`: a good pushed past either bound is
-/// fixed there, and the rest of the level is split again among the others
-/// by weight. Time and a good that cannot be bought get 0. Returns the
-/// shares in `ranked` order.
+/// Each good weighs one over its cost per satisfaction, so a good at half
+/// the cost weighs twice as much. The shares follow the weights, held
+/// between each good's [`Desire::minimum`] and [`Desire::cap`], read with
+/// `config`: a good pushed past either bound is fixed there, and the rest
+/// of the level is split again among the others by weight. With
+/// `buyable_only`, which shopping sets, time and a good that cannot be
+/// bought get 0. Eating leaves it off, so every good a pop holds takes a
+/// share. Returns the shares in `ranked` order.
 fn price_shares(
     desire: &Desire, factuals: &Factuals, config: &PopConfig, ranked: &[(usize, usize, f64, f64)],
+    buyable_only: bool,
 ) -> Vec<f64> {
     let mut shares = vec![0.0; ranked.len()];
     let mut free: Vec<usize> = (0..ranked.len())
-        .filter(|&at| ranked[at].1 != TIME && factuals.is_for_sale(ranked[at].1))
+        .filter(|&at| !buyable_only || (ranked[at].1 != TIME && factuals.is_for_sale(ranked[at].1)))
         .collect();
     let mut fixed: f64 = 0.0;
     while !free.is_empty() {
@@ -4087,7 +4268,11 @@ fn price_shares(
 /// [`price_shares`], cheapest first, plus what earlier goods missed, up to
 /// its cap. A good that runs short passes its miss on to the next. When
 /// the level is still not covered, each good is tried again, cheapest
-/// first, up to its cap. The rest of this describes the rule without it.
+/// first, up to its cap. What the morning reserve set aside for a good
+/// counts toward that good's aim, see [`Pop::cover_slot`]. What the walk
+/// claims and buys is added to that cover with [`note_cover`], so eating
+/// takes the goods the shop meant for this desire. The rest of this
+/// describes the rule without it.
 ///
 /// Goods are taken lowest cost per satisfaction first. A good that kept
 /// the implicit floor ranks ahead of one that named a lower minimum when
@@ -4111,30 +4296,8 @@ fn shop_desire(
     if pops[buyer_at].desires[tier][index].target.is_empty() {
         return Walk::Short;
     }
-    let mut ranked: Vec<(usize, usize, f64, f64)> = pops[buyer_at].desires[tier][index]
-        .target
-        .iter()
-        .enumerate()
-        .map(|(slot, target)| {
-            debug_assert!(target.efficiency.is_finite() && target.efficiency > 0.0);
-            let price = market.price(target.good);
-            (slot, target.good, target.efficiency, price / target.efficiency)
-        })
-        .collect();
     let config = &factuals.config.pop;
-    // A lower minimum ranks after a kept floor when the cost ties.
-    ranked.sort_by(|left, right| {
-        left.3
-            .partial_cmp(&right.3)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                let desire = &pops[buyer_at].desires[tier][index];
-                let left_kept = kept_implicit_floor(desire, left.0, config);
-                let right_kept = kept_implicit_floor(desire, right.0, config);
-                right_kept.cmp(&left_kept)
-            })
-            .then(left.1.cmp(&right.1))
-    });
+    let ranked = desire_ranked(&pops[buyer_at].desires[tier][index], factuals, Some(market), &[]);
     // The best good takes its cap, so only a later good can decline its floor.
     let mut declined = 0.0;
     let mut seen_best = false;
@@ -4155,11 +4318,16 @@ fn shop_desire(
     }
     let by_price = config.desire_share_by_price;
     let shares = if by_price {
-        price_shares(&pops[buyer_at].desires[tier][index], factuals, config, &ranked)
+        price_shares(&pops[buyer_at].desires[tier][index], factuals, config, &ranked, true)
     } else {
         Vec::new()
     };
-    let mut covered_by = vec![0.0; ranked.len()];
+    // What the morning reserve set aside for each good counts toward that good's aim.
+    let have: Vec<f64> = ranked
+        .iter()
+        .map(|&(slot, ..)| pops[buyer_at].cover_slot(tier, index, level, slot))
+        .collect();
+    let mut covered_by = have.clone();
     let mut gained = 0.0;
     let mut carry = 0.0;
     let mut best = true;
@@ -4176,7 +4344,7 @@ fn shop_desire(
         // A declined share goes to a kept floor, and to a lower minimum only when that room is gone.
         let aim = if by_price {
             let cap_sat = amount * pops[buyer_at].desires[tier][index].cap(slot, config);
-            (shares[idx] * amount + carry).min(cap_sat).min(remaining)
+            ((shares[idx] * amount + carry).min(cap_sat) - covered_by[idx]).max(0.0).min(remaining)
         } else {
             let desire = &pops[buyer_at].desires[tier][index];
             let cap_sat = amount * desire.cap(slot, config);
@@ -4223,6 +4391,7 @@ fn shop_desire(
         gained += covered;
         covered_by[idx] += covered;
         if take.walk.is_broke() {
+            note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
             return take.walk;
         }
     }
@@ -4259,12 +4428,31 @@ fn shop_desire(
             gained += covered;
             covered_by[idx] += covered;
             if take.walk.is_broke() {
+                note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
                 return take.walk;
             }
         }
     }
+    note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
     let credit = level_credit(&pops[buyer_at], tier, index, level);
     if credit + gained + 1e-9 >= amount { Walk::Done } else { Walk::Short }
+}
+
+/// # Note Cover
+///
+/// Adds what a shop claimed and bought to the goods set aside for one desire.
+///
+/// `ranked` is [`desire_ranked`]. `have` is what each good already covered
+/// before the shop, and `covered` what it covers now, in `ranked` order. The
+/// difference goes to [`Pop::add_cover`], so eating reads the goods this
+/// shop meant for the desire.
+fn note_cover(
+    pop: &mut Pop, tier: usize, index: usize, level: f64, ranked: &[(usize, usize, f64, f64)],
+    have: &[f64], covered: &[f64],
+) {
+    for (at, &(slot, ..)) in ranked.iter().enumerate() {
+        pop.add_cover(tier, index, level, slot, covered[at] - have[at]);
+    }
 }
 
 /// # Level Credit
@@ -6896,15 +7084,23 @@ mod split_goods_sale_reserve_should {
     }
 
     #[test]
-    fn an_efficiency_tie_reserves_the_lower_good_id() {
+    fn an_efficiency_tie_splits_the_level_and_a_miss_goes_to_the_other_good() {
         let mut pop = Pop::new(1);
         stock(&mut pop, 5, 10.0);
         stock(&mut pop, 2, 10.0);
         pop.desires[0].push(desire(4.0, vec![target(5, 1.0), target(2, 1.0)]));
         pop.split_goods_sale_reserve(&world(vec![]));
-        // Each good takes its minimum. The lower id then fills its cap. The level is done.
-        near(reserved(&pop, 2), 3.0);
-        near(reserved(&pop, 5), 1.0);
+        // Equal goods take half each.
+        near(reserved(&pop, 2), 2.0);
+        near(reserved(&pop, 5), 2.0);
+        // The lower id walks first, so a short stock of it passes its miss to the other good.
+        let mut pop = Pop::new(1);
+        stock(&mut pop, 5, 10.0);
+        stock(&mut pop, 2, 1.0);
+        pop.desires[0].push(desire(4.0, vec![target(5, 1.0), target(2, 1.0)]));
+        pop.split_goods_sale_reserve(&world(vec![]));
+        near(reserved(&pop, 2), 1.0);
+        near(reserved(&pop, 5), 3.0);
     }
 
     #[test]
@@ -7293,6 +7489,7 @@ mod consume_should {
     use crate::game::effects::DesireEffect;
     use crate::game::factuals::Factuals;
     use crate::game::good::Good;
+    use crate::game::market::Market;
     use crate::game::pop_property::PopPRow;
     use crate::game::scalingfactor::ScalingFactor;
 
@@ -7351,21 +7548,21 @@ mod consume_should {
     }
 
     #[test]
-    fn each_good_reaches_its_minimum_before_efficiency_fills_the_rest() {
+    fn each_good_takes_its_share_by_price() {
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(10.0, vec![target(1, 1.0), target(2, 2.0)]));
         pop.property
             .insert(1, PopPRow::new(10.0).with_reserve(8.0).with_fresh(8.0));
         pop.property.insert(2, PopPRow::new(10.0));
         pop.consume(&world(vec![plain(1), plain(2)]));
-        // Two goods: minimum 2.5 each, cap 7.5. Good 2 then takes the other 5.
-        // Good 1 spends two aged units and half a fresh unit.
-        near(row(&pop, 1).quantity, 7.5);
-        near(row(&pop, 1).consumed, 2.5);
-        near(row(&pop, 1).fresh, 7.5);
-        near(row(&pop, 1).reserved, 5.5);
-        near(row(&pop, 2).quantity, 6.25);
-        near(row(&pop, 2).consumed, 3.75);
+        // At equal prices the shares follow efficiency, one third and two thirds.
+        // Each good gives 10/3 units. Good 1 spends two aged units and 4/3 of a fresh unit.
+        near(row(&pop, 1).quantity, 20.0 / 3.0);
+        near(row(&pop, 1).consumed, 10.0 / 3.0);
+        near(row(&pop, 1).fresh, 20.0 / 3.0);
+        near(row(&pop, 1).reserved, 14.0 / 3.0);
+        near(row(&pop, 2).quantity, 20.0 / 3.0);
+        near(row(&pop, 2).consumed, 10.0 / 3.0);
         near(pop.desires[0][0].satisfaction, 10.0);
     }
 
@@ -7439,17 +7636,18 @@ mod consume_should {
         pop.property.insert(2, PopPRow::new(100.0));
         pop.property.insert(3, PopPRow::new(100.0));
         pop.consume(&world(vec![]));
-        // Three goods: minimum 2, cap 8. Good 1 takes the rest after the minimums.
-        near(row(&pop, 1).consumed, 0.8);
-        near(row(&pop, 2).consumed, 0.4);
+        // Three goods: minimum 2, cap 8. Good 3 sits under its minimum, so it takes 2.
+        // The other 10 follows efficiency, 20/3 and 10/3 satisfaction.
+        near(row(&pop, 1).consumed, 2.0 / 3.0);
+        near(row(&pop, 2).consumed, 2.0 / 3.0);
         near(row(&pop, 3).consumed, 2.0);
         near(pop.desires[0][0].satisfaction, 12.0);
     }
 
     #[test]
-    fn a_zero_minimum_waits_until_the_other_goods_cannot_cover() {
-        // Three goods, equal efficiency. Good 1 names no floor. The other two fill the level.
-        // Good 1 gives up its 1/6 floor, so good 2 can fill 5 of the 6.
+    fn a_zero_minimum_takes_its_share_like_any_other_good() {
+        // Three goods, equal efficiency and price. Good 1 names no floor, which only
+        // lets it fall under one sixth. Each good takes a third of the level.
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(
             6.0,
@@ -7459,9 +7657,9 @@ mod consume_should {
         pop.property.insert(2, PopPRow::new(10.0));
         pop.property.insert(3, PopPRow::new(10.0));
         pop.consume(&world(vec![]));
-        near(row(&pop, 1).consumed, 0.0);
-        near(row(&pop, 2).consumed, 5.0);
-        near(row(&pop, 3).consumed, 1.0);
+        near(row(&pop, 1).consumed, 2.0);
+        near(row(&pop, 2).consumed, 2.0);
+        near(row(&pop, 3).consumed, 2.0);
         near(pop.desires[0][0].satisfaction, 6.0);
     }
 
@@ -7485,7 +7683,7 @@ mod consume_should {
 
     #[test]
     fn a_zero_minimum_is_taken_when_it_is_the_only_stock() {
-        // The other two goods are missing, so the no-floor good fills up to its cap.
+        // The other two goods are missing, so the no-floor good fills the whole level.
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(
             6.0,
@@ -7493,23 +7691,161 @@ mod consume_should {
         ));
         pop.property.insert(1, PopPRow::new(10.0));
         pop.consume(&world(vec![]));
-        near(row(&pop, 1).consumed, 4.0);
-        near(pop.desires[0][0].satisfaction, 4.0);
+        near(row(&pop, 1).consumed, 6.0);
+        near(pop.desires[0][0].satisfaction, 6.0);
+    }
+
+    /// A market that prices goods 1 to 3 at `prices`, in the order given.
+    fn priced(prices: [f64; 3]) -> Market {
+        let mut market = Market::new(1);
+        for (at, price) in prices.into_iter().enumerate() {
+            market.set_amv(at + 1, price);
+        }
+        market
+    }
+
+    /// Basic food is grain (good 1, efficiency 1) and bread (good 2, efficiency 2).
+    /// Common food is bread and beer (good 3, efficiency 1.5). Both are 12 satisfaction.
+    fn bread_and_beer_pop(grain: f64, bread: f64, beer: f64) -> Pop {
+        let mut pop = Pop::new(1);
+        let mut basic = desire(12.0, vec![target(1, 1.0), target(2, 2.0)]);
+        basic.tier = 0;
+        pop.desires[0].push(basic);
+        pop.desires[1].push(desire(12.0, vec![target(2, 1.0), target(3, 1.5)]));
+        for (good, amount) in [(1, grain), (2, bread), (3, beer)] {
+            if amount > 0.0 {
+                pop.property.insert(good, PopPRow::new(amount));
+            }
+        }
+        pop
     }
 
     #[test]
-    fn one_good_stops_at_the_bucket_cap() {
+    fn eat_what_shopping_bought_for_each_desire() {
+        // Grain costs 3 a unit and bread 2, so basic costs 3 and 1 a satisfaction and
+        // shopping aims at 25% grain and 75% bread. Beer costs 9 a unit, so common
+        // costs 2 and 6 a satisfaction and shopping aims at 75% bread and 25% beer.
+        // That buys 3 grain and 4.5 bread for basic, 9 bread and 2 beer for common.
+        let market = priced([3.0, 2.0, 9.0]);
+        let mut pop = bread_and_beer_pop(3.0, 13.5, 2.0);
+        pop.consume_at(&world(vec![plain(1), plain(2), plain(3)]), Some(&market));
+        // Basic eats its own 4.5 bread. The common bread is left for the common desire.
+        near(row(&pop, 1).consumed, 3.0);
+        near(row(&pop, 2).consumed, 13.5);
+        near(row(&pop, 3).consumed, 2.0);
+        near(pop.desires[0][0].satisfaction, 12.0);
+        near(pop.desires[1][0].satisfaction, 12.0);
+    }
+
+    #[test]
+    fn eat_the_goods_set_aside_for_each_desire_before_any_share() {
+        // The shop set aside 12 grain for basic and the bread and beer for common.
+        // Shares alone would send basic to the bread, but the cover says grain.
+        let market = priced([3.0, 2.0, 9.0]);
+        let mut pop = bread_and_beer_pop(12.0, 9.0, 2.0);
+        pop.add_cover(0, 0, 1.0, 0, 12.0);
+        pop.add_cover(1, 0, 1.0, 0, 9.0);
+        pop.add_cover(1, 0, 1.0, 1, 3.0);
+        pop.consume_at(&world(vec![plain(1), plain(2), plain(3)]), Some(&market));
+        near(row(&pop, 1).consumed, 12.0);
+        near(row(&pop, 2).consumed, 9.0);
+        near(row(&pop, 3).consumed, 2.0);
+        near(pop.desires[0][0].satisfaction, 12.0);
+        near(pop.desires[1][0].satisfaction, 12.0);
+    }
+
+    #[test]
+    fn a_reserve_stores_the_cover_each_good_was_held_for() {
+        let market = priced([3.0, 2.0, 9.0]);
+        let factuals = world(vec![plain(1), plain(2), plain(3)]);
+        let mut pop = bread_and_beer_pop(3.0, 13.5, 2.0);
+        pop.split_priced_goods(&factuals, Some(&market));
+        // Basic holds 3 grain and 9 bread satisfaction. Common holds 9 bread and 3 beer.
+        near(pop.cover_slot(0, 0, 1.0, 0), 3.0);
+        near(pop.cover_slot(0, 0, 1.0, 1), 9.0);
+        near(pop.cover_slot(1, 0, 1.0, 0), 9.0);
+        near(pop.cover_slot(1, 0, 1.0, 1), 3.0);
+    }
+
+    #[test]
+    fn eat_each_desire_by_the_same_shares_as_the_morning_reserve() {
+        let market = priced([3.0, 2.0, 9.0]);
+        let factuals = world(vec![plain(1), plain(2), plain(3)]);
+        let mut pop = bread_and_beer_pop(3.0, 13.5, 2.0);
+        pop.split_priced_goods(&factuals, Some(&market));
+        // Everything held is spoken for, and nothing is left to sell.
+        near(row(&pop, 1).reserved, 3.0);
+        near(row(&pop, 2).reserved, 13.5);
+        near(row(&pop, 3).reserved, 2.0);
+        near(pop.desire_hold_at(0, 0, 1.0), 12.0);
+        near(pop.desire_hold_at(1, 0, 1.0), 12.0);
+    }
+
+    #[test]
+    fn a_basic_desire_with_no_grain_eats_the_bread_it_has() {
+        // No grain is held, so basic takes all of its 12 from the bread, 6 units.
+        // Common is left 7.5 bread and beer, and the bread is under its 9 aim.
+        let market = priced([3.0, 2.0, 9.0]);
+        let mut pop = bread_and_beer_pop(0.0, 13.5, 2.0);
+        pop.consume_at(&world(vec![plain(1), plain(2), plain(3)]), Some(&market));
+        near(row(&pop, 2).consumed, 13.5);
+        near(pop.desires[0][0].satisfaction, 12.0);
+        near(pop.desires[1][0].satisfaction, 7.5 + 3.0);
+    }
+
+    #[test]
+    fn a_short_basic_desire_eats_before_common_runs() {
+        let market = priced([3.0, 2.0, 9.0]);
+        let mut pop = bread_and_beer_pop(0.0, 3.0, 2.0);
+        pop.consume_at(&world(vec![plain(1), plain(2), plain(3)]), Some(&market));
+        near(row(&pop, 2).consumed, 3.0);
+        near(pop.desires[0][0].satisfaction, 6.0);
+        // Basic is not covered, so common eats nothing.
+        near(row(&pop, 3).quantity, 2.0);
+        near(pop.desires[1][0].satisfaction, 0.0);
+    }
+
+    #[test]
+    fn every_desire_takes_its_share_before_any_takes_more() {
+        // Both want bread. The first also wants beer, which is missing. Its share
+        // of the bread is half, not the whole cap, so the second still gets its half.
+        let mut pop = Pop::new(1);
+        pop.desires[0].push(desire(8.0, vec![target(1, 1.0), target(2, 1.0)]));
+        pop.desires[0].push(desire(4.0, vec![target(1, 1.0)]));
+        pop.property.insert(1, PopPRow::new(8.0));
+        pop.consume(&world(vec![plain(1), plain(2)]));
+        near(pop.desires[0][0].satisfaction, 4.0);
+        near(pop.desires[0][1].satisfaction, 4.0);
+        near(row(&pop, 1).quantity, 0.0);
+    }
+
+    #[test]
+    fn a_later_level_still_stops_at_the_cap() {
+        let mut pop = Pop::new(1);
+        let mut luxury = desire(10.0, vec![target(1, 1.0), target(2, 1.0)]);
+        luxury.tier = 2;
+        pop.desires[0].clear();
+        pop.desires.resize(3, Vec::new());
+        pop.desires[2].push(luxury);
+        pop.property.insert(1, PopPRow::new(100.0));
+        pop.consume(&world(vec![plain(1), plain(2)]));
+        // One good fills the first level alone, then the second level up to its cap of 7.5.
+        near(row(&pop, 1).consumed, 10.0 + 7.5);
+    }
+
+    #[test]
+    fn one_good_fills_the_first_level_alone_and_the_next_tier_follows() {
         let mut pop = Pop::new(1);
         pop.desires[0].push(desire(8.0, vec![target(1, 1.0), target(2, 1.0)]));
         pop.desires[1].push(desire(4.0, vec![target(3, 1.0)]));
         pop.property.insert(1, PopPRow::new(100.0));
         pop.property.insert(3, PopPRow::new(4.0));
         pop.consume(&world(vec![]));
-        // Two goods: cap 6. The missing good leaves the level short, so common stays.
-        near(row(&pop, 1).consumed, 6.0);
-        near(pop.desires[0][0].satisfaction, 6.0);
-        near(row(&pop, 3).quantity, 4.0);
-        near(pop.desires[1][0].satisfaction, 0.0);
+        // The missing good leaves its share to the one held, past its cap of 6.
+        near(row(&pop, 1).consumed, 8.0);
+        near(pop.desires[0][0].satisfaction, 8.0);
+        near(row(&pop, 3).quantity, 0.0);
+        near(pop.desires[1][0].satisfaction, 4.0);
     }
 
     #[test]
@@ -9731,6 +10067,8 @@ mod buy_should {
         near(qty(&pops[0], BREAD), 5.0);
         near(pops[0].property[&BREAD].reserved, 5.0);
         near(pops[0].property[&BREAD].fresh, 0.0);
+        // The loaves are set aside for the one desire that bought them.
+        near(pops[0].cover_slot(0, 0, 1.0, 0), 5.0);
         near(qty(&pops[0], GRAIN), 0.0);
         near(pops[0].savings()[&GRAIN], 5.0);
         near(pops[0].effective_savings, 5.0);
@@ -9760,6 +10098,7 @@ mod buy_should {
         // The loaves on hand are claimed, so they leave the offer. The own listing is not bought.
         near(qty(&pops[0], BREAD), 4.0);
         near(pops[0].property[&BREAD].reserved, 4.0);
+        near(pops[0].cover_slot(0, 0, 1.0, 0), 4.0);
         near(qty(&pops[0], GRAIN), 10.0);
         near(offers[0].amount, 0.0);
     }
