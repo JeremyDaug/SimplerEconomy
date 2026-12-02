@@ -55,10 +55,11 @@ pub struct FirmFounding {
     pub good: usize,
 }
 
-/// Households that split off a pop to work a labor line.
+/// Households that split off a pop to run a labor or craft line.
 ///
 /// `turn` is the day. `from` is the pop they left and `pop` the new pop.
-/// `process` is the labor line it runs. `merged_into` is the pop it merged
+/// `process` is the labor or craft line the pop did not run before.
+/// `merged_into` is the pop it merged
 /// into that same day, or `None` when it stayed its own pop.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaborSplit {
@@ -70,13 +71,11 @@ pub struct LaborSplit {
     pub merged_into: Option<usize>,
 }
 
-/// A craft-and-labor pop that gave up its dying craft.
+/// A craft-and-labor pop that cut its dying craft to nothing.
 ///
-/// `turn` is the day, `pop` the pop, `craft` the craft process it dropped
-/// and `labor` the labor process it kept. `cause` is why the craft was
-/// dying. `merged_into` is the pop it
-/// merged into that day, or `None` when it stayed its own pop and now runs
-/// only the labor.
+/// `turn` is the day, `pop` the pop, `craft` the craft process it cut to a
+/// target of 0 and kept, and `labor` the labor process it runs beside it.
+/// `cause` is why the craft was dying.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CraftDrop {
     pub turn: u64,
@@ -84,7 +83,6 @@ pub struct CraftDrop {
     pub craft: usize,
     pub labor: usize,
     pub cause: CraftDeath,
-    pub merged_into: Option<usize>,
 }
 
 /// Why a craft beside a labor line was dying.
