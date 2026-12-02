@@ -28,8 +28,8 @@
 # pots pop sells potter labor, the iron tools and blades pops smith labor,
 # the bronze and bronze tools pops metalworker labor, and the gold pop
 # goldsmith labor, for the firm recipes of their crafts a founder may
-# open. Those labor lines start at 4 runs, so each labor is on offer from
-# the first day. One pop owns
+# open. Those labor lines start at 20 runs, 4 for each ten households, so
+# each labor is on offer from the first day. One pop owns
 # Agribusiness and has no craft. One pop owns the Clothes Mill and has no
 # craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
 # owns the Fabric Mill. One pop owns the Tool Shop, one owns the Granary,
@@ -54,7 +54,7 @@ target = 0
 
 [[pops.lines]]
 process = "baker labor"
-target = 4
+target = 20
 inputs = ["baking"]
 
 [[pops]]
@@ -69,7 +69,7 @@ target = 0
 
 [[pops.lines]]
 process = "spinner labor"
-target = 4
+target = 20
 inputs = ["clothworking"]
 
 [[pops]]
@@ -84,7 +84,7 @@ target = 0
 
 [[pops.lines]]
 process = "kitchen labor"
-target = 4
+target = 20
 inputs = ["baking"]
 
 [[pops]]
@@ -99,7 +99,7 @@ target = 0
 
 [[pops.lines]]
 process = "baker labor"
-target = 4
+target = 20
 inputs = ["baking"]
 
 [[pops]]
@@ -114,7 +114,7 @@ target = 0
 
 [[pops.lines]]
 process = "brewer labor"
-target = 4
+target = 20
 inputs = ["brewing"]
 
 [[pops]]
@@ -144,7 +144,7 @@ target = 0
 
 [[pops.lines]]
 process = "weaver labor"
-target = 4
+target = 20
 inputs = ["clothworking"]
 
 [[pops]]
@@ -159,7 +159,7 @@ target = 0
 
 [[pops.lines]]
 process = "picker labor"
-target = 4
+target = 20
 inputs = ["farming"]
 
 [[pops]]
@@ -174,7 +174,7 @@ target = 0
 
 [[pops.lines]]
 process = "spinner labor"
-target = 4
+target = 20
 inputs = ["clothworking"]
 
 [[pops]]
@@ -189,7 +189,7 @@ target = 0
 
 [[pops.lines]]
 process = "weaver labor"
-target = 4
+target = 20
 inputs = ["clothworking"]
 
 [[pops]]
@@ -229,7 +229,7 @@ target = 0
 
 [[pops.lines]]
 process = "joiner labor"
-target = 4
+target = 20
 inputs = ["woodworking"]
 
 [[pops]]
@@ -244,7 +244,7 @@ target = 0
 
 [[pops.lines]]
 process = "carrier labor"
-target = 4
+target = 20
 inputs = ["watering"]
 
 [[pops]]
@@ -259,7 +259,7 @@ target = 0
 
 [[pops.lines]]
 process = "potter labor"
-target = 4
+target = 20
 inputs = ["pottery"]
 
 [[pops]]
@@ -274,7 +274,7 @@ target = 0
 
 [[pops.lines]]
 process = "joiner labor"
-target = 4
+target = 20
 inputs = ["woodworking"]
 
 [[pops]]
@@ -289,7 +289,7 @@ target = 0
 
 [[pops.lines]]
 process = "miner labor"
-target = 4
+target = 20
 inputs = ["mining"]
 
 [[pops]]
@@ -324,7 +324,7 @@ target = 0
 
 [[pops.lines]]
 process = "metalworker labor"
-target = 4
+target = 20
 inputs = ["metalworking"]
 
 [[pops]]
@@ -339,7 +339,7 @@ target = 0
 
 [[pops.lines]]
 process = "goldsmith labor"
-target = 4
+target = 20
 inputs = ["goldsmithing"]
 
 [[pops]]
@@ -368,7 +368,7 @@ target = 0
 
 [[pops.lines]]
 process = "craftsman labor"
-target = 4
+target = 20
 inputs = ["woodworking"]
 
 [[pops]]
@@ -383,7 +383,7 @@ target = 0
 
 [[pops.lines]]
 process = "smith labor"
-target = 4
+target = 20
 inputs = ["smithing"]
 
 [[pops]]
@@ -398,7 +398,7 @@ target = 0
 
 [[pops.lines]]
 process = "metalworker labor"
-target = 4
+target = 20
 inputs = ["metalworking"]
 
 [[pops]]
@@ -413,7 +413,7 @@ target = 0
 
 [[pops.lines]]
 process = "smith labor"
-target = 4
+target = 20
 inputs = ["smithing"]
 
 [[pops]]
