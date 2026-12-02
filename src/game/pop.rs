@@ -1530,8 +1530,9 @@ impl Pop {
     /// stores infinity. The time row's `consumed` is copied to
     /// [`Self::time_consumed`] before the counters clear. A day with no
     /// time row stores 0. Each row's `day_used` takes the day's
-    /// `consumed`, `spent` and `worn`. Its `use_trend` moves `weight` of the
-    /// way toward that plus `sold`, and its `rot_trend` toward `lost` less
+    /// `consumed`, `spent` and `worn` past what subsistence made of it, see
+    /// [`PopPRow::day_used`]. Its `use_trend` moves `weight` of the way
+    /// toward the whole use plus `sold`, and its `rot_trend` toward `lost` less
     /// `worn`, see [`PopPRow::realized_share`]. The first day with a sale,
     /// a use or rot sets each, and a row without one yet starts neither. Then
     /// `produced`, `consumed`, `spent`, `lost`, `worn`, `reserved`, `fresh`,
@@ -1551,8 +1552,10 @@ impl Pop {
         // Planning runs after this clear, so the time it needs has to outlive the row.
         self.time_consumed = self.property.get(&TIME).map(|row| row.consumed).unwrap_or(0.0);
         for row in self.property.values_mut() {
-            row.day_used = row.consumed + row.spent + row.worn;
-            let realized = row.sold + row.day_used;
+            let used = row.consumed + row.spent + row.worn;
+            // Subsistence makes for use, so its units are the first a pop uses.
+            row.day_used = (used - row.subsisted).max(0.0);
+            let realized = row.sold + used;
             let rotted = (row.lost - row.worn).max(0.0);
             // A good that has only sat in stock has nothing to average yet.
             if realized > 0.0 || rotted > 0.0 || row.use_trend.is_some() {
@@ -8316,11 +8319,13 @@ mod record_keeping_should {
         let mut pop = Pop::new(1);
         let mut row = PopPRow::new(4.0).with_sold(1.0).with_consumed(2.0).with_spent(1.0).with_lost(1.5);
         row.worn = 0.5;
+        row.subsisted = 1.0;
         pop.property.insert(1, row);
         pop.property.insert(2, PopPRow::new(5.0));
         pop.record_keeping(0.2);
         let row = pop.property[&1];
-        assert_eq!(row.day_used, 3.5);
+        // The unit subsistence made is the first used, so a line is credited 2.5.
+        assert_eq!(row.day_used, 2.5);
         assert_eq!(row.worn, 0.0);
         assert_eq!(row.use_trend, Some(4.5));
         assert_eq!(row.rot_trend, Some(1.0));

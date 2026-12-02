@@ -68,8 +68,10 @@ pub struct PopPRow {
     pub worn: f64,
 
     // Realized values
-    /// Units put to this pop's own use on the last day: `consumed`, `spent`
-    /// and `worn`.
+    /// Units put to this pop's own use on the last day, `consumed`, `spent`
+    /// and `worn`, past the units subsistence made that day. Subsistence
+    /// makes for use, so its units are the first used, and what is left is
+    /// the use a job line's output covered.
     ///
     /// [`crate::game::pop::Pop::record_keeping`] writes it before the day's
     /// counters clear, so planning can read the day. A good used at home
