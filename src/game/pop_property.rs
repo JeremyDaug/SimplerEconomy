@@ -68,16 +68,8 @@ pub struct PopPRow {
     pub worn: f64,
 
     // Realized values
-    /// Units put to this pop's own use on the last day, `consumed`, `spent`
-    /// and `worn`, past the units subsistence made that day. Subsistence
-    /// makes for use, so its units are the first used, and what is left is
-    /// the use a job line's output covered.
-    ///
-    /// [`crate::game::pop::Pop::record_keeping`] writes it before the day's
-    /// counters clear, so planning can read the day. A good used at home
-    /// counts as sold, see [`crate::game::pop::Pop::realized_units`].
-    pub day_used: f64,
-    /// Average units a day sold or put to use, see [`Self::day_used`].
+    /// Average units a day sold or put to use: `consumed`, `spent` and
+    /// `worn`.
     ///
     /// `None` until [`crate::game::pop::Pop::record_keeping`] records a
     /// day.
@@ -193,7 +185,6 @@ impl PopPRow {
         self.used += other.used;
         self.subsisted += other.subsisted;
         self.worn += other.worn;
-        self.day_used += other.day_used;
         self.use_trend = add_trends(self.use_trend, other.use_trend);
         self.rot_trend = add_trends(self.rot_trend, other.rot_trend);
     }

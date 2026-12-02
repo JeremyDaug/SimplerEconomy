@@ -2131,14 +2131,10 @@ mod labor_market_should {
         // traded five days in a row and pays more than baking and
         // subsistence, a tenth of a baker pop splits off to work and keeps
         // baking beside it. Splits from both bakers run the same two lines,
-        // so they merge into one pop. The bakers want no bread, so what they
-        // bake neither sells nor is used, and their craft goes idle. After 30
+        // so they merge into one pop. The bakers' craft is idle, so after 30
         // days it is dying: that pop drops it and merges into pop 4, which
         // runs only the work line.
         let mut state = labor_market(1);
-        for id in [2, 3] {
-            state.actors.pop_mut(id).desires[0].clear();
-        }
         state.factuals.config.pop.labor_trade_days = 5;
         state.factuals.config.pop.labor_trade_min_days = 5;
         let people: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
@@ -2171,37 +2167,6 @@ mod labor_market_should {
         assert!(state.actors.pop(4).demographics.household.count > 10.0);
         let after: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
         assert!(after > 0.5 * people);
-    }
-
-    #[test]
-    fn keep_a_craft_whose_bread_its_bakers_eat() {
-        // The same split as above, but the bakers eat what they bake. Bread
-        // used at home counts as sold, so the craft keeps running and none
-        // is dropped.
-        let mut state = labor_market(1);
-        state.factuals.config.pop.labor_trade_days = 5;
-        state.factuals.config.pop.labor_trade_min_days = 5;
-        run(&mut state, 150);
-        assert!(!state.market.labor_splits.is_empty());
-        assert!(state.market.craft_drops.is_empty());
-    }
-
-    #[test]
-    fn book_bread_eaten_at_home_up_to_what_the_line_made() {
-        let mut state = labor_market(1);
-        add_pop(&mut state, 5, [JobLine::new(BAKE, Some(2.0), Vec::new()), JobLine::new(WORK, Some(1.0), Vec::new())]);
-        let price = state.market.price(BREAD);
-        let pop = state.actors.pop_mut(5);
-        pop.job.lines[0].completed = 2.0;
-        let mut row = PopPRow::new(0.0).with_sold(1.0);
-        row.day_used = 5.0;
-        pop.property.insert(BREAD, row);
-        // One loaf sold and two of the five eaten were baked here.
-        let (revenue, _) = state.actors.pop(5).craft_day_books(0, &state.factuals, Some(&state.market));
-        assert!((revenue - 3.0 * price).abs() < 1e-9, "{revenue}");
-        state.actors.pop_mut(5).property.get_mut(&BREAD).unwrap().day_used = 0.5;
-        let (revenue, _) = state.actors.pop(5).craft_day_books(0, &state.factuals, Some(&state.market));
-        assert!((revenue - 1.5 * price).abs() < 1e-9, "{revenue}");
     }
 
     #[test]

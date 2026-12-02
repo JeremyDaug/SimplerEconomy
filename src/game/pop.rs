@@ -1529,10 +1529,9 @@ impl Pop {
     /// Satisfaction is the sum across every desire. A pop with no desires
     /// stores infinity. The time row's `consumed` is copied to
     /// [`Self::time_consumed`] before the counters clear. A day with no
-    /// time row stores 0. Each row's `day_used` takes the day's
-    /// `consumed`, `spent` and `worn` past what subsistence made of it, see
-    /// [`PopPRow::day_used`]. Its `use_trend` moves `weight` of the way
-    /// toward the whole use plus `sold`, and its `rot_trend` toward `lost` less
+    /// time row stores 0. Each row's `use_trend` moves `weight` of the way
+    /// toward the day's `sold`, `consumed`, `spent` and `worn`, and its
+    /// `rot_trend` toward `lost` less
     /// `worn`, see [`PopPRow::realized_share`]. The first day with a sale,
     /// a use or rot sets each, and a row without one yet starts neither. Then
     /// `produced`, `consumed`, `spent`, `lost`, `worn`, `reserved`, `fresh`,
@@ -1552,10 +1551,7 @@ impl Pop {
         // Planning runs after this clear, so the time it needs has to outlive the row.
         self.time_consumed = self.property.get(&TIME).map(|row| row.consumed).unwrap_or(0.0);
         for row in self.property.values_mut() {
-            let used = row.consumed + row.spent + row.worn;
-            // Subsistence makes for use, so its units are the first a pop uses.
-            row.day_used = (used - row.subsisted).max(0.0);
-            let realized = row.sold + used;
+            let realized = row.sold + row.consumed + row.spent + row.worn;
             let rotted = (row.lost - row.worn).max(0.0);
             // A good that has only sat in stock has nothing to average yet.
             if realized > 0.0 || rotted > 0.0 || row.use_trend.is_some() {
@@ -2141,9 +2137,7 @@ impl Pop {
     /// `pop.plan_max_steps`; an increase takes only the steps the grant
     /// still has. Zero holds that step. A line never takes a fraction of a
     /// step. Then each line's sales window, see [`judge_craft`], can
-    /// override that answer, for crafts and labor alike. A line's sales are
-    /// its [`Self::realized_units`], so what the pop used of its own output
-    /// counts as sold. A line that makes money counts what it made as sold. A window that sold too little cuts the line
+    /// override that answer, for crafts and labor alike. A line that makes money counts what it made as sold. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
     /// barred it. The freed time goes to subsistence. A cut can take a line
@@ -2227,11 +2221,9 @@ impl Pop {
             let output = process.outputs.first();
             // What the runs made, with any optional inputs' extra output.
             let made = self.line_made[index];
-            // A good used at home counts as sold.
-            let mut sold = output.map_or(0.0, |output| self.realized_units(output.good, made));
-            let held = output
+            let (mut sold, held) = output
                 .and_then(|output| self.property.get(&output.good))
-                .map_or(0.0, |row| row.quantity);
+                .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
             // Currency is not sold. Making it is the income.
             if output.is_some_and(|output| is_currency(market, factuals, output.good)) {
                 sold = made;
@@ -2420,13 +2412,10 @@ impl Pop {
     ///
     /// `index` is the line in [`Self::job`], `factuals` supplies its
     /// process, and `market` prices the goods, every good at 1 without one.
-    /// The revenue is the line's first output sold or used at home that
-    /// day, its [`Self::realized_units`], times its price; for a currency of
-    /// `market`, see [`Market::is_currency`], the units made count as sold.
-    /// The cost is the market value of the required inputs the runs it
-    /// finished spent, see [`spent_input_value`]. Units left unsold in stock
-    /// earn nothing until they sell or are used, and units that rot never
-    /// do, so their inputs stay a loss. A line with an unknown process has
+    /// The revenue is the units of the line's first output sold that day
+    /// times its price; for a currency of `market`, see [`Market::is_currency`], the units made count as sold. The cost
+    /// is the market value of the required inputs the runs it finished
+    /// spent, see [`spent_input_value`]. A line with an unknown process has
     /// neither. Returns `(revenue, cost)`.
     pub fn craft_day_books(&self, index: usize, factuals: &Factuals, market: Option<&Market>) -> (f64, f64) {
         let line = &self.job.lines[index];
@@ -2434,32 +2423,15 @@ impl Pop {
             return (0.0, 0.0);
         };
         let revenue = process.outputs.first().map_or(0.0, |output| {
-            let made = line.completed * output.amount;
             let sold = if is_currency(market, factuals, output.good) {
-                made
+                line.completed * output.amount
             } else {
-                self.realized_units(output.good, made)
+                self.property.get(&output.good).map_or(0.0, |row| row.sold)
             };
             sold * market_price(market, output.good)
         });
         let cost = spent_input_value(process, market, line.completed);
         (revenue, cost)
-    }
-
-    /// # Realized Units
-    ///
-    /// Units of `good` that earned their value on the last day.
-    ///
-    /// A unit used at home is a sale made without the market: the good's
-    /// `sold` plus its [`PopPRow::day_used`], with the use counted up to
-    /// `made`, the units the line made that day, so goods the pop bought
-    /// and used are not its line's income. A good with no row has none.
-    /// Returns those units.
-    pub fn realized_units(&self, good: usize, made: f64) -> f64 {
-        debug_assert!(made.is_finite());
-        self.property
-            .get(&good)
-            .map_or(0.0, |row| row.sold + row.day_used.min(made.max(0.0)))
     }
 
     /// # Realized Price
@@ -8315,17 +8287,14 @@ mod record_keeping_should {
     }
 
     #[test]
-    fn keep_the_day_use_and_average_what_sells_is_used_and_rots() {
+    fn average_what_sells_is_used_and_rots() {
         let mut pop = Pop::new(1);
         let mut row = PopPRow::new(4.0).with_sold(1.0).with_consumed(2.0).with_spent(1.0).with_lost(1.5);
         row.worn = 0.5;
-        row.subsisted = 1.0;
         pop.property.insert(1, row);
         pop.property.insert(2, PopPRow::new(5.0));
         pop.record_keeping(0.2);
         let row = pop.property[&1];
-        // The unit subsistence made is the first used, so a line is credited 2.5.
-        assert_eq!(row.day_used, 2.5);
         assert_eq!(row.worn, 0.0);
         assert_eq!(row.use_trend, Some(4.5));
         assert_eq!(row.rot_trend, Some(1.0));
@@ -8334,7 +8303,6 @@ mod record_keeping_should {
         pop.clear_sold();
         pop.record_keeping(0.2);
         let row = pop.property[&1];
-        assert_eq!(row.day_used, 0.0);
         assert!((row.use_trend.unwrap() - 3.6).abs() < 1e-12);
         assert!((row.realized_share() - 4.5 / 5.5).abs() < 1e-12);
         // Stock that has never left starts no averages and counts in full.
