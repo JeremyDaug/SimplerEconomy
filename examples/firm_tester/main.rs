@@ -526,11 +526,11 @@ fn print_foundings(state: &PlayState, seen: &mut usize) {
 
 /// # Print Splits
 ///
-/// Prints each labor split since the last call.
+/// Prints each labor or craft split since the last call.
 ///
 /// `seen` is how many of [`Market::labor_splits`] were printed before.
 /// Each newer one prints its turn, the pop it left, the new pop, its
-/// households, its labor, and the pop it merged into, and `seen` moves
+/// households, its process, and the pop it merged into, and `seen` moves
 /// past them.
 fn print_splits(state: &PlayState, seen: &mut usize) {
     for row in &state.market.labor_splits[*seen..] {
@@ -546,18 +546,16 @@ fn print_splits(state: &PlayState, seen: &mut usize) {
 
 /// # Print Drops
 ///
-/// Prints each dying craft dropped since the last call.
+/// Prints each dying craft cut to nothing since the last call.
 ///
 /// `seen` is how many of [`Market::craft_drops`] were printed before.
-/// Each newer one prints its turn, the pop, the craft it dropped, its
-/// labor, why the craft was dying, and the pop it merged into, and `seen`
-/// moves past them.
+/// Each newer one prints its turn, the pop, the craft it cut, its labor,
+/// and why the craft was dying, and `seen` moves past them.
 fn print_drops(state: &PlayState, seen: &mut usize) {
     let name = |id: usize| state.factuals.get_process(id).map_or("?", |process| process.name.as_str());
     for row in &state.market.craft_drops[*seen..] {
-        let merged = row.merged_into.map_or("its own pop".to_string(), |pop| format!("pop {pop}"));
         println!(
-            "drop: turn {} pop {} dropped {} beside {} ({:?}), now {merged}",
+            "drop: turn {} pop {} cut {} beside {} ({:?})",
             row.turn, row.pop, name(row.craft), name(row.labor), row.cause
         );
     }
