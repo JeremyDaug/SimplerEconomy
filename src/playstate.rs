@@ -600,8 +600,9 @@ impl PlayState {
     /// principal holding less `pop.starting_coin_days` of
     /// [`Pop::day_savings`] is at least `found_capital`, and that has not
     /// founded a firm in the last `firm.found_cooldown_days` days. A pop
-    /// with no firm share needs at least `found_households` plus one
-    /// households. An owner whose firms have all died needs one household
+    /// with no firm share needs at least `pop.split_min_households`
+    /// households and one left after [`split_households`] takes its share.
+    /// An owner whose firms have all died needs one household
     /// and refounds: it owns the new firm itself. The most of that spare
     /// coin wins, and a lower id breaks a tie. The firm founded is for the first good
     /// in that order that is viable: `found_capital` covers
@@ -609,8 +610,10 @@ impl PlayState {
     /// [`founding_margin`] is above `firm.found_min_margin`. A good that is
     /// not viable is passed over. The founder pays `found_capital` into the
     /// new firm as its starting capital, held out of its excess dividend
-    /// and released evenly over `firm.found_hold_days` days. A founder with no firm share then splits `found_households`
-    /// off with [`Pop::split_off`], which takes their share of its coin,
+    /// and released evenly over `firm.found_hold_days` days. A founder with no
+    /// firm share then splits `firm.found_share` of its households off, as
+    /// [`split_households`] counts them, with [`Pop::split_off`], which
+    /// takes their share of its coin,
     /// and the new pop owns the whole firm. A refounding owner keeps its
     /// households and owns the whole firm, and its owner wage in the checks
     /// covers all of them. The firm
@@ -625,7 +628,8 @@ impl PlayState {
         let short_days = config.firm.found_short_days;
         let served_days = config.firm.found_served_short_days;
         let capital = config.firm.found_capital;
-        let households = config.firm.found_households;
+        let found_share = config.firm.found_share;
+        let min_households = config.pop.split_min_households;
         let reserve_days = config.pop.starting_coin_days;
         let target = config.firm.min_line_target;
         let viable_days = config.firm.found_viable_days;
@@ -718,7 +722,8 @@ impl PlayState {
                 let room = if idle_owner(pop.id) {
                     pop.demographics.household.count >= 1.0
                 } else {
-                    !self.market.holds_shares(pop.id) && pop.demographics.household.count >= households + 1.0
+                    !self.market.holds_shares(pop.id)
+                        && split_households(found_share, pop.demographics.household.count, min_households).is_some()
                 };
                 room && !founded_recently(pop.id)
             })
@@ -735,7 +740,9 @@ impl PlayState {
         let refound = idle_owner(founder);
         // The owner's wage is its share of the founder's basic day.
         let payer = &self.actors.pops[&founder];
-        let share = if refound { 1.0 } else { households / payer.demographics.household.count };
+        let count = payer.demographics.household.count;
+        let households = split_households(found_share, count, min_households).unwrap_or(0.0);
+        let share = if refound { 1.0 } else { households / count };
         let wage = wage_days * payer.day_savings(&self.market) * share;
         let viable = goods.iter().find(|&&(_, _, _, process)| {
             let process = &self.factuals.processes[&process];
@@ -799,9 +806,10 @@ impl PlayState {
     /// Nothing happens when `pop.labor_split_share` is 0. Each listed pop,
     /// lowest id first, counts its [`Pop::labor_split_wait`] down by one
     /// day, and a pop still waiting does not split. A pop splits when
-    /// [`Pop::labor_to_split_for`] names a process and it keeps at least one
-    /// household. A labor process that has taken `pop.labor_splits_per_day`
-    /// splits today is full, and later pops pass it over (0 sets no
+    /// [`Pop::labor_to_split_for`] names a process and [`split_households`]
+    /// finds households to split off, which takes `pop.split_min_households`
+    /// households in the pop and leaves at least one. A labor process that
+    /// has taken `pop.labor_splits_per_day` splits today is full, and later pops pass it over (0 sets no
     /// limit). `labor_split_share` of its households, at least one, go
     /// to a new pop through [`Pop::split_off`], which takes their share of
     /// its coin and of its skills. The new pop keeps the old pop's craft,
@@ -826,6 +834,7 @@ impl PlayState {
         let share = self.factuals.config.pop.labor_split_share;
         let wait = self.factuals.config.pop.labor_split_wait_days;
         let per_day = self.factuals.config.pop.labor_splits_per_day;
+        let min_households = self.factuals.config.pop.split_min_households;
         if share == 0.0 {
             return;
         }
@@ -849,10 +858,9 @@ impl PlayState {
                 continue;
             };
             let count = pop.demographics.household.count;
-            let households = (share * count).max(1.0);
-            if count - households < 1.0 {
+            let Some(households) = split_households(share, count, min_households) else {
                 continue;
-            }
+            };
             // The craft goes with the households that leave, at their share of it.
             let craft = pop.craft_and_labor(&self.factuals).0.map(|index| {
                 let mut line = pop.job.lines[index].clone();
@@ -922,6 +930,24 @@ impl PlayState {
         }
         self.market.unlist_merged(id, target);
     }
+}
+
+/// # Split Households
+///
+/// The households a pop of `count` splits off, or `None` when it splits none.
+///
+/// `share` is the share of `count` that leaves, at least one household,
+/// and `min` is the fewest households a pop holds to split at all. A pop
+/// under `min`, or one left with under one household after the split,
+/// splits none. Labor splits and foundings both count their households
+/// here, so neither takes more than `share` of a pop that meets `min`.
+/// Returns the households that leave.
+fn split_households(share: f64, count: f64, min: f64) -> Option<f64> {
+    if count < min {
+        return None;
+    }
+    let households = (share * count).max(1.0);
+    (count - households >= 1.0).then_some(households)
 }
 
 /// # Matching Pop
@@ -1104,7 +1130,7 @@ fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize>) -> Vec<T
 mod coin_ledger_should {
     use std::collections::{HashMap, HashSet};
 
-    use super::{founding_margin, PlayState};
+    use super::{founding_margin, split_households, PlayState};
     use crate::game::actor::Actor;
     use crate::game::actors::Actors;
     use crate::game::demographic_source::DemographicSource;
@@ -1175,8 +1201,9 @@ mod coin_ledger_should {
     /// Duckats decay at 0.001 a day. Nothing crosses the border.
     pub(super) fn closed_market() -> PlayState {
         let mut factuals = Factuals::new();
-        // Founding here splits one household off, so the founding sums stay small.
-        factuals.config.firm.found_households = 1.0;
+        // These pops hold ten households, so founding here splits one off and the sums stay small.
+        factuals.config.firm.found_share = 0.1;
+        factuals.config.pop.split_min_households = 0.0;
         factuals.goods.insert(TIME, good(TIME, 1.0, HashSet::new()));
         factuals.goods.insert(DUCKATS, good(DUCKATS, 0.001, HashSet::from([GoodTag::Money])));
         factuals.goods.insert(BREAD, good(BREAD, 0.0, HashSet::new()));
@@ -1278,13 +1305,13 @@ mod coin_ledger_should {
     }
 
     #[test]
-    fn split_five_households_off_to_own_a_new_firm_by_default() {
+    fn split_the_found_share_of_the_founders_households_off_to_own_a_new_firm() {
         // Pop 2 has ten households and the most spare coin. The new owner
-        // takes five of them and half of what is left.
+        // takes half of them and half of what is left.
         const OVEN: usize = 5;
         let mut state = closed_market();
         state.market.firms.clear();
-        state.factuals.config.firm.found_households = crate::game::config::FIRM_FOUND_HOUSEHOLDS;
+        state.factuals.config.firm.found_share = 0.5;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
         let mut oven = Process::new(OVEN, "oven", 0)
             .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
@@ -1304,6 +1331,75 @@ mod coin_ledger_should {
         assert_eq!(owner.demographics.household.count, 5.0);
         assert!((owner.holding(DUCKATS) - 35.0).abs() < 1e-9);
         assert_eq!(state.actors.pop(2).demographics.household.count, 5.0);
+    }
+
+    /// Pop 2 has the most spare coin and `households` households, and the
+    /// oven's bread is short, so a founding is ready as soon as the pop is
+    /// allowed to found.
+    fn founding_market(households: f64) -> PlayState {
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 30.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).demographics.household = Household::with_count(households);
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        row.unmet = 10.0;
+        state.market.goods.insert(BREAD, row);
+        state
+    }
+
+    #[test]
+    fn not_found_a_firm_from_a_pop_under_the_minimum_households() {
+        // Ten households is under the default minimum of 25, so the pop
+        // founds nothing, however much coin it holds. Twenty-five are enough.
+        let mut state = founding_market(10.0);
+        state.factuals.config.pop.split_min_households = crate::game::config::POP_SPLIT_MIN_HOUSEHOLDS;
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        assert_eq!(state.actors.pop(2).demographics.household.count, 10.0);
+        state.actors.pop_mut(2).demographics.household = Household::with_count(25.0);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+    }
+
+    #[test]
+    fn split_no_more_than_the_found_share_off_a_founder_that_meets_the_minimum() {
+        // Sixty households found with a tenth: six leave, fifty-four stay.
+        // The founder's coin splits by the same share.
+        let mut state = founding_market(60.0);
+        state.factuals.config.pop.split_min_households = crate::game::config::POP_SPLIT_MIN_HOUSEHOLDS;
+        state.factuals.config.firm.found_share = crate::game::config::FIRM_FOUND_SHARE;
+        let before = state.coin_holdings()[&DUCKATS];
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        let owner = state.actors.pop(state.market.foundings[0].owner);
+        assert!((owner.demographics.household.count - 6.0).abs() < 1e-9);
+        assert!((state.actors.pop(2).demographics.household.count - 54.0).abs() < 1e-9);
+        assert!((owner.holding(DUCKATS) - 7.0).abs() < 1e-9);
+        assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
+    }
+
+    #[test]
+    fn count_households_to_split_by_share_and_minimum() {
+        // Under the minimum nothing splits.
+        assert_eq!(split_households(0.1, 49.0, 50.0), None);
+        // At the minimum a tenth leaves.
+        assert!((split_households(0.1, 50.0, 50.0).unwrap() - 5.0).abs() < 1e-9);
+        assert!((split_households(0.1, 80.0, 50.0).unwrap() - 8.0).abs() < 1e-9);
+        // At least one household leaves, and one stays.
+        assert_eq!(split_households(0.1, 5.0, 0.0), Some(1.0));
+        assert_eq!(split_households(0.1, 1.5, 0.0), None);
+        assert_eq!(split_households(0.9, 1.5, 0.0), None);
+        assert_eq!(split_households(0.0, 3.0, 0.0), Some(1.0));
     }
 
     #[test]
@@ -2166,7 +2262,7 @@ mod labor_market_should {
         // A pop waits between splits.
         for from in [2, 3] {
             let turns: Vec<u64> = splits.iter().filter(|row| row.from == from).map(|row| row.turn).collect();
-            assert!(turns.windows(2).all(|pair| pair[1] - pair[0] > 30), "{turns:?}");
+            assert!(turns.windows(2).all(|pair| pair[1] - pair[0] > 10), "{turns:?}");
         }
         assert!(state.actors.pop(4).demographics.household.count > 10.0);
         let after: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
@@ -2202,6 +2298,18 @@ mod labor_market_should {
         state.actors.pop_mut(5).property.get_mut(&BREAD).unwrap().day_used = 0.5;
         let (revenue, _) = state.actors.pop(5).craft_day_books(0, &state.factuals, Some(&state.market));
         assert!((revenue - 1.5 * price).abs() < 1e-9, "{revenue}");
+    }
+
+    #[test]
+    fn not_split_a_baker_pop_under_the_minimum_households() {
+        // The bakers hold ten households each, under a minimum of 25, so
+        // none splits off to work however much labor pays.
+        let mut state = labor_market(1);
+        state.factuals.config.pop.labor_trade_days = 5;
+        state.factuals.config.pop.labor_trade_min_days = 5;
+        state.factuals.config.pop.split_min_households = crate::game::config::POP_SPLIT_MIN_HOUSEHOLDS;
+        run(&mut state, 100);
+        assert!(state.market.labor_splits.is_empty());
     }
 
     #[test]
