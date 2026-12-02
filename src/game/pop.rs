@@ -32,6 +32,12 @@ use crate::game::{
     job::{Job, JobLine},
 };
 
+/// Satisfaction a level may fall short by and still count as met.
+///
+/// [`Pop::tier_is_met`] and [`Pop::is_level_met`] both use it, so the
+/// morning reserve and the night's eating agree on when a tier is covered.
+const LEVEL_TOLERANCE: f64 = 1e-9;
+
 pub use crate::game::effects::PopEffect;
 pub use crate::game::pop_property::{DemoRow, PopPRow, PopRecords};
 
@@ -950,7 +956,7 @@ impl Pop {
     /// `level` starts at 1. `gained` is the satisfaction reserved on each
     /// desire this call, in stored order. A missing or empty tier is met.
     /// The level's goal is the desire's amount. Satisfaction past the
-    /// earlier levels counts, plus `gained`. Coverage within `1e-9` counts.
+    /// earlier levels counts, plus `gained`. Coverage within [`LEVEL_TOLERANCE`] counts.
     fn tier_is_met(&self, tier: usize, level: f64, gained: &[f64]) -> bool {
         let Some(desires) = self.desires.get(tier) else {
             return true;
@@ -958,7 +964,7 @@ impl Pop {
         desires.iter().enumerate().all(|(index, desire)| {
             debug_assert!(desire.amount.is_finite() && desire.amount > 0.0);
             let added = gained.get(index).copied().unwrap_or(0.0);
-            self.open_credit(tier, index, level) + added + 1e-9 >= desire.amount
+            self.open_credit(tier, index, level) + added + LEVEL_TOLERANCE >= desire.amount
         })
     }
 
@@ -1029,9 +1035,10 @@ impl Pop {
     ///
     /// Each savings amount is added to that good's quantity. It is not
     /// marked fresh and not marked produced. Savings is cleared, and
-    /// [`Self::effective_savings`] is set to 0. The morning desire hold
-    /// is cleared. Every property row's `reserved` is cleared. The coins
-    /// are back in property for decay.
+    /// [`Self::effective_savings`] is set to 0. Every property row's
+    /// `reserved` is cleared. The coins are back in property for decay. The
+    /// desire hold and cover stay, since eating reads them later the same
+    /// day, and [`Self::consume_at`] clears them.
     pub fn release_holds(&mut self) {
         let saved = std::mem::take(&mut self.savings);
         for (good, amount) in saved {
@@ -1041,8 +1048,6 @@ impl Pop {
             }
         }
         self.effective_savings = 0.0;
-        self.desire_hold.clear();
-        self.desire_cover.clear();
         for row in self.property.values_mut() {
             row.reserved = 0.0;
         }
@@ -1412,9 +1417,13 @@ impl Pop {
     ///
     /// Each desire eats the share of each good that shopping aimed at, see
     /// [`Self::fill_tier`], so the prices that set what a pop bought set what
-    /// it eats. A missing market prices every good at 1.
+    /// it eats. A missing market prices every good at 1. The desire hold and
+    /// cover the day's shop stored are cleared once the pop has eaten, so
+    /// the next morning starts without them.
     pub fn consume_at(&mut self, factuals: &Factuals, market: Option<&Market>) {
         self.fill_tiers(factuals, DesireFill::Take, market);
+        self.desire_hold.clear();
+        self.desire_cover.clear();
         self.record_desire_effects();
         if let Some(row) = factuals.land_use().and_then(|land| self.property.get_mut(&land)) {
             let rented = row.quantity;
@@ -1469,7 +1478,9 @@ impl Pop {
     /// Whether every desire in `tier` covers this level.
     ///
     /// `level` starts at 1. A missing or empty tier is met. Satisfaction
-    /// must reach the desire's amount times `level`.
+    /// must reach the desire's amount times `level`, within
+    /// [`LEVEL_TOLERANCE`], so a level short by rounding dust still lets the
+    /// next tier be eaten.
     fn is_level_met(&self, tier: usize, level: f64) -> bool {
         let Some(desires) = self.desires.get(tier) else {
             return true;
@@ -1477,7 +1488,7 @@ impl Pop {
         desires.iter().all(|desire| {
             debug_assert!(desire.amount.is_finite() && desire.amount > 0.0);
             debug_assert!(desire.satisfaction.is_finite() && desire.satisfaction >= 0.0);
-            desire.satisfaction >= desire.amount * level
+            desire.satisfaction + LEVEL_TOLERANCE >= desire.amount * level
         })
     }
 
@@ -7759,6 +7770,46 @@ mod consume_should {
     }
 
     #[test]
+    fn the_cover_survives_release_holds_until_the_pop_has_eaten() {
+        // The day runs reserve, shop, release holds, then eating. The cover the shop stored
+        // must still be there at night, so basic does not eat the bread common was bought.
+        let market = priced([3.0, 2.0, 9.0]);
+        let factuals = world(vec![plain(1), plain(2), plain(3)]);
+        let mut pop = bread_and_beer_pop(12.0, 9.0, 2.0);
+        pop.add_cover(0, 0, 1.0, 0, 12.0);
+        pop.add_cover(1, 0, 1.0, 0, 9.0);
+        pop.add_cover(1, 0, 1.0, 1, 3.0);
+        pop.release_holds();
+        near(pop.cover_slot(0, 0, 1.0, 0), 12.0);
+        near(pop.cover_slot(1, 0, 1.0, 0), 9.0);
+        pop.consume_at(&factuals, Some(&market));
+        near(row(&pop, 1).consumed, 12.0);
+        near(row(&pop, 2).consumed, 9.0);
+        near(row(&pop, 3).consumed, 2.0);
+        near(pop.desires[1][0].satisfaction, 12.0);
+        // Eating clears the cover, so the next morning starts without it.
+        near(pop.cover_slot(0, 0, 1.0, 0), 0.0);
+        near(pop.cover_slot(1, 0, 1.0, 0), 0.0);
+        near(pop.desire_hold_at(1, 0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_level_short_by_rounding_dust_lets_the_next_tier_be_eaten() {
+        // Basic sits 1e-14 under its amount, which is met within the tolerance the reserve
+        // uses. Common is eaten instead of being gated out.
+        let mut pop = Pop::new(1);
+        let mut basic = desire(3.0, vec![target(1, 1.0)]);
+        basic.tier = 0;
+        basic.satisfaction = 3.0 - 1e-14;
+        pop.desires[0].push(basic);
+        pop.desires[1].push(desire(5.0, vec![target(2, 1.0)]));
+        pop.property.insert(2, PopPRow::new(5.0));
+        pop.consume(&world(vec![plain(1), plain(2)]));
+        near(pop.desires[1][0].satisfaction, 5.0);
+        near(row(&pop, 2).consumed, 5.0);
+    }
+
+    #[test]
     fn a_reserve_stores_the_cover_each_good_was_held_for() {
         let market = priced([3.0, 2.0, 9.0]);
         let factuals = world(vec![plain(1), plain(2), plain(3)]);
@@ -11034,6 +11085,7 @@ mod buy_should {
         pop.savings.insert(GRAIN, 5.0);
         pop.effective_savings = 5.0;
         pop.desire_hold = vec![vec![vec![4.0]]];
+        pop.add_cover(0, 0, 1.0, 0, 4.0);
         pop.release_holds();
         near(qty(&pop, GRAIN), 9.0);
         near(pop.property[&GRAIN].fresh, 1.0);
@@ -11043,7 +11095,9 @@ mod buy_should {
         near(pop.property[&BREAD].produced, 2.0);
         near(pop.effective_savings, 0.0);
         assert!(pop.savings().is_empty());
-        assert!(pop.desire_hold.is_empty());
+        // The desire hold and cover wait for eating.
+        near(pop.desire_hold_at(0, 0, 1.0), 4.0);
+        near(pop.cover_slot(0, 0, 1.0, 0), 4.0);
     }
 
     fn transport_time(factuals: &mut Factuals) {
