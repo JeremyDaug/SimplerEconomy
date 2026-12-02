@@ -1734,6 +1734,45 @@ mod orders_should {
         near(firms[0].property[&OUTPUT].fresh, 8.0);
     }
 
+    #[test]
+    fn a_firm_bids_only_what_its_coins_pay_for() {
+        // The firm asks for two runs and the pad, three of the input at one
+        // grain each, but holds one grain. Its bid is the one it can pay.
+        const INPUT: usize = 4;
+        const OUTPUT: usize = 5;
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(GRAIN, plain(GRAIN));
+        factuals.goods.insert(INPUT, plain(INPUT));
+        factuals.goods.insert(OUTPUT, plain(OUTPUT));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(INPUT, 1.0, true, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(OUTPUT, 4.0, true)),
+        );
+        let mut market = Market::new(1);
+        market.currencies.push(GRAIN);
+        let mut seller = Pop::new(2);
+        seller.property.insert(INPUT, PopPRow::new(5.0));
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(1.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(2.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        let mut pops = [seller];
+        let mut firms = [firm];
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        near(market.goods[&INPUT].sought, 1.0);
+        near(market.goods[&INPUT].volume, 1.0);
+        near(firms[0].property[&INPUT].quantity, 1.0);
+        assert_eq!(market.goods[&INPUT].short_days, 0);
+    }
+
     /// # Haul Market
     ///
     /// A firm that needs 20 of a cheap, heavy input bought on the coin grid.
