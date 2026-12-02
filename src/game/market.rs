@@ -1934,10 +1934,10 @@ mod orders_should {
         market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
         near(market.goods[&BREAD].offered, 1.0);
 
-        // Under one loaf held offers nothing.
+        // Under one loaf held offers what is held.
         firms[0].property.get_mut(&BREAD).unwrap().quantity = 0.6;
         market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
-        near(market.goods.get(&BREAD).map_or(0.0, |row| row.offered), 0.0);
+        near(market.goods.get(&BREAD).map_or(0.0, |row| row.offered), 0.6);
     }
 
     #[test]

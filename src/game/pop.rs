@@ -3469,12 +3469,12 @@ fn take_for_firm(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Firm(firm.id);
-        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng) else {
+        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, price, ctx.rng) else {
             return Take { units: got, walk: Walk::Done };
         };
         let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
         let limit = (want - got).max(smallest_lot(price, step)).min(room);
-        let priced = match quote.meeting(limit) {
+        let priced = match quote.meeting(limit, room) {
             Meeting::Stop => return Take { units: got, walk: Walk::Done },
             Meeting::Halt(Halt::Transport) => {
                 let gap = if transport.is_some() { 0.0 } else { quote.haul_gap(limit) };
@@ -3491,7 +3491,8 @@ fn take_for_firm(
             }
             Meeting::Take(priced) => priced,
         };
-        if priced.units + 1e-12 < step {
+        // Only a seller's last fraction buys less than one step.
+        if priced.units + 1e-12 < step && (room - priced.units).abs() > 1e-9 {
             return Take { units: got, walk: Walk::Done };
         }
         pay_from_firm(firm, pops, ctx, seller, &priced.coins);
@@ -4492,12 +4493,12 @@ fn take_from_offers(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Pop(pops[buyer_at].id);
-        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng) else {
+        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, price, ctx.rng) else {
             return Take { units: got, walk: Walk::Done };
         };
         let quote = Quote { stock: &pops[buyer_at], market, factuals, good, price, step, below };
         let limit = (want - got).max(smallest_lot(price, step)).min(room);
-        let priced = match quote.meeting(limit) {
+        let priced = match quote.meeting(limit, room) {
             Meeting::Stop => return Take { units: got, walk: Walk::Done },
             Meeting::Halt(Halt::Transport) => {
                 let gap = if transport.is_some() { 0.0 } else { quote.haul_gap(limit) };
@@ -4514,7 +4515,8 @@ fn take_from_offers(
             }
             Meeting::Take(priced) => priced,
         };
-        if priced.units + 1e-12 < step {
+        // Only a seller's last fraction buys less than one step.
+        if priced.units + 1e-12 < step && (room - priced.units).abs() > 1e-9 {
             return Take { units: got, walk: Walk::Done };
         }
         pay_coins(pops, buyer_at, seller, ctx, &priced.coins);
@@ -4545,12 +4547,17 @@ fn take_from_offers(
 ///
 /// One seller of `good`, weighted by the units still offered.
 ///
-/// An offer of another good, the buyer's own offer, and an offer below one
-/// `step` are left out. The weight is the remaining amount. `rng` draws
-/// the roll. Returns the seller and the units of that offer on the grid,
-/// or nothing when no offer qualifies.
+/// An offer of another good and the buyer's own offer are left out. On a
+/// `step` of 1 or more, a whole good, the offer's room is all it has left,
+/// so its last fraction sells as one more unit, as long as that fraction's
+/// bill at `price` is at least one [`CURRENCY_STEP`]; otherwise the room
+/// is its whole units. An offer whose room is below one step is left out,
+/// unless that room is a whole good's last fraction. The weight is the
+/// remaining amount. `rng` draws the roll. Returns the seller
+/// and that room, or nothing when no offer qualifies.
 fn pick_seller(
-    offers: &[SellOffer], good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
+    offers: &[SellOffer], good: usize, buyer: Actor, step: f64, price: f64,
+    rng: &mut dyn RngCore,
 ) -> Option<(Actor, f64)> {
     let mut choices = Vec::new();
     let mut total = 0.0;
@@ -4558,8 +4565,11 @@ fn pick_seller(
         if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
             continue;
         }
-        let room = grid_down(offer.amount, step);
-        if room + 1e-12 < step {
+        let whole = grid_down(offer.amount, step);
+        let fraction = offer.amount - whole;
+        let billed = grid_down(fraction * price, CURRENCY_STEP) > 0.0;
+        let room = if step >= 1.0 && fraction > 1e-9 && billed { offer.amount } else { whole };
+        if room <= 1e-9 || (room + 1e-12 < step && room <= whole + 1e-12) {
             continue;
         }
         choices.push((offer.seller, offer.amount, room));
@@ -4598,8 +4608,10 @@ impl Quote<'_> {
     ///
     /// The most of the good one meeting can buy, up to `limit`.
     ///
-    /// `limit` is the bid still open and the seller's remaining offer, already
-    /// on the step. The purse caps that, least durable tender first. When the
+    /// `limit` is the bid still open and the seller's remaining offer. It
+    /// buys on the step, except that a limit equal to the seller's `rest`
+    /// takes that seller's last fraction as one more unit. The purse caps
+    /// that, least durable tender first. When the
     /// world has a transport good, the haul caps it further: one flat fee for
     /// the meeting plus bulk of the units and of the tender that pays for
     /// them. Buying transport itself costs only that flat fee, and the units
@@ -4609,22 +4621,34 @@ impl Quote<'_> {
     /// cannot pay is [`Halt::Purse`].
     /// A next step the haul cannot move is [`Halt::Transport`]. Returns that
     /// meeting.
-    fn meeting(&self, limit: f64) -> Meeting {
+    fn meeting(&self, limit: f64, rest: f64) -> Meeting {
         let step = self.step;
-        let room_cap = grid_down(limit, step);
-        if room_cap + 1e-12 < step {
+        // The seller's last fraction goes with its whole units.
+        let tail = (rest - limit).abs() <= 1e-9 && limit - grid_down(limit, step) > 1e-9;
+        let room_cap = if tail { limit } else { grid_down(limit, step) };
+        let least = if tail { room_cap.min(step) } else { step };
+        if room_cap <= 1e-12 || room_cap + 1e-12 < least {
             return Meeting::Stop;
         }
-        let afford = self.affordable();
-        if afford + 1e-12 < step {
+        let purse = purse_value(self.stock, self.market, self.factuals, self.good, self.below);
+        let afford = if tail && purse + 1e-9 >= grid_down(room_cap * self.price, CURRENCY_STEP) {
+            room_cap
+        } else {
+            self.affordable()
+        };
+        if afford + 1e-12 < least {
             let bill = grid_down(step * self.price, CURRENCY_STEP);
             if bill <= 0.0 {
                 return Meeting::Stop;
             }
             return Meeting::Halt(Halt::Purse);
         }
-        let cap = grid_down(room_cap.min(afford), step);
-        if cap + 1e-12 < step {
+        let cap = if tail && afford + 1e-12 >= room_cap {
+            room_cap
+        } else {
+            grid_down(room_cap.min(afford), step)
+        };
+        if cap <= 1e-12 || cap + 1e-12 < least {
             return Meeting::Stop;
         }
         if let Ok(priced) = self.priced(cap) {
@@ -5393,10 +5417,10 @@ fn smallest_lot(price: f64, step: f64) -> f64 {
 ///
 /// A good bought on a [`buy_step`] of 1 is whole. Its offer rounds up to
 /// the next whole unit when that many unreserved units are held, and
-/// otherwise down to the whole units held. Several offers of one good
-/// round in turn against the units the earlier ones left. Less than one
-/// unit held offers nothing, and that offer is dropped. Divisible goods
-/// are left as they are.
+/// otherwise offers all the unreserved units held, fraction included.
+/// Several offers of one good round in turn against the units the earlier
+/// ones left. An offer with nothing left to sell is dropped. Divisible
+/// goods are left as they are.
 pub(crate) fn whole_offers(
     stock: &dyn Stock, offers: &mut Vec<SellOffer>, market: &Market, factuals: &Factuals,
 ) {
@@ -5415,17 +5439,17 @@ pub(crate) fn whole_offers(
 
 /// # Whole Offer
 ///
-/// `amount` offered from `held` units, in whole units.
+/// `amount` offered from `held` units, rounded up to whole units.
 ///
-/// The offer rounds up to the next whole unit, capped at the whole units
-/// held. No amount, or less than one unit held, is 0. Returns that offer.
+/// The offer rounds up to the next whole unit. When fewer units are held,
+/// everything held is offered, and its last fraction sells as one more
+/// unit, see [`pick_seller`]. No amount, or nothing held, is 0. Returns
+/// that offer.
 fn whole_offer(amount: f64, held: f64) -> f64 {
-    let whole = (held + 1e-9).floor();
-    if amount <= 1e-9 || whole < 1.0 {
+    if amount <= 1e-9 || held <= 1e-9 {
         return 0.0;
     }
-    // A stock a hair under a whole unit offers no more than it holds.
-    (amount - 1e-9).ceil().min(whole).min(held)
+    (amount - 1e-9).ceil().min(held)
 }
 
 /// # Is Currency
@@ -10053,7 +10077,8 @@ mod buy_should {
 
     #[test]
     fn stops_at_money_and_whole_units() {
-        // 2.4 grain buys two whole loaves. An offer of 1.9 sells one.
+        // 2.4 grain buys two whole loaves. An offer of 1.9 sells all of it,
+        // its last 0.9 as one more loaf.
         let factuals = world(&[]);
         let market = market();
         let mut short = with_grain(1, 2.4);
@@ -10073,8 +10098,8 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, BREAD, 1.9)];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[0], BREAD), 1.0);
-        near(offers[0].amount, 0.9);
+        near(qty(&pops[0], BREAD), 1.9);
+        assert!(offers.iter().filter(|offer| offer.good == BREAD).all(|offer| offer.amount <= 1e-9));
     }
 
     #[test]
@@ -10649,7 +10674,7 @@ mod buy_should {
         for seed in 0..400u64 {
             let mut rng = StdRng::seed_from_u64(seed);
             let (seller, room) = pick_seller(
-                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng,
+                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, 1.0, &mut rng,
             )
             .expect("a seller");
             if seller == crate::game::actor::Actor::Pop(2) {
@@ -10665,7 +10690,7 @@ mod buy_should {
         let mut rng = StdRng::seed_from_u64(1);
         let own = vec![offer(1, BREAD, 100.0), offer(2, BREAD, 1.0)];
         let (seller, _) = pick_seller(
-            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng,
+            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, 1.0, &mut rng,
         )
         .expect("the other seller");
         assert_eq!(seller, crate::game::actor::Actor::Pop(2));
@@ -10988,7 +11013,8 @@ mod buy_should {
     #[test]
     fn a_money_good_the_market_does_not_take_buys_whole_units() {
         // The loaf is tagged money, but the market's only currency is
-        // grain. Of the 2.5 loaves offered, only the 2 whole ones sell.
+        // grain, so it buys on whole units: the 2.5 loaves offered sell as
+        // two loaves and a last half.
         let mut factuals = world(&[]);
         let mut loaf = plain(BREAD, false);
         loaf.tags.insert(GoodTag::Money);
@@ -11002,7 +11028,7 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, BREAD, 2.5)];
         let book = shop_book(&mut pops, &market, &factuals, &mut offers);
-        near(*book.volume.get(&BREAD).unwrap_or(&0.0), 2.0);
+        near(*book.volume.get(&BREAD).unwrap_or(&0.0), 2.5);
     }
 }
 
@@ -11885,15 +11911,32 @@ mod whole_unit_trades_should {
     fn round_an_offer_up_to_the_whole_units_held() {
         // A tenth of 5 held is half a unit, which offers 1.
         assert_eq!(whole_offer(0.5, 5.0), 1.0);
-        // 2.5 offered from 2.7 held is capped at the 2 whole units held.
-        assert_eq!(whole_offer(2.5, 2.7), 2.0);
+        // 2.5 offered from 2.7 held offers all 2.7, the last fraction as one more unit.
+        assert_eq!(whole_offer(2.5, 2.7), 2.7);
         assert_eq!(whole_offer(3.0, 3.0), 3.0);
-        // Under one unit held, nothing sells.
-        assert_eq!(whole_offer(0.6, 0.6), 0.0);
+        // Under one unit held, the fraction is offered.
+        assert_eq!(whole_offer(0.6, 0.6), 0.6);
         assert_eq!(whole_offer(0.0, 4.0), 0.0);
         // A stock a hair under 4 offers no more than it holds.
         let held = 4.0 - 1e-12;
         assert!(whole_offer(4.0, held) <= held);
+    }
+
+    #[test]
+    fn sell_a_last_fraction_as_one_more_unit() {
+        use rand::SeedableRng;
+        let pick = |amount: f64, price: f64| {
+            let offers = vec![SellOffer { seller: Actor::Pop(2), good: 3, amount }];
+            let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+            super::pick_seller(&offers, 3, Actor::Pop(1), 1.0, price, &mut rng).map(|(_, room)| room)
+        };
+        // 2.6 offered sells as two units and a last 0.6.
+        assert_eq!(pick(2.6, 1.0), Some(2.6));
+        // A lone fraction sells too.
+        assert_eq!(pick(0.6, 1.0), Some(0.6));
+        // A fraction whose bill is under one coin step stays with the seller.
+        assert_eq!(pick(2.6, 0.001), Some(2.0));
+        assert_eq!(pick(0.6, 0.001), None);
     }
 
     #[test]
