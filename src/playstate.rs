@@ -554,11 +554,10 @@ impl PlayState {
     /// in that order that is viable for a founder, and the founder is the
     /// first of them, richest first, that has a viable good: a founder that
     /// has none is passed over for the next, since its owner wage may be what
-    /// makes every good fail. A good is viable for a founder at the runs
-    /// [`founding_target`] finds: `found_capital` covers [`founding_cost`]
-    /// for `firm.found_viable_days` days, and its [`founding_margin`] is
-    /// above `firm.found_min_margin`. A good that is not viable is passed
-    /// over. The founder pays `found_capital` into the
+    /// makes every good fail. A good is viable for a founder when
+    /// `found_capital` covers [`founding_cost`] for `firm.found_viable_days`
+    /// days, and its [`founding_margin`] is above `firm.found_min_margin`. A
+    /// good that is not viable is passed over. The founder pays `found_capital` into the
     /// new firm as its starting capital, held out of its excess dividend
     /// and released evenly over `firm.found_hold_days` days. A founder with no
     /// firm share then splits `firm.found_share` of its households off, as
@@ -567,8 +566,7 @@ impl PlayState {
     /// and the new pop owns the whole firm. A refounding owner keeps its
     /// households and owns the whole firm, and its owner wage in the checks
     /// covers all of them. The firm
-    /// runs the process with the target [`founding_target`] found, which is
-    /// `firm.min_line_target` when that is viable. Both join
+    /// runs the process with a target of `firm.min_line_target`. Both join
     /// the market and the actors with the next free ids, and the founding
     /// is pushed onto [`Market::foundings`]. A firm id with shares still on
     /// issue is not free. Coin only moves between listed
@@ -697,16 +695,15 @@ impl PlayState {
             let wage = wage_days * payer.day_savings(&self.market) * share;
             for &(_, _, good, process) in &goods {
                 let row = &self.factuals.processes[&process];
-                let line = founding_target(
-                    row, target, &self.market, &self.factuals, wage, viable_days, capital, min_margin,
-                );
-                if let Some(line) = line {
-                    chosen = Some((founder, refound, households, good, process, line));
+                let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
+                let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
+                if capital + 1e-9 >= cost && margin > min_margin {
+                    chosen = Some((founder, refound, households, good, process));
                     break 'founders;
                 }
             }
         }
-        let Some((founder, refound, households, good, process, line_target)) = chosen else {
+        let Some((founder, refound, households, good, process)) = chosen else {
             return;
         };
         let removed = self.market.pop_removals().iter().map(|row| row.id);
@@ -733,7 +730,7 @@ impl PlayState {
         firm.held_days = hold_days;
         firm.production_line.push(ProductionLine {
             process,
-            target: Some(line_target),
+            target: Some(target),
             inputs: Vec::new(),
             attempted: 0.0,
             completed: 0.0,
@@ -998,62 +995,6 @@ fn founding_cost(
     first + (days - 1.0).max(0.0) * later + days * wage
 }
 
-/// # Founding Target
-///
-/// The runs a day a new firm opens `process` at, or `None` when it has none.
-///
-/// `base` is the least runs a day, `firm.min_line_target`. `market` prices
-/// the goods and supplies the unmet demand, `factuals` supplies the rest,
-/// `wage` is the owner wage a day, and `days`, `capital` and `min_margin`
-/// are `firm.found_viable_days`, `firm.found_capital` and
-/// `firm.found_min_margin`. A run adds its revenue and its inputs, but the
-/// wage is flat, so a line too small to pay a large owner's wage may pay it
-/// at more runs. The target is `base` when [`founding_margin`] is above
-/// `min_margin` there. Otherwise it is the fewest whole runs above `base`
-/// that make it so, found by doubling and then halving the gap. It is never
-/// more than the runs that sell all the unmet demand of the outputs, since
-/// runs past those add cost and no revenue. The capital must also cover
-/// [`founding_cost`] at that target. Returns the runs.
-fn founding_target(
-    process: &Process, base: f64, market: &Market, factuals: &Factuals, wage: f64, days: f64, capital: f64,
-    min_margin: f64,
-) -> Option<f64> {
-    let pays = |runs: f64| founding_margin(process, runs, market, factuals, wage) > min_margin;
-    // The most runs that still sell more: the outputs' unmet demand in runs.
-    let reach = process
-        .outputs
-        .iter()
-        .filter(|row| row.good != TIME && row.amount > 0.0)
-        .map(|row| market.goods.get(&row.good).map_or(0.0, |good| good.unmet) / row.amount)
-        .fold(0.0, f64::max)
-        .ceil()
-        .max(base);
-    let mut low = base;
-    let mut high = base;
-    // Double the runs until the line pays, or no more runs sell more.
-    while !pays(high) {
-        if high >= reach {
-            return None;
-        }
-        low = high;
-        high = (high * 2.0).min(reach);
-        if high <= low {
-            return None;
-        }
-    }
-    // Halve the gap down to the fewest whole runs that pay.
-    while high - low > 1.0 {
-        let mid = ((low + high) / 2.0).floor();
-        if pays(mid) {
-            high = mid;
-        } else {
-            low = mid;
-        }
-    }
-    let cost = founding_cost(process, high, market, factuals, wage, days);
-    (capital + 1e-9 >= cost).then_some(high)
-}
-
 /// # Founding Margin
 ///
 /// What a new firm would clear a day running `process` at its least output.
@@ -1149,7 +1090,7 @@ fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize>) -> Vec<T
 mod coin_ledger_should {
     use std::collections::{HashMap, HashSet};
 
-    use super::{founding_cost, founding_margin, founding_target, split_households, PlayState};
+    use super::{founding_margin, split_households, PlayState};
     use crate::game::actor::Actor;
     use crate::game::actors::Actors;
     use crate::game::demographic_source::DemographicSource;
@@ -1729,58 +1670,6 @@ mod coin_ledger_should {
     }
 
     #[test]
-    fn open_the_fewest_runs_that_pay_a_flat_owner_wage() {
-        // A run sells 20 bread at the bread price. The wage is 5.5 runs of
-        // that, so the line pays from 6 runs, and 200 unmet bread is 10 runs.
-        let (state, oven) = oven_market(200.0);
-        let run = 20.0 * state.market.price(BREAD);
-        assert!(run > 0.0);
-        let target = |wage: f64, capital: f64| {
-            founding_target(&oven, 1.0, &state.market, &state.factuals, wage, 5.0, capital, 0.0)
-        };
-        // A wage the base runs pay leaves the base.
-        assert_eq!(target(0.5 * run, 1e9), Some(1.0));
-        // A larger wage takes more runs, and no more than pay it.
-        assert_eq!(target(5.5 * run, 1e9), Some(6.0));
-        assert_eq!(target(1.5 * run, 1e9), Some(2.0));
-        assert_eq!(target(9.5 * run, 1e9), Some(10.0));
-        // Past the runs the unmet bread sells, more runs add cost and no revenue.
-        assert_eq!(target(10.5 * run, 1e9), None);
-        // The capital has to cover the days at that many runs.
-        let wage = 5.5 * run;
-        let cost = founding_cost(&oven, 6.0, &state.market, &state.factuals, wage, 5.0);
-        assert!(cost > 0.0);
-        assert_eq!(target(wage, cost + 1e-6), Some(6.0));
-        assert_eq!(target(wage, cost - 1e-3), None);
-    }
-
-    #[test]
-    fn found_a_firm_at_more_runs_when_the_least_output_cannot_pay_the_owner_wage() {
-        // One run clears less than pop 2's owner wage, and six clear it.
-        let (mut state, oven) = oven_market(200.0);
-        let run = 20.0 * state.market.price(BREAD);
-        state.factuals.config.firm.found_capital = 1000.0;
-        state.factuals.config.firm.min_line_target = 1.0;
-        state.factuals.config.pop.starting_coin_days = 0.0;
-        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(2000.0));
-        state.factuals.config.firm.owner_wage_basic_days = 1.0;
-        // The owner takes a tenth of pop 2's basic day.
-        let basic = state.actors.pop(2).day_savings(&state.market);
-        assert!(basic > 0.0);
-        let scale = 55.0 * run / basic;
-        for desire in &mut state.actors.pop_mut(2).desires[0] {
-            desire.amount *= scale;
-        }
-        let wage = state.actors.pop(2).day_savings(&state.market) * 0.1;
-        assert!((wage - 5.5 * run).abs() < 1e-6 * run);
-        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, wage) < 0.0);
-        state.found_firm();
-        assert_eq!(state.market.foundings.len(), 1);
-        let firm = &state.actors.firms[&state.market.foundings[0].firm];
-        assert_eq!(firm.production_line[0].target, Some(6.0));
-    }
-
-    #[test]
     fn found_with_the_next_founder_when_the_richest_fails_on_its_owner_wage() {
         // Pop 2 holds the most coin, but its basic day is so large that the
         // owner wage beats the oven at every run. Pop 3 holds less, with a
@@ -1799,9 +1688,9 @@ mod coin_ledger_should {
             desire.amount *= scale;
         }
         let rich = state.actors.pop(2).day_savings(&state.market) * 0.1;
-        assert!(founding_target(&oven, 1.0, &state.market, &state.factuals, rich, 5.0, 1000.0, 0.0).is_none());
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, rich) < 0.0);
         let small = state.actors.pop(3).day_savings(&state.market) * 0.1;
-        assert!(founding_target(&oven, 1.0, &state.market, &state.factuals, small, 5.0, 1000.0, 0.0).is_some());
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, small) > 0.0);
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
         assert_eq!(state.market.foundings[0].founder, 3);
