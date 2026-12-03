@@ -2398,18 +2398,12 @@ impl Pop {
         }
         let weight = factuals.config.pop.craft_sales_weight;
         if made > 0.0 {
-            let today = (sold / made).min(1.0);
-            let through = &mut self.sell_through[index];
-            *through = Some(through.map_or(today, |share| share + weight * (today - share)));
+            smooth_rate(&mut self.sell_through[index], (sold / made).min(1.0), weight);
         }
         let worked = completed * time_per;
         if worked > 0.0 {
-            let today = sold / worked;
-            let rate = &mut self.sold_per_time[index];
-            *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
-            let today = made / worked;
-            let rate = &mut self.made_per_time[index];
-            *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
+            smooth_rate(&mut self.sold_per_time[index], sold / worked, weight);
+            smooth_rate(&mut self.made_per_time[index], made / worked, weight);
         }
         let pay = self.line_per_time(index, process, factuals, market);
         let votes = plan_votes(self, process, &self.job.lines[index], market, factuals, bar, Some(pay));
@@ -4397,6 +4391,14 @@ fn execute_aim(
     }
     let covered = (held + take.units) * efficiency;
     (covered, buy, take.units, take.walk)
+}
+
+
+/// # Smooth Rate
+///
+/// Blends `today` into the optional rate at `slot` with `weight`.
+fn smooth_rate(slot: &mut Option<f64>, today: f64, weight: f64) {
+    *slot = Some(slot.map_or(today, |prior| prior + weight * (today - prior)));
 }
 
 fn shop_desire(
