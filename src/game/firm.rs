@@ -452,21 +452,34 @@ impl Firm {
     /// Decrements `review_in` most days. When it hits zero, sets mode from
     /// sell-through and runway, leaves intent unchanged for now, and resets
     /// the review timer. Does not write production line targets.
-    pub fn review_strategy(&mut self, window: u32, cash_target_days: f64) {
+    pub fn review_strategy(
+        &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64, process: usize,
+    ) {
         if self.strategy.review_in > 0 {
             self.strategy.review_in -= 1;
             return;
         }
-        // Stub: mode from a simple runway check. Intent stays put.
-        // Lines stay empty until something else seeds them, so Plan keeps
-        // the old marks path until Strategy is driving.
-        let runway_ok = cash_target_days <= 0.0
-            || self.budget.sold_value + 1e-9 >= cash_target_days;
-        self.strategy.mode = if runway_ok {
-            StrategyMode::Hold
+        // Seed from the current line on the first review so Plan can read it.
+        if self.strategy.lines.is_empty() {
+            self.strategy.lines.push(StrategyLine {
+                process,
+                target_runs: current,
+                status: LineStatus::Active,
+            });
+        }
+        // Mode and aim from the same marks the old path used, so day one
+        // matches. Later reviews can raise the aim from trends.
+        let (mode, aim) = if marks == 3 {
+            (StrategyMode::Grow, current + 1.0)
+        } else if marks == 0 {
+            (StrategyMode::Shrink, (current - 1.0).max(FIRM_MIN_TARGET))
         } else {
-            StrategyMode::Shrink
+            (StrategyMode::Hold, current)
         };
+        self.strategy.mode = mode;
+        if let Some(line) = self.strategy.lines.iter_mut().find(|line| line.process == process) {
+            line.target_runs = aim;
+        }
         self.strategy.cash_target_days = cash_target_days;
         self.strategy.review_in = window.max(1);
     }
@@ -1163,9 +1176,6 @@ impl Firm {
         if self.is_dead() {
             return;
         }
-        // Advance the strategy timer. Review only mutates strategy.
-        let window = factuals.config.firm.growth_window_days as u32;
-        self.review_strategy(window, factuals.config.firm.growth_runway_days);
         let Some(process_id) = self.production_line.first().map(|line| line.process) else {
             return;
         };
@@ -1188,8 +1198,9 @@ impl Firm {
             None => self.production_line[0].attempted,
         };
         debug_assert!(current.is_finite() && current >= 0.0);
-        // Strategy guides the step when it has an Active line for this process.
-        // Otherwise the old marks logic runs so existing firms keep moving.
+        // Review seeds lines and sets mode/aim from marks so Strategy drives.
+        let window = factuals.config.firm.growth_window_days as u32;
+        self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process_id);
         let next = if let Some(aim) = self.strategy_aim(process_id) {
             self.step_toward(aim, current, marks, process, market, factuals)
         } else if marks == 3 && self.may_grow(process, current, market, factuals) {
