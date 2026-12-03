@@ -4346,6 +4346,51 @@ fn desire_walk_setup(
     (ranked, shares, declined)
 }
 
+
+/// # First Pass Aim
+///
+/// Satisfaction one ranked good should still cover on the first shopping walk.
+///
+/// `by_price` chooses the price-share path. `shares`, `carry`, `best`, and
+/// `declined` are the walk state. `covered_by` is what this good already
+/// covers. `remaining` is what the level still needs. `amount` is the level.
+/// `slot` picks the target. Returns the aim and the updated declined amount.
+fn first_pass_aim(
+    desire: &Desire, config: &PopConfig, by_price: bool, shares: &[f64], idx: usize,
+    slot: usize, amount: f64, carry: f64, best: bool, declined: f64,
+    covered_by: f64, remaining: f64, ranked: &[(usize, usize, f64, f64)],
+    factuals: &Factuals,
+) -> (f64, f64) {
+    if by_price {
+        let cap_sat = amount * desire.cap(slot, config);
+        let aim = ((shares[idx] * amount + carry).min(cap_sat) - covered_by).max(0.0).min(remaining);
+        (aim, declined)
+    } else {
+        let cap_sat = amount * desire.cap(slot, config);
+        let min_sat = amount * desire.minimum(slot, config);
+        let base = if best {
+            cap_sat.min(remaining)
+        } else {
+            (min_sat + carry).min(cap_sat).min(remaining)
+        };
+        let room = (cap_sat - base).max(0.0).min((remaining - base).max(0.0));
+        let mut boost = 0.0;
+        let mut declined = declined;
+        if !best && declined > 1e-12 && room > 0.0 {
+            if kept_implicit_floor(desire, slot, config) {
+                boost = declined.min(room);
+            } else {
+                let later = later_floor_room(desire, factuals, ranked, idx + 1, amount);
+                if declined > later + 1e-12 {
+                    boost = (declined - later).min(room);
+                }
+            }
+            declined = (declined - boost).max(0.0);
+        }
+        (base + boost, declined)
+    }
+}
+
 fn shop_desire(
     pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
     tier: usize, index: usize, level: f64,
@@ -4382,33 +4427,11 @@ fn shop_desire(
             continue;
         }
         // A declined share goes to a kept floor, and to a lower minimum only when that room is gone.
-        let aim = if by_price {
-            let cap_sat = amount * pops[buyer_at].desires[tier][index].cap(slot, config);
-            ((shares[idx] * amount + carry).min(cap_sat) - covered_by[idx]).max(0.0).min(remaining)
-        } else {
-            let desire = &pops[buyer_at].desires[tier][index];
-            let cap_sat = amount * desire.cap(slot, config);
-            let min_sat = amount * desire.minimum(slot, config);
-            let base = if best {
-                cap_sat.min(remaining)
-            } else {
-                (min_sat + carry).min(cap_sat).min(remaining)
-            };
-            let room = (cap_sat - base).max(0.0).min((remaining - base).max(0.0));
-            let mut boost = 0.0;
-            if !best && declined > 1e-12 && room > 0.0 {
-                if kept_implicit_floor(desire, slot, config) {
-                    boost = declined.min(room);
-                } else {
-                    let later = later_floor_room(desire, factuals, &ranked, idx + 1, amount);
-                    if declined > later + 1e-12 {
-                        boost = (declined - later).min(room);
-                    }
-                }
-            }
-            declined = (declined - boost).max(0.0);
-            base + boost
-        };
+        let (aim, new_declined) = first_pass_aim(
+            &pops[buyer_at].desires[tier][index], config, by_price, &shares, idx,
+            slot, amount, carry, best, declined, covered_by[idx], remaining, &ranked, factuals,
+        );
+        declined = new_declined;
         best = false;
         if aim <= 1e-12 {
             continue;
