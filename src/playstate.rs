@@ -551,10 +551,13 @@ impl PlayState {
     /// An owner whose firms have all died needs one household
     /// and refounds: it owns the new firm itself. The most of that spare
     /// coin wins, and a lower id breaks a tie. The firm founded is for the first good
-    /// in that order that is viable: `found_capital` covers
-    /// [`founding_cost`] for `firm.found_viable_days` days, and its
-    /// [`founding_margin`] is above `firm.found_min_margin`. A good that is
-    /// not viable is passed over. The founder pays `found_capital` into the
+    /// in that order that is viable for a founder, and the founder is the
+    /// first of them, richest first, that has a viable good: a founder that
+    /// has none is passed over for the next, since its owner wage may be what
+    /// makes every good fail. A good is viable for a founder when
+    /// `found_capital` covers [`founding_cost`] for `firm.found_viable_days`
+    /// days, and its [`founding_margin`] is above `firm.found_min_margin`. A
+    /// good that is not viable is passed over. The founder pays `found_capital` into the
     /// new firm as its starting capital, held out of its excess dividend
     /// and released evenly over `firm.found_hold_days` days. A founder with no
     /// firm share then splits `firm.found_share` of its households off, as
@@ -680,22 +683,27 @@ impl PlayState {
             .filter(|(spare, _)| *spare >= capital)
             .collect();
         founders.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let Some(&(_, founder)) = founders.first() else {
-            return;
-        };
-        let refound = idle_owner(founder);
-        // The owner's wage is its share of the founder's basic day.
-        let payer = &self.actors.pops[&founder];
-        let count = payer.demographics.household.count;
-        let households = split_households(found_share, count, min_households).unwrap_or(0.0);
-        let share = if refound { 1.0 } else { households / count };
-        let wage = wage_days * payer.day_savings(&self.market) * share;
-        let viable = goods.iter().find(|&&(_, _, _, process)| {
-            let process = &self.factuals.processes[&process];
-            let cost = founding_cost(process, target, &self.market, &self.factuals, wage, viable_days);
-            capital + 1e-9 >= cost && founding_margin(process, target, &self.market, &self.factuals, wage) > min_margin
-        });
-        let Some(&(_, _, good, process)) = viable else {
+        // The richest founder with a viable good founds it.
+        let mut chosen = None;
+        'founders: for &(_, founder) in &founders {
+            let refound = idle_owner(founder);
+            // The owner's wage is its share of the founder's basic day.
+            let payer = &self.actors.pops[&founder];
+            let count = payer.demographics.household.count;
+            let households = split_households(found_share, count, min_households).unwrap_or(0.0);
+            let share = if refound { 1.0 } else { households / count };
+            let wage = wage_days * payer.day_savings(&self.market) * share;
+            for &(_, _, good, process) in &goods {
+                let row = &self.factuals.processes[&process];
+                let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
+                let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
+                if capital + 1e-9 >= cost && margin > min_margin {
+                    chosen = Some((founder, refound, households, good, process));
+                    break 'founders;
+                }
+            }
+        }
+        let Some((founder, refound, households, good, process)) = chosen else {
             return;
         };
         let removed = self.market.pop_removals().iter().map(|row| row.id);
@@ -1639,6 +1647,55 @@ mod coin_ledger_should {
         let wear = 0.6 * state.market.price(TOOLS);
         assert!(wear > 0.0);
         assert!((bare - worn - wear).abs() < 1e-9);
+    }
+
+    /// An oven that turns time into 20 bread, with `unmet` bread unbought.
+    ///
+    /// Returns the state with the oven as an industrial process.
+    fn oven_market(unmet: f64) -> (PlayState, Process) {
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.actors.firms.clear();
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 20.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven.clone());
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        row.unmet = unmet;
+        state.market.goods.insert(BREAD, row);
+        (state, oven)
+    }
+
+    #[test]
+    fn found_with_the_next_founder_when_the_richest_fails_on_its_owner_wage() {
+        // Pop 2 holds the most coin, but its basic day is so large that the
+        // owner wage beats the oven at every run. Pop 3 holds less, with a
+        // small wage, so pop 3 founds.
+        let (mut state, oven) = oven_market(200.0);
+        let run = 20.0 * state.market.price(BREAD);
+        state.factuals.config.firm.found_capital = 1000.0;
+        state.factuals.config.firm.min_line_target = 1.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.factuals.config.firm.owner_wage_basic_days = 1.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(5000.0));
+        state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(3000.0));
+        let basic = state.actors.pop(2).day_savings(&state.market);
+        let scale = 1000.0 * run / basic;
+        for desire in &mut state.actors.pop_mut(2).desires[0] {
+            desire.amount *= scale;
+        }
+        let rich = state.actors.pop(2).day_savings(&state.market) * 0.1;
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, rich) < 0.0);
+        let small = state.actors.pop(3).day_savings(&state.market) * 0.1;
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, small) > 0.0);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        assert_eq!(state.market.foundings[0].founder, 3);
+        // Pop 2 is untouched.
+        assert_eq!(state.actors.pop(2).demographics.household.count, 10.0);
     }
 
     #[test]
