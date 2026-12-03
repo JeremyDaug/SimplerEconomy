@@ -109,6 +109,82 @@ fn trend_step(avg: Option<f64>, today: f64, window: f64) -> f64 {
     }
 }
 
+
+/// Daily scale bias for lines the firm already runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrategyMode {
+    #[default]
+    Hold,
+    Grow,
+    Shrink,
+}
+
+/// Slow structural choice. Changes rarely.
+///
+/// Consolidate is the complex default. HoldPattern and Expand are simpler
+/// intents that do not rearrange lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrategyIntent {
+    /// Keep the current lines and do not open or close any.
+    #[default]
+    HoldPattern,
+    /// Raise the target on the best current line.
+    Expand,
+    /// Keep the best line, close the rest.
+    Consolidate,
+    /// Add a process that is not an input or output of the current ones.
+    Diversify,
+    /// Add a process that produces an input the firm currently buys.
+    Secure,
+    /// Close a weak line and open a better one.
+    Reorganize,
+    /// Close the worst line and do not replace it.
+    Retreat,
+}
+
+/// Status of one process Strategy is tracking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineStatus {
+    Active,
+    Opening,
+    Closing,
+}
+
+/// One process Strategy is tracking.
+#[derive(Debug, Clone)]
+pub struct StrategyLine {
+    pub process: usize,
+    pub target_runs: f64,
+    pub status: LineStatus,
+}
+
+/// Multi-day intent. Plan does not write this.
+///
+/// [`Firm::review_strategy`] updates it. The daily planner only reads it
+/// once it is wired.
+#[derive(Debug, Clone)]
+pub struct FirmStrategy {
+    pub mode: StrategyMode,
+    pub intent: StrategyIntent,
+    /// Days until the next review.
+    pub review_in: u32,
+    /// Cash runway Strategy wants before it will set Grow.
+    pub cash_target_days: f64,
+    pub lines: Vec<StrategyLine>,
+}
+
+impl Default for FirmStrategy {
+    fn default() -> Self {
+        Self {
+            mode: StrategyMode::Hold,
+            intent: StrategyIntent::HoldPattern,
+            review_in: 0,
+            cash_target_days: 0.0,
+            lines: Vec::new(),
+        }
+    }
+}
+
 /// A firm is one workshop: production and stock.
 ///
 /// Labor is a process input bought on the market. This firm does not keep
@@ -169,6 +245,8 @@ pub struct Firm {
     /// [`Self::produce`] writes it. [`Self::planning`] reads it through
     /// [`Self::realized_per_run`].
     pub yields: HashMap<usize, f64>,
+    /// Multi-day intent. The daily planner does not write this.
+    pub strategy: FirmStrategy,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -260,6 +338,7 @@ impl Firm {
             held_days: 0,
             unmet_trend: None,
             yields: HashMap::new(),
+            strategy: FirmStrategy::default(),
         }
     }
 
@@ -365,6 +444,32 @@ impl Firm {
     pub fn is_dead(&self) -> bool {
         self.dead
     }
+
+    /// # Review Strategy
+    ///
+    /// Updates [`Self::strategy`] from the firm's recent trends.
+    ///
+    /// Decrements `review_in` most days. When it hits zero, sets mode from
+    /// sell-through and runway, leaves intent unchanged for now, and resets
+    /// the review timer. Does not write production line targets.
+    pub fn review_strategy(&mut self, window: u32, cash_target_days: f64) {
+        if self.strategy.review_in > 0 {
+            self.strategy.review_in -= 1;
+            return;
+        }
+        // Stub: mode from a simple runway check. Intent stays put.
+        let runway_ok = cash_target_days <= 0.0
+            || self.budget.sold_value + 1e-9 >= cash_target_days;
+        self.strategy.mode = if runway_ok {
+            StrategyMode::Hold
+        } else {
+            StrategyMode::Shrink
+        };
+        self.strategy.cash_target_days = cash_target_days;
+        self.strategy.review_in = window.max(1);
+    }
+
+
 
     /// # Produced Goods
     ///
