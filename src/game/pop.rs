@@ -2311,41 +2311,7 @@ impl Pop {
                 planned.push(plan);
             }
         }
-        // A line far behind the other in profit per time gives it a step.
-        let share = factuals.config.pop.switch_share;
-        if share > 0.0 && planned.len() == 2 {
-            // The better-paid line is weighed first, so a tie between two short goods goes to pay.
-            let order = if planned[1].earned > planned[0].earned {
-                [(1, 0), (0, 1)]
-            } else {
-                [(0, 1), (1, 0)]
-            };
-            for (better, worse) in order {
-                let (best, rest) = (&planned[better], &planned[worse]);
-                // A short good is not far behind when it earns near the other line.
-                let ahead = rest.earned < share * best.earned
-                    || (best.short && best.earned >= share * rest.earned);
-                let rest_floor = if rest.short { craft_floor.max(1) } else { craft_floor };
-                if best.open && best.earned > 0.0 && ahead && rest.steps > rest_floor {
-                    if planned[better].direction <= 0 {
-                        planned[better].direction = 1;
-                        planned[better].size = 1;
-                    }
-                    planned[worse].direction = -1;
-                    planned[worse].size = 1;
-                    break;
-                }
-            }
-        }
-        // A line paying far less than subsistence gives a step back to it.
-        if share > 0.0 && bar > 0.0 {
-            for line in &mut planned {
-                if !line.short && line.value < share * bar && line.steps > craft_floor {
-                    line.direction = -1;
-                    line.size = 1;
-                }
-            }
-        }
+        self.apply_switches(&mut planned, factuals.config.pop.switch_share, bar, craft_floor);
         let (craft_time, spare) = Self::apply_plan_steps(
             &mut planned, cap, step, spare, budget,
             &mut self.held_desire_time, &mut self.held_transport_time,
@@ -2364,6 +2330,50 @@ impl Pop {
     }
 
 
+
+
+    /// # Apply Switches
+    ///
+    /// Moves a step from a weaker line to a stronger one, then cuts lines
+    /// that pay far less than subsistence.
+    ///
+    /// `share` is the switch threshold. A short good is protected from the
+    /// behind-the-other cut when it earns near the better line.
+    fn apply_switches(&self, planned: &mut [LinePlan], share: f64, bar: f64, craft_floor: i32) {
+        if share <= 0.0 {
+            return;
+        }
+        if planned.len() == 2 {
+            let order = if planned[1].earned > planned[0].earned {
+                [(1, 0), (0, 1)]
+            } else {
+                [(0, 1), (1, 0)]
+            };
+            for (better, worse) in order {
+                let (best, rest) = (&planned[better], &planned[worse]);
+                let ahead = rest.earned < share * best.earned
+                    || (best.short && best.earned >= share * rest.earned);
+                let rest_floor = if rest.short { craft_floor.max(1) } else { craft_floor };
+                if best.open && best.earned > 0.0 && ahead && rest.steps > rest_floor {
+                    if planned[better].direction <= 0 {
+                        planned[better].direction = 1;
+                        planned[better].size = 1;
+                    }
+                    planned[worse].direction = -1;
+                    planned[worse].size = 1;
+                    break;
+                }
+            }
+        }
+        if bar > 0.0 {
+            for line in planned.iter_mut() {
+                if !line.short && line.value < share * bar && line.steps > craft_floor {
+                    line.direction = -1;
+                    line.size = 1;
+                }
+            }
+        }
+    }
 
     /// # Build Line Plan
     ///
