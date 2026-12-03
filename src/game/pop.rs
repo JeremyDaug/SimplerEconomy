@@ -3883,6 +3883,24 @@ fn luxury_save_days(market: &Market, config: &PopConfig, pop: usize, level: f64)
 /// purse or the haul cannot pay the next purchase, or when a phase is
 /// still short. [`Pop::shop_stop`] records which of those it was.
 /// Bids and exchanges land in `ctx`.
+
+/// # Shop Phase
+///
+/// Shops one desire tier then tops savings to `days`.
+///
+/// Returns false and stores the stop when the tier is short or savings
+/// cannot be reached. Returns true when both finish.
+fn shop_phase(
+    pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
+    tier: usize, level: f64, days: f64,
+) -> bool {
+    let walk = shop_tier(pops, buyer_at, claimed, ctx, tier, level);
+    if !phase_done(&mut pops[buyer_at], walk, tier as u8) {
+        return false;
+    }
+    saved_through(pops, buyer_at, ctx, days)
+}
+
 fn shop_one(
     pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>,
 ) {
@@ -3901,28 +3919,16 @@ fn shop_one(
         note_broke(&mut pops[buyer_at], inputs);
         return;
     }
-    let basic = shop_tier(pops, buyer_at, &mut claimed, ctx, 0, 1.0);
-    if !phase_done(&mut pops[buyer_at], basic, 0) {
+    if !shop_phase(pops, buyer_at, &mut claimed, ctx, 0, 1.0, 1.0) {
         return;
     }
-    if !saved_through(pops, buyer_at, ctx, 1.0) {
-        return;
-    }
-    let common = shop_tier(pops, buyer_at, &mut claimed, ctx, 1, 1.0);
-    if !phase_done(&mut pops[buyer_at], common, 1) {
-        return;
-    }
-    if !saved_through(pops, buyer_at, ctx, 3.0) {
+    if !shop_phase(pops, buyer_at, &mut claimed, ctx, 1, 1.0, 3.0) {
         return;
     }
     let mut level = 1.0;
     while pops[buyer_at].tier_len(2) > 0 {
-        let luxury = shop_tier(pops, buyer_at, &mut claimed, ctx, 2, level);
-        if !phase_done(&mut pops[buyer_at], luxury, 2) {
-            return;
-        }
         let days = luxury_save_days(ctx.market, &ctx.factuals.config.pop, pops[buyer_at].id, level);
-        if !saved_through(pops, buyer_at, ctx, days) {
+        if !shop_phase(pops, buyer_at, &mut claimed, ctx, 2, level, days) {
             return;
         }
         level += 1.0;
