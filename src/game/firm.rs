@@ -470,9 +470,10 @@ impl Firm {
         // Mode and aim from the same marks the old path used, so day one
         // matches. Later reviews can raise the aim from trends.
         let (mode, aim) = if marks == 3 {
-            (StrategyMode::Grow, current + 1.0)
+            // Open a gap so the flexible step can close more than 1.
+            (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
         } else if marks == 0 {
-            (StrategyMode::Shrink, (current - 1.0).max(FIRM_MIN_TARGET))
+            (StrategyMode::Shrink, (current * 0.75).max(FIRM_MIN_TARGET))
         } else {
             (StrategyMode::Hold, current)
         };
@@ -1155,21 +1156,61 @@ impl Firm {
             StrategyMode::Hold => current,
             StrategyMode::Shrink => {
                 if current > aim || marks == 0 {
-                    (current - 1.0).max(FIRM_MIN_TARGET)
+                    self.gap_step(current, aim.min(current), 0.25).max(FIRM_MIN_TARGET)
                 } else {
                     current
                 }
             }
             StrategyMode::Grow => {
                 if current + 1e-9 < aim && marks >= 2 && self.may_grow(process, current, market, factuals) {
-                    current + 1.0
+                    let stepped = self.gap_step(current, aim, 0.25);
+                    self.cap_by_runway(stepped, process, market, factuals)
                 } else if marks == 0 {
-                    (current - 1.0).max(FIRM_MIN_TARGET)
+                    self.gap_step(current, aim.min(current), 0.25).max(FIRM_MIN_TARGET)
                 } else {
                     current
                 }
             }
         }
+    }
+
+    /// # Gap Step
+    ///
+    /// Moves `fraction` of the way from `current` to `aim`, at least 1 when
+    /// the gap is at least 1, and never past `aim`.
+    fn gap_step(&self, current: f64, aim: f64, fraction: f64) -> f64 {
+        let gap = aim - current;
+        if gap.abs() < 1e-9 {
+            return current;
+        }
+        let raw = (gap.abs() * fraction).max(1.0).min(gap.abs());
+        if gap > 0.0 { current + raw } else { current - raw }
+    }
+
+    /// # Cap By Runway
+    ///
+    /// Holds `proposed` to the runs the purse can fund for the cash target days.
+    ///
+    /// No market or a non-positive cash target leaves `proposed` alone.
+    fn cap_by_runway(
+        &self, proposed: f64, process: &Process, market: Option<&Market>, factuals: &Factuals,
+    ) -> f64 {
+        let Some(market) = market else { return proposed; };
+        let days = if self.strategy.cash_target_days > 0.0 {
+            self.strategy.cash_target_days
+        } else {
+            factuals.config.firm.growth_runway_days
+        };
+        if days <= 0.0 {
+            return proposed;
+        }
+        let purse = firm_purse(self, market, factuals);
+        // Linear search down from proposed until the cost fits. Runs are small.
+        let mut runs = proposed;
+        while runs > FIRM_MIN_TARGET && purse + 1e-9 < days * self.running_cost(process, runs, market, factuals) {
+            runs -= 1.0;
+        }
+        runs.max(FIRM_MIN_TARGET)
     }
 
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
@@ -2979,7 +3020,8 @@ mod plan_should {
         firm.production_line.push(line(Some(3.0)));
         firm.planning(&factuals, None);
         assert!(!firm.is_dead());
-        near(firm.production_line[0].target.unwrap(), 2.0);
+        // Gap step closes 25% of the way toward the shrink aim.
+        near(firm.production_line[0].target.unwrap(), 2.25);
 
         let mut broke = Firm::new(2, "broke".into());
         broke.property
