@@ -2300,90 +2300,16 @@ impl Pop {
         };
         // Read each line's time before the targets are replaced.
         let mut planned = Vec::new();
-        for (index, line) in self.job.lines.iter().enumerate() {
-            let Some(process) = factuals.get_process(line.process) else {
-                continue;
-            };
-            let time_per = process.required_time();
-            // Whole steps of this grant, so a hold cannot drift off the increment.
-            let steps = time_steps(line_time(line.target, time_per), step);
-            let output = process.outputs.first();
-            // What the runs made, with any optional inputs' extra output.
-            let made = self.line_made[index];
-            let (mut sold, held) = output
-                .and_then(|output| self.property.get(&output.good))
-                .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
-            // Currency is not sold. Making it is the income.
-            if output.is_some_and(|output| is_currency(market, factuals, output.good)) {
-                sold = made;
+        let line_count = self.job.lines.len();
+        for index in 0..line_count {
+            let process = self.job.lines[index].process;
+            let target = self.job.lines[index].target;
+            let completed = self.job.lines[index].completed;
+            if let Some(plan) = self.build_line_plan(
+                index, process, target, completed, factuals, market, step, max_steps, bar, craft_floor,
+            ) {
+                planned.push(plan);
             }
-            let weight = factuals.config.pop.craft_sales_weight;
-            if made > 0.0 {
-                let today = (sold / made).min(1.0);
-                let through = &mut self.sell_through[index];
-                *through = Some(through.map_or(today, |share| share + weight * (today - share)));
-            }
-            let worked = line.completed * time_per;
-            if worked > 0.0 {
-                let today = sold / worked;
-                let rate = &mut self.sold_per_time[index];
-                *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
-                let today = made / worked;
-                let rate = &mut self.made_per_time[index];
-                *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
-            }
-            // Growth must beat subsistence at the pay the line can expect, the same pay the switch rules weigh.
-            let pay = self.line_per_time(index, process, factuals, market);
-            let votes = plan_votes(self, process, line, market, factuals, bar, Some(pay));
-            self.line_votes[index] = votes;
-            let short = output
-                .and_then(|output| market?.goods.get(&output.good))
-                .is_some_and(|row| row.short_days > 0);
-            // A line whose good is short keeps its last step through any cut.
-            let floor = if short { craft_floor.max(1) } else { craft_floor };
-            let (steps, mut direction, verdict) = judge_craft(
-                &mut self.craft_window[index],
-                &factuals.config.pop,
-                (made, sold, held),
-                votes.barred,
-                (steps, votes.direction),
-                floor,
-            );
-            match verdict {
-                CraftVerdict::Cut => self.craft_held[index] = true,
-                CraftVerdict::Sold => self.craft_held[index] = false,
-                CraftVerdict::Open if short && self.craft_held[index] => {
-                    // Buyers want more than is offered, so the held line restarts.
-                    self.craft_held[index] = false;
-                    if !votes.barred {
-                        direction = direction.max(1);
-                    }
-                }
-                CraftVerdict::Open => {}
-            }
-            if self.craft_held[index] && direction > 0 {
-                direction = 0;
-            }
-            let units_per_step = output.map_or(0.0, |output| {
-                step_units(step, time_per, output.amount, self.made_per_time[index])
-            });
-            let row = output.and_then(|output| market?.goods.get(&output.good));
-            let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
-            planned.push(LinePlan {
-                index,
-                value: if process.is_labor() {
-                    self.line_per_time(index, process, factuals, market)
-                } else {
-                    line_value(process, market, factuals).per_time
-                },
-                earned: self.line_per_time(index, process, factuals, market),
-                open: !self.craft_held[index] && !votes.barred,
-                short,
-                steps,
-                time_per,
-                direction,
-                size,
-            });
         }
         // A line far behind the other in profit per time gives it a step.
         let share = factuals.config.pop.switch_share;
@@ -2437,6 +2363,94 @@ impl Pop {
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
     }
 
+
+
+    /// # Build Line Plan
+    ///
+    /// Builds one job line's plan for this day.
+    ///
+    /// Updates sell-through and rate windows, runs the craft judge, and
+    /// returns the [`LinePlan`]. A line with an unknown process returns None.
+    fn build_line_plan(
+        &mut self, index: usize, process: usize, target: Option<f64>, completed: f64, factuals: &Factuals, market: Option<&Market>,
+        step: f64, max_steps: i32, bar: f64, craft_floor: i32,
+    ) -> Option<LinePlan> {
+        let process = factuals.get_process(process)?;
+        let time_per = process.required_time();
+        let steps = time_steps(line_time(target, time_per), step);
+        let output = process.outputs.first();
+        let made = self.line_made[index];
+        let (mut sold, held) = output
+            .and_then(|output| self.property.get(&output.good))
+            .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
+        if output.is_some_and(|output| is_currency(market, factuals, output.good)) {
+            sold = made;
+        }
+        let weight = factuals.config.pop.craft_sales_weight;
+        if made > 0.0 {
+            let today = (sold / made).min(1.0);
+            let through = &mut self.sell_through[index];
+            *through = Some(through.map_or(today, |share| share + weight * (today - share)));
+        }
+        let worked = completed * time_per;
+        if worked > 0.0 {
+            let today = sold / worked;
+            let rate = &mut self.sold_per_time[index];
+            *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
+            let today = made / worked;
+            let rate = &mut self.made_per_time[index];
+            *rate = Some(rate.map_or(today, |rate| rate + weight * (today - rate)));
+        }
+        let pay = self.line_per_time(index, process, factuals, market);
+        let votes = plan_votes(self, process, &self.job.lines[index], market, factuals, bar, Some(pay));
+        self.line_votes[index] = votes;
+        let short = output
+            .and_then(|output| market?.goods.get(&output.good))
+            .is_some_and(|row| row.short_days > 0);
+        let floor = if short { craft_floor.max(1) } else { craft_floor };
+        let (steps, mut direction, verdict) = judge_craft(
+            &mut self.craft_window[index],
+            &factuals.config.pop,
+            (made, sold, held),
+            votes.barred,
+            (steps, votes.direction),
+            floor,
+        );
+        match verdict {
+            CraftVerdict::Cut => self.craft_held[index] = true,
+            CraftVerdict::Sold => self.craft_held[index] = false,
+            CraftVerdict::Open if short && self.craft_held[index] => {
+                self.craft_held[index] = false;
+                if !votes.barred {
+                    direction = direction.max(1);
+                }
+            }
+            CraftVerdict::Open => {}
+        }
+        if self.craft_held[index] && direction > 0 {
+            direction = 0;
+        }
+        let units_per_step = output.map_or(0.0, |output| {
+            step_units(step, time_per, output.amount, self.made_per_time[index])
+        });
+        let row = output.and_then(|output| market?.goods.get(&output.good));
+        let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
+        Some(LinePlan {
+            index,
+            value: if process.is_labor() {
+                self.line_per_time(index, process, factuals, market)
+            } else {
+                line_value(process, market, factuals).per_time
+            },
+            earned: self.line_per_time(index, process, factuals, market),
+            open: !self.craft_held[index] && !votes.barred,
+            short,
+            steps,
+            time_per,
+            direction,
+            size,
+        })
+    }
 
     /// # Set Holds
     ///
@@ -3778,19 +3792,8 @@ fn spend_transport_firm(firm: &mut Firm, factuals: &Factuals, offers: &mut [Sell
 fn spend_named_transport_firm(
     firm: &mut Firm, factuals: &Factuals, offers: &mut [SellOffer], good: usize, cover: f64,
 ) {
-    debug_assert!(cover.is_finite() && cover >= 0.0);
-    if cover <= 0.0 {
-        return;
-    }
-    let Some(spec) = factuals.get_good(good) else {
-        return;
-    };
-    let efficiency = spec.transport_efficiency();
-    if !(efficiency.is_finite() && efficiency > 0.0) {
-        return;
-    }
     let have = firm.property.get(&good).map(|row| row.available()).unwrap_or(0.0);
-    let units = (cover / efficiency).min(have);
+    let units = named_transport_units(factuals, good, cover, have);
     if units <= 0.0 {
         return;
     }
@@ -5344,27 +5347,39 @@ fn spend_transport(pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer],
 ///
 /// Only that good is spent, through [`spend_transport_units`]. The cover
 /// actually taken is added to [`Pop::transport_spent`]. A cover of 0 spends nothing.
-fn spend_named_transport(
-    pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer], good: usize, cover: f64,
-) {
-    debug_assert!(cover.is_finite() && cover >= 0.0);
+
+/// # Named Transport Units
+///
+/// Units of one transport `good` to spend against `cover`.
+///
+/// Returns 0 when the good is missing, has no efficiency, or has none on hand.
+fn named_transport_units(
+    factuals: &Factuals, good: usize, cover: f64, available: f64,
+) -> f64 {
     if cover <= 0.0 {
-        return;
+        return 0.0;
     }
     let Some(spec) = factuals.get_good(good) else {
-        return;
+        return 0.0;
     };
     let efficiency = spec.transport_efficiency();
     if !(efficiency.is_finite() && efficiency > 0.0) {
-        return;
+        return 0.0;
     }
-    let have = pop.available(good);
-    let units = (cover / efficiency).min(have);
+    (cover / efficiency).min(available).max(0.0)
+}
+
+fn spend_named_transport(
+    pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer], good: usize, cover: f64,
+) {
+    let units = named_transport_units(factuals, good, cover, pop.available(good));
     if units <= 0.0 {
         return;
     }
     spend_transport_units(pop, offers, good, units);
-    pop.transport_spent += spec.transport_cover(units);
+    if let Some(spec) = factuals.get_good(good) {
+        pop.transport_spent += spec.transport_cover(units);
+    }
 }
 
 /// # Spend Transport Units
