@@ -2432,17 +2432,41 @@ impl Pop {
                 }
             }
         }
-        // Decreases first, in whole steps, so an increase can use a freed step the same day.
-        // A line whose good is short keeps its last step.
-        for line in &mut planned {
+        let (craft_time, spare) = Self::apply_plan_steps(
+            &mut planned, cap, step, spare, budget,
+            &mut self.held_desire_time, &mut self.held_transport_time,
+        );
+        // A missing process stays off. A planned line overwrites its target.
+        for line in &mut self.job.lines {
+            line.target = Some(0.0);
+        }
+        for line in &planned {
+            let time = line.steps as f64 * step;
+            let iterations = if line.time_per > 0.0 { time / line.time_per } else { time };
+            self.job.lines[line.index].target = Some(iterations);
+        }
+        let free = (budget - spare - craft_time).max(0.0);
+        self.subsistence_rate = if owner { 0.0 } else { free / budget };
+    }
+
+    /// # Apply Plan Steps
+    ///
+    /// Applies decreases then increases to `planned` and scales holds if needed.
+    ///
+    /// Returns the craft time used and the spare time left after holds yield.
+    fn apply_plan_steps(
+        planned: &mut [LinePlan], cap: i32, step: f64, mut spare: f64, budget: f64,
+        held_desire: &mut f64, held_transport: &mut f64,
+    ) -> (f64, f64) {
+        // Decreases first so an increase can use a freed step the same day.
+        for line in planned.iter_mut() {
             if line.direction < 0 {
                 let keep = if line.short { line.steps.min(1) } else { 0 };
                 line.steps = (line.steps - line.size).max(keep);
             }
         }
         let mut used_steps: i32 = planned.iter().map(|line| line.steps).sum();
-        // An increase takes its whole steps while the grant still has them.
-        for line in &mut planned {
+        for line in planned.iter_mut() {
             if line.direction <= 0 {
                 continue;
             }
@@ -2454,33 +2478,16 @@ impl Pop {
             used_steps += taken;
         }
         let craft_time = used_steps as f64 * step;
-        // Holds yield so the lines stay on their steps.
         if spare + craft_time > budget {
             let room = (budget - craft_time).max(0.0);
             if spare > 0.0 {
                 let scale = room / spare;
-                self.held_desire_time *= scale;
-                self.held_transport_time *= scale;
+                *held_desire *= scale;
+                *held_transport *= scale;
             }
             spare = room;
         }
-        // A missing process stays off. A planned line overwrites its target.
-        for line in &mut self.job.lines {
-            line.target = Some(0.0);
-        }
-        for line in &planned {
-            let time = line.steps as f64 * step;
-            // Iterations are that line's time divided by the time one run consumes.
-            let iterations = if line.time_per > 0.0 {
-                time / line.time_per
-            } else {
-                time
-            };
-            self.job.lines[line.index].target = Some(iterations);
-        }
-        let free = (budget - spare - craft_time).max(0.0);
-        // An owner lives off its firm and buys what it needs.
-        self.subsistence_rate = if owner { 0.0 } else { free / budget };
+        (craft_time, spare)
     }
 
     /// # Craft And Labor
