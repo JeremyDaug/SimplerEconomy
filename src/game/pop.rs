@@ -782,8 +782,7 @@ impl Pop {
                 (DesireFill::Reserve, Some(market)) => dear_targets(desire, factuals, market),
                 _ => Vec::new(),
             };
-            let ranked = desire_ranked(desire, factuals, market, &dear);
-            let shares = price_shares(desire, factuals, config, &ranked, false);
+            let (ranked, shares, _) = desire_walk_setup(desire, desire.amount, factuals, market, &dear, false);
             plans.push((ranked, shares));
         }
         if fill == DesireFill::Take {
@@ -4316,10 +4315,11 @@ fn price_shares(
 /// [`shop_desire`]. Shares are empty when `desire_share_by_price` is off.
 /// Returns the ranked list, the shares, and the total declined satisfaction.
 fn desire_walk_setup(
-    desire: &Desire, amount: f64, factuals: &Factuals, market: &Market,
+    desire: &Desire, amount: f64, factuals: &Factuals, market: Option<&Market>, skip: &[bool],
+    buyable_only: bool,
 ) -> (Vec<(usize, usize, f64, f64)>, Vec<f64>, f64) {
     let config = &factuals.config.pop;
-    let ranked = desire_ranked(desire, factuals, Some(market), &[]);
+    let ranked = desire_ranked(desire, factuals, market, skip);
     // The best good takes its cap, so only a later good can decline its floor.
     let mut declined = 0.0;
     let mut seen_best = false;
@@ -4339,7 +4339,7 @@ fn desire_walk_setup(
     }
     let by_price = config.desire_share_by_price;
     let shares = if by_price {
-        price_shares(desire, factuals, config, &ranked, true)
+        price_shares(desire, factuals, config, &ranked, buyable_only)
     } else {
         Vec::new()
     };
@@ -4358,7 +4358,7 @@ fn shop_desire(
     }
     let config = &factuals.config.pop;
     let desire = &pops[buyer_at].desires[tier][index];
-    let (ranked, shares, mut declined) = desire_walk_setup(desire, amount, factuals, market);
+    let (ranked, shares, mut declined) = desire_walk_setup(desire, amount, factuals, Some(market), &[], true);
     let by_price = config.desire_share_by_price;
     // What the morning reserve set aside for each good counts toward that good's aim.
     let have: Vec<f64> = ranked
