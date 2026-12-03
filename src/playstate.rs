@@ -565,7 +565,8 @@ impl PlayState {
     /// takes their share of its coin,
     /// and the new pop owns the whole firm. A refounding owner keeps its
     /// households and owns the whole firm, and its owner wage in the checks
-    /// covers all of them. The firm
+    /// covers all of them. That wage is [`founding_wage`], not what
+    /// [`Market::pay_owners`] pays once the firm runs. The firm
     /// runs the process with a target of `firm.min_line_target`. Both join
     /// the market and the actors with the next free ids, and the founding
     /// is pushed onto [`Market::foundings`]. A firm id with shares still on
@@ -687,12 +688,12 @@ impl PlayState {
         let mut chosen = None;
         'founders: for &(_, founder) in &founders {
             let refound = idle_owner(founder);
-            // The owner's wage is its share of the founder's basic day.
+            // The owner's wage is what the households it takes would earn working.
             let payer = &self.actors.pops[&founder];
             let count = payer.demographics.household.count;
             let households = split_households(found_share, count, min_households).unwrap_or(0.0);
             let share = if refound { 1.0 } else { households / count };
-            let wage = wage_days * payer.day_savings(&self.market) * share;
+            let wage = founding_wage(payer, share, wage_days, &self.factuals, &self.market);
             for &(_, _, good, process) in &goods {
                 let row = &self.factuals.processes[&process];
                 let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
@@ -960,6 +961,52 @@ fn matching_pop(
         .min()
 }
 
+/// # Going Wage
+///
+/// What a unit of time earns at the labor the market pays for.
+///
+/// `factuals` supplies the processes and `market` prices them. Each
+/// [`Process::is_labor`] process that takes time is paid its output at
+/// [`line_value`] times the salability of its first output on `market`, the
+/// share of what is offered that sells, less its input cost, over its
+/// required time. The same pay [`Pop::labor_to_split_for`] weighs. Returns
+/// the mean of those pays, or 0 when no labor takes time.
+fn going_wage(factuals: &Factuals, market: &Market) -> f64 {
+    let mut total = 0.0;
+    let mut labors = 0.0;
+    for process in factuals.processes.values().filter(|process| process.is_labor()) {
+        let time = process.required_time();
+        if time == 0.0 {
+            continue;
+        }
+        let row = process.outputs.first().and_then(|output| market.goods.get(&output.good));
+        let sold = row.map_or(1.0, |row| row.salability.clamp(0.0, 1.0));
+        let value = line_value(process, Some(market), factuals);
+        total += (value.output * sold - value.cost) / time;
+        labors += 1.0;
+    }
+    if labors == 0.0 { 0.0 } else { total / labors }
+}
+
+/// # Founding Wage
+///
+/// The owner wage a day the founding checks charge a new firm.
+///
+/// `payer` is the founder, `share` is the share of its households the owner
+/// takes (1 for an owner that refounds), `wage_days` is
+/// `firm.owner_wage_basic_days`, and `factuals` and `market` price its time.
+/// The wage is the opportunity cost of those households: the [`going_wage`]
+/// over the time they are granted a day, `share` of [`Pop::time_grant`],
+/// times `wage_days`. It follows what the labor they would supply is paid,
+/// not what their basic day costs, so the founder's own spending does not
+/// decide whether a good is viable. A founder with no time grant has a wage
+/// of 0. The wage the running firm pays its owners, [`Market::pay_owners`],
+/// is a different quantity: a share of the owner's basic day, cut to the
+/// firm's recent margin. Returns the wage.
+fn founding_wage(payer: &Pop, share: f64, wage_days: f64, factuals: &Factuals, market: &Market) -> f64 {
+    wage_days * going_wage(factuals, market) * payer.time_grant(factuals) * share
+}
+
 /// # Founding Cost
 ///
 /// What a new firm spends to run `process` for `days` days at its least
@@ -1090,7 +1137,7 @@ fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize>) -> Vec<T
 mod coin_ledger_should {
     use std::collections::{HashMap, HashSet};
 
-    use super::{founding_margin, split_households, PlayState};
+    use super::{founding_margin, founding_wage, split_households, PlayState};
     use crate::game::actor::Actor;
     use crate::game::actors::Actors;
     use crate::game::demographic_source::DemographicSource;
@@ -1670,27 +1717,72 @@ mod coin_ledger_should {
     }
 
     #[test]
-    fn found_with_the_next_founder_when_the_richest_fails_on_its_owner_wage() {
-        // Pop 2 holds the most coin, but its basic day is so large that the
-        // owner wage beats the oven at every run. Pop 3 holds less, with a
-        // small wage, so pop 3 founds.
-        let (mut state, oven) = oven_market(200.0);
-        let run = 20.0 * state.market.price(BREAD);
+    fn charge_the_founding_share_the_value_of_its_time_and_not_its_basic_day() {
+        // Pop 2 bakes. Its tenth of the households earns a tenth of the time
+        // grant at the pop's time value, for three days. A larger basic day
+        // changes nothing.
+        let (mut state, _) = oven_market(200.0);
+        let pop = state.actors.pop(2).clone();
+        let value = pop.time_value(&state.factuals, &state.market);
+        let grant = pop.time_grant(&state.factuals);
+        assert!(value > 0.0 && grant > 0.0);
+        let wage = founding_wage(&pop, 0.1, 3.0, &state.factuals, &state.market);
+        assert!((wage - 3.0 * value * grant * 0.1).abs() < 1e-9);
+        // The wage grows with the share and the days, and a day of 0 charges none.
+        let whole = founding_wage(&pop, 1.0, 3.0, &state.factuals, &state.market);
+        assert!((whole - 10.0 * wage).abs() < 1e-9);
+        assert_eq!(founding_wage(&pop, 0.1, 0.0, &state.factuals, &state.market), 0.0);
+        // A basic day a thousand times larger leaves the wage as it was.
+        for desire in &mut state.actors.pop_mut(2).desires[0] {
+            desire.amount *= 1000.0;
+        }
+        let rich = state.actors.pop(2);
+        assert!(rich.day_savings(&state.market) > 100.0 * pop.day_savings(&state.market));
+        assert_eq!(founding_wage(rich, 0.1, 3.0, &state.factuals, &state.market), wage);
+    }
+
+    #[test]
+    fn found_from_a_founder_with_a_large_basic_day_whose_time_earns_little() {
+        // Pop 2 holds the most coin and its basic day is huge, which once
+        // made its owner wage beat the oven. Its time earns little, so it founds.
+        let (mut state, _) = oven_market(200.0);
         state.factuals.config.firm.found_capital = 1000.0;
         state.factuals.config.firm.min_line_target = 1.0;
         state.factuals.config.pop.starting_coin_days = 0.0;
         state.factuals.config.firm.owner_wage_basic_days = 1.0;
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(5000.0));
         state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(3000.0));
+        let run = 20.0 * state.market.price(BREAD);
         let basic = state.actors.pop(2).day_savings(&state.market);
-        let scale = 1000.0 * run / basic;
         for desire in &mut state.actors.pop_mut(2).desires[0] {
-            desire.amount *= scale;
+            desire.amount *= 1000.0 * run / basic;
         }
-        let rich = state.actors.pop(2).day_savings(&state.market) * 0.1;
-        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, rich) < 0.0);
-        let small = state.actors.pop(3).day_savings(&state.market) * 0.1;
-        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, small) > 0.0);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        assert_eq!(state.market.foundings[0].founder, 2);
+    }
+
+    #[test]
+    fn found_with_the_next_founder_when_the_richest_fails_on_its_owner_wage() {
+        // Pop 2 holds the most coin, but its time earns so much that the
+        // owner wage beats the oven. Pop 3 holds less, and its time earns
+        // little, so pop 3 founds.
+        const FORGE: usize = 8;
+        let (mut state, oven) = oven_market(200.0);
+        state.factuals.config.firm.found_capital = 1000.0;
+        state.factuals.config.firm.min_line_target = 1.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.factuals.config.firm.owner_wage_basic_days = 1.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(5000.0));
+        state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(3000.0));
+        let forge = Process::new(FORGE, "forge", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 100000.0, false));
+        state.factuals.processes.insert(FORGE, forge);
+        state.actors.pop_mut(2).job.lines[0] = JobLine::new(FORGE, Some(1.0), vec![]);
+        let wage = |id: usize| founding_wage(state.actors.pop(id), 0.1, 1.0, &state.factuals, &state.market);
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, wage(2)) < 0.0);
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, wage(3)) > 0.0);
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
         assert_eq!(state.market.foundings[0].founder, 3);
