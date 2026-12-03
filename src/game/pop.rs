@@ -793,11 +793,11 @@ impl Pop {
         }
         for index in 0..count {
             let (ranked, shares) = &plans[index];
-            self.fill_shares(factuals, fill, tier, index, level, ranked, shares, &mut taken[index]);
+            self.fill_pass(factuals, fill, tier, index, level, ranked, Some(shares), &mut taken[index]);
         }
         for index in 0..count {
             let (ranked, _) = &plans[index];
-            self.fill_rest(factuals, fill, tier, index, level, ranked, &mut taken[index]);
+            self.fill_pass(factuals, fill, tier, index, level, ranked, None, &mut taken[index]);
         }
         let gained: Vec<f64> = taken.iter().map(|row| row.iter().sum()).collect();
         match fill {
@@ -848,22 +848,16 @@ impl Pop {
         }
     }
 
-    /// # Fill Shares
+    /// # Fill Pass
     ///
-    /// Reserves or takes each good of one desire up to the share shopping aims at.
+    /// Walks one desire's ranked goods for one level, reserving or taking.
     ///
-    /// `tier` and `index` pick the desire, and `level` starts at 1. `ranked`
-    /// is [`desire_ranked`] and `shares` is [`price_shares`] for it, so a
-    /// good takes the same share of the level that [`shop_desire`] buys. A
-    /// good is walked cheapest first. What an earlier good could not cover
-    /// carries to the next, and no good passes its [`Desire::cap`]. Time and
-    /// a good that cannot be bought have no share and wait for
-    /// [`Self::fill_rest`]. `taken` is the satisfaction filled on this
-    /// level, one entry per bucket good, and this pass adds to it. A level
-    /// already covered by earlier levels' surplus takes nothing.
-    fn fill_shares(
+    /// `shares` is the price-share list when this is the capped pass; `None`
+    /// is the rest pass that ignores caps on the first level. `carry` only
+    /// applies on the shares pass. Stops when the level is covered.
+    fn fill_pass(
         &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, index: usize, level: f64,
-        ranked: &[(usize, usize, f64, f64)], shares: &[f64], taken: &mut [f64],
+        ranked: &[(usize, usize, f64, f64)], shares: Option<&[f64]>, taken: &mut [f64],
     ) {
         let config = &factuals.config.pop;
         let amount = self.desires[tier][index].amount;
@@ -874,50 +868,24 @@ impl Pop {
             if remaining <= 1e-9 {
                 return;
             }
-            let cap = amount * self.desires[tier][index].cap(slot, config);
-            let aim = (shares[at] * amount + carry).min(cap - taken[slot]).min(remaining);
+            let aim = if let Some(shares) = shares {
+                let cap = amount * self.desires[tier][index].cap(slot, config);
+                (shares[at] * amount + carry).min(cap - taken[slot]).min(remaining)
+            } else if level > 1.0 {
+                let cap = amount * self.desires[tier][index].cap(slot, config);
+                remaining.min(cap - taken[slot])
+            } else {
+                remaining
+            };
             if aim <= 1e-12 {
                 continue;
             }
             let kind = self.desires[tier][index].target[slot].desire_type;
             let got = self.move_for_desire(factuals, fill, good, aim / efficiency, kind);
             taken[slot] += got * efficiency;
-            carry = (aim - got * efficiency).max(0.0);
-        }
-    }
-
-    /// # Fill Rest
-    ///
-    /// Reserves or takes whatever is on hand toward the rest of one level of one desire.
-    ///
-    /// `tier`, `index`, `level`, `ranked` and `taken` are as in
-    /// [`Self::fill_shares`]. Goods are walked cheapest first, and on the
-    /// first level one good may fill the whole of what is left, so a pop
-    /// that holds a single good of a desire still eats it. A later level is
-    /// luxury past the desire's need, so there a good still stops at its
-    /// [`Desire::cap`]. Stops at the satisfaction this level still needs.
-    fn fill_rest(
-        &mut self, factuals: &Factuals, fill: DesireFill, tier: usize, index: usize, level: f64,
-        ranked: &[(usize, usize, f64, f64)], taken: &mut [f64],
-    ) {
-        let config = &factuals.config.pop;
-        let amount = self.desires[tier][index].amount;
-        debug_assert!(amount.is_finite() && amount > 0.0);
-        for &(slot, good, efficiency, _) in ranked {
-            let mut remaining = amount - self.open_credit(tier, index, level) - taken.iter().sum::<f64>();
-            if remaining <= 1e-9 {
-                return;
+            if shares.is_some() {
+                carry = (aim - got * efficiency).max(0.0);
             }
-            if level > 1.0 {
-                let cap = amount * self.desires[tier][index].cap(slot, config);
-                remaining = remaining.min(cap - taken[slot]);
-                if remaining <= 1e-12 {
-                    continue;
-                }
-            }
-            let kind = self.desires[tier][index].target[slot].desire_type;
-            let got = self.move_for_desire(factuals, fill, good, remaining / efficiency, kind);
-            taken[slot] += got * efficiency;
         }
     }
 
