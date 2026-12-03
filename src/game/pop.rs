@@ -4392,25 +4392,6 @@ fn first_pass_aim(
 }
 
 
-/// # Rest Pass Needed
-///
-/// Units of one good still needed to finish a level on the second shopping walk.
-///
-/// `remaining` is the satisfaction the level still needs. `efficiency` is the
-/// good's satisfaction per unit. The second walk ignores caps, so this is
-/// just the remaining satisfaction divided by the efficiency. Returns that
-/// quantity.
-fn rest_pass_needed(remaining: f64, efficiency: f64) -> f64 {
-    debug_assert!(remaining.is_finite() && remaining >= 0.0);
-    debug_assert!(efficiency.is_finite() && efficiency > 0.0);
-    if remaining <= 1e-9 {
-        0.0
-    } else {
-        remaining / efficiency
-    }
-}
-
-
 /// # Execute Aim
 ///
 /// Claims on-hand stock and buys the gap for one good's aim.
@@ -4459,65 +4440,50 @@ fn shop_desire(
         .map(|&(slot, ..)| pops[buyer_at].cover_slot(tier, index, level, slot))
         .collect();
     let mut covered_by = have.clone();
-    // Units the first walk sought of each good and did not get. The second walk does not seek them twice.
     let mut missed = vec![0.0; ranked.len()];
     let mut gained = 0.0;
     let mut carry = 0.0;
     let mut best = true;
-    for idx in 0..ranked.len() {
-        let (slot, good, efficiency, _) = ranked[idx];
-        let credit = level_credit(&pops[buyer_at], tier, index, level);
-        let remaining = amount - credit - gained;
-        if remaining <= 1e-9 {
-            break;
-        }
-        if good == TIME || !factuals.is_for_sale(good) {
-            continue;
-        }
-        // A declined share goes to a kept floor, and to a lower minimum only when that room is gone.
-        let (aim, new_declined) = first_pass_aim(
-            &pops[buyer_at].desires[tier][index], config, by_price, &shares, idx,
-            slot, amount, carry, best, declined, covered_by[idx], remaining, &ranked, factuals,
-        );
-        declined = new_declined;
-        best = false;
-        if aim <= 1e-12 {
-            continue;
-        }
-        let needed = aim / efficiency;
-        let (covered, buy, taken, walk) = execute_aim(
-            pops, buyer_at, claimed, ctx, good, efficiency, needed, 0.0,
-        );
-        missed[idx] = (buy - taken).max(0.0);
-        // The miss is the unmet aim. Units bought past the aim do not reduce it below 0.
-        carry = (aim - covered).max(0.0);
-        gained += covered;
-        covered_by[idx] += covered;
-        if walk.is_broke() {
-            note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
-            return walk;
-        }
-    }
-    // A level still short is filled by whatever the bucket's goods can still give, past their caps.
-    for idx in 0..ranked.len() {
-        let (_, good, efficiency, _) = ranked[idx];
-        let credit = level_credit(&pops[buyer_at], tier, index, level);
-        let remaining = amount - credit - gained;
-        if remaining <= 1e-9 {
-            break;
-        }
-        if good == TIME || !factuals.is_for_sale(good) {
-            continue;
-        }
-        let needed = rest_pass_needed(remaining, efficiency);
-        let (covered, _, _, walk) = execute_aim(
-            pops, buyer_at, claimed, ctx, good, efficiency, needed, missed[idx],
-        );
-        gained += covered;
-        covered_by[idx] += covered;
-        if walk.is_broke() {
-            note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
-            return walk;
+    // First pass respects share caps and declined floors. Second pass fills the rest past caps.
+    for pass in 0..2 {
+        for idx in 0..ranked.len() {
+            let (slot, good, efficiency, _) = ranked[idx];
+            let credit = level_credit(&pops[buyer_at], tier, index, level);
+            let remaining = amount - credit - gained;
+            if remaining <= 1e-9 {
+                break;
+            }
+            if good == TIME || !factuals.is_for_sale(good) {
+                continue;
+            }
+            let (needed, aim) = if pass == 0 {
+                let (aim, new_declined) = first_pass_aim(
+                    &pops[buyer_at].desires[tier][index], config, by_price, &shares, idx,
+                    slot, amount, carry, best, declined, covered_by[idx], remaining, &ranked, factuals,
+                );
+                declined = new_declined;
+                best = false;
+                if aim <= 1e-12 {
+                    continue;
+                }
+                (aim / efficiency, aim)
+            } else {
+                (remaining / efficiency, 0.0)
+            };
+            let adjust = if pass == 0 { 0.0 } else { missed[idx] };
+            let (covered, buy, taken, walk) = execute_aim(
+                pops, buyer_at, claimed, ctx, good, efficiency, needed, adjust,
+            );
+            if pass == 0 {
+                missed[idx] = (buy - taken).max(0.0);
+                carry = (aim - covered).max(0.0);
+            }
+            gained += covered;
+            covered_by[idx] += covered;
+            if walk.is_broke() {
+                note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
+                return walk;
+            }
         }
     }
     note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
