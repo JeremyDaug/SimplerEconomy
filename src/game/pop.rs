@@ -4391,6 +4391,25 @@ fn first_pass_aim(
     }
 }
 
+
+/// # Rest Pass Needed
+///
+/// Units of one good still needed to finish a level on the second shopping walk.
+///
+/// `remaining` is the satisfaction the level still needs. `efficiency` is the
+/// good's satisfaction per unit. The second walk ignores caps, so this is
+/// just the remaining satisfaction divided by the efficiency. Returns that
+/// quantity.
+fn rest_pass_needed(remaining: f64, efficiency: f64) -> f64 {
+    debug_assert!(remaining.is_finite() && remaining >= 0.0);
+    debug_assert!(efficiency.is_finite() && efficiency > 0.0);
+    if remaining <= 1e-9 {
+        0.0
+    } else {
+        remaining / efficiency
+    }
+}
+
 fn shop_desire(
     pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
     tier: usize, index: usize, level: f64,
@@ -4470,7 +4489,7 @@ fn shop_desire(
         if good == TIME || !factuals.is_for_sale(good) {
             continue;
         }
-        let needed = remaining / efficiency;
+        let needed = rest_pass_needed(remaining, efficiency);
         let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
         let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
         let take = if buy > 0.0 {
