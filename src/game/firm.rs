@@ -453,24 +453,35 @@ impl Firm {
     /// sell-through and runway, leaves intent unchanged for now, and resets
     /// the review timer. Does not write production line targets.
     pub fn review_strategy(
-        &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64, process: usize,
+        &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64,
+        process: &Process, market: Option<&Market>, factuals: &Factuals,
     ) {
         if self.strategy.review_in > 0 {
             self.strategy.review_in -= 1;
             return;
         }
-        // Seed from the current line on the first review so Plan can read it.
+        let process_id = process.id;
         if self.strategy.lines.is_empty() {
             self.strategy.lines.push(StrategyLine {
-                process,
+                process: process_id,
                 target_runs: current,
                 status: LineStatus::Active,
             });
         }
-        // Mode and aim from the same marks the old path used, so day one
-        // matches. Later reviews can raise the aim from trends.
-        let (mode, aim) = if marks == 3 {
-            // Open a gap so the flexible step can close more than 1.
+        let selling = self.selling_well(process, factuals);
+        let has_trends = self.has_sales_trends(process);
+        let unmet = self.unmet_trend.unwrap_or(0.0);
+        let lasting = unmet + 1e-9 >= self.realized_per_run(0, process, market);
+        // With trends, adapt. Without them, fall back to marks so day one matches.
+        let (mode, aim) = if has_trends {
+            if selling && (lasting || marks >= 2) {
+                (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
+            } else if !selling || marks == 0 {
+                (StrategyMode::Shrink, (current * 0.75).max(FIRM_MIN_TARGET))
+            } else {
+                (StrategyMode::Hold, current)
+            }
+        } else if marks == 3 {
             (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
         } else if marks == 0 {
             (StrategyMode::Shrink, (current * 0.75).max(FIRM_MIN_TARGET))
@@ -478,11 +489,40 @@ impl Firm {
             (StrategyMode::Hold, current)
         };
         self.strategy.mode = mode;
-        if let Some(line) = self.strategy.lines.iter_mut().find(|line| line.process == process) {
+        if let Some(line) = self.strategy.lines.iter_mut().find(|line| line.process == process_id) {
             line.target_runs = aim;
         }
-        self.strategy.cash_target_days = cash_target_days;
+        // Ask for more runway after a shrink, less after a grow.
+        self.strategy.cash_target_days = match mode {
+            StrategyMode::Shrink => cash_target_days * 1.25,
+            StrategyMode::Grow => cash_target_days * 0.9,
+            StrategyMode::Hold => cash_target_days,
+        };
         self.strategy.review_in = window.max(1);
+    }
+
+
+    /// # Has Sales Trends
+    ///
+    /// Whether the first output has both a sold and a made trend.
+    fn has_sales_trends(&self, process: &Process) -> bool {
+        let Some(output) = process.outputs.first() else { return false; };
+        self.property.get(&output.good).is_some_and(|row| {
+            row.sold_trend.is_some() && row.made_trend.is_some()
+        })
+    }
+    /// # Selling Well
+    ///
+    /// Whether the first output's sold trend covers the sell-share of its made trend.
+    fn selling_well(&self, process: &Process, factuals: &Factuals) -> bool {
+        let Some(output) = process.outputs.first() else { return true; };
+        let Some(row) = self.property.get(&output.good) else { return true; };
+        match (row.sold_trend, row.made_trend) {
+            (Some(sold), Some(made)) if made > 1e-9 => {
+                sold + 1e-9 >= factuals.config.firm.growth_sell_share * made
+            }
+            _ => true,
+        }
     }
 
 
@@ -1241,7 +1281,7 @@ impl Firm {
         debug_assert!(current.is_finite() && current >= 0.0);
         // Review seeds lines and sets mode/aim from marks so Strategy drives.
         let window = factuals.config.firm.growth_window_days as u32;
-        self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process_id);
+        self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process, market, factuals);
         let next = if let Some(aim) = self.strategy_aim(process_id) {
             self.step_toward(aim, current, marks, process, market, factuals)
         } else if marks == 3 && self.may_grow(process, current, market, factuals) {
@@ -2659,7 +2699,8 @@ mod plan_should {
         );
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        // Poor sell-through now shrinks instead of merely blocking growth.
+        near(firm.production_line[0].target.unwrap(), 3.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
