@@ -3736,44 +3736,18 @@ fn best_transport(market: &Market, factuals: &Factuals) -> Option<usize> {
 /// tie. The units are marked spent, and the firm's offer falls with them.
 /// The seller does not receive them. A cover of 0 spends nothing.
 fn spend_transport_firm(firm: &mut Firm, factuals: &Factuals, offers: &mut [SellOffer], cover: f64) {
-    debug_assert!(cover.is_finite() && cover >= 0.0);
-    if cover <= 0.0 {
-        return;
-    }
-    let mut goods: Vec<usize> = firm
+    let goods: Vec<usize> = firm
         .property
         .keys()
         .copied()
         .filter(|&good| factuals.get_good(good).is_some_and(|spec| spec.is_transport()))
         .collect();
-    goods.sort_by(|&left, &right| {
-        factuals.durability(left)
-            .partial_cmp(&factuals.durability(right))
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then(left.cmp(&right))
-    });
-    let mut left = cover;
-    for good in goods {
-        if left <= 1e-12 {
-            break;
-        }
-        let Some(spec) = factuals.get_good(good) else {
-            continue;
-        };
-        let efficiency = spec.transport_efficiency();
-        if !(efficiency.is_finite() && efficiency > 0.0) {
-            continue;
-        }
-        let have = firm.property.get(&good).map(|row| row.available()).unwrap_or(0.0);
-        if have <= 0.0 {
-            continue;
-        }
-        let units = (left / efficiency).min(have);
-        if units <= 0.0 {
-            continue;
-        }
+    let (take, left) = transport_to_spend(
+        factuals, goods, cover,
+        |good| firm.property.get(&good).map(|row| row.available()).unwrap_or(0.0),
+    );
+    for (good, units) in take {
         spend_transport_units_firm(firm, offers, good, units);
-        left -= spec.transport_cover(units);
     }
     debug_assert!(left <= 1e-6, "transport cover was quoted from stock on hand");
 }
@@ -5281,17 +5255,21 @@ fn pay_coins(
 /// tie. Each good is spent through [`spend_transport_units`]. The seller
 /// does not receive them. `cover` is added to
 /// [`Pop::transport_spent`]. A cover of 0 spends nothing.
-fn spend_transport(pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer], cover: f64) {
+
+/// # Transport To Spend
+///
+/// Units of each transport good to spend against `cover`, least durable first.
+///
+/// `goods` are the transport goods the actor holds. `available` returns
+/// units on hand. Returns the (good, units) pairs and the cover left.
+fn transport_to_spend(
+    factuals: &Factuals, mut goods: Vec<usize>, cover: f64,
+    mut available: impl FnMut(usize) -> f64,
+) -> (Vec<(usize, f64)>, f64) {
     debug_assert!(cover.is_finite() && cover >= 0.0);
     if cover <= 0.0 {
-        return;
+        return (Vec::new(), 0.0);
     }
-    let mut goods: Vec<usize> = pop
-        .property
-        .keys()
-        .copied()
-        .filter(|&good| factuals.get_good(good).is_some_and(|spec| spec.is_transport()))
-        .collect();
     goods.sort_by(|&left, &right| {
         factuals.durability(left)
             .partial_cmp(&factuals.durability(right))
@@ -5299,6 +5277,7 @@ fn spend_transport(pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer],
             .then(left.cmp(&right))
     });
     let mut left = cover;
+    let mut take = Vec::new();
     for good in goods {
         if left <= 1e-12 {
             break;
@@ -5310,7 +5289,7 @@ fn spend_transport(pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer],
         if !(efficiency.is_finite() && efficiency > 0.0) {
             continue;
         }
-        let have = pop.available(good);
+        let have = available(good);
         if have <= 0.0 {
             continue;
         }
@@ -5318,11 +5297,27 @@ fn spend_transport(pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer],
         if units <= 0.0 {
             continue;
         }
-        spend_transport_units(pop, offers, good, units);
+        take.push((good, units));
         left -= spec.transport_cover(units);
     }
+    (take, left)
+}
+
+fn spend_transport(pop: &mut Pop, factuals: &Factuals, offers: &mut [SellOffer], cover: f64) {
+    let goods: Vec<usize> = pop
+        .property
+        .keys()
+        .copied()
+        .filter(|&good| factuals.get_good(good).is_some_and(|spec| spec.is_transport()))
+        .collect();
+    let (take, left) = transport_to_spend(factuals, goods, cover, |good| pop.available(good));
+    for (good, units) in take {
+        spend_transport_units(pop, offers, good, units);
+    }
     debug_assert!(left <= 1e-6, "transport cover was quoted from stock on hand");
-    pop.transport_spent += cover;
+    if cover > 0.0 {
+        pop.transport_spent += cover;
+    }
 }
 
 /// # Spend Named Transport
