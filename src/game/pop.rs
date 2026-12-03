@@ -4305,18 +4305,21 @@ fn price_shares(
 /// only when those goods cannot. Time and a good that cannot be bought
 /// are skipped. Returns whether the level was covered. A buy is added to
 /// `ctx` before the take.
-fn shop_desire(
-    pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
-    tier: usize, index: usize, level: f64,
-) -> Walk {
-    let (market, factuals) = (ctx.market, ctx.factuals);
-    let amount = pops[buyer_at].desires[tier][index].amount;
-    debug_assert!(amount.is_finite() && amount > 0.0);
-    if pops[buyer_at].desires[tier][index].target.is_empty() {
-        return Walk::Short;
-    }
+
+/// # Desire Walk Setup
+///
+/// Ranked goods, price shares, and the declined floor amount for one desire level.
+///
+/// `desire` is the desire. `amount` is its level amount. `factuals` supplies
+/// the config and sale rules. `market` prices the goods. The best good is
+/// skipped when summing declined floors, matching the first walk in
+/// [`shop_desire`]. Shares are empty when `desire_share_by_price` is off.
+/// Returns the ranked list, the shares, and the total declined satisfaction.
+fn desire_walk_setup(
+    desire: &Desire, amount: f64, factuals: &Factuals, market: &Market,
+) -> (Vec<(usize, usize, f64, f64)>, Vec<f64>, f64) {
     let config = &factuals.config.pop;
-    let ranked = desire_ranked(&pops[buyer_at].desires[tier][index], factuals, Some(market), &[]);
+    let ranked = desire_ranked(desire, factuals, Some(market), &[]);
     // The best good takes its cap, so only a later good can decline its floor.
     let mut declined = 0.0;
     let mut seen_best = false;
@@ -4328,7 +4331,6 @@ fn shop_desire(
             seen_best = true;
             continue;
         }
-        let desire = &pops[buyer_at].desires[tier][index];
         let implicit = desire.implicit_minimum(config);
         let floor = desire.minimum(*slot, config);
         if floor < implicit {
@@ -4337,10 +4339,27 @@ fn shop_desire(
     }
     let by_price = config.desire_share_by_price;
     let shares = if by_price {
-        price_shares(&pops[buyer_at].desires[tier][index], factuals, config, &ranked, true)
+        price_shares(desire, factuals, config, &ranked, true)
     } else {
         Vec::new()
     };
+    (ranked, shares, declined)
+}
+
+fn shop_desire(
+    pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
+    tier: usize, index: usize, level: f64,
+) -> Walk {
+    let (market, factuals) = (ctx.market, ctx.factuals);
+    let amount = pops[buyer_at].desires[tier][index].amount;
+    debug_assert!(amount.is_finite() && amount > 0.0);
+    if pops[buyer_at].desires[tier][index].target.is_empty() {
+        return Walk::Short;
+    }
+    let config = &factuals.config.pop;
+    let desire = &pops[buyer_at].desires[tier][index];
+    let (ranked, shares, mut declined) = desire_walk_setup(desire, amount, factuals, market);
+    let by_price = config.desire_share_by_price;
     // What the morning reserve set aside for each good counts toward that good's aim.
     let have: Vec<f64> = ranked
         .iter()
