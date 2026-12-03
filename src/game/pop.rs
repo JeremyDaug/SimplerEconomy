@@ -4410,6 +4410,35 @@ fn rest_pass_needed(remaining: f64, efficiency: f64) -> f64 {
     }
 }
 
+
+/// # Execute Aim
+///
+/// Claims on-hand stock and buys the gap for one good's aim.
+///
+/// `needed` is the units the aim still wants. `sought_adjust` is subtracted
+/// from the units noted as sought (0 on the first walk, the earlier miss on
+/// the second). Returns the satisfaction covered by this step and the walk
+/// result. Claimed stock is updated. The caller updates cover and gain.
+fn execute_aim(
+    pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
+    good: usize, efficiency: f64, needed: f64, sought_adjust: f64,
+) -> (f64, f64, f64, Walk) {
+    let (market, factuals) = (ctx.market, ctx.factuals);
+    let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
+    let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
+    let take = if buy > 0.0 {
+        ctx.book.note_sought(good, (buy - sought_adjust).max(0.0));
+        take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
+    } else {
+        Take { units: 0.0, walk: Walk::Done }
+    };
+    if take.units > 0.0 {
+        *claimed.entry(good).or_insert(0.0) += take.units;
+    }
+    let covered = (held + take.units) * efficiency;
+    (covered, buy, take.units, take.walk)
+}
+
 fn shop_desire(
     pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
     tier: usize, index: usize, level: f64,
@@ -4456,26 +4485,17 @@ fn shop_desire(
             continue;
         }
         let needed = aim / efficiency;
-        let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
-        let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
-        let take = if buy > 0.0 {
-            ctx.book.note_sought(good, buy);
-            take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
-        } else {
-            Take { units: 0.0, walk: Walk::Done }
-        };
-        if take.units > 0.0 {
-            *claimed.entry(good).or_insert(0.0) += take.units;
-        }
-        missed[idx] = (buy - take.units).max(0.0);
-        let covered = (held + take.units) * efficiency;
+        let (covered, buy, taken, walk) = execute_aim(
+            pops, buyer_at, claimed, ctx, good, efficiency, needed, 0.0,
+        );
+        missed[idx] = (buy - taken).max(0.0);
         // The miss is the unmet aim. Units bought past the aim do not reduce it below 0.
         carry = (aim - covered).max(0.0);
         gained += covered;
         covered_by[idx] += covered;
-        if take.walk.is_broke() {
+        if walk.is_broke() {
             note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
-            return take.walk;
+            return walk;
         }
     }
     // A level still short is filled by whatever the bucket's goods can still give, past their caps.
@@ -4490,23 +4510,14 @@ fn shop_desire(
             continue;
         }
         let needed = rest_pass_needed(remaining, efficiency);
-        let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
-        let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
-        let take = if buy > 0.0 {
-            ctx.book.note_sought(good, (buy - missed[idx]).max(0.0));
-            take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
-        } else {
-            Take { units: 0.0, walk: Walk::Done }
-        };
-        if take.units > 0.0 {
-            *claimed.entry(good).or_insert(0.0) += take.units;
-        }
-        let covered = (held + take.units) * efficiency;
+        let (covered, _, _, walk) = execute_aim(
+            pops, buyer_at, claimed, ctx, good, efficiency, needed, missed[idx],
+        );
         gained += covered;
         covered_by[idx] += covered;
-        if take.walk.is_broke() {
+        if walk.is_broke() {
             note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
-            return take.walk;
+            return walk;
         }
     }
     note_cover(&mut pops[buyer_at], tier, index, level, &ranked, &have, &covered_by);
