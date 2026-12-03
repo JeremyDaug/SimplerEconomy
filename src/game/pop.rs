@@ -2287,19 +2287,7 @@ impl Pop {
         let step_share = factuals.config.pop.plan_step_share;
         let max_steps = factuals.config.pop.plan_max_steps as i32;
         let step = step_share * budget;
-        // Yesterday's use, plus one step so a small change still has time.
-        let desire_goal = self.time_consumed + step;
-        let haul = (self.transport_spent - self.transport_purchased).max(0.0);
-        let transport_goal = haul + step;
-        self.held_desire_time = rise_or_step_down(self.held_desire_time, desire_goal, step);
-        self.held_transport_time = rise_or_step_down(self.held_transport_time, transport_goal, step);
-        let mut spare = self.held_desire_time + self.held_transport_time;
-        if spare > budget {
-            let scale = budget / spare;
-            self.held_desire_time *= scale;
-            self.held_transport_time *= scale;
-            spare = budget;
-        }
+        let spare = self.set_holds(budget, step);
         let bar = self.marginal_subsistence_per_time(factuals, market);
         // The grant is this many whole steps. An increase cannot pass it.
         let cap = (1.0 / step_share).round() as i32;
@@ -2447,6 +2435,29 @@ impl Pop {
         }
         let free = (budget - spare - craft_time).max(0.0);
         self.subsistence_rate = if owner { 0.0 } else { free / budget };
+    }
+
+
+    /// # Set Holds
+    ///
+    /// Updates desire and transport holds from yesterday's use plus one step.
+    ///
+    /// Scales both holds if their sum exceeds `budget`. Returns the spare
+    /// time left after the holds.
+    fn set_holds(&mut self, budget: f64, step: f64) -> f64 {
+        let desire_goal = self.time_consumed + step;
+        let haul = (self.transport_spent - self.transport_purchased).max(0.0);
+        let transport_goal = haul + step;
+        self.held_desire_time = rise_or_step_down(self.held_desire_time, desire_goal, step);
+        self.held_transport_time = rise_or_step_down(self.held_transport_time, transport_goal, step);
+        let mut spare = self.held_desire_time + self.held_transport_time;
+        if spare > budget {
+            let scale = budget / spare;
+            self.held_desire_time *= scale;
+            self.held_transport_time *= scale;
+            spare = budget;
+        }
+        spare
     }
 
     /// # Apply Plan Steps
