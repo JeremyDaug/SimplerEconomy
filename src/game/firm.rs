@@ -458,6 +458,8 @@ impl Firm {
             return;
         }
         // Stub: mode from a simple runway check. Intent stays put.
+        // Lines stay empty until something else seeds them, so Plan keeps
+        // the old marks path until Strategy is driving.
         let runway_ok = cash_target_days <= 0.0
             || self.budget.sold_value + 1e-9 >= cash_target_days;
         self.strategy.mode = if runway_ok {
@@ -1116,10 +1118,54 @@ impl Firm {
     /// output on `market`, at what a run of the line makes, see
     /// [`Self::realized_per_run`], when that share is above 0 and some was
     /// sought.
+
+    /// # Strategy Aim
+    ///
+    /// The Active line target for `process`, if Strategy is tracking it.
+    fn strategy_aim(&self, process: usize) -> Option<f64> {
+        self.strategy.lines.iter().find(|line| {
+            line.process == process && line.status == LineStatus::Active
+        }).map(|line| line.target_runs)
+    }
+
+    /// # Step Toward
+    ///
+    /// One step from `current` toward `aim`, biased by Strategy mode.
+    ///
+    /// Hold freezes. Shrink allows a down step even on mixed marks.
+    /// Grow steps up only when [`Self::may_grow`] passes. Returns the new target.
+    fn step_toward(
+        &self, aim: f64, current: f64, marks: u8, process: &Process,
+        market: Option<&Market>, factuals: &Factuals,
+    ) -> f64 {
+        match self.strategy.mode {
+            StrategyMode::Hold => current,
+            StrategyMode::Shrink => {
+                if current > aim || marks == 0 {
+                    (current - 1.0).max(FIRM_MIN_TARGET)
+                } else {
+                    current
+                }
+            }
+            StrategyMode::Grow => {
+                if current + 1e-9 < aim && marks >= 2 && self.may_grow(process, current, market, factuals) {
+                    current + 1.0
+                } else if marks == 0 {
+                    (current - 1.0).max(FIRM_MIN_TARGET)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
         }
+        // Advance the strategy timer. Review only mutates strategy.
+        let window = factuals.config.firm.growth_window_days as u32;
+        self.review_strategy(window, factuals.config.firm.growth_runway_days);
         let Some(process_id) = self.production_line.first().map(|line| line.process) else {
             return;
         };
@@ -1142,7 +1188,11 @@ impl Firm {
             None => self.production_line[0].attempted,
         };
         debug_assert!(current.is_finite() && current >= 0.0);
-        let next = if marks == 3 && self.may_grow(process, current, market, factuals) {
+        // Strategy guides the step when it has an Active line for this process.
+        // Otherwise the old marks logic runs so existing firms keep moving.
+        let next = if let Some(aim) = self.strategy_aim(process_id) {
+            self.step_toward(aim, current, marks, process, market, factuals)
+        } else if marks == 3 && self.may_grow(process, current, market, factuals) {
             current + 1.0
         } else if marks == 0 {
             (current - 1.0).max(FIRM_MIN_TARGET)
@@ -1285,7 +1335,11 @@ impl Firm {
                 }
             }
         }
-        let days = config.growth_runway_days;
+        let days = if self.strategy.cash_target_days > 0.0 {
+            self.strategy.cash_target_days
+        } else {
+            config.growth_runway_days
+        };
         if days <= 0.0 {
             return true;
         }
