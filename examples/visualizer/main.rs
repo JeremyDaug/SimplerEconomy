@@ -419,18 +419,18 @@ impl eframe::App for Visualizer {
                 }
                 ent.vel += self.current * dt;
                 ent.vel += ent.force * dt;
-                // Soft firm force fields: push away when close, slide around
+                // Firm fields: outward push plus a stronger orbital slide
                 for firm in firm_pos.values() {
                     let delta = ent.pos - *firm;
                     let dist = delta.length();
-                    if dist < 90.0 && dist > 1.0 {
+                    if dist < 100.0 && dist > 1.0 {
                         let n = delta / dist;
-                        let strength = (90.0 - dist) / 90.0;
-                        // radial push
-                        ent.vel += n * strength * 40.0 * dt;
-                        // small tangential slide so they don't stick between firms
+                        let strength = (100.0 - dist) / 100.0;
+                        // soft outward so they don't sit on the firm
+                        ent.vel += n * strength * 28.0 * dt;
+                        // stronger tangential so they keep moving even when boxed in
                         let tangent = egui::vec2(-n.y, n.x);
-                        ent.vel += tangent * strength * 18.0 * dt;
+                        ent.vel += tangent * strength * 42.0 * dt;
                     }
                 }
                 // Only pull off-screen pops toward the view when the screen is sparse
