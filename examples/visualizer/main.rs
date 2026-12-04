@@ -337,12 +337,12 @@ impl Visualizer {
                 // Comparative graphs for non-hidden goods
                 ui.strong("All visible goods");
                 ui.horizontal(|ui| {
-                    draw_compare(ui, "Price", &self.history, &self.hidden_goods, |d| d.price);
-                    draw_compare(ui, "Supply", &self.history, &self.hidden_goods, |d| d.supply);
+                    draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.state, |d| d.price);
+                    draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.state, |d| d.supply);
                 });
                 ui.horizontal(|ui| {
-                    draw_compare(ui, "Demand", &self.history, &self.hidden_goods, |d| d.demand);
-                    draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, |d| d.trade);
+                    draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.state, |d| d.demand);
+                    draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.state, |d| d.trade);
                 });
                 ui.separator();
 
@@ -1105,41 +1105,119 @@ fn draw_compare(
     title: &str,
     history: &HashMap<usize, VecDeque<GoodDay>>,
     hidden: &HashSet<usize>,
+    state: &PlayState,
     value: impl Fn(&GoodDay) -> f64,
 ) {
-    let (response, painter) = ui.allocate_painter(egui::vec2(280.0, 140.0), egui::Sense::hover());
+    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
     painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(12.0), egui::Color32::WHITE);
 
-    let mut series: Vec<(usize, Vec<f64>)> = Vec::new();
+    let mut series: Vec<(usize, Vec<(u64, f64)>)> = Vec::new();
     let mut max_v = 0.01_f64;
     for (id, hist) in history {
         if hidden.contains(id) || hist.is_empty() {
             continue;
         }
-        let vals: Vec<f64> = hist.iter().map(|d| value(d)).collect();
-        max_v = max_v.max(vals.iter().copied().fold(0.0, f64::max));
+        let vals: Vec<(u64, f64)> = hist.iter().map(|d| (d.day, value(d))).collect();
+        max_v = max_v.max(vals.iter().map(|(_, v)| *v).fold(0.0, f64::max));
         series.push((*id, vals));
     }
     if series.is_empty() {
         return;
     }
-    let plot = rect.shrink(8.0);
-    let plot = egui::Rect::from_min_max(plot.left_top() + egui::vec2(0.0, 16.0), plot.right_bottom());
-    for (i, (_id, vals)) in series.iter().enumerate() {
+    // plot area leaves room for y labels and day numbers
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(36.0, 22.0),
+        rect.right_bottom() - egui::vec2(8.0, 18.0),
+    );
+    // guide lines and y labels
+    for step in 0..=3 {
+        let t = step as f32 / 3.0;
+        let y = plot.bottom() - t * plot.height();
+        let val = max_v * t as f64;
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
+        );
+        painter.text(
+            egui::pos2(plot.left() - 4.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.1}", val),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
+    // day numbers from the first series
+    if let Some((_, first)) = series.first() {
+        let n = first.len().max(2) as f32;
+        for (k, (day, _)) in first.iter().enumerate() {
+            let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+            painter.text(
+                egui::pos2(x, plot.bottom() + 2.0),
+                egui::Align2::CENTER_TOP,
+                format!("{}", day),
+                egui::FontId::proportional(9.0),
+                egui::Color32::from_gray(180),
+            );
+        }
+    }
+    // lines
+    let mut drawn: Vec<(usize, egui::Color32, Vec<egui::Pos2>, Vec<f64>)> = Vec::new();
+    for (i, (id, vals)) in series.iter().enumerate() {
         let color = CHART_COLORS[i % CHART_COLORS.len()];
         let n = vals.len().max(2) as f32;
-        let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, v)| {
+        let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, (_, v))| {
             let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
             let y = plot.bottom() - (*v as f32 / max_v as f32) * plot.height();
             egui::pos2(x, y)
         }).collect();
+        let raw: Vec<f64> = vals.iter().map(|(_, v)| *v).collect();
         if points.len() >= 2 {
-            painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+            painter.add(egui::Shape::line(points.clone(), egui::Stroke::new(1.5, color)));
+        }
+        drawn.push((*id, color, points, raw));
+    }
+    // hover: nearest point
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let mut best: Option<(usize, f64, f32)> = None;
+            for (id, _color, points, raw) in &drawn {
+                for (k, p) in points.iter().enumerate() {
+                    let d = pointer.distance(*p);
+                    if d < 12.0 && best.map(|(_, _, bd)| d < bd).unwrap_or(true) {
+                        best = Some((*id, raw[k], d));
+                    }
+                }
+            }
+            if let Some((id, val, _)) = best {
+                let name = state.factuals.goods.get(&id)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| format!("Good {}", id));
+                let tip = format!("{}: {:.2}", name, val);
+                painter.text(
+                    pointer + egui::vec2(8.0, -14.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    tip,
+                    egui::FontId::proportional(11.0),
+                    egui::Color32::WHITE,
+                );
+            }
         }
     }
+    // legend under the chart
+    ui.horizontal_wrapped(|ui| {
+        for (i, (id, _)) in series.iter().enumerate() {
+            let color = CHART_COLORS[i % CHART_COLORS.len()];
+            let name = state.factuals.goods.get(id)
+                .map(|g| g.name.clone())
+                .unwrap_or_else(|| format!("Good {}", id));
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, color);
+            ui.label(egui::RichText::new(name).size(10.0));
+        }
+    });
 }
 
 fn draw_single(
@@ -1149,7 +1227,7 @@ fn draw_single(
     value: impl Fn(&GoodDay) -> f64,
     color: egui::Color32,
 ) {
-    let (response, painter) = ui.allocate_painter(egui::vec2(280.0, 140.0), egui::Sense::hover());
+    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
@@ -1157,12 +1235,40 @@ fn draw_single(
     if hist.is_empty() {
         return;
     }
-    let vals: Vec<f64> = hist.iter().map(|d| value(d)).collect();
-    let max_v = vals.iter().copied().fold(0.01, f64::max);
-    let plot = rect.shrink(8.0);
-    let plot = egui::Rect::from_min_max(plot.left_top() + egui::vec2(0.0, 16.0), plot.right_bottom());
+    let vals: Vec<(u64, f64)> = hist.iter().map(|d| (d.day, value(d))).collect();
+    let max_v = vals.iter().map(|(_, v)| *v).fold(0.01, f64::max);
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(36.0, 22.0),
+        rect.right_bottom() - egui::vec2(8.0, 18.0),
+    );
+    for step in 0..=3 {
+        let t = step as f32 / 3.0;
+        let y = plot.bottom() - t * plot.height();
+        let val = max_v * t as f64;
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
+        );
+        painter.text(
+            egui::pos2(plot.left() - 4.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.1}", val),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
     let n = vals.len().max(2) as f32;
-    let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, v)| {
+    for (k, (day, _)) in vals.iter().enumerate() {
+        let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        painter.text(
+            egui::pos2(x, plot.bottom() + 2.0),
+            egui::Align2::CENTER_TOP,
+            format!("{}", day),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
+    let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, (_, v))| {
         let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
         let y = plot.bottom() - (*v as f32 / max_v as f32) * plot.height();
         egui::pos2(x, y)
@@ -1173,7 +1279,7 @@ fn draw_single(
 }
 
 fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
-    let (response, painter) = ui.allocate_painter(egui::vec2(280.0, 140.0), egui::Sense::hover());
+    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
@@ -1184,10 +1290,39 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
     let supply: Vec<f64> = hist.iter().map(|d| d.supply).collect();
     let demand: Vec<f64> = hist.iter().map(|d| d.demand).collect();
     let trade: Vec<f64> = hist.iter().map(|d| d.trade).collect();
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
     let max_v = supply.iter().chain(demand.iter()).chain(trade.iter()).copied().fold(0.01, f64::max);
-    let plot = rect.shrink(8.0);
-    let plot = egui::Rect::from_min_max(plot.left_top() + egui::vec2(0.0, 16.0), plot.right_bottom());
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(36.0, 22.0),
+        rect.right_bottom() - egui::vec2(8.0, 18.0),
+    );
+    for step in 0..=3 {
+        let t = step as f32 / 3.0;
+        let y = plot.bottom() - t * plot.height();
+        let val = max_v * t as f64;
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
+        );
+        painter.text(
+            egui::pos2(plot.left() - 4.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.1}", val),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
     let n = supply.len().max(2) as f32;
+    for (k, day) in days.iter().enumerate() {
+        let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        painter.text(
+            egui::pos2(x, plot.bottom() + 2.0),
+            egui::Align2::CENTER_TOP,
+            format!("{}", day),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
     let to_points = |vals: &[f64]| -> Vec<egui::Pos2> {
         vals.iter().enumerate().map(|(k, v)| {
             let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
@@ -1210,8 +1345,18 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
     painter.add(egui::Shape::line(to_points(&supply), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 160, 255))));
     painter.add(egui::Shape::line(to_points(&demand), egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 120, 80))));
     painter.add(egui::Shape::line(to_points(&trade), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 200, 120))));
+    // legend
+    ui.horizontal(|ui| {
+        let swatch = |ui: &mut egui::Ui, color: egui::Color32, label: &str| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 2.0, color);
+            ui.label(egui::RichText::new(label).size(10.0));
+        };
+        swatch(ui, egui::Color32::from_rgb(80, 160, 255), "Supply");
+        swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Demand");
+        swatch(ui, egui::Color32::from_rgb(80, 200, 120), "Traded");
+    });
 }
-
 fn hit_test(entities: &HashMap<ActorKey, Entity>, world: egui::Pos2) -> Option<ActorKey> {
     let mut best: Option<(ActorKey, f32)> = None;
     for (key, ent) in entities {
