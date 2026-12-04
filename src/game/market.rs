@@ -206,6 +206,12 @@ pub struct MarketGood {
     /// `market.unmet_window_days` toward the day's unmet demand, so one
     /// busy day doesn't stand for a lasting want.
     pub unmet: f64,
+    /// Smoothed fractional price change a day.
+    ///
+    /// [`Market::move_prices`] steps it one part in
+    /// `market.unmet_window_days` toward today's change. Positive is a
+    /// rising price, negative a falling one.
+    pub price_trend: f64,
 }
 
 impl Market {
@@ -984,7 +990,13 @@ impl Market {
                 priced.push((good, amv));
             }
         }
+        let window = factuals.config.market.unmet_window_days.max(1.0);
         for (good, amv) in priced {
+            let morning = self.price(good);
+            let change = if morning > 1e-12 { (amv - morning) / morning } else { 0.0 };
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.price_trend += (change - row.price_trend) / window;
+            }
             let amv = amv.max(MIN_PRICE);
             debug_assert!(amv.is_finite() && amv >= MIN_PRICE);
             self.amv.insert(good, amv);
@@ -1423,6 +1435,7 @@ impl Default for MarketGood {
             trade_days: 0,
             cap_lift: 0.0,
             unmet: 0.0,
+            price_trend: 0.0,
         }
     }
 }
