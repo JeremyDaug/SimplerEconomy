@@ -124,6 +124,22 @@ struct GoodDay {
     trade: f64,
 }
 
+/// How the goods table is sorted.
+#[derive(Clone, Copy, PartialEq)]
+enum SortCol {
+    Name,
+    Price,
+    Supply,
+    Demand,
+    Trade,
+}
+
+/// What a click on a comparative chart meant.
+enum ChartAction {
+    Select(usize),
+    Hide(usize),
+}
+
 const HISTORY_DAYS: usize = 50;
 
 struct Visualizer {
@@ -162,6 +178,12 @@ struct Visualizer {
     show_goods: bool,
     /// Good selected for the individual graphs.
     selected_good: Option<usize>,
+    /// Goods window rendered in its own OS window.
+    goods_detached: bool,
+    /// Table sort column.
+    sort_col: SortCol,
+    /// True = ascending.
+    sort_asc: bool,
 }
 
 impl Visualizer {
@@ -244,6 +266,9 @@ impl Visualizer {
             goods_search: String::new(),
             show_goods: false,
             selected_good: None,
+            goods_detached: false,
+            sort_col: SortCol::Name,
+            sort_asc: true,
         };
         vis.record_history();
         vis
@@ -308,6 +333,19 @@ impl Visualizer {
         self.popups.pop();
     }
 
+    fn handle_chart(&mut self, action: Option<ChartAction>) {
+        match action {
+            Some(ChartAction::Select(id)) => self.selected_good = Some(id),
+            Some(ChartAction::Hide(id)) => {
+                self.hidden_goods.insert(id);
+                if self.selected_good == Some(id) {
+                    self.selected_good = None;
+                }
+            }
+            None => {}
+        }
+    }
+
     fn show_goods_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_goods;
         egui::Window::new("Goods History")
@@ -315,6 +353,13 @@ impl Visualizer {
             .default_width(820.0)
             .default_height(640.0)
             .show(ctx, |ui| {
+                self.goods_body(ui, true);
+            });
+        self.show_goods = open;
+    }
+
+    fn goods_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
+
                 ui.horizontal(|ui| {
                     ui.label("Search");
                     ui.text_edit_singleline(&mut self.goods_search);
@@ -322,6 +367,9 @@ impl Visualizer {
                         self.hidden_goods.clear();
                     }
                     ui.label(format!("{} hidden", self.hidden_goods.len()));
+                    if allow_popout && ui.button("Pop out").clicked() {
+                        self.goods_detached = true;
+                    }
                     if let Some(id) = self.selected_good {
                         if ui.button("Clear selection").clicked() {
                             self.selected_good = None;
@@ -337,20 +385,12 @@ impl Visualizer {
                 // Comparative graphs for non-hidden goods
                 ui.strong("All visible goods");
                 ui.horizontal(|ui| {
-                    if let Some(id) = draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.state, |d| d.price) {
-                        self.hidden_goods.insert(id);
-                    }
-                    if let Some(id) = draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.state, |d| d.supply) {
-                        self.hidden_goods.insert(id);
-                    }
+                    self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.state, |d| d.price));
+                    self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.state, |d| d.supply));
                 });
                 ui.horizontal(|ui| {
-                    if let Some(id) = draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.state, |d| d.demand) {
-                        self.hidden_goods.insert(id);
-                    }
-                    if let Some(id) = draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.state, |d| d.trade) {
-                        self.hidden_goods.insert(id);
-                    }
+                    self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.state, |d| d.demand));
+                    self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.state, |d| d.trade));
                 });
                 ui.separator();
 
@@ -370,37 +410,59 @@ impl Visualizer {
                 }
 
                 let query = self.goods_search.to_lowercase();
-                let mut ids: Vec<usize> = self.history.keys().copied().collect();
-                ids.sort_unstable();
+                let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
+                for id in self.history.keys().copied() {
+                    if self.hidden_goods.contains(&id) {
+                        continue;
+                    }
+                    let name = self.state.factuals.goods.get(&id)
+                        .map(|g| g.name.clone())
+                        .unwrap_or_else(|| format!("Good {}", id));
+                    if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                        continue;
+                    }
+                    let latest = self.history.get(&id).and_then(|h| h.back());
+                    rows.push((
+                        id,
+                        name,
+                        latest.map(|d| d.price).unwrap_or(0.0),
+                        latest.map(|d| d.supply).unwrap_or(0.0),
+                        latest.map(|d| d.demand).unwrap_or(0.0),
+                        latest.map(|d| d.trade).unwrap_or(0.0),
+                    ));
+                }
+                let asc = self.sort_asc;
+                rows.sort_by(|a, b| {
+                    let ord = match self.sort_col {
+                        SortCol::Name => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
+                        SortCol::Price => a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal),
+                        SortCol::Supply => a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal),
+                        SortCol::Demand => a.4.partial_cmp(&b.4).unwrap_or(std::cmp::Ordering::Equal),
+                        SortCol::Trade => a.5.partial_cmp(&b.5).unwrap_or(std::cmp::Ordering::Equal),
+                    };
+                    if asc { ord } else { ord.reverse() }
+                });
                 let mut to_hide = None;
                 let mut to_select = None;
+                let mut sort_click = None;
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     egui::Grid::new("goods_grid")
                         .striped(true)
                         .min_col_width(70.0)
                         .show(ui, |ui| {
-                            ui.strong("Good");
-                            ui.strong("Price");
-                            ui.strong("Supply");
-                            ui.strong("Demand");
-                            ui.strong("Trade");
+                            let mut header = |ui: &mut egui::Ui, label: &str, col: SortCol| {
+                                let arrow = if self.sort_col == col { if self.sort_asc { " ↑" } else { " ↓" } } else { "" };
+                                if ui.button(format!("{}{}", label, arrow)).clicked() {
+                                    sort_click = Some(col);
+                                }
+                            };
+                            header(ui, "Good", SortCol::Name);
+                            header(ui, "Price", SortCol::Price);
+                            header(ui, "Supply", SortCol::Supply);
+                            header(ui, "Demand", SortCol::Demand);
+                            header(ui, "Trade", SortCol::Trade);
                             ui.end_row();
-                            for id in ids {
-                                if self.hidden_goods.contains(&id) {
-                                    continue;
-                                }
-                                let name = self.state.factuals.goods.get(&id)
-                                    .map(|g| g.name.clone())
-                                    .unwrap_or_else(|| format!("Good {}", id));
-                                if !query.is_empty() && !name.to_lowercase().contains(&query) {
-                                    continue;
-                                }
-                                let hist = self.history.get(&id);
-                                let latest = hist.and_then(|h| h.back());
-                                let price = latest.map(|d| d.price).unwrap_or(0.0);
-                                let supply = latest.map(|d| d.supply).unwrap_or(0.0);
-                                let demand = latest.map(|d| d.demand).unwrap_or(0.0);
-                                let trade = latest.map(|d| d.trade).unwrap_or(0.0);
+                            for (id, name, price, supply, demand, trade) in rows {
                                 let selected = self.selected_good == Some(id);
                                 let label = if selected {
                                     egui::RichText::new(&name).strong()
@@ -414,7 +476,7 @@ impl Visualizer {
                                 if resp.clicked() {
                                     to_select = Some(id);
                                 }
-                                ui.label(format!("{:.2}", price));
+                                ui.label(format!("{:.4}", price));
                                 ui.label(format!("{:.1}", supply));
                                 ui.label(format!("{:.1}", demand));
                                 ui.label(format!("{:.1}", trade));
@@ -422,6 +484,14 @@ impl Visualizer {
                             }
                         });
                 });
+                if let Some(col) = sort_click {
+                    if self.sort_col == col {
+                        self.sort_asc = !self.sort_asc;
+                    } else {
+                        self.sort_col = col;
+                        self.sort_asc = true;
+                    }
+                }
                 if let Some(id) = to_hide {
                     self.hidden_goods.insert(id);
                     if self.selected_good == Some(id) {
@@ -433,8 +503,6 @@ impl Visualizer {
                 }
                 ui.separator();
                 ui.label("Left-click a name to select it. Right-click to hide it. Show all brings them back.");
-            });
-        self.show_goods = open;
     }
 }
 
@@ -862,7 +930,26 @@ impl eframe::App for Visualizer {
         });
 
         // Goods history window
-        if self.show_goods {
+        if self.goods_detached {
+            let mut dock = false;
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("goods_history"),
+                egui::ViewportBuilder::default()
+                    .with_title("Goods History")
+                    .with_inner_size([920.0, 720.0]),
+                |ui, _class| {
+                    if ui.button("Dock back").clicked() {
+                        dock = true;
+                    }
+                    ui.separator();
+                    self.goods_body(ui, false);
+                },
+            );
+            if dock {
+                self.goods_detached = false;
+                self.show_goods = true;
+            }
+        } else if self.show_goods {
             self.show_goods_window(&ctx);
         }
 
@@ -1115,7 +1202,7 @@ fn draw_compare(
     hidden: &HashSet<usize>,
     state: &PlayState,
     value: impl Fn(&GoodDay) -> f64,
-) -> Option<usize> {
+) -> Option<ChartAction> {
     let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::click());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
@@ -1218,20 +1305,23 @@ fn draw_compare(
             }
         }
     }
-    // right-click a line to hide that good
-    if response.secondary_clicked() {
-        if let Some(pointer) = response.interact_pointer_pos() {
-            let mut best: Option<(usize, f32)> = None;
-            for (id, _color, points, _raw) in &drawn {
-                for p in points {
-                    let d = pointer.distance(*p);
-                    if d < 14.0 && best.map(|(_, bd)| d < bd).unwrap_or(true) {
-                        best = Some((*id, d));
-                    }
+    // left-click selects, right-click hides
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let mut best: Option<(usize, f32)> = None;
+        for (id, _color, points, _raw) in &drawn {
+            for p in points {
+                let d = pointer.distance(*p);
+                if d < 14.0 && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                    best = Some((*id, d));
                 }
             }
-            if let Some((id, _)) = best {
-                return Some(id);
+        }
+        if let Some((id, _)) = best {
+            if response.secondary_clicked() {
+                return Some(ChartAction::Hide(id));
+            }
+            if response.clicked() {
+                return Some(ChartAction::Select(id));
             }
         }
     }
@@ -1267,10 +1357,11 @@ fn draw_single(
             [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
             egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
         );
+        let fmt = if title == "Price" { format!("{:.4}", val) } else { format!("{:.1}", val) };
         painter.text(
             egui::pos2(plot.left() - 4.0, y),
             egui::Align2::RIGHT_CENTER,
-            format!("{:.1}", val),
+            fmt,
             egui::FontId::proportional(9.0),
             egui::Color32::from_gray(180),
         );
@@ -1310,7 +1401,7 @@ fn draw_single(
             painter.text(
                 pointer + egui::vec2(8.0, -12.0),
                 egui::Align2::LEFT_BOTTOM,
-                format!("Day {}  {:.2}", day, val),
+                format!("Day {}  {:.4}", day, val),
                 egui::FontId::proportional(11.0),
                 egui::Color32::WHITE,
             );
@@ -1421,19 +1512,6 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
         painter.add(egui::Shape::line(unmet_pts, egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 120, 80))));
     }
 
-    // small color key in the corner
-    let key = [
-        (egui::Color32::from_rgb(80, 200, 120), "Traded"),
-        (egui::Color32::from_rgb(80, 160, 255), "Unused supply"),
-        (egui::Color32::from_rgb(255, 120, 80), "Unmet demand"),
-    ];
-    for (i, (color, label)) in key.iter().enumerate() {
-        let y = rect.top() + 20.0 + i as f32 * 14.0;
-        let x = rect.right() - 100.0;
-        painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(10.0, 10.0)), 2.0, *color);
-        painter.text(egui::pos2(x + 14.0, y + 5.0), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(10.0), egui::Color32::WHITE);
-    }
-
     // hover value
     if let Some(pointer) = response.hover_pos() {
         if plot.contains(pointer) {
@@ -1447,6 +1525,17 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
             painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, tip, egui::FontId::proportional(11.0), egui::Color32::WHITE);
         }
     }
+    // legend below the chart so it doesn't cover data
+    ui.horizontal(|ui| {
+        let swatch = |ui: &mut egui::Ui, color: egui::Color32, label: &str| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, 2.0, color);
+            ui.label(egui::RichText::new(label).size(10.0));
+        };
+        swatch(ui, egui::Color32::from_rgb(80, 200, 120), "Traded");
+        swatch(ui, egui::Color32::from_rgb(80, 160, 255), "Unused supply");
+        swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Unmet demand");
+    });
 }
 fn hit_test(entities: &HashMap<ActorKey, Entity>, world: egui::Pos2) -> Option<ActorKey> {
     let mut best: Option<(ActorKey, f32)> = None;
