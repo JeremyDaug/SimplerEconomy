@@ -75,6 +75,7 @@ impl PlayState {
         self.production();
         self.consumption();
         self.sentiments();
+        self.migrate();
         self.growth(&mut day);
         self.decay();
         self.rescale();
@@ -572,6 +573,107 @@ impl PlayState {
     /// issue is not free. Coin only moves between listed
     /// actors, so the ledger books nothing. At most one firm is founded a
     /// day.
+
+    /// # Migrate
+    ///
+    /// Moves households from worse-off worker pops to better-off ones of
+    /// the same kind.
+    ///
+    /// Owners and anyone holding a firm share stay put. A kind is the same
+    /// species, culture, and primary job process. The score is recorded
+    /// living plus happiness, less anger and fear. Only a gap moves anyone.
+    /// The move is at most a tenth of the sender and a tenth of the
+    /// receiver, and the sender keeps at least one household. Movers take
+    /// half of their proportional share of each currency.
+    fn migrate(&mut self) {
+        let currencies = self.market.currencies.clone();
+        let ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        let mut groups: std::collections::HashMap<(usize, usize, usize), Vec<usize>> =
+            std::collections::HashMap::new();
+        for id in ids {
+            let Some(pop) = self.actors.pops.get(&id) else { continue };
+            if self.market.holds_shares(id) {
+                continue;
+            }
+            if pop.demographics.household.count < 2.0 {
+                continue;
+            }
+            let process = pop.job.lines.iter().find_map(|line| {
+                self.factuals.get_process(line.process).map(|_| line.process)
+            }).unwrap_or(0);
+            groups.entry((pop.demographics.species, pop.demographics.culture, process))
+                .or_default()
+                .push(id);
+        }
+        let mut moves: Vec<(usize, usize, f64)> = Vec::new();
+        for members in groups.values() {
+            if members.len() < 2 {
+                continue;
+            }
+            let mut scored: Vec<(f64, usize)> = members.iter().filter_map(|&id| {
+                let pop = self.actors.pops.get(&id)?;
+                let living = pop.recorded_living().unwrap_or_else(|| pop.standard_of_living());
+                let mood = pop.sentiment.happiness() - pop.sentiment.anger() - pop.sentiment.fear();
+                Some((living + mood, id))
+            }).collect();
+            scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (low_score, src) = scored[0];
+            let (high_score, dest) = scored[scored.len() - 1];
+            if high_score <= low_score + 0.25 {
+                continue;
+            }
+            let src_count = self.actors.pops[&src].demographics.household.count;
+            let dest_count = self.actors.pops[&dest].demographics.household.count;
+            let cap_out = (src_count * 0.10).min(src_count - 1.0);
+            let cap_in = dest_count * 0.10;
+            let households = cap_out.min(cap_in);
+            if households < 0.5 {
+                continue;
+            }
+            moves.push((src, dest, households));
+        }
+        for (src, dest, households) in moves {
+            self.move_households(src, dest, households, &currencies);
+        }
+    }
+
+    /// # Move Households
+    ///
+    /// Moves `households` from `src` to `dest` with half their coin share.
+    fn move_households(&mut self, src: usize, dest: usize, households: f64, currencies: &[usize]) {
+        let src_count = self.actors.pops[&src].demographics.household.count;
+        if households <= 0.0 || src_count - households < 1.0 {
+            return;
+        }
+        let share = households / src_count;
+        let half = 0.5 * share;
+        let mut coin = Vec::new();
+        for &good in currencies {
+            let have = self.actors.pops[&src].holding(good);
+            let take = half * have;
+            if take > 0.0 {
+                coin.push((good, take));
+            }
+        }
+        {
+            let from = self.actors.pops.get_mut(&src).expect("source pop");
+            from.demographics.household.count -= households;
+            for &(good, take) in &coin {
+                from.pay_out(good, take);
+            }
+            from.rescale();
+        }
+        let from_house = self.actors.pops[&src].demographics.household.clone();
+        {
+            let into = self.actors.pops.get_mut(&dest).expect("dest pop");
+            into.demographics.household.absorb(&from_house, households);
+            for &(good, take) in &coin {
+                into.receive_payment(good, take);
+            }
+            into.rescale();
+        }
+    }
+
     fn found_firm(&mut self) {
         let config = &self.factuals.config;
         let short_days = config.firm.found_short_days;
