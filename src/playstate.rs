@@ -583,8 +583,9 @@ impl PlayState {
     /// species, culture, and primary job process. The score is recorded
     /// living plus happiness, less anger and fear. Only a gap moves anyone.
     /// The move is at most a tenth of the sender and a tenth of the
-    /// receiver, and the sender keeps at least one household. Movers take
-    /// half of their proportional share of each currency.
+    /// receiver. If that would leave the sender under one household, the
+    /// whole pop moves and is left empty for the prune. Movers take half
+    /// of their proportional share of each currency.
     fn migrate(&mut self) {
         let currencies = self.market.currencies.clone();
         let ids: Vec<usize> = self.market.pops.iter().copied().collect();
@@ -595,7 +596,7 @@ impl PlayState {
             if self.market.holds_shares(id) {
                 continue;
             }
-            if pop.demographics.household.count < 2.0 {
+            if pop.demographics.household.count < 1.0 {
                 continue;
             }
             let process = pop.job.lines.iter().find_map(|line| {
@@ -624,9 +625,13 @@ impl PlayState {
             }
             let src_count = self.actors.pops[&src].demographics.household.count;
             let dest_count = self.actors.pops[&dest].demographics.household.count;
-            let cap_out = (src_count * 0.10).min(src_count - 1.0);
+            let cap_out = src_count * 0.10;
             let cap_in = dest_count * 0.10;
-            let households = cap_out.min(cap_in);
+            let mut households = cap_out.min(cap_in);
+            // A remainder under one household is invalid, so the rest goes.
+            if src_count - households < 1.0 {
+                households = src_count;
+            }
             if households < 0.5 {
                 continue;
             }
@@ -642,9 +647,10 @@ impl PlayState {
     /// Moves `households` from `src` to `dest` with half their coin share.
     fn move_households(&mut self, src: usize, dest: usize, households: f64, currencies: &[usize]) {
         let src_count = self.actors.pops[&src].demographics.household.count;
-        if households <= 0.0 || src_count - households < 1.0 {
+        if households <= 0.0 || src_count <= 0.0 {
             return;
         }
+        let households = if src_count - households < 1.0 { src_count } else { households };
         let share = households / src_count;
         let half = 0.5 * share;
         let mut coin = Vec::new();
