@@ -233,6 +233,11 @@ pub struct Firm {
     /// Days of [`Market::pay_owners`] left before all of
     /// [`Self::starting_capital`] is released.
     pub held_days: u32,
+    /// Running cost the excess buffer is held against.
+    ///
+    /// It rises to today's cost at once and falls halfway toward it, so a
+    /// cut in iterations does not dump the purse the same day.
+    pub buffer_cost: f64,
     /// Average units of its first line's first output that buyers sought
     /// past what was offered, over `firm.growth_window_days`.
     ///
@@ -336,6 +341,7 @@ impl Firm {
             own_capital: HashMap::new(),
             starting_capital: None,
             held_days: 0,
+            buffer_cost: 0.0,
             unmet_trend: None,
             yields: HashMap::new(),
             strategy: FirmStrategy::default(),

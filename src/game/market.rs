@@ -646,8 +646,12 @@ impl Market {
                 pops[pop_at].records.owner_pay += dividend;
             }
             // Coin above the buffer goes out after the wage and profit dividend.
+            // The buffer cost rises at once and falls halfway, so a cut in
+            // iterations does not empty the purse the same day.
             let planned = firms[firm_at].planned_input_cost(factuals, self, min_line) + full_wage;
             let day_cost = firms[firm_at].day_cost().unwrap_or(0.0).max(planned);
+            let buffer_cost = lag_buffer(firms[firm_at].buffer_cost, day_cost);
+            firms[firm_at].buffer_cost = buffer_cost;
             let purse = tender_value(&firms[firm_at], &tender);
             // Starting capital is released an even share a day over the hold.
             let held = if hold_days > 0 {
@@ -657,7 +661,7 @@ impl Market {
                 0.0
             };
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
-            let excess = (purse - held - buffer_days * day_cost).max(0.0) * excess_share;
+            let excess = (purse - held - buffer_days * buffer_cost).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }
@@ -1184,6 +1188,22 @@ fn firm_profit(firm: &Firm) -> f64 {
 /// leave the firm, are added to the pop, and are added to `paid` by good.
 /// The unpaid part of `bill` is not carried past this call. Returns the
 /// abstract value that left.
+
+/// # Lag Buffer
+///
+/// The excess buffer's cost, stepped toward `current`.
+///
+/// A rise is taken in full, so dearer inputs raise the reserve at once. A
+/// fall closes half the gap, so a cut in iterations only releases half of
+/// what the old plan was holding. Returns that cost.
+fn lag_buffer(buffer: f64, current: f64) -> f64 {
+    if current >= buffer {
+        current
+    } else {
+        buffer - 0.5 * (buffer - current)
+    }
+}
+
 fn pay_tender(
     firm: &mut Firm, pop: &mut Pop, tender: &[(usize, f64)], bill: f64,
     paid_units: &mut HashMap<usize, f64>,
