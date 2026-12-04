@@ -226,6 +226,8 @@ struct Visualizer {
     actors_detached: bool,
     /// 0 = pops, 1 = firms.
     actor_tab: usize,
+    /// Hide dead actors in the tables.
+    hide_dead: bool,
     /// Actor table sort column index.
     actor_sort: usize,
     actor_sort_asc: bool,
@@ -336,6 +338,7 @@ impl Visualizer {
             actor_tab: 0,
             actor_sort: 0,
             actor_sort_asc: true,
+            hide_dead: false,
             selected_good: None,
             goods_detached: false,
             sort_col: SortCol::Name,
@@ -376,6 +379,20 @@ impl Visualizer {
         }
         for id in self.prev_firms.difference(&firm_ids) {
             self.life_events.push(LifeEvent { day, id: *id, kind: "died", actor: "firm" });
+        }
+        // Pop death while still present: size under 1
+        for (&id, pop) in &self.state.actors.pops {
+            if pop.demographics.household.count < 1.0
+                && !self.life_events.iter().any(|e| e.actor == "pop" && e.id == id && e.kind == "died")
+            {
+                self.life_events.push(LifeEvent { day, id, kind: "died", actor: "pop" });
+            }
+        }
+        // Firm death is a flag, not a removal
+        for (&id, firm) in &self.state.actors.firms {
+            if firm.dead && !self.life_events.iter().any(|e| e.actor == "firm" && e.id == id && e.kind == "died") {
+                self.life_events.push(LifeEvent { day, id, kind: "died", actor: "firm" });
+            }
         }
         self.prev_pops = pop_ids;
         self.prev_firms = firm_ids;
@@ -563,6 +580,9 @@ impl Visualizer {
                 self.actors_detached = true;
                 self.show_actors = false;
             }
+            if ui.selectable_label(self.hide_dead, "Hide dead").clicked() {
+                self.hide_dead = !self.hide_dead;
+            }
         });
         ui.separator();
         if self.actor_tab == 0 {
@@ -577,9 +597,31 @@ impl Visualizer {
             .max_height(320.0)
             .show(ui, |ui| {
                 let want = if self.actor_tab == 0 { "pop" } else { "firm" };
-                for ev in self.life_events.iter().rev().filter(|e| e.actor == want) {
-                    ui.label(format!("Day {:>5}   {} {:>4}   {}", ev.day, ev.actor, ev.id, ev.kind));
-                }
+                // one row per id: founded day and died day
+                let mut ids: Vec<usize> = self.life_events.iter()
+                    .filter(|e| e.actor == want)
+                    .map(|e| e.id)
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                egui::Grid::new("life_grid").striped(true).min_col_width(100.0).show(ui, |ui| {
+                    ui.strong("ID");
+                    ui.strong("Founded");
+                    ui.strong("Died");
+                    ui.end_row();
+                    for id in ids {
+                        let founded = self.life_events.iter()
+                            .find(|e| e.actor == want && e.id == id && e.kind == "founded")
+                            .map(|e| e.day);
+                        let died = self.life_events.iter()
+                            .find(|e| e.actor == want && e.id == id && e.kind == "died")
+                            .map(|e| e.day);
+                        ui.label(format!("{}", id));
+                        ui.label(founded.map(|d| d.to_string()).unwrap_or_else(|| "—".into()));
+                        ui.label(died.map(|d| d.to_string()).unwrap_or_else(|| "—".into()));
+                        ui.end_row();
+                    }
+                });
             });
     }
 
@@ -587,6 +629,9 @@ impl Visualizer {
         let mut rows: Vec<(usize, f64, f64, f64, f64, f64, f64, f64, f64)> = self.pop_history.iter().filter_map(|(id, h)| {
             h.back().map(|d| (*id, d.income, d.expenses, d.savings, d.size, d.growth, d.migration, d.subsistence_pct, d.subsistence_income))
         }).collect();
+        if self.hide_dead {
+            rows.retain(|(id, ..)| self.state.actors.pops.contains_key(id));
+        }
         let asc = self.actor_sort_asc;
         rows.sort_by(|a, b| {
             let ord = match self.actor_sort {
@@ -605,15 +650,22 @@ impl Visualizer {
         let mut click = None;
         egui::ScrollArea::vertical().id_salt("pop_table").max_height(280.0).show(ui, |ui| {
             egui::Grid::new("pop_grid").striped(true).min_col_width(90.0).show(ui, |ui| {
-                for (i, h) in ["Pop", "Income", "Expenses", "Savings", "Size", "Growth", "Migr.", "Sub %", "Sub Inc"].iter().enumerate() {
+                for (i, h) in ["Pop", "Status", "Income", "Expenses", "Savings", "Size", "Growth", "Migr.", "Sub %", "Sub Inc", ""].iter().enumerate() {
+                    if *h == "" {
+                        ui.label("");
+                        continue;
+                    }
                     let arrow = if self.actor_sort == i { if self.actor_sort_asc { " ↑" } else { " ↓" } } else { "" };
                     if ui.button(format!("{}{}", h, arrow)).clicked() {
                         click = Some(i);
                     }
                 }
                 ui.end_row();
-                for (id, income, expenses, savings, size, growth, migration, sub_pct, sub_inc) in rows {
+                let mut open_id = None;
+                for (id, income, expenses, savings, size, growth, migration, sub_pct, sub_inc) in &rows {
+                    let alive = self.state.actors.pops.contains_key(id);
                     ui.label(format!("{}", id));
+                    ui.label(if alive { "alive" } else { "dead" });
                     ui.label(format!("{:.2}", income));
                     ui.label(format!("{:.2}", expenses));
                     ui.label(format!("{:.2}", savings));
@@ -622,7 +674,15 @@ impl Visualizer {
                     ui.label(format!("{:.2}", migration));
                     ui.label(format!("{:.0}%", sub_pct * 100.0));
                     ui.label(format!("{:.2}", sub_inc));
+                    if ui.button("Details").clicked() {
+                        open_id = Some(*id);
+                    }
                     ui.end_row();
+                }
+                if let Some(id) = open_id {
+                    if !self.popups.iter().any(|p| matches!(p, Popup::Actor(pid, false) if *pid == id)) {
+                        self.popups.push(Popup::Actor(id, false));
+                    }
                 }
             });
         });
@@ -636,6 +696,9 @@ impl Visualizer {
         let mut rows: Vec<(usize, f64, f64, f64, f64, f64)> = self.firm_history.iter().filter_map(|(id, h)| {
             h.back().map(|d| (*id, d.income, d.expenses, d.savings, d.reserve_rate, d.profits))
         }).collect();
+        if self.hide_dead {
+            rows.retain(|(id, ..)| self.state.actors.firms.get(id).is_some_and(|f| !f.dead));
+        }
         let asc = self.actor_sort_asc;
         rows.sort_by(|a, b| {
             let ord = match self.actor_sort.min(5) {
@@ -651,21 +714,36 @@ impl Visualizer {
         let mut click = None;
         egui::ScrollArea::vertical().id_salt("firm_table").max_height(280.0).show(ui, |ui| {
             egui::Grid::new("firm_grid").striped(true).min_col_width(100.0).show(ui, |ui| {
-                for (i, h) in ["Firm", "Income", "Expenses", "Savings", "Reserve", "Profits"].iter().enumerate() {
+                for (i, h) in ["Firm", "Status", "Income", "Expenses", "Savings", "Reserve", "Profits", ""].iter().enumerate() {
+                    if *h == "" {
+                        ui.label("");
+                        continue;
+                    }
                     let arrow = if self.actor_sort == i { if self.actor_sort_asc { " ↑" } else { " ↓" } } else { "" };
                     if ui.button(format!("{}{}", h, arrow)).clicked() {
                         click = Some(i);
                     }
                 }
                 ui.end_row();
-                for (id, income, expenses, savings, reserve, profits) in rows {
+                let mut open_id = None;
+                for (id, income, expenses, savings, reserve, profits) in &rows {
+                    let alive = self.state.actors.firms.get(id).is_some_and(|f| !f.dead);
                     ui.label(format!("{}", id));
+                    ui.label(if alive { "alive" } else { "dead" });
                     ui.label(format!("{:.2}", income));
                     ui.label(format!("{:.2}", expenses));
                     ui.label(format!("{:.2}", savings));
                     ui.label(format!("{:.2}", reserve));
                     ui.label(format!("{:.2}", profits));
+                    if ui.button("Details").clicked() {
+                        open_id = Some(*id);
+                    }
                     ui.end_row();
+                }
+                if let Some(id) = open_id {
+                    if !self.popups.iter().any(|p| matches!(p, Popup::Actor(pid, true) if *pid == id)) {
+                        self.popups.push(Popup::Actor(id, true));
+                    }
                 }
             });
         });
@@ -703,9 +781,7 @@ impl Visualizer {
                         if ui.button("Clear selection").clicked() {
                             self.selected_good = None;
                         }
-                        let name = self.state.factuals.goods.get(&id)
-                            .map(|g| g.name.clone())
-                            .unwrap_or_else(|| format!("Good {}", id));
+                        let name = good_name(&self.state, id);
                         ui.label(format!("Selected: {}", name));
                     }
                 });
@@ -770,9 +846,7 @@ impl Visualizer {
                 // Individual graphs for the selected good
                 if let Some(id) = self.selected_good {
                     if let Some(hist) = self.history.get(&id) {
-                        let name = self.state.factuals.goods.get(&id)
-                            .map(|g| g.name.clone())
-                            .unwrap_or_else(|| format!("Good {}", id));
+                        let name = good_name(&self.state, id);
                         ui.strong(format!("{} — detail", name));
                         ui.horizontal(|ui| {
                             draw_single(ui, "Price", hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
@@ -788,13 +862,7 @@ impl Visualizer {
                     if self.hidden_goods.contains(&id) || self.tag_hidden(id) {
                         continue;
                     }
-                    let name = if id == usize::MAX {
-                        "Subsistence Wage".to_string()
-                    } else {
-                        self.state.factuals.goods.get(&id)
-                            .map(|g| g.name.clone())
-                            .unwrap_or_else(|| format!("Good {}", id))
-                    };
+                    let name = good_name(&self.state, id);
                     if !query.is_empty() && !name.to_lowercase().contains(&query) {
                         continue;
                     }
@@ -1732,9 +1800,7 @@ fn draw_compare(
                 }
             }
             if let Some((id, val, _)) = best {
-                let name = state.factuals.goods.get(&id)
-                    .map(|g| g.name.clone())
-                    .unwrap_or_else(|| format!("Good {}", id));
+                let name = good_name(state, id);
                 let tip = format!("{}: {:.2}", name, val);
                 painter.text(
                     pointer + egui::vec2(8.0, -14.0),
@@ -1981,6 +2047,16 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) 
         swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Unmet demand");
     });
 }
+fn good_name(state: &PlayState, id: usize) -> String {
+    if id == usize::MAX {
+        "Subsistence Wage".to_string()
+    } else {
+        state.factuals.goods.get(&id)
+            .map(|g| g.name.clone())
+            .unwrap_or_else(|| format!("Good {}", id))
+    }
+}
+
 fn tag_name(tag: &GoodTag) -> String {
     match tag {
         GoodTag::Restricted => "Restricted".into(),
