@@ -152,6 +152,8 @@ struct PopDay {
     size: f64,
     growth: f64,
     migration: f64,
+    subsistence_pct: f64,
+    subsistence_income: f64,
 }
 
 /// One day's snapshot for a firm.
@@ -375,24 +377,62 @@ impl Visualizer {
         self.prev_pops = pop_ids;
         self.prev_firms = firm_ids;
 
+        let mut sub_value = 0.0;
+        let mut sub_hours = 0.0;
         for (&id, pop) in &self.state.actors.pops {
             let size = pop.demographics.household.count;
-            let prev_size = self.pop_history.get(&id).and_then(|h| h.back()).map(|d| d.size).unwrap_or(size);
-            let income = pop.property.values().map(|r| r.sold).sum::<f64>();
+            let prev = self.pop_history.get(&id).and_then(|h| h.back());
+            let prev_size = prev.map(|d| d.size).unwrap_or(size);
+            let pre_growth = pop.pre_growth_population;
+            // growth is the natural change; migration is the rest of the size change
+            let growth = size - pre_growth;
+            let migration = pre_growth - prev_size;
+            let mut income = pop.records.owner_pay;
+            let mut expenses = 0.0;
+            let mut sub_income = 0.0;
+            for (&good, row) in &pop.property {
+                if good == TIME {
+                    continue;
+                }
+                let price = market_price(Some(&self.state.market), good);
+                income += row.sold * price;
+                expenses += (row.consumed + row.spent) * price;
+                sub_income += row.subsisted * price;
+            }
+            let hours = pop.subsistence_rate * 16.0 * size.max(0.0);
+            sub_value += sub_income;
+            sub_hours += hours;
             let rec = PopDay {
                 day,
                 income,
-                expenses: 0.0,
+                expenses,
                 savings: savings_value(&self.state, pop),
                 size,
-                growth: size - prev_size,
-                migration: 0.0,
+                growth,
+                migration,
+                subsistence_pct: pop.subsistence_rate,
+                subsistence_income: sub_income,
             };
             let hist = self.pop_history.entry(id).or_default();
             hist.push_back(rec);
             while hist.len() > HISTORY_DAYS {
                 hist.pop_front();
             }
+        }
+        // Synthetic subsistence wage: value produced per hour of subsistence
+        let sub_wage = if sub_hours > 0.0 { sub_value / sub_hours } else { 0.0 };
+        let sub_id = usize::MAX;
+        let sub_rec = GoodDay {
+            day,
+            price: sub_wage,
+            supply: sub_hours,
+            demand: 0.0,
+            trade: sub_value,
+        };
+        let hist = self.history.entry(sub_id).or_default();
+        hist.push_back(sub_rec);
+        while hist.len() > HISTORY_DAYS {
+            hist.pop_front();
         }
         for (&id, firm) in &self.state.actors.firms {
             let income = firm.budget.sold_value;
@@ -527,8 +567,8 @@ impl Visualizer {
     }
 
     fn pop_table(&mut self, ui: &mut egui::Ui) {
-        let mut rows: Vec<(usize, f64, f64, f64, f64, f64, f64)> = self.pop_history.iter().filter_map(|(id, h)| {
-            h.back().map(|d| (*id, d.income, d.expenses, d.savings, d.size, d.growth, d.migration))
+        let mut rows: Vec<(usize, f64, f64, f64, f64, f64, f64, f64, f64)> = self.pop_history.iter().filter_map(|(id, h)| {
+            h.back().map(|d| (*id, d.income, d.expenses, d.savings, d.size, d.growth, d.migration, d.subsistence_pct, d.subsistence_income))
         }).collect();
         let asc = self.actor_sort_asc;
         rows.sort_by(|a, b| {
@@ -539,21 +579,23 @@ impl Visualizer {
                 4 => a.4.partial_cmp(&b.4),
                 5 => a.5.partial_cmp(&b.5),
                 6 => a.6.partial_cmp(&b.6),
+                7 => a.7.partial_cmp(&b.7),
+                8 => a.8.partial_cmp(&b.8),
                 _ => a.0.partial_cmp(&b.0),
             }.unwrap_or(std::cmp::Ordering::Equal);
             if asc { ord } else { ord.reverse() }
         });
         let mut click = None;
         egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-            egui::Grid::new("pop_grid").striped(true).min_col_width(70.0).show(ui, |ui| {
-                for (i, h) in ["Pop", "Income", "Expenses", "Savings", "Size", "Growth", "Migration"].iter().enumerate() {
+            egui::Grid::new("pop_grid").striped(true).min_col_width(60.0).show(ui, |ui| {
+                for (i, h) in ["Pop", "Income", "Expenses", "Savings", "Size", "Growth", "Migr.", "Sub %", "Sub Inc"].iter().enumerate() {
                     let arrow = if self.actor_sort == i { if self.actor_sort_asc { " ↑" } else { " ↓" } } else { "" };
                     if ui.button(format!("{}{}", h, arrow)).clicked() {
                         click = Some(i);
                     }
                 }
                 ui.end_row();
-                for (id, income, expenses, savings, size, growth, migration) in rows {
+                for (id, income, expenses, savings, size, growth, migration, sub_pct, sub_inc) in rows {
                     ui.label(format!("{}", id));
                     ui.label(format!("{:.2}", income));
                     ui.label(format!("{:.2}", expenses));
@@ -561,6 +603,8 @@ impl Visualizer {
                     ui.label(format!("{:.2}", size));
                     ui.label(format!("{:.2}", growth));
                     ui.label(format!("{:.2}", migration));
+                    ui.label(format!("{:.0}%", sub_pct * 100.0));
+                    ui.label(format!("{:.2}", sub_inc));
                     ui.end_row();
                 }
             });
@@ -727,9 +771,13 @@ impl Visualizer {
                     if self.hidden_goods.contains(&id) || self.tag_hidden(id) {
                         continue;
                     }
-                    let name = self.state.factuals.goods.get(&id)
-                        .map(|g| g.name.clone())
-                        .unwrap_or_else(|| format!("Good {}", id));
+                    let name = if id == usize::MAX {
+                        "Subsistence Wage".to_string()
+                    } else {
+                        self.state.factuals.goods.get(&id)
+                            .map(|g| g.name.clone())
+                            .unwrap_or_else(|| format!("Good {}", id))
+                    };
                     if !query.is_empty() && !name.to_lowercase().contains(&query) {
                         continue;
                     }
