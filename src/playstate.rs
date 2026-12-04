@@ -755,6 +755,34 @@ impl PlayState {
                 maker(good).map(|process| (served.contains(&good), row.short_days, good, process))
             })
             .collect();
+        // A process with a clear margin is also a candidate, even if its
+        // output is not short. Cheap inputs raise the margin. A flooded
+        // output is skipped.
+        let mut seen: HashSet<usize> = goods.iter().map(|row| row.2).collect();
+        let target_runs = self.factuals.config.firm.min_line_target;
+        let min_margin = self.factuals.config.firm.found_min_margin;
+        for process in self.factuals.processes.values() {
+            if !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial)) {
+                continue;
+            }
+            let Some(output) = process.outputs.first() else { continue };
+            if seen.contains(&output.good) || founded_lately(output.good) {
+                continue;
+            }
+            let row = self.market.goods.get(&output.good);
+            // Shortage goods keep the short-day gate. Margin only opens a
+            // good that is not short.
+            let short = row.is_some_and(|row| row.short_days > 0);
+            let flooded = row.is_some_and(|row| row.offered > row.sought * 2.0 && row.offered > 1.0);
+            if short || flooded || !has_offered_input(process, &self.market) {
+                continue;
+            }
+            let margin = founding_margin(process, target_runs, &self.market, &self.factuals, 0.0);
+            if margin > min_margin {
+                goods.push((false, 0, output.good, process.id));
+                seen.insert(output.good);
+            }
+        }
         goods.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
         if goods.is_empty() {
             return;
@@ -1012,6 +1040,29 @@ impl PlayState {
 /// splits none. Labor splits and foundings both count their households
 /// here, so neither takes more than `share` of a pop that meets `min`.
 /// Returns the households that leave.
+
+/// # Materials Offered
+///
+/// Whether every required spent input of `process` is on offer on `market`.
+fn has_offered_input(process: &crate::game::process::Process, market: &Market) -> bool {
+    let inputs: Vec<_> = process.inputs.iter().filter(|input| {
+        input.good != crate::game::good::TIME
+            && !input.is_optional()
+            && matches!(input.input_type, crate::game::process::InputType::Destroyed | crate::game::process::InputType::Consumed)
+    }).collect();
+    !inputs.is_empty() && inputs.iter().all(|input| {
+        market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0)
+    })
+}
+
+fn materials_offered(process: &crate::game::process::Process, market: &Market) -> bool {
+    process.inputs.iter().filter(|input| {
+        input.good != crate::game::good::TIME
+            && !input.is_optional()
+            && matches!(input.input_type, crate::game::process::InputType::Destroyed | crate::game::process::InputType::Consumed)
+    }).all(|input| market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0))
+}
+
 fn split_households(share: f64, count: f64, min: f64) -> Option<f64> {
     if count < min {
         return None;

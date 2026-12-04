@@ -2639,7 +2639,13 @@ impl Pop {
                 min_days
             };
             let traded = row.is_some_and(|row| row.trade_days >= needed || row.short_days >= needed);
-            if traded && best.is_none_or(|(_, top)| pay > top) {
+            // A craft with a clear margin qualifies without a trade history.
+            // Labor still waits on the trade-day gate.
+            let uses_input = process.inputs.iter().any(|input| {
+                input.good != crate::game::good::TIME && !input.is_optional()
+            });
+            let clear_margin = process.is_craft() && uses_input && pay > rival * 1.5;
+            if (traded || clear_margin) && best.is_none_or(|(_, top)| pay > top) {
                 best = Some((id, pay));
             }
         }
