@@ -538,7 +538,7 @@ impl Visualizer {
         let mut open = self.show_actors;
         egui::Window::new("Actor Records")
             .open(&mut open)
-            .default_width(780.0)
+            .default_width(1100.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if ui.selectable_label(self.actor_tab == 0, "Pops").clicked() {
@@ -556,7 +556,7 @@ impl Visualizer {
                 }
                 ui.separator();
                 ui.strong("Foundings and deaths");
-                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("actor_events").max_height(120.0).show(ui, |ui| {
                     let want = if self.actor_tab == 0 { "pop" } else { "firm" };
                     for ev in self.life_events.iter().rev().filter(|e| e.actor == want).take(30) {
                         ui.label(format!("Day {}  {} {} {}", ev.day, ev.actor, ev.id, ev.kind));
@@ -586,8 +586,8 @@ impl Visualizer {
             if asc { ord } else { ord.reverse() }
         });
         let mut click = None;
-        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-            egui::Grid::new("pop_grid").striped(true).min_col_width(60.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("pop_table").max_height(280.0).show(ui, |ui| {
+            egui::Grid::new("pop_grid").striped(true).min_col_width(90.0).show(ui, |ui| {
                 for (i, h) in ["Pop", "Income", "Expenses", "Savings", "Size", "Growth", "Migr.", "Sub %", "Sub Inc"].iter().enumerate() {
                     let arrow = if self.actor_sort == i { if self.actor_sort_asc { " ↑" } else { " ↓" } } else { "" };
                     if ui.button(format!("{}{}", h, arrow)).clicked() {
@@ -632,8 +632,8 @@ impl Visualizer {
             if asc { ord } else { ord.reverse() }
         });
         let mut click = None;
-        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-            egui::Grid::new("firm_grid").striped(true).min_col_width(70.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("firm_table").max_height(280.0).show(ui, |ui| {
+            egui::Grid::new("firm_grid").striped(true).min_col_width(100.0).show(ui, |ui| {
                 for (i, h) in ["Firm", "Income", "Expenses", "Savings", "Reserve", "Profits"].iter().enumerate() {
                     let arrow = if self.actor_sort == i { if self.actor_sort_asc { " ↑" } else { " ↓" } } else { "" };
                     if ui.button(format!("{}{}", h, arrow)).clicked() {
@@ -662,7 +662,7 @@ impl Visualizer {
         let mut open = self.show_goods;
         egui::Window::new("Goods History")
             .open(&mut open)
-            .default_width(820.0)
+            .default_width(1000.0)
             .default_height(640.0)
             .show(ctx, |ui| {
                 self.goods_body(ui, true);
@@ -805,10 +805,10 @@ impl Visualizer {
                 let mut to_hide = None;
                 let mut to_select = None;
                 let mut sort_click = None;
-                egui::ScrollArea::vertical().max_height(self.table_height).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("goods_table").max_height(self.table_height).show(ui, |ui| {
                     egui::Grid::new("goods_grid")
                         .striped(true)
-                        .min_col_width(70.0)
+                        .min_col_width(100.0)
                         .show(ui, |ui| {
                             let mut header = |ui: &mut egui::Ui, label: &str, col: SortCol| {
                                 let arrow = if self.sort_col == col { if self.sort_asc { " ↑" } else { " ↓" } } else { "" };
