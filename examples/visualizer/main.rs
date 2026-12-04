@@ -126,6 +126,8 @@ struct Visualizer {
     drag_offset: egui::Vec2,
     /// Previous world position during a drag, for throw velocity.
     drag_prev: Option<egui::Pos2>,
+    /// Smoothed velocity from the drag so a flick still throws.
+    drag_vel: egui::Vec2,
     /// Camera offset so we can pan the view.
     camera: egui::Vec2,
     /// True while the user is panning the background.
@@ -207,6 +209,7 @@ impl Visualizer {
             drag_key: None,
             drag_offset: egui::Vec2::ZERO,
             drag_prev: None,
+            drag_vel: egui::Vec2::ZERO,
             camera: egui::Vec2::ZERO,
             panning: false,
             pan_start: egui::Pos2::ZERO,
@@ -406,12 +409,15 @@ impl eframe::App for Visualizer {
                     None
                 };
                 ent.angle += dt as f64 * 0.6;
+                // skip the orbit spring while a throw is still carrying them
                 if let Some(home) = home {
-                    let target = home + egui::vec2(
-                        ent.radius * (ent.angle.cos() as f32),
-                        ent.radius * (ent.angle.sin() as f32),
-                    );
-                    ent.vel += (target - ent.pos) * (dt * 1.2);
+                    if ent.vel.length() < 40.0 {
+                        let target = home + egui::vec2(
+                            ent.radius * (ent.angle.cos() as f32),
+                            ent.radius * (ent.angle.sin() as f32),
+                        );
+                        ent.vel += (target - ent.pos) * (dt * 1.2);
+                    }
                 }
                 // Per-pop force that changes periodically
                 ent.force_timer -= dt;
@@ -446,11 +452,13 @@ impl eframe::App for Visualizer {
                     }
                 }
                 let speed = ent.vel.length();
-                let max_speed = if ent.owns.is_some() { 36.0 } else { 52.0 };
+                // higher cap so a throw actually travels
+                let max_speed = if ent.owns.is_some() { 160.0 } else { 200.0 };
                 if speed > max_speed {
                     ent.vel *= max_speed / speed;
                 }
-                ent.vel *= 0.94;
+                // lighter damping so throws coast instead of dying immediately
+                ent.vel *= 0.985;
                 ent.pos += ent.vel * dt;
             }
 
@@ -613,6 +621,7 @@ impl eframe::App for Visualizer {
                     if let Some(key) = hit_test(&self.entities, world) {
                         self.drag_key = Some(key);
                         self.drag_prev = Some(world);
+                        self.drag_vel = egui::Vec2::ZERO;
                         if let Some(ent) = self.entities.get_mut(&key) {
                             ent.dragging = true;
                             self.drag_offset = world - ent.pos;
@@ -625,15 +634,11 @@ impl eframe::App for Visualizer {
                         if let Some(ent) = self.entities.get_mut(&key) {
                             let prev = self.drag_prev.unwrap_or(ent.pos);
                             ent.pos = world - self.drag_offset;
-                            // inherit drag velocity so pops can be thrown
                             if !key.is_firm() {
                                 let dt = ui.input(|i| i.stable_dt).max(0.001);
-                                ent.vel = (ent.pos - prev) / dt;
-                                // cap so a fast flick doesn't launch them forever
-                                let speed = ent.vel.length();
-                                if speed > 180.0 {
-                                    ent.vel *= 180.0 / speed;
-                                }
+                                let frame_vel = (ent.pos - prev) / dt;
+                                // smooth so a release frame with zero delta doesn't kill the throw
+                                self.drag_vel = self.drag_vel * 0.6 + frame_vel * 0.4;
                             }
                             self.drag_prev = Some(ent.pos);
                         }
@@ -643,9 +648,18 @@ impl eframe::App for Visualizer {
                     if let Some(key) = self.drag_key.take() {
                         if let Some(ent) = self.entities.get_mut(&key) {
                             ent.dragging = false;
+                            if !key.is_firm() {
+                                let speed = self.drag_vel.length();
+                                ent.vel = if speed > 20.0 {
+                                    self.drag_vel * (speed.min(220.0) / speed)
+                                } else {
+                                    egui::Vec2::ZERO
+                                };
+                            }
                         }
                     }
                     self.drag_prev = None;
+                    self.drag_vel = egui::Vec2::ZERO;
                 }
                 if response.clicked() && self.drag_key.is_none() && !self.panning {
                     if let Some(key) = hit_test(&self.entities, world) {
