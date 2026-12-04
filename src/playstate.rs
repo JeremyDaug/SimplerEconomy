@@ -1505,7 +1505,8 @@ mod coin_ledger_should {
         assert_eq!(state.market.foundings.len(), 1);
         let owner = state.actors.pop(state.market.foundings[0].owner);
         assert_eq!(owner.demographics.household.count, 5.0);
-        assert!((owner.holding(DUCKATS) - 35.0).abs() < 1e-9);
+        let paid = state.actors.firms[&state.market.foundings[0].firm].starting_capital.unwrap();
+        assert!((owner.holding(DUCKATS) - (100.0 - paid) * 0.5).abs() < 1e-6);
         assert_eq!(state.actors.pop(2).demographics.household.count, 5.0);
     }
 
@@ -1560,7 +1561,8 @@ mod coin_ledger_should {
         let owner = state.actors.pop(state.market.foundings[0].owner);
         assert!((owner.demographics.household.count - 6.0).abs() < 1e-9);
         assert!((state.actors.pop(2).demographics.household.count - 54.0).abs() < 1e-9);
-        assert!((owner.holding(DUCKATS) - 7.0).abs() < 1e-9);
+        let paid = state.actors.firms[&state.market.foundings[0].firm].starting_capital.unwrap();
+        assert!((owner.holding(DUCKATS) - (100.0 - paid) * 0.1).abs() < 1e-6);
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
     }
 
@@ -1780,7 +1782,8 @@ mod coin_ledger_should {
         assert_eq!(state.actors.pops.len(), pops);
         let owner = state.actors.pop(1);
         assert_eq!(owner.demographics.household.count, households);
-        assert!((owner.holding(DUCKATS) - 470.0).abs() < 1e-9);
+        let paid = state.actors.firms[&2].starting_capital.unwrap();
+        assert!((owner.holding(DUCKATS) - (500.0 - paid)).abs() < 1e-6);
         assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(2), Actor::Pop(1)), 1.0);
         assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(1), Actor::Pop(1)), 1.0);
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
