@@ -65,17 +65,38 @@ impl Speed {
     }
 }
 
+/// Distinguishes pops from firms even when their numeric ids overlap.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ActorKey {
+    Pop(usize),
+    Firm(usize),
+}
+
+impl ActorKey {
+    fn id(self) -> usize {
+        match self {
+            ActorKey::Pop(id) | ActorKey::Firm(id) => id,
+        }
+    }
+
+    fn is_firm(self) -> bool {
+        matches!(self, ActorKey::Firm(_))
+    }
+}
+
 /// Screen position and motion state for one actor.
 #[derive(Clone)]
 struct Entity {
     pos: egui::Pos2,
-    /// Orbit angle in radians. Only used by pops.
+    /// Wander angle for pops.
     angle: f64,
-    /// Orbit radius. Owners use a small radius around their firm.
+    /// Preferred distance from home (firm for owners, personal home otherwise).
     radius: f32,
+    /// Current velocity for the lively motion.
+    vel: egui::Vec2,
     /// True while the user is dragging this actor.
     dragging: bool,
-    /// Which firm this pop owns, if any. Used for the connecting line.
+    /// Which firm this pop owns, if any.
     owns: Option<usize>,
 }
 
@@ -91,23 +112,26 @@ enum Popup {
 
 struct Visualizer {
     state: PlayState,
-    entities: HashMap<usize, Entity>,
-    /// True = firm, false = pop. Keyed by id (ids are unique across both in practice).
-    is_firm: HashMap<usize, bool>,
+    entities: HashMap<ActorKey, Entity>,
     playing: bool,
     speed: Speed,
     last_tick: Instant,
     popups: Vec<Popup>,
-    /// Id currently being dragged, if any.
-    drag_id: Option<usize>,
+    /// Actor currently being dragged, if any.
+    drag_key: Option<ActorKey>,
     drag_offset: egui::Vec2,
+    /// Camera offset so we can pan the view.
+    camera: egui::Vec2,
+    /// True while the user is panning the background.
+    panning: bool,
+    pan_start: egui::Pos2,
+    pan_camera_start: egui::Vec2,
 }
 
 impl Visualizer {
     fn new() -> Self {
         let state = stand_up(SCENARIO_DIR);
         let mut entities = HashMap::new();
-        let mut is_firm = HashMap::new();
 
         // Place firms in a loose grid first.
         let mut firm_ids: Vec<usize> = state.actors.firms.keys().copied().collect();
@@ -116,19 +140,19 @@ impl Visualizer {
             let col = (i % 5) as f32;
             let row = (i / 5) as f32;
             entities.insert(
-                id,
+                ActorKey::Firm(id),
                 Entity {
-                    pos: egui::pos2(180.0 + col * 160.0, 140.0 + row * 140.0),
+                    pos: egui::pos2(220.0 + col * 140.0, 160.0 + row * 120.0),
                     angle: 0.0,
                     radius: 0.0,
+                    vel: egui::Vec2::ZERO,
                     dragging: false,
                     owns: None,
                 },
             );
-            is_firm.insert(id, true);
         }
 
-        // Place pops. Owners orbit their firm; others orbit a loose center.
+        // Place pops. Owners stay near their firm; others get a personal home.
         let mut pop_ids: Vec<usize> = state.actors.pops.keys().copied().collect();
         pop_ids.sort_unstable();
         for (i, &id) in pop_ids.iter().enumerate() {
@@ -136,61 +160,68 @@ impl Visualizer {
                 state.market.ownership_of(OwnershipSubject::Firm(fid), Actor::Pop(id)) > 0.0
             }).copied();
 
-            let (base, radius) = if let Some(fid) = owns {
-                (entities[&fid].pos, 48.0)
+            let (home, radius) = if let Some(fid) = owns {
+                (entities[&ActorKey::Firm(fid)].pos, 36.0)
             } else {
-                let col = (i % 8) as f32;
-                let row = (i / 8) as f32;
-                (egui::pos2(120.0 + col * 90.0, 420.0 + row * 80.0), 60.0 + (i % 3) as f32 * 12.0)
+                let col = (i % 7) as f32;
+                let row = (i / 7) as f32;
+                (egui::pos2(100.0 + col * 80.0, 400.0 + row * 70.0), 28.0 + (i % 4) as f32 * 6.0)
             };
 
             entities.insert(
-                id,
+                ActorKey::Pop(id),
                 Entity {
-                    pos: base + egui::vec2(radius, 0.0),
-                    angle: (i as f64) * 0.7,
+                    pos: home + egui::vec2(radius * 0.6, 0.0),
+                    angle: (i as f64) * 0.9,
                     radius,
+                    vel: egui::vec2((i as f32 * 0.3).sin() * 8.0, (i as f32 * 0.5).cos() * 8.0),
                     dragging: false,
                     owns,
                 },
             );
-            is_firm.insert(id, false);
         }
 
         Self {
             state,
             entities,
-            is_firm,
             playing: false,
             speed: Speed::Normal,
             last_tick: Instant::now(),
             popups: Vec::new(),
-            drag_id: None,
+            drag_key: None,
             drag_offset: egui::Vec2::ZERO,
+            camera: egui::Vec2::ZERO,
+            panning: false,
+            pan_start: egui::Pos2::ZERO,
+            pan_camera_start: egui::Vec2::ZERO,
         }
     }
 
     fn advance(&mut self) {
         self.state.advance_turn();
-        // Ownership can change (founding, splits). Refresh the owns links.
         self.refresh_ownership();
     }
 
     fn refresh_ownership(&mut self) {
-        for (id, ent) in self.entities.iter_mut() {
-            if self.is_firm.get(id).copied().unwrap_or(false) {
-                continue;
+        let firm_ids: Vec<usize> = self.state.actors.firms.keys().copied().collect();
+        for (key, ent) in self.entities.iter_mut() {
+            if let ActorKey::Pop(id) = *key {
+                ent.owns = firm_ids.iter().find(|&&fid| {
+                    self.state.market.ownership_of(OwnershipSubject::Firm(fid), Actor::Pop(id)) > 0.0
+                }).copied();
             }
-            ent.owns = self.state.actors.firms.keys().find(|&&fid| {
-                self.state.market.ownership_of(OwnershipSubject::Firm(fid), Actor::Pop(*id)) > 0.0
-            }).copied();
         }
     }
 
-    fn popup_open_for(&self, id: usize) -> bool {
+    fn popup_open_for(&self, key: ActorKey) -> bool {
+        let id = key.id();
+        let is_firm = key.is_firm();
         self.popups.iter().any(|p| match p {
-            Popup::Actor(pid, _) | Popup::Inventory(pid, _) | Popup::PopDetails(pid) | Popup::FirmDetails(pid) => *pid == id,
-            Popup::OwnerLink(pop, firm) => *pop == id || *firm == id,
+            Popup::Actor(pid, firm) => *pid == id && *firm == is_firm,
+            Popup::Inventory(pid, firm) => *pid == id && *firm == is_firm,
+            Popup::PopDetails(pid) => !is_firm && *pid == id,
+            Popup::FirmDetails(pid) => is_firm && *pid == id,
+            Popup::OwnerLink(pop, firm) => (!is_firm && *pop == id) || (is_firm && *firm == id),
         })
     }
 
@@ -276,49 +307,136 @@ impl eframe::App for Visualizer {
         // Main canvas
         egui::CentralPanel::default().show(ui, |ui| {
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
-            let _rect = response.rect;
+            let rect = response.rect;
 
-            // Update orbits (only pops whose details window is closed and not being dragged)
-            let dt = 0.016;
-            let firm_pos: HashMap<usize, egui::Pos2> = self.entities.iter()
-                .filter(|(id, _)| self.is_firm.get(id).copied().unwrap_or(false))
-                .map(|(id, ent)| (*id, ent.pos))
-                .collect();
-            let frozen: std::collections::HashSet<usize> = self.entities.keys()
-                .filter(|id| self.popup_open_for(**id))
-                .copied()
-                .collect();
-            for (id, ent) in self.entities.iter_mut() {
-                if self.is_firm.get(id).copied().unwrap_or(false) {
-                    continue;
-                }
-                if ent.dragging || frozen.contains(id) {
-                    continue;
-                }
-                ent.angle += dt * 0.4;
-                let center = if let Some(fid) = ent.owns {
-                    firm_pos.get(&fid).copied().unwrap_or(ent.pos)
-                } else {
-                    ent.pos - egui::vec2(ent.radius * ent.angle.cos() as f32, ent.radius * ent.angle.sin() as f32)
-                };
-                ent.pos = center + egui::vec2(
-                    ent.radius * ent.angle.cos() as f32,
-                    ent.radius * ent.angle.sin() as f32,
-                );
+            // Camera pan with keys
+            let pan_speed = 220.0 * ui.input(|i| i.stable_dt);
+            if ui.input(|i| i.key_down(egui::Key::ArrowLeft) || i.key_down(egui::Key::A)) {
+                self.camera.x += pan_speed;
+            }
+            if ui.input(|i| i.key_down(egui::Key::ArrowRight) || i.key_down(egui::Key::D)) {
+                self.camera.x -= pan_speed;
+            }
+            if ui.input(|i| i.key_down(egui::Key::ArrowUp) || i.key_down(egui::Key::W)) {
+                self.camera.y += pan_speed;
+            }
+            if ui.input(|i| i.key_down(egui::Key::ArrowDown) || i.key_down(egui::Key::S)) {
+                self.camera.y -= pan_speed;
             }
 
-            // Draw owner lines first (under the shapes)
-            for (id, ent) in &self.entities {
-                if let Some(fid) = ent.owns {
-                    if let Some(firm_ent) = self.entities.get(&fid) {
-                        let line = [ent.pos, firm_ent.pos];
-                        painter.line_segment(line, egui::Stroke::new(2.0, egui::Color32::from_gray(90)));
-                        // click detection for the line
-                        if response.clicked() {
-                            if let Some(pointer) = response.interact_pointer_pos() {
-                                let dist = point_to_segment(pointer, line[0], line[1]);
-                                if dist < 8.0 {
-                                    self.popups.push(Popup::OwnerLink(*id, fid));
+            // Background drag pans the view
+            if let Some(pointer) = response.interact_pointer_pos() {
+                if response.drag_started() && hit_test(&self.entities, pointer - self.camera).is_none() {
+                    self.panning = true;
+                    self.pan_start = pointer;
+                    self.pan_camera_start = self.camera;
+                }
+            }
+            if self.panning {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    self.camera = self.pan_camera_start + (pointer - self.pan_start);
+                }
+                if response.drag_stopped() {
+                    self.panning = false;
+                }
+            }
+
+            // Lively pop motion (firms stay put unless dragged)
+            let dt = ui.input(|i| i.stable_dt).max(0.001);
+            let firm_pos: HashMap<usize, egui::Pos2> = self.entities.iter()
+                .filter_map(|(k, e)| match k {
+                    ActorKey::Firm(id) => Some((*id, e.pos)),
+                    _ => None,
+                })
+                .collect();
+            let screen_center = rect.center() - self.camera;
+            let frozen: std::collections::HashSet<ActorKey> = self.entities.keys()
+                .filter(|k| self.popup_open_for(**k))
+                .copied()
+                .collect();
+            for (key, ent) in self.entities.iter_mut() {
+                if key.is_firm() || ent.dragging || frozen.contains(key) {
+                    continue;
+                }
+                // Home is the owned firm or a soft personal point near the screen
+                let home = if let Some(fid) = ent.owns {
+                    firm_pos.get(&fid).copied().unwrap_or(ent.pos)
+                } else {
+                    // gently biased toward the visible area
+                    egui::pos2(
+                        screen_center.x + (ent.angle.sin() as f32) * 80.0,
+                        screen_center.y + (ent.angle.cos() as f32) * 60.0,
+                    )
+                };
+                // Spring toward a point on the preferred radius
+                ent.angle += dt as f64 * 0.6;
+                let target = home + egui::vec2(
+                    ent.radius * (ent.angle.cos() as f32),
+                    ent.radius * (ent.angle.sin() as f32),
+                );
+                let to_target = target - ent.pos;
+                // Soft pull + speed limit so they don't zoom
+                ent.vel += to_target * (dt * 1.8);
+                let speed = ent.vel.length();
+                let max_speed = if ent.owns.is_some() { 28.0 } else { 40.0 };
+                if speed > max_speed {
+                    ent.vel *= max_speed / speed;
+                }
+                // Decelerate toward the speed target
+                ent.vel *= 0.92;
+                ent.pos += ent.vel * dt;
+                // Keep non-owners from drifting too far off the current view
+                if ent.owns.is_none() {
+                    let from_center = ent.pos - screen_center;
+                    let dist = from_center.length();
+                    if dist > 280.0 {
+                        ent.pos = screen_center + from_center * (280.0 / dist);
+                    }
+                }
+            }
+
+            // Gentle pop-pop collision so they don't stack
+            let pop_keys: Vec<ActorKey> = self.entities.keys()
+                .filter(|k| !k.is_firm())
+                .copied()
+                .collect();
+            let min_dist = 40.0; // a bit more than two radii
+            for i in 0..pop_keys.len() {
+                for j in (i + 1)..pop_keys.len() {
+                    let a = pop_keys[i];
+                    let b = pop_keys[j];
+                    let (Some(ea), Some(eb)) = (self.entities.get(&a), self.entities.get(&b)) else { continue; };
+                    let delta = eb.pos - ea.pos;
+                    let dist = delta.length();
+                    if dist < min_dist && dist > 0.1 {
+                        let overlap = (min_dist - dist) * 0.5;
+                        let n = delta / dist;
+                        // push apart
+                        if let Some(ea) = self.entities.get_mut(&a) {
+                            ea.pos -= n * overlap;
+                            ea.vel -= n * 6.0; // small bounce
+                        }
+                        if let Some(eb) = self.entities.get_mut(&b) {
+                            eb.pos += n * overlap;
+                            eb.vel += n * 6.0;
+                        }
+                    }
+                }
+            }
+
+            // Draw owner lines first (under the shapes), in world space
+            for (key, ent) in &self.entities {
+                if let ActorKey::Pop(pop_id) = *key {
+                    if let Some(fid) = ent.owns {
+                        if let Some(firm_ent) = self.entities.get(&ActorKey::Firm(fid)) {
+                            let a = ent.pos + self.camera;
+                            let b = firm_ent.pos + self.camera;
+                            painter.line_segment([a, b], egui::Stroke::new(2.0, egui::Color32::from_gray(70)));
+                            if response.clicked() && !self.panning {
+                                if let Some(pointer) = response.interact_pointer_pos() {
+                                    if point_to_segment(pointer, a, b) < 8.0 {
+                                        self.popups.push(Popup::OwnerLink(pop_id, fid));
+                                    }
                                 }
                             }
                         }
@@ -327,87 +445,82 @@ impl eframe::App for Visualizer {
             }
 
             // Draw actors
-            for (id, ent) in &self.entities {
-                let is_firm = self.is_firm.get(id).copied().unwrap_or(false);
+            for (key, ent) in &self.entities {
+                let screen = ent.pos + self.camera;
+                let is_firm = key.is_firm();
                 let color = if is_firm {
-                    egui::Color32::from_rgb(70, 130, 180)
+                    egui::Color32::from_rgb(50, 110, 180)
                 } else {
-                    egui::Color32::from_rgb(60, 180, 90)
+                    egui::Color32::from_rgb(50, 160, 80)
                 };
-                let frozen = !is_firm && self.popup_open_for(*id);
+                let frozen = !is_firm && self.popup_open_for(*key);
                 let stroke = if frozen {
                     egui::Stroke::new(2.5, egui::Color32::WHITE)
                 } else {
-                    egui::Stroke::new(1.5, egui::Color32::from_gray(40))
+                    egui::Stroke::new(1.5, egui::Color32::from_gray(30))
                 };
 
                 if is_firm {
-                    let half = 22.0;
-                    let r = egui::Rect::from_center_size(ent.pos, egui::vec2(half * 2.0, half * 2.0));
+                    let r = egui::Rect::from_center_size(screen, egui::vec2(44.0, 44.0));
                     painter.rect_filled(r, 3.0, color);
                     painter.rect_stroke(r, 3.0, stroke, egui::StrokeKind::Inside);
                 } else {
-                    painter.circle_filled(ent.pos, 18.0, color);
-                    painter.circle_stroke(ent.pos, 18.0, stroke);
+                    painter.circle_filled(screen, 18.0, color);
+                    painter.circle_stroke(screen, 18.0, stroke);
                 }
 
-                // ID always
+                // ID inside the shape so it has a solid background
                 painter.text(
-                    ent.pos + egui::vec2(0.0, -28.0),
-                    egui::Align2::CENTER_BOTTOM,
-                    format!("{}", id),
-                    egui::FontId::proportional(12.0),
+                    screen,
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}", key.id()),
+                    egui::FontId::proportional(13.0),
                     egui::Color32::WHITE,
                 );
 
-                // Key numbers
+                // Key numbers below, with a dark outline for readability
                 let label = if is_firm {
-                    firm_label(&self.state, *id)
+                    firm_label(&self.state, key.id())
                 } else {
-                    pop_label(&self.state, *id)
+                    pop_label(&self.state, key.id())
                 };
-                painter.text(
-                    ent.pos + egui::vec2(0.0, 26.0),
-                    egui::Align2::CENTER_TOP,
+                outlined_text(
+                    &painter,
+                    screen + egui::vec2(0.0, 28.0),
                     label,
                     egui::FontId::proportional(10.0),
-                    egui::Color32::from_gray(220),
                 );
             }
 
-            // Interaction: drag and click
+            // Interaction: drag actors or open details
             if let Some(pointer) = response.interact_pointer_pos() {
-                // start drag
-                if response.drag_started() {
-                    if let Some(id) = hit_test(&self.entities, &self.is_firm, pointer) {
-                        self.drag_id = Some(id);
-                        if let Some(ent) = self.entities.get_mut(&id) {
+                let world = pointer - self.camera;
+                if response.drag_started() && !self.panning {
+                    if let Some(key) = hit_test(&self.entities, world) {
+                        self.drag_key = Some(key);
+                        if let Some(ent) = self.entities.get_mut(&key) {
                             ent.dragging = true;
-                            self.drag_offset = pointer - ent.pos;
+                            self.drag_offset = world - ent.pos;
                         }
                     }
                 }
-                // continue drag
-                if response.dragged() {
-                    if let Some(id) = self.drag_id {
-                        if let Some(ent) = self.entities.get_mut(&id) {
-                            ent.pos = pointer - self.drag_offset;
+                if response.dragged() && !self.panning {
+                    if let Some(key) = self.drag_key {
+                        if let Some(ent) = self.entities.get_mut(&key) {
+                            ent.pos = world - self.drag_offset;
                         }
                     }
                 }
-                // end drag
                 if response.drag_stopped() {
-                    if let Some(id) = self.drag_id.take() {
-                        if let Some(ent) = self.entities.get_mut(&id) {
+                    if let Some(key) = self.drag_key.take() {
+                        if let Some(ent) = self.entities.get_mut(&key) {
                             ent.dragging = false;
                         }
                     }
                 }
-                // click (not a drag) opens details
-                if response.clicked() && self.drag_id.is_none() {
-                    if let Some(id) = hit_test(&self.entities, &self.is_firm, pointer) {
-                        let firm = self.is_firm.get(&id).copied().unwrap_or(false);
-                        self.popups.push(Popup::Actor(id, firm));
+                if response.clicked() && self.drag_key.is_none() && !self.panning {
+                    if let Some(key) = hit_test(&self.entities, world) {
+                        self.popups.push(Popup::Actor(key.id(), key.is_firm()));
                     }
                 }
             }
@@ -644,19 +757,27 @@ fn show_owner_link(ui: &mut egui::Ui, state: &PlayState, pop_id: usize, firm_id:
     }
 }
 
-fn hit_test(entities: &HashMap<usize, Entity>, is_firm: &HashMap<usize, bool>, pointer: egui::Pos2) -> Option<usize> {
-    let mut best: Option<(usize, f32)> = None;
-    for (id, ent) in entities {
-        let firm = is_firm.get(id).copied().unwrap_or(false);
-        let radius = if firm { 22.0 } else { 18.0 };
-        let d = pointer.distance(ent.pos);
+fn hit_test(entities: &HashMap<ActorKey, Entity>, world: egui::Pos2) -> Option<ActorKey> {
+    let mut best: Option<(ActorKey, f32)> = None;
+    for (key, ent) in entities {
+        let radius = if key.is_firm() { 22.0 } else { 18.0 };
+        let d = world.distance(ent.pos);
         if d <= radius {
             if best.map(|(_, bd)| d < bd).unwrap_or(true) {
-                best = Some((*id, d));
+                best = Some((*key, d));
             }
         }
     }
-    best.map(|(id, _)| id)
+    best.map(|(key, _)| key)
+}
+
+/// Draws text with a dark outline so it stays readable on any background.
+fn outlined_text(painter: &egui::Painter, pos: egui::Pos2, text: String, font: egui::FontId) {
+    let outline = egui::Color32::from_black_alpha(220);
+    for off in [egui::vec2(-1.0, 0.0), egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0), egui::vec2(0.0, 1.0)] {
+        painter.text(pos + off, egui::Align2::CENTER_TOP, &text, font.clone(), outline);
+    }
+    painter.text(pos, egui::Align2::CENTER_TOP, text, font, egui::Color32::WHITE);
 }
 
 fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
