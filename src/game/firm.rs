@@ -458,6 +458,7 @@ impl Firm {
     /// Decrements `review_in` most days. When it hits zero, sets mode from
     /// sell-through and runway, leaves intent unchanged for now, and resets
     /// the review timer. Does not write production line targets.
+
     pub fn review_strategy(
         &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64,
         process: &Process, market: Option<&Market>, factuals: &Factuals,
@@ -480,8 +481,12 @@ impl Firm {
         let lasting = unmet + 1e-9 >= self.realized_per_run(0, process, market);
         // With trends, adapt. Shrink only when sales are poor and the day
         // was empty, so one weak window holds instead of cutting.
-        let (mode, aim) = if has_trends {
-            if selling && (lasting || marks >= 2) {
+        let price_trend = output_price_trend(process, market);
+        // A falling output price is a reason to ease off before the margin dies.
+        let (mode, aim) = if price_trend < -0.005 && !selling {
+            (StrategyMode::Shrink, (current * 0.95).max(FIRM_MIN_TARGET))
+        } else if has_trends {
+            if selling && price_trend >= -0.005 && (lasting || marks >= 2 || price_trend > 0.005) {
                 (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
             } else if !selling && marks == 0 {
                 (StrategyMode::Shrink, (current * 0.9).max(FIRM_MIN_TARGET))
@@ -1984,6 +1989,19 @@ impl FirmPRow {
     }
 }
 
+
+/// # Output Price Trend
+///
+/// The smoothed daily price change of `process`'s first output on `market`.
+///
+/// No market, or a good the market does not list, is 0. Positive is rising.
+fn output_price_trend(process: &Process, market: Option<&Market>) -> f64 {
+    let Some(market) = market else { return 0.0 };
+    let Some(output) = process.outputs.first() else { return 0.0 };
+    market.goods.get(&output.good).map(|row| row.price_trend).unwrap_or(0.0)
+}
+
+
 #[cfg(test)]
 mod day_should {
     use std::collections::{HashMap, HashSet};
@@ -2718,6 +2736,22 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, None);
         near(firm.production_line[0].target.unwrap(), 5.0);
+    }
+
+    #[test]
+    fn a_falling_output_price_holds_a_firm_that_would_grow() {
+        // Steady sales would grow. A falling output price holds instead.
+        let mut market = Market::new(1);
+        market.goods.insert(OUTPUT, MarketGood { price_trend: -0.02, ..MarketGood::new() });
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        let process = factuals.get_process(firm.production_line[0].process).unwrap().clone();
+        firm.property.insert(
+            OUTPUT,
+            FirmPRow { sold_trend: Some(7.2), made_trend: Some(8.0), ..FirmPRow::new() },
+        );
+        firm.review_strategy(7, 14.0, 3, 4.0, &process, Some(&market), &factuals);
+        assert_eq!(firm.strategy.mode, super::StrategyMode::Hold);
+        near(firm.strategy.lines[0].target_runs, 4.0);
     }
 
     #[test]
