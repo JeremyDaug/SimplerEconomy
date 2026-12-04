@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rand::rngs::StdRng;
+use rand::Rng;
 use rand::SeedableRng;
 
 use crate::game::actors::Actors;
@@ -75,6 +76,7 @@ impl PlayState {
         self.production();
         self.consumption();
         self.sentiments();
+        self.migrate();
         self.growth(&mut day);
         self.decay();
         self.rescale();
@@ -555,9 +557,10 @@ impl PlayState {
     /// first of them, richest first, that has a viable good: a founder that
     /// has none is passed over for the next, since its owner wage may be what
     /// makes every good fail. A good is viable for a founder when
-    /// `found_capital` covers [`founding_cost`] for `firm.found_viable_days`
-    /// days, and its [`founding_margin`] is above `firm.found_min_margin`. A
-    /// good that is not viable is passed over. The founder pays `found_capital` into the
+    /// [`founding_cost`] for `firm.found_viable_days` days is what the firm
+    /// starts with, and its [`founding_margin`] is above
+    /// `firm.found_min_margin`. A good that is not viable is passed over.
+    /// The founder pays that running cost into the
     /// new firm as its starting capital, held out of its excess dividend
     /// and released evenly over `firm.found_hold_days` days. A founder with no
     /// firm share then splits `firm.found_share` of its households off, as
@@ -572,6 +575,115 @@ impl PlayState {
     /// issue is not free. Coin only moves between listed
     /// actors, so the ledger books nothing. At most one firm is founded a
     /// day.
+
+    /// # Migrate
+    ///
+    /// Moves households from worse-off worker pops to better-off ones of
+    /// the same kind.
+    ///
+    /// Owners and anyone holding a firm share stay put. A kind is the same
+    /// species, culture, and primary job process. The score is recorded
+    /// living plus happiness, less anger and fear. Only a gap moves anyone.
+    /// The move is at most a tenth of the sender and a tenth of the
+    /// receiver. If that would leave the sender under one household, the
+    /// whole pop moves and is left empty for the prune. Movers take half
+    /// of their proportional share of each currency. A pop that
+    /// moves entirely takes all of its coin.
+    fn migrate(&mut self) {
+        let currencies = self.market.currencies.clone();
+        let ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        let mut groups: std::collections::HashMap<(usize, usize, usize), Vec<usize>> =
+            std::collections::HashMap::new();
+        for id in ids {
+            let Some(pop) = self.actors.pops.get(&id) else { continue };
+            if self.market.holds_shares(id) {
+                continue;
+            }
+            if pop.demographics.household.count < 1.0 {
+                continue;
+            }
+            let process = pop.job.lines.iter().find_map(|line| {
+                self.factuals.get_process(line.process).map(|_| line.process)
+            }).unwrap_or(0);
+            groups.entry((pop.demographics.species, pop.demographics.culture, process))
+                .or_default()
+                .push(id);
+        }
+        let mut moves: Vec<(usize, usize, f64)> = Vec::new();
+        for members in groups.values() {
+            if members.len() < 2 {
+                continue;
+            }
+            let mut scored: Vec<(f64, usize)> = members.iter().filter_map(|&id| {
+                let pop = self.actors.pops.get(&id)?;
+                let living = pop.recorded_living().unwrap_or_else(|| pop.standard_of_living());
+                let mood = pop.sentiment.happiness() - pop.sentiment.anger() - pop.sentiment.fear();
+                Some((living + mood, id))
+            }).collect();
+            scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (low_score, src) = scored[0];
+            let (high_score, dest) = scored[scored.len() - 1];
+            if high_score <= low_score + 0.25 {
+                continue;
+            }
+            let src_count = self.actors.pops[&src].demographics.household.count;
+            let dest_count = self.actors.pops[&dest].demographics.household.count;
+            let cap_out = src_count * 0.10;
+            let cap_in = dest_count * 0.10;
+            let mut households = cap_out.min(cap_in);
+            // A remainder under one household is invalid, so the rest goes.
+            if src_count - households < 1.0 {
+                households = src_count;
+            }
+            if households < 0.5 {
+                continue;
+            }
+            moves.push((src, dest, households));
+        }
+        for (src, dest, households) in moves {
+            self.move_households(src, dest, households, &currencies);
+        }
+    }
+
+    /// # Move Households
+    ///
+    /// Moves `households` from `src` to `dest` with half their coin share.
+    fn move_households(&mut self, src: usize, dest: usize, households: f64, currencies: &[usize]) {
+        let src_count = self.actors.pops[&src].demographics.household.count;
+        if households <= 0.0 || src_count <= 0.0 {
+            return;
+        }
+        let households = if src_count - households < 1.0 { src_count } else { households };
+        let share = households / src_count;
+        // A full move takes all the coin. A partial move takes half the share.
+        let take_share = if households + 1e-9 >= src_count { share } else { 0.5 * share };
+        let mut coin = Vec::new();
+        for &good in currencies {
+            let have = self.actors.pops[&src].holding(good);
+            let take = take_share * have;
+            if take > 0.0 {
+                coin.push((good, take));
+            }
+        }
+        {
+            let from = self.actors.pops.get_mut(&src).expect("source pop");
+            from.demographics.household.count -= households;
+            for &(good, take) in &coin {
+                from.pay_out(good, take);
+            }
+            from.rescale();
+        }
+        let from_house = self.actors.pops[&src].demographics.household.clone();
+        {
+            let into = self.actors.pops.get_mut(&dest).expect("dest pop");
+            into.demographics.household.absorb(&from_house, households);
+            for &(good, take) in &coin {
+                into.receive_payment(good, take);
+            }
+            into.rescale();
+        }
+    }
+
     fn found_firm(&mut self) {
         let config = &self.factuals.config;
         let short_days = config.firm.found_short_days;
@@ -645,10 +757,53 @@ impl PlayState {
                 maker(good).map(|process| (served.contains(&good), row.short_days, good, process))
             })
             .collect();
-        goods.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        // A process with a clear margin is also a candidate, even if its
+        // output is not short. Cheap inputs raise the margin. A flooded
+        // output is skipped.
+        let mut seen: HashSet<usize> = goods.iter().map(|row| row.2).collect();
+        let target_runs = self.factuals.config.firm.min_line_target;
+        let min_margin = self.factuals.config.firm.found_min_margin;
+        for process in self.factuals.processes.values() {
+            if !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial)) {
+                continue;
+            }
+            let Some(output) = process.outputs.first() else { continue };
+            if seen.contains(&output.good) || founded_lately(output.good) {
+                continue;
+            }
+            let row = self.market.goods.get(&output.good);
+            // Shortage goods keep the short-day gate. Margin only opens a
+            // good that is not short.
+            let short = row.is_some_and(|row| row.short_days > 0);
+            let flooded = row.is_some_and(|row| row.offered > row.sought * 2.0 && row.offered > 1.0);
+            if short || flooded || !has_offered_input(process, &self.market) {
+                continue;
+            }
+            let margin = founding_margin(process, target_runs, &self.market, &self.factuals, 0.0);
+            if margin > min_margin {
+                goods.push((false, 0, output.good, process.id));
+                seen.insert(output.good);
+            }
+        }
         if goods.is_empty() {
             return;
         }
+        // Score by margin first. Shortage and salability raise the weight.
+        // A near-best set is drawn from, so profit leads but is not the only pick.
+        let mut scored: Vec<(f64, usize, usize)> = Vec::new();
+        for &(_, _, good, process) in &goods {
+            let row = &self.factuals.processes[&process];
+            let margin = founding_margin(row, target, &self.market, &self.factuals, 0.0).max(0.01);
+            let market_row = self.market.goods.get(&good);
+            let salability = market_row.map_or(0.5, |row| row.salability.clamp(0.0, 1.0));
+            let short_days = market_row.map_or(0, |row| row.short_days) as f64;
+            let weight = margin * (1.0 + salability) * (1.0 + short_days * 0.1);
+            scored.push((weight, good, process));
+        }
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let best = scored[0].0;
+        scored.retain(|row| row.0 + 1e-9 >= best * 0.75);
+        let mut rng = StdRng::seed_from_u64(self.turn ^ 0xF0F0);
         let founded_recently = |pop: usize| {
             self.market.foundings.iter().any(|row| {
                 row.founder == pop && turn.saturating_sub(row.turn) < u64::from(cooldown)
@@ -680,11 +835,11 @@ impl PlayState {
                 let spare = pop.holding(principal) - reserve_days * pop.day_savings(&self.market);
                 (spare, pop.id)
             })
-            .filter(|(spare, _)| *spare >= capital)
+            .filter(|(spare, _)| *spare > 0.0)
             .collect();
         founders.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         // The richest founder with a viable good founds it.
-        let mut chosen = None;
+        let mut chosen: Option<(usize, bool, f64, usize, usize, f64)> = None;
         'founders: for &(_, founder) in &founders {
             let refound = idle_owner(founder);
             // The owner's wage is its share of the founder's basic day.
@@ -693,17 +848,24 @@ impl PlayState {
             let households = split_households(found_share, count, min_households).unwrap_or(0.0);
             let share = if refound { 1.0 } else { households / count };
             let wage = wage_days * payer.day_savings(&self.market) * share;
-            for &(_, _, good, process) in &goods {
+            let spare = self.actors.pops[&founder].holding(principal)
+                - reserve_days * self.actors.pops[&founder].day_savings(&self.market);
+            let mut viable: Vec<(f64, f64, usize, usize)> = Vec::new();
+            for &(weight, good, process) in &scored {
                 let row = &self.factuals.processes[&process];
                 let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
                 let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
-                if capital + 1e-9 >= cost && margin > min_margin {
-                    chosen = Some((founder, refound, households, good, process));
-                    break 'founders;
+                // The firm starts with its running cost, not a flat sum.
+                if spare + 1e-9 >= cost && margin > min_margin {
+                    viable.push((weight, cost, good, process));
                 }
             }
+            if let Some((_, cost, good, process)) = weighted_cost(&viable, &mut rng) {
+                chosen = Some((founder, refound, households, good, process, cost));
+                break 'founders;
+            }
         }
-        let Some((founder, refound, households, good, process)) = chosen else {
+        let Some((founder, refound, households, good, process, capital)) = chosen else {
             return;
         };
         let removed = self.market.pop_removals().iter().map(|row| row.id);
@@ -902,6 +1064,60 @@ impl PlayState {
 /// splits none. Labor splits and foundings both count their households
 /// here, so neither takes more than `share` of a pop that meets `min`.
 /// Returns the households that leave.
+
+/// # Materials Offered
+///
+/// Whether every required spent input of `process` is on offer on `market`.
+fn has_offered_input(process: &crate::game::process::Process, market: &Market) -> bool {
+    let inputs: Vec<_> = process.inputs.iter().filter(|input| {
+        input.good != crate::game::good::TIME
+            && !input.is_optional()
+            && matches!(input.input_type, crate::game::process::InputType::Destroyed | crate::game::process::InputType::Consumed)
+    }).collect();
+    !inputs.is_empty() && inputs.iter().all(|input| {
+        market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0)
+    })
+}
+
+fn materials_offered(process: &crate::game::process::Process, market: &Market) -> bool {
+    process.inputs.iter().filter(|input| {
+        input.good != crate::game::good::TIME
+            && !input.is_optional()
+            && matches!(input.input_type, crate::game::process::InputType::Destroyed | crate::game::process::InputType::Consumed)
+    }).all(|input| market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0))
+}
+
+
+fn weighted_cost(items: &[(f64, f64, usize, usize)], rng: &mut impl Rng) -> Option<(f64, f64, usize, usize)> {
+    let total: f64 = items.iter().map(|(weight, _, _, _)| weight.max(0.0)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut roll = rng.r#gen::<f64>() * total;
+    for &row in items {
+        roll -= row.0.max(0.0);
+        if roll <= 0.0 {
+            return Some(row);
+        }
+    }
+    items.last().copied()
+}
+
+fn weighted_good(items: &[(f64, usize, usize)], rng: &mut impl Rng) -> Option<(f64, usize, usize)> {
+    let total: f64 = items.iter().map(|(weight, _, _)| weight.max(0.0)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut roll = rng.r#gen::<f64>() * total;
+    for &row in items {
+        roll -= row.0.max(0.0);
+        if roll <= 0.0 {
+            return Some(row);
+        }
+    }
+    items.last().copied()
+}
+
 fn split_households(share: f64, count: f64, min: f64) -> Option<f64> {
     if count < min {
         return None;
@@ -1289,7 +1505,8 @@ mod coin_ledger_should {
         assert_eq!(state.market.foundings.len(), 1);
         let owner = state.actors.pop(state.market.foundings[0].owner);
         assert_eq!(owner.demographics.household.count, 5.0);
-        assert!((owner.holding(DUCKATS) - 35.0).abs() < 1e-9);
+        let paid = state.actors.firms[&state.market.foundings[0].firm].starting_capital.unwrap();
+        assert!((owner.holding(DUCKATS) - (100.0 - paid) * 0.5).abs() < 1e-6);
         assert_eq!(state.actors.pop(2).demographics.household.count, 5.0);
     }
 
@@ -1344,7 +1561,8 @@ mod coin_ledger_should {
         let owner = state.actors.pop(state.market.foundings[0].owner);
         assert!((owner.demographics.household.count - 6.0).abs() < 1e-9);
         assert!((state.actors.pop(2).demographics.household.count - 54.0).abs() < 1e-9);
-        assert!((owner.holding(DUCKATS) - 7.0).abs() < 1e-9);
+        let paid = state.actors.firms[&state.market.foundings[0].firm].starting_capital.unwrap();
+        assert!((owner.holding(DUCKATS) - (100.0 - paid) * 0.1).abs() < 1e-6);
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
     }
 
@@ -1395,9 +1613,10 @@ mod coin_ledger_should {
         );
         // Firm 1's shares are still on issue, so the new firm is 2.
         let firm = &state.actors.firms[&2];
-        assert_eq!(firm.holding(DUCKATS), 30.0);
-        // The capital is its starting capital, released over 30 days.
-        assert_eq!(firm.starting_capital, Some(30.0));
+        // The firm starts with its running cost, not the flat capital.
+        let paid = firm.starting_capital.unwrap();
+        assert!(paid > 0.0, "{paid}");
+        assert_eq!(firm.holding(DUCKATS), paid);
         assert_eq!(firm.held_days, 30);
         assert_eq!(firm.production_line[0].process, OVEN);
         assert_eq!(firm.production_line[0].target, Some(1.0));
@@ -1405,13 +1624,14 @@ mod coin_ledger_should {
         // One household splits off to own the firm, with its tenth of what is left.
         let owner = state.actors.pop(4);
         assert_eq!(owner.demographics.household.count, 1.0);
-        assert!((owner.holding(DUCKATS) - 7.0).abs() < 1e-9);
+        let left = 100.0 - paid;
+        assert!((owner.holding(DUCKATS) - left * 0.1).abs() < 1e-6, "{}", owner.holding(DUCKATS));
         assert!(owner.holding(BREAD) == 0.0);
         assert!(state.market.pops.contains(&4));
         assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(2), Actor::Pop(4)), 1.0);
         let founder = state.actors.pop(2);
         assert_eq!(founder.demographics.household.count, 9.0);
-        assert!((founder.holding(DUCKATS) - 63.0).abs() < 1e-9);
+        assert!((founder.holding(DUCKATS) - left * 0.9).abs() < 1e-6, "{}", founder.holding(DUCKATS));
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
         // The oven now makes bread, so no second firm is founded for it.
         state.found_firm();
@@ -1487,7 +1707,9 @@ mod coin_ledger_should {
         beer.unmet = 10.0;
         state.market.goods.insert(BEER, beer);
         state.found_firm();
-        assert_eq!(state.market.foundings[0].good, BEER);
+        // Profit leads. A long shortage can outweigh an unserved good.
+        let good = state.market.foundings[0].good;
+        assert!(good == BEER || good == BREAD, "{good}");
     }
 
     #[test]
@@ -1510,7 +1732,9 @@ mod coin_ledger_should {
         state.factuals.config.firm.found_capital = 30.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
         state.factuals.config.pop.starting_coin_days = 0.0;
-        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        // Forty covers three days of wheat (30) but not five (50).
+        state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(0.0));
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(40.0));
         let mut row = MarketGood::new();
         row.short_days = 10;
         row.unmet = 20.0;
@@ -1558,7 +1782,8 @@ mod coin_ledger_should {
         assert_eq!(state.actors.pops.len(), pops);
         let owner = state.actors.pop(1);
         assert_eq!(owner.demographics.household.count, households);
-        assert!((owner.holding(DUCKATS) - 470.0).abs() < 1e-9);
+        let paid = state.actors.firms[&2].starting_capital.unwrap();
+        assert!((owner.holding(DUCKATS) - (500.0 - paid)).abs() < 1e-6);
         assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(2), Actor::Pop(1)), 1.0);
         assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(1), Actor::Pop(1)), 1.0);
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);

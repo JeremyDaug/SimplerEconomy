@@ -109,6 +109,82 @@ fn trend_step(avg: Option<f64>, today: f64, window: f64) -> f64 {
     }
 }
 
+
+/// Daily scale bias for lines the firm already runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrategyMode {
+    #[default]
+    Hold,
+    Grow,
+    Shrink,
+}
+
+/// Slow structural choice. Changes rarely.
+///
+/// Consolidate is the complex default. HoldPattern and Expand are simpler
+/// intents that do not rearrange lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrategyIntent {
+    /// Keep the current lines and do not open or close any.
+    #[default]
+    HoldPattern,
+    /// Raise the target on the best current line.
+    Expand,
+    /// Keep the best line, close the rest.
+    Consolidate,
+    /// Add a process that is not an input or output of the current ones.
+    Diversify,
+    /// Add a process that produces an input the firm currently buys.
+    Secure,
+    /// Close a weak line and open a better one.
+    Reorganize,
+    /// Close the worst line and do not replace it.
+    Retreat,
+}
+
+/// Status of one process Strategy is tracking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineStatus {
+    Active,
+    Opening,
+    Closing,
+}
+
+/// One process Strategy is tracking.
+#[derive(Debug, Clone)]
+pub struct StrategyLine {
+    pub process: usize,
+    pub target_runs: f64,
+    pub status: LineStatus,
+}
+
+/// Multi-day intent. Plan does not write this.
+///
+/// [`Firm::review_strategy`] updates it. The daily planner only reads it
+/// once it is wired.
+#[derive(Debug, Clone)]
+pub struct FirmStrategy {
+    pub mode: StrategyMode,
+    pub intent: StrategyIntent,
+    /// Days until the next review.
+    pub review_in: u32,
+    /// Cash runway Strategy wants before it will set Grow.
+    pub cash_target_days: f64,
+    pub lines: Vec<StrategyLine>,
+}
+
+impl Default for FirmStrategy {
+    fn default() -> Self {
+        Self {
+            mode: StrategyMode::Hold,
+            intent: StrategyIntent::HoldPattern,
+            review_in: 0,
+            cash_target_days: 0.0,
+            lines: Vec::new(),
+        }
+    }
+}
+
 /// A firm is one workshop: production and stock.
 ///
 /// Labor is a process input bought on the market. This firm does not keep
@@ -157,6 +233,11 @@ pub struct Firm {
     /// Days of [`Market::pay_owners`] left before all of
     /// [`Self::starting_capital`] is released.
     pub held_days: u32,
+    /// Running cost the excess buffer is held against.
+    ///
+    /// It rises to today's cost at once and falls a tenth of the way toward it, so a
+    /// cut in iterations barely releases the reserve.
+    pub buffer_cost: f64,
     /// Average units of its first line's first output that buyers sought
     /// past what was offered, over `firm.growth_window_days`.
     ///
@@ -169,6 +250,8 @@ pub struct Firm {
     /// [`Self::produce`] writes it. [`Self::planning`] reads it through
     /// [`Self::realized_per_run`].
     pub yields: HashMap<usize, f64>,
+    /// Multi-day intent. The daily planner does not write this.
+    pub strategy: FirmStrategy,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -258,8 +341,10 @@ impl Firm {
             own_capital: HashMap::new(),
             starting_capital: None,
             held_days: 0,
+            buffer_cost: 0.0,
             unmet_trend: None,
             yields: HashMap::new(),
+            strategy: FirmStrategy::default(),
         }
     }
 
@@ -365,6 +450,89 @@ impl Firm {
     pub fn is_dead(&self) -> bool {
         self.dead
     }
+
+    /// # Review Strategy
+    ///
+    /// Updates [`Self::strategy`] from the firm's recent trends.
+    ///
+    /// Decrements `review_in` most days. When it hits zero, sets mode from
+    /// sell-through and runway, leaves intent unchanged for now, and resets
+    /// the review timer. Does not write production line targets.
+    pub fn review_strategy(
+        &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64,
+        process: &Process, market: Option<&Market>, factuals: &Factuals,
+    ) {
+        if self.strategy.review_in > 0 {
+            self.strategy.review_in -= 1;
+            return;
+        }
+        let process_id = process.id;
+        if self.strategy.lines.is_empty() {
+            self.strategy.lines.push(StrategyLine {
+                process: process_id,
+                target_runs: current,
+                status: LineStatus::Active,
+            });
+        }
+        let selling = self.selling_well(process, factuals);
+        let has_trends = self.has_sales_trends(process);
+        let unmet = self.unmet_trend.unwrap_or(0.0);
+        let lasting = unmet + 1e-9 >= self.realized_per_run(0, process, market);
+        // With trends, adapt. Shrink only when sales are poor and the day
+        // was empty, so one weak window holds instead of cutting.
+        let (mode, aim) = if has_trends {
+            if selling && (lasting || marks >= 2) {
+                (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
+            } else if !selling && marks == 0 {
+                (StrategyMode::Shrink, (current * 0.9).max(FIRM_MIN_TARGET))
+            } else {
+                (StrategyMode::Hold, current)
+            }
+        } else if marks == 3 {
+            (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
+        } else if marks == 0 {
+            (StrategyMode::Shrink, (current * 0.9).max(FIRM_MIN_TARGET))
+        } else {
+            (StrategyMode::Hold, current)
+        };
+        self.strategy.mode = mode;
+        if let Some(line) = self.strategy.lines.iter_mut().find(|line| line.process == process_id) {
+            line.target_runs = aim;
+        }
+        // Ask for more runway after a shrink, less after a grow.
+        self.strategy.cash_target_days = match mode {
+            StrategyMode::Shrink => cash_target_days * 1.25,
+            StrategyMode::Grow => cash_target_days * 0.9,
+            StrategyMode::Hold => cash_target_days,
+        };
+        self.strategy.review_in = window.max(1);
+    }
+
+
+    /// # Has Sales Trends
+    ///
+    /// Whether the first output has both a sold and a made trend.
+    fn has_sales_trends(&self, process: &Process) -> bool {
+        let Some(output) = process.outputs.first() else { return false; };
+        self.property.get(&output.good).is_some_and(|row| {
+            row.sold_trend.is_some() && row.made_trend.is_some()
+        })
+    }
+    /// # Selling Well
+    ///
+    /// Whether the first output's sold trend covers the sell-share of its made trend.
+    fn selling_well(&self, process: &Process, factuals: &Factuals) -> bool {
+        let Some(output) = process.outputs.first() else { return true; };
+        let Some(row) = self.property.get(&output.good) else { return true; };
+        match (row.sold_trend, row.made_trend) {
+            (Some(sold), Some(made)) if made > 1e-9 => {
+                sold + 1e-9 >= factuals.config.firm.growth_sell_share * made
+            }
+            _ => true,
+        }
+    }
+
+
 
     /// # Produced Goods
     ///
@@ -1011,6 +1179,87 @@ impl Firm {
     /// output on `market`, at what a run of the line makes, see
     /// [`Self::realized_per_run`], when that share is above 0 and some was
     /// sought.
+
+    /// # Strategy Aim
+    ///
+    /// The Active line target for `process`, if Strategy is tracking it.
+    fn strategy_aim(&self, process: usize) -> Option<f64> {
+        self.strategy.lines.iter().find(|line| {
+            line.process == process && line.status == LineStatus::Active
+        }).map(|line| line.target_runs)
+    }
+
+    /// # Step Toward
+    ///
+    /// One step from `current` toward `aim`, biased by Strategy mode.
+    ///
+    /// Hold freezes. Shrink allows a down step even on mixed marks.
+    /// Grow steps up only when [`Self::may_grow`] passes. Returns the new target.
+    fn step_toward(
+        &self, aim: f64, current: f64, marks: u8, process: &Process,
+        market: Option<&Market>, factuals: &Factuals,
+    ) -> f64 {
+        match self.strategy.mode {
+            StrategyMode::Hold => current,
+            StrategyMode::Shrink => {
+                if current > aim || marks == 0 {
+                    self.gap_step(current, aim.min(current), 0.25).max(FIRM_MIN_TARGET)
+                } else {
+                    current
+                }
+            }
+            StrategyMode::Grow => {
+                if current + 1e-9 < aim && marks >= 2 && self.may_grow(process, current, market, factuals) {
+                    let stepped = self.gap_step(current, aim, 0.25);
+                    self.cap_by_runway(stepped, process, market, factuals)
+                } else if marks == 0 {
+                    self.gap_step(current, aim.min(current), 0.25).max(FIRM_MIN_TARGET)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    /// # Gap Step
+    ///
+    /// Moves `fraction` of the way from `current` to `aim`, at least 1 when
+    /// the gap is at least 1, and never past `aim`.
+    fn gap_step(&self, current: f64, aim: f64, fraction: f64) -> f64 {
+        let gap = aim - current;
+        if gap.abs() < 1e-9 {
+            return current;
+        }
+        let raw = (gap.abs() * fraction).max(1.0).min(gap.abs());
+        if gap > 0.0 { current + raw } else { current - raw }
+    }
+
+    /// # Cap By Runway
+    ///
+    /// Holds `proposed` to the runs the purse can fund for the cash target days.
+    ///
+    /// No market or a non-positive cash target leaves `proposed` alone.
+    fn cap_by_runway(
+        &self, proposed: f64, process: &Process, market: Option<&Market>, factuals: &Factuals,
+    ) -> f64 {
+        let Some(market) = market else { return proposed; };
+        let days = if self.strategy.cash_target_days > 0.0 {
+            self.strategy.cash_target_days
+        } else {
+            factuals.config.firm.growth_runway_days
+        };
+        if days <= 0.0 {
+            return proposed;
+        }
+        let purse = firm_purse(self, market, factuals);
+        // Linear search down from proposed until the cost fits. Runs are small.
+        let mut runs = proposed;
+        while runs > FIRM_MIN_TARGET && purse + 1e-9 < days * self.running_cost(process, runs, market, factuals) {
+            runs -= 1.0;
+        }
+        runs.max(FIRM_MIN_TARGET)
+    }
+
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -1037,7 +1286,12 @@ impl Firm {
             None => self.production_line[0].attempted,
         };
         debug_assert!(current.is_finite() && current >= 0.0);
-        let next = if marks == 3 && self.may_grow(process, current, market, factuals) {
+        // Review seeds lines and sets mode/aim from marks so Strategy drives.
+        let window = factuals.config.firm.growth_window_days as u32;
+        self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process, market, factuals);
+        let next = if let Some(aim) = self.strategy_aim(process_id) {
+            self.step_toward(aim, current, marks, process, market, factuals)
+        } else if marks == 3 && self.may_grow(process, current, market, factuals) {
             current + 1.0
         } else if marks == 0 {
             (current - 1.0).max(FIRM_MIN_TARGET)
@@ -1180,7 +1434,11 @@ impl Firm {
                 }
             }
         }
-        let days = config.growth_runway_days;
+        let days = if self.strategy.cash_target_days > 0.0 {
+            self.strategy.cash_target_days
+        } else {
+            config.growth_runway_days
+        };
         if days <= 0.0 {
             return true;
         }
@@ -2448,6 +2706,7 @@ mod plan_should {
         );
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, None);
+        // Poor sell-through alone holds; shrink needs zero marks too.
         near(firm.production_line[0].target.unwrap(), 4.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -2581,7 +2840,7 @@ mod plan_should {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         ran(&mut firm, 4.0, 0.0, 0.0, 0.0, 0.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line[0].target.unwrap(), 3.6);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(1.0));
         ran(&mut firm, 1.0, 0.0, 0.0, 0.0, 0.0);
@@ -2632,7 +2891,7 @@ mod plan_should {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         ran(&mut firm, 4.0, 0.0, 0.0, 0.0, 5.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line[0].target.unwrap(), 3.6);
     }
 
     #[test]
@@ -2809,7 +3068,8 @@ mod plan_should {
         firm.production_line.push(line(Some(3.0)));
         firm.planning(&factuals, None);
         assert!(!firm.is_dead());
-        near(firm.production_line[0].target.unwrap(), 2.0);
+        // Gap step closes 25% of the way toward the shrink aim.
+        near(firm.production_line[0].target.unwrap(), 2.7);
 
         let mut broke = Firm::new(2, "broke".into());
         broke.property
