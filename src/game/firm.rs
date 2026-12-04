@@ -472,19 +472,20 @@ impl Firm {
         let has_trends = self.has_sales_trends(process);
         let unmet = self.unmet_trend.unwrap_or(0.0);
         let lasting = unmet + 1e-9 >= self.realized_per_run(0, process, market);
-        // With trends, adapt. Without them, fall back to marks so day one matches.
+        // With trends, adapt. Shrink only when sales are poor and the day
+        // was empty, so one weak window holds instead of cutting.
         let (mode, aim) = if has_trends {
             if selling && (lasting || marks >= 2) {
                 (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
-            } else if !selling || marks == 0 {
-                (StrategyMode::Shrink, (current * 0.75).max(FIRM_MIN_TARGET))
+            } else if !selling && marks == 0 {
+                (StrategyMode::Shrink, (current * 0.9).max(FIRM_MIN_TARGET))
             } else {
                 (StrategyMode::Hold, current)
             }
         } else if marks == 3 {
             (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
         } else if marks == 0 {
-            (StrategyMode::Shrink, (current * 0.75).max(FIRM_MIN_TARGET))
+            (StrategyMode::Shrink, (current * 0.9).max(FIRM_MIN_TARGET))
         } else {
             (StrategyMode::Hold, current)
         };
@@ -2699,8 +2700,8 @@ mod plan_should {
         );
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, None);
-        // Poor sell-through now shrinks instead of merely blocking growth.
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        // Poor sell-through alone holds; shrink needs zero marks too.
+        near(firm.production_line[0].target.unwrap(), 4.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
@@ -2833,7 +2834,7 @@ mod plan_should {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         ran(&mut firm, 4.0, 0.0, 0.0, 0.0, 0.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line[0].target.unwrap(), 3.6);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(1.0));
         ran(&mut firm, 1.0, 0.0, 0.0, 0.0, 0.0);
@@ -2884,7 +2885,7 @@ mod plan_should {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         ran(&mut firm, 4.0, 0.0, 0.0, 0.0, 5.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line[0].target.unwrap(), 3.6);
     }
 
     #[test]
@@ -3062,7 +3063,7 @@ mod plan_should {
         firm.planning(&factuals, None);
         assert!(!firm.is_dead());
         // Gap step closes 25% of the way toward the shrink aim.
-        near(firm.production_line[0].target.unwrap(), 2.25);
+        near(firm.production_line[0].target.unwrap(), 2.7);
 
         let mut broke = Firm::new(2, "broke".into());
         broke.property
