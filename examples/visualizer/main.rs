@@ -19,7 +19,7 @@ use simpler_economy::game::actor::Actor;
 use simpler_economy::game::actors::Actors;
 use simpler_economy::game::factuals::Factuals;
 use simpler_economy::game::firm::Firm;
-use simpler_economy::game::good::TIME;
+use simpler_economy::game::good::{GoodTag, TIME};
 use simpler_economy::game::ledger::CoinLedger;
 use simpler_economy::game::market::OwnershipSubject;
 use simpler_economy::game::pop::{market_price, Pop};
@@ -184,6 +184,14 @@ struct Visualizer {
     sort_col: SortCol,
     /// True = ascending.
     sort_asc: bool,
+    /// Scale for chart size. Charts in a row share it.
+    chart_scale: f32,
+    /// Height of the goods table.
+    table_height: f32,
+    /// Tag names currently hidden from charts and table.
+    tag_hide: HashSet<String>,
+    /// Pull pulse: origin and remaining strength.
+    pulse: Option<(egui::Pos2, f32)>,
 }
 
 impl Visualizer {
@@ -269,8 +277,11 @@ impl Visualizer {
             goods_detached: false,
             sort_col: SortCol::Name,
             sort_asc: true,
+            chart_scale: 1.0,
+            table_height: 220.0,
+            tag_hide: HashSet::new(),
+            pulse: None,
         };
-        vis.record_history();
         vis
     }
 
@@ -282,6 +293,10 @@ impl Visualizer {
 
     fn record_history(&mut self) {
         let day = self.state.turn;
+        // Skip day 0. The initial state spikes and distorts the charts.
+        if day == 0 {
+            return;
+        }
         let mut ids: Vec<usize> = self.state.market.goods.keys().copied().collect();
         for id in self.state.market.amv.keys() {
             if !ids.contains(id) {
@@ -333,6 +348,11 @@ impl Visualizer {
         self.popups.pop();
     }
 
+    fn tag_hidden(&self, id: usize) -> bool {
+        let Some(good) = self.state.factuals.goods.get(&id) else { return false; };
+        good.tags.iter().any(|t| self.tag_hide.contains(&tag_name(t)))
+    }
+
     fn handle_chart(&mut self, action: Option<ChartAction>) {
         match action {
             Some(ChartAction::Select(id)) => self.selected_good = Some(id),
@@ -382,15 +402,59 @@ impl Visualizer {
                 });
                 ui.separator();
 
+                // Tag filters
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Hide tags:");
+                    let mut tags: Vec<String> = Vec::new();
+                    for good in self.state.factuals.goods.values() {
+                        for tag in &good.tags {
+                            let name = tag_name(tag);
+                            if !tags.contains(&name) {
+                                tags.push(name);
+                            }
+                        }
+                    }
+                    tags.sort();
+                    for tag in tags {
+                        let hidden = self.tag_hide.contains(&tag);
+                        if ui.selectable_label(hidden, &tag).clicked() {
+                            if hidden {
+                                self.tag_hide.remove(&tag);
+                            } else {
+                                self.tag_hide.insert(tag);
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+
                 // Comparative graphs for non-hidden goods
                 ui.strong("All visible goods");
+                let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
                 ui.horizontal(|ui| {
-                    self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.state, |d| d.price));
-                    self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.state, |d| d.supply));
+                    self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
+                    self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
                 });
                 ui.horizontal(|ui| {
-                    self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.state, |d| d.demand));
-                    self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.state, |d| d.trade));
+                    self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
+                    self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                });
+                // resize handle for the chart row
+                ui.horizontal(|ui| {
+                    ui.label("Chart size");
+                    if ui.button("−").clicked() {
+                        self.chart_scale = (self.chart_scale - 0.1).max(0.6);
+                    }
+                    if ui.button("+").clicked() {
+                        self.chart_scale = (self.chart_scale + 0.1).min(2.5);
+                    }
+                    ui.label("Table height");
+                    if ui.button("−").clicked() {
+                        self.table_height = (self.table_height - 40.0).max(120.0);
+                    }
+                    if ui.button("+").clicked() {
+                        self.table_height = (self.table_height + 40.0).min(600.0);
+                    }
                 });
                 ui.separator();
 
@@ -402,8 +466,8 @@ impl Visualizer {
                             .unwrap_or_else(|| format!("Good {}", id));
                         ui.strong(format!("{} — detail", name));
                         ui.horizontal(|ui| {
-                            draw_single(ui, "Price", hist, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
-                            draw_exchange(ui, hist);
+                            draw_single(ui, "Price", hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
+                            draw_exchange(ui, hist, size);
                         });
                         ui.separator();
                     }
@@ -412,7 +476,7 @@ impl Visualizer {
                 let query = self.goods_search.to_lowercase();
                 let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
                 for id in self.history.keys().copied() {
-                    if self.hidden_goods.contains(&id) {
+                    if self.hidden_goods.contains(&id) || self.tag_hidden(id) {
                         continue;
                     }
                     let name = self.state.factuals.goods.get(&id)
@@ -445,7 +509,7 @@ impl Visualizer {
                 let mut to_hide = None;
                 let mut to_select = None;
                 let mut sort_click = None;
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(self.table_height).show(ui, |ui| {
                     egui::Grid::new("goods_grid")
                         .striped(true)
                         .min_col_width(70.0)
@@ -581,6 +645,11 @@ impl eframe::App for Visualizer {
                 if ui.button("Goods").clicked() {
                     self.show_goods = !self.show_goods;
                 }
+                if ui.button("Pull").clicked() {
+                    // pulse toward the current view center
+                    let center = egui::pos2(550.0, 350.0) - self.camera / self.zoom;
+                    self.pulse = Some((center, 8.0));
+                }
             });
         });
 
@@ -685,6 +754,13 @@ impl eframe::App for Visualizer {
                 }
                 ent.vel += self.current * dt;
                 ent.vel += ent.force * dt;
+                // Pull pulse draws scattered pops inward
+                if let Some((origin, strength)) = self.pulse {
+                    let to = origin - ent.pos;
+                    if to.length() > 1.0 {
+                        ent.vel += to.normalized() * (strength * 40.0) * dt;
+                    }
+                }
                 // Firm fields: outward push plus a stronger orbital slide
                 for firm in firm_pos.values() {
                     let delta = ent.pos - *firm;
@@ -717,6 +793,13 @@ impl eframe::App for Visualizer {
                 // lighter damping so throws coast instead of dying immediately
                 ent.vel *= 0.985;
                 ent.pos += ent.vel * dt;
+            }
+            // decay the pulse
+            if let Some((_, strength)) = &mut self.pulse {
+                *strength *= 0.9;
+                if *strength < 0.4 {
+                    self.pulse = None;
+                }
             }
 
             // Pop-pop and pop-firm collision so they don't stack
@@ -789,7 +872,12 @@ impl eframe::App for Visualizer {
                             if response.clicked() && !self.panning {
                                 if let Some(pointer) = response.interact_pointer_pos() {
                                     if point_to_segment(pointer, a, b) < 8.0 {
-                                        self.popups.push(Popup::OwnerLink(pop_id, fid));
+                                        let already = self.popups.iter().any(|p| {
+                                            matches!(p, Popup::OwnerLink(a, b) if *a == pop_id && *b == fid)
+                                        });
+                                        if !already {
+                                            self.popups.push(Popup::OwnerLink(pop_id, fid));
+                                        }
                                     }
                                 }
                             }
@@ -872,6 +960,13 @@ impl eframe::App for Visualizer {
             }
 
             // Interaction: drag actors or open details
+            // Left+right click pulls scattered pops toward the pointer
+            if response.clicked() && ui.input(|i| i.pointer.secondary_down()) {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    let world = (pointer - self.camera) / self.zoom;
+                    self.pulse = Some((world, 10.0));
+                }
+            }
             if let Some(pointer) = response.interact_pointer_pos() {
                 let world = (pointer - self.camera) / self.zoom;
                 if response.drag_started() && !self.panning {
@@ -1200,10 +1295,12 @@ fn draw_compare(
     title: &str,
     history: &HashMap<usize, VecDeque<GoodDay>>,
     hidden: &HashSet<usize>,
+    tag_hide: &HashSet<String>,
     state: &PlayState,
+    size: egui::Vec2,
     value: impl Fn(&GoodDay) -> f64,
 ) -> Option<ChartAction> {
-    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::click());
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::click());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
@@ -1214,6 +1311,11 @@ fn draw_compare(
     for (id, hist) in history {
         if hidden.contains(id) || hist.is_empty() {
             continue;
+        }
+        if let Some(good) = state.factuals.goods.get(id) {
+            if good.tags.iter().any(|t| tag_hide.contains(&tag_name(t))) {
+                continue;
+            }
         }
         let vals: Vec<(u64, f64)> = hist.iter().map(|d| (d.day, value(d))).collect();
         max_v = max_v.max(vals.iter().map(|(_, v)| *v).fold(0.0, f64::max));
@@ -1332,10 +1434,11 @@ fn draw_single(
     ui: &mut egui::Ui,
     title: &str,
     hist: &VecDeque<GoodDay>,
+    size: egui::Vec2,
     value: impl Fn(&GoodDay) -> f64,
     color: egui::Color32,
 ) {
-    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::hover());
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
@@ -1409,8 +1512,8 @@ fn draw_single(
     }
 }
 
-fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
-    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::hover());
+fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
@@ -1525,18 +1628,36 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
             painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, tip, egui::FontId::proportional(11.0), egui::Color32::WHITE);
         }
     }
-    // legend below the chart so it doesn't cover data
-    ui.horizontal(|ui| {
+    // legend below the chart, vertical, matching stack order
+    ui.vertical(|ui| {
         let swatch = |ui: &mut egui::Ui, color: egui::Color32, label: &str| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 2.0, color);
-            ui.label(egui::RichText::new(label).size(10.0));
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 2.0, color);
+                ui.label(egui::RichText::new(label).size(10.0));
+            });
         };
-        swatch(ui, egui::Color32::from_rgb(80, 200, 120), "Traded");
         swatch(ui, egui::Color32::from_rgb(80, 160, 255), "Unused supply");
+        swatch(ui, egui::Color32::from_rgb(80, 200, 120), "Traded");
         swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Unmet demand");
     });
 }
+fn tag_name(tag: &GoodTag) -> String {
+    match tag {
+        GoodTag::Restricted => "Restricted".into(),
+        GoodTag::Immobile => "Immobile".into(),
+        GoodTag::Exposure => "Exposure".into(),
+        GoodTag::Untradeable => "Untradeable".into(),
+        GoodTag::Skill => "Skill".into(),
+        GoodTag::Industrial => "Industrial".into(),
+        GoodTag::LandUse => "LandUse".into(),
+        GoodTag::Money => "Money".into(),
+        GoodTag::Token(_) => "Token".into(),
+        GoodTag::Credit(_) => "Credit".into(),
+        GoodTag::Transport(_) => "Transport".into(),
+    }
+}
+
 fn hit_test(entities: &HashMap<ActorKey, Entity>, world: egui::Pos2) -> Option<ActorKey> {
     let mut best: Option<(ActorKey, f32)> = None;
     for (key, ent) in entities {
