@@ -235,8 +235,8 @@ pub struct Firm {
     pub held_days: u32,
     /// Running cost the excess buffer is held against.
     ///
-    /// It rises to today's cost at once and falls halfway toward it, so a
-    /// cut in iterations does not dump the purse the same day.
+    /// It rises to today's cost at once and falls a tenth of the way toward it, so a
+    /// cut in iterations barely releases the reserve.
     pub buffer_cost: f64,
     /// Average units of its first line's first output that buyers sought
     /// past what was offered, over `firm.growth_window_days`.

@@ -646,7 +646,7 @@ impl Market {
                 pops[pop_at].records.owner_pay += dividend;
             }
             // Coin above the buffer goes out after the wage and profit dividend.
-            // The buffer cost rises at once and falls halfway, so a cut in
+            // The buffer cost rises at once and falls a tenth of the way, so a cut in
             // iterations does not empty the purse the same day.
             let planned = firms[firm_at].planned_input_cost(factuals, self, min_line) + full_wage;
             let day_cost = firms[firm_at].day_cost().unwrap_or(0.0).max(planned);
@@ -1194,13 +1194,13 @@ fn firm_profit(firm: &Firm) -> f64 {
 /// The excess buffer's cost, stepped toward `current`.
 ///
 /// A rise is taken in full, so dearer inputs raise the reserve at once. A
-/// fall closes half the gap, so a cut in iterations only releases half of
-/// what the old plan was holding. Returns that cost.
+/// fall closes a tenth of the gap, so a cut in iterations barely releases
+/// the reserve. Returns that cost.
 fn lag_buffer(buffer: f64, current: f64) -> f64 {
     if current >= buffer {
         current
     } else {
-        buffer - 0.5 * (buffer - current)
+        buffer - 0.1 * (buffer - current)
     }
 }
 
