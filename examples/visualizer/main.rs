@@ -337,12 +337,20 @@ impl Visualizer {
                 // Comparative graphs for non-hidden goods
                 ui.strong("All visible goods");
                 ui.horizontal(|ui| {
-                    draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.state, |d| d.price);
-                    draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.state, |d| d.supply);
+                    if let Some(id) = draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.state, |d| d.price) {
+                        self.hidden_goods.insert(id);
+                    }
+                    if let Some(id) = draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.state, |d| d.supply) {
+                        self.hidden_goods.insert(id);
+                    }
                 });
                 ui.horizontal(|ui| {
-                    draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.state, |d| d.demand);
-                    draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.state, |d| d.trade);
+                    if let Some(id) = draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.state, |d| d.demand) {
+                        self.hidden_goods.insert(id);
+                    }
+                    if let Some(id) = draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.state, |d| d.trade) {
+                        self.hidden_goods.insert(id);
+                    }
                 });
                 ui.separator();
 
@@ -1107,8 +1115,8 @@ fn draw_compare(
     hidden: &HashSet<usize>,
     state: &PlayState,
     value: impl Fn(&GoodDay) -> f64,
-) {
-    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::hover());
+) -> Option<usize> {
+    let (response, painter) = ui.allocate_painter(egui::vec2(320.0, 180.0), egui::Sense::click());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
@@ -1125,7 +1133,7 @@ fn draw_compare(
         series.push((*id, vals));
     }
     if series.is_empty() {
-        return;
+        return None;
     }
     // plot area leaves room for y labels and day numbers
     let plot = egui::Rect::from_min_max(
@@ -1206,18 +1214,24 @@ fn draw_compare(
             }
         }
     }
-    // legend under the chart
-    ui.horizontal_wrapped(|ui| {
-        for (i, (id, _)) in series.iter().enumerate() {
-            let color = CHART_COLORS[i % CHART_COLORS.len()];
-            let name = state.factuals.goods.get(id)
-                .map(|g| g.name.clone())
-                .unwrap_or_else(|| format!("Good {}", id));
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 2.0, color);
-            ui.label(egui::RichText::new(name).size(10.0));
+    // right-click a line to hide that good
+    if response.secondary_clicked() {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let mut best: Option<(usize, f32)> = None;
+            for (id, _color, points, _raw) in &drawn {
+                for p in points {
+                    let d = pointer.distance(*p);
+                    if d < 14.0 && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                        best = Some((*id, d));
+                    }
+                }
+            }
+            if let Some((id, _)) = best {
+                return Some(id);
+            }
         }
-    });
+    }
+    None
 }
 
 fn draw_single(
@@ -1345,17 +1359,6 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
     painter.add(egui::Shape::line(to_points(&supply), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 160, 255))));
     painter.add(egui::Shape::line(to_points(&demand), egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 120, 80))));
     painter.add(egui::Shape::line(to_points(&trade), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 200, 120))));
-    // legend
-    ui.horizontal(|ui| {
-        let swatch = |ui: &mut egui::Ui, color: egui::Color32, label: &str| {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 2.0, color);
-            ui.label(egui::RichText::new(label).size(10.0));
-        };
-        swatch(ui, egui::Color32::from_rgb(80, 160, 255), "Supply");
-        swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Demand");
-        swatch(ui, egui::Color32::from_rgb(80, 200, 120), "Traded");
-    });
 }
 fn hit_test(entities: &HashMap<ActorKey, Entity>, world: egui::Pos2) -> Option<ActorKey> {
     let mut best: Option<(ActorKey, f32)> = None;
