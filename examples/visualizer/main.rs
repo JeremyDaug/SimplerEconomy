@@ -10,7 +10,7 @@
 
 mod load;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -114,6 +114,18 @@ enum Popup {
     FirmDetails(usize),
 }
 
+/// One day's market snapshot for a good.
+#[derive(Clone)]
+struct GoodDay {
+    day: u64,
+    price: f64,
+    supply: f64,
+    demand: f64,
+    trade: f64,
+}
+
+const HISTORY_DAYS: usize = 10;
+
 struct Visualizer {
     state: PlayState,
     entities: HashMap<ActorKey, Entity>,
@@ -140,6 +152,14 @@ struct Visualizer {
     current_timer: f32,
     /// View zoom. 1.0 is default. Scroll wheel changes it.
     zoom: f32,
+    /// Last 10 days of price/supply/demand/trade per good.
+    history: HashMap<usize, VecDeque<GoodDay>>,
+    /// Goods hidden from the history table.
+    hidden_goods: HashSet<usize>,
+    /// Search filter for the goods table.
+    goods_search: String,
+    /// Whether the goods history window is open.
+    show_goods: bool,
 }
 
 impl Visualizer {
@@ -199,7 +219,7 @@ impl Visualizer {
             );
         }
 
-        Self {
+        let mut vis = Self {
             state,
             entities,
             playing: false,
@@ -217,12 +237,45 @@ impl Visualizer {
             current: egui::vec2(8.0, 4.0),
             current_timer: 4.0,
             zoom: 1.0,
-        }
+            history: HashMap::new(),
+            hidden_goods: HashSet::new(),
+            goods_search: String::new(),
+            show_goods: false,
+        };
+        vis.record_history();
+        vis
     }
 
     fn advance(&mut self) {
         self.state.advance_turn();
         self.refresh_ownership();
+        self.record_history();
+    }
+
+    fn record_history(&mut self) {
+        let day = self.state.turn;
+        let mut ids: Vec<usize> = self.state.market.goods.keys().copied().collect();
+        for id in self.state.market.amv.keys() {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        ids.sort_unstable();
+        for id in ids {
+            let row = self.state.market.goods.get(&id);
+            let rec = GoodDay {
+                day,
+                price: self.state.market.price(id),
+                supply: row.map(|r| r.offered).unwrap_or(0.0),
+                demand: row.map(|r| r.sought).unwrap_or(0.0),
+                trade: row.map(|r| r.volume).unwrap_or(0.0),
+            };
+            let hist = self.history.entry(id).or_default();
+            hist.push_back(rec);
+            while hist.len() > HISTORY_DAYS {
+                hist.pop_front();
+            }
+        }
     }
 
     fn refresh_ownership(&mut self) {
@@ -250,6 +303,81 @@ impl Visualizer {
 
     fn close_top_popup(&mut self) {
         self.popups.pop();
+    }
+
+    fn show_goods_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_goods;
+        egui::Window::new("Goods History")
+            .open(&mut open)
+            .default_width(720.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Search");
+                    ui.text_edit_singleline(&mut self.goods_search);
+                    if ui.button("Show all").clicked() {
+                        self.hidden_goods.clear();
+                    }
+                    ui.label(format!("{} hidden", self.hidden_goods.len()));
+                });
+                ui.separator();
+                let query = self.goods_search.to_lowercase();
+                let mut ids: Vec<usize> = self.history.keys().copied().collect();
+                ids.sort_unstable();
+                let mut to_hide = None;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("goods_grid")
+                        .striped(true)
+                        .min_col_width(60.0)
+                        .show(ui, |ui| {
+                            ui.strong("Good");
+                            ui.strong("Price");
+                            ui.strong("Supply");
+                            ui.strong("Demand");
+                            ui.strong("Trade");
+                            ui.strong("Last 10");
+                            ui.end_row();
+                            for id in ids {
+                                if self.hidden_goods.contains(&id) {
+                                    continue;
+                                }
+                                let name = self.state.factuals.goods.get(&id)
+                                    .map(|g| g.name.clone())
+                                    .unwrap_or_else(|| format!("Good {}", id));
+                                if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                                    continue;
+                                }
+                                let hist = self.history.get(&id);
+                                let latest = hist.and_then(|h| h.back());
+                                let price = latest.map(|d| d.price).unwrap_or(0.0);
+                                let supply = latest.map(|d| d.supply).unwrap_or(0.0);
+                                let demand = latest.map(|d| d.demand).unwrap_or(0.0);
+                                let trade = latest.map(|d| d.trade).unwrap_or(0.0);
+                                let row = ui.horizontal(|ui| {
+                                    ui.label(name);
+                                });
+                                if row.response.secondary_clicked() {
+                                    to_hide = Some(id);
+                                }
+                                ui.label(format!("{:.2}", price));
+                                ui.label(format!("{:.1}", supply));
+                                ui.label(format!("{:.1}", demand));
+                                ui.label(format!("{:.1}", trade));
+                                // compact history: price spark as text
+                                let spark = hist.map(|h| {
+                                    h.iter().map(|d| format!("{:.1}", d.price)).collect::<Vec<_>>().join(" ")
+                                }).unwrap_or_default();
+                                ui.label(spark);
+                                ui.end_row();
+                            }
+                        });
+                });
+                if let Some(id) = to_hide {
+                    self.hidden_goods.insert(id);
+                }
+                ui.separator();
+                ui.label("Right-click a good name to hide it. Show all brings them back.");
+            });
+        self.show_goods = open;
     }
 }
 
@@ -323,6 +451,10 @@ impl eframe::App for Visualizer {
                     ui.label(format!("({})", self.speed.label()));
                 } else {
                     ui.label("(paused)");
+                }
+                ui.separator();
+                if ui.button("Goods").clicked() {
+                    self.show_goods = !self.show_goods;
                 }
             });
         });
@@ -671,6 +803,11 @@ impl eframe::App for Visualizer {
                 }
             }
         });
+
+        // Goods history window
+        if self.show_goods {
+            self.show_goods_window(&ctx);
+        }
 
         // Popups
         let mut to_close = Vec::new();
