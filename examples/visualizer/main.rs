@@ -142,6 +142,38 @@ enum ChartAction {
 
 const HISTORY_DAYS: usize = 50;
 
+/// One day's snapshot for a pop.
+#[derive(Clone)]
+struct PopDay {
+    day: u64,
+    income: f64,
+    expenses: f64,
+    savings: f64,
+    size: f64,
+    growth: f64,
+    migration: f64,
+}
+
+/// One day's snapshot for a firm.
+#[derive(Clone)]
+struct FirmDay {
+    day: u64,
+    income: f64,
+    expenses: f64,
+    savings: f64,
+    reserve_rate: f64,
+    profits: f64,
+}
+
+/// A founding or death. Ids can be reused, so this is a separate log.
+#[derive(Clone)]
+struct LifeEvent {
+    day: u64,
+    id: usize,
+    kind: &'static str, // "founded" or "died"
+    actor: &'static str, // "pop" or "firm"
+}
+
 struct Visualizer {
     state: PlayState,
     entities: HashMap<ActorKey, Entity>,
@@ -168,14 +200,31 @@ struct Visualizer {
     current_timer: f32,
     /// View zoom. 1.0 is default. Scroll wheel changes it.
     zoom: f32,
-    /// Last 10 days of price/supply/demand/trade per good.
+    /// Last 50 days of price/supply/demand/trade per good.
     history: HashMap<usize, VecDeque<GoodDay>>,
+    /// Last 50 days per pop.
+    pop_history: HashMap<usize, VecDeque<PopDay>>,
+    /// Last 50 days per firm.
+    firm_history: HashMap<usize, VecDeque<FirmDay>>,
+    /// Founding and death log. Separate because ids are recycled.
+    life_events: Vec<LifeEvent>,
+    /// Pop ids seen last turn, for founding/death detection.
+    prev_pops: HashSet<usize>,
+    /// Firm ids seen last turn.
+    prev_firms: HashSet<usize>,
     /// Goods hidden from the history table.
     hidden_goods: HashSet<usize>,
     /// Search filter for the goods table.
     goods_search: String,
     /// Whether the goods history window is open.
     show_goods: bool,
+    /// Whether the actor records window is open.
+    show_actors: bool,
+    /// 0 = pops, 1 = firms.
+    actor_tab: usize,
+    /// Actor table sort column index.
+    actor_sort: usize,
+    actor_sort_asc: bool,
     /// Good selected for the individual graphs.
     selected_good: Option<usize>,
     /// Goods window rendered in its own OS window.
@@ -270,9 +319,18 @@ impl Visualizer {
             current_timer: 4.0,
             zoom: 1.0,
             history: HashMap::new(),
+            pop_history: HashMap::new(),
+            firm_history: HashMap::new(),
+            life_events: Vec::new(),
+            prev_pops: HashSet::new(),
+            prev_firms: HashSet::new(),
             hidden_goods: HashSet::new(),
             goods_search: String::new(),
             show_goods: false,
+            show_actors: false,
+            actor_tab: 0,
+            actor_sort: 0,
+            actor_sort_asc: true,
             selected_good: None,
             goods_detached: false,
             sort_col: SortCol::Name,
@@ -289,6 +347,76 @@ impl Visualizer {
         self.state.advance_turn();
         self.refresh_ownership();
         self.record_history();
+        self.record_actors();
+    }
+
+    fn record_actors(&mut self) {
+        let day = self.state.turn;
+        if day == 0 {
+            // seed the previous sets so day 1 can detect changes
+            self.prev_pops = self.state.actors.pops.keys().copied().collect();
+            self.prev_firms = self.state.actors.firms.keys().copied().collect();
+            return;
+        }
+        let pop_ids: HashSet<usize> = self.state.actors.pops.keys().copied().collect();
+        let firm_ids: HashSet<usize> = self.state.actors.firms.keys().copied().collect();
+        for id in pop_ids.difference(&self.prev_pops) {
+            self.life_events.push(LifeEvent { day, id: *id, kind: "founded", actor: "pop" });
+        }
+        for id in self.prev_pops.difference(&pop_ids) {
+            self.life_events.push(LifeEvent { day, id: *id, kind: "died", actor: "pop" });
+        }
+        for id in firm_ids.difference(&self.prev_firms) {
+            self.life_events.push(LifeEvent { day, id: *id, kind: "founded", actor: "firm" });
+        }
+        for id in self.prev_firms.difference(&firm_ids) {
+            self.life_events.push(LifeEvent { day, id: *id, kind: "died", actor: "firm" });
+        }
+        self.prev_pops = pop_ids;
+        self.prev_firms = firm_ids;
+
+        for (&id, pop) in &self.state.actors.pops {
+            let size = pop.demographics.household.count;
+            let prev_size = self.pop_history.get(&id).and_then(|h| h.back()).map(|d| d.size).unwrap_or(size);
+            let income = pop.property.values().map(|r| r.sold).sum::<f64>();
+            let rec = PopDay {
+                day,
+                income,
+                expenses: 0.0,
+                savings: savings_value(&self.state, pop),
+                size,
+                growth: size - prev_size,
+                migration: 0.0,
+            };
+            let hist = self.pop_history.entry(id).or_default();
+            hist.push_back(rec);
+            while hist.len() > HISTORY_DAYS {
+                hist.pop_front();
+            }
+        }
+        for (&id, firm) in &self.state.actors.firms {
+            let income = firm.budget.sold_value;
+            let expenses = firm.budget.input_cost + firm.budget.wage + firm.budget.rot_cost + firm.budget.depreciation;
+            let mut reserved = 0.0;
+            let mut total = 0.0;
+            for row in firm.property.values() {
+                reserved += row.reserve;
+                total += row.quantity;
+            }
+            let rec = FirmDay {
+                day,
+                income,
+                expenses,
+                savings: firm_wealth(&self.state, firm),
+                reserve_rate: if total > 0.0 { reserved / total } else { 0.0 },
+                profits: income - expenses,
+            };
+            let hist = self.firm_history.entry(id).or_default();
+            hist.push_back(rec);
+            while hist.len() > HISTORY_DAYS {
+                hist.pop_front();
+            }
+        }
     }
 
     fn record_history(&mut self) {
@@ -363,6 +491,126 @@ impl Visualizer {
                 }
             }
             None => {}
+        }
+    }
+
+    fn show_actors_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_actors;
+        egui::Window::new("Actor Records")
+            .open(&mut open)
+            .default_width(780.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(self.actor_tab == 0, "Pops").clicked() {
+                        self.actor_tab = 0;
+                    }
+                    if ui.selectable_label(self.actor_tab == 1, "Firms").clicked() {
+                        self.actor_tab = 1;
+                    }
+                });
+                ui.separator();
+                if self.actor_tab == 0 {
+                    self.pop_table(ui);
+                } else {
+                    self.firm_table(ui);
+                }
+                ui.separator();
+                ui.strong("Foundings and deaths");
+                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    let want = if self.actor_tab == 0 { "pop" } else { "firm" };
+                    for ev in self.life_events.iter().rev().filter(|e| e.actor == want).take(30) {
+                        ui.label(format!("Day {}  {} {} {}", ev.day, ev.actor, ev.id, ev.kind));
+                    }
+                });
+            });
+        self.show_actors = open;
+    }
+
+    fn pop_table(&mut self, ui: &mut egui::Ui) {
+        let mut rows: Vec<(usize, f64, f64, f64, f64, f64, f64)> = self.pop_history.iter().filter_map(|(id, h)| {
+            h.back().map(|d| (*id, d.income, d.expenses, d.savings, d.size, d.growth, d.migration))
+        }).collect();
+        let asc = self.actor_sort_asc;
+        rows.sort_by(|a, b| {
+            let ord = match self.actor_sort {
+                1 => a.1.partial_cmp(&b.1),
+                2 => a.2.partial_cmp(&b.2),
+                3 => a.3.partial_cmp(&b.3),
+                4 => a.4.partial_cmp(&b.4),
+                5 => a.5.partial_cmp(&b.5),
+                6 => a.6.partial_cmp(&b.6),
+                _ => a.0.partial_cmp(&b.0),
+            }.unwrap_or(std::cmp::Ordering::Equal);
+            if asc { ord } else { ord.reverse() }
+        });
+        let mut click = None;
+        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            egui::Grid::new("pop_grid").striped(true).min_col_width(70.0).show(ui, |ui| {
+                for (i, h) in ["Pop", "Income", "Expenses", "Savings", "Size", "Growth", "Migration"].iter().enumerate() {
+                    let arrow = if self.actor_sort == i { if self.actor_sort_asc { " ↑" } else { " ↓" } } else { "" };
+                    if ui.button(format!("{}{}", h, arrow)).clicked() {
+                        click = Some(i);
+                    }
+                }
+                ui.end_row();
+                for (id, income, expenses, savings, size, growth, migration) in rows {
+                    ui.label(format!("{}", id));
+                    ui.label(format!("{:.2}", income));
+                    ui.label(format!("{:.2}", expenses));
+                    ui.label(format!("{:.2}", savings));
+                    ui.label(format!("{:.2}", size));
+                    ui.label(format!("{:.2}", growth));
+                    ui.label(format!("{:.2}", migration));
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(i) = click {
+            if self.actor_sort == i { self.actor_sort_asc = !self.actor_sort_asc; }
+            else { self.actor_sort = i; self.actor_sort_asc = true; }
+        }
+    }
+
+    fn firm_table(&mut self, ui: &mut egui::Ui) {
+        let mut rows: Vec<(usize, f64, f64, f64, f64, f64)> = self.firm_history.iter().filter_map(|(id, h)| {
+            h.back().map(|d| (*id, d.income, d.expenses, d.savings, d.reserve_rate, d.profits))
+        }).collect();
+        let asc = self.actor_sort_asc;
+        rows.sort_by(|a, b| {
+            let ord = match self.actor_sort.min(5) {
+                1 => a.1.partial_cmp(&b.1),
+                2 => a.2.partial_cmp(&b.2),
+                3 => a.3.partial_cmp(&b.3),
+                4 => a.4.partial_cmp(&b.4),
+                5 => a.5.partial_cmp(&b.5),
+                _ => a.0.partial_cmp(&b.0),
+            }.unwrap_or(std::cmp::Ordering::Equal);
+            if asc { ord } else { ord.reverse() }
+        });
+        let mut click = None;
+        egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+            egui::Grid::new("firm_grid").striped(true).min_col_width(70.0).show(ui, |ui| {
+                for (i, h) in ["Firm", "Income", "Expenses", "Savings", "Reserve", "Profits"].iter().enumerate() {
+                    let arrow = if self.actor_sort == i { if self.actor_sort_asc { " ↑" } else { " ↓" } } else { "" };
+                    if ui.button(format!("{}{}", h, arrow)).clicked() {
+                        click = Some(i);
+                    }
+                }
+                ui.end_row();
+                for (id, income, expenses, savings, reserve, profits) in rows {
+                    ui.label(format!("{}", id));
+                    ui.label(format!("{:.2}", income));
+                    ui.label(format!("{:.2}", expenses));
+                    ui.label(format!("{:.2}", savings));
+                    ui.label(format!("{:.2}", reserve));
+                    ui.label(format!("{:.2}", profits));
+                    ui.end_row();
+                }
+            });
+        });
+        if let Some(i) = click {
+            if self.actor_sort == i { self.actor_sort_asc = !self.actor_sort_asc; }
+            else { self.actor_sort = i; self.actor_sort_asc = true; }
         }
     }
 
@@ -644,6 +892,9 @@ impl eframe::App for Visualizer {
                 ui.separator();
                 if ui.button("Goods").clicked() {
                     self.show_goods = !self.show_goods;
+                }
+                if ui.button("Actors").clicked() {
+                    self.show_actors = !self.show_actors;
                 }
                 if ui.button("Pull").clicked() {
                     // pulse toward the current view center
@@ -1023,6 +1274,10 @@ impl eframe::App for Visualizer {
                 }
             }
         });
+
+        if self.show_actors {
+            self.show_actors_window(&ctx);
+        }
 
         // Goods history window
         if self.goods_detached {
