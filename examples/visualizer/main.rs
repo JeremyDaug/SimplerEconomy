@@ -124,7 +124,7 @@ struct GoodDay {
     trade: f64,
 }
 
-const HISTORY_DAYS: usize = 10;
+const HISTORY_DAYS: usize = 50;
 
 struct Visualizer {
     state: PlayState,
@@ -1290,6 +1290,24 @@ fn draw_single(
     if points.len() >= 2 {
         painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
     }
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(vals.len().saturating_sub(1));
+            let (day, val) = vals[idx];
+            painter.line_segment(
+                [egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())],
+                egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
+            );
+            painter.text(
+                pointer + egui::vec2(8.0, -12.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("Day {}  {:.2}", day, val),
+                egui::FontId::proportional(11.0),
+                egui::Color32::WHITE,
+            );
+        }
+    }
 }
 
 fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
@@ -1344,21 +1362,54 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
             egui::pos2(x, y)
         }).collect()
     };
+    // per-segment quads so the fill doesn't self-overlap
     let fill = |points: &[egui::Pos2], color: egui::Color32| {
-        if points.len() < 2 {
-            return;
+        for w in points.windows(2) {
+            let a = w[0];
+            let b = w[1];
+            let poly = vec![
+                a,
+                b,
+                egui::pos2(b.x, plot.bottom()),
+                egui::pos2(a.x, plot.bottom()),
+            ];
+            painter.add(egui::Shape::convex_polygon(poly, color, egui::Stroke::NONE));
         }
-        let mut poly = points.to_vec();
-        poly.push(egui::pos2(points.last().unwrap().x, plot.bottom()));
-        poly.push(egui::pos2(points[0].x, plot.bottom()));
-        painter.add(egui::Shape::convex_polygon(poly, color, egui::Stroke::NONE));
     };
+    // demand back, trade middle, supply front
+    fill(&to_points(&demand), egui::Color32::from_rgba_unmultiplied(255, 120, 80, 60));
+    fill(&to_points(&trade), egui::Color32::from_rgba_unmultiplied(80, 200, 120, 80));
     fill(&to_points(&supply), egui::Color32::from_rgba_unmultiplied(80, 160, 255, 70));
-    fill(&to_points(&demand), egui::Color32::from_rgba_unmultiplied(255, 120, 80, 70));
-    fill(&to_points(&trade), egui::Color32::from_rgba_unmultiplied(80, 200, 120, 90));
-    painter.add(egui::Shape::line(to_points(&supply), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 160, 255))));
     painter.add(egui::Shape::line(to_points(&demand), egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 120, 80))));
     painter.add(egui::Shape::line(to_points(&trade), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 200, 120))));
+    painter.add(egui::Shape::line(to_points(&supply), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 160, 255))));
+
+    // small color key in the corner
+    let key = [
+        (egui::Color32::from_rgb(80, 160, 255), "Supply"),
+        (egui::Color32::from_rgb(80, 200, 120), "Traded"),
+        (egui::Color32::from_rgb(255, 120, 80), "Demand"),
+    ];
+    for (i, (color, label)) in key.iter().enumerate() {
+        let y = rect.top() + 20.0 + i as f32 * 14.0;
+        let x = rect.right() - 70.0;
+        painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(10.0, 10.0)), 2.0, *color);
+        painter.text(egui::pos2(x + 14.0, y + 5.0), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(10.0), egui::Color32::WHITE);
+    }
+
+    // hover value
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(supply.len().saturating_sub(1));
+            let tip = format!("S {:.1}  T {:.1}  D {:.1}", supply[idx], trade[idx], demand[idx]);
+            painter.line_segment(
+                [egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())],
+                egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
+            );
+            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, tip, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+        }
+    }
 }
 fn hit_test(entities: &HashMap<ActorKey, Entity>, world: egui::Pos2) -> Option<ActorKey> {
     let mut best: Option<(ActorKey, f32)> = None;
