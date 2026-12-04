@@ -585,7 +585,8 @@ impl PlayState {
     /// The move is at most a tenth of the sender and a tenth of the
     /// receiver. If that would leave the sender under one household, the
     /// whole pop moves and is left empty for the prune. Movers take half
-    /// of their proportional share of each currency.
+    /// of their proportional share of each currency. A pop that
+    /// moves entirely takes all of its coin.
     fn migrate(&mut self) {
         let currencies = self.market.currencies.clone();
         let ids: Vec<usize> = self.market.pops.iter().copied().collect();
@@ -652,11 +653,12 @@ impl PlayState {
         }
         let households = if src_count - households < 1.0 { src_count } else { households };
         let share = households / src_count;
-        let half = 0.5 * share;
+        // A full move takes all the coin. A partial move takes half the share.
+        let take_share = if households + 1e-9 >= src_count { share } else { 0.5 * share };
         let mut coin = Vec::new();
         for &good in currencies {
             let have = self.actors.pops[&src].holding(good);
-            let take = half * have;
+            let take = take_share * have;
             if take > 0.0 {
                 coin.push((good, take));
             }
