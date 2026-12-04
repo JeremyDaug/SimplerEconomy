@@ -366,11 +366,11 @@ impl eframe::App for Visualizer {
                     _ => None,
                 })
                 .collect();
-            let screen_center = rect.center() - self.camera;
             let frozen: std::collections::HashSet<ActorKey> = self.entities.keys()
                 .filter(|k| self.popup_open_for(**k))
                 .copied()
                 .collect();
+
             // Soft current that shifts every few seconds
             self.current_timer -= dt;
             if self.current_timer <= 0.0 {
@@ -379,53 +379,76 @@ impl eframe::App for Visualizer {
                 self.current = egui::vec2(phase.sin() * 10.0, phase.cos() * 7.0);
             }
 
+            // How many shapes are currently in the view
+            let view_min = (rect.min - self.camera) / self.zoom;
+            let view_max = (rect.max - self.camera) / self.zoom;
+            let on_screen = self.entities.values().filter(|e| {
+                e.pos.x >= view_min.x && e.pos.x <= view_max.x
+                    && e.pos.y >= view_min.y && e.pos.y <= view_max.y
+            }).count();
+            let sparse = on_screen < 6;
+            let view_center = egui::pos2(
+                (view_min.x + view_max.x) * 0.5,
+                (view_min.y + view_max.y) * 0.5,
+            );
+
             for (key, ent) in self.entities.iter_mut() {
                 if key.is_firm() || ent.dragging || frozen.contains(key) {
                     continue;
                 }
-                // Home is the owned firm or a soft personal point near the screen
+                // Owners still orbit their firm; everyone else just meanders
                 let home = if let Some(fid) = ent.owns {
-                    firm_pos.get(&fid).copied().unwrap_or(ent.pos)
+                    firm_pos.get(&fid).copied()
                 } else {
-                    // gently biased toward the visible area
-                    egui::pos2(
-                        screen_center.x + (ent.angle.sin() as f32) * 80.0,
-                        screen_center.y + (ent.angle.cos() as f32) * 60.0,
-                    )
+                    None
                 };
-                // Spring toward a point on the preferred radius
                 ent.angle += dt as f64 * 0.6;
-                let target = home + egui::vec2(
-                    ent.radius * (ent.angle.cos() as f32),
-                    ent.radius * (ent.angle.sin() as f32),
-                );
-                let to_target = target - ent.pos;
-                // Soft pull + current + per-pop force
+                if let Some(home) = home {
+                    let target = home + egui::vec2(
+                        ent.radius * (ent.angle.cos() as f32),
+                        ent.radius * (ent.angle.sin() as f32),
+                    );
+                    ent.vel += (target - ent.pos) * (dt * 1.2);
+                }
+                // Per-pop force that changes periodically
                 ent.force_timer -= dt;
                 if ent.force_timer <= 0.0 {
                     ent.force_timer = 2.5 + (ent.angle as f32 * 0.3).abs() % 2.0;
                     let phase = ent.angle as f32 + ent.force_timer;
-                    ent.force = egui::vec2(phase.sin() * 14.0, phase.cos() * 14.0);
+                    ent.force = egui::vec2(phase.sin() * 16.0, phase.cos() * 16.0);
                 }
-                ent.vel += to_target * (dt * 1.8);
                 ent.vel += self.current * dt;
                 ent.vel += ent.force * dt;
+                // Soft firm force fields: push away when close, slide around
+                for firm in firm_pos.values() {
+                    let delta = ent.pos - *firm;
+                    let dist = delta.length();
+                    if dist < 90.0 && dist > 1.0 {
+                        let n = delta / dist;
+                        let strength = (90.0 - dist) / 90.0;
+                        // radial push
+                        ent.vel += n * strength * 40.0 * dt;
+                        // small tangential slide so they don't stick between firms
+                        let tangent = egui::vec2(-n.y, n.x);
+                        ent.vel += tangent * strength * 18.0 * dt;
+                    }
+                }
+                // Only pull off-screen pops toward the view when the screen is sparse
+                if sparse {
+                    let on = ent.pos.x >= view_min.x && ent.pos.x <= view_max.x
+                        && ent.pos.y >= view_min.y && ent.pos.y <= view_max.y;
+                    if !on {
+                        let to_view = view_center - ent.pos;
+                        ent.vel += to_view.normalized() * 20.0 * dt;
+                    }
+                }
                 let speed = ent.vel.length();
-                let max_speed = if ent.owns.is_some() { 32.0 } else { 48.0 };
+                let max_speed = if ent.owns.is_some() { 36.0 } else { 52.0 };
                 if speed > max_speed {
                     ent.vel *= max_speed / speed;
                 }
-                // Decelerate toward the speed target
-                ent.vel *= 0.93;
+                ent.vel *= 0.94;
                 ent.pos += ent.vel * dt;
-                // Keep non-owners from drifting too far off the current view
-                if ent.owns.is_none() {
-                    let from_center = ent.pos - screen_center;
-                    let dist = from_center.length();
-                    if dist > 280.0 {
-                        ent.pos = screen_center + from_center * (280.0 / dist);
-                    }
-                }
             }
 
             // Pop-pop and pop-firm collision so they don't stack
