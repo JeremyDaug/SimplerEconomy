@@ -69,6 +69,12 @@ pub struct Pop {
     pub shop_stop: ShopStop,
     /// Time consumed yesterday. [`Self::record_keeping`] writes it.
     pub time_consumed: f64,
+    /// Units consumed yesterday, by good. Written before the row clear.
+    pub last_consumed: HashMap<usize, f64>,
+    /// Units a process spent yesterday, by good.
+    pub last_spent: HashMap<usize, f64>,
+    /// Units subsistence made yesterday, by good.
+    pub last_subsisted: HashMap<usize, f64>,
     /// Desire time the last plan kept.
     held_desire_time: f64,
     /// Haul time the last plan kept.
@@ -303,6 +309,9 @@ impl Pop {
             transport_purchased: 0.0,
             shop_stop: ShopStop::Idle,
             time_consumed: 0.0,
+            last_consumed: HashMap::new(),
+            last_spent: HashMap::new(),
+            last_subsisted: HashMap::new(),
             held_desire_time: 0.0,
             held_transport_time: 0.0,
             property: HashMap::new(),
@@ -1663,6 +1672,20 @@ impl Pop {
         self.records.satisfaction = if any { satisfaction } else { f64::INFINITY };
         // Planning runs after this clear, so the time it needs has to outlive the row.
         self.time_consumed = self.property.get(&TIME).map(|row| row.consumed).unwrap_or(0.0);
+        self.last_consumed.clear();
+        self.last_spent.clear();
+        self.last_subsisted.clear();
+        for (&good, row) in &self.property {
+            if row.consumed > 0.0 {
+                self.last_consumed.insert(good, row.consumed);
+            }
+            if row.spent > 0.0 {
+                self.last_spent.insert(good, row.spent);
+            }
+            if row.subsisted > 0.0 {
+                self.last_subsisted.insert(good, row.subsisted);
+            }
+        }
         for row in self.property.values_mut() {
             row.produced = 0.0;
             row.consumed = 0.0;

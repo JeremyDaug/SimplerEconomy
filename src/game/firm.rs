@@ -202,6 +202,8 @@ pub struct Firm {
     /// [`Self::planning`] writes it. A dead firm does not plan, shop,
     /// produce, or pay its owners.
     pub dead: bool,
+    /// Reserved share of stock at the last close. Written before the clear.
+    pub last_reserve_rate: f64,
     /// Sold value less input cost on each of the last days its budget
     /// closed, oldest first.
     ///
@@ -334,6 +336,7 @@ impl Firm {
             production_line: vec![],
             budget: FirmBudget::default(),
             dead: false,
+            last_reserve_rate: 0.0,
             margins: Vec::new(),
             costs: Vec::new(),
             capital_costs: Vec::new(),
@@ -862,6 +865,13 @@ impl Firm {
     pub fn record_keeping(&mut self, factuals: &Factuals) {
         let window = factuals.config.firm.demand_window_days;
         let growth = factuals.config.firm.growth_window_days;
+        let mut reserved = 0.0;
+        let mut total = 0.0;
+        for row in self.property.values() {
+            reserved += row.reserve;
+            total += row.quantity;
+        }
+        self.last_reserve_rate = if total > 0.0 { reserved / total } else { 0.0 };
         for row in self.property.values_mut() {
             row.sold_avg = Some(match row.sold_avg {
                 Some(avg) => avg + (row.sold - avg) / window,

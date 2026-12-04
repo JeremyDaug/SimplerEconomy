@@ -393,14 +393,22 @@ impl Visualizer {
             let mut income = pop.records.owner_pay;
             let mut expenses = 0.0;
             let mut sub_income = 0.0;
-            for (&good, row) in &pop.property {
-                if good == TIME {
-                    continue;
-                }
+            for (&good, &units) in &pop.last_consumed {
+                if good == TIME { continue; }
+                expenses += units * market_price(Some(&self.state.market), good);
+            }
+            for (&good, &units) in &pop.last_spent {
+                if good == TIME { continue; }
+                expenses += units * market_price(Some(&self.state.market), good);
+            }
+            for (&good, &units) in &pop.last_subsisted {
+                if good == TIME { continue; }
                 let price = market_price(Some(&self.state.market), good);
-                income += row.sold * price;
-                expenses += (row.consumed + row.spent) * price;
-                sub_income += row.subsisted * price;
+                sub_income += units * price;
+            }
+            for (&good, row) in &pop.property {
+                if good == TIME { continue; }
+                income += row.sold * market_price(Some(&self.state.market), good);
             }
             let hours = pop.subsistence_rate * 16.0 * size.max(0.0);
             sub_value += sub_income;
@@ -440,18 +448,12 @@ impl Visualizer {
         for (&id, firm) in &self.state.actors.firms {
             let income = firm.budget.sold_value;
             let expenses = firm.budget.input_cost + firm.budget.wage + firm.budget.rot_cost + firm.budget.depreciation;
-            let mut reserved = 0.0;
-            let mut total = 0.0;
-            for row in firm.property.values() {
-                reserved += row.reserve;
-                total += row.quantity;
-            }
             let rec = FirmDay {
                 day,
                 income,
                 expenses,
                 savings: firm_wealth(&self.state, firm),
-                reserve_rate: if total > 0.0 { reserved / total } else { 0.0 },
+                reserve_rate: firm.last_reserve_rate,
                 profits: income - expenses,
             };
             let hist = self.firm_history.entry(id).or_default();
