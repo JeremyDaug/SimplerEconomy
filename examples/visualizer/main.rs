@@ -222,6 +222,8 @@ struct Visualizer {
     show_goods: bool,
     /// Whether the actor records window is open.
     show_actors: bool,
+    /// Actor window rendered in its own OS window.
+    actors_detached: bool,
     /// 0 = pops, 1 = firms.
     actor_tab: usize,
     /// Actor table sort column index.
@@ -330,6 +332,7 @@ impl Visualizer {
             goods_search: String::new(),
             show_goods: false,
             show_actors: false,
+            actors_detached: false,
             actor_tab: 0,
             actor_sort: 0,
             actor_sort_asc: true,
@@ -539,31 +542,43 @@ impl Visualizer {
         egui::Window::new("Actor Records")
             .open(&mut open)
             .default_width(1100.0)
+            .default_height(700.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(self.actor_tab == 0, "Pops").clicked() {
-                        self.actor_tab = 0;
-                    }
-                    if ui.selectable_label(self.actor_tab == 1, "Firms").clicked() {
-                        self.actor_tab = 1;
-                    }
-                });
-                ui.separator();
-                if self.actor_tab == 0 {
-                    self.pop_table(ui);
-                } else {
-                    self.firm_table(ui);
-                }
-                ui.separator();
-                ui.strong("Foundings and deaths");
-                egui::ScrollArea::vertical().id_salt("actor_events").max_height(120.0).show(ui, |ui| {
-                    let want = if self.actor_tab == 0 { "pop" } else { "firm" };
-                    for ev in self.life_events.iter().rev().filter(|e| e.actor == want).take(30) {
-                        ui.label(format!("Day {}  {} {} {}", ev.day, ev.actor, ev.id, ev.kind));
-                    }
-                });
+                self.actors_body(ui, true);
             });
         self.show_actors = open;
+    }
+
+    fn actors_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
+        ui.horizontal(|ui| {
+            if ui.selectable_label(self.actor_tab == 0, "Pops").clicked() {
+                self.actor_tab = 0;
+            }
+            if ui.selectable_label(self.actor_tab == 1, "Firms").clicked() {
+                self.actor_tab = 1;
+            }
+            if allow_popout && ui.button("Pop out").clicked() {
+                self.actors_detached = true;
+                self.show_actors = false;
+            }
+        });
+        ui.separator();
+        if self.actor_tab == 0 {
+            self.pop_table(ui);
+        } else {
+            self.firm_table(ui);
+        }
+        ui.separator();
+        ui.strong("Foundings and deaths");
+        egui::ScrollArea::vertical()
+            .id_salt("actor_events")
+            .max_height(320.0)
+            .show(ui, |ui| {
+                let want = if self.actor_tab == 0 { "pop" } else { "firm" };
+                for ev in self.life_events.iter().rev().filter(|e| e.actor == want) {
+                    ui.label(format!("Day {:>5}   {} {:>4}   {}", ev.day, ev.actor, ev.id, ev.kind));
+                }
+            });
     }
 
     fn pop_table(&mut self, ui: &mut egui::Ui) {
@@ -1323,7 +1338,26 @@ impl eframe::App for Visualizer {
             }
         });
 
-        if self.show_actors {
+        if self.actors_detached {
+            let mut dock = false;
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("actor_records"),
+                egui::ViewportBuilder::default()
+                    .with_title("Actor Records")
+                    .with_inner_size([1100.0, 760.0]),
+                |ui, _class| {
+                    if ui.button("Dock back").clicked() {
+                        dock = true;
+                    }
+                    ui.separator();
+                    self.actors_body(ui, false);
+                },
+            );
+            if dock {
+                self.actors_detached = false;
+                self.show_actors = true;
+            }
+        } else if self.show_actors {
             self.show_actors_window(&ctx);
         }
 
