@@ -585,9 +585,33 @@ impl Visualizer {
             }
         });
         ui.separator();
+        let size = egui::vec2(300.0 * self.chart_scale, 150.0 * self.chart_scale);
         if self.actor_tab == 0 {
+            ui.horizontal(|ui| {
+                draw_actor_chart(ui, "Income", size, &self.pop_history, &self.state, self.hide_dead, true, |d| d.income);
+                draw_actor_chart(ui, "Expenses", size, &self.pop_history, &self.state, self.hide_dead, true, |d| d.expenses);
+            });
+            ui.horizontal(|ui| {
+                draw_actor_chart(ui, "Savings", size, &self.pop_history, &self.state, self.hide_dead, true, |d| d.savings);
+                draw_actor_chart(ui, "Size", size, &self.pop_history, &self.state, self.hide_dead, true, |d| d.size);
+            });
+            ui.horizontal(|ui| {
+                draw_actor_chart(ui, "Growth", size, &self.pop_history, &self.state, self.hide_dead, true, |d| d.growth);
+                draw_actor_chart(ui, "Sub income", size, &self.pop_history, &self.state, self.hide_dead, true, |d| d.subsistence_income);
+            });
             self.pop_table(ui);
         } else {
+            ui.horizontal(|ui| {
+                draw_firm_chart(ui, "Income", size, &self.firm_history, &self.state, self.hide_dead, |d| d.income);
+                draw_firm_chart(ui, "Expenses", size, &self.firm_history, &self.state, self.hide_dead, |d| d.expenses);
+            });
+            ui.horizontal(|ui| {
+                draw_firm_chart(ui, "Savings", size, &self.firm_history, &self.state, self.hide_dead, |d| d.savings);
+                draw_firm_chart(ui, "Reserve", size, &self.firm_history, &self.state, self.hide_dead, |d| d.reserve_rate);
+            });
+            ui.horizontal(|ui| {
+                draw_firm_chart(ui, "P&L", size, &self.firm_history, &self.state, self.hide_dead, |d| d.profits);
+            });
             self.firm_table(ui);
         }
         ui.separator();
@@ -666,14 +690,14 @@ impl Visualizer {
                     let alive = self.state.actors.pops.contains_key(id);
                     ui.label(format!("{}", id));
                     ui.label(if alive { "alive" } else { "dead" });
-                    ui.label(format!("{:.2}", income));
-                    ui.label(format!("{:.2}", expenses));
-                    ui.label(format!("{:.2}", savings));
+                    ui.label(format!("{:.4}", income));
+                    ui.label(format!("{:.4}", expenses));
+                    ui.label(format!("{:.4}", savings));
                     ui.label(format!("{:.2}", size));
                     ui.label(format!("{:.2}", growth));
                     ui.label(format!("{:.2}", migration));
                     ui.label(format!("{:.0}%", sub_pct * 100.0));
-                    ui.label(format!("{:.2}", sub_inc));
+                    ui.label(format!("{:.4}", sub_inc));
                     if ui.button("Details").clicked() {
                         open_id = Some(*id);
                     }
@@ -730,11 +754,11 @@ impl Visualizer {
                     let alive = self.state.actors.firms.get(id).is_some_and(|f| !f.dead);
                     ui.label(format!("{}", id));
                     ui.label(if alive { "alive" } else { "dead" });
-                    ui.label(format!("{:.2}", income));
-                    ui.label(format!("{:.2}", expenses));
-                    ui.label(format!("{:.2}", savings));
-                    ui.label(format!("{:.2}", reserve));
-                    ui.label(format!("{:.2}", profits));
+                    ui.label(format!("{:.4}", income));
+                    ui.label(format!("{:.4}", expenses));
+                    ui.label(format!("{:.4}", savings));
+                    ui.label(format!("{:.4}", reserve));
+                    ui.label(format!("{:.4}", profits));
                     if ui.button("Details").clicked() {
                         open_id = Some(*id);
                     }
@@ -1833,6 +1857,114 @@ fn draw_compare(
         }
     }
     None
+}
+
+fn draw_actor_chart(
+    ui: &mut egui::Ui,
+    title: &str,
+    size: egui::Vec2,
+    history: &HashMap<usize, VecDeque<PopDay>>,
+    state: &PlayState,
+    hide_dead: bool,
+    _pops: bool,
+    value: impl Fn(&PopDay) -> f64,
+) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    let mut series: Vec<(usize, Vec<(u64, f64)>)> = Vec::new();
+    let mut max_v = 0.01_f64;
+    let mut min_v = 0.0_f64;
+    for (id, hist) in history {
+        if hide_dead && !state.actors.pops.contains_key(id) {
+            continue;
+        }
+        if hist.is_empty() { continue; }
+        let vals: Vec<(u64, f64)> = hist.iter().map(|d| (d.day, value(d))).collect();
+        for (_, v) in &vals {
+            max_v = max_v.max(*v);
+            min_v = min_v.min(*v);
+        }
+        series.push((*id, vals));
+    }
+    if series.is_empty() { return; }
+    let span = (max_v - min_v).max(0.01);
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(40.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    for step in 0..=2 {
+        let t = step as f32 / 2.0;
+        let y = plot.bottom() - t * plot.height();
+        let val = min_v + span * t as f64;
+        painter.line_segment([egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+        painter.text(egui::pos2(plot.left() - 3.0, y), egui::Align2::RIGHT_CENTER, format!("{:.3}", val), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+    }
+    for (i, (id, vals)) in series.iter().enumerate() {
+        let color = CHART_COLORS[i % CHART_COLORS.len()];
+        let n = vals.len().max(2) as f32;
+        let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, (_, v))| {
+            let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+            let y = plot.bottom() - ((*v - min_v) as f32 / span as f32) * plot.height();
+            egui::pos2(x, y)
+        }).collect();
+        if points.len() >= 2 {
+            painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+        }
+        let _ = id;
+    }
+}
+
+fn draw_firm_chart(
+    ui: &mut egui::Ui,
+    title: &str,
+    size: egui::Vec2,
+    history: &HashMap<usize, VecDeque<FirmDay>>,
+    state: &PlayState,
+    hide_dead: bool,
+    value: impl Fn(&FirmDay) -> f64,
+) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    let mut series: Vec<Vec<(u64, f64)>> = Vec::new();
+    let mut max_v = 0.01_f64;
+    let mut min_v = 0.0_f64;
+    for (id, hist) in history {
+        if hide_dead && state.actors.firms.get(id).is_some_and(|f| f.dead) {
+            continue;
+        }
+        if hist.is_empty() { continue; }
+        let vals: Vec<(u64, f64)> = hist.iter().map(|d| (d.day, value(d))).collect();
+        for (_, v) in &vals {
+            max_v = max_v.max(*v);
+            min_v = min_v.min(*v);
+        }
+        series.push(vals);
+    }
+    if series.is_empty() { return; }
+    let span = (max_v - min_v).max(0.01);
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(40.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    for step in 0..=2 {
+        let t = step as f32 / 2.0;
+        let y = plot.bottom() - t * plot.height();
+        let val = min_v + span * t as f64;
+        painter.line_segment([egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+        painter.text(egui::pos2(plot.left() - 3.0, y), egui::Align2::RIGHT_CENTER, format!("{:.3}", val), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+    }
+    for (i, vals) in series.iter().enumerate() {
+        let color = CHART_COLORS[i % CHART_COLORS.len()];
+        let n = vals.len().max(2) as f32;
+        let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, (_, v))| {
+            let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+            let y = plot.bottom() - ((*v - min_v) as f32 / span as f32) * plot.height();
+            egui::pos2(x, y)
+        }).collect();
+        if points.len() >= 2 {
+            painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+        }
+    }
 }
 
 fn draw_single(
