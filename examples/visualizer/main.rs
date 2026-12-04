@@ -124,6 +124,8 @@ struct Visualizer {
     /// Actor currently being dragged, if any.
     drag_key: Option<ActorKey>,
     drag_offset: egui::Vec2,
+    /// Previous world position during a drag, for throw velocity.
+    drag_prev: Option<egui::Pos2>,
     /// Camera offset so we can pan the view.
     camera: egui::Vec2,
     /// True while the user is panning the background.
@@ -204,6 +206,7 @@ impl Visualizer {
             popups: Vec::new(),
             drag_key: None,
             drag_offset: egui::Vec2::ZERO,
+            drag_prev: None,
             camera: egui::Vec2::ZERO,
             panning: false,
             pan_start: egui::Pos2::ZERO,
@@ -609,16 +612,30 @@ impl eframe::App for Visualizer {
                 if response.drag_started() && !self.panning {
                     if let Some(key) = hit_test(&self.entities, world) {
                         self.drag_key = Some(key);
+                        self.drag_prev = Some(world);
                         if let Some(ent) = self.entities.get_mut(&key) {
                             ent.dragging = true;
                             self.drag_offset = world - ent.pos;
+                            ent.vel = egui::Vec2::ZERO;
                         }
                     }
                 }
                 if response.dragged() && !self.panning {
                     if let Some(key) = self.drag_key {
                         if let Some(ent) = self.entities.get_mut(&key) {
+                            let prev = self.drag_prev.unwrap_or(ent.pos);
                             ent.pos = world - self.drag_offset;
+                            // inherit drag velocity so pops can be thrown
+                            if !key.is_firm() {
+                                let dt = ui.input(|i| i.stable_dt).max(0.001);
+                                ent.vel = (ent.pos - prev) / dt;
+                                // cap so a fast flick doesn't launch them forever
+                                let speed = ent.vel.length();
+                                if speed > 180.0 {
+                                    ent.vel *= 180.0 / speed;
+                                }
+                            }
+                            self.drag_prev = Some(ent.pos);
                         }
                     }
                 }
@@ -628,10 +645,14 @@ impl eframe::App for Visualizer {
                             ent.dragging = false;
                         }
                     }
+                    self.drag_prev = None;
                 }
                 if response.clicked() && self.drag_key.is_none() && !self.panning {
                     if let Some(key) = hit_test(&self.entities, world) {
-                        self.popups.push(Popup::Actor(key.id(), key.is_firm()));
+                        // don't open a second window for the same actor
+                        if !self.popup_open_for(key) {
+                            self.popups.push(Popup::Actor(key.id(), key.is_firm()));
+                        }
                     }
                 }
             }
