@@ -94,6 +94,10 @@ struct Entity {
     radius: f32,
     /// Current velocity for the lively motion.
     vel: egui::Vec2,
+    /// Per-pop random force that changes every few seconds.
+    force: egui::Vec2,
+    /// Time until the next force change.
+    force_timer: f32,
     /// True while the user is dragging this actor.
     dragging: bool,
     /// Which firm this pop owns, if any.
@@ -126,6 +130,12 @@ struct Visualizer {
     panning: bool,
     pan_start: egui::Pos2,
     pan_camera_start: egui::Vec2,
+    /// Soft screen current so pops don't clump forever.
+    current: egui::Vec2,
+    /// Time until the current shifts.
+    current_timer: f32,
+    /// View zoom. 1.0 is default. Scroll wheel changes it.
+    zoom: f32,
 }
 
 impl Visualizer {
@@ -146,6 +156,8 @@ impl Visualizer {
                     angle: 0.0,
                     radius: 0.0,
                     vel: egui::Vec2::ZERO,
+                    force: egui::Vec2::ZERO,
+                    force_timer: 0.0,
                     dragging: false,
                     owns: None,
                 },
@@ -175,6 +187,8 @@ impl Visualizer {
                     angle: (i as f64) * 0.9,
                     radius,
                     vel: egui::vec2((i as f32 * 0.3).sin() * 8.0, (i as f32 * 0.5).cos() * 8.0),
+                    force: egui::vec2((i as f32 * 1.7).sin() * 12.0, (i as f32 * 2.1).cos() * 12.0),
+                    force_timer: (i as f32 * 0.4) % 3.0,
                     dragging: false,
                     owns,
                 },
@@ -194,6 +208,9 @@ impl Visualizer {
             panning: false,
             pan_start: egui::Pos2::ZERO,
             pan_camera_start: egui::Vec2::ZERO,
+            current: egui::vec2(8.0, 4.0),
+            current_timer: 4.0,
+            zoom: 1.0,
         }
     }
 
@@ -326,7 +343,7 @@ impl eframe::App for Visualizer {
 
             // Background drag pans the view
             if let Some(pointer) = response.interact_pointer_pos() {
-                if response.drag_started() && hit_test(&self.entities, pointer - self.camera).is_none() {
+                if response.drag_started() && hit_test(&self.entities, (pointer - self.camera) / self.zoom).is_none() {
                     self.panning = true;
                     self.pan_start = pointer;
                     self.pan_camera_start = self.camera;
@@ -354,6 +371,14 @@ impl eframe::App for Visualizer {
                 .filter(|k| self.popup_open_for(**k))
                 .copied()
                 .collect();
+            // Soft current that shifts every few seconds
+            self.current_timer -= dt;
+            if self.current_timer <= 0.0 {
+                self.current_timer = 5.0;
+                let phase = self.state.turn as f32 * 0.7 + self.current_timer;
+                self.current = egui::vec2(phase.sin() * 10.0, phase.cos() * 7.0);
+            }
+
             for (key, ent) in self.entities.iter_mut() {
                 if key.is_firm() || ent.dragging || frozen.contains(key) {
                     continue;
@@ -375,15 +400,23 @@ impl eframe::App for Visualizer {
                     ent.radius * (ent.angle.sin() as f32),
                 );
                 let to_target = target - ent.pos;
-                // Soft pull + speed limit so they don't zoom
+                // Soft pull + current + per-pop force
+                ent.force_timer -= dt;
+                if ent.force_timer <= 0.0 {
+                    ent.force_timer = 2.5 + (ent.angle as f32 * 0.3).abs() % 2.0;
+                    let phase = ent.angle as f32 + ent.force_timer;
+                    ent.force = egui::vec2(phase.sin() * 14.0, phase.cos() * 14.0);
+                }
                 ent.vel += to_target * (dt * 1.8);
+                ent.vel += self.current * dt;
+                ent.vel += ent.force * dt;
                 let speed = ent.vel.length();
-                let max_speed = if ent.owns.is_some() { 28.0 } else { 40.0 };
+                let max_speed = if ent.owns.is_some() { 32.0 } else { 48.0 };
                 if speed > max_speed {
                     ent.vel *= max_speed / speed;
                 }
                 // Decelerate toward the speed target
-                ent.vel *= 0.92;
+                ent.vel *= 0.93;
                 ent.pos += ent.vel * dt;
                 // Keep non-owners from drifting too far off the current view
                 if ent.owns.is_none() {
@@ -395,12 +428,16 @@ impl eframe::App for Visualizer {
                 }
             }
 
-            // Gentle pop-pop collision so they don't stack
+            // Pop-pop and pop-firm collision so they don't stack
             let pop_keys: Vec<ActorKey> = self.entities.keys()
                 .filter(|k| !k.is_firm())
                 .copied()
                 .collect();
-            let min_dist = 40.0; // a bit more than two radii
+            let firm_keys: Vec<ActorKey> = self.entities.keys()
+                .filter(|k| k.is_firm())
+                .copied()
+                .collect();
+            let pop_min = 48.0;
             for i in 0..pop_keys.len() {
                 for j in (i + 1)..pop_keys.len() {
                     let a = pop_keys[i];
@@ -408,29 +445,55 @@ impl eframe::App for Visualizer {
                     let (Some(ea), Some(eb)) = (self.entities.get(&a), self.entities.get(&b)) else { continue; };
                     let delta = eb.pos - ea.pos;
                     let dist = delta.length();
-                    if dist < min_dist && dist > 0.1 {
-                        let overlap = (min_dist - dist) * 0.5;
+                    if dist < pop_min && dist > 0.1 {
+                        let overlap = (pop_min - dist) * 0.55;
                         let n = delta / dist;
-                        // push apart
                         if let Some(ea) = self.entities.get_mut(&a) {
                             ea.pos -= n * overlap;
-                            ea.vel -= n * 6.0; // small bounce
+                            ea.vel -= n * 10.0;
                         }
                         if let Some(eb) = self.entities.get_mut(&b) {
                             eb.pos += n * overlap;
-                            eb.vel += n * 6.0;
+                            eb.vel += n * 10.0;
+                        }
+                    }
+                }
+            }
+            let firm_min = 52.0;
+            for pop_key in &pop_keys {
+                for firm_key in &firm_keys {
+                    let (Some(ep), Some(ef)) = (self.entities.get(pop_key), self.entities.get(firm_key)) else { continue; };
+                    let delta = ep.pos - ef.pos;
+                    let dist = delta.length();
+                    if dist < firm_min && dist > 0.1 {
+                        let overlap = (firm_min - dist) * 0.6;
+                        let n = delta / dist;
+                        if let Some(ep) = self.entities.get_mut(pop_key) {
+                            ep.pos += n * overlap;
+                            ep.vel += n * 12.0;
                         }
                     }
                 }
             }
 
-            // Draw owner lines first (under the shapes), in world space
+            // Scroll wheel zooms toward the pointer
+            if let Some(pointer) = response.hover_pos() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll.abs() > 0.1 {
+                    let old_zoom = self.zoom;
+                    self.zoom = (self.zoom * (1.0 + scroll * 0.001)).clamp(0.3, 3.0);
+                    let world = (pointer - self.camera) / old_zoom;
+                    self.camera = pointer - world * self.zoom;
+                }
+            }
+
+            // Draw owner lines first (under the shapes)
             for (key, ent) in &self.entities {
                 if let ActorKey::Pop(pop_id) = *key {
                     if let Some(fid) = ent.owns {
                         if let Some(firm_ent) = self.entities.get(&ActorKey::Firm(fid)) {
-                            let a = ent.pos + self.camera;
-                            let b = firm_ent.pos + self.camera;
+                            let a = ent.pos * self.zoom + self.camera;
+                            let b = firm_ent.pos * self.zoom + self.camera;
                             painter.line_segment([a, b], egui::Stroke::new(2.0, egui::Color32::from_gray(70)));
                             if response.clicked() && !self.panning {
                                 if let Some(pointer) = response.interact_pointer_pos() {
@@ -444,9 +507,28 @@ impl eframe::App for Visualizer {
                 }
             }
 
+            // Labels behind shapes by default
+            for (key, ent) in &self.entities {
+                if self.popup_open_for(*key) {
+                    continue;
+                }
+                let screen = ent.pos * self.zoom + self.camera;
+                let label = if key.is_firm() {
+                    firm_label(&self.state, key.id())
+                } else {
+                    pop_label(&self.state, key.id())
+                };
+                outlined_text(
+                    &painter,
+                    screen + egui::vec2(0.0, 22.0 * self.zoom),
+                    label,
+                    egui::FontId::proportional(10.0 * self.zoom.max(0.6)),
+                );
+            }
+
             // Draw actors
             for (key, ent) in &self.entities {
-                let screen = ent.pos + self.camera;
+                let screen = ent.pos * self.zoom + self.camera;
                 let is_firm = key.is_firm();
                 let color = if is_firm {
                     egui::Color32::from_rgb(50, 110, 180)
@@ -459,42 +541,48 @@ impl eframe::App for Visualizer {
                 } else {
                     egui::Stroke::new(1.5, egui::Color32::from_gray(30))
                 };
+                let scale = self.zoom;
 
                 if is_firm {
-                    let r = egui::Rect::from_center_size(screen, egui::vec2(44.0, 44.0));
+                    let r = egui::Rect::from_center_size(screen, egui::vec2(44.0 * scale, 44.0 * scale));
                     painter.rect_filled(r, 3.0, color);
                     painter.rect_stroke(r, 3.0, stroke, egui::StrokeKind::Inside);
                 } else {
-                    painter.circle_filled(screen, 18.0, color);
-                    painter.circle_stroke(screen, 18.0, stroke);
+                    painter.circle_filled(screen, 18.0 * scale, color);
+                    painter.circle_stroke(screen, 18.0 * scale, stroke);
                 }
 
-                // ID inside the shape so it has a solid background
                 painter.text(
                     screen,
                     egui::Align2::CENTER_CENTER,
                     format!("{}", key.id()),
-                    egui::FontId::proportional(13.0),
+                    egui::FontId::proportional(13.0 * scale.max(0.6)),
                     egui::Color32::WHITE,
                 );
+            }
 
-                // Key numbers below, with a dark outline for readability
-                let label = if is_firm {
+            // Selected labels on top
+            for (key, ent) in &self.entities {
+                if !self.popup_open_for(*key) {
+                    continue;
+                }
+                let screen = ent.pos * self.zoom + self.camera;
+                let label = if key.is_firm() {
                     firm_label(&self.state, key.id())
                 } else {
                     pop_label(&self.state, key.id())
                 };
                 outlined_text(
                     &painter,
-                    screen + egui::vec2(0.0, 28.0),
+                    screen + egui::vec2(0.0, 22.0 * self.zoom),
                     label,
-                    egui::FontId::proportional(10.0),
+                    egui::FontId::proportional(10.0 * self.zoom.max(0.6)),
                 );
             }
 
             // Interaction: drag actors or open details
             if let Some(pointer) = response.interact_pointer_pos() {
-                let world = pointer - self.camera;
+                let world = (pointer - self.camera) / self.zoom;
                 if response.drag_started() && !self.panning {
                     if let Some(key) = hit_test(&self.entities, world) {
                         self.drag_key = Some(key);
