@@ -916,8 +916,8 @@ impl Market {
     /// what was sought, up to `market.cap_lift_max`. On any other day it
     /// falls `market.cap_lift_fall`, down to 0. A good with volume above 0,
     /// or with a stored value and more sought than offered, is priced by
-    /// [`traded_price`], and a rise stops at its cost, see [`capped_rise`],
-    /// with `market.cost_margin` plus the good's lift as the margin. A good with a stored value, volume 0 and more
+    /// [`traded_price`]. A rise stops at its cost, see [`capped_rise`],
+    /// only while nothing has sold. A good that traded is free of that cap. A good with a stored value, volume 0 and more
     /// offered than sought is priced by [`unsold_price`]. Any other good with
     /// a stored value keeps its morning value. A good with volume 0,
     /// posted supply or demand and no value opens at [`opening_price`]. The
@@ -966,7 +966,15 @@ impl Market {
                 } else {
                     morning
                 };
-                Some(capped_rise(morning, next, cost, margin + row.cap_lift))
+                // The cost cap only holds a price that is not trading. Once
+                // something sold, the traded step is free to go where the
+                // ledger says, including below cost. It may be safe to drop
+                // the cap entirely once trade is in.
+                if row.volume > 0.0 {
+                    Some(next)
+                } else {
+                    Some(capped_rise(morning, next, cost, margin + row.cap_lift))
+                }
             };
             if let Some(amv) = next {
                 priced.push((good, amv));
@@ -2190,8 +2198,8 @@ mod move_prices_should {
 
     #[test]
     fn the_cost_margin_sets_where_a_price_opens_and_stops() {
-        // Good 2 costs 2 a unit. At a margin of 0.5 it opens at 3, and a
-        // short good one step under 3 stops there, not at 2.2.
+        // Good 2 has no trade, so it opens at cost times 1.5, which is 3.
+        // Good 4 traded, so the cost cap is off and it takes the step.
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
         market.set_amv(4, 2.99);
@@ -2208,7 +2216,7 @@ mod move_prices_should {
         market.move_prices(&factuals);
 
         near(market.stored_amv(2).unwrap(), 3.0);
-        near(market.stored_amv(4).unwrap(), 3.0);
+        near(market.stored_amv(4).unwrap(), 2.99 * 1.02);
     }
 
     #[test]
@@ -2260,9 +2268,8 @@ mod move_prices_should {
 
     #[test]
     fn a_short_traded_good_stops_rising_at_its_dearest_cost() {
-        // Good 2 costs 2 a unit, so its rise stops at 2.2. Good 4 is already
-        // above that and holds. Good 6 has no method and takes the whole
-        // step. Good 7 has a surplus and falls under its cost.
+        // All four traded, so the cost cap is off. Each short good takes
+        // the step. Good 7 has a surplus and falls.
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
         market.set_amv(2, 2.18);
@@ -2284,8 +2291,8 @@ mod move_prices_should {
         factuals.processes.insert(3, method(3, vec![input(1, 4.0, false)], 7, 1.0));
         market.move_prices(&factuals);
 
-        near(market.stored_amv(2).unwrap(), 2.2);
-        near(market.stored_amv(4).unwrap(), 3.0);
+        near(market.stored_amv(2).unwrap(), 2.18 * 1.02);
+        near(market.stored_amv(4).unwrap(), 3.0 * 1.02);
         near(market.stored_amv(6).unwrap(), 5.1);
         near(market.stored_amv(7).unwrap(), 1.96);
     }
