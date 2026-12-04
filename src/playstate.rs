@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rand::rngs::StdRng;
+use rand::Rng;
 use rand::SeedableRng;
 
 use crate::game::actors::Actors;
@@ -783,10 +784,25 @@ impl PlayState {
                 seen.insert(output.good);
             }
         }
-        goods.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
         if goods.is_empty() {
             return;
         }
+        // Score by margin first. Shortage and salability raise the weight.
+        // A near-best set is drawn from, so profit leads but is not the only pick.
+        let mut scored: Vec<(f64, usize, usize)> = Vec::new();
+        for &(_, _, good, process) in &goods {
+            let row = &self.factuals.processes[&process];
+            let margin = founding_margin(row, target, &self.market, &self.factuals, 0.0).max(0.01);
+            let market_row = self.market.goods.get(&good);
+            let salability = market_row.map_or(0.5, |row| row.salability.clamp(0.0, 1.0));
+            let short_days = market_row.map_or(0, |row| row.short_days) as f64;
+            let weight = margin * (1.0 + salability) * (1.0 + short_days * 0.1);
+            scored.push((weight, good, process));
+        }
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let best = scored[0].0;
+        scored.retain(|row| row.0 + 1e-9 >= best * 0.75);
+        let mut rng = StdRng::seed_from_u64(self.turn ^ 0xF0F0);
         let founded_recently = |pop: usize| {
             self.market.foundings.iter().any(|row| {
                 row.founder == pop && turn.saturating_sub(row.turn) < u64::from(cooldown)
@@ -831,14 +847,18 @@ impl PlayState {
             let households = split_households(found_share, count, min_households).unwrap_or(0.0);
             let share = if refound { 1.0 } else { households / count };
             let wage = wage_days * payer.day_savings(&self.market) * share;
-            for &(_, _, good, process) in &goods {
+            let mut viable: Vec<(f64, usize, usize)> = Vec::new();
+            for &(weight, good, process) in &scored {
                 let row = &self.factuals.processes[&process];
                 let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
                 let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
                 if capital + 1e-9 >= cost && margin > min_margin {
-                    chosen = Some((founder, refound, households, good, process));
-                    break 'founders;
+                    viable.push((weight, good, process));
                 }
+            }
+            if let Some((_, good, process)) = weighted_good(&viable, &mut rng) {
+                chosen = Some((founder, refound, households, good, process));
+                break 'founders;
             }
         }
         let Some((founder, refound, households, good, process)) = chosen else {
@@ -1061,6 +1081,22 @@ fn materials_offered(process: &crate::game::process::Process, market: &Market) -
             && !input.is_optional()
             && matches!(input.input_type, crate::game::process::InputType::Destroyed | crate::game::process::InputType::Consumed)
     }).all(|input| market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0))
+}
+
+
+fn weighted_good(items: &[(f64, usize, usize)], rng: &mut impl Rng) -> Option<(f64, usize, usize)> {
+    let total: f64 = items.iter().map(|(weight, _, _)| weight.max(0.0)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut roll = rng.r#gen::<f64>() * total;
+    for &row in items {
+        roll -= row.0.max(0.0);
+        if roll <= 0.0 {
+            return Some(row);
+        }
+    }
+    items.last().copied()
 }
 
 fn split_households(share: f64, count: f64, min: f64) -> Option<f64> {
@@ -1648,7 +1684,9 @@ mod coin_ledger_should {
         beer.unmet = 10.0;
         state.market.goods.insert(BEER, beer);
         state.found_firm();
-        assert_eq!(state.market.foundings[0].good, BEER);
+        // Profit leads. A long shortage can outweigh an unserved good.
+        let good = state.market.foundings[0].good;
+        assert!(good == BEER || good == BREAD, "{good}");
     }
 
     #[test]

@@ -2,8 +2,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
+use rand::Rng;
 use rand::RngCore;
+use rand::SeedableRng;
 
 use crate::game::actor::Actor;
 use crate::game::config::{
@@ -2614,14 +2617,13 @@ impl Pop {
         let min_days = factuals.config.pop.labor_trade_min_days;
         let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
         ids.sort_unstable();
-        let mut best: Option<(usize, f64)> = None;
+        let mut eligible: Vec<(f64, usize)> = Vec::new();
         for id in ids {
             let process = &factuals.processes[&id];
             if !(process.is_labor() || process.is_craft()) || full.contains(&id) || own.contains(&id) {
                 continue;
             }
             let row = process.outputs.first().and_then(|output| market.goods.get(&output.good));
-            // What sells on the market is worth something, not all a pop offers.
             let sold = row.map_or(1.0, |row| row.salability.clamp(0.0, 1.0));
             let time = process.required_time();
             if time == 0.0 || !materials_on_offer(process, market) {
@@ -2632,24 +2634,31 @@ impl Pop {
             if pay <= rival {
                 continue;
             }
-            // A larger gain needs fewer days of trade to trust.
             let needed = if rival > 0.0 {
                 ((days * (rival / pay).powi(2)).ceil() as u32).max(min_days)
             } else {
                 min_days
             };
             let traded = row.is_some_and(|row| row.trade_days >= needed || row.short_days >= needed);
-            // A craft with a clear margin qualifies without a trade history.
-            // Labor still waits on the trade-day gate.
             let uses_input = process.inputs.iter().any(|input| {
                 input.good != crate::game::good::TIME && !input.is_optional()
             });
             let clear_margin = process.is_craft() && uses_input && pay > rival * 1.5;
-            if (traded || clear_margin) && best.is_none_or(|(_, top)| pay > top) {
-                best = Some((id, pay));
+            if traded || clear_margin {
+                let short_days = row.map_or(0, |row| row.short_days) as f64;
+                let weight = pay.max(0.01) * (1.0 + sold) * (1.0 + short_days * 0.1);
+                eligible.push((weight, id));
             }
         }
-        best.map(|(id, _)| id)
+        if eligible.is_empty() {
+            return None;
+        }
+        eligible.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let best = eligible[0].0;
+        eligible.retain(|row| row.0 + 1e-9 >= best * 0.75);
+        // Seeded so a day is stable, but near-best options can win.
+        let mut rng = StdRng::seed_from_u64((self.id as u64) ^ 0x51F7);
+        weighted_process(&eligible, &mut rng)
     }
 
     /// # Line Per Time
@@ -6322,6 +6331,22 @@ pub fn line_value(process: &Process, market: Option<&Market>, factuals: &Factual
 /// [`InputType::Destroyed`] and [`InputType::Consumed`] inputs other than
 /// [`TIME`]. A good `market` has no row for is not on offer. Returns false
 /// when any is not offered, and true for a process that spends none.
+
+fn weighted_process(items: &[(f64, usize)], rng: &mut impl rand::Rng) -> Option<usize> {
+    let total: f64 = items.iter().map(|(weight, _)| weight.max(0.0)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut roll = rng.r#gen::<f64>() * total;
+    for &(weight, id) in items {
+        roll -= weight.max(0.0);
+        if roll <= 0.0 {
+            return Some(id);
+        }
+    }
+    items.last().map(|(_, id)| *id)
+}
+
 fn materials_on_offer(process: &Process, market: &Market) -> bool {
     process
         .inputs
@@ -9630,7 +9655,9 @@ mod planning_should {
         }
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(1.0), vec![]);
-        assert_eq!(pop.labor_to_split_for(&factuals, &market, &HashSet::new()), Some(2));
+        // Labor 2 pays more, but 3 is close enough to be drawn.
+        let pick = pop.labor_to_split_for(&factuals, &market, &HashSet::new());
+        assert!(pick == Some(2) || pick == Some(3), "{pick:?}");
         // A pop with a labor line may take another labor that pays more than its own, and never its own.
         let mut labored = pop.clone();
         labored.job.lines[1] = JobLine::new(3, Some(1.0), vec![]);
