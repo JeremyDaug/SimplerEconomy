@@ -1160,7 +1160,11 @@ fn draw_compare(
     // day numbers from the first series
     if let Some((_, first)) = series.first() {
         let n = first.len().max(2) as f32;
+        let last = first.len().saturating_sub(1);
         for (k, (day, _)) in first.iter().enumerate() {
+            if k % 10 != 0 && k != last {
+                continue;
+            }
             let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
             painter.text(
                 egui::pos2(x, plot.bottom() + 2.0),
@@ -1272,7 +1276,11 @@ fn draw_single(
         );
     }
     let n = vals.len().max(2) as f32;
+    let last = vals.len().saturating_sub(1);
     for (k, (day, _)) in vals.iter().enumerate() {
+        if k % 10 != 0 && k != last {
+            continue;
+        }
         let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
         painter.text(
             egui::pos2(x, plot.bottom() + 2.0),
@@ -1323,29 +1331,16 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
     let demand: Vec<f64> = hist.iter().map(|d| d.demand).collect();
     let trade: Vec<f64> = hist.iter().map(|d| d.trade).collect();
     let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
-    let max_v = supply.iter().chain(demand.iter()).chain(trade.iter()).copied().fold(0.01, f64::max);
     let plot = egui::Rect::from_min_max(
         rect.left_top() + egui::vec2(36.0, 22.0),
         rect.right_bottom() - egui::vec2(8.0, 18.0),
     );
-    for step in 0..=3 {
-        let t = step as f32 / 3.0;
-        let y = plot.bottom() - t * plot.height();
-        let val = max_v * t as f64;
-        painter.line_segment(
-            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
-            egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
-        );
-        painter.text(
-            egui::pos2(plot.left() - 4.0, y),
-            egui::Align2::RIGHT_CENTER,
-            format!("{:.1}", val),
-            egui::FontId::proportional(9.0),
-            egui::Color32::from_gray(180),
-        );
-    }
     let n = supply.len().max(2) as f32;
+    let last = days.len().saturating_sub(1);
     for (k, day) in days.iter().enumerate() {
+        if k % 10 != 0 && k != last {
+            continue;
+        }
         let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
         painter.text(
             egui::pos2(x, plot.bottom() + 2.0),
@@ -1355,44 +1350,86 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
             egui::Color32::from_gray(180),
         );
     }
-    let to_points = |vals: &[f64]| -> Vec<egui::Pos2> {
-        vals.iter().enumerate().map(|(k, v)| {
-            let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
-            let y = plot.bottom() - (*v as f32 / max_v as f32) * plot.height();
-            egui::pos2(x, y)
-        }).collect()
-    };
-    // per-segment quads so the fill doesn't self-overlap
-    let fill = |points: &[egui::Pos2], color: egui::Color32| {
-        for w in points.windows(2) {
-            let a = w[0];
-            let b = w[1];
-            let poly = vec![
-                a,
-                b,
-                egui::pos2(b.x, plot.bottom()),
-                egui::pos2(a.x, plot.bottom()),
-            ];
-            painter.add(egui::Shape::convex_polygon(poly, color, egui::Stroke::NONE));
+    // Double-sided: unmet demand below the axis, traded then unused supply above
+    let unmet: Vec<f64> = demand.iter().zip(trade.iter()).map(|(d, t)| (d - t).max(0.0)).collect();
+    let unused: Vec<f64> = supply.iter().zip(trade.iter()).map(|(s, t)| (s - t).max(0.0)).collect();
+    let above: Vec<f64> = trade.iter().zip(unused.iter()).map(|(t, u)| t + u).collect();
+    let max_mag = above.iter().chain(unmet.iter()).copied().fold(0.01, f64::max);
+    let mid = (plot.top() + plot.bottom()) * 0.5;
+    // guide lines: positive above, negative (unmet) below
+    for step in 1..=2 {
+        let t = step as f32 / 2.0;
+        let val = max_mag * t as f64;
+        let y_up = mid - t * (mid - plot.top());
+        let y_dn = mid + t * (plot.bottom() - mid);
+        painter.line_segment([egui::pos2(plot.left(), y_up), egui::pos2(plot.right(), y_up)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+        painter.line_segment([egui::pos2(plot.left(), y_dn), egui::pos2(plot.right(), y_dn)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+        painter.text(egui::pos2(plot.left() - 4.0, y_up), egui::Align2::RIGHT_CENTER, format!("{:.1}", val), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+        painter.text(egui::pos2(plot.left() - 4.0, y_dn), egui::Align2::RIGHT_CENTER, format!("-{:.1}", val), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+    }
+    painter.line_segment(
+        [egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)],
+        egui::Stroke::new(1.0, egui::Color32::from_gray(100)),
+    );
+    let y_of = |v: f64, above_axis: bool| -> f32 {
+        let frac = (v / max_mag) as f32;
+        if above_axis {
+            mid - frac * (mid - plot.top())
+        } else {
+            mid + frac * (plot.bottom() - mid)
         }
     };
-    // demand back, trade middle, supply front
-    fill(&to_points(&demand), egui::Color32::from_rgba_unmultiplied(255, 120, 80, 60));
-    fill(&to_points(&trade), egui::Color32::from_rgba_unmultiplied(80, 200, 120, 80));
-    fill(&to_points(&supply), egui::Color32::from_rgba_unmultiplied(80, 160, 255, 70));
-    painter.add(egui::Shape::line(to_points(&demand), egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 120, 80))));
-    painter.add(egui::Shape::line(to_points(&trade), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 200, 120))));
-    painter.add(egui::Shape::line(to_points(&supply), egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 160, 255))));
+    let x_of = |k: usize| -> f32 {
+        plot.left() + (k as f32 / (n - 1.0)) * plot.width()
+    };
+    // fills as per-segment quads
+    for k in 0..supply.len().saturating_sub(1) {
+        let x0 = x_of(k);
+        let x1 = x_of(k + 1);
+        // unmet demand below
+        let d0 = y_of(unmet[k], false);
+        let d1 = y_of(unmet[k + 1], false);
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, d1), egui::pos2(x0, d0)],
+            egui::Color32::from_rgba_unmultiplied(255, 120, 80, 90),
+            egui::Stroke::NONE,
+        ));
+        // traded above
+        let t0 = y_of(trade[k], true);
+        let t1 = y_of(trade[k + 1], true);
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, t1), egui::pos2(x0, t0)],
+            egui::Color32::from_rgba_unmultiplied(80, 200, 120, 100),
+            egui::Stroke::NONE,
+        ));
+        // unused supply stacked on traded
+        let u0 = y_of(above[k], true);
+        let u1 = y_of(above[k + 1], true);
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, t0), egui::pos2(x1, t1), egui::pos2(x1, u1), egui::pos2(x0, u0)],
+            egui::Color32::from_rgba_unmultiplied(80, 160, 255, 90),
+            egui::Stroke::NONE,
+        ));
+    }
+    // lines
+    let trade_pts: Vec<egui::Pos2> = trade.iter().enumerate().map(|(k, v)| egui::pos2(x_of(k), y_of(*v, true))).collect();
+    let above_pts: Vec<egui::Pos2> = above.iter().enumerate().map(|(k, v)| egui::pos2(x_of(k), y_of(*v, true))).collect();
+    let unmet_pts: Vec<egui::Pos2> = unmet.iter().enumerate().map(|(k, v)| egui::pos2(x_of(k), y_of(*v, false))).collect();
+    if trade_pts.len() >= 2 {
+        painter.add(egui::Shape::line(trade_pts, egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 200, 120))));
+        painter.add(egui::Shape::line(above_pts, egui::Stroke::new(1.5, egui::Color32::from_rgb(80, 160, 255))));
+        painter.add(egui::Shape::line(unmet_pts, egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 120, 80))));
+    }
 
     // small color key in the corner
     let key = [
-        (egui::Color32::from_rgb(80, 160, 255), "Supply"),
         (egui::Color32::from_rgb(80, 200, 120), "Traded"),
-        (egui::Color32::from_rgb(255, 120, 80), "Demand"),
+        (egui::Color32::from_rgb(80, 160, 255), "Unused supply"),
+        (egui::Color32::from_rgb(255, 120, 80), "Unmet demand"),
     ];
     for (i, (color, label)) in key.iter().enumerate() {
         let y = rect.top() + 20.0 + i as f32 * 14.0;
-        let x = rect.right() - 70.0;
+        let x = rect.right() - 100.0;
         painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(10.0, 10.0)), 2.0, *color);
         painter.text(egui::pos2(x + 14.0, y + 5.0), egui::Align2::LEFT_CENTER, *label, egui::FontId::proportional(10.0), egui::Color32::WHITE);
     }
@@ -1402,7 +1439,7 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>) {
         if plot.contains(pointer) {
             let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
             let idx = idx.min(supply.len().saturating_sub(1));
-            let tip = format!("S {:.1}  T {:.1}  D {:.1}", supply[idx], trade[idx], demand[idx]);
+            let tip = format!("T {:.1}  +S {:.1}  -D {:.1}", trade[idx], unused[idx], unmet[idx]);
             painter.line_segment(
                 [egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())],
                 egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
