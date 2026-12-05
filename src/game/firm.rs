@@ -1359,7 +1359,15 @@ impl Firm {
             });
             // A profitable firm whose good buyers want more of plans past its
             // sales. Short output sells, so today's runs at market value count.
-            let pulled = short && (profitable || self.output_paid());
+            // But a falling price or thin unmet means the shortage is gone or
+            // already covered. Hold to demand in that case so the line does not
+            // keep climbing into buyers that are not there.
+            let price_trend = output_price_trend(process, market);
+            let unmet = self.unmet_trend.unwrap_or(0.0);
+            let per_run = self.realized_per_run(at, process, market);
+            let thin = unmet + 1e-9 < per_run * 0.5;
+            let falling = price_trend < -0.005;
+            let pulled = short && (profitable || self.output_paid()) && !thin && !falling;
             let demand = if pulled {
                 None
             } else {
