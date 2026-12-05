@@ -2532,7 +2532,15 @@ fn draw_sol_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) 
             let idx = idx.min(days.len().saturating_sub(1));
             let d = days[idx];
             painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
-            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("SOL {:.2}  Basic {:.0}%  Common {:.0}%  Luxury {:.0}%", d.sol, d.basic * 100.0, d.common * 100.0, d.luxury * 100.0), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            let lines = [
+                format!("SOL {:.2}", d.sol),
+                format!("Basic {:.0}%", d.basic * 100.0),
+                format!("Common {:.0}%", d.common * 100.0),
+                format!("Luxury {:.0}%", d.luxury * 100.0),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                painter.text(pointer + egui::vec2(8.0, -14.0 * (lines.len() - i) as f32), egui::Align2::LEFT_BOTTOM, line, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            }
         }
     }
 }
@@ -2636,7 +2644,15 @@ fn draw_pop_budget(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
             let idx = idx.min(days.len().saturating_sub(1));
             let d = days[idx];
             painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
-            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("In {:.2}  Sub {:.2}  Sav {:.2}  Exp {:.2}", d.income, d.subsistence_income, d.savings, d.expenses), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            let lines = [
+                format!("Income {:.2}", d.income),
+                format!("Subsistence {:.2}", d.subsistence_income),
+                format!("Savings {:.2}", d.savings),
+                format!("Expenses {:.2}", d.expenses),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                painter.text(pointer + egui::vec2(8.0, -14.0 * (lines.len() - i) as f32), egui::Align2::LEFT_BOTTOM, line, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            }
         }
     }
 }
@@ -2690,7 +2706,14 @@ fn draw_firm_budget(ui: &mut egui::Ui, hist: &VecDeque<FirmDay>, size: egui::Vec
             let idx = idx.min(days.len().saturating_sub(1));
             let d = days[idx];
             painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
-            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("In {:.2}  Sav {:.2}  Exp {:.2}", d.income, d.savings, d.expenses), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            let lines = [
+                format!("Income {:.2}", d.income),
+                format!("Savings {:.2}", d.savings),
+                format!("Expenses {:.2}", d.expenses),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                painter.text(pointer + egui::vec2(8.0, -14.0 * (lines.len() - i) as f32), egui::Align2::LEFT_BOTTOM, line, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            }
         }
     }
 }
