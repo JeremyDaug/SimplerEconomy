@@ -787,11 +787,11 @@ impl Pop {
         let mut taken: Vec<Vec<f64>> = Vec::with_capacity(count);
         let mut plans = Vec::with_capacity(count);
         for index in 0..count {
-            let desire = &self.desires[tier][index];
-            taken.push(vec![0.0; desire.target.len()]);
+            taken.push(vec![0.0; self.desires[tier][index].target.len()]);
             if fill == DesireFill::Take {
                 self.desires[tier][index].last_fill.clear();
             }
+            let desire = &self.desires[tier][index];
             // A good the market beats on price is offered, not kept.
             let dear = match (fill, market) {
                 (DesireFill::Reserve, Some(market)) => dear_targets(desire, factuals, market),
