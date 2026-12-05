@@ -454,10 +454,46 @@ impl Visualizer {
             dying: None,
             firm,
         });
+        self.seed_actor(child);
         if let Some(p) = self.entities.get_mut(&parent) {
             p.vel += egui::vec2(-40.0, 0.0);
         }
         self.anims.push(Anim { kind: AnimKind::Birth { parent, child }, life: 1.4 });
+    }
+
+    fn seed_actor(&mut self, key: ActorKey) {
+        let day = self.state.turn;
+        match key {
+            ActorKey::Pop(id) => {
+                if self.pop_history.contains_key(&id) { return; }
+                let Some(pop) = self.state.actors.pops.get(&id) else { return; };
+                self.pop_history.entry(id).or_default().push_back(PopDay {
+                    day,
+                    income: 0.0,
+                    expenses: 0.0,
+                    savings: savings_value(&self.state, pop),
+                    size: pop.demographics.household.count,
+                    growth: 0.0,
+                    migration: 0.0,
+                    subsistence_pct: pop.subsistence_rate,
+                    subsistence_income: 0.0,
+                    craft_pct: 0.0,
+                    labor_pct: 0.0,
+                });
+            }
+            ActorKey::Firm(id) => {
+                if self.firm_history.contains_key(&id) { return; }
+                let Some(firm) = self.state.actors.firms.get(&id) else { return; };
+                self.firm_history.entry(id).or_default().push_back(FirmDay {
+                    day,
+                    income: 0.0,
+                    expenses: 0.0,
+                    savings: firm_wealth(&self.state, firm),
+                    reserve_rate: firm.last_reserve_rate,
+                    profits: 0.0,
+                });
+            }
+        }
     }
 
     fn mark_dying(&mut self, key: ActorKey) {
@@ -1817,6 +1853,7 @@ impl eframe::App for Visualizer {
                         // don't open a second window for the same actor
                         if !self.popup_open_for(key) {
                             self.popups.push(Popup::Actor(key.id(), key.is_firm()));
+                            self.selected_actor = Some((key.id(), key.is_firm()));
                         }
                     }
                 }
@@ -1901,7 +1938,7 @@ impl eframe::App for Visualizer {
             };
             let mut open = true;
             egui::Window::new(title)
-                .id(egui::Id::unique(("popup", idx)))
+                .id(egui::Id::unique(("popup", title.clone())))
                 .open(&mut open)
                 .show(&ctx, |ui| {
                     match popup {
@@ -2030,15 +2067,24 @@ fn firm_wealth(state: &PlayState, firm: &Firm) -> f64 {
 }
 
 fn show_pop_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
-    let Some(pop) = state.actors.pops.get(&id) else { return; };
+    let Some(pop) = state.actors.pops.get(&id) else {
+        ui.label("This pop is no longer in the market.");
+        return;
+    };
     ui.label(format!("Households: {:.2}", pop.demographics.household.count));
     ui.label(format!("SOL: {:.2}", pop.recorded_living().unwrap_or(0.0)));
     ui.label(format!("Savings value: {:.2}", savings_value(state, pop)));
     ui.label(format!("Subsistence rate: {:.2}", pop.subsistence_rate));
+    let (craft, labor) = job_names(state, id);
+    ui.label(format!("Craft: {}", craft));
+    ui.label(format!("Labor: {}", labor));
 }
 
 fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
-    let Some(firm) = state.actors.firms.get(&id) else { return; };
+    let Some(firm) = state.actors.firms.get(&id) else {
+        ui.label("This firm is no longer in the market.");
+        return;
+    };
     ui.label(format!("Name: {}", firm.name));
     ui.label(format!("Wealth: {:.2}", firm_wealth(state, firm)));
     ui.label(format!("Today sold: {:.2}", firm.budget.sold_value));
