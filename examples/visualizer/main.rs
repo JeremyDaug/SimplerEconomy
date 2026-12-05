@@ -748,7 +748,7 @@ impl Visualizer {
         let mut click = None;
         egui::ScrollArea::vertical().id_salt("pop_table").max_height(280.0).show(ui, |ui| {
             egui::Grid::new("pop_grid").striped(true).min_col_width(90.0).show(ui, |ui| {
-                for (i, h) in ["Pop", "Status", "Income", "Expenses", "Savings", "Size", "Growth", "Migr.", "Sub %", "Sub Inc", ""].iter().enumerate() {
+                for (i, h) in ["Pop", "Status", "Craft", "Labor", "Income", "Expenses", "Savings", "Size", "Growth", "Migr.", "Sub %", "Sub Inc", ""].iter().enumerate() {
                     if *h == "" {
                         ui.label("");
                         continue;
@@ -770,6 +770,9 @@ impl Visualizer {
                         self.hidden_pops.insert(*id);
                     }
                     ui.label(if alive { "alive" } else { "dead" });
+                    let (craft, labor) = job_names(&self.state, *id);
+                    ui.label(craft);
+                    ui.label(labor);
                     ui.label(format!("{:.4}", income));
                     ui.label(format!("{:.4}", expenses));
                     ui.label(format!("{:.4}", savings));
@@ -2616,6 +2619,26 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) 
         swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Unmet demand");
     });
 }
+fn job_names(state: &PlayState, id: usize) -> (String, String) {
+    let Some(pop) = state.actors.pops.get(&id) else {
+        return ("—".into(), "—".into());
+    };
+    let mut craft = "—".to_string();
+    let mut labor = "—".to_string();
+    for line in &pop.job.lines {
+        if line.process == 0 && line.completed == 0.0 && line.target.is_none() {
+            continue;
+        }
+        let Some(proc) = state.factuals.get_process(line.process) else { continue; };
+        if proc.is_labor() && labor == "—" {
+            labor = proc.name.clone();
+        } else if proc.is_craft() && craft == "—" {
+            craft = proc.name.clone();
+        }
+    }
+    (craft, labor)
+}
+
 fn good_name(state: &PlayState, id: usize) -> String {
     if id == usize::MAX {
         "Subsistence Wage".to_string()
