@@ -2471,6 +2471,22 @@ impl Pop {
         if self.craft_held[index] && direction > 0 {
             direction = 0;
         }
+        // Do not grow a line into a falling price or thin unmet. A labor or
+        // craft that is already covered will otherwise climb toward its share
+        // of sought and overshoot, then cut, then climb again.
+        if direction > 0 {
+            if let Some(row) = output.and_then(|output| market.and_then(|market| market.goods.get(&output.good))) {
+                let unmet = (row.sought - row.offered).max(0.0);
+                let per_step = output.map_or(0.0, |output| {
+                    step_units(step, time_per, output.amount, self.made_per_time[index])
+                });
+                let thin = unmet + 1e-9 < per_step * 0.5;
+                let falling = row.price_trend < -0.005;
+                if thin || falling {
+                    direction = 0;
+                }
+            }
+        }
         let units_per_step = output.map_or(0.0, |output| {
             step_units(step, time_per, output.amount, self.made_per_time[index])
         });
