@@ -419,8 +419,16 @@ impl Visualizer {
         let day = self.state.turn;
         for ev in &grouped {
             match ev {
-                SimEvent::Split { parent, child } => self.spawn_from(ActorKey::Pop(*parent), ActorKey::Pop(*child), false),
-                SimEvent::FoundFirm { pop, firm } => self.spawn_from(ActorKey::Pop(*pop), ActorKey::Firm(*firm), true),
+                SimEvent::Split { parent, child } => {
+                    if self.state.actors.pops.contains_key(child) {
+                        self.spawn_from(ActorKey::Pop(*parent), ActorKey::Pop(*child), false);
+                    }
+                }
+                SimEvent::FoundFirm { pop, firm } => {
+                    if self.state.actors.firms.contains_key(firm) {
+                        self.spawn_from(ActorKey::Pop(*pop), ActorKey::Firm(*firm), true);
+                    }
+                }
                 SimEvent::DiePop { id } => self.mark_dying(ActorKey::Pop(*id)),
                 SimEvent::DieFirm { id } => self.mark_dying(ActorKey::Firm(*id)),
                 _ => {}
@@ -438,6 +446,34 @@ impl Visualizer {
         for id in dead_firms {
             self.mark_dying(ActorKey::Firm(id));
         }
+        self.sync_entities();
+    }
+
+    fn sync_entities(&mut self) {
+        let pop_ids: Vec<usize> = self.state.actors.pops.keys().copied().collect();
+        for id in pop_ids {
+            let key = ActorKey::Pop(id);
+            if !self.entities.contains_key(&key) {
+                self.spawn_from(ActorKey::Pop(id), key, false);
+            }
+        }
+        let firm_ids: Vec<usize> = self.state.actors.firms.iter()
+            .filter(|(_, f)| !f.dead)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in firm_ids {
+            let key = ActorKey::Firm(id);
+            if !self.entities.contains_key(&key) {
+                self.spawn_from(ActorKey::Pop(id), key, true);
+            }
+        }
+        self.entities.retain(|key, ent| {
+            if ent.dying.is_some() { return true; }
+            match key {
+                ActorKey::Pop(id) => self.state.actors.pops.contains_key(id),
+                ActorKey::Firm(id) => self.state.actors.firms.get(id).is_some_and(|f| !f.dead),
+            }
+        });
     }
 
     fn spawn_from(&mut self, parent: ActorKey, child: ActorKey, firm: bool) {
