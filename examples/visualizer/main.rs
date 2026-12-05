@@ -292,6 +292,8 @@ struct Visualizer {
     selected_good: Option<usize>,
     /// Goods window rendered in its own OS window.
     goods_detached: bool,
+    /// Section titles floated into their own windows.
+    floated: HashSet<String>,
     /// Table sort column.
     sort_col: SortCol,
     /// True = ascending.
@@ -417,6 +419,7 @@ impl Visualizer {
             hidden_firms: HashSet::new(),
             selected_good: None,
             goods_detached: false,
+            floated: HashSet::new(),
             sort_col: SortCol::Name,
             sort_asc: true,
             chart_scale: 1.0,
@@ -862,14 +865,19 @@ impl Visualizer {
 
     fn section_open(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
         let open = !self.collapsed.contains(title);
+        let floated = self.floated.contains(title);
         ui.horizontal(|ui| {
             if ui.small_button(if open { "−" } else { "+" }).clicked() {
                 if open { self.collapsed.insert(title.to_string()); }
                 else { self.collapsed.remove(title); }
             }
+            if ui.small_button(if floated { "dock" } else { "pop" }).clicked() {
+                if floated { self.floated.remove(title); }
+                else { self.floated.insert(title.to_string()); }
+            }
             ui.strong(title);
         });
-        open
+        open && !floated
     }
 
     fn refresh_ownership(&mut self) {
@@ -1246,6 +1254,68 @@ impl Visualizer {
         }
     }
 
+    fn show_floated(&mut self, ctx: &egui::Context) {
+        let titles: Vec<String> = self.floated.iter().cloned().collect();
+        let mut dock = Vec::new();
+        for title in titles {
+            let mut open = true;
+            egui::Window::new(&title)
+                .open(&mut open)
+                .default_width(700.0)
+                .default_height(420.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().id_salt(format!("float_{}", title)).show(ui, |ui| {
+                        self.render_floated(ui, &title);
+                    });
+                });
+            if !open {
+                dock.push(title);
+            }
+        }
+        for title in dock {
+            self.floated.remove(&title);
+        }
+    }
+
+    fn render_floated(&mut self, ui: &mut egui::Ui, title: &str) {
+        let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
+        match title {
+            "All visible goods" => {
+                ui.horizontal(|ui| {
+                    self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
+                    self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
+                });
+                ui.horizontal(|ui| {
+                    self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
+                    self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                });
+            }
+            "Market totals (AMV)" => {
+                let agg = self.agg_history.clone();
+                ui.horizontal(|ui| {
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_offers, |d| d.firm_offers, false);
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_demand, |d| d.firm_demand, false);
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_buys, |d| d.firm_buys, false);
+                });
+                ui.horizontal(|ui| {
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_sells, |d| d.firm_sells, false);
+                    draw_double_agg(ui, &agg, size, |d| d.pop_produced, |d| d.firm_produced, |d| d.pop_consumed, |d| d.firm_consumed);
+                });
+            }
+            other if other.ends_with("— detail") => {
+                if let Some(id) = self.selected_good {
+                    if let Some(hist) = self.history.get(&id).cloned() {
+                        ui.horizontal(|ui| {
+                            draw_single(ui, "Price", &hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
+                            draw_exchange(ui, &hist, size);
+                        });
+                    }
+                }
+            }
+            _ => { ui.label(title); }
+        }
+    }
+
     fn show_goods_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_goods;
         egui::Window::new("Goods History")
@@ -1259,6 +1329,7 @@ impl Visualizer {
     }
 
     fn goods_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
+        egui::ScrollArea::vertical().id_salt("goods_body").auto_shrink([false, false]).show(ui, |ui| {
 
                 ui.horizontal(|ui| {
                     ui.label("Search");
@@ -1506,6 +1577,7 @@ impl Visualizer {
                 }
                 ui.separator();
                 ui.label("Left-click a name to select it. Right-click to hide it. Show all brings them back.");
+        });
     }
 }
 
@@ -2125,6 +2197,7 @@ impl eframe::App for Visualizer {
         } else if self.show_goods {
             self.show_goods_window(&ctx);
         }
+        self.show_floated(&ctx);
 
         if self.action_mode {
             self.show_action_book(&ctx);
