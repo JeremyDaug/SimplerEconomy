@@ -60,6 +60,11 @@ impl Actor {
     pub fn load_from_toml(text: &str) -> Result<Self, ActorLoadError> {
         toml::from_str(text).map_err(ActorLoadError::Toml)
     }
+
+    /// Whether this actor is a firm.
+    pub fn is_firm(&self) -> bool {
+        matches!(self, Actor::Firm(_))
+    }
 }
 
 #[cfg(test)]

@@ -126,6 +126,14 @@ struct GoodDay {
     supply: f64,
     demand: f64,
     trade: f64,
+    /// Supply posted by pops.
+    pop_supply: f64,
+    /// Supply posted by firms.
+    firm_supply: f64,
+    /// Demand bid by pops.
+    pop_demand: f64,
+    /// Demand bid by firms.
+    firm_demand: f64,
 }
 
 /// How the goods table is sorted.
@@ -733,6 +741,10 @@ impl Visualizer {
             supply: sub_hours,
             demand: 0.0,
             trade: sub_value,
+            pop_supply: sub_hours,
+            firm_supply: 0.0,
+            pop_demand: 0.0,
+            firm_demand: 0.0,
         };
         let hist = self.history.entry(sub_id).or_default();
         hist.push_back(sub_rec);
@@ -779,6 +791,10 @@ impl Visualizer {
                 supply: row.map(|r| r.offered).unwrap_or(0.0),
                 demand: row.map(|r| r.sought).unwrap_or(0.0),
                 trade: row.map(|r| r.volume).unwrap_or(0.0),
+                pop_supply: row.map(|r| r.pop_offered).unwrap_or(0.0),
+                firm_supply: row.map(|r| r.firm_offered).unwrap_or(0.0),
+                pop_demand: row.map(|r| r.pop_sought).unwrap_or(0.0),
+                firm_demand: row.map(|r| r.firm_sought).unwrap_or(0.0),
             };
             let hist = self.history.entry(id).or_default();
             hist.push_back(rec);
@@ -1260,6 +1276,10 @@ impl Visualizer {
                         ui.horizontal(|ui| {
                             draw_single(ui, "Price", hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
                             draw_exchange(ui, hist, size);
+                        });
+                        ui.horizontal(|ui| {
+                            draw_stacked(ui, "Supply by actor", hist, size, |d| d.pop_supply, |d| d.firm_supply);
+                            draw_stacked(ui, "Demand by actor", hist, size, |d| d.pop_demand, |d| d.firm_demand);
                         });
                         ui.separator();
                     }
@@ -3015,6 +3035,74 @@ fn draw_single(
                 egui::Color32::WHITE,
             );
         }
+    }
+}
+
+fn draw_stacked(
+    ui: &mut egui::Ui,
+    title: &str,
+    hist: &VecDeque<GoodDay>,
+    size: egui::Vec2,
+    pop: impl Fn(&GoodDay) -> f64,
+    firm: impl Fn(&GoodDay) -> f64,
+) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    painter.text(rect.right_top() + egui::vec2(-6.0, 4.0), egui::Align2::RIGHT_TOP, "pop", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 140, 255));
+    painter.text(rect.right_top() + egui::vec2(-32.0, 4.0), egui::Align2::RIGHT_TOP, "firm", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 200, 120));
+    if hist.is_empty() {
+        return;
+    }
+    let pops: Vec<f64> = hist.iter().map(|d| pop(d)).collect();
+    let firms: Vec<f64> = hist.iter().map(|d| firm(d)).collect();
+    let totals: Vec<f64> = pops.iter().zip(firms.iter()).map(|(p, f)| p + f).collect();
+    let max_v = totals.iter().copied().fold(0.01, f64::max);
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(36.0, 22.0),
+        rect.right_bottom() - egui::vec2(8.0, 18.0),
+    );
+    for step in 0..=3 {
+        let t = step as f32 / 3.0;
+        let y = plot.bottom() - t * plot.height();
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
+        );
+        painter.text(
+            egui::pos2(plot.left() - 4.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.1}", max_v * t as f64),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
+    let n = hist.len().max(2) as f32;
+    let x_of = |k: usize| plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+    let y_of = |v: f64| plot.bottom() - (v as f32 / max_v as f32) * plot.height();
+    let pop_color = egui::Color32::from_rgba_unmultiplied(80, 140, 255, 180);
+    let firm_color = egui::Color32::from_rgba_unmultiplied(80, 200, 120, 180);
+    for k in 0..totals.len().saturating_sub(1) {
+        let x0 = x_of(k);
+        let x1 = x_of(k + 1);
+        // pops on the bottom
+        let p0 = y_of(pops[k]);
+        let p1 = y_of(pops[k + 1]);
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, plot.bottom()), egui::pos2(x1, plot.bottom()), egui::pos2(x1, p1), egui::pos2(x0, p0)],
+            pop_color,
+            egui::Stroke::NONE,
+        ));
+        // firms stacked on top of pops
+        let f0 = y_of(pops[k] + firms[k]);
+        let f1 = y_of(pops[k + 1] + firms[k + 1]);
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, p0), egui::pos2(x1, p1), egui::pos2(x1, f1), egui::pos2(x0, f0)],
+            firm_color,
+            egui::Stroke::NONE,
+        ));
     }
 }
 
