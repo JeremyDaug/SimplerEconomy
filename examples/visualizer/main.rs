@@ -1639,6 +1639,13 @@ impl eframe::App for Visualizer {
             }
 
             // Draw actors
+            let mut acting: std::collections::HashSet<ActorKey> = std::collections::HashSet::new();
+            for anim in &self.anims {
+                match anim.kind {
+                    AnimKind::Tug { a, b, .. } => { acting.insert(a); acting.insert(b); }
+                    AnimKind::Birth { parent, child } => { acting.insert(parent); acting.insert(child); }
+                }
+            }
             for (key, ent) in &self.entities {
                 let screen = ent.pos * self.zoom + self.camera;
                 let is_firm = key.is_firm();
@@ -1651,7 +1658,9 @@ impl eframe::App for Visualizer {
                     egui::Color32::from_rgb(50, 160, 80)
                 };
                 let frozen = !is_firm && self.popup_open_for(*key);
-                let stroke = if frozen {
+                let stroke = if acting.contains(key) {
+                    egui::Stroke::new(3.0, egui::Color32::from_rgb(255, 220, 60))
+                } else if frozen {
                     egui::Stroke::new(2.5, egui::Color32::WHITE)
                 } else {
                     egui::Stroke::new(1.5, egui::Color32::from_gray(30))
