@@ -2166,8 +2166,16 @@ fn show_pop_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
         let tier_name = match tier { 0 => "basic", 1 => "common", 2 => "luxury", _ => "other" };
         for desire in tier_desires {
             let name = desire_name(state, desire);
-            let pct = if desire.amount > 0.0 { (desire.satisfaction / desire.amount * 100.0).min(999.0) } else { 0.0 };
-            ui.label(format!("{}  {}   {:.0}% of {:.1}", tier_name, name, pct, desire.amount));
+            let filled: f64 = desire.last_fill.iter().map(|(good, units)| {
+                let eff = desire.target.iter().find(|t| t.good == *good).map(|t| t.efficiency).unwrap_or(1.0);
+                units * eff
+            }).sum();
+            let pct = if desire.amount > 0.0 { (filled / desire.amount * 100.0).min(999.0) } else { 0.0 };
+            if pct > 0.5 {
+                ui.label(format!("{}  {}   {:.0}% of {:.1}", tier_name, name, pct, desire.amount));
+            } else {
+                ui.label(format!("{}  {}   {:.1}", tier_name, name, desire.amount));
+            }
             let total: f64 = desire.last_fill.iter().map(|(_, u)| *u).sum();
             if total > 0.0 {
                 for (good, units) in &desire.last_fill {
