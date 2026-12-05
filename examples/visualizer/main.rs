@@ -2500,28 +2500,28 @@ fn draw_sol_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) 
     chart_guides(&painter, plot, 0.0, 3.0, &days);
     let n = hist.len() as f32;
     let days: Vec<_> = hist.iter().collect();
-    let bands = [
-        (egui::Color32::from_rgb(70, 140, 220), |d: &PopDay| d.basic),
-        (egui::Color32::from_rgb(80, 180, 90), |d: &PopDay| d.common),
-        (egui::Color32::from_rgb(210, 170, 60), |d: &PopDay| d.luxury),
+    let colors = [
+        egui::Color32::from_rgb(70, 140, 220),
+        egui::Color32::from_rgb(80, 180, 90),
+        egui::Color32::from_rgb(210, 170, 60),
     ];
     for k in 0..days.len().saturating_sub(1) {
         let x0 = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
         let x1 = plot.left() + ((k + 1) as f32 / (n - 1.0)) * plot.width();
+        let a = [days[k].basic, days[k].common, days[k].luxury];
+        let b = [days[k + 1].basic, days[k + 1].common, days[k + 1].luxury];
         let mut base0 = 0.0;
         let mut base1 = 0.0;
-        for (color, get) in &bands {
-            let a = get(days[k]);
-            let b = get(days[k + 1]);
+        for i in 0..3 {
             let y0a = plot.bottom() - (base0 as f32 / 3.0) * plot.height();
             let y1a = plot.bottom() - (base1 as f32 / 3.0) * plot.height();
-            base0 += a;
-            base1 += b;
+            base0 += a[i];
+            base1 += b[i];
             let y0b = plot.bottom() - (base0 as f32 / 3.0) * plot.height();
             let y1b = plot.bottom() - (base1 as f32 / 3.0) * plot.height();
             painter.add(egui::Shape::convex_polygon(
                 vec![egui::pos2(x0, y0a), egui::pos2(x1, y1a), egui::pos2(x1, y1b), egui::pos2(x0, y0b)],
-                *color,
+                colors[i],
                 egui::Stroke::NONE,
             ));
         }
