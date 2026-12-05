@@ -774,14 +774,14 @@ impl Visualizer {
             .show(ctx, |ui| {
                 ui.label(format!("Turn {}   {} done   {} queued", current_turn, self.action_done.len(), pending));
                 ui.separator();
-                egui::ScrollArea::vertical().id_salt("action_book").stick_to_bottom(follow).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("action_book").show(ui, |ui| {
                     let mut last_day = None;
                     for (day, ev) in &self.action_done {
                         if last_day != Some(*day) {
                             ui.strong(format!("Day {}", day));
                             last_day = Some(*day);
                         }
-                        ui.label(event_label(ev));
+                        ui.label(event_label(&self.state, ev));
                     }
                     if !self.action_queue.is_empty() {
                         ui.separator();
@@ -792,8 +792,12 @@ impl Visualizer {
                                 ui.label(format!("Day {}", day));
                                 shown_day = Some(*day);
                             }
-                            let mark = if i == 0 { "> " } else { "  " };
-                            ui.label(format!("{}{}", mark, event_label(ev)));
+                            let active = i == 0;
+                            let mark = if active { "> " } else { "  " };
+                            let label = ui.label(format!("{}{}", mark, event_label(&self.state, ev)));
+                            if active && follow {
+                                label.scroll_to_me(Some(egui::Align::Center));
+                            }
                         }
                     }
                 });
@@ -2940,14 +2944,14 @@ fn job_names(state: &PlayState, id: usize) -> (String, String) {
     (craft, labor)
 }
 
-fn event_label(ev: &SimEvent) -> String {
+fn event_label(state: &PlayState, ev: &SimEvent) -> String {
     match ev {
-        SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, money, .. } => {
+        SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, good, money } => {
             let b = if *buyer_firm { format!("Firm {}", buyer) } else { format!("Pop {}", buyer) };
             let s = if *seller_firm { format!("Firm {}", seller) } else { format!("Pop {}", seller) };
-            format!("{} paid {:.2} to {}", b, money, s)
+            format!("{} bought {:.2} {} from {}", b, money, good_name(state, *good), s)
         }
-        SimEvent::Dividend { firm, pop, amount } => format!("Firm {} paid {:.2} to Pop {}", firm, amount, pop),
+        SimEvent::Dividend { firm, pop, amount } => format!("Firm {} dividend {:.2} to Pop {}", firm, amount, pop),
         SimEvent::Migration { from, to, households } => format!("{:.1} households  Pop {} → Pop {}", households, from, to),
         SimEvent::Split { parent, child } => format!("Pop {} split off Pop {}", parent, child),
         SimEvent::FoundFirm { pop, firm } => format!("Pop {} founded Firm {}", pop, firm),
