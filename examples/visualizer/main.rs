@@ -3471,11 +3471,16 @@ fn paint_stacks(
 }
 
 fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) {
+    ui.horizontal(|ui| {
+        ui.label("Market exchange");
+        ui.colored_label(egui::Color32::from_rgb(80, 160, 255), "unused");
+        ui.colored_label(egui::Color32::from_rgb(80, 200, 120), "traded");
+        ui.colored_label(egui::Color32::from_rgb(255, 120, 80), "unmet");
+    });
     let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
-    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Market exchange", egui::FontId::proportional(12.0), egui::Color32::WHITE);
     if hist.is_empty() {
         return;
     }
@@ -3586,20 +3591,8 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) 
             painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, tip, egui::FontId::proportional(11.0), egui::Color32::WHITE);
         }
     }
-    // legend below the chart, vertical, matching stack order
-    ui.vertical(|ui| {
-        let swatch = |ui: &mut egui::Ui, color: egui::Color32, label: &str| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 2.0, color);
-                ui.label(egui::RichText::new(label).size(10.0));
-            });
-        };
-        swatch(ui, egui::Color32::from_rgb(80, 160, 255), "Unused supply");
-        swatch(ui, egui::Color32::from_rgb(80, 200, 120), "Traded");
-        swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Unmet demand");
-    });
 }
+
 fn job_names(state: &PlayState, id: usize) -> (String, String) {
     let Some(pop) = state.actors.pops.get(&id) else {
         return ("—".into(), "—".into());
