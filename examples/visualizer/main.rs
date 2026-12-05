@@ -21,7 +21,7 @@ use simpler_economy::game::factuals::Factuals;
 use simpler_economy::game::firm::Firm;
 use simpler_economy::game::good::{GoodTag, TIME};
 use simpler_economy::game::ledger::CoinLedger;
-use simpler_economy::game::market::OwnershipSubject;
+use simpler_economy::game::market::{OwnershipSubject, SimEvent};
 use simpler_economy::game::pop::{market_price, Pop};
 use simpler_economy::playstate::PlayState;
 
@@ -102,6 +102,10 @@ struct Entity {
     dragging: bool,
     /// Which firm this pop owns, if any.
     owns: Option<usize>,
+    /// Death pop timer. None while alive.
+    dying: Option<f32>,
+    /// Firms accept a pulse then stop.
+    firm: bool,
 }
 
 /// Which popup is open.
@@ -176,6 +180,17 @@ struct LifeEvent {
     id: usize,
     kind: &'static str, // "founded" or "died"
     actor: &'static str, // "pop" or "firm"
+}
+
+/// A visual action playing out.
+struct Anim {
+    kind: AnimKind,
+    life: f32,
+}
+
+enum AnimKind {
+    Tug { a: ActorKey, b: ActorKey, money: bool },
+    Birth { parent: ActorKey, child: ActorKey },
 }
 
 struct Visualizer {
@@ -255,6 +270,12 @@ struct Visualizer {
     tag_hide: HashSet<String>,
     /// Pull pulse: origin and remaining strength.
     pulse: Option<(egui::Pos2, f32)>,
+    /// Action stepping instead of turn stepping.
+    action_mode: bool,
+    /// Animations still playing.
+    anims: Vec<Anim>,
+    /// Grouped events waiting in action mode.
+    action_queue: Vec<SimEvent>,
 }
 
 impl Visualizer {
@@ -279,6 +300,8 @@ impl Visualizer {
                     force_timer: 0.0,
                     dragging: false,
                     owns: None,
+                    dying: None,
+                    firm: true,
                 },
             );
         }
@@ -310,6 +333,8 @@ impl Visualizer {
                     force_timer: (i as f32 * 0.4) % 3.0,
                     dragging: false,
                     owns,
+                    dying: None,
+                    firm: false,
                 },
             );
         }
@@ -358,6 +383,9 @@ impl Visualizer {
             table_height: 220.0,
             tag_hide: HashSet::new(),
             pulse: None,
+            action_mode: false,
+            anims: Vec::new(),
+            action_queue: Vec::new(),
         };
         vis
     }
@@ -367,6 +395,96 @@ impl Visualizer {
         self.refresh_ownership();
         self.record_history();
         self.record_actors();
+        self.consume_events();
+    }
+
+    fn consume_events(&mut self) {
+        let events = std::mem::take(&mut *self.state.market.events.lock().unwrap());
+        // Group trades between the same pair this turn
+        let mut grouped: Vec<SimEvent> = Vec::new();
+        for ev in events {
+            if let SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, .. } = &ev {
+                let dup = grouped.iter().any(|g| matches!(g, SimEvent::Trade { buyer: b, seller: s, .. } if b == buyer && s == seller));
+                if dup { continue; }
+                let _ = (buyer_firm, seller_firm);
+            }
+            grouped.push(ev);
+        }
+        for ev in &grouped {
+            match ev {
+                SimEvent::Split { parent, child } => self.spawn_from(ActorKey::Pop(*parent), ActorKey::Pop(*child), false),
+                SimEvent::FoundFirm { pop, firm } => self.spawn_from(ActorKey::Pop(*pop), ActorKey::Firm(*firm), true),
+                SimEvent::DiePop { id } => self.mark_dying(ActorKey::Pop(*id)),
+                SimEvent::DieFirm { id } => self.mark_dying(ActorKey::Firm(*id)),
+                _ => {}
+            }
+        }
+        if self.action_mode {
+            self.action_queue.extend(grouped.into_iter().filter(|e| matches!(e, SimEvent::Trade { .. } | SimEvent::Migration { .. } | SimEvent::Dividend { .. })));
+        }
+        // firms that flipped dead
+        let dead_firms: Vec<usize> = self.state.actors.firms.iter().filter(|(_, f)| f.dead).map(|(id, _)| *id).collect();
+        for id in dead_firms {
+            self.mark_dying(ActorKey::Firm(id));
+        }
+    }
+
+    fn spawn_from(&mut self, parent: ActorKey, child: ActorKey, firm: bool) {
+        let origin = self.entities.get(&parent).map(|e| e.pos).unwrap_or(egui::pos2(400.0, 300.0));
+        self.entities.entry(child).or_insert(Entity {
+            pos: origin,
+            angle: 0.0,
+            radius: if firm { 0.0 } else { 30.0 },
+            vel: egui::vec2(40.0, 0.0),
+            force: egui::Vec2::ZERO,
+            force_timer: 2.0,
+            dragging: false,
+            owns: None,
+            dying: None,
+            firm,
+        });
+        if let Some(p) = self.entities.get_mut(&parent) {
+            p.vel += egui::vec2(-30.0, 0.0);
+        }
+        self.anims.push(Anim { kind: AnimKind::Birth { parent, child }, life: 0.8 });
+    }
+
+    fn mark_dying(&mut self, key: ActorKey) {
+        if let Some(ent) = self.entities.get_mut(&key) {
+            if ent.dying.is_none() {
+                ent.dying = Some(0.6);
+            }
+        }
+    }
+
+    fn step_action(&mut self) {
+        if let Some(ev) = self.action_queue.first().cloned() {
+            self.action_queue.remove(0);
+            match ev {
+                SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, .. } => {
+                    let a = if buyer_firm { ActorKey::Firm(buyer) } else { ActorKey::Pop(buyer) };
+                    let b = if seller_firm { ActorKey::Firm(seller) } else { ActorKey::Pop(seller) };
+                    self.tug(a, b, true);
+                }
+                SimEvent::Dividend { firm, pop, .. } => self.tug(ActorKey::Firm(firm), ActorKey::Pop(pop), true),
+                SimEvent::Migration { from, to, .. } => self.tug(ActorKey::Pop(from), ActorKey::Pop(to), false),
+                _ => {}
+            }
+        }
+    }
+
+    fn tug(&mut self, a: ActorKey, b: ActorKey, money: bool) {
+        if let (Some(ea), Some(eb)) = (self.entities.get(&a), self.entities.get(&b)) {
+            let _ = (ea.pos, eb.pos);
+        }
+        if let Some(ea) = self.entities.get_mut(&a) {
+            ea.vel += egui::vec2(20.0, 0.0); // sender right
+        }
+        if let Some(eb) = self.entities.get_mut(&b) {
+            eb.vel += egui::vec2(-20.0, 0.0); // receiver left
+            if eb.firm { eb.vel *= 0.3; }
+        }
+        self.anims.push(Anim { kind: AnimKind::Tug { a, b, money }, life: 0.7 });
     }
 
     fn record_actors(&mut self) {
@@ -1140,6 +1258,12 @@ impl eframe::App for Visualizer {
                 if ui.button("Goods").clicked() {
                     self.show_goods = !self.show_goods;
                 }
+                if ui.selectable_label(self.action_mode, "Action step").clicked() {
+                    self.action_mode = !self.action_mode;
+                }
+                if self.action_mode && ui.button("Next action").clicked() {
+                    self.step_action();
+                }
                 if ui.button("Actors").clicked() {
                     self.show_actors = !self.show_actors;
                 }
@@ -1223,6 +1347,10 @@ impl eframe::App for Visualizer {
             );
 
             for (key, ent) in self.entities.iter_mut() {
+                if let Some(life) = ent.dying.as_mut() {
+                    *life -= dt;
+                    continue;
+                }
                 if key.is_firm() || ent.dragging || frozen.contains(key) {
                     continue;
                 }
@@ -1291,7 +1419,15 @@ impl eframe::App for Visualizer {
                 // lighter damping so throws coast instead of dying immediately
                 ent.vel *= 0.985;
                 ent.pos += ent.vel * dt;
+                if ent.firm {
+                    ent.vel *= 0.8;
+                }
             }
+            self.entities.retain(|_, e| e.dying.map(|l| l > 0.0).unwrap_or(true));
+            for anim in &mut self.anims {
+                anim.life -= dt;
+            }
+            self.anims.retain(|a| a.life > 0.0);
             // decay the pulse
             if let Some((_, strength)) = &mut self.pulse {
                 *strength *= 0.9;
@@ -1360,6 +1496,21 @@ impl eframe::App for Visualizer {
             }
 
             // Draw owner lines first (under the shapes)
+            for anim in &self.anims {
+                if let AnimKind::Tug { a, b, money } = anim.kind {
+                    let (Some(ea), Some(eb)) = (self.entities.get(&a), self.entities.get(&b)) else { continue; };
+                    let pa = ea.pos * self.zoom + self.camera;
+                    let pb = eb.pos * self.zoom + self.camera;
+                    let selected = self.selected_actor.map(|(id, firm)| if firm { ActorKey::Firm(id) } else { ActorKey::Pop(id) });
+                    let color = match selected {
+                        Some(s) if s == b => egui::Color32::from_rgb(80, 200, 120),
+                        Some(s) if s == a => egui::Color32::from_rgb(220, 80, 80),
+                        _ => egui::Color32::from_gray(160),
+                    };
+                    painter.arrow(pa, pb - pa, egui::Stroke::new(2.0, color));
+                    let _ = money;
+                }
+            }
             for (key, ent) in &self.entities {
                 if let ActorKey::Pop(pop_id) = *key {
                     if let Some(fid) = ent.owns {

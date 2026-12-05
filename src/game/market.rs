@@ -104,6 +104,18 @@ pub struct PopRemoval {
 }
 
 /// The market. Member ids point at actors. Goods hold the day's ledger.
+/// One action between actors, recorded for the visualizer.
+#[derive(Debug, Clone)]
+pub enum SimEvent {
+    Trade { buyer: usize, buyer_firm: bool, seller: usize, seller_firm: bool, good: usize, money: f64 },
+    Dividend { firm: usize, pop: usize, amount: f64 },
+    Migration { from: usize, to: usize, households: f64 },
+    Split { parent: usize, child: usize },
+    FoundFirm { pop: usize, firm: usize },
+    DiePop { id: usize },
+    DieFirm { id: usize },
+}
+
 #[derive(Debug, Clone)]
 pub struct Market {
     /// Unique id.
@@ -131,6 +143,8 @@ pub struct Market {
     pop_removals: Vec<PopRemoval>,
     /// Rights in special goods. Empty means none are issued.
     ownership: Vec<OwnershipRight>,
+    /// Actions this day, for the visualizer. Cleared by the reader.
+    pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
     /// Labor splits here, oldest first.
@@ -234,6 +248,7 @@ impl Market {
             currencies: Vec::new(),
             pop_removals: Vec::new(),
             ownership: Vec::new(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             foundings: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),
@@ -641,6 +656,9 @@ impl Market {
                 );
                 firms[firm_at].budget.wage += wage;
                 pops[pop_at].records.owner_pay += wage;
+                if wage > 0.0 {
+                    self.events.lock().unwrap().push(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
+                }
                 let dividend = pay_tender(
                     &mut firms[firm_at],
                     &mut pops[pop_at],

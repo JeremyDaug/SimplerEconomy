@@ -3713,6 +3713,15 @@ fn pay_from_firm(
         raise_offer(ctx.offers, seller, coin.currency, coin.units);
         ctx.book.note_raised(coin.currency, coin.units);
         ctx.book.note_paid(coin.currency, coin.units);
+        let seller_id = match seller { Actor::Pop(id) | Actor::Firm(id) => id, _ => 0 };
+        ctx.market.events.lock().unwrap().push(crate::game::market::SimEvent::Trade {
+            buyer: firm.id,
+            buyer_firm: true,
+            seller: seller_id,
+            seller_firm: matches!(seller, Actor::Firm(_)),
+            good: coin.currency,
+            money: coin.units,
+        });
     }
 }
 
@@ -5315,6 +5324,15 @@ fn pay_coins(
         raise_offer(ctx.offers, seller, coin.currency, coin.units);
         ctx.book.note_raised(coin.currency, coin.units);
         ctx.book.note_paid(coin.currency, coin.units);
+        let seller_id = match seller { Actor::Pop(id) | Actor::Firm(id) => id, _ => 0 };
+        ctx.market.events.lock().unwrap().push(crate::game::market::SimEvent::Trade {
+            buyer: pops[buyer_at].id,
+            buyer_firm: false,
+            seller: seller_id,
+            seller_firm: matches!(seller, Actor::Firm(_)),
+            good: coin.currency,
+            money: coin.units,
+        });
     }
 }
 

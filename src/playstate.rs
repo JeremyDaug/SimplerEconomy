@@ -356,6 +356,7 @@ impl PlayState {
             .map(|pop| pop.id)
             .collect();
         dying.sort_unstable();
+        let dying_ids = dying.clone();
         for id in dying {
             match merge_target(pops, &self.market, id) {
                 Some(target) => {
@@ -384,6 +385,10 @@ impl PlayState {
         }
         self.market.prune_under_one(pops);
         pops.retain(|_, pop| pop.demographics.household.count >= 1.0);
+        let died: Vec<usize> = dying_ids.iter().copied().filter(|id| !self.actors.pops.contains_key(id)).collect();
+        for id in died {
+            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::DiePop { id });
+        }
     }
 
     /// # Decay
@@ -682,6 +687,7 @@ impl PlayState {
             }
             into.rescale();
         }
+        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Migration { from: src, to: dest, households });
     }
 
     fn found_firm(&mut self) {
@@ -884,6 +890,10 @@ impl PlayState {
         let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
         payer.pay_out(principal, capital);
         let owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies, &[]));
+        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
+        if owner.is_some() {
+            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: pop_id });
+        }
         let name = self.factuals.goods.get(&good).map_or("good", |row| row.name.as_str());
         let mut firm = Firm::new(firm_id, format!("{name} works"));
         firm.property
@@ -1000,6 +1010,7 @@ impl PlayState {
                 full.insert(process);
             }
             let mut worker = pop.split_off(new_id, households, &currencies, &skills);
+            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: id, child: new_id });
             let named = &self.factuals.processes[&process];
             let step = self.factuals.config.pop.plan_step_share * worker.time_grant(&self.factuals);
             let time_per = named.required_time();
