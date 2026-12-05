@@ -276,8 +276,10 @@ struct Visualizer {
     action_mode: bool,
     /// Animations still playing.
     anims: Vec<Anim>,
-    /// Grouped events waiting in action mode.
-    action_queue: Vec<SimEvent>,
+    /// Grouped events waiting in action mode. (turn, event)
+    action_queue: Vec<(u64, SimEvent)>,
+    /// Actions already played, newest last. Kept for about 10 turns.
+    action_done: Vec<(u64, SimEvent)>,
 }
 
 impl Visualizer {
@@ -389,6 +391,7 @@ impl Visualizer {
             action_mode: false,
             anims: Vec::new(),
             action_queue: Vec::new(),
+            action_done: Vec::new(),
         };
         vis
     }
@@ -413,6 +416,7 @@ impl Visualizer {
             }
             grouped.push(ev);
         }
+        let day = self.state.turn;
         for ev in &grouped {
             match ev {
                 SimEvent::Split { parent, child } => self.spawn_from(ActorKey::Pop(*parent), ActorKey::Pop(*child), false),
@@ -421,10 +425,14 @@ impl Visualizer {
                 SimEvent::DieFirm { id } => self.mark_dying(ActorKey::Firm(*id)),
                 _ => {}
             }
+            if matches!(ev, SimEvent::Split { .. } | SimEvent::FoundFirm { .. } | SimEvent::DiePop { .. } | SimEvent::DieFirm { .. }) {
+                self.action_done.push((day, ev.clone()));
+            }
         }
         if self.action_mode {
-            self.action_queue.extend(grouped.into_iter().filter(|e| matches!(e, SimEvent::Trade { .. } | SimEvent::Migration { .. } | SimEvent::Dividend { .. })));
+            self.action_queue.extend(grouped.into_iter().filter(|e| matches!(e, SimEvent::Trade { .. } | SimEvent::Migration { .. } | SimEvent::Dividend { .. })).map(|e| (day, e)));
         }
+        self.trim_done();
         // firms that flipped dead
         let dead_firms: Vec<usize> = self.state.actors.firms.iter().filter(|(_, f)| f.dead).map(|(id, _)| *id).collect();
         for id in dead_firms {
@@ -467,19 +475,26 @@ impl Visualizer {
         self.step_action();
     }
 
+    fn trim_done(&mut self) {
+        let cutoff = self.state.turn.saturating_sub(10);
+        self.action_done.retain(|(day, _)| *day >= cutoff);
+    }
+
     fn step_action(&mut self) {
-        if let Some(ev) = self.action_queue.first().cloned() {
+        if let Some((day, ev)) = self.action_queue.first().cloned() {
             self.action_queue.remove(0);
-            match ev {
+            match &ev {
                 SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, .. } => {
-                    let a = if buyer_firm { ActorKey::Firm(buyer) } else { ActorKey::Pop(buyer) };
-                    let b = if seller_firm { ActorKey::Firm(seller) } else { ActorKey::Pop(seller) };
+                    let a = if *buyer_firm { ActorKey::Firm(*buyer) } else { ActorKey::Pop(*buyer) };
+                    let b = if *seller_firm { ActorKey::Firm(*seller) } else { ActorKey::Pop(*seller) };
                     self.tug(a, b, true);
                 }
-                SimEvent::Dividend { firm, pop, .. } => self.tug(ActorKey::Firm(firm), ActorKey::Pop(pop), true),
-                SimEvent::Migration { from, to, .. } => self.tug(ActorKey::Pop(from), ActorKey::Pop(to), false),
+                SimEvent::Dividend { firm, pop, .. } => self.tug(ActorKey::Firm(*firm), ActorKey::Pop(*pop), true),
+                SimEvent::Migration { from, to, .. } => self.tug(ActorKey::Pop(*from), ActorKey::Pop(*to), false),
                 _ => {}
             }
+            self.action_done.push((day, ev));
+            self.trim_done();
         }
     }
 
@@ -747,6 +762,42 @@ impl Visualizer {
             }
             None => {}
         }
+    }
+
+    fn show_action_book(&mut self, ctx: &egui::Context) {
+        let follow = self.playing;
+        let current_turn = self.state.turn;
+        let pending = self.action_queue.len();
+        egui::Window::new("Action Book")
+            .default_width(420.0)
+            .default_height(520.0)
+            .show(ctx, |ui| {
+                ui.label(format!("Turn {}   {} done   {} queued", current_turn, self.action_done.len(), pending));
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("action_book").stick_to_bottom(follow).show(ui, |ui| {
+                    let mut last_day = None;
+                    for (day, ev) in &self.action_done {
+                        if last_day != Some(*day) {
+                            ui.strong(format!("Day {}", day));
+                            last_day = Some(*day);
+                        }
+                        ui.label(event_label(ev));
+                    }
+                    if !self.action_queue.is_empty() {
+                        ui.separator();
+                        ui.strong("Up next");
+                        let mut shown_day = None;
+                        for (i, (day, ev)) in self.action_queue.iter().enumerate() {
+                            if shown_day != Some(*day) {
+                                ui.label(format!("Day {}", day));
+                                shown_day = Some(*day);
+                            }
+                            let mark = if i == 0 { "> " } else { "  " };
+                            ui.label(format!("{}{}", mark, event_label(ev)));
+                        }
+                    }
+                });
+            });
     }
 
     fn show_actors_window(&mut self, ctx: &egui::Context) {
@@ -1827,6 +1878,10 @@ impl eframe::App for Visualizer {
             self.show_goods_window(&ctx);
         }
 
+        if self.action_mode {
+            self.show_action_book(&ctx);
+        }
+
         // Popups
         let mut to_close = Vec::new();
         let mut to_open = Vec::new();
@@ -2883,6 +2938,22 @@ fn job_names(state: &PlayState, id: usize) -> (String, String) {
         }
     }
     (craft, labor)
+}
+
+fn event_label(ev: &SimEvent) -> String {
+    match ev {
+        SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, money, .. } => {
+            let b = if *buyer_firm { format!("Firm {}", buyer) } else { format!("Pop {}", buyer) };
+            let s = if *seller_firm { format!("Firm {}", seller) } else { format!("Pop {}", seller) };
+            format!("{} paid {:.2} to {}", b, money, s)
+        }
+        SimEvent::Dividend { firm, pop, amount } => format!("Firm {} paid {:.2} to Pop {}", firm, amount, pop),
+        SimEvent::Migration { from, to, households } => format!("{:.1} households  Pop {} → Pop {}", households, from, to),
+        SimEvent::Split { parent, child } => format!("Pop {} split off Pop {}", parent, child),
+        SimEvent::FoundFirm { pop, firm } => format!("Pop {} founded Firm {}", pop, firm),
+        SimEvent::DiePop { id } => format!("Pop {} died", id),
+        SimEvent::DieFirm { id } => format!("Firm {} died", id),
+    }
 }
 
 fn good_name(state: &PlayState, id: usize) -> String {
