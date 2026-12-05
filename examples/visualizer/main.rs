@@ -1980,6 +1980,23 @@ fn draw_series<T>(
     if points.len() >= 2 {
         painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
     }
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(vals.len().saturating_sub(1));
+            painter.line_segment(
+                [egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())],
+                egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
+            );
+            painter.text(
+                pointer + egui::vec2(8.0, -12.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("{:.4}", vals[idx]),
+                egui::FontId::proportional(11.0),
+                egui::Color32::WHITE,
+            );
+        }
+    }
 }
 
 fn draw_time_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) {
@@ -2016,7 +2033,15 @@ fn draw_time_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
             ));
         }
     }
-    let _ = response;
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(days.len().saturating_sub(1));
+            let d = days[idx];
+            painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
+            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("Sub {:.0}%  Craft {:.0}%  Labor {:.0}%", d.subsistence_pct * 100.0, d.craft_pct * 100.0, d.labor_pct * 100.0), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+        }
+    }
 }
 
 fn draw_pop_budget(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) {
@@ -2063,7 +2088,15 @@ fn draw_pop_budget(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
             ));
         }
     }
-    let _ = response;
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(days.len().saturating_sub(1));
+            let d = days[idx];
+            painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
+            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("In {:.2}  Sub {:.2}  Sav {:.2}  Exp {:.2}", d.income, d.subsistence_income, d.savings, d.expenses), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+        }
+    }
 }
 
 fn draw_firm_budget(ui: &mut egui::Ui, hist: &VecDeque<FirmDay>, size: egui::Vec2) {
@@ -2107,7 +2140,15 @@ fn draw_firm_budget(ui: &mut egui::Ui, hist: &VecDeque<FirmDay>, size: egui::Vec
             ));
         }
     }
-    let _ = response;
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(days.len().saturating_sub(1));
+            let d = days[idx];
+            painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
+            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("In {:.2}  Sav {:.2}  Exp {:.2}", d.income, d.savings, d.expenses), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+        }
+    }
 }
 
 fn draw_actor_chart(
