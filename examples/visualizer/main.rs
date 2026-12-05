@@ -1937,8 +1937,9 @@ impl eframe::App for Visualizer {
                 Popup::FirmDetails(id) => format!("Firm {} plans", id),
             };
             let mut open = true;
+            let window_id = title.clone();
             egui::Window::new(title)
-                .id(egui::Id::unique(("popup", title.clone())))
+                .id(egui::Id::unique(("popup", window_id)))
                 .open(&mut open)
                 .show(&ctx, |ui| {
                     match popup {
