@@ -3612,45 +3612,88 @@ fn event_label(state: &PlayState, ev: &SimEvent) -> String {
     }
 }
 
-fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
+fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
     let mut out = Vec::new();
-    let wants = |process: usize| -> bool {
-        state.factuals.get_process(process).is_some_and(|p| p.inputs.iter().any(|i| i.good == good))
+    let output_of = |process: usize| -> f64 {
+        state.factuals.get_process(process)
+            .and_then(|p| p.outputs.iter().find(|o| o.good == good))
+            .map(|o| o.amount)
+            .unwrap_or(0.0)
     };
     for (id, pop) in &state.actors.pops {
-        let desire = pop.desires.iter().flatten().any(|d| d.target.iter().any(|t| t.good == good));
-        let used = pop.property.get(&good).is_some_and(|row| row.consumed + row.spent > 0.0);
-        if desire || used {
-            out.push((*id, false, format!("pop {}", id)));
+        let mut target = 0.0;
+        let mut makes = false;
+        for line in &pop.job.lines {
+            let per = output_of(line.process);
+            if per > 0.0 {
+                makes = true;
+                target += line.target.unwrap_or(0.0) * per;
+            }
+        }
+        if makes {
+            let sold = pop.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
+            out.push((*id, false, format!("pop {}  target {:.0}  sold {:.0}", id, target, sold)));
         }
     }
     for (id, firm) in &state.actors.firms {
-        let input = firm.production_line.iter().any(|line| wants(line.process));
-        let used = firm.property.get(&good).is_some_and(|row| row.consumed + row.spent > 0.0);
-        if input || used {
-            out.push((*id, true, format!("firm {}", id)));
+        let mut target = 0.0;
+        let mut makes = false;
+        for line in &firm.production_line {
+            let per = output_of(line.process);
+            if per > 0.0 {
+                makes = true;
+                target += line.target.unwrap_or(0.0) * per;
+            }
+        }
+        if makes {
+            let sold = firm.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
+            out.push((*id, true, format!("firm {}  target {:.0}  sold {:.0}", id, target, sold)));
         }
     }
     out.sort_by(|a, b| a.2.cmp(&b.2));
     out
 }
 
-fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
+fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
     let mut out = Vec::new();
-    let makes = |process: usize| -> bool {
-        state.factuals.get_process(process).is_some_and(|p| p.outputs.iter().any(|o| o.good == good))
+    let input_of = |process: usize| -> f64 {
+        state.factuals.get_process(process)
+            .and_then(|p| p.inputs.iter().find(|i| i.good == good))
+            .map(|i| i.amount)
+            .unwrap_or(0.0)
     };
     for (id, pop) in &state.actors.pops {
-        if pop.job.lines.iter().any(|line| makes(line.process)) {
-            out.push((*id, false, format!("pop {}", id)));
+        let desire = pop.desires.iter().flatten().any(|d| d.target.iter().any(|t| t.good == good));
+        let got = pop.desires.iter().flatten()
+            .flat_map(|d| d.last_fill.iter())
+            .filter(|(g, _)| *g == good)
+            .map(|(_, u)| *u)
+            .sum::<f64>();
+        let used = pop.property.get(&good).map(|r| r.consumed + r.spent).unwrap_or(0.0);
+        if desire || got > 0.0 || used > 0.0 {
+            let asked: f64 = pop.desires.iter().flatten()
+                .filter(|d| d.target.iter().any(|t| t.good == good))
+                .map(|d| d.amount)
+                .sum();
+            out.push((*id, false, format!("pop {}  asked {:.0}  got {:.0}", id, asked, got.max(used))));
         }
     }
     for (id, firm) in &state.actors.firms {
-        if firm.production_line.iter().any(|line| makes(line.process)) {
-            out.push((*id, true, format!("firm {}", id)));
+        let mut need = 0.0;
+        let mut takes = false;
+        for line in &firm.production_line {
+            let per = input_of(line.process);
+            if per > 0.0 {
+                takes = true;
+                need += line.target.unwrap_or(0.0) * per;
+            }
+        }
+        let got = firm.property.get(&good).map(|r| r.consumed + r.spent).unwrap_or(0.0);
+        if takes || got > 0.0 {
+            out.push((*id, true, format!("firm {}  need {:.0}  got {:.0}", id, need, got)));
         }
     }
-    out.sort_by(|a, b| a.2.cmp(&b.2));
+    out.sort_by(|a, b| b.2.cmp(&a.2));
     out
 }
 
