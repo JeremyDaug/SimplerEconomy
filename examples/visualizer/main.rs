@@ -2008,7 +2008,7 @@ fn draw_series<T>(
     let min_v = vals.iter().copied().fold(0.0, f64::min);
     let span = (max_v - min_v).max(0.01);
     let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
-    chart_guides(painter, plot, min_v, max_v, &days);
+    chart_guides(&painter, plot, min_v, max_v, &days);
     let n = vals.len().max(2) as f32;
     let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, v)| {
         let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
@@ -2046,7 +2046,7 @@ fn draw_time_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
     if hist.len() < 2 { return; }
     let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
     let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
-    chart_guides(painter, plot, 0.0, 1.0, &days);
+    chart_guides(&painter, plot, 0.0, 1.0, &days);
     let n = hist.len() as f32;
     let days: Vec<_> = hist.iter().collect();
     for k in 0..days.len().saturating_sub(1) {
@@ -2094,7 +2094,7 @@ fn draw_pop_budget(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
     let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
     let max_v = hist.iter().map(|d| d.income.max(d.subsistence_income).max(d.savings).max(d.expenses)).fold(0.01, f64::max);
     let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
-    chart_guides(painter, plot, -max_v, max_v, &days);
+    chart_guides(&painter, plot, -max_v, max_v, &days);
     let mid = (plot.top() + plot.bottom()) * 0.5;
     painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
     let n = hist.len() as f32;
@@ -2151,7 +2151,7 @@ fn draw_firm_budget(ui: &mut egui::Ui, hist: &VecDeque<FirmDay>, size: egui::Vec
     let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
     let max_v = hist.iter().map(|d| d.income.max(d.savings).max(d.expenses)).fold(0.01, f64::max);
     let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
-    chart_guides(painter, plot, -max_v, max_v, &days);
+    chart_guides(&painter, plot, -max_v, max_v, &days);
     let mid = (plot.top() + plot.bottom()) * 0.5;
     painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
     let n = hist.len() as f32;
