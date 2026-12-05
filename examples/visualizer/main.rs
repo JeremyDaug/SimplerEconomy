@@ -435,7 +435,7 @@ impl Visualizer {
             pos: origin,
             angle: 0.0,
             radius: if firm { 0.0 } else { 30.0 },
-            vel: egui::vec2(40.0, 0.0),
+            vel: egui::vec2(60.0, 0.0),
             force: egui::Vec2::ZERO,
             force_timer: 2.0,
             dragging: false,
@@ -444,15 +444,15 @@ impl Visualizer {
             firm,
         });
         if let Some(p) = self.entities.get_mut(&parent) {
-            p.vel += egui::vec2(-30.0, 0.0);
+            p.vel += egui::vec2(-40.0, 0.0);
         }
-        self.anims.push(Anim { kind: AnimKind::Birth { parent, child }, life: 0.8 });
+        self.anims.push(Anim { kind: AnimKind::Birth { parent, child }, life: 1.4 });
     }
 
     fn mark_dying(&mut self, key: ActorKey) {
         if let Some(ent) = self.entities.get_mut(&key) {
             if ent.dying.is_none() {
-                ent.dying = Some(0.6);
+                ent.dying = Some(1.2);
             }
         }
     }
@@ -484,7 +484,7 @@ impl Visualizer {
             eb.vel += egui::vec2(-20.0, 0.0); // receiver left
             if eb.firm { eb.vel *= 0.3; }
         }
-        self.anims.push(Anim { kind: AnimKind::Tug { a, b, money }, life: 0.7 });
+        self.anims.push(Anim { kind: AnimKind::Tug { a, b, money }, life: 1.2 });
     }
 
     fn record_actors(&mut self) {
@@ -1224,6 +1224,8 @@ impl eframe::App for Visualizer {
             }
             ctx.request_repaint();
         }
+        // Keep the canvas alive so wander and animations run without mouse input
+        ctx.request_repaint();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1510,6 +1512,13 @@ impl eframe::App for Visualizer {
                     painter.arrow(pa, pb - pa, egui::Stroke::new(2.0, color));
                     let _ = money;
                 }
+                if let AnimKind::Birth { parent, child } = anim.kind {
+                    if let Some(ent) = self.entities.get(&child) {
+                        let p = ent.pos * self.zoom + self.camera;
+                        painter.circle_stroke(p, 28.0 * self.zoom, egui::Stroke::new(2.0, egui::Color32::from_rgb(240, 220, 80)));
+                    }
+                    let _ = parent;
+                }
             }
             for (key, ent) in &self.entities {
                 if let ActorKey::Pop(pop_id) = *key {
@@ -1558,7 +1567,10 @@ impl eframe::App for Visualizer {
             for (key, ent) in &self.entities {
                 let screen = ent.pos * self.zoom + self.camera;
                 let is_firm = key.is_firm();
-                let color = if is_firm {
+                let scale = self.zoom * ent.dying.map(|l| 1.0 + (1.2 - l).max(0.0) * 1.5).unwrap_or(1.0);
+                let color = if ent.dying.is_some() {
+                    egui::Color32::from_rgb(220, 60, 60)
+                } else if is_firm {
                     egui::Color32::from_rgb(50, 110, 180)
                 } else {
                     egui::Color32::from_rgb(50, 160, 80)
@@ -1569,7 +1581,6 @@ impl eframe::App for Visualizer {
                 } else {
                     egui::Stroke::new(1.5, egui::Color32::from_gray(30))
                 };
-                let scale = self.zoom;
 
                 if is_firm {
                     let r = egui::Rect::from_center_size(screen, egui::vec2(44.0 * scale, 44.0 * scale));
