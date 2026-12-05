@@ -474,15 +474,29 @@ impl Visualizer {
     }
 
     fn tug(&mut self, a: ActorKey, b: ActorKey, money: bool) {
-        if let (Some(ea), Some(eb)) = (self.entities.get(&a), self.entities.get(&b)) {
-            let _ = (ea.pos, eb.pos);
-        }
+        let (pa, pb) = match (self.entities.get(&a), self.entities.get(&b)) {
+            (Some(ea), Some(eb)) => (ea.pos, eb.pos),
+            _ => return,
+        };
+        let toward = pb - pa;
+        let len = toward.length().max(1.0);
+        let dir = toward / len;
+        // pull together, plus the money bias: sender right, receiver left
+        let pull = dir * 18.0;
+        let bias = egui::vec2(16.0, 0.0);
         if let Some(ea) = self.entities.get_mut(&a) {
-            ea.vel += egui::vec2(20.0, 0.0); // sender right
+            if ea.firm {
+                ea.pos += pull * 0.5 + bias;
+            } else {
+                ea.vel += pull * 2.0 + bias;
+            }
         }
         if let Some(eb) = self.entities.get_mut(&b) {
-            eb.vel += egui::vec2(-20.0, 0.0); // receiver left
-            if eb.firm { eb.vel *= 0.3; }
+            if eb.firm {
+                eb.pos += -pull * 0.5 - bias;
+            } else {
+                eb.vel += -pull * 2.0 - bias;
+            }
         }
         self.anims.push(Anim { kind: AnimKind::Tug { a, b, money }, life: 1.2 });
     }
@@ -1509,7 +1523,18 @@ impl eframe::App for Visualizer {
                         Some(s) if s == a => egui::Color32::from_rgb(220, 80, 80),
                         _ => egui::Color32::from_gray(160),
                     };
-                    painter.arrow(pa, pb - pa, egui::Stroke::new(2.0, color));
+                    painter.line_segment([pa, pb], egui::Stroke::new(1.0, color));
+                    let delta = pb - pa;
+                    let dist = delta.length().max(1.0);
+                    let dir = delta / dist;
+                    let spacing = 28.0;
+                    let mut t = spacing * 0.5;
+                    while t < dist - 8.0 {
+                        let tip = pa + dir * t;
+                        let tail = tip - dir * 10.0;
+                        painter.arrow(tail, tip - tail, egui::Stroke::new(1.5, color));
+                        t += spacing;
+                    }
                     let _ = money;
                 }
                 if let AnimKind::Birth { parent, child } = anim.kind {
