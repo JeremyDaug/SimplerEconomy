@@ -3129,6 +3129,14 @@ pub(crate) struct ShopBook {
     pub firm_sought: HashMap<usize, f64>,
     /// Units exchanged, by good.
     pub volume: HashMap<usize, f64>,
+    /// Units bought by pops, by good.
+    pub pop_bought: HashMap<usize, f64>,
+    /// Units bought by firms, by good.
+    pub firm_bought: HashMap<usize, f64>,
+    /// Units sold by pops, by good.
+    pub pop_sold: HashMap<usize, f64>,
+    /// Units sold by firms, by good.
+    pub firm_sold: HashMap<usize, f64>,
     /// Units listed after the morning post, by good.
     pub raised: HashMap<usize, f64>,
     /// Currency units paid from one actor to another, by good.
@@ -3168,8 +3176,28 @@ impl ShopBook {
     ///
     /// `units` of `good` add to the volume. A non-positive amount is left out.
     fn note_exchange(&mut self, good: usize, units: f64) {
+        self.note_exchange_as(good, units, false, false);
+    }
+
+    /// # Note Exchange As
+    ///
+    /// Adds one completed purchase, tagged by who bought and who sold.
+    ///
+    /// `units` of `good` add to the volume and to the buyer and seller
+    /// sides. A non-positive amount is left out.
+    fn note_exchange_as(&mut self, good: usize, units: f64, buyer_firm: bool, seller_firm: bool) {
         if units > 0.0 {
             *self.volume.entry(good).or_insert(0.0) += units;
+            if buyer_firm {
+                *self.firm_bought.entry(good).or_insert(0.0) += units;
+            } else {
+                *self.pop_bought.entry(good).or_insert(0.0) += units;
+            }
+            if seller_firm {
+                *self.firm_sold.entry(good).or_insert(0.0) += units;
+            } else {
+                *self.pop_sold.entry(good).or_insert(0.0) += units;
+            }
         }
     }
 
@@ -3219,6 +3247,26 @@ impl ShopBook {
         for (good, amount) in other.volume {
             if amount > 0.0 {
                 *self.volume.entry(good).or_insert(0.0) += amount;
+            }
+        }
+        for (good, amount) in other.pop_bought {
+            if amount > 0.0 {
+                *self.pop_bought.entry(good).or_insert(0.0) += amount;
+            }
+        }
+        for (good, amount) in other.firm_bought {
+            if amount > 0.0 {
+                *self.firm_bought.entry(good).or_insert(0.0) += amount;
+            }
+        }
+        for (good, amount) in other.pop_sold {
+            if amount > 0.0 {
+                *self.pop_sold.entry(good).or_insert(0.0) += amount;
+            }
+        }
+        for (good, amount) in other.firm_sold {
+            if amount > 0.0 {
+                *self.firm_sold.entry(good).or_insert(0.0) += amount;
             }
         }
         for (good, amount) in other.raised {
@@ -3758,7 +3806,7 @@ fn take_for_firm(
             row.quantity += priced.units;
             row.reserve += priced.units;
         }
-        ctx.book.note_exchange(good, priced.units);
+        ctx.book.note_exchange_as(good, priced.units, true, seller.is_firm());
         got += priced.units;
     }
     Take { units: got, walk: Walk::Done }
@@ -4862,7 +4910,7 @@ fn take_from_offers(
                 row.reserved += priced.units;
             }
         }
-        ctx.book.note_exchange(good, priced.units);
+        ctx.book.note_exchange_as(good, priced.units, false, seller.is_firm());
         got += priced.units;
     }
     Take { units: got, walk: Walk::Done }

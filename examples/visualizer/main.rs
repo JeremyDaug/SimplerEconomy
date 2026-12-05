@@ -136,6 +136,24 @@ struct GoodDay {
     firm_demand: f64,
 }
 
+/// One day's market-wide totals, valued at each good's AMV.
+#[derive(Clone, Default)]
+struct AggDay {
+    day: u64,
+    pop_offers: f64,
+    firm_offers: f64,
+    pop_demand: f64,
+    firm_demand: f64,
+    pop_buys: f64,
+    firm_buys: f64,
+    pop_sells: f64,
+    firm_sells: f64,
+    pop_produced: f64,
+    firm_produced: f64,
+    pop_consumed: f64,
+    firm_consumed: f64,
+}
+
 /// How the goods table is sorted.
 #[derive(Clone, Copy, PartialEq)]
 enum SortCol {
@@ -237,6 +255,10 @@ struct Visualizer {
     pop_history: HashMap<usize, VecDeque<PopDay>>,
     /// Last 50 days per firm.
     firm_history: HashMap<usize, VecDeque<FirmDay>>,
+    /// Last 50 days of market-wide AMV totals.
+    agg_history: VecDeque<AggDay>,
+    /// Chart titles the user has collapsed.
+    collapsed: HashSet<String>,
     /// Founding and death log. Separate because ids are recycled.
     life_events: Vec<LifeEvent>,
     /// Pop ids seen last turn, for founding/death detection.
@@ -376,6 +398,8 @@ impl Visualizer {
             history: HashMap::new(),
             pop_history: HashMap::new(),
             firm_history: HashMap::new(),
+            agg_history: VecDeque::new(),
+            collapsed: HashSet::new(),
             life_events: Vec::new(),
             prev_pops: HashSet::new(),
             prev_firms: HashSet::new(),
@@ -802,6 +826,38 @@ impl Visualizer {
                 hist.pop_front();
             }
         }
+        let mut agg = AggDay { day, ..AggDay::default() };
+        for (id, row) in &self.state.market.goods {
+            let amv = self.state.market.amv.get(id).copied().unwrap_or(1.0).abs();
+            agg.pop_offers += row.pop_offered * amv;
+            agg.firm_offers += row.firm_offered * amv;
+            agg.pop_demand += row.pop_sought * amv;
+            agg.firm_demand += row.firm_sought * amv;
+            agg.pop_buys += row.pop_bought * amv;
+            agg.firm_buys += row.firm_bought * amv;
+            agg.pop_sells += row.pop_sold * amv;
+            agg.firm_sells += row.firm_sold * amv;
+            agg.pop_produced += row.pop_production * amv;
+            agg.firm_produced += row.firm_production * amv;
+            agg.pop_consumed += row.pop_consumption * amv;
+            agg.firm_consumed += row.firm_consumption * amv;
+        }
+        self.agg_history.push_back(agg);
+        while self.agg_history.len() > HISTORY_DAYS {
+            self.agg_history.pop_front();
+        }
+    }
+
+    fn chart_open(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
+        let open = !self.collapsed.contains(title);
+        ui.horizontal(|ui| {
+            if ui.button(if open { "−" } else { "+" }).clicked() {
+                if open { self.collapsed.insert(title.to_string()); }
+                else { self.collapsed.remove(title); }
+            }
+            ui.label(title);
+        });
+        open
     }
 
     fn refresh_ownership(&mut self) {
@@ -1242,12 +1298,20 @@ impl Visualizer {
                 ui.strong("All visible goods");
                 let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
                 ui.horizontal(|ui| {
-                    self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
-                    self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
+                    if self.chart_open(ui, "Compare Price") {
+                        self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
+                    }
+                    if self.chart_open(ui, "Compare Supply") {
+                        self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
+                    }
                 });
                 ui.horizontal(|ui| {
-                    self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
-                    self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                    if self.chart_open(ui, "Compare Demand") {
+                        self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
+                    }
+                    if self.chart_open(ui, "Compare Exchange") {
+                        self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                    }
                 });
                 // resize handle for the chart row
                 ui.horizontal(|ui| {
@@ -1266,6 +1330,38 @@ impl Visualizer {
                         self.table_height = (self.table_height + 40.0).min(600.0);
                     }
                 });
+                ui.separator();
+
+                ui.strong("Market totals (AMV)");
+                let agg = &self.agg_history;
+                for (title, kind) in [
+                    ("Offers", 0), ("Demand", 1), ("Buys", 2), ("Sells", 3), ("Produced / Consumed", 4),
+                ] {
+                    let open = !self.collapsed.contains(title);
+                    ui.horizontal(|ui| {
+                        if ui.button(if open { "−" } else { "+" }).clicked() {
+                            if open { self.collapsed.insert(title.to_string()); }
+                            else { self.collapsed.remove(title); }
+                        }
+                        ui.label(title);
+                    });
+                    if !open {
+                        continue;
+                    }
+                    match kind {
+                        0 => { draw_stacked_agg(ui, agg, size, |d| d.pop_offers, |d| d.firm_offers, false); }
+                        1 => { draw_stacked_agg(ui, agg, size, |d| d.pop_demand, |d| d.firm_demand, false); }
+                        2 => { draw_stacked_agg(ui, agg, size, |d| d.pop_buys, |d| d.firm_buys, false); }
+                        3 => { draw_stacked_agg(ui, agg, size, |d| d.pop_sells, |d| d.firm_sells, false); }
+                        _ => {
+                            draw_double_agg(
+                                ui, agg, size,
+                                |d| d.pop_produced, |d| d.firm_produced,
+                                |d| d.pop_consumed, |d| d.firm_consumed,
+                            );
+                        }
+                    }
+                }
                 ui.separator();
 
                 // Individual graphs for the selected good
@@ -3103,6 +3199,86 @@ fn draw_stacked(
             firm_color,
             egui::Stroke::NONE,
         ));
+    }
+}
+
+fn draw_stacked_agg(
+    ui: &mut egui::Ui, hist: &VecDeque<AggDay>, size: egui::Vec2,
+    pop: impl Fn(&AggDay) -> f64, firm: impl Fn(&AggDay) -> f64, _unused: bool,
+) {
+    paint_stacks(ui, hist, size, &pop, &firm, None, None);
+}
+
+fn draw_double_agg(
+    ui: &mut egui::Ui, hist: &VecDeque<AggDay>, size: egui::Vec2,
+    pop_up: impl Fn(&AggDay) -> f64, firm_up: impl Fn(&AggDay) -> f64,
+    pop_dn: impl Fn(&AggDay) -> f64, firm_dn: impl Fn(&AggDay) -> f64,
+) {
+    paint_stacks(ui, hist, size, &pop_up, &firm_up, Some(&pop_dn), Some(&firm_dn));
+}
+
+fn paint_stacks(
+    ui: &mut egui::Ui, hist: &VecDeque<AggDay>, size: egui::Vec2,
+    pop_up: &dyn Fn(&AggDay) -> f64, firm_up: &dyn Fn(&AggDay) -> f64,
+    pop_dn: Option<&dyn Fn(&AggDay) -> f64>, firm_dn: Option<&dyn Fn(&AggDay) -> f64>,
+) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.right_top() + egui::vec2(-6.0, 4.0), egui::Align2::RIGHT_TOP, "pop", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 140, 255));
+    painter.text(rect.right_top() + egui::vec2(-32.0, 4.0), egui::Align2::RIGHT_TOP, "firm", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 200, 120));
+    if hist.is_empty() {
+        return;
+    }
+    let pop_u: Vec<f64> = hist.iter().map(|d| pop_up(d)).collect();
+    let firm_u: Vec<f64> = hist.iter().map(|d| firm_up(d)).collect();
+    let pop_d: Vec<f64> = pop_dn.map(|f| hist.iter().map(|d| f(d)).collect()).unwrap_or_default();
+    let firm_d: Vec<f64> = firm_dn.map(|f| hist.iter().map(|d| f(d)).collect()).unwrap_or_default();
+    let max_up = pop_u.iter().zip(firm_u.iter()).map(|(p, f)| p + f).fold(0.01, f64::max);
+    let max_dn = pop_d.iter().zip(firm_d.iter()).map(|(p, f)| p + f).fold(0.01, f64::max);
+    let split = pop_dn.is_some();
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(48.0, 18.0),
+        rect.right_bottom() - egui::vec2(8.0, 16.0),
+    );
+    let mid = if split { (plot.top() + plot.bottom()) * 0.5 } else { plot.bottom() };
+    let pop_color = egui::Color32::from_rgba_unmultiplied(80, 140, 255, 180);
+    let firm_color = egui::Color32::from_rgba_unmultiplied(80, 200, 120, 180);
+    let n = hist.len().max(2) as f32;
+    let x_of = |k: usize| plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+    let y_up = |v: f64| {
+        let span = if split { mid - plot.top() } else { plot.height() };
+        mid - (v as f32 / max_up as f32) * span
+    };
+    let y_dn = |v: f64| mid + (v as f32 / max_dn as f32) * (plot.bottom() - mid);
+    if split {
+        painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
+    }
+    for k in 0..pop_u.len().saturating_sub(1) {
+        let (x0, x1) = (x_of(k), x_of(k + 1));
+        let (p0, p1) = (y_up(pop_u[k]), y_up(pop_u[k + 1]));
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, p1), egui::pos2(x0, p0)],
+            pop_color, egui::Stroke::NONE,
+        ));
+        let (f0, f1) = (y_up(pop_u[k] + firm_u[k]), y_up(pop_u[k + 1] + firm_u[k + 1]));
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, p0), egui::pos2(x1, p1), egui::pos2(x1, f1), egui::pos2(x0, f0)],
+            firm_color, egui::Stroke::NONE,
+        ));
+        if split && k < pop_d.len().saturating_sub(1) {
+            let (d0, d1) = (y_dn(pop_d[k]), y_dn(pop_d[k + 1]));
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, d1), egui::pos2(x0, d0)],
+                pop_color, egui::Stroke::NONE,
+            ));
+            let (e0, e1) = (y_dn(pop_d[k] + firm_d[k]), y_dn(pop_d[k + 1] + firm_d[k + 1]));
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, d0), egui::pos2(x1, d1), egui::pos2(x1, e1), egui::pos2(x0, e0)],
+                firm_color, egui::Stroke::NONE,
+            ));
+        }
     }
 }
 

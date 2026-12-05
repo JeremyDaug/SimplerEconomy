@@ -192,10 +192,26 @@ pub struct MarketGood {
     pub pop_sought: f64,
     /// Units of `sought` bid by firms.
     pub firm_sought: f64,
+    /// Units bought by pops today.
+    pub pop_bought: f64,
+    /// Units bought by firms today.
+    pub firm_bought: f64,
+    /// Units sold by pops today.
+    pub pop_sold: f64,
+    /// Units sold by firms today.
+    pub firm_sold: f64,
     /// Units made today.
     pub production: f64,
-    /// Units consumed today, both processes and desires.
+    /// Units of `production` made by pops.
+    pub pop_production: f64,
+    /// Units of `production` made by firms.
+    pub firm_production: f64,
+    /// Units consumed today, both processes and desires, plus decay and use.
     pub consumption: f64,
+    /// Units of `consumption` from pops.
+    pub pop_consumption: f64,
+    /// Units of `consumption` from firms.
+    pub firm_consumption: f64,
     /// Units that survived from yesterday.
     pub stock: f64,
     /// Units of this good exchanged today.
@@ -851,6 +867,10 @@ impl Market {
             row.sought = 0.0;
             row.pop_sought = 0.0;
             row.firm_sought = 0.0;
+            row.pop_bought = 0.0;
+            row.firm_bought = 0.0;
+            row.pop_sold = 0.0;
+            row.firm_sold = 0.0;
             row.volume = 0.0;
             row.paid = 0.0;
         }
@@ -882,6 +902,26 @@ impl Market {
         for (&good, &amount) in &book.firm_sought {
             if amount > 0.0 {
                 self.goods.entry(good).or_default().firm_sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_bought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_bought = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_bought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_bought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_sold {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_sold = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_sold {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_sold = amount;
             }
         }
         for (&good, &amount) in &book.volume {
@@ -931,7 +971,11 @@ impl Market {
     ) {
         for row in self.goods.values_mut() {
             row.production = 0.0;
+            row.pop_production = 0.0;
+            row.firm_production = 0.0;
             row.consumption = 0.0;
+            row.pop_consumption = 0.0;
+            row.firm_consumption = 0.0;
             row.decayed = 0.0;
             row.subsisted = 0.0;
             row.eaten = 0.0;
@@ -950,8 +994,11 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
+                let used = row.consumed + row.spent + row.lost;
                 market_row.production += row.produced;
-                market_row.consumption += row.consumed + row.spent;
+                market_row.pop_production += row.produced;
+                market_row.consumption += used;
+                market_row.pop_consumption += used;
                 market_row.decayed += row.lost;
                 market_row.subsisted += row.subsisted;
                 market_row.eaten += row.consumed;
@@ -967,8 +1014,11 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
+                let used = row.consumed + row.spent + row.lost;
                 market_row.production += row.produced;
-                market_row.consumption += row.consumed + row.spent;
+                market_row.firm_production += row.produced;
+                market_row.consumption += used;
+                market_row.firm_consumption += used;
                 market_row.decayed += row.lost;
             }
         }
@@ -1479,8 +1529,6 @@ impl Default for MarketGood {
     fn default() -> Self {
         Self {
             salability: MarketConfig::default().salability_default,
-            production: 0.0,
-            consumption: 0.0,
             stock: 0.0,
             decayed: 0.0,
             volume: 0.0,
@@ -1491,6 +1539,16 @@ impl Default for MarketGood {
             sought: 0.0,
             pop_sought: 0.0,
             firm_sought: 0.0,
+            pop_bought: 0.0,
+            firm_bought: 0.0,
+            pop_sold: 0.0,
+            firm_sold: 0.0,
+            production: 0.0,
+            pop_production: 0.0,
+            firm_production: 0.0,
+            consumption: 0.0,
+            pop_consumption: 0.0,
+            firm_consumption: 0.0,
             paid: 0.0,
             subsisted: 0.0,
             eaten: 0.0,
