@@ -423,7 +423,7 @@ impl Visualizer {
             sort_col: SortCol::Name,
             sort_asc: true,
             chart_scale: 1.0,
-            table_height: 220.0,
+            table_height: 360.0,
             tag_hide: HashSet::new(),
             pulse: None,
             view_center: egui::pos2(400.0, 300.0),
@@ -1416,7 +1416,7 @@ impl Visualizer {
                     }
                     ui.label("Table height");
                     if ui.button("−").clicked() {
-                        self.table_height = (self.table_height - 40.0).max(120.0);
+                        self.table_height = (self.table_height - 40.0).max(280.0);
                     }
                     if ui.button("+").clicked() {
                         self.table_height = (self.table_height + 40.0).min(600.0);
@@ -1519,7 +1519,7 @@ impl Visualizer {
                 let mut to_hide = None;
                 let mut to_select = None;
                 let mut sort_click = None;
-                egui::ScrollArea::vertical().id_salt("goods_table").max_height(self.table_height).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("goods_table").min_scrolled_height(self.table_height).max_height(self.table_height.max(280.0)).show(ui, |ui| {
                     egui::Grid::new("goods_grid")
                         .striped(true)
                         .min_col_width(100.0)
