@@ -149,6 +149,11 @@ pub struct Pop {
     /// [`Self::scale_offers`] writes the day's offers and
     /// [`Self::review_offers`] reads the sales.
     pub offer_records: HashMap<usize, OfferRecord>,
+    /// Units of each good this pop bid for today.
+    ///
+    /// Written as it shops and cleared with [`Self::clear_sold`], so a day
+    /// with no bid reads as 0 instead of the desire size.
+    pub day_sought: HashMap<usize, f64>,
 
     /// Units each job line made, then units of that output sold, on each
     /// day of the open window, oldest first.
@@ -341,6 +346,7 @@ impl Pop {
             desire_hold: Vec::new(),
             desire_cover: Vec::new(),
             offer_records: HashMap::new(),
+            day_sought: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
             line_bias: [0; 2],
@@ -594,6 +600,7 @@ impl Pop {
         new.made_per_time = [None; 2];
         new.line_made = [0.0; 2];
         new.offer_records = HashMap::new();
+        new.day_sought = HashMap::new();
         new.stored_effects = Vec::new();
         if let Some(cap) = self.population_cap.as_mut() {
             let part = *cap * share;
@@ -1788,8 +1795,18 @@ impl Pop {
     /// The market day calls this before subsistence and shopping.
     /// [`plan_votes`] has already read the previous day's sales.
     pub(crate) fn clear_sold(&mut self) {
+        self.day_sought.clear();
         for row in self.property.values_mut() {
             row.sold = 0.0;
+        }
+    }
+
+    /// # Note Sought
+    ///
+    /// Adds `amount` to today's bid for `good`.
+    pub(crate) fn note_sought(&mut self, good: usize, amount: f64) {
+        if amount > 0.0 {
+            *self.day_sought.entry(good).or_insert(0.0) += amount;
         }
     }
 
@@ -3113,6 +3130,8 @@ struct ShopCtx<'a> {
     rng: &'a mut dyn RngCore,
     /// True when the buyer filling this book is a firm.
     buyer_firm: bool,
+    /// The actor filling this book. Bids land on its `day_sought`.
+    buyer: Actor,
     /// Firms that can sell, listed before the firm now shopping.
     ///
     /// A pop shop passes every firm here. The firm that is shopping is in
@@ -3317,10 +3336,12 @@ pub(crate) fn buy_from_offers(
         book: ShopBook::default(),
         rng,
         buyer_firm: false,
+        buyer: Actor::Pop(0),
         firms_before: firms,
         firms_after: &mut none,
     };
     for buyer_at in order {
+        ctx.buyer = Actor::Pop(pops[buyer_at].id);
         shop_one(pops, buyer_at, &mut ctx);
     }
     ctx.book
@@ -3356,6 +3377,7 @@ pub(crate) fn shop_firm(
         book: ShopBook::default(),
         rng,
         buyer_firm: true,
+        buyer: Actor::Firm(firm.id),
         firms_before,
         firms_after,
     };
@@ -3740,6 +3762,7 @@ fn buy_firm_input(
         return Walk::Done;
     }
     ctx.book.note_sought_as(good, want, ctx.buyer_firm);
+    firm.note_sought(good, want);
     let take = take_for_firm(firm, pops, ctx, good, want);
     if take.units > 0.0 {
         *claimed.entry(good).or_insert(0.0) += take.units;
@@ -3896,6 +3919,7 @@ fn buy_transport_for_firm(
         }
         let before = transport_cover_free(firm, factuals, &[]);
         ctx.book.note_sought_as(good, need, ctx.buyer_firm);
+        firm.note_sought(good, need);
         let take = take_for_firm(firm, pops, ctx, good, need);
         let after = transport_cover_free(firm, factuals, &[]);
         let added = (after - before).max(0.0);
@@ -3909,6 +3933,7 @@ fn buy_transport_for_firm(
         if let Some(good) = best_transport(market, factuals) {
             let efficiency = factuals.get_good(good).map_or(1.0, |spec| spec.transport_efficiency());
             ctx.book.note_sought_as(good, (left + TRANSACTION_COST) / efficiency, ctx.buyer_firm);
+            firm.note_sought(good, (left + TRANSACTION_COST) / efficiency);
         }
     }
     gained > 1e-9
@@ -4254,6 +4279,7 @@ fn buy_input(
         return Walk::Done;
     }
     ctx.book.note_sought_as(good, want, ctx.buyer_firm);
+    pops[buyer_at].note_sought(good, want);
     let take = take_from_offers(pops, buyer_at, ctx, good, want, false, None);
     if take.units > 0.0 {
         *claimed.entry(good).or_insert(0.0) += take.units;
@@ -4561,6 +4587,7 @@ fn execute_aim(
     let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
     let take = if buy > 0.0 {
         ctx.book.note_sought_as(good, (buy - sought_adjust).max(0.0), ctx.buyer_firm);
+        pops[buyer_at].note_sought(good, (buy - sought_adjust).max(0.0));
         take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
     } else {
         Take { units: 0.0, walk: Walk::Done }
@@ -4754,6 +4781,7 @@ fn buy_durable(
             continue;
         }
         ctx.book.note_sought_as(currency, want, ctx.buyer_firm);
+        pops[buyer_at].note_sought(currency, want);
         let take = take_from_offers(pops, buyer_at, ctx, currency, want, true, Some(rank));
         if take.walk.is_broke() {
             return take.walk;
@@ -5207,6 +5235,7 @@ fn buy_transport_cover(
         }
         let before = transport_cover_free(&pops[buyer_at], factuals, &[]);
         ctx.book.note_sought_as(good, need, ctx.buyer_firm);
+        pops[buyer_at].note_sought(good, need);
         let take = take_from_offers(pops, buyer_at, ctx, good, need, false, None);
         let after = transport_cover_free(&pops[buyer_at], factuals, &[]);
         let added = (after - before).max(0.0);

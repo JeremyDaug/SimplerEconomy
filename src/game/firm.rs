@@ -207,6 +207,11 @@ pub struct Firm {
     /// [`Self::post_sale_offers`] writes it. [`Self::clear_sold`] clears
     /// it, so a morning with no offer reads as 0 instead of yesterday.
     pub day_offered: HashMap<usize, f64>,
+    /// Units of each good this firm bid for today.
+    ///
+    /// Written as it shops and cleared with [`Self::clear_sold`], so a day
+    /// with no bid reads as 0 instead of the line target.
+    pub day_sought: HashMap<usize, f64>,
     /// Reserved share of stock at the last close. Written before the clear.
     pub last_reserve_rate: f64,
     /// Sold value less input cost on each of the last days its budget
@@ -342,6 +347,7 @@ impl Firm {
             budget: FirmBudget::default(),
             dead: false,
             day_offered: HashMap::new(),
+            day_sought: HashMap::new(),
             last_reserve_rate: 0.0,
             margins: Vec::new(),
             costs: Vec::new(),
@@ -704,8 +710,18 @@ impl Firm {
     /// The market day calls this before the new offers are posted.
     pub(crate) fn clear_sold(&mut self) {
         self.day_offered.clear();
+        self.day_sought.clear();
         for row in self.property.values_mut() {
             row.sold = 0.0;
+        }
+    }
+
+    /// # Note Sought
+    ///
+    /// Adds `amount` to today's bid for `good`.
+    pub(crate) fn note_sought(&mut self, good: usize, amount: f64) {
+        if amount > 0.0 {
+            *self.day_sought.entry(good).or_insert(0.0) += amount;
         }
     }
 

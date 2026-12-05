@@ -3663,41 +3663,23 @@ fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64, f
 
 fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64)> {
     let mut out = Vec::new();
-    let input_of = |process: usize| -> f64 {
-        state.factuals.get_process(process)
-            .and_then(|p| p.inputs.iter().find(|i| i.good == good))
-            .map(|i| i.amount)
-            .unwrap_or(0.0)
-    };
     for (id, pop) in &state.actors.pops {
-        let desire = pop.desires.iter().flatten().any(|d| d.target.iter().any(|t| t.good == good));
+        let sought = pop.day_sought.get(&good).copied().unwrap_or(0.0);
         let got = pop.desires.iter().flatten()
             .flat_map(|d| d.last_fill.iter())
             .filter(|(g, _)| *g == good)
             .map(|(_, u)| *u)
             .sum::<f64>();
         let used = pop.property.get(&good).map(|r| r.consumed + r.spent).unwrap_or(0.0);
-        if desire || got > 0.0 || used > 0.0 {
-            let asked: f64 = pop.desires.iter().flatten()
-                .filter(|d| d.target.iter().any(|t| t.good == good))
-                .map(|d| d.amount)
-                .sum();
-            out.push((*id, false, asked, got.max(used)));
+        if sought > 0.0 || got > 0.0 || used > 0.0 {
+            out.push((*id, false, sought, got.max(used)));
         }
     }
     for (id, firm) in &state.actors.firms {
-        let mut need = 0.0;
-        let mut takes = false;
-        for line in &firm.production_line {
-            let per = input_of(line.process);
-            if per > 0.0 {
-                takes = true;
-                need += line.target.unwrap_or(0.0) * per;
-            }
-        }
+        let sought = firm.day_sought.get(&good).copied().unwrap_or(0.0);
         let got = firm.property.get(&good).map(|r| r.consumed + r.spent).unwrap_or(0.0);
-        if takes || got > 0.0 {
-            out.push((*id, true, need, got));
+        if sought > 0.0 || got > 0.0 {
+            out.push((*id, true, sought, got));
         }
     }
     out.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
