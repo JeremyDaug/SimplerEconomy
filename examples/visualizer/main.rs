@@ -484,30 +484,33 @@ impl Visualizer {
     }
 
     fn tug(&mut self, a: ActorKey, b: ActorKey, money: bool) {
-        let (pa, pb) = match (self.entities.get(&a), self.entities.get(&b)) {
-            (Some(ea), Some(eb)) => (ea.pos, eb.pos),
-            _ => return,
+        let pa = self.entities.get(&a).map(|e| e.pos);
+        let pb = self.entities.get(&b).map(|e| e.pos);
+        let (Some(pa), Some(pb)) = (pa, pb) else {
+            // still nudge whichever side we have
+            if let Some(ea) = self.entities.get_mut(&a) {
+                ea.vel += egui::vec2(12.0, 0.0);
+            }
+            if let Some(eb) = self.entities.get_mut(&b) {
+                eb.vel += egui::vec2(-12.0, 0.0);
+            }
+            return;
         };
         let toward = pb - pa;
         let len = toward.length().max(1.0);
         let dir = toward / len;
-        // gentler when close, noticeably harder when far
         let scale = (len / 180.0).clamp(0.6, 2.4);
-        let pull = dir * 18.0 * scale;
-        let bias = egui::vec2(16.0 * scale.min(1.4), 0.0);
+        let step = 22.0 * scale;
+        let bias = egui::vec2(14.0 * scale.min(1.4), 0.0);
+        // buyer (a) steps toward seller and a bit right
         if let Some(ea) = self.entities.get_mut(&a) {
-            if ea.firm {
-                ea.pos += pull * 0.5 + bias;
-            } else {
-                ea.vel += pull * 2.0 + bias;
-            }
+            let kick = dir * step + bias;
+            if ea.firm { ea.pos += kick; } else { ea.vel += kick * 3.0; }
         }
+        // seller (b) steps toward buyer and a bit left
         if let Some(eb) = self.entities.get_mut(&b) {
-            if eb.firm {
-                eb.pos += -pull * 0.5 - bias;
-            } else {
-                eb.vel += -pull * 2.0 - bias;
-            }
+            let kick = -dir * step - bias;
+            if eb.firm { eb.pos += kick; } else { eb.vel += kick * 3.0; }
         }
         self.anims.push(Anim { kind: AnimKind::Tug { a, b, money }, life: 1.2 });
     }
