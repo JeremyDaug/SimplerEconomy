@@ -5892,12 +5892,12 @@ fn step_units(step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>)
 /// makes. `sold` is the units of that output the pop sold yesterday, and
 /// `row` is the output's market row. `max_steps` is the most it may move.
 ///
-/// A line growing aims at `sold` plus its share of the bids the market
-/// left unmet, `sought` less `volume`. Its share is `sold` over `volume`,
-/// or all of it when nothing traded. A line shrinking aims at `sold`. The
-/// aim in steps is that output over `units_per_step`, rounded up. The line
-/// moves the steps between its current steps and that aim in its
-/// direction, at least 1 and at most `max_steps`. A hold, no market row,
+/// A line growing aims at `sold` plus its share of the unmet bids. Its
+/// share is `sold` over `volume`, and 0 when nothing traded, so a quiet
+/// day does not point the line at the whole pile. A line shrinking aims
+/// at `sold`. The aim in steps is that output over `units_per_step`. The
+/// line closes [`PLAN_GAP_STEP`] of the gap, at least 1 when the gap is
+/// at least 1, and never more than `max_steps`. A hold, no market row,
 /// no output per step, or a line growing from no steps moves 1. Returns
 /// that count.
 fn sized_steps(
@@ -5911,14 +5911,21 @@ fn sized_steps(
         return 1;
     }
     let aim = if direction > 0 {
-        let share = if row.volume > 0.0 { (sold / row.volume).min(1.0) } else { 1.0 };
-        sold + share * (row.sought - row.volume).max(0.0)
+        // Share of the traded volume. Nothing traded means no claim on the
+        // unmet pile: aim at own sales only.
+        let share = if row.volume > 1e-9 { (sold / row.volume).min(1.0) } else { 0.0 };
+        let unmet = (row.sought - row.volume).max(0.0);
+        sold + share * unmet
     } else {
         sold
     };
     let aim_steps = (aim / units_per_step - 1e-9).ceil().max(0.0);
     let gap = if direction > 0 { aim_steps - steps as f64 } else { steps as f64 - aim_steps };
-    (gap.min(max_steps as f64) as i32).clamp(1, max_steps.max(1))
+    if gap < 1.0 {
+        return 0;
+    }
+    let raw = (gap * crate::game::config::PLAN_GAP_STEP).max(1.0).min(gap);
+    (raw.min(max_steps as f64) as i32).clamp(1, max_steps.max(1))
 }
 
 /// Grow and decline votes for one job line.
@@ -9661,20 +9668,20 @@ mod planning_should {
     #[test]
     fn size_a_step_to_sales_and_unmet_bids() {
         // Each step makes 2 units. Selling 4 with 6 more sought than traded,
-        // and all the volume ours, aims at 10 units, 5 steps, so a line on
-        // 2 steps grows 3.
+        // and all the volume ours, aims at 10 units, 5 steps. A line on 2
+        // steps has a gap of 3 and closes a quarter of it, so it grows 1.
         let row = MarketGood { sought: 10.0, volume: 4.0, ..MarketGood::new() };
-        assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, Some(&row), 5), 3);
+        assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, Some(&row), 5), 1);
         // Half the volume is ours, so half the unmet bids: 4 + 3 = 7 units,
-        // 4 steps, so it grows 2.
+        // 4 steps. Gap of 2 closes to 1.
         let row = MarketGood { sought: 14.0, volume: 8.0, ..MarketGood::new() };
-        assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, Some(&row), 5), 2);
-        // Shrinking aims at the 4 units sold, 2 steps, so 9 steps drop the
-        // most a day allows.
-        assert_eq!(super::sized_steps(9, -1, 2.0, 4.0, Some(&row), 5), 5);
-        assert_eq!(super::sized_steps(4, -1, 2.0, 4.0, Some(&row), 5), 2);
-        // An aim already met, a hold, or no market moves one step.
-        assert_eq!(super::sized_steps(9, 1, 2.0, 4.0, Some(&row), 5), 1);
+        assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, Some(&row), 5), 1);
+        // Shrinking aims at the 4 units sold, 2 steps. A 7-step gap closes
+        // a quarter, which is 1. A 2-step gap closes to 1.
+        assert_eq!(super::sized_steps(9, -1, 2.0, 4.0, Some(&row), 5), 1);
+        assert_eq!(super::sized_steps(4, -1, 2.0, 4.0, Some(&row), 5), 1);
+        // An aim already met moves nothing. A hold or no market moves one.
+        assert_eq!(super::sized_steps(9, 1, 2.0, 4.0, Some(&row), 5), 0);
         assert_eq!(super::sized_steps(2, 0, 2.0, 4.0, Some(&row), 5), 1);
         assert_eq!(super::sized_steps(2, 1, 2.0, 4.0, None, 5), 1);
         // A line growing from no steps takes one.

@@ -266,6 +266,13 @@ pub const PLAN_STEP_SHARE: f64 = 0.01;
 /// Most planning steps a job line moves in one day when it sizes its output to demand.
 pub const PLAN_MAX_STEPS: u32 = 5;
 
+/// Fraction of the gap to its aim that a pop job line closes in one day.
+///
+/// A growing line aims at its own sales plus its share of unmet. It walks
+/// only this fraction of the way, so a bid pile does not become a full
+/// step-up the same day. The default is 0.25.
+pub const PLAN_GAP_STEP: f64 = 0.25;
+
 /// Minimum gain on one iteration's input cost that a firm plan expands toward.
 ///
 /// The gain is this share of the required destroyed or consumed inputs,
