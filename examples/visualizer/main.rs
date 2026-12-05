@@ -21,7 +21,7 @@ use simpler_economy::game::factuals::Factuals;
 use simpler_economy::game::firm::Firm;
 use simpler_economy::game::good::{GoodTag, TIME};
 use simpler_economy::game::ledger::CoinLedger;
-use simpler_economy::game::market::OwnershipSubject;
+use simpler_economy::game::market::{OwnershipSubject, SimEvent};
 use simpler_economy::game::pop::{market_price, Pop};
 use simpler_economy::playstate::PlayState;
 
@@ -102,6 +102,10 @@ struct Entity {
     dragging: bool,
     /// Which firm this pop owns, if any.
     owns: Option<usize>,
+    /// Death pop timer. None while alive.
+    dying: Option<f32>,
+    /// Firms accept a pulse then stop.
+    firm: bool,
 }
 
 /// Which popup is open.
@@ -156,6 +160,10 @@ struct PopDay {
     subsistence_income: f64,
     craft_pct: f64,
     labor_pct: f64,
+    sol: f64,
+    basic: f64,
+    common: f64,
+    luxury: f64,
 }
 
 /// One day's snapshot for a firm.
@@ -176,6 +184,17 @@ struct LifeEvent {
     id: usize,
     kind: &'static str, // "founded" or "died"
     actor: &'static str, // "pop" or "firm"
+}
+
+/// A visual action playing out.
+struct Anim {
+    kind: AnimKind,
+    life: f32,
+}
+
+enum AnimKind {
+    Tug { a: ActorKey, b: ActorKey, money: bool },
+    Birth { parent: ActorKey, child: ActorKey },
 }
 
 struct Visualizer {
@@ -255,6 +274,16 @@ struct Visualizer {
     tag_hide: HashSet<String>,
     /// Pull pulse: origin and remaining strength.
     pulse: Option<(egui::Pos2, f32)>,
+    /// World position at the center of the current view.
+    view_center: egui::Pos2,
+    /// Action stepping instead of turn stepping.
+    action_mode: bool,
+    /// Animations still playing.
+    anims: Vec<Anim>,
+    /// Grouped events waiting in action mode. (turn, event)
+    action_queue: Vec<(u64, SimEvent)>,
+    /// Actions already played, newest last. Kept for about 10 turns.
+    action_done: Vec<(u64, SimEvent)>,
 }
 
 impl Visualizer {
@@ -279,6 +308,8 @@ impl Visualizer {
                     force_timer: 0.0,
                     dragging: false,
                     owns: None,
+                    dying: None,
+                    firm: true,
                 },
             );
         }
@@ -310,6 +341,8 @@ impl Visualizer {
                     force_timer: (i as f32 * 0.4) % 3.0,
                     dragging: false,
                     owns,
+                    dying: None,
+                    firm: false,
                 },
             );
         }
@@ -358,6 +391,11 @@ impl Visualizer {
             table_height: 220.0,
             tag_hide: HashSet::new(),
             pulse: None,
+            view_center: egui::pos2(400.0, 300.0),
+            action_mode: false,
+            anims: Vec::new(),
+            action_queue: Vec::new(),
+            action_done: Vec::new(),
         };
         vis
     }
@@ -367,6 +405,209 @@ impl Visualizer {
         self.refresh_ownership();
         self.record_history();
         self.record_actors();
+        self.consume_events();
+    }
+
+    fn consume_events(&mut self) {
+        let events = std::mem::take(&mut *self.state.market.events.lock().unwrap());
+        // Group trades between the same pair this turn
+        let mut grouped: Vec<SimEvent> = Vec::new();
+        for ev in events {
+            if let SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, .. } = &ev {
+                let dup = grouped.iter().any(|g| matches!(g, SimEvent::Trade { buyer: b, seller: s, .. } if b == buyer && s == seller));
+                if dup { continue; }
+                let _ = (buyer_firm, seller_firm);
+            }
+            grouped.push(ev);
+        }
+        let day = self.state.turn;
+        for ev in &grouped {
+            match ev {
+                SimEvent::Split { parent, child } => {
+                    if self.state.actors.pops.contains_key(child) {
+                        self.spawn_from(ActorKey::Pop(*parent), ActorKey::Pop(*child), false);
+                    }
+                }
+                SimEvent::FoundFirm { pop, firm } => {
+                    if self.state.actors.firms.contains_key(firm) {
+                        self.spawn_from(ActorKey::Pop(*pop), ActorKey::Firm(*firm), true);
+                    }
+                }
+                SimEvent::DiePop { id } => self.mark_dying(ActorKey::Pop(*id)),
+                SimEvent::DieFirm { id } => self.mark_dying(ActorKey::Firm(*id)),
+                _ => {}
+            }
+            if matches!(ev, SimEvent::Split { .. } | SimEvent::FoundFirm { .. } | SimEvent::DiePop { .. } | SimEvent::DieFirm { .. }) {
+                self.action_done.push((day, ev.clone()));
+            }
+        }
+        if self.action_mode {
+            self.action_queue.extend(grouped.into_iter().filter(|e| matches!(e, SimEvent::Trade { .. } | SimEvent::Migration { .. } | SimEvent::Dividend { .. })).map(|e| (day, e)));
+        }
+        self.trim_done();
+        // firms that flipped dead
+        let dead_firms: Vec<usize> = self.state.actors.firms.iter().filter(|(_, f)| f.dead).map(|(id, _)| *id).collect();
+        for id in dead_firms {
+            self.mark_dying(ActorKey::Firm(id));
+        }
+        self.sync_entities();
+    }
+
+    fn sync_entities(&mut self) {
+        let pop_ids: Vec<usize> = self.state.actors.pops.keys().copied().collect();
+        for id in pop_ids {
+            let key = ActorKey::Pop(id);
+            if !self.entities.contains_key(&key) {
+                self.spawn_from(ActorKey::Pop(id), key, false);
+            }
+        }
+        let firm_ids: Vec<usize> = self.state.actors.firms.iter()
+            .filter(|(_, f)| !f.dead)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in firm_ids {
+            let key = ActorKey::Firm(id);
+            if !self.entities.contains_key(&key) {
+                self.spawn_from(ActorKey::Pop(id), key, true);
+            }
+        }
+        self.entities.retain(|key, ent| {
+            if ent.dying.is_some() { return true; }
+            match key {
+                ActorKey::Pop(id) => self.state.actors.pops.contains_key(id),
+                ActorKey::Firm(id) => self.state.actors.firms.get(id).is_some_and(|f| !f.dead),
+            }
+        });
+    }
+
+    fn spawn_from(&mut self, parent: ActorKey, child: ActorKey, firm: bool) {
+        let origin = self.entities.get(&parent).map(|e| e.pos).unwrap_or(egui::pos2(400.0, 300.0));
+        self.entities.entry(child).or_insert(Entity {
+            pos: origin,
+            angle: 0.0,
+            radius: if firm { 0.0 } else { 30.0 },
+            vel: egui::vec2(60.0, 0.0),
+            force: egui::Vec2::ZERO,
+            force_timer: 2.0,
+            dragging: false,
+            owns: None,
+            dying: None,
+            firm,
+        });
+        self.seed_actor(child);
+        if let Some(p) = self.entities.get_mut(&parent) {
+            p.vel += egui::vec2(-40.0, 0.0);
+        }
+        self.anims.push(Anim { kind: AnimKind::Birth { parent, child }, life: 1.4 });
+    }
+
+    fn seed_actor(&mut self, key: ActorKey) {
+        let day = self.state.turn;
+        match key {
+            ActorKey::Pop(id) => {
+                if self.pop_history.contains_key(&id) { return; }
+                let Some(pop) = self.state.actors.pops.get(&id) else { return; };
+                self.pop_history.entry(id).or_default().push_back(PopDay {
+                    day,
+                    income: 0.0,
+                    expenses: 0.0,
+                    savings: savings_value(&self.state, pop),
+                    size: pop.demographics.household.count,
+                    growth: 0.0,
+                    migration: 0.0,
+                    subsistence_pct: pop.subsistence_rate,
+                    subsistence_income: 0.0,
+                    craft_pct: 0.0,
+                    labor_pct: 0.0,
+                    sol: 0.0,
+                    basic: 0.0,
+                    common: 0.0,
+                    luxury: 0.0,
+                });
+            }
+            ActorKey::Firm(id) => {
+                if self.firm_history.contains_key(&id) { return; }
+                let Some(firm) = self.state.actors.firms.get(&id) else { return; };
+                self.firm_history.entry(id).or_default().push_back(FirmDay {
+                    day,
+                    income: 0.0,
+                    expenses: 0.0,
+                    savings: firm_wealth(&self.state, firm),
+                    reserve_rate: firm.last_reserve_rate,
+                    profits: 0.0,
+                });
+            }
+        }
+    }
+
+    fn mark_dying(&mut self, key: ActorKey) {
+        if let Some(ent) = self.entities.get_mut(&key) {
+            if ent.dying.is_none() {
+                ent.dying = Some(1.2);
+            }
+        }
+    }
+
+    fn play_action(&mut self) {
+        if self.action_queue.is_empty() {
+            self.advance();
+        }
+        self.step_action();
+    }
+
+    fn trim_done(&mut self) {
+        let cutoff = self.state.turn.saturating_sub(10);
+        self.action_done.retain(|(day, _)| *day >= cutoff);
+    }
+
+    fn step_action(&mut self) {
+        if let Some((day, ev)) = self.action_queue.first().cloned() {
+            self.action_queue.remove(0);
+            match &ev {
+                SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, .. } => {
+                    let a = if *buyer_firm { ActorKey::Firm(*buyer) } else { ActorKey::Pop(*buyer) };
+                    let b = if *seller_firm { ActorKey::Firm(*seller) } else { ActorKey::Pop(*seller) };
+                    self.tug(a, b, true);
+                }
+                SimEvent::Dividend { firm, pop, .. } => self.tug(ActorKey::Firm(*firm), ActorKey::Pop(*pop), true),
+                SimEvent::Migration { from, to, .. } => self.tug(ActorKey::Pop(*from), ActorKey::Pop(*to), false),
+                _ => {}
+            }
+            self.action_done.push((day, ev));
+            self.trim_done();
+        }
+    }
+
+    fn tug(&mut self, a: ActorKey, b: ActorKey, money: bool) {
+        let pa = self.entities.get(&a).map(|e| e.pos);
+        let pb = self.entities.get(&b).map(|e| e.pos);
+        let (Some(pa), Some(pb)) = (pa, pb) else {
+            // still nudge whichever side we have
+            if let Some(ea) = self.entities.get_mut(&a) {
+                ea.vel += egui::vec2(12.0, 0.0);
+            }
+            if let Some(eb) = self.entities.get_mut(&b) {
+                eb.vel += egui::vec2(-12.0, 0.0);
+            }
+            return;
+        };
+        let toward = pb - pa;
+        let len = toward.length().max(1.0);
+        let dir = toward / len;
+        let scale = (len / 180.0).clamp(0.6, 2.4);
+        let step = 22.0 * scale;
+        let bias = egui::vec2(14.0 * scale.min(1.4), 0.0);
+        // buyer (a) steps toward seller and a bit right
+        if let Some(ea) = self.entities.get_mut(&a) {
+            let kick = dir * step + bias;
+            if ea.firm { ea.pos += kick; } else { ea.vel += kick * 3.0; }
+        }
+        // seller (b) steps toward buyer and a bit left
+        if let Some(eb) = self.entities.get_mut(&b) {
+            let kick = -dir * step - bias;
+            if eb.firm { eb.pos += kick; } else { eb.vel += kick * 3.0; }
+        }
+        self.anims.push(Anim { kind: AnimKind::Tug { a, b, money }, life: 1.2 });
     }
 
     fn record_actors(&mut self) {
@@ -459,6 +700,7 @@ impl Visualizer {
             let rest = (1.0 - pop.subsistence_rate).max(0.0);
             let craft_pct = if work > 0.0 { rest * craft / work } else { 0.0 };
             let labor_pct = if work > 0.0 { rest * labor / work } else { 0.0 };
+            let (basic, common, luxury) = tier_fills(pop);
             let rec = PopDay {
                 day,
                 income,
@@ -471,6 +713,10 @@ impl Visualizer {
                 subsistence_income: sub_income,
                 craft_pct,
                 labor_pct,
+                sol: basic + common + luxury,
+                basic,
+                common,
+                luxury,
             };
             let hist = self.pop_history.entry(id).or_default();
             hist.push_back(rec);
@@ -603,6 +849,46 @@ impl Visualizer {
         }
     }
 
+    fn show_action_book(&mut self, ctx: &egui::Context) {
+        let follow = self.playing;
+        let current_turn = self.state.turn;
+        let pending = self.action_queue.len();
+        egui::Window::new("Action Book")
+            .default_width(420.0)
+            .default_height(520.0)
+            .show(ctx, |ui| {
+                ui.label(format!("Turn {}   {} done   {} queued", current_turn, self.action_done.len(), pending));
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("action_book").show(ui, |ui| {
+                    let mut last_day = None;
+                    for (day, ev) in &self.action_done {
+                        if last_day != Some(*day) {
+                            ui.strong(format!("Day {}", day));
+                            last_day = Some(*day);
+                        }
+                        ui.label(event_label(&self.state, ev));
+                    }
+                    if !self.action_queue.is_empty() {
+                        ui.separator();
+                        ui.strong("Up next");
+                        let mut shown_day = None;
+                        for (i, (day, ev)) in self.action_queue.iter().enumerate() {
+                            if shown_day != Some(*day) {
+                                ui.label(format!("Day {}", day));
+                                shown_day = Some(*day);
+                            }
+                            let active = i == 0;
+                            let mark = if active { "> " } else { "  " };
+                            let label = ui.label(format!("{}{}", mark, event_label(&self.state, ev)));
+                            if active && follow {
+                                label.scroll_to_me(Some(egui::Align::Center));
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
     fn show_actors_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_actors;
         egui::Window::new("Actor Records")
@@ -657,6 +943,7 @@ impl Visualizer {
                 });
                 ui.horizontal(|ui| {
                     draw_time_stack(ui, hist, size);
+                    draw_sol_stack(ui, hist, size);
                     draw_pop_budget(ui, hist, size);
                 });
                 ui.separator();
@@ -670,9 +957,9 @@ impl Visualizer {
                 self.hide_actor(draw_actor_chart(ui, "Savings", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.savings));
             });
             ui.horizontal(|ui| {
+                self.hide_actor(draw_actor_chart(ui, "SOL", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.sol));
                 self.hide_actor(draw_actor_chart(ui, "Size", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.size));
                 self.hide_actor(draw_actor_chart(ui, "Growth", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.growth));
-                self.hide_actor(draw_actor_chart(ui, "Sub income", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.subsistence_income));
             });
             self.pop_table(ui);
         } else {
@@ -1088,24 +1375,41 @@ impl eframe::App for Visualizer {
             }
         });
 
-        // Advance turns according to speed while playing
+        // Advance according to speed while playing. Action mode steps events.
         if self.playing {
-            match self.speed.interval() {
-                None => {
-                    // blazing: step a few times per frame so the UI stays responsive
-                    for _ in 0..8 {
-                        self.advance();
+            if self.action_mode {
+                match self.speed.interval() {
+                    None => {
+                        for _ in 0..8 {
+                            self.play_action();
+                        }
+                    }
+                    Some(interval) => {
+                        if self.last_tick.elapsed() >= interval {
+                            self.play_action();
+                            self.last_tick = Instant::now();
+                        }
                     }
                 }
-                Some(interval) => {
-                    if self.last_tick.elapsed() >= interval {
-                        self.advance();
-                        self.last_tick = Instant::now();
+            } else {
+                match self.speed.interval() {
+                    None => {
+                        for _ in 0..8 {
+                            self.advance();
+                        }
+                    }
+                    Some(interval) => {
+                        if self.last_tick.elapsed() >= interval {
+                            self.advance();
+                            self.last_tick = Instant::now();
+                        }
                     }
                 }
             }
             ctx.request_repaint();
         }
+        // Keep the canvas alive so wander and animations run without mouse input
+        ctx.request_repaint();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1140,13 +1444,17 @@ impl eframe::App for Visualizer {
                 if ui.button("Goods").clicked() {
                     self.show_goods = !self.show_goods;
                 }
+                if ui.selectable_label(self.action_mode, "Action step").clicked() {
+                    self.action_mode = !self.action_mode;
+                }
+                if self.action_mode && ui.button("Next action").clicked() {
+                    self.step_action();
+                }
                 if ui.button("Actors").clicked() {
                     self.show_actors = !self.show_actors;
                 }
                 if ui.button("Pull").clicked() {
-                    // pulse toward the current view center
-                    let center = egui::pos2(550.0, 350.0) - self.camera / self.zoom;
-                    self.pulse = Some((center, 8.0));
+                    self.pulse = Some((self.view_center, 8.0));
                 }
             });
         });
@@ -1221,8 +1529,13 @@ impl eframe::App for Visualizer {
                 (view_min.x + view_max.x) * 0.5,
                 (view_min.y + view_max.y) * 0.5,
             );
+            self.view_center = view_center;
 
             for (key, ent) in self.entities.iter_mut() {
+                if let Some(life) = ent.dying.as_mut() {
+                    *life -= dt;
+                    continue;
+                }
                 if key.is_firm() || ent.dragging || frozen.contains(key) {
                     continue;
                 }
@@ -1252,6 +1565,12 @@ impl eframe::App for Visualizer {
                 }
                 ent.vel += self.current * dt;
                 ent.vel += ent.force * dt;
+                // Gentle drift toward the view so pops don't wander off
+                let to_center = view_center - ent.pos;
+                let dist = to_center.length();
+                if dist > 40.0 {
+                    ent.vel += to_center.normalized() * (dist * 0.04).min(30.0) * dt;
+                }
                 // Pull pulse draws scattered pops inward
                 if let Some((origin, strength)) = self.pulse {
                     let to = origin - ent.pos;
@@ -1291,7 +1610,31 @@ impl eframe::App for Visualizer {
                 // lighter damping so throws coast instead of dying immediately
                 ent.vel *= 0.985;
                 ent.pos += ent.vel * dt;
+                if ent.firm {
+                    ent.vel *= 0.8;
+                }
             }
+            self.entities.retain(|_, e| e.dying.map(|l| l > 0.0).unwrap_or(true));
+            // Firms only move on a pull; they still push apart if they overlap
+            let firm_keys: Vec<ActorKey> = self.entities.keys().filter(|k| k.is_firm()).copied().collect();
+            let firm_gap = 70.0;
+            for i in 0..firm_keys.len() {
+                for j in (i + 1)..firm_keys.len() {
+                    let (Some(ea), Some(eb)) = (self.entities.get(&firm_keys[i]), self.entities.get(&firm_keys[j])) else { continue; };
+                    let delta = eb.pos - ea.pos;
+                    let dist = delta.length();
+                    if dist < firm_gap && dist > 0.1 {
+                        let push = (firm_gap - dist) * 0.5;
+                        let n = delta / dist;
+                        if let Some(ea) = self.entities.get_mut(&firm_keys[i]) { ea.pos -= n * push; }
+                        if let Some(eb) = self.entities.get_mut(&firm_keys[j]) { eb.pos += n * push; }
+                    }
+                }
+            }
+            for anim in &mut self.anims {
+                anim.life -= dt;
+            }
+            self.anims.retain(|a| a.life > 0.0);
             // decay the pulse
             if let Some((_, strength)) = &mut self.pulse {
                 *strength *= 0.9;
@@ -1360,6 +1703,39 @@ impl eframe::App for Visualizer {
             }
 
             // Draw owner lines first (under the shapes)
+            for anim in &self.anims {
+                if let AnimKind::Tug { a, b, money } = anim.kind {
+                    let (Some(ea), Some(eb)) = (self.entities.get(&a), self.entities.get(&b)) else { continue; };
+                    let pa = ea.pos * self.zoom + self.camera;
+                    let pb = eb.pos * self.zoom + self.camera;
+                    let selected = self.selected_actor.map(|(id, firm)| if firm { ActorKey::Firm(id) } else { ActorKey::Pop(id) });
+                    let color = match selected {
+                        Some(s) if s == b => egui::Color32::from_rgb(80, 200, 120),
+                        Some(s) if s == a => egui::Color32::from_rgb(220, 80, 80),
+                        _ => egui::Color32::from_gray(160),
+                    };
+                    painter.line_segment([pa, pb], egui::Stroke::new(1.0, color));
+                    let delta = pb - pa;
+                    let dist = delta.length().max(1.0);
+                    let dir = delta / dist;
+                    let spacing = 28.0;
+                    let mut t = spacing * 0.5;
+                    while t < dist - 8.0 {
+                        let tip = pa + dir * t;
+                        let tail = tip - dir * 10.0;
+                        painter.arrow(tail, tip - tail, egui::Stroke::new(1.5, color));
+                        t += spacing;
+                    }
+                    let _ = money;
+                }
+                if let AnimKind::Birth { parent, child } = anim.kind {
+                    if let Some(ent) = self.entities.get(&child) {
+                        let p = ent.pos * self.zoom + self.camera;
+                        painter.circle_stroke(p, 28.0 * self.zoom, egui::Stroke::new(2.0, egui::Color32::from_rgb(240, 220, 80)));
+                    }
+                    let _ = parent;
+                }
+            }
             for (key, ent) in &self.entities {
                 if let ActorKey::Pop(pop_id) = *key {
                     if let Some(fid) = ent.owns {
@@ -1404,21 +1780,32 @@ impl eframe::App for Visualizer {
             }
 
             // Draw actors
+            let mut acting: std::collections::HashSet<ActorKey> = std::collections::HashSet::new();
+            for anim in &self.anims {
+                match anim.kind {
+                    AnimKind::Tug { a, b, .. } => { acting.insert(a); acting.insert(b); }
+                    AnimKind::Birth { parent, child } => { acting.insert(parent); acting.insert(child); }
+                }
+            }
             for (key, ent) in &self.entities {
                 let screen = ent.pos * self.zoom + self.camera;
                 let is_firm = key.is_firm();
-                let color = if is_firm {
+                let scale = self.zoom * ent.dying.map(|l| 1.0 + (1.2 - l).max(0.0) * 1.5).unwrap_or(1.0);
+                let color = if ent.dying.is_some() {
+                    egui::Color32::from_rgb(220, 60, 60)
+                } else if is_firm {
                     egui::Color32::from_rgb(50, 110, 180)
                 } else {
                     egui::Color32::from_rgb(50, 160, 80)
                 };
                 let frozen = !is_firm && self.popup_open_for(*key);
-                let stroke = if frozen {
+                let stroke = if acting.contains(key) {
+                    egui::Stroke::new(3.0, egui::Color32::from_rgb(255, 220, 60))
+                } else if frozen {
                     egui::Stroke::new(2.5, egui::Color32::WHITE)
                 } else {
                     egui::Stroke::new(1.5, egui::Color32::from_gray(30))
                 };
-                let scale = self.zoom;
 
                 if is_firm {
                     let r = egui::Rect::from_center_size(screen, egui::vec2(44.0 * scale, 44.0 * scale));
@@ -1516,6 +1903,7 @@ impl eframe::App for Visualizer {
                         // don't open a second window for the same actor
                         if !self.popup_open_for(key) {
                             self.popups.push(Popup::Actor(key.id(), key.is_firm()));
+                            self.selected_actor = Some((key.id(), key.is_firm()));
                         }
                     }
                 }
@@ -1581,6 +1969,10 @@ impl eframe::App for Visualizer {
             self.show_goods_window(&ctx);
         }
 
+        if self.action_mode {
+            self.show_action_book(&ctx);
+        }
+
         // Popups
         let mut to_close = Vec::new();
         let mut to_open = Vec::new();
@@ -1595,8 +1987,9 @@ impl eframe::App for Visualizer {
                 Popup::FirmDetails(id) => format!("Firm {} plans", id),
             };
             let mut open = true;
+            let window_id = title.clone();
             egui::Window::new(title)
-                .id(egui::Id::unique(("popup", idx)))
+                .id(egui::Id::unique(("popup", window_id)))
                 .open(&mut open)
                 .show(&ctx, |ui| {
                     match popup {
@@ -1725,15 +2118,24 @@ fn firm_wealth(state: &PlayState, firm: &Firm) -> f64 {
 }
 
 fn show_pop_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
-    let Some(pop) = state.actors.pops.get(&id) else { return; };
+    let Some(pop) = state.actors.pops.get(&id) else {
+        ui.label("This pop is no longer in the market.");
+        return;
+    };
     ui.label(format!("Households: {:.2}", pop.demographics.household.count));
     ui.label(format!("SOL: {:.2}", pop.recorded_living().unwrap_or(0.0)));
     ui.label(format!("Savings value: {:.2}", savings_value(state, pop)));
     ui.label(format!("Subsistence rate: {:.2}", pop.subsistence_rate));
+    let (craft, labor) = job_names(state, id);
+    ui.label(format!("Craft: {}", craft));
+    ui.label(format!("Labor: {}", labor));
 }
 
 fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
-    let Some(firm) = state.actors.firms.get(&id) else { return; };
+    let Some(firm) = state.actors.firms.get(&id) else {
+        ui.label("This firm is no longer in the market.");
+        return;
+    };
     ui.label(format!("Name: {}", firm.name));
     ui.label(format!("Wealth: {:.2}", firm_wealth(state, firm)));
     ui.label(format!("Today sold: {:.2}", firm.budget.sold_value));
@@ -1777,9 +2179,31 @@ fn show_pop_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     for (tier, tier_desires) in pop.desires.iter().enumerate() {
         let tier_name = match tier { 0 => "basic", 1 => "common", 2 => "luxury", _ => "other" };
         for desire in tier_desires {
-            ui.label(format!("{} desire amount {:.2} sat {:.2}", tier_name, desire.amount, desire.satisfaction));
+            let name = desire_name(state, desire);
+            let filled: f64 = desire.last_fill.iter().map(|(good, units)| {
+                let eff = desire.target.iter().find(|t| t.good == *good).map(|t| t.efficiency).unwrap_or(1.0);
+                units * eff
+            }).sum();
+            let pct = if desire.amount > 0.0 { (filled / desire.amount * 100.0).min(999.0) } else { 0.0 };
+            if pct > 0.5 {
+                ui.label(format!("{}  {}   {:.0}% of {:.1}", tier_name, name, pct, desire.amount));
+            } else {
+                ui.label(format!("{}  {}   {:.1}", tier_name, name, desire.amount));
+            }
+            let total: f64 = desire.last_fill.iter().map(|(_, u)| *u).sum();
+            if total > 0.0 {
+                for (good, units) in &desire.last_fill {
+                    let share = units / total * 100.0;
+                    ui.label(format!("    {}  {:.0}%", good_name(state, *good), share));
+                }
+            }
         }
     }
+}
+
+fn desire_name(state: &PlayState, desire: &simpler_economy::game::desire::Desire) -> String {
+    let names: Vec<String> = desire.target.iter().take(3).map(|t| good_name(state, t.good)).collect();
+    if names.is_empty() { "desire".into() } else { names.join(" / ") }
 }
 
 fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
@@ -2046,6 +2470,81 @@ fn draw_series<T>(
     }
 }
 
+fn tier_fills(pop: &simpler_economy::game::pop::Pop) -> (f64, f64, f64) {
+    let mut out = [0.0; 3];
+    for (tier, desires) in pop.desires.iter().enumerate().take(3) {
+        if desires.is_empty() { continue; }
+        let mut sum = 0.0;
+        for desire in desires {
+            let filled: f64 = desire.last_fill.iter().map(|(good, units)| {
+                let eff = desire.target.iter().find(|t| t.good == *good).map(|t| t.efficiency).unwrap_or(1.0);
+                units * eff
+            }).sum();
+            let pct = if desire.amount > 0.0 { (filled / desire.amount).min(1.5) } else { 0.0 };
+            sum += pct;
+        }
+        out[tier] = sum / desires.len() as f64;
+    }
+    (out[0], out[1], out[2])
+}
+
+fn draw_sol_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "SOL", egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    if hist.len() < 2 { return; }
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    chart_guides(&painter, plot, 0.0, 3.0, &days);
+    let n = hist.len() as f32;
+    let days: Vec<_> = hist.iter().collect();
+    let colors = [
+        egui::Color32::from_rgb(70, 140, 220),
+        egui::Color32::from_rgb(80, 180, 90),
+        egui::Color32::from_rgb(210, 170, 60),
+    ];
+    for k in 0..days.len().saturating_sub(1) {
+        let x0 = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        let x1 = plot.left() + ((k + 1) as f32 / (n - 1.0)) * plot.width();
+        let a = [days[k].basic, days[k].common, days[k].luxury];
+        let b = [days[k + 1].basic, days[k + 1].common, days[k + 1].luxury];
+        let mut base0 = 0.0;
+        let mut base1 = 0.0;
+        for i in 0..3 {
+            let y0a = plot.bottom() - (base0 as f32 / 3.0) * plot.height();
+            let y1a = plot.bottom() - (base1 as f32 / 3.0) * plot.height();
+            base0 += a[i];
+            base1 += b[i];
+            let y0b = plot.bottom() - (base0 as f32 / 3.0) * plot.height();
+            let y1b = plot.bottom() - (base1 as f32 / 3.0) * plot.height();
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, y0a), egui::pos2(x1, y1a), egui::pos2(x1, y1b), egui::pos2(x0, y0b)],
+                colors[i],
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(days.len().saturating_sub(1));
+            let d = days[idx];
+            painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
+            let lines = [
+                format!("SOL {:.2}", d.sol),
+                format!("Basic {:.0}%", d.basic * 100.0),
+                format!("Common {:.0}%", d.common * 100.0),
+                format!("Luxury {:.0}%", d.luxury * 100.0),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                painter.text(pointer + egui::vec2(8.0, -14.0 * (lines.len() - i) as f32), egui::Align2::LEFT_BOTTOM, line, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            }
+        }
+    }
+}
+
 fn draw_time_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) {
     let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     let rect = response.rect;
@@ -2145,7 +2644,15 @@ fn draw_pop_budget(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
             let idx = idx.min(days.len().saturating_sub(1));
             let d = days[idx];
             painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
-            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("In {:.2}  Sub {:.2}  Sav {:.2}  Exp {:.2}", d.income, d.subsistence_income, d.savings, d.expenses), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            let lines = [
+                format!("Income {:.2}", d.income),
+                format!("Subsistence {:.2}", d.subsistence_income),
+                format!("Savings {:.2}", d.savings),
+                format!("Expenses {:.2}", d.expenses),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                painter.text(pointer + egui::vec2(8.0, -14.0 * (lines.len() - i) as f32), egui::Align2::LEFT_BOTTOM, line, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            }
         }
     }
 }
@@ -2199,7 +2706,14 @@ fn draw_firm_budget(ui: &mut egui::Ui, hist: &VecDeque<FirmDay>, size: egui::Vec
             let idx = idx.min(days.len().saturating_sub(1));
             let d = days[idx];
             painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
-            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("In {:.2}  Sav {:.2}  Exp {:.2}", d.income, d.savings, d.expenses), egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            let lines = [
+                format!("Income {:.2}", d.income),
+                format!("Savings {:.2}", d.savings),
+                format!("Expenses {:.2}", d.expenses),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                painter.text(pointer + egui::vec2(8.0, -14.0 * (lines.len() - i) as f32), egui::Align2::LEFT_BOTTOM, line, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+            }
         }
     }
 }
@@ -2637,6 +3151,22 @@ fn job_names(state: &PlayState, id: usize) -> (String, String) {
         }
     }
     (craft, labor)
+}
+
+fn event_label(state: &PlayState, ev: &SimEvent) -> String {
+    match ev {
+        SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, good, money } => {
+            let b = if *buyer_firm { format!("Firm {}", buyer) } else { format!("Pop {}", buyer) };
+            let s = if *seller_firm { format!("Firm {}", seller) } else { format!("Pop {}", seller) };
+            format!("{} bought {:.2} {} from {}", b, money, good_name(state, *good), s)
+        }
+        SimEvent::Dividend { firm, pop, amount } => format!("Firm {} dividend {:.2} to Pop {}", firm, amount, pop),
+        SimEvent::Migration { from, to, households } => format!("{:.1} households  Pop {} → Pop {}", households, from, to),
+        SimEvent::Split { parent, child } => format!("Pop {} split off Pop {}", parent, child),
+        SimEvent::FoundFirm { pop, firm } => format!("Pop {} founded Firm {}", pop, firm),
+        SimEvent::DiePop { id } => format!("Pop {} died", id),
+        SimEvent::DieFirm { id } => format!("Firm {} died", id),
+    }
 }
 
 fn good_name(state: &PlayState, id: usize) -> String {
