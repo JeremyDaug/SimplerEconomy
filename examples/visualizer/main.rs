@@ -636,8 +636,8 @@ impl Visualizer {
                     ui.strong(format!("Firm {} detail", id));
                     let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
                     ui.horizontal(|ui| {
-                        draw_series(ui, "Savings", size, hist, |d| d.savings, egui::Color32::from_rgb(80, 160, 255));
-                        draw_series(ui, "Reserve", size, hist, |d| d.reserve_rate, egui::Color32::from_rgb(220, 180, 60));
+                        draw_series(ui, "Savings", size, hist, |d| d.savings, |d| d.day, egui::Color32::from_rgb(80, 160, 255));
+                        draw_series(ui, "Reserve", size, hist, |d| d.reserve_rate, |d| d.day, egui::Color32::from_rgb(220, 180, 60));
                     });
                     draw_firm_budget(ui, hist, egui::vec2(620.0 * self.chart_scale, 180.0 * self.chart_scale));
                     ui.separator();
@@ -646,8 +646,8 @@ impl Visualizer {
                 ui.strong(format!("Pop {} detail", id));
                 let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
                 ui.horizontal(|ui| {
-                    draw_series(ui, "Size", size, hist, |d| d.size, egui::Color32::from_rgb(80, 160, 255));
-                    draw_series(ui, "Migration", size, hist, |d| d.migration, egui::Color32::from_rgb(180, 100, 220));
+                    draw_series(ui, "Size", size, hist, |d| d.size, |d| d.day, egui::Color32::from_rgb(80, 160, 255));
+                    draw_series(ui, "Migration", size, hist, |d| d.migration, |d| d.day, egui::Color32::from_rgb(180, 100, 220));
                 });
                 ui.horizontal(|ui| {
                     draw_time_stack(ui, hist, size);
@@ -1952,12 +1952,48 @@ fn draw_compare(
     None
 }
 
+fn chart_guides(painter: &egui::Painter, plot: egui::Rect, min_v: f64, max_v: f64, days: &[u64]) {
+    let span = (max_v - min_v).max(0.01);
+    for step in 0..=2 {
+        let t = step as f32 / 2.0;
+        let y = plot.bottom() - t * plot.height();
+        let val = min_v + span * t as f64;
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
+        );
+        painter.text(
+            egui::pos2(plot.left() - 3.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.2}", val),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
+    let n = days.len().max(2) as f32;
+    let last = days.len().saturating_sub(1);
+    for (k, day) in days.iter().enumerate() {
+        if k % 10 != 0 && k != last {
+            continue;
+        }
+        let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        painter.text(
+            egui::pos2(x, plot.bottom() + 1.0),
+            egui::Align2::CENTER_TOP,
+            format!("{}", day),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
+}
+
 fn draw_series<T>(
     ui: &mut egui::Ui,
     title: &str,
     size: egui::Vec2,
     hist: &VecDeque<T>,
     value: impl Fn(&T) -> f64,
+    day_of: impl Fn(&T) -> u64,
     color: egui::Color32,
 ) {
     let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
@@ -1967,10 +2003,12 @@ fn draw_series<T>(
     painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(12.0), egui::Color32::WHITE);
     if hist.is_empty() { return; }
     let vals: Vec<f64> = hist.iter().map(|d| value(d)).collect();
+    let days: Vec<u64> = hist.iter().map(|d| day_of(d)).collect();
     let max_v = vals.iter().copied().fold(0.01, f64::max);
     let min_v = vals.iter().copied().fold(0.0, f64::min);
     let span = (max_v - min_v).max(0.01);
-    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    chart_guides(painter, plot, min_v, max_v, &days);
     let n = vals.len().max(2) as f32;
     let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, v)| {
         let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
@@ -2006,7 +2044,9 @@ fn draw_time_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
     painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Time", egui::FontId::proportional(12.0), egui::Color32::WHITE);
     if hist.len() < 2 { return; }
-    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    chart_guides(painter, plot, 0.0, 1.0, &days);
     let n = hist.len() as f32;
     let days: Vec<_> = hist.iter().collect();
     for k in 0..days.len().saturating_sub(1) {
@@ -2051,8 +2091,10 @@ fn draw_pop_budget(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2)
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
     painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Budget", egui::FontId::proportional(12.0), egui::Color32::WHITE);
     if hist.len() < 2 { return; }
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
     let max_v = hist.iter().map(|d| d.income.max(d.subsistence_income).max(d.savings).max(d.expenses)).fold(0.01, f64::max);
-    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    chart_guides(painter, plot, -max_v, max_v, &days);
     let mid = (plot.top() + plot.bottom()) * 0.5;
     painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
     let n = hist.len() as f32;
@@ -2106,8 +2148,10 @@ fn draw_firm_budget(ui: &mut egui::Ui, hist: &VecDeque<FirmDay>, size: egui::Vec
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
     painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Budget", egui::FontId::proportional(12.0), egui::Color32::WHITE);
     if hist.len() < 2 { return; }
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
     let max_v = hist.iter().map(|d| d.income.max(d.savings).max(d.expenses)).fold(0.01, f64::max);
-    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    chart_guides(painter, plot, -max_v, max_v, &days);
     let mid = (plot.top() + plot.bottom()) * 0.5;
     painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
     let n = hist.len() as f32;
@@ -2189,6 +2233,16 @@ fn draw_actor_chart(
         let val = min_v + span * t as f64;
         painter.line_segment([egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
         painter.text(egui::pos2(plot.left() - 3.0, y), egui::Align2::RIGHT_CENTER, format!("{:.3}", val), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+    }
+    if let Some((_, first)) = series.first() {
+        let days: Vec<u64> = first.iter().map(|(d, _)| *d).collect();
+        let n = days.len().max(2) as f32;
+        let last = days.len().saturating_sub(1);
+        for (k, day) in days.iter().enumerate() {
+            if k % 10 != 0 && k != last { continue; }
+            let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+            painter.text(egui::pos2(x, plot.bottom() + 1.0), egui::Align2::CENTER_TOP, format!("{}", day), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+        }
     }
     let mut drawn: Vec<(usize, Vec<egui::Pos2>, Vec<f64>)> = Vec::new();
     for (i, (id, vals)) in series.iter().enumerate() {
@@ -2277,6 +2331,16 @@ fn draw_firm_chart(
         let val = min_v + span * t as f64;
         painter.line_segment([egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
         painter.text(egui::pos2(plot.left() - 3.0, y), egui::Align2::RIGHT_CENTER, format!("{:.3}", val), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+    }
+    if let Some((_, first)) = series.first() {
+        let days: Vec<u64> = first.iter().map(|(d, _)| *d).collect();
+        let n = days.len().max(2) as f32;
+        let last = days.len().saturating_sub(1);
+        for (k, day) in days.iter().enumerate() {
+            if k % 10 != 0 && k != last { continue; }
+            let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+            painter.text(egui::pos2(x, plot.bottom() + 1.0), egui::Align2::CENTER_TOP, format!("{}", day), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+        }
     }
     let mut drawn: Vec<(usize, Vec<egui::Pos2>, Vec<f64>)> = Vec::new();
     for (i, (id, vals)) in series.iter().enumerate() {
