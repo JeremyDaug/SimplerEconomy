@@ -154,6 +154,8 @@ struct PopDay {
     migration: f64,
     subsistence_pct: f64,
     subsistence_income: f64,
+    craft_pct: f64,
+    labor_pct: f64,
 }
 
 /// One day's snapshot for a firm.
@@ -228,6 +230,8 @@ struct Visualizer {
     actor_tab: usize,
     /// Hide dead actors in the tables.
     hide_dead: bool,
+    /// Selected actor for the detail charts. (id, is_firm)
+    selected_actor: Option<(usize, bool)>,
     /// Pops hidden from charts and table.
     hidden_pops: HashSet<usize>,
     /// Firms hidden from charts and table.
@@ -343,6 +347,7 @@ impl Visualizer {
             actor_sort: 0,
             actor_sort_asc: true,
             hide_dead: false,
+            selected_actor: None,
             hidden_pops: HashSet::new(),
             hidden_firms: HashSet::new(),
             selected_good: None,
@@ -436,6 +441,21 @@ impl Visualizer {
             let hours = pop.subsistence_rate * 16.0 * size.max(0.0);
             sub_value += sub_income;
             sub_hours += hours;
+            let mut craft = 0.0;
+            let mut labor = 0.0;
+            for line in &pop.job.lines {
+                if let Some(proc) = self.state.factuals.processes.get(&line.process) {
+                    if proc.is_labor() {
+                        labor += line.completed;
+                    } else if proc.is_craft() {
+                        craft += line.completed;
+                    }
+                }
+            }
+            let work = craft + labor;
+            let rest = (1.0 - pop.subsistence_rate).max(0.0);
+            let craft_pct = if work > 0.0 { rest * craft / work } else { 0.0 };
+            let labor_pct = if work > 0.0 { rest * labor / work } else { 0.0 };
             let rec = PopDay {
                 day,
                 income,
@@ -446,6 +466,8 @@ impl Visualizer {
                 migration,
                 subsistence_pct: pop.subsistence_rate,
                 subsistence_income: sub_income,
+                craft_pct,
+                labor_pct,
             };
             let hist = self.pop_history.entry(id).or_default();
             hist.push_back(rec);
@@ -605,6 +627,32 @@ impl Visualizer {
             }
         });
         ui.separator();
+        if let Some((id, is_firm)) = self.selected_actor {
+            if is_firm {
+                if let Some(hist) = self.firm_history.get(&id) {
+                    ui.strong(format!("Firm {} detail", id));
+                    let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+                    ui.horizontal(|ui| {
+                        draw_series(ui, "Savings", size, hist, |d| d.savings, egui::Color32::from_rgb(80, 160, 255));
+                        draw_series(ui, "Reserve", size, hist, |d| d.reserve_rate, egui::Color32::from_rgb(220, 180, 60));
+                    });
+                    draw_firm_budget(ui, hist, egui::vec2(620.0 * self.chart_scale, 180.0 * self.chart_scale));
+                    ui.separator();
+                }
+            } else if let Some(hist) = self.pop_history.get(&id) {
+                ui.strong(format!("Pop {} detail", id));
+                let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+                ui.horizontal(|ui| {
+                    draw_series(ui, "Size", size, hist, |d| d.size, egui::Color32::from_rgb(80, 160, 255));
+                    draw_series(ui, "Migration", size, hist, |d| d.migration, egui::Color32::from_rgb(180, 100, 220));
+                });
+                ui.horizontal(|ui| {
+                    draw_time_stack(ui, hist, size);
+                    draw_pop_budget(ui, hist, size);
+                });
+                ui.separator();
+            }
+        }
         let size = egui::vec2(300.0 * self.chart_scale, 150.0 * self.chart_scale);
         if self.actor_tab == 0 {
             ui.horizontal(|ui| {
@@ -710,6 +758,9 @@ impl Visualizer {
                 for (id, income, expenses, savings, size, growth, migration, sub_pct, sub_inc) in &rows {
                     let alive = self.state.actors.pops.contains_key(id);
                     let id_resp = ui.add(egui::Label::new(format!("{}", id)).sense(egui::Sense::click()));
+                    if id_resp.clicked() {
+                        self.selected_actor = Some((*id, false));
+                    }
                     if id_resp.secondary_clicked() {
                         self.hidden_pops.insert(*id);
                     }
@@ -778,6 +829,9 @@ impl Visualizer {
                 for (id, income, expenses, savings, reserve, profits) in &rows {
                     let alive = self.state.actors.firms.get(id).is_some_and(|f| !f.dead);
                     let id_resp = ui.add(egui::Label::new(format!("{}", id)).sense(egui::Sense::click()));
+                    if id_resp.clicked() {
+                        self.selected_actor = Some((*id, true));
+                    }
                     if id_resp.secondary_clicked() {
                         self.hidden_firms.insert(*id);
                     }
@@ -1885,6 +1939,164 @@ fn draw_compare(
         }
     }
     None
+}
+
+fn draw_series<T>(
+    ui: &mut egui::Ui,
+    title: &str,
+    size: egui::Vec2,
+    hist: &VecDeque<T>,
+    value: impl Fn(&T) -> f64,
+    color: egui::Color32,
+) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    if hist.is_empty() { return; }
+    let vals: Vec<f64> = hist.iter().map(|d| value(d)).collect();
+    let max_v = vals.iter().copied().fold(0.01, f64::max);
+    let min_v = vals.iter().copied().fold(0.0, f64::min);
+    let span = (max_v - min_v).max(0.01);
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let n = vals.len().max(2) as f32;
+    let points: Vec<egui::Pos2> = vals.iter().enumerate().map(|(k, v)| {
+        let x = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        let y = plot.bottom() - ((*v - min_v) as f32 / span as f32) * plot.height();
+        egui::pos2(x, y)
+    }).collect();
+    if points.len() >= 2 {
+        painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
+    }
+}
+
+fn draw_time_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Time", egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    if hist.len() < 2 { return; }
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let n = hist.len() as f32;
+    let days: Vec<_> = hist.iter().collect();
+    for k in 0..days.len().saturating_sub(1) {
+        let x0 = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        let x1 = plot.left() + ((k + 1) as f32 / (n - 1.0)) * plot.width();
+        let bands = [
+            (days[k].subsistence_pct, days[k + 1].subsistence_pct, egui::Color32::from_rgba_unmultiplied(80, 200, 120, 160)),
+            (days[k].craft_pct, days[k + 1].craft_pct, egui::Color32::from_rgba_unmultiplied(220, 180, 60, 160)),
+            (days[k].labor_pct, days[k + 1].labor_pct, egui::Color32::from_rgba_unmultiplied(80, 160, 255, 160)),
+        ];
+        let mut base0 = 0.0_f64;
+        let mut base1 = 0.0_f64;
+        for (a, b, color) in bands {
+            let y0a = plot.bottom() - (base0 as f32) * plot.height();
+            let y1a = plot.bottom() - (base1 as f32) * plot.height();
+            base0 += a;
+            base1 += b;
+            let y0b = plot.bottom() - (base0 as f32) * plot.height();
+            let y1b = plot.bottom() - (base1 as f32) * plot.height();
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, y0a), egui::pos2(x1, y1a), egui::pos2(x1, y1b), egui::pos2(x0, y0b)],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+    let _ = response;
+}
+
+fn draw_pop_budget(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Budget", egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    if hist.len() < 2 { return; }
+    let max_v = hist.iter().map(|d| d.income.max(d.subsistence_income).max(d.savings).max(d.expenses)).fold(0.01, f64::max);
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let mid = (plot.top() + plot.bottom()) * 0.5;
+    painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
+    let n = hist.len() as f32;
+    let days: Vec<_> = hist.iter().collect();
+    let y_up = |v: f64| mid - (v / max_v) as f32 * (mid - plot.top());
+    let y_dn = |v: f64| mid + (v / max_v) as f32 * (plot.bottom() - mid);
+    for k in 0..days.len().saturating_sub(1) {
+        let x0 = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        let x1 = plot.left() + ((k + 1) as f32 / (n - 1.0)) * plot.width();
+        // expenses below
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, y_dn(days[k + 1].expenses)), egui::pos2(x0, y_dn(days[k].expenses))],
+            egui::Color32::from_rgba_unmultiplied(255, 120, 80, 140),
+            egui::Stroke::NONE,
+        ));
+        // income, then subsistence, then savings stacked above
+        let stack = [
+            (days[k].income, days[k + 1].income, egui::Color32::from_rgba_unmultiplied(80, 200, 120, 140)),
+            (days[k].subsistence_income, days[k + 1].subsistence_income, egui::Color32::from_rgba_unmultiplied(80, 160, 255, 140)),
+            (days[k].savings, days[k + 1].savings, egui::Color32::from_rgba_unmultiplied(220, 180, 60, 120)),
+        ];
+        let mut b0 = 0.0;
+        let mut b1 = 0.0;
+        for (a, b, color) in stack {
+            let y0a = y_up(b0);
+            let y1a = y_up(b1);
+            b0 += a;
+            b1 += b;
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, y0a), egui::pos2(x1, y1a), egui::pos2(x1, y_up(b1)), egui::pos2(x0, y_up(b0))],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+    let _ = response;
+}
+
+fn draw_firm_budget(ui: &mut egui::Ui, hist: &VecDeque<FirmDay>, size: egui::Vec2) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Budget", egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    if hist.len() < 2 { return; }
+    let max_v = hist.iter().map(|d| d.income.max(d.savings).max(d.expenses)).fold(0.01, f64::max);
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(8.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 14.0));
+    let mid = (plot.top() + plot.bottom()) * 0.5;
+    painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
+    let n = hist.len() as f32;
+    let days: Vec<_> = hist.iter().collect();
+    let y_up = |v: f64| mid - (v / max_v) as f32 * (mid - plot.top());
+    let y_dn = |v: f64| mid + (v / max_v) as f32 * (plot.bottom() - mid);
+    for k in 0..days.len().saturating_sub(1) {
+        let x0 = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        let x1 = plot.left() + ((k + 1) as f32 / (n - 1.0)) * plot.width();
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, y_dn(days[k + 1].expenses)), egui::pos2(x0, y_dn(days[k].expenses))],
+            egui::Color32::from_rgba_unmultiplied(255, 120, 80, 140),
+            egui::Stroke::NONE,
+        ));
+        let stack = [
+            (days[k].income, days[k + 1].income, egui::Color32::from_rgba_unmultiplied(80, 200, 120, 140)),
+            (days[k].savings, days[k + 1].savings, egui::Color32::from_rgba_unmultiplied(220, 180, 60, 120)),
+        ];
+        let mut b0 = 0.0;
+        let mut b1 = 0.0;
+        for (a, b, color) in stack {
+            let y0a = y_up(b0);
+            let y1a = y_up(b1);
+            b0 += a;
+            b1 += b;
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, y0a), egui::pos2(x1, y1a), egui::pos2(x1, y_up(b1)), egui::pos2(x0, y_up(b0))],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+    let _ = response;
 }
 
 fn draw_actor_chart(
