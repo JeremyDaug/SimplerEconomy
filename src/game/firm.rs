@@ -202,6 +202,11 @@ pub struct Firm {
     /// [`Self::planning`] writes it. A dead firm does not plan, shop,
     /// produce, or pay its owners.
     pub dead: bool,
+    /// Units of each good posted for sale this morning.
+    ///
+    /// [`Self::post_sale_offers`] writes it. [`Self::clear_sold`] clears
+    /// it, so a morning with no offer reads as 0 instead of yesterday.
+    pub day_offered: HashMap<usize, f64>,
     /// Reserved share of stock at the last close. Written before the clear.
     pub last_reserve_rate: f64,
     /// Sold value less input cost on each of the last days its budget
@@ -336,6 +341,7 @@ impl Firm {
             production_line: vec![],
             budget: FirmBudget::default(),
             dead: false,
+            day_offered: HashMap::new(),
             last_reserve_rate: 0.0,
             margins: Vec::new(),
             costs: Vec::new(),
@@ -697,6 +703,7 @@ impl Firm {
     ///
     /// The market day calls this before the new offers are posted.
     pub(crate) fn clear_sold(&mut self) {
+        self.day_offered.clear();
         for row in self.property.values_mut() {
             row.sold = 0.0;
         }
@@ -725,6 +732,7 @@ impl Firm {
             row.reserve = 0.0;
         }
         self.reserve_inputs(factuals);
+        self.day_offered.clear();
         let outputs = self.produced_goods(factuals);
         let share = factuals.config.firm.stock_offer_share;
         let mut offers = Vec::new();
@@ -741,6 +749,7 @@ impl Firm {
                 (share * available).max(row.sold_avg.unwrap_or(0.0).min(available))
             };
             if amount > 0.0 {
+                self.day_offered.insert(good, amount);
                 offers.push(SellOffer {
                     seller: Actor::Firm(self.id),
                     good,

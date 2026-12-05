@@ -1734,10 +1734,11 @@ impl Pop {
     pub(crate) fn review_offers(&mut self, config: &crate::game::config::PopConfig) {
         let window = config.offer_window_days as usize;
         for (good, record) in self.offer_records.iter_mut() {
-            if record.last_offered <= 0.0 {
+            let sold = self.property.get(good).map_or(0.0, |row| row.sold);
+            if record.last_offered <= 0.0 && sold <= 0.0 {
+                record.last_offered = 0.0;
                 continue;
             }
-            let sold = self.property.get(good).map_or(0.0, |row| row.sold);
             record.days.push((record.last_offered, sold));
             record.last_offered = 0.0;
             if record.days.len() < window {
@@ -1767,6 +1768,9 @@ impl Pop {
     /// is stored as [`OfferRecord::last_offered`]. Offers from other actors
     /// are left alone.
     pub(crate) fn scale_offers(&mut self, offers: &mut [SellOffer], exempt: &[usize]) {
+        for record in self.offer_records.values_mut() {
+            record.last_offered = 0.0;
+        }
         for offer in offers.iter_mut() {
             if offer.seller != Actor::Pop(self.id) || exempt.contains(&offer.good) {
                 continue;

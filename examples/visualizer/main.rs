@@ -1467,32 +1467,56 @@ impl Visualizer {
                                 ui.label("Producers");
                                 egui::ScrollArea::vertical().id_salt("producers").max_height(size.y).show(ui, |ui| {
                                     let producers = producers_of(&self.state, id);
-                                    if producers.is_empty() {
-                                        ui.label("none");
-                                    }
-                                    for (pid, is_firm, label) in producers {
-                                        if ui.small_button(label).clicked() {
-                                            if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
-                                                self.popups.push(Popup::Actor(pid, is_firm));
-                                            }
-                                            self.selected_actor = Some((pid, is_firm));
+                                    egui::Grid::new("producer_grid").striped(true).min_col_width(52.0).show(ui, |ui| {
+                                        ui.label("actor");
+                                        ui.label("offered");
+                                        ui.label("produced");
+                                        ui.label("sold");
+                                        ui.end_row();
+                                        if producers.is_empty() {
+                                            ui.label("none");
+                                            ui.end_row();
                                         }
-                                    }
+                                        for (pid, is_firm, offered, produced, sold) in producers {
+                                            let name = if is_firm { format!("firm {}", pid) } else { format!("pop {}", pid) };
+                                            if ui.small_button(name).clicked() {
+                                                if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
+                                                    self.popups.push(Popup::Actor(pid, is_firm));
+                                                }
+                                                self.selected_actor = Some((pid, is_firm));
+                                            }
+                                            ui.label(format!("{:.0}", offered));
+                                            ui.label(format!("{:.0}", produced));
+                                            ui.label(format!("{:.0}", sold));
+                                            ui.end_row();
+                                        }
+                                    });
                                 });
                                 ui.label("Buyers");
                                 egui::ScrollArea::vertical().id_salt("buyers").max_height(size.y).show(ui, |ui| {
                                     let buyers = buyers_of(&self.state, id);
-                                    if buyers.is_empty() {
-                                        ui.label("none");
-                                    }
-                                    for (pid, is_firm, label) in buyers {
-                                        if ui.small_button(label).clicked() {
-                                            if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
-                                                self.popups.push(Popup::Actor(pid, is_firm));
-                                            }
-                                            self.selected_actor = Some((pid, is_firm));
+                                    egui::Grid::new("buyer_grid").striped(true).min_col_width(52.0).show(ui, |ui| {
+                                        ui.label("actor");
+                                        ui.label("demanded");
+                                        ui.label("received");
+                                        ui.end_row();
+                                        if buyers.is_empty() {
+                                            ui.label("none");
+                                            ui.end_row();
                                         }
-                                    }
+                                        for (pid, is_firm, demanded, received) in buyers {
+                                            let name = if is_firm { format!("firm {}", pid) } else { format!("pop {}", pid) };
+                                            if ui.small_button(name).clicked() {
+                                                if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
+                                                    self.popups.push(Popup::Actor(pid, is_firm));
+                                                }
+                                                self.selected_actor = Some((pid, is_firm));
+                                            }
+                                            ui.label(format!("{:.0}", demanded));
+                                            ui.label(format!("{:.0}", received));
+                                            ui.end_row();
+                                        }
+                                    });
                                 });
                             });
                         });
@@ -3612,49 +3636,32 @@ fn event_label(state: &PlayState, ev: &SimEvent) -> String {
     }
 }
 
-fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
+fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64, f64)> {
     let mut out = Vec::new();
-    let output_of = |process: usize| -> f64 {
-        state.factuals.get_process(process)
-            .and_then(|p| p.outputs.iter().find(|o| o.good == good))
-            .map(|o| o.amount)
-            .unwrap_or(0.0)
+    let makes = |process: usize| -> bool {
+        state.factuals.get_process(process).is_some_and(|p| p.outputs.iter().any(|o| o.good == good))
     };
     for (id, pop) in &state.actors.pops {
-        let mut target = 0.0;
-        let mut makes = false;
-        for line in &pop.job.lines {
-            let per = output_of(line.process);
-            if per > 0.0 {
-                makes = true;
-                target += line.target.unwrap_or(0.0) * per;
-            }
-        }
-        if makes {
+        if pop.job.lines.iter().any(|line| makes(line.process)) {
+            let offered = pop.offer_records.get(&good).map(|r| r.last_offered).unwrap_or(0.0);
+            let produced = pop.property.get(&good).map(|r| r.produced).unwrap_or(0.0);
             let sold = pop.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
-            out.push((*id, false, format!("pop {}  target {:.0}  sold {:.0}", id, target, sold)));
+            out.push((*id, false, offered, produced, sold));
         }
     }
     for (id, firm) in &state.actors.firms {
-        let mut target = 0.0;
-        let mut makes = false;
-        for line in &firm.production_line {
-            let per = output_of(line.process);
-            if per > 0.0 {
-                makes = true;
-                target += line.target.unwrap_or(0.0) * per;
-            }
-        }
-        if makes {
+        if firm.production_line.iter().any(|line| makes(line.process)) {
+            let offered = firm.day_offered.get(&good).copied().unwrap_or(0.0);
+            let produced = firm.property.get(&good).map(|r| r.produced).unwrap_or(0.0);
             let sold = firm.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
-            out.push((*id, true, format!("firm {}  target {:.0}  sold {:.0}", id, target, sold)));
+            out.push((*id, true, offered, produced, sold));
         }
     }
-    out.sort_by(|a, b| a.2.cmp(&b.2));
+    out.sort_by(|a, b| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
-fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
+fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64)> {
     let mut out = Vec::new();
     let input_of = |process: usize| -> f64 {
         state.factuals.get_process(process)
@@ -3675,7 +3682,7 @@ fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
                 .filter(|d| d.target.iter().any(|t| t.good == good))
                 .map(|d| d.amount)
                 .sum();
-            out.push((*id, false, format!("pop {}  asked {:.0}  got {:.0}", id, asked, got.max(used))));
+            out.push((*id, false, asked, got.max(used)));
         }
     }
     for (id, firm) in &state.actors.firms {
@@ -3690,10 +3697,10 @@ fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
         }
         let got = firm.property.get(&good).map(|r| r.consumed + r.spent).unwrap_or(0.0);
         if takes || got > 0.0 {
-            out.push((*id, true, format!("firm {}  need {:.0}  got {:.0}", id, need, got)));
+            out.push((*id, true, need, got));
         }
     }
-    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
     out
 }
 
