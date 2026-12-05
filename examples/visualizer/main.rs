@@ -457,6 +457,13 @@ impl Visualizer {
         }
     }
 
+    fn play_action(&mut self) {
+        if self.action_queue.is_empty() {
+            self.advance();
+        }
+        self.step_action();
+    }
+
     fn step_action(&mut self) {
         if let Some(ev) = self.action_queue.first().cloned() {
             self.action_queue.remove(0);
@@ -1220,19 +1227,34 @@ impl eframe::App for Visualizer {
             }
         });
 
-        // Advance turns according to speed while playing
+        // Advance according to speed while playing. Action mode steps events.
         if self.playing {
-            match self.speed.interval() {
-                None => {
-                    // blazing: step a few times per frame so the UI stays responsive
-                    for _ in 0..8 {
-                        self.advance();
+            if self.action_mode {
+                match self.speed.interval() {
+                    None => {
+                        for _ in 0..8 {
+                            self.play_action();
+                        }
+                    }
+                    Some(interval) => {
+                        if self.last_tick.elapsed() >= interval {
+                            self.play_action();
+                            self.last_tick = Instant::now();
+                        }
                     }
                 }
-                Some(interval) => {
-                    if self.last_tick.elapsed() >= interval {
-                        self.advance();
-                        self.last_tick = Instant::now();
+            } else {
+                match self.speed.interval() {
+                    None => {
+                        for _ in 0..8 {
+                            self.advance();
+                        }
+                    }
+                    Some(interval) => {
+                        if self.last_tick.elapsed() >= interval {
+                            self.advance();
+                            self.last_tick = Instant::now();
+                        }
                     }
                 }
             }
