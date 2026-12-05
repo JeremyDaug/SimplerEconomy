@@ -162,6 +162,13 @@ pub struct Pop {
     /// clears it once the line sells well or its output runs short on the
     /// market. A held line does not step up.
     pub craft_held: [bool; 2],
+    /// Last non-zero step direction for each job line.
+    ///
+    /// Index matches [`Job::lines`]. +1 after a grow, -1 after a shrink or
+    /// cut, 0 until the line has moved. A line will not reverse this on the
+    /// next window: a grow is ignored after a cut, and a cut is softened
+    /// after a grow. This breaks the climb-cut-climb loop.
+    pub line_bias: [i8; 2],
     /// Share of what each job line made that sold, averaged over its recent
     /// days. `None` until the line has made something.
     ///
@@ -336,6 +343,7 @@ impl Pop {
             offer_records: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
+            line_bias: [0; 2],
             sell_through: [None; 2],
             sold_per_time: [None; 2],
             made_per_time: [None; 2],
@@ -580,6 +588,7 @@ impl Pop {
         new.line_votes = [PlanVotes::default(); 2];
         new.craft_window = [Vec::new(), Vec::new()];
         new.craft_held = [false; 2];
+        new.line_bias = [0; 2];
         new.sell_through = [None; 2];
         new.sold_per_time = [None; 2];
         new.made_per_time = [None; 2];
@@ -2471,6 +2480,14 @@ impl Pop {
         if self.craft_held[index] && direction > 0 {
             direction = 0;
         }
+        // Do not reverse the last move on this window. A line that just
+        // grew ignores a cut, and a line that just shrank ignores a grow.
+        // The bias clears when it blocks, so the next window can reverse
+        // if the signal is still there.
+        if direction != 0 && direction == -(self.line_bias[index] as i32) {
+            direction = 0;
+            self.line_bias[index] = 0;
+        }
         // Do not grow a line into a falling price or thin unmet. A labor or
         // craft that is already covered will otherwise climb toward its share
         // of sought and overshoot, then cut, then climb again.
@@ -2492,6 +2509,9 @@ impl Pop {
         });
         let row = output.and_then(|output| market?.goods.get(&output.good));
         let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
+        if direction != 0 && size > 0 {
+            self.line_bias[index] = direction as i8;
+        }
         Some(LinePlan {
             index,
             value: if process.is_labor() {
@@ -6195,10 +6215,19 @@ fn judge_craft(
         return (steps, direction, CraftVerdict::Open);
     }
     if sold + 1e-9 < config.craft_sold_share * made {
-        let unsold = 1.0 - sold / made;
-        let share = config.craft_cut.max(config.craft_unsold_cut * unsold);
-        let cut = ((steps as f64 * share).floor() as i32).max(1);
-        return ((steps - cut).max(floor.min(steps)), 0, CraftVerdict::Cut);
+        // Trim toward sales instead of halving. A weak window closes a
+        // quarter of the gap to what sold, at least one step, and never
+        // more than a quarter of the line. The old 50% cut was the down
+        // leg of the saw.
+        let sold_steps = if made > 1e-9 {
+            ((sold / made) * steps as f64).floor() as i32
+        } else {
+            0
+        };
+        let gap = (steps - sold_steps).max(0);
+        let trim = ((gap as f64 * crate::game::config::PLAN_GAP_STEP).ceil() as i32)
+            .clamp(1, ((steps as f64 * crate::game::config::PLAN_GAP_STEP).ceil() as i32).max(1));
+        return ((steps - trim).max(floor.min(steps)), 0, CraftVerdict::Cut);
     }
     if sold + 1e-9 >= config.craft_recover_share * made {
         let direction = if barred { direction } else { direction.max(1) };
