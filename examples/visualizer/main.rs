@@ -944,8 +944,8 @@ impl Visualizer {
                 ui.horizontal(|ui| {
                     draw_time_stack(ui, hist, size);
                     draw_sol_stack(ui, hist, size);
+                    draw_pop_budget(ui, hist, size);
                 });
-                draw_pop_budget(ui, hist, egui::vec2(620.0 * self.chart_scale, 180.0 * self.chart_scale));
                 ui.separator();
             }
         }
