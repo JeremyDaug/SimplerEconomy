@@ -1465,13 +1465,28 @@ impl Visualizer {
                             });
                             ui.vertical(|ui| {
                                 ui.label("Producers");
-                                egui::ScrollArea::vertical().id_salt("producers").max_height(size.y * 2.0).show(ui, |ui| {
+                                egui::ScrollArea::vertical().id_salt("producers").max_height(size.y).show(ui, |ui| {
                                     let producers = producers_of(&self.state, id);
                                     if producers.is_empty() {
                                         ui.label("none");
                                     }
                                     for (pid, is_firm, label) in producers {
-                                        if ui.button(label).clicked() {
+                                        if ui.small_button(label).clicked() {
+                                            if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
+                                                self.popups.push(Popup::Actor(pid, is_firm));
+                                            }
+                                            self.selected_actor = Some((pid, is_firm));
+                                        }
+                                    }
+                                });
+                                ui.label("Buyers");
+                                egui::ScrollArea::vertical().id_salt("buyers").max_height(size.y).show(ui, |ui| {
+                                    let buyers = buyers_of(&self.state, id);
+                                    if buyers.is_empty() {
+                                        ui.label("none");
+                                    }
+                                    for (pid, is_firm, label) in buyers {
+                                        if ui.small_button(label).clicked() {
                                             if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
                                                 self.popups.push(Popup::Actor(pid, is_firm));
                                             }
@@ -3248,13 +3263,15 @@ fn draw_stacked(
     pop: impl Fn(&GoodDay) -> f64,
     firm: impl Fn(&GoodDay) -> f64,
 ) {
+    ui.horizontal(|ui| {
+        ui.label(title);
+        ui.colored_label(egui::Color32::from_rgb(80, 140, 255), "pop");
+        ui.colored_label(egui::Color32::from_rgb(80, 200, 120), "firm");
+    });
     let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
-    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(12.0), egui::Color32::WHITE);
-    painter.text(rect.right_top() + egui::vec2(-6.0, 4.0), egui::Align2::RIGHT_TOP, "pop", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 140, 255));
-    painter.text(rect.right_top() + egui::vec2(-32.0, 4.0), egui::Align2::RIGHT_TOP, "firm", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 200, 120));
     if hist.is_empty() {
         return;
     }
@@ -3328,12 +3345,18 @@ fn paint_stacks(
     pop_up: &dyn Fn(&AggDay) -> f64, firm_up: &dyn Fn(&AggDay) -> f64,
     pop_dn: Option<&dyn Fn(&AggDay) -> f64>, firm_dn: Option<&dyn Fn(&AggDay) -> f64>,
 ) {
+    ui.horizontal(|ui| {
+        ui.colored_label(egui::Color32::from_rgb(80, 140, 255), "pop");
+        ui.colored_label(egui::Color32::from_rgb(80, 200, 120), "firm");
+        if pop_dn.is_some() {
+            ui.colored_label(egui::Color32::from_rgb(230, 150, 60), "used pop");
+            ui.colored_label(egui::Color32::from_rgb(200, 90, 160), "used firm");
+        }
+    });
     let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
-    painter.text(rect.right_top() + egui::vec2(-6.0, 4.0), egui::Align2::RIGHT_TOP, "pop", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 140, 255));
-    painter.text(rect.right_top() + egui::vec2(-32.0, 4.0), egui::Align2::RIGHT_TOP, "firm", egui::FontId::proportional(10.0), egui::Color32::from_rgb(80, 200, 120));
     if hist.is_empty() {
         return;
     }
@@ -3587,6 +3610,29 @@ fn event_label(state: &PlayState, ev: &SimEvent) -> String {
         SimEvent::DiePop { id } => format!("Pop {} died", id),
         SimEvent::DieFirm { id } => format!("Firm {} died", id),
     }
+}
+
+fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
+    let mut out = Vec::new();
+    let wants = |process: usize| -> bool {
+        state.factuals.get_process(process).is_some_and(|p| p.inputs.iter().any(|i| i.good == good))
+    };
+    for (id, pop) in &state.actors.pops {
+        let desire = pop.desires.iter().flatten().any(|d| d.target.iter().any(|t| t.good == good));
+        let used = pop.property.get(&good).is_some_and(|row| row.consumed + row.spent > 0.0);
+        if desire || used {
+            out.push((*id, false, format!("pop {}", id)));
+        }
+    }
+    for (id, firm) in &state.actors.firms {
+        let input = firm.production_line.iter().any(|line| wants(line.process));
+        let used = firm.property.get(&good).is_some_and(|row| row.consumed + row.spent > 0.0);
+        if input || used {
+            out.push((*id, true, format!("firm {}", id)));
+        }
+    }
+    out.sort_by(|a, b| a.2.cmp(&b.2));
+    out
 }
 
 fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
