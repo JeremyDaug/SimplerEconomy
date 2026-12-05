@@ -160,6 +160,10 @@ struct PopDay {
     subsistence_income: f64,
     craft_pct: f64,
     labor_pct: f64,
+    sol: f64,
+    basic: f64,
+    common: f64,
+    luxury: f64,
 }
 
 /// One day's snapshot for a firm.
@@ -515,6 +519,10 @@ impl Visualizer {
                     subsistence_income: 0.0,
                     craft_pct: 0.0,
                     labor_pct: 0.0,
+                    sol: 0.0,
+                    basic: 0.0,
+                    common: 0.0,
+                    luxury: 0.0,
                 });
             }
             ActorKey::Firm(id) => {
@@ -692,6 +700,7 @@ impl Visualizer {
             let rest = (1.0 - pop.subsistence_rate).max(0.0);
             let craft_pct = if work > 0.0 { rest * craft / work } else { 0.0 };
             let labor_pct = if work > 0.0 { rest * labor / work } else { 0.0 };
+            let (basic, common, luxury) = tier_fills(pop);
             let rec = PopDay {
                 day,
                 income,
@@ -704,6 +713,10 @@ impl Visualizer {
                 subsistence_income: sub_income,
                 craft_pct,
                 labor_pct,
+                sol: basic + common + luxury,
+                basic,
+                common,
+                luxury,
             };
             let hist = self.pop_history.entry(id).or_default();
             hist.push_back(rec);
@@ -930,8 +943,9 @@ impl Visualizer {
                 });
                 ui.horizontal(|ui| {
                     draw_time_stack(ui, hist, size);
-                    draw_pop_budget(ui, hist, size);
+                    draw_sol_stack(ui, hist, size);
                 });
+                draw_pop_budget(ui, hist, egui::vec2(620.0 * self.chart_scale, 180.0 * self.chart_scale));
                 ui.separator();
             }
         }
@@ -943,9 +957,9 @@ impl Visualizer {
                 self.hide_actor(draw_actor_chart(ui, "Savings", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.savings));
             });
             ui.horizontal(|ui| {
+                self.hide_actor(draw_actor_chart(ui, "SOL", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.sol));
                 self.hide_actor(draw_actor_chart(ui, "Size", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.size));
                 self.hide_actor(draw_actor_chart(ui, "Growth", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.growth));
-                self.hide_actor(draw_actor_chart(ui, "Sub income", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.subsistence_income));
             });
             self.pop_table(ui);
         } else {
@@ -2452,6 +2466,73 @@ fn draw_series<T>(
                 egui::FontId::proportional(11.0),
                 egui::Color32::WHITE,
             );
+        }
+    }
+}
+
+fn tier_fills(pop: &simpler_economy::game::pop::Pop) -> (f64, f64, f64) {
+    let mut out = [0.0; 3];
+    for (tier, desires) in pop.desires.iter().enumerate().take(3) {
+        if desires.is_empty() { continue; }
+        let mut sum = 0.0;
+        for desire in desires {
+            let filled: f64 = desire.last_fill.iter().map(|(good, units)| {
+                let eff = desire.target.iter().find(|t| t.good == *good).map(|t| t.efficiency).unwrap_or(1.0);
+                units * eff
+            }).sum();
+            let pct = if desire.amount > 0.0 { (filled / desire.amount).min(1.5) } else { 0.0 };
+            sum += pct;
+        }
+        out[tier] = sum / desires.len() as f64;
+    }
+    (out[0], out[1], out[2])
+}
+
+fn draw_sol_stack(ui: &mut egui::Ui, hist: &VecDeque<PopDay>, size: egui::Vec2) {
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "SOL", egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    if hist.len() < 2 { return; }
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+    let plot = egui::Rect::from_min_max(rect.left_top() + egui::vec2(36.0, 20.0), rect.right_bottom() - egui::vec2(6.0, 16.0));
+    chart_guides(&painter, plot, 0.0, 3.0, &days);
+    let n = hist.len() as f32;
+    let days: Vec<_> = hist.iter().collect();
+    let bands = [
+        (egui::Color32::from_rgb(70, 140, 220), |d: &PopDay| d.basic),
+        (egui::Color32::from_rgb(80, 180, 90), |d: &PopDay| d.common),
+        (egui::Color32::from_rgb(210, 170, 60), |d: &PopDay| d.luxury),
+    ];
+    for k in 0..days.len().saturating_sub(1) {
+        let x0 = plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+        let x1 = plot.left() + ((k + 1) as f32 / (n - 1.0)) * plot.width();
+        let mut base0 = 0.0;
+        let mut base1 = 0.0;
+        for (color, get) in &bands {
+            let a = get(days[k]);
+            let b = get(days[k + 1]);
+            let y0a = plot.bottom() - (base0 as f32 / 3.0) * plot.height();
+            let y1a = plot.bottom() - (base1 as f32 / 3.0) * plot.height();
+            base0 += a;
+            base1 += b;
+            let y0b = plot.bottom() - (base0 as f32 / 3.0) * plot.height();
+            let y1b = plot.bottom() - (base1 as f32 / 3.0) * plot.height();
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, y0a), egui::pos2(x1, y1a), egui::pos2(x1, y1b), egui::pos2(x0, y0b)],
+                *color,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let idx = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            let idx = idx.min(days.len().saturating_sub(1));
+            let d = days[idx];
+            painter.line_segment([egui::pos2(pointer.x, plot.top()), egui::pos2(pointer.x, plot.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(140)));
+            painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, format!("SOL {:.2}  Basic {:.0}%  Common {:.0}%  Luxury {:.0}%", d.sol, d.basic * 100.0, d.common * 100.0, d.luxury * 100.0), egui::FontId::proportional(11.0), egui::Color32::WHITE);
         }
     }
 }
