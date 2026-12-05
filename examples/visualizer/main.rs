@@ -1056,7 +1056,15 @@ impl Visualizer {
                     if id_resp.secondary_clicked() {
                         self.hidden_pops.insert(*id);
                     }
-                    ui.label(if alive { "alive" } else { "dead" });
+                    let owns = self.entities.get(&ActorKey::Pop(*id)).and_then(|e| e.owns);
+                    let status = if !alive {
+                        "dead".to_string()
+                    } else if let Some(fid) = owns {
+                        format!("alive (owner of {})", fid)
+                    } else {
+                        "alive".to_string()
+                    };
+                    ui.label(status);
                     let (craft, labor) = job_names(&self.state, *id);
                     ui.label(craft);
                     ui.label(labor);
@@ -2129,6 +2137,13 @@ fn show_pop_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let (craft, labor) = job_names(state, id);
     ui.label(format!("Craft: {}", craft));
     ui.label(format!("Labor: {}", labor));
+    // Note firm ownership so empty-job owner pops are visible as such.
+    let owns: Vec<usize> = state.actors.firms.keys().copied().filter(|&fid| {
+        state.market.ownership_of(OwnershipSubject::Firm(fid), Actor::Pop(id)) > 0.0
+    }).collect();
+    if !owns.is_empty() {
+        ui.label(format!("Owner of firm(s): {}", owns.iter().map(|f| f.to_string()).collect::<Vec<_>>().join(", ")));
+    }
 }
 
 fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
