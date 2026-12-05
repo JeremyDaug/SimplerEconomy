@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use rand::RngCore;
 
-use crate::game::config::{FIRM_FINISH_GRACE, FIRM_MIN_MARGIN, FIRM_MIN_TARGET, FIRM_SELL_SHARE};
+use crate::game::config::{FIRM_FINISH_GRACE, FIRM_MIN_MARGIN, FIRM_MIN_TARGET, FIRM_SELL_SHARE, FIRM_GROW_AIM, FIRM_SHRINK_AIM, FIRM_GAP_STEP};
 use crate::game::factuals::Factuals;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
@@ -487,19 +487,19 @@ impl Firm {
         let price_trend = output_price_trend(process, market);
         // A falling output price is a reason to ease off before the margin dies.
         let (mode, aim) = if price_trend < -0.005 && !selling {
-            (StrategyMode::Shrink, (current * 0.95).max(FIRM_MIN_TARGET))
+            (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else if has_trends {
             if selling && price_trend >= -0.005 && (lasting || marks >= 2 || price_trend > 0.005) {
-                (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
+                (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + 1.0))
             } else if !selling && marks == 0 {
-                (StrategyMode::Shrink, (current * 0.9).max(FIRM_MIN_TARGET))
+                (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
             } else {
                 (StrategyMode::Hold, current)
             }
         } else if marks == 3 {
-            (StrategyMode::Grow, (current * 1.5).max(current + 1.0))
+            (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + 1.0))
         } else if marks == 0 {
-            (StrategyMode::Shrink, (current * 0.9).max(FIRM_MIN_TARGET))
+            (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else {
             (StrategyMode::Hold, current)
         };
@@ -1218,17 +1218,17 @@ impl Firm {
             StrategyMode::Hold => current,
             StrategyMode::Shrink => {
                 if current > aim || marks == 0 {
-                    self.gap_step(current, aim.min(current), 0.25).max(FIRM_MIN_TARGET)
+                    self.gap_step(current, aim.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
                 } else {
                     current
                 }
             }
             StrategyMode::Grow => {
                 if current + 1e-9 < aim && marks >= 2 && self.may_grow(process, current, market, factuals) {
-                    let stepped = self.gap_step(current, aim, 0.25);
+                    let stepped = self.gap_step(current, aim, FIRM_GAP_STEP);
                     self.cap_by_runway(stepped, process, market, factuals)
                 } else if marks == 0 {
-                    self.gap_step(current, aim.min(current), 0.25).max(FIRM_MIN_TARGET)
+                    self.gap_step(current, aim.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
                 } else {
                     current
                 }
