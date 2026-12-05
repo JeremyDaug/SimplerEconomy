@@ -1379,18 +1379,38 @@ impl Visualizer {
 
                 // Individual graphs for the selected good
                 if let Some(id) = self.selected_good {
-                    if let Some(hist) = self.history.get(&id) {
-                        let name = good_name(&self.state, id);
-                        ui.strong(format!("{} — detail", name));
+                    let name = good_name(&self.state, id);
+                    let hist = self.history.get(&id).cloned();
+                    if let Some(hist) = hist {
+                        if self.section_open(ui, &format!("{} — detail", name)) {
                         ui.horizontal(|ui| {
-                            draw_single(ui, "Price", hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
-                            draw_exchange(ui, hist, size);
+                            ui.vertical(|ui| {
+                                draw_single(ui, "Price", &hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
+                                draw_stacked(ui, "Supply by actor", &hist, size, |d| d.pop_supply, |d| d.firm_supply);
+                            });
+                            ui.vertical(|ui| {
+                                draw_exchange(ui, &hist, size);
+                                draw_stacked(ui, "Demand by actor", &hist, size, |d| d.pop_demand, |d| d.firm_demand);
+                            });
+                            ui.vertical(|ui| {
+                                ui.label("Producers");
+                                egui::ScrollArea::vertical().id_salt("producers").max_height(size.y * 2.0).show(ui, |ui| {
+                                    let producers = producers_of(&self.state, id);
+                                    if producers.is_empty() {
+                                        ui.label("none");
+                                    }
+                                    for (pid, is_firm, label) in producers {
+                                        if ui.button(label).clicked() {
+                                            if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
+                                                self.popups.push(Popup::Actor(pid, is_firm));
+                                            }
+                                            self.selected_actor = Some((pid, is_firm));
+                                        }
+                                    }
+                                });
+                            });
                         });
-                        ui.horizontal(|ui| {
-                            draw_stacked(ui, "Supply by actor", hist, size, |d| d.pop_supply, |d| d.firm_supply);
-                            draw_stacked(ui, "Demand by actor", hist, size, |d| d.pop_demand, |d| d.firm_demand);
-                        });
-                        ui.separator();
+                        }
                     }
                 }
 
@@ -3258,13 +3278,34 @@ fn paint_stacks(
     let mid = if split { (plot.top() + plot.bottom()) * 0.5 } else { plot.bottom() };
     let pop_color = egui::Color32::from_rgba_unmultiplied(80, 140, 255, 180);
     let firm_color = egui::Color32::from_rgba_unmultiplied(80, 200, 120, 180);
+    // Consumed side uses warmer colors so it does not blend into produced.
+    let pop_dn_color = egui::Color32::from_rgba_unmultiplied(230, 150, 60, 180);
+    let firm_dn_color = egui::Color32::from_rgba_unmultiplied(200, 90, 160, 180);
     let n = hist.len().max(2) as f32;
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
     let x_of = |k: usize| plot.left() + (k as f32 / (n - 1.0)) * plot.width();
     let y_up = |v: f64| {
         let span = if split { mid - plot.top() } else { plot.height() };
         mid - (v as f32 / max_up as f32) * span
     };
     let y_dn = |v: f64| mid + (v as f32 / max_dn as f32) * (plot.bottom() - mid);
+    // axis guides and day markers
+    for step in 0..=2 {
+        let t = step as f32 / 2.0;
+        let y = if split { mid - t * (mid - plot.top()) } else { plot.bottom() - t * plot.height() };
+        painter.line_segment([egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+        painter.text(egui::pos2(plot.left() - 3.0, y), egui::Align2::RIGHT_CENTER, format!("{:.0}", max_up * t as f64), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+        if split && step > 0 {
+            let yd = mid + t * (plot.bottom() - mid);
+            painter.line_segment([egui::pos2(plot.left(), yd), egui::pos2(plot.right(), yd)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+            painter.text(egui::pos2(plot.left() - 3.0, yd), egui::Align2::RIGHT_CENTER, format!("-{:.0}", max_dn * t as f64), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+        }
+    }
+    let last = days.len().saturating_sub(1);
+    for (k, day) in days.iter().enumerate() {
+        if k % 10 != 0 && k != last { continue; }
+        painter.text(egui::pos2(x_of(k), plot.bottom() + 1.0), egui::Align2::CENTER_TOP, format!("{}", day), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+    }
     if split {
         painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
     }
@@ -3284,13 +3325,27 @@ fn paint_stacks(
             let (d0, d1) = (y_dn(pop_d[k]), y_dn(pop_d[k + 1]));
             painter.add(egui::Shape::convex_polygon(
                 vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, d1), egui::pos2(x0, d0)],
-                pop_color, egui::Stroke::NONE,
+                pop_dn_color, egui::Stroke::NONE,
             ));
             let (e0, e1) = (y_dn(pop_d[k] + firm_d[k]), y_dn(pop_d[k + 1] + firm_d[k + 1]));
             painter.add(egui::Shape::convex_polygon(
                 vec![egui::pos2(x0, d0), egui::pos2(x1, d1), egui::pos2(x1, e1), egui::pos2(x0, e0)],
-                firm_color, egui::Stroke::NONE,
+                firm_dn_color, egui::Stroke::NONE,
             ));
+        }
+    }
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let k = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            if k < pop_u.len() {
+                let tip = if split && k < pop_d.len() {
+                    format!("day {}\npop {:.0}  firm {:.0}\nused pop {:.0}  firm {:.0}", days[k], pop_u[k], firm_u[k], pop_d[k], firm_d[k])
+                } else {
+                    format!("day {}\npop {:.0}  firm {:.0}", days[k], pop_u[k], firm_u[k])
+                };
+                painter.text(pointer + egui::vec2(8.0, -14.0), egui::Align2::LEFT_BOTTOM, tip, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+                painter.circle_filled(egui::pos2(x_of(k), y_up(pop_u[k] + firm_u[k])), 3.0, egui::Color32::WHITE);
+            }
         }
     }
 }
@@ -3459,6 +3514,25 @@ fn event_label(state: &PlayState, ev: &SimEvent) -> String {
         SimEvent::DiePop { id } => format!("Pop {} died", id),
         SimEvent::DieFirm { id } => format!("Firm {} died", id),
     }
+}
+
+fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, String)> {
+    let mut out = Vec::new();
+    let makes = |process: usize| -> bool {
+        state.factuals.get_process(process).is_some_and(|p| p.outputs.iter().any(|o| o.good == good))
+    };
+    for (id, pop) in &state.actors.pops {
+        if pop.job.lines.iter().any(|line| makes(line.process)) {
+            out.push((*id, false, format!("pop {}", id)));
+        }
+    }
+    for (id, firm) in &state.actors.firms {
+        if firm.production_line.iter().any(|line| makes(line.process)) {
+            out.push((*id, true, format!("firm {}", id)));
+        }
+    }
+    out.sort_by(|a, b| a.2.cmp(&b.2));
+    out
 }
 
 fn good_name(state: &PlayState, id: usize) -> String {
