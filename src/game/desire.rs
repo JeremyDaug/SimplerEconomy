@@ -154,6 +154,8 @@ pub struct Desire {
     pub amount: f64,
     /// The current satisfaction of the desire in units. Does not differentiate goods.
     pub satisfaction: f64,
+    /// Goods taken for this desire today: good id and units.
+    pub last_fill: Vec<(usize, f64)>,
 
     /// Desires should have a category of good they are restricted to expanding into.
     ///
@@ -569,6 +571,7 @@ impl DemoDesire {
             target: self.bucket.clone(),
             amount: self.amount * scale,
             satisfaction: 0.0,
+            last_fill: Vec::new(),
             category: None,
             effect: self.scaled_effects(scale),
             scalar: self.scalar,
@@ -841,6 +844,7 @@ mod share_should {
             target: targets,
             amount: 1.0,
             satisfaction: 0.0,
+            last_fill: Vec::new(),
             category: None,
             effect: vec![],
             scalar: ScalingFactor::Fixed(1.0),

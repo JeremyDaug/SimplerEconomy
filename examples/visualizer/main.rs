@@ -2165,9 +2165,23 @@ fn show_pop_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     for (tier, tier_desires) in pop.desires.iter().enumerate() {
         let tier_name = match tier { 0 => "basic", 1 => "common", 2 => "luxury", _ => "other" };
         for desire in tier_desires {
-            ui.label(format!("{} desire amount {:.2} sat {:.2}", tier_name, desire.amount, desire.satisfaction));
+            let name = desire_name(state, desire);
+            let pct = if desire.amount > 0.0 { (desire.satisfaction / desire.amount * 100.0).min(999.0) } else { 0.0 };
+            ui.label(format!("{}  {}   {:.0}% of {:.1}", tier_name, name, pct, desire.amount));
+            let total: f64 = desire.last_fill.iter().map(|(_, u)| *u).sum();
+            if total > 0.0 {
+                for (good, units) in &desire.last_fill {
+                    let share = units / total * 100.0;
+                    ui.label(format!("    {}  {:.0}%", good_name(state, *good), share));
+                }
+            }
         }
     }
+}
+
+fn desire_name(state: &PlayState, desire: &simpler_economy::game::desire::Desire) -> String {
+    let names: Vec<String> = desire.target.iter().take(3).map(|t| good_name(state, t.good)).collect();
+    if names.is_empty() { "desire".into() } else { names.join(" / ") }
 }
 
 fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {

@@ -789,6 +789,9 @@ impl Pop {
         for index in 0..count {
             let desire = &self.desires[tier][index];
             taken.push(vec![0.0; desire.target.len()]);
+            if fill == DesireFill::Take {
+                self.desires[tier][index].last_fill.clear();
+            }
             // A good the market beats on price is offered, not kept.
             let dear = match (fill, market) {
                 (DesireFill::Reserve, Some(market)) => dear_targets(desire, factuals, market),
@@ -821,6 +824,14 @@ impl Pop {
             DesireFill::Take => {
                 for (index, gain) in gained.iter().enumerate() {
                     self.desires[tier][index].satisfaction += gain;
+                    let desire = &self.desires[tier][index];
+                    let fill: Vec<(usize, f64)> = taken[index].iter().enumerate().filter_map(|(slot, sat)| {
+                        if *sat <= 1e-9 { return None; }
+                        let target = desire.target.get(slot)?;
+                        let units = if target.efficiency > 0.0 { sat / target.efficiency } else { 0.0 };
+                        Some((target.good, units))
+                    }).collect();
+                    self.desires[tier][index].last_fill = fill;
                 }
                 self.is_level_met(tier, level)
             }
