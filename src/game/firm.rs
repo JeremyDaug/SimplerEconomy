@@ -481,24 +481,28 @@ impl Firm {
         let selling = self.selling_well(process, factuals);
         let has_trends = self.has_sales_trends(process);
         let unmet = self.unmet_trend.unwrap_or(0.0);
-        let lasting = unmet + 1e-9 >= self.realized_per_run(0, process, market);
-        // With trends, adapt. Shrink only when sales are poor and the day
-        // was empty, so one weak window holds instead of cutting.
+        let per_run = self.realized_per_run(0, process, market);
+        // Lasting unmet is the only signal that more production can be consumed.
+        // Marks and a rising price are not enough: they can be true while the
+        // good is already covered, and a Grow that sticks for the review window
+        // then overshoots.
+        let lasting = unmet + 1e-9 >= per_run;
         let price_trend = output_price_trend(process, market);
         // A falling output price is a reason to ease off before the margin dies.
+        // Grow only when there is lasting unmet demand. Without it, hold or shrink.
         let (mode, aim) = if price_trend < -0.005 && !selling {
             (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else if has_trends {
-            if selling && price_trend >= -0.005 && (lasting || marks >= 2 || price_trend > 0.005) {
+            if selling && lasting && price_trend >= -0.005 {
                 (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + 1.0))
-            } else if !selling && marks == 0 {
+            } else if !selling && (marks == 0 || unmet + 1e-9 < per_run * 0.5) {
                 (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
             } else {
                 (StrategyMode::Hold, current)
             }
-        } else if marks == 3 {
+        } else if marks == 3 && lasting {
             (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + 1.0))
-        } else if marks == 0 {
+        } else if marks == 0 || unmet + 1e-9 < per_run * 0.5 {
             (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else {
             (StrategyMode::Hold, current)
@@ -1224,10 +1228,16 @@ impl Firm {
                 }
             }
             StrategyMode::Grow => {
-                if current + 1e-9 < aim && marks >= 2 && self.may_grow(process, current, market, factuals) {
+                // Do not climb if there is no lasting unmet. A Grow that was
+                // set on an earlier review must not keep adding runs after
+                // the demand has gone.
+                let unmet = self.unmet_trend.unwrap_or(0.0);
+                let per_run = self.realized_per_run(0, process, market);
+                let has_demand = unmet + 1e-9 >= per_run * 0.5;
+                if current + 1e-9 < aim && marks >= 2 && has_demand && self.may_grow(process, current, market, factuals) {
                     let stepped = self.gap_step(current, aim, FIRM_GAP_STEP);
                     self.cap_by_runway(stepped, process, market, factuals)
-                } else if marks == 0 {
+                } else if marks == 0 || !has_demand {
                     self.gap_step(current, aim.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
                 } else {
                     current
