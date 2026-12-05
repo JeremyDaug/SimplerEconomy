@@ -568,7 +568,8 @@ impl PlayState {
     /// The founder pays that running cost into the
     /// new firm as its starting capital, held out of its excess dividend
     /// and released evenly over `firm.found_hold_days` days. A founder with no
-    /// firm share then splits `firm.found_share` of its households off, as
+    /// firm share then splits the smaller of `firm.found_share` of its
+    /// households and `firm.found_owner_households` off, as
     /// [`split_households`] counts them, with [`Pop::split_off`], which
     /// takes their share of its coin,
     /// and the new pop owns the whole firm. A refounding owner keeps its
@@ -696,6 +697,7 @@ impl PlayState {
         let served_days = config.firm.found_served_short_days;
         let capital = config.firm.found_capital;
         let found_share = config.firm.found_share;
+        let owner_households = config.firm.found_owner_households;
         let min_households = config.pop.split_min_households;
         let reserve_days = config.pop.starting_coin_days;
         let target = config.firm.min_line_target;
@@ -851,7 +853,9 @@ impl PlayState {
             // The owner's wage is its share of the founder's basic day.
             let payer = &self.actors.pops[&founder];
             let count = payer.demographics.household.count;
-            let households = split_households(found_share, count, min_households).unwrap_or(0.0);
+            let households = split_households(found_share, count, min_households)
+                .unwrap_or(0.0)
+                .min(owner_households);
             let share = if refound { 1.0 } else { households / count };
             let wage = wage_days * payer.day_savings(&self.market) * share;
             let spare = self.actors.pops[&founder].holding(principal)
@@ -1494,7 +1498,8 @@ mod coin_ledger_should {
     #[test]
     fn split_the_found_share_of_the_founders_households_off_to_own_a_new_firm() {
         // Pop 2 has ten households and the most spare coin. The new owner
-        // takes half of them and half of what is left.
+        // takes the smaller of half of them and the owner-households cap
+        // (2 by default) and the same share of what is left.
         const OVEN: usize = 5;
         let mut state = closed_market();
         state.market.firms.clear();
@@ -1515,10 +1520,10 @@ mod coin_ledger_should {
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
         let owner = state.actors.pop(state.market.foundings[0].owner);
-        assert_eq!(owner.demographics.household.count, 5.0);
+        assert_eq!(owner.demographics.household.count, 2.0);
         let paid = state.actors.firms[&state.market.foundings[0].firm].starting_capital.unwrap();
-        assert!((owner.holding(DUCKATS) - (100.0 - paid) * 0.5).abs() < 1e-6);
-        assert_eq!(state.actors.pop(2).demographics.household.count, 5.0);
+        assert!((owner.holding(DUCKATS) - (100.0 - paid) * 0.2).abs() < 1e-6);
+        assert_eq!(state.actors.pop(2).demographics.household.count, 8.0);
     }
 
     /// Pop 2 has the most spare coin and `households` households, and the
@@ -1561,7 +1566,8 @@ mod coin_ledger_should {
 
     #[test]
     fn split_no_more_than_the_found_share_off_a_founder_that_meets_the_minimum() {
-        // Sixty households found with a tenth: six leave, fifty-four stay.
+        // Sixty households found with a tenth, capped at the owner-households
+        // default of 2: two leave, fifty-eight stay.
         // The founder's coin splits by the same share.
         let mut state = founding_market(60.0);
         state.factuals.config.pop.split_min_households = crate::game::config::POP_SPLIT_MIN_HOUSEHOLDS;
@@ -1570,10 +1576,10 @@ mod coin_ledger_should {
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
         let owner = state.actors.pop(state.market.foundings[0].owner);
-        assert!((owner.demographics.household.count - 6.0).abs() < 1e-9);
-        assert!((state.actors.pop(2).demographics.household.count - 54.0).abs() < 1e-9);
+        assert!((owner.demographics.household.count - 2.0).abs() < 1e-9);
+        assert!((state.actors.pop(2).demographics.household.count - 58.0).abs() < 1e-9);
         let paid = state.actors.firms[&state.market.foundings[0].firm].starting_capital.unwrap();
-        assert!((owner.holding(DUCKATS) - (100.0 - paid) * 0.1).abs() < 1e-6);
+        assert!((owner.holding(DUCKATS) - (100.0 - paid) * (2.0 / 60.0)).abs() < 1e-6);
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
     }
 

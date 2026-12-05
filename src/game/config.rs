@@ -357,6 +357,12 @@ pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
 /// Share of a founding pop's households that split off to own the new firm.
 pub const FIRM_FOUND_SHARE: f64 = 0.1;
+/// Households a new firm owner starts with. Must be at least 1.
+///
+/// The default is 2. A founding pop still needs room to leave one
+/// household behind, and the actual split is the smaller of this and
+/// what [`crate::playstate::split_households`] would take.
+pub const FIRM_FOUND_OWNER_HOUSEHOLDS: f64 = 2.0;
 
 /// Days over which a new firm releases its starting capital to the excess
 /// dividend.
@@ -1161,8 +1167,16 @@ pub struct FirmConfig {
     /// Share of a founding pop's households that split off to own the new
     /// firm, at least one household. Must be above 0 and at most 1.
     ///
-    /// The default is [`FIRM_FOUND_SHARE`].
+    /// The default is [`FIRM_FOUND_SHARE`]. The actual number that leaves
+    /// is capped by [`Self::found_owner_households`].
     pub found_share: f64,
+    /// Households a new firm owner starts with. Must be at least 1.
+    ///
+    /// A founding pop still needs room to leave one household behind.
+    /// The actual split is the smaller of this and what
+    /// [`crate::playstate::split_households`] would take from
+    /// [`Self::found_share`]. The default is [`FIRM_FOUND_OWNER_HOUSEHOLDS`].
+    pub found_owner_households: f64,
     /// Days over which a new firm releases its starting capital to the
     /// coin the excess dividend pays from. It holds all of it on its first
     /// day and an even share less each day after, so none is held once the
@@ -1197,7 +1211,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1223,6 +1237,7 @@ impl Default for FirmConfig {
             found_min_margin: FIRM_FOUND_MIN_MARGIN,
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_share: FIRM_FOUND_SHARE,
+            found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
         }
@@ -1244,7 +1259,8 @@ impl FirmConfig {
     /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
     /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_share` is not
-    /// above 0 and at most 1.
+    /// above 0 and at most 1, or when `found_owner_households` is not
+    /// finite or below 1.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1272,6 +1288,7 @@ impl FirmConfig {
         finite(problems, "firm.found_min_margin", self.found_min_margin);
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
+        at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
     }
 }
 
