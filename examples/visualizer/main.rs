@@ -270,6 +270,8 @@ struct Visualizer {
     tag_hide: HashSet<String>,
     /// Pull pulse: origin and remaining strength.
     pulse: Option<(egui::Pos2, f32)>,
+    /// World position at the center of the current view.
+    view_center: egui::Pos2,
     /// Action stepping instead of turn stepping.
     action_mode: bool,
     /// Animations still playing.
@@ -383,6 +385,7 @@ impl Visualizer {
             table_height: 220.0,
             tag_hide: HashSet::new(),
             pulse: None,
+            view_center: egui::pos2(400.0, 300.0),
             action_mode: false,
             anims: Vec::new(),
             action_queue: Vec::new(),
@@ -488,9 +491,10 @@ impl Visualizer {
         let toward = pb - pa;
         let len = toward.length().max(1.0);
         let dir = toward / len;
-        // pull together, plus the money bias: sender right, receiver left
-        let pull = dir * 18.0;
-        let bias = egui::vec2(16.0, 0.0);
+        // gentler when close, noticeably harder when far
+        let scale = (len / 180.0).clamp(0.6, 2.4);
+        let pull = dir * 18.0 * scale;
+        let bias = egui::vec2(16.0 * scale.min(1.4), 0.0);
         if let Some(ea) = self.entities.get_mut(&a) {
             if ea.firm {
                 ea.pos += pull * 0.5 + bias;
@@ -1306,9 +1310,7 @@ impl eframe::App for Visualizer {
                     self.show_actors = !self.show_actors;
                 }
                 if ui.button("Pull").clicked() {
-                    // pulse toward the current view center
-                    let center = egui::pos2(550.0, 350.0) - self.camera / self.zoom;
-                    self.pulse = Some((center, 8.0));
+                    self.pulse = Some((self.view_center, 8.0));
                 }
             });
         });
@@ -1383,6 +1385,7 @@ impl eframe::App for Visualizer {
                 (view_min.x + view_max.x) * 0.5,
                 (view_min.y + view_max.y) * 0.5,
             );
+            self.view_center = view_center;
 
             for (key, ent) in self.entities.iter_mut() {
                 if let Some(life) = ent.dying.as_mut() {
@@ -1418,6 +1421,12 @@ impl eframe::App for Visualizer {
                 }
                 ent.vel += self.current * dt;
                 ent.vel += ent.force * dt;
+                // Gentle drift toward the view so pops don't wander off
+                let to_center = view_center - ent.pos;
+                let dist = to_center.length();
+                if dist > 40.0 {
+                    ent.vel += to_center.normalized() * (dist * 0.04).min(30.0) * dt;
+                }
                 // Pull pulse draws scattered pops inward
                 if let Some((origin, strength)) = self.pulse {
                     let to = origin - ent.pos;
@@ -1462,6 +1471,32 @@ impl eframe::App for Visualizer {
                 }
             }
             self.entities.retain(|_, e| e.dying.map(|l| l > 0.0).unwrap_or(true));
+            // Firms drift toward the view and step apart if they overlap
+            let firm_keys: Vec<ActorKey> = self.entities.keys().filter(|k| k.is_firm()).copied().collect();
+            for key in &firm_keys {
+                if let Some(ent) = self.entities.get_mut(key) {
+                    if ent.dying.is_some() { continue; }
+                    let to = view_center - ent.pos;
+                    let dist = to.length();
+                    if dist > 60.0 {
+                        ent.pos += to.normalized() * (dist * 0.02).min(6.0) * dt * 8.0;
+                    }
+                }
+            }
+            let firm_gap = 70.0;
+            for i in 0..firm_keys.len() {
+                for j in (i + 1)..firm_keys.len() {
+                    let (Some(ea), Some(eb)) = (self.entities.get(&firm_keys[i]), self.entities.get(&firm_keys[j])) else { continue; };
+                    let delta = eb.pos - ea.pos;
+                    let dist = delta.length();
+                    if dist < firm_gap && dist > 0.1 {
+                        let push = (firm_gap - dist) * 0.5;
+                        let n = delta / dist;
+                        if let Some(ea) = self.entities.get_mut(&firm_keys[i]) { ea.pos -= n * push; }
+                        if let Some(eb) = self.entities.get_mut(&firm_keys[j]) { eb.pos += n * push; }
+                    }
+                }
+            }
             for anim in &mut self.anims {
                 anim.life -= dt;
             }
