@@ -661,12 +661,10 @@ impl Visualizer {
             ui.horizontal(|ui| {
                 self.hide_actor(draw_actor_chart(ui, "Income", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.income));
                 self.hide_actor(draw_actor_chart(ui, "Expenses", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.expenses));
-            });
-            ui.horizontal(|ui| {
                 self.hide_actor(draw_actor_chart(ui, "Savings", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.savings));
-                self.hide_actor(draw_actor_chart(ui, "Size", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.size));
             });
             ui.horizontal(|ui| {
+                self.hide_actor(draw_actor_chart(ui, "Size", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.size));
                 self.hide_actor(draw_actor_chart(ui, "Growth", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.growth));
                 self.hide_actor(draw_actor_chart(ui, "Sub income", size, &self.pop_history, &self.state, self.hide_dead, &self.hidden_pops, |d| d.subsistence_income));
             });
@@ -675,13 +673,11 @@ impl Visualizer {
             ui.horizontal(|ui| {
                 self.hide_actor(draw_firm_chart(ui, "Income", size, &self.firm_history, &self.state, self.hide_dead, &self.hidden_firms, |d| d.income));
                 self.hide_actor(draw_firm_chart(ui, "Expenses", size, &self.firm_history, &self.state, self.hide_dead, &self.hidden_firms, |d| d.expenses));
+                self.hide_actor(draw_firm_chart(ui, "P&L", size, &self.firm_history, &self.state, self.hide_dead, &self.hidden_firms, |d| d.profits));
             });
             ui.horizontal(|ui| {
                 self.hide_actor(draw_firm_chart(ui, "Savings", size, &self.firm_history, &self.state, self.hide_dead, &self.hidden_firms, |d| d.savings));
                 self.hide_actor(draw_firm_chart(ui, "Reserve", size, &self.firm_history, &self.state, self.hide_dead, &self.hidden_firms, |d| d.reserve_rate));
-            });
-            ui.horizontal(|ui| {
-                self.hide_actor(draw_firm_chart(ui, "P&L", size, &self.firm_history, &self.state, self.hide_dead, &self.hidden_firms, |d| d.profits));
             });
             self.firm_table(ui);
         }
@@ -1519,12 +1515,16 @@ impl eframe::App for Visualizer {
 
         if self.actors_detached {
             let mut dock = false;
+            let mut close = false;
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("actor_records"),
                 egui::ViewportBuilder::default()
                     .with_title("Actor Records")
                     .with_inner_size([1100.0, 760.0]),
                 |ui, _class| {
+                    if ui.input(|i| i.viewport().close_requested()) {
+                        close = true;
+                    }
                     if ui.button("Dock back").clicked() {
                         dock = true;
                     }
@@ -1532,8 +1532,10 @@ impl eframe::App for Visualizer {
                     self.actors_body(ui, false);
                 },
             );
-            if dock {
+            if close || dock {
                 self.actors_detached = false;
+            }
+            if dock {
                 self.show_actors = true;
             }
         } else if self.show_actors {
@@ -1543,12 +1545,16 @@ impl eframe::App for Visualizer {
         // Goods history window
         if self.goods_detached {
             let mut dock = false;
+            let mut close = false;
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("goods_history"),
                 egui::ViewportBuilder::default()
                     .with_title("Goods History")
                     .with_inner_size([920.0, 720.0]),
                 |ui, _class| {
+                    if ui.input(|i| i.viewport().close_requested()) {
+                        close = true;
+                    }
                     if ui.button("Dock back").clicked() {
                         dock = true;
                     }
@@ -1556,8 +1562,10 @@ impl eframe::App for Visualizer {
                     self.goods_body(ui, false);
                 },
             );
-            if dock {
+            if close || dock {
                 self.goods_detached = false;
+            }
+            if dock {
                 self.show_goods = true;
             }
         } else if self.show_goods {
