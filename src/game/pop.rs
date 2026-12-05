@@ -154,6 +154,11 @@ pub struct Pop {
     /// Written as it shops and cleared with [`Self::clear_sold`], so a day
     /// with no bid reads as 0 instead of the desire size.
     pub day_sought: HashMap<usize, f64>,
+    /// Units of each good this pop bought today.
+    ///
+    /// Written on a completed purchase and cleared with [`Self::clear_sold`].
+    /// Property consumed is cleared in record keeping, so the table reads this.
+    pub day_bought: HashMap<usize, f64>,
 
     /// Units each job line made, then units of that output sold, on each
     /// day of the open window, oldest first.
@@ -347,6 +352,7 @@ impl Pop {
             desire_cover: Vec::new(),
             offer_records: HashMap::new(),
             day_sought: HashMap::new(),
+            day_bought: HashMap::new(),
             craft_window: [Vec::new(), Vec::new()],
             craft_held: [false; 2],
             line_bias: [0; 2],
@@ -601,6 +607,7 @@ impl Pop {
         new.line_made = [0.0; 2];
         new.offer_records = HashMap::new();
         new.day_sought = HashMap::new();
+        new.day_bought = HashMap::new();
         new.stored_effects = Vec::new();
         if let Some(cap) = self.population_cap.as_mut() {
             let part = *cap * share;
@@ -1779,11 +1786,13 @@ impl Pop {
             record.last_offered = 0.0;
         }
         for offer in offers.iter_mut() {
-            if offer.seller != Actor::Pop(self.id) || exempt.contains(&offer.good) {
+            if offer.seller != Actor::Pop(self.id) {
                 continue;
             }
             let record = self.offer_records.entry(offer.good).or_default();
-            offer.amount *= record.scale;
+            if !exempt.contains(&offer.good) {
+                offer.amount *= record.scale;
+            }
             record.last_offered = offer.amount;
         }
     }
@@ -1796,6 +1805,7 @@ impl Pop {
     /// [`plan_votes`] has already read the previous day's sales.
     pub(crate) fn clear_sold(&mut self) {
         self.day_sought.clear();
+        self.day_bought.clear();
         for row in self.property.values_mut() {
             row.sold = 0.0;
         }
@@ -1807,6 +1817,15 @@ impl Pop {
     pub(crate) fn note_sought(&mut self, good: usize, amount: f64) {
         if amount > 0.0 {
             *self.day_sought.entry(good).or_insert(0.0) += amount;
+        }
+    }
+
+    /// # Note Bought
+    ///
+    /// Adds `amount` to today's purchases of `good`.
+    pub(crate) fn note_bought(&mut self, good: usize, amount: f64) {
+        if amount > 0.0 {
+            *self.day_bought.entry(good).or_insert(0.0) += amount;
         }
     }
 
@@ -3834,6 +3853,7 @@ fn take_for_firm(
             row.reserve += priced.units;
         }
         ctx.book.note_exchange_as(good, priced.units, true, seller.is_firm());
+        firm.note_bought(good, priced.units);
         got += priced.units;
     }
     Take { units: got, walk: Walk::Done }
@@ -4943,6 +4963,7 @@ fn take_from_offers(
             }
         }
         ctx.book.note_exchange_as(good, priced.units, false, seller.is_firm());
+        pops[buyer_at].note_bought(good, priced.units);
         got += priced.units;
     }
     Take { units: got, walk: Walk::Done }

@@ -3637,7 +3637,10 @@ fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64, f
     for (id, pop) in &state.actors.pops {
         if pop.job.lines.iter().any(|line| makes(line.process)) {
             let offered = pop.offer_records.get(&good).map(|r| r.last_offered).unwrap_or(0.0);
-            let produced = pop.property.get(&good).map(|r| r.produced).unwrap_or(0.0);
+            let produced = pop.job.lines.iter().enumerate()
+                .filter(|(_, line)| makes(line.process))
+                .map(|(index, _)| pop.line_made.get(index).copied().unwrap_or(0.0))
+                .sum::<f64>();
             let sold = pop.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
             out.push((*id, false, offered, produced, sold));
         }
@@ -3645,7 +3648,7 @@ fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64, f
     for (id, firm) in &state.actors.firms {
         if firm.production_line.iter().any(|line| makes(line.process)) {
             let offered = firm.day_offered.get(&good).copied().unwrap_or(0.0);
-            let produced = firm.property.get(&good).map(|r| r.produced).unwrap_or(0.0);
+            let produced = firm.property.get(&good).map(|r| r.made).unwrap_or(0.0);
             let sold = firm.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
             out.push((*id, true, offered, produced, sold));
         }
@@ -3658,19 +3661,14 @@ fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64)> {
     let mut out = Vec::new();
     for (id, pop) in &state.actors.pops {
         let sought = pop.day_sought.get(&good).copied().unwrap_or(0.0);
-        let got = pop.desires.iter().flatten()
-            .flat_map(|d| d.last_fill.iter())
-            .filter(|(g, _)| *g == good)
-            .map(|(_, u)| *u)
-            .sum::<f64>();
-        let used = pop.property.get(&good).map(|r| r.consumed + r.spent).unwrap_or(0.0);
-        if sought > 0.0 || got > 0.0 || used > 0.0 {
-            out.push((*id, false, sought, got.max(used)));
+        let got = pop.day_bought.get(&good).copied().unwrap_or(0.0);
+        if sought > 0.0 || got > 0.0 {
+            out.push((*id, false, sought, got));
         }
     }
     for (id, firm) in &state.actors.firms {
         let sought = firm.day_sought.get(&good).copied().unwrap_or(0.0);
-        let got = firm.property.get(&good).map(|r| r.consumed + r.spent).unwrap_or(0.0);
+        let got = firm.day_bought.get(&good).copied().unwrap_or(0.0);
         if sought > 0.0 || got > 0.0 {
             out.push((*id, true, sought, got));
         }
