@@ -588,12 +588,18 @@ impl Visualizer {
     }
 
     fn hide_actor(&mut self, action: Option<ChartAction>) {
-        if let Some(ChartAction::Hide(id)) = action {
-            if self.actor_tab == 0 {
-                self.hidden_pops.insert(id);
-            } else {
-                self.hidden_firms.insert(id);
+        match action {
+            Some(ChartAction::Hide(id)) => {
+                if self.actor_tab == 0 {
+                    self.hidden_pops.insert(id);
+                } else {
+                    self.hidden_firms.insert(id);
+                }
             }
+            Some(ChartAction::Select(id)) => {
+                self.selected_actor = Some((id, self.actor_tab == 1));
+            }
+            None => {}
         }
     }
 
@@ -2289,6 +2295,9 @@ fn draw_actor_chart(
             if response.secondary_clicked() {
                 return Some(ChartAction::Hide(id));
             }
+            if response.clicked() {
+                return Some(ChartAction::Select(id));
+            }
         }
     }
     None
@@ -2386,6 +2395,9 @@ fn draw_firm_chart(
         if let Some((id, _)) = best {
             if response.secondary_clicked() {
                 return Some(ChartAction::Hide(id));
+            }
+            if response.clicked() {
+                return Some(ChartAction::Select(id));
             }
         }
     }
