@@ -1471,18 +1471,8 @@ impl eframe::App for Visualizer {
                 }
             }
             self.entities.retain(|_, e| e.dying.map(|l| l > 0.0).unwrap_or(true));
-            // Firms drift toward the view and step apart if they overlap
+            // Firms only move on a pull; they still push apart if they overlap
             let firm_keys: Vec<ActorKey> = self.entities.keys().filter(|k| k.is_firm()).copied().collect();
-            for key in &firm_keys {
-                if let Some(ent) = self.entities.get_mut(key) {
-                    if ent.dying.is_some() { continue; }
-                    let to = view_center - ent.pos;
-                    let dist = to.length();
-                    if dist > 60.0 {
-                        ent.pos += to.normalized() * (dist * 0.02).min(6.0) * dt * 8.0;
-                    }
-                }
-            }
             let firm_gap = 70.0;
             for i in 0..firm_keys.len() {
                 for j in (i + 1)..firm_keys.len() {
