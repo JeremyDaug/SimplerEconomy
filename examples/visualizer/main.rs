@@ -414,10 +414,13 @@ impl Visualizer {
             let size = pop.demographics.household.count;
             let prev = self.pop_history.get(&id).and_then(|h| h.back());
             let prev_size = prev.map(|d| d.size).unwrap_or(size);
-            let pre_growth = pop.pre_growth_population;
-            // growth is the natural change; migration is the rest of the size change
-            let growth = size - pre_growth;
-            let migration = pre_growth - prev_size;
+            // Natural growth in people, converted to households for the day's change
+            let people_now = pop.demographics.total_population();
+            let people_growth = people_now - pop.pre_growth_population;
+            let per_hh = if size > 0.0 { people_now / size } else { 1.0 };
+            let growth = if per_hh > 0.0 { people_growth / per_hh } else { 0.0 };
+            // Migration is the rest of this turn's household change, not a running total
+            let migration = (size - prev_size) - growth;
             let mut income = pop.records.owner_pay;
             let mut expenses = 0.0;
             let mut sub_income = 0.0;
