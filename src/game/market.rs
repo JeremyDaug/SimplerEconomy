@@ -212,6 +212,10 @@ pub struct MarketGood {
     pub pop_consumption: f64,
     /// Units of `consumption` from firms.
     pub firm_consumption: f64,
+    /// Units lost to rot by pops.
+    pub pop_decayed: f64,
+    /// Units lost to rot by firms.
+    pub firm_decayed: f64,
     /// Units that survived from yesterday.
     pub stock: f64,
     /// Units of this good exchanged today.
@@ -976,6 +980,8 @@ impl Market {
             row.consumption = 0.0;
             row.pop_consumption = 0.0;
             row.firm_consumption = 0.0;
+            row.pop_decayed = 0.0;
+            row.firm_decayed = 0.0;
             row.decayed = 0.0;
             row.subsisted = 0.0;
             row.eaten = 0.0;
@@ -994,12 +1000,15 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
-                let used = row.consumed + row.spent + row.lost;
+                // Decay stays on `decayed`. The ledger destroys `consumption`
+                // and `decayed` separately, so lost units must not be in both.
+                let used = row.consumed + row.spent;
                 market_row.production += row.produced;
                 market_row.pop_production += row.produced;
                 market_row.consumption += used;
                 market_row.pop_consumption += used;
                 market_row.decayed += row.lost;
+                market_row.pop_decayed += row.lost;
                 market_row.subsisted += row.subsisted;
                 market_row.eaten += row.consumed;
             }
@@ -1014,12 +1023,13 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
-                let used = row.consumed + row.spent + row.lost;
+                let used = row.consumed + row.spent;
                 market_row.production += row.produced;
                 market_row.firm_production += row.produced;
                 market_row.consumption += used;
                 market_row.firm_consumption += used;
                 market_row.decayed += row.lost;
+                market_row.firm_decayed += row.lost;
             }
         }
         self.move_prices(factuals);
@@ -1549,6 +1559,8 @@ impl Default for MarketGood {
             consumption: 0.0,
             pop_consumption: 0.0,
             firm_consumption: 0.0,
+            pop_decayed: 0.0,
+            firm_decayed: 0.0,
             paid: 0.0,
             subsisted: 0.0,
             eaten: 0.0,

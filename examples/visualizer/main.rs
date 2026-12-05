@@ -839,8 +839,8 @@ impl Visualizer {
             agg.firm_sells += row.firm_sold * amv;
             agg.pop_produced += row.pop_production * amv;
             agg.firm_produced += row.firm_production * amv;
-            agg.pop_consumed += row.pop_consumption * amv;
-            agg.firm_consumed += row.firm_consumption * amv;
+            agg.pop_consumed += (row.pop_consumption + row.pop_decayed) * amv;
+            agg.firm_consumed += (row.firm_consumption + row.firm_decayed) * amv;
         }
         self.agg_history.push_back(agg);
         while self.agg_history.len() > HISTORY_DAYS {
@@ -851,11 +851,23 @@ impl Visualizer {
     fn chart_open(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
         let open = !self.collapsed.contains(title);
         ui.horizontal(|ui| {
-            if ui.button(if open { "−" } else { "+" }).clicked() {
+            if ui.small_button(if open { "−" } else { "+" }).clicked() {
                 if open { self.collapsed.insert(title.to_string()); }
                 else { self.collapsed.remove(title); }
             }
             ui.label(title);
+        });
+        open
+    }
+
+    fn section_open(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
+        let open = !self.collapsed.contains(title);
+        ui.horizontal(|ui| {
+            if ui.small_button(if open { "−" } else { "+" }).clicked() {
+                if open { self.collapsed.insert(title.to_string()); }
+                else { self.collapsed.remove(title); }
+            }
+            ui.strong(title);
         });
         open
     }
@@ -1295,24 +1307,33 @@ impl Visualizer {
                 ui.separator();
 
                 // Comparative graphs for non-hidden goods
-                ui.strong("All visible goods");
                 let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
+                if self.section_open(ui, "All visible goods") {
                 ui.horizontal(|ui| {
-                    if self.chart_open(ui, "Compare Price") {
-                        self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
-                    }
-                    if self.chart_open(ui, "Compare Supply") {
-                        self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
-                    }
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Price") {
+                            self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Supply") {
+                            self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
+                        }
+                    });
                 });
                 ui.horizontal(|ui| {
-                    if self.chart_open(ui, "Compare Demand") {
-                        self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
-                    }
-                    if self.chart_open(ui, "Compare Exchange") {
-                        self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
-                    }
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Demand") {
+                            self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Exchange") {
+                            self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                        }
+                    });
                 });
+                }
                 // resize handle for the chart row
                 ui.horizontal(|ui| {
                     ui.label("Chart size");
@@ -1332,35 +1353,27 @@ impl Visualizer {
                 });
                 ui.separator();
 
-                ui.strong("Market totals (AMV)");
-                let agg = &self.agg_history;
-                for (title, kind) in [
-                    ("Offers", 0), ("Demand", 1), ("Buys", 2), ("Sells", 3), ("Produced / Consumed", 4),
-                ] {
-                    let open = !self.collapsed.contains(title);
+                if self.section_open(ui, "Market totals (AMV)") {
+                let agg = self.agg_history.clone();
+                let cols = 3;
+                let titles = ["Offers", "Demand", "Buys", "Sells", "Produced / Consumed"];
+                for row in titles.chunks(cols) {
                     ui.horizontal(|ui| {
-                        if ui.button(if open { "−" } else { "+" }).clicked() {
-                            if open { self.collapsed.insert(title.to_string()); }
-                            else { self.collapsed.remove(title); }
+                        for title in row {
+                            ui.vertical(|ui| {
+                                if self.chart_open(ui, title) {
+                                    match *title {
+                                        "Offers" => draw_stacked_agg(ui, &agg, size, |d| d.pop_offers, |d| d.firm_offers, false),
+                                        "Demand" => draw_stacked_agg(ui, &agg, size, |d| d.pop_demand, |d| d.firm_demand, false),
+                                        "Buys" => draw_stacked_agg(ui, &agg, size, |d| d.pop_buys, |d| d.firm_buys, false),
+                                        "Sells" => draw_stacked_agg(ui, &agg, size, |d| d.pop_sells, |d| d.firm_sells, false),
+                                        _ => draw_double_agg(ui, &agg, size, |d| d.pop_produced, |d| d.firm_produced, |d| d.pop_consumed, |d| d.firm_consumed),
+                                    }
+                                }
+                            });
                         }
-                        ui.label(title);
                     });
-                    if !open {
-                        continue;
-                    }
-                    match kind {
-                        0 => { draw_stacked_agg(ui, agg, size, |d| d.pop_offers, |d| d.firm_offers, false); }
-                        1 => { draw_stacked_agg(ui, agg, size, |d| d.pop_demand, |d| d.firm_demand, false); }
-                        2 => { draw_stacked_agg(ui, agg, size, |d| d.pop_buys, |d| d.firm_buys, false); }
-                        3 => { draw_stacked_agg(ui, agg, size, |d| d.pop_sells, |d| d.firm_sells, false); }
-                        _ => {
-                            draw_double_agg(
-                                ui, agg, size,
-                                |d| d.pop_produced, |d| d.firm_produced,
-                                |d| d.pop_consumed, |d| d.firm_consumed,
-                            );
-                        }
-                    }
+                }
                 }
                 ui.separator();
 
