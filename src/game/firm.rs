@@ -1389,6 +1389,16 @@ impl Firm {
                         runs = runs.min(share * sought / made);
                     }
                 }
+                // Optional labor staffs the line. The aim cannot outrun what
+                // that labor market offered, or a landowner climbs to its
+                // full holdings over ~100 days and bids thousands of labor
+                // the pops cannot grow.
+                if let Some(market) = market {
+                    for input in process.inputs.iter().filter(|input| input.is_optional() && input.amount > 0.0) {
+                        let offered = market.goods.get(&input.good).map_or(0.0, |row| row.offered);
+                        runs = runs.min((offered / input.amount) + 1.0);
+                    }
+                }
                 let current = self.production_line[at].target
                     .unwrap_or(self.production_line[at].attempted)
                     .max(FIRM_MIN_TARGET);
