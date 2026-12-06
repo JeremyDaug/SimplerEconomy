@@ -1708,10 +1708,10 @@ impl Visualizer {
         let name = self.state.market.principal()
             .map(|c| good_name(&self.state, c))
             .unwrap_or_else(|| "coin".to_string());
-        ui.label(format!(
+        ui.add(egui::Label::new(format!(
             "{} held. The goods table's supply for it is only what pops offer for sale, not what is held.",
             name
-        ));
+        )).wrap());
         let days: Vec<u64> = self.coin_history.iter().map(|d| d.day).collect();
         let coin = &self.coin_history;
         let held = ChartSpec::stack("goods/coin/held", "Held by pops and firms", days, vec![
@@ -1727,7 +1727,9 @@ impl Visualizer {
         let minted = line("goods/coin/minted", "Minted by production (ledger)", charts::INCOME, |d| d.minted);
         let removed = line("goods/coin/removed", "Removed: destroyed, decayed, pruned (ledger)", charts::EXPENSES, |d| d.removed);
         // The charts and the pooling panel sit side by side. Until the user
-        // drags the bar between them, the panel keeps its natural width.
+        // drags the bar between them, the panel uses the leftover width of
+        // the row, so its notes wrap and the table stays on screen. A stored
+        // width is used only after a drag.
         let stored_panel = self.section_size.get("goods/coin/panel")
             .map(|v| v.x)
             .filter(|&w| w > 0.0)
@@ -1759,24 +1761,27 @@ impl Visualizer {
             };
             let mid = handle.center();
             ui.painter().vline(mid.x, mid.y - 18.0..=mid.y + 18.0, egui::Stroke::new(2.0, color));
-            let panel = if let Some(panel_w) = stored_panel {
-                let inner = ui.allocate_ui(egui::vec2(panel_w, split_h), |ui| {
+            let leftover = ui.available_width().max(SECTION_MIN_W);
+            let panel_w = stored_panel.unwrap_or(leftover);
+            ui.allocate_ui_with_layout(
+                egui::vec2(panel_w, split_h),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(panel_w);
                     ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                    egui::ScrollArea::both()
+                    egui::ScrollArea::vertical()
                         .id_salt("coin_panel_scroll")
                         .auto_shrink([false, false])
-                        .show(ui, |ui| self.coin_panel(ui));
-                });
-                inner.response.rect.width()
-            } else {
-                let inner = ui.scope(|ui| self.coin_panel(ui));
-                inner.response.rect.width()
-            };
+                        .show(ui, |ui| {
+                            ui.set_max_width(panel_w);
+                            self.coin_panel(ui);
+                        });
+                },
+            );
             if resp.double_clicked() {
                 clear_panel = true;
             } else if resp.dragged() {
-                let base = stored_panel.unwrap_or(panel);
-                panel_next = (base - resp.drag_delta().x).clamp(240.0, 1600.0);
+                panel_next = (panel_w - resp.drag_delta().x).clamp(240.0, 1600.0);
                 panel_changed = true;
             }
             resp.on_hover_text("Drag to change the width of the coin panel. Double-click to restore its natural width.");
@@ -1817,20 +1822,25 @@ impl Visualizer {
         rows.truncate(10);
         let top: f64 = rows.iter().map(|r| r.2).sum();
         let pct = |v: f64| if all > 0.0 { v / all * 100.0 } else { 0.0 };
-        ui.strong("Who holds the coin");
-        ui.label(format!(
+        // Notes wrap to the panel's width so they cannot widen it and push
+        // the table sideways. The table, if still wider, scrolls on its own.
+        let wrap = |ui: &mut egui::Ui, text: egui::WidgetText| {
+            ui.add(egui::Label::new(text).wrap());
+        };
+        wrap(ui, egui::RichText::new("Who holds the coin").strong().into());
+        wrap(ui, format!(
             "The top {} actors hold {:.0} coin between them, {:.1}% of all {:.0} (pops {:.0}, firms {:.0}).",
             rows.len(), top, pct(top), all, pops_total, all - pops_total
-        ));
+        ).into());
         let flows: Vec<CoinFlow> = rows.iter().map(|r| self.coin_flow.get(&(r.0, r.1)).copied().unwrap_or_default()).collect();
         let sales: f64 = flows.iter().map(|f| f.sales_in).sum();
         let spent: f64 = flows.iter().map(|f| f.spent).sum();
         let owner: f64 = rows.iter().filter(|r| !r.0)
             .filter_map(|r| self.state.actors.pops.get(&r.1)).map(|p| p.records.owner_pay).sum();
-        ui.label(format!(
+        wrap(ui, format!(
             "Last turn they took in {:.1} from sales (craft and labor), {:.1} as owner pay (pops), and spent {:.1}.",
             sales, owner, spent
-        ));
+        ).into());
         let mut kinds: Vec<(&'static str, usize)> = Vec::new();
         for (firm, id, _) in &rows {
             let kind = self.coin_stop_kind(*firm, *id);
@@ -1840,10 +1850,10 @@ impl Visualizer {
             }
         }
         kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        ui.label(format!(
+        wrap(ui, format!(
             "Stopped by: {}.",
             kinds.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
-        ));
+        ).into());
         let mut short_of: Vec<(String, usize)> = Vec::new();
         for (firm, id, _) in &rows {
             let Some(pop) = (!*firm).then(|| self.state.actors.pops.get(id)).flatten() else { continue };
@@ -1862,25 +1872,31 @@ impl Visualizer {
         }
         short_of.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         if !short_of.is_empty() {
-            ui.label(format!(
+            wrap(ui, format!(
                 "Unfilled desires of the short ones (pops): {}.",
                 short_of.iter().take(8).map(|(k, n)| format!("{k} ×{n}")).collect::<Vec<_>>().join(", ")
-            ));
+            ).into());
         }
         ui.add_space(4.0);
         let mut select = None;
-        egui::Grid::new("coin_pool_grid").striped(true).min_col_width(40.0).show(ui, |ui| {
+        // Horizontal scroll stays on the table alone, so a wide row cannot
+        // drag the notes or the rest of the box sideways.
+        egui::ScrollArea::horizontal()
+            .id_salt("coin_pool_table")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+        egui::Grid::new("coin_pool_grid").striped(true).min_col_width(32.0).spacing([6.0, 2.0]).show(ui, |ui| {
             for (head, tip) in [
                 ("actor", "Click to select. Pops and firms together."),
                 ("role", "Pop: owner of a firm, craft and labor job. Firm: its owner pop and strategy."),
                 ("coin", "Coin held, loose and saved, as the charts count it."),
-                ("% all", "Share of all coin."),
-                ("sales in", "Coin received last turn for goods and labor sold. This is craft and labor combined."),
-                ("pay / other", "Pop: owner wage and dividends received. Firm: change in coin that trades do not explain (owner pay out is negative; minted coin and capital are positive)."),
+                ("%", "Share of all coin."),
+                ("sales", "Coin received last turn for goods and labor sold. This is craft and labor combined."),
+                ("pay", "Pop: owner wage and dividends received. Firm: change in coin that trades do not explain (owner pay out is negative; minted coin and capital are positive)."),
                 ("spent", "Coin paid to sellers last turn."),
-                ("held back", "Pop: coin parked as savings. Firm: the dividend buffer plus unreleased founding capital."),
+                ("held", "Pop: coin parked as savings. Firm: the dividend buffer plus unreleased founding capital."),
                 ("loose", "Coin not held back."),
-                ("why it stopped", "Pop: where the last shop walk stopped. Firm: why the coin was not spent. Hover for more."),
+                ("stopped", "Pop: where the last shop walk stopped. Firm: why the coin was not spent. Hover for more."),
             ] {
                 ui.label(head).on_hover_text(tip);
             }
@@ -1892,7 +1908,9 @@ impl Visualizer {
                     select = Some((id, firm));
                 }
                 let (role, held_back, pay, stop, detail) = self.coin_row_facts(firm, id, currency, coin, &flows[i]);
-                ui.label(role);
+                ui.allocate_ui(egui::vec2(120.0, ui.spacing().interact_size.y), |ui| {
+                    ui.add(egui::Label::new(&role).truncate()).on_hover_text(&role);
+                });
                 ui.label(format!("{coin:.0}"));
                 ui.label(format!("{:.1}%", pct(coin)));
                 ui.label(format!("{:.1}", flows[i].sales_in));
@@ -1900,10 +1918,13 @@ impl Visualizer {
                 ui.label(format!("{:.1}", flows[i].spent));
                 ui.label(format!("{held_back:.0}"));
                 ui.label(format!("{:.0}", (coin - held_back).max(0.0)));
-                ui.label(stop).on_hover_text(detail);
+                ui.allocate_ui(egui::vec2(90.0, ui.spacing().interact_size.y), |ui| {
+                    ui.add(egui::Label::new(&stop).truncate()).on_hover_text(&detail);
+                });
                 ui.end_row();
             }
         });
+            });
         if let Some((id, firm)) = select {
             if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == id && *f == firm)) {
                 self.popups.push(Popup::Actor(id, firm));
@@ -2650,7 +2671,7 @@ impl Visualizer {
         let mut open = self.show_goods;
         egui::Window::new("Goods History")
             .open(&mut open)
-            .default_width(1000.0)
+            .default_width(1160.0)
             .default_height(800.0)
             .show(ctx, |ui| {
                 self.goods_body(ui, true);
