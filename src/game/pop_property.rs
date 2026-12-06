@@ -83,6 +83,13 @@ pub struct PopRecords {
     /// [`crate::game::market::Market::pay_owners`] moves it toward today's
     /// owner pay per hour of time, so one fat day does not reprice leisure.
     pub leisure_rate: f64,
+    /// Households gained, or lost if negative, to births and deaths in the
+    /// last [`crate::game::pop::Pop::growth_phase`].
+    ///
+    /// [`crate::game::pop::Pop::rescale`] overwrites the stored pre-growth
+    /// population, so this is the record the visualizer reads.
+    /// [`crate::game::pop::Pop::split_off`] shares it by household share.
+    pub growth_households: f64,
 }
 
 impl DemoRow {
