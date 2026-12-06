@@ -3035,6 +3035,7 @@ fn tag_name(tag: &GoodTag) -> String {
         GoodTag::Immobile => "Immobile".into(),
         GoodTag::Exposure => "Exposure".into(),
         GoodTag::Untradeable => "Untradeable".into(),
+        GoodTag::Auctioned => "Auctioned".into(),
         GoodTag::Skill => "Skill".into(),
         GoodTag::Industrial => "Industrial".into(),
         GoodTag::LandUse => "LandUse".into(),

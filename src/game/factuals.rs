@@ -251,10 +251,20 @@ impl Factuals {
     ///
     /// Whether `good` can be bought.
     ///
-    /// A missing good cannot. [`Good::is_buyable`] decides a loaded good.
-    /// Returns that check.
+    /// A missing good cannot. [`Good::is_buyable`] decides a loaded good, so
+    /// an untradeable or auctioned good is never for sale. Returns that check.
     pub fn is_for_sale(&self, good: usize) -> bool {
         self.get_good(good).is_some_and(|good| good.is_buyable())
+    }
+
+    /// # Is Auctioned
+    ///
+    /// Whether `good` trades only by auction.
+    ///
+    /// A missing good does not. [`Good::is_auctioned`] decides a loaded good.
+    /// Returns that check.
+    pub fn is_auctioned(&self, good: usize) -> bool {
+        self.get_good(good).is_some_and(|good| good.is_auctioned())
     }
 
     /// # Land Use
@@ -463,6 +473,32 @@ volume = 1.0
         assert!((grain.decay_rate - 1.0).abs() < 1e-12);
         assert!(grain.tags.is_empty());
         assert!(factuals.processes.is_empty());
+    }
+
+    #[test]
+    fn keep_an_auctioned_good_off_sale() {
+        let factuals = Factuals::load_from_toml(
+            r#"
+[[goods]]
+id = 9
+name = "land"
+mass = 0.0
+volume = 0.0
+tags = ["restricted", "auctioned"]
+
+[[goods]]
+id = 10
+name = "bread"
+mass = 1.0
+volume = 1.0
+"#,
+        )
+        .expect("toml");
+        assert!(factuals.is_auctioned(9));
+        assert!(!factuals.is_for_sale(9));
+        assert!(!factuals.is_auctioned(10));
+        assert!(factuals.is_for_sale(10));
+        assert!(!factuals.is_auctioned(99));
     }
 
     #[test]

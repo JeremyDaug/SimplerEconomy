@@ -151,6 +151,9 @@ pub struct Market {
     pub labor_splits: Vec<LaborSplit>,
     /// Dying crafts dropped here, oldest first.
     pub craft_drops: Vec<CraftDrop>,
+    /// Turn each pop lost its last live firm, by pop id. A pop with a live
+    /// firm has no row. [`crate::playstate::PlayState`] keeps it.
+    pub idle_owners: HashMap<usize, u64>,
 }
 
 /// A special good whose holders this market records.
@@ -280,6 +283,7 @@ impl Market {
             foundings: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),
+            idle_owners: HashMap::new(),
         }
     }
 
@@ -358,6 +362,19 @@ impl Market {
         self.ownership
             .iter()
             .any(|row| row.subject == subject && row.fraction > 0.0)
+    }
+
+    /// # Release Ownership
+    ///
+    /// Drops every share pop `pop` holds in the firms in `firms`.
+    ///
+    /// A share in any other subject stays. The firms' shares are no longer
+    /// on issue. A pop with none of them changes nothing.
+    pub fn release_ownership(&mut self, pop: usize, firms: &[usize]) {
+        self.ownership.retain(|row| {
+            let OwnershipSubject::Firm(id) = row.subject;
+            !(row.holder == Actor::Pop(pop) && firms.contains(&id))
+        });
     }
 
     /// # Holds Shares
@@ -841,6 +858,8 @@ impl Market {
             firm.clear_sold();
             offers.extend(firm.post_sale_offers(factuals));
         }
+        // An auctioned good never reaches the open market.
+        offers.retain(|offer| !factuals.is_auctioned(offer.good));
         // The book is the offers as posted. Later takes reduce what is left.
         let offered = posted_offers(&offers);
         let mut pop_offered: HashMap<usize, f64> = HashMap::new();
@@ -1072,7 +1091,9 @@ impl Market {
     /// offered than sought is priced by [`unsold_price`]. Any other good with
     /// a stored value keeps its morning value. A good with volume 0,
     /// posted supply or demand and no value opens at [`opening_price`]. The
-    /// principal currency is not moved. A value this pass writes is at least
+    /// principal currency is not moved, and neither is an auctioned good,
+    /// which keeps whatever value it has, [`Self::price`] reads one unit of
+    /// time when it has none. A value this pass writes is at least
     /// [`MIN_PRICE`]. Every value is read before any is written, so one
     /// good's new value does not feed the next.
     fn move_prices(&mut self, factuals: &Factuals) {
@@ -1095,7 +1116,7 @@ impl Market {
         }
         let mut priced = Vec::new();
         for good in self.goods_to_price() {
-            if self.principal() == Some(good) {
+            if self.principal() == Some(good) || factuals.is_auctioned(good) {
                 continue;
             }
             let Some(row) = self.goods.get(&good) else {
@@ -1177,8 +1198,10 @@ impl Market {
     /// optional and not factors, at [`Self::price`], divided by how much
     /// of `good` one iteration makes.
     /// Other outputs are not credited. A method with no such cost is left
-    /// out. Returns that cost, or `None` when every method is free or none
-    /// make the good.
+    /// out. An auctioned input is never priced on the open market, so it
+    /// reads [`Self::price`] as one unit of time, [`Self::time_price`], and
+    /// its cost stays fixed. Returns that cost, or `None` when every method
+    /// is free or none make the good.
     fn dearest_unit_cost(&self, factuals: &Factuals, good: usize) -> Option<f64> {
         let mut dearest = None;
         for process in factuals.each_process() {
@@ -1755,6 +1778,7 @@ mod orders_should {
 
     fn bread_desire(amount: f64) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -2291,6 +2315,48 @@ mod move_prices_should {
     }
 
     #[test]
+    fn leave_an_auctioned_good_alone_and_cost_what_it_feeds_at_a_unit_of_time() {
+        // Good 6 is auctioned and sought with nothing offered. It opens no
+        // value and keeps none. Good 8 is rented from it as capital, so its
+        // cost counts good 6 at one unit of time: 4 units of 6 per 1 of 8,
+        // and it opens at 4.4 whatever good 6 was bid.
+        let mut market = Market::new(1);
+        market.goods.insert(6, super::MarketGood { sought: 1.0, ..super::MarketGood::new() });
+        market.goods.insert(8, super::MarketGood { sought: 5.0, offered: 1.0, ..super::MarketGood::new() });
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(
+            6,
+            crate::game::good::Good {
+                id: 6,
+                name: "land".into(),
+                class: None,
+                decay_rate: 0.0,
+                wear_rate: 0.0,
+                decay_result: std::collections::HashMap::new(),
+                mass: 0.0,
+                volume: 0.0,
+                tags: std::collections::HashSet::from([crate::game::good::GoodTag::Auctioned]),
+                categories: vec![],
+            },
+        );
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent", 0)
+                .with_input(ProcessInput::new(6, 4.0, false, InputType::Capital, false))
+                .with_output(ProcessOutput::new(8, 1.0, false)),
+        );
+        market.move_prices(&factuals);
+        assert!(market.stored_amv(6).is_none());
+        near(market.price(6), 1.0);
+        near(market.stored_amv(8).unwrap(), 4.4);
+        // A stored value on an auctioned good stays where it is.
+        market.set_amv(6, 2.5);
+        market.goods.get_mut(&6).unwrap().sought = 4.0;
+        market.move_prices(&factuals);
+        near(market.stored_amv(6).unwrap(), 2.5);
+    }
+
+    #[test]
     fn an_unpriced_good_opens_at_its_dearest_cost() {
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
@@ -2715,6 +2781,7 @@ mod pay_should {
     fn owner(id: usize, good: usize, amount: f64) -> Pop {
         let mut pop = Pop::new(id);
         pop.desires[0].push(Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
