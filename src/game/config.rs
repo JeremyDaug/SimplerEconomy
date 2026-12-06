@@ -266,6 +266,13 @@ pub const PLAN_STEP_SHARE: f64 = 0.01;
 /// Most planning steps a job line moves in one day when it sizes its output to demand.
 pub const PLAN_MAX_STEPS: u32 = 5;
 
+/// Fraction of the gap to its aim that a pop job line closes in one day.
+///
+/// A growing line aims at its own sales plus its share of unmet. It walks
+/// only this fraction of the way, so a bid pile does not become a full
+/// step-up the same day. The default is 0.25.
+pub const PLAN_GAP_STEP: f64 = 0.25;
+
 /// Minimum gain on one iteration's input cost that a firm plan expands toward.
 ///
 /// The gain is this share of the required destroyed or consumed inputs,
@@ -337,6 +344,20 @@ pub const FIRM_GROWTH_SELL_SHARE: f64 = 0.9;
 /// Days of running costs at one more run a firm's purse must cover before it adds that run. 0 skips the check.
 pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
 
+/// Multiplier a firm applies to its current target when Strategy sets Grow.
+/// Softened from 1.5 so a strong day does not jump the line far enough to
+/// overshoot and reverse the next window.
+pub const FIRM_GROW_AIM: f64 = 1.15;
+
+/// Multiplier a firm applies to its current target when Strategy sets Shrink.
+/// Softened from 0.9 so a weak window trims instead of cutting hard.
+pub const FIRM_SHRINK_AIM: f64 = 0.95;
+
+/// Fraction of the gap to the Strategy aim that one planning step closes.
+/// Softened from 0.25 so the daily move is smaller and prices have room to
+/// settle before the next step.
+pub const FIRM_GAP_STEP: f64 = 0.10;
+
 /// Coin a pop puts into a firm it founds.
 pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
 
@@ -357,10 +378,22 @@ pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
 /// Share of a founding pop's households that split off to own the new firm.
 pub const FIRM_FOUND_SHARE: f64 = 0.1;
+/// Households a new firm owner starts with. Must be at least 1.
+///
+/// The default is 2. A founding pop still needs room to leave one
+/// household behind, and the actual split is the smaller of this and
+/// what [`crate::playstate::split_households`] would take.
+pub const FIRM_FOUND_OWNER_HOUSEHOLDS: f64 = 2.0;
 
 /// Days over which a new firm releases its starting capital to the excess
 /// dividend.
 pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
+
+/// Days a pop whose firms have all died may still found a new firm before
+/// it lets go of their shares and can merge into a matching pop. A served
+/// good must stay short 30 days before a firm is founded for it, so 30 days
+/// give the owner one full wait for a new chance.
+pub const FIRM_OWNER_GRACE_DAYS: u32 = 30;
 
 /// Most a capital-only line offers, as a share of what buyers sought of its
 /// good on the last market day.
@@ -1161,8 +1194,16 @@ pub struct FirmConfig {
     /// Share of a founding pop's households that split off to own the new
     /// firm, at least one household. Must be above 0 and at most 1.
     ///
-    /// The default is [`FIRM_FOUND_SHARE`].
+    /// The default is [`FIRM_FOUND_SHARE`]. The actual number that leaves
+    /// is capped by [`Self::found_owner_households`].
     pub found_share: f64,
+    /// Households a new firm owner starts with. Must be at least 1.
+    ///
+    /// A founding pop still needs room to leave one household behind.
+    /// The actual split is the smaller of this and what
+    /// [`crate::playstate::split_households`] would take from
+    /// [`Self::found_share`]. The default is [`FIRM_FOUND_OWNER_HOUSEHOLDS`].
+    pub found_owner_households: f64,
     /// Days over which a new firm releases its starting capital to the
     /// coin the excess dividend pays from. It holds all of it on its first
     /// day and an even share less each day after, so none is held once the
@@ -1171,6 +1212,14 @@ pub struct FirmConfig {
     /// [`crate::game::market::Market::pay_owners`] reads the hold. The
     /// default is [`FIRM_FOUND_HOLD_DAYS`].
     pub found_hold_days: u32,
+    /// Days after its last firm dies that a pop holds the shares and may
+    /// found a new firm. When they pass with no live firm, the pop lets go of
+    /// the dead firms' shares and can merge into a matching pop. 0 lets go
+    /// at once.
+    ///
+    /// [`crate::playstate::PlayState`] reads this when it merges idle
+    /// owners. The default is [`FIRM_OWNER_GRACE_DAYS`].
+    pub owner_grace_days: u32,
     /// Most a line whose process needs only capital, such as land rented
     /// out, runs, as a share of what buyers sought of its good on the last
     /// market day. The firm holds back the rest of its capital, so a glut
@@ -1197,7 +1246,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1223,7 +1272,9 @@ impl Default for FirmConfig {
             found_min_margin: FIRM_FOUND_MIN_MARGIN,
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_share: FIRM_FOUND_SHARE,
+            found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
+            owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
         }
     }
@@ -1244,7 +1295,8 @@ impl FirmConfig {
     /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
     /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_share` is not
-    /// above 0 and at most 1.
+    /// above 0 and at most 1, or when `found_owner_households` is not
+    /// finite or below 1.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1272,6 +1324,7 @@ impl FirmConfig {
         finite(problems, "firm.found_min_margin", self.found_min_margin);
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
+        at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
     }
 }
 

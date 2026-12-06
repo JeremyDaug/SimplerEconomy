@@ -457,6 +457,11 @@ species = "human"
 culture = "village"
 households = 5
 
+[[pops.lines]]
+process = "farmhand labor"
+target = 4
+inputs = ["farming"]
+
 [[pops]]
 id = 31
 species = "human"
@@ -474,11 +479,21 @@ species = "human"
 culture = "village"
 households = 5
 
+[[pops.lines]]
+process = "millhand labor"
+target = 4
+inputs = ["clothworking"]
+
 [[pops]]
 id = 33
 species = "human"
 culture = "village"
 households = 5
+
+[[pops.lines]]
+process = "picker labor"
+target = 4
+inputs = ["farming"]
 
 [[pops]]
 id = 34
@@ -486,11 +501,21 @@ species = "human"
 culture = "village"
 households = 5
 
+[[pops.lines]]
+process = "spinner labor"
+target = 4
+inputs = ["clothworking"]
+
 [[pops]]
 id = 35
 species = "human"
 culture = "village"
 households = 5
+
+[[pops.lines]]
+process = "weaver labor"
+target = 4
+inputs = ["clothworking"]
 
 [[pops]]
 id = 36
@@ -498,11 +523,21 @@ species = "human"
 culture = "village"
 households = 5
 
+[[pops.lines]]
+process = "craftsman labor"
+target = 4
+inputs = ["woodworking"]
+
 [[pops]]
 id = 37
 species = "human"
 culture = "village"
 households = 5
+
+[[pops.lines]]
+process = "kitchen labor"
+target = 4
+inputs = ["baking"]
 
 [[pops]]
 id = 38
@@ -510,11 +545,21 @@ species = "human"
 culture = "village"
 households = 5
 
+[[pops.lines]]
+process = "baker labor"
+target = 4
+inputs = ["baking"]
+
 [[pops]]
 id = 39
 species = "human"
 culture = "village"
 households = 5
+
+[[pops.lines]]
+process = "brewer labor"
+target = 4
+inputs = ["brewing"]
 
 [[pops]]
 id = 40
@@ -522,8 +567,23 @@ species = "human"
 culture = "village"
 households = 5
 
+[[pops.lines]]
+process = "joiner labor"
+target = 4
+inputs = ["woodworking"]
+
 [[pops]]
 id = 41
 species = "human"
 culture = "village"
 households = 5
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 4
+inputs = ["farming"]
+
+[[pops.lines]]
+process = "craftsman labor"
+target = 4
+inputs = ["woodworking"]

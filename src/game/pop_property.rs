@@ -78,6 +78,26 @@ pub struct PopRecords {
     /// Abstract value received as owner wage and dividend on the last
     /// market day. [`crate::game::market::Market::pay_owners`] writes it.
     pub owner_pay: f64,
+    /// Rolling profit per hour of owner time, for the leisure comparison.
+    ///
+    /// [`crate::game::market::Market::pay_owners`] moves it toward today's
+    /// owner pay per hour of time, so one fat day does not reprice leisure.
+    pub leisure_rate: f64,
+    /// Households gained, or lost if negative, to births and deaths in the
+    /// last [`crate::game::pop::Pop::growth_phase`].
+    ///
+    /// [`crate::game::pop::Pop::rescale`] overwrites the stored pre-growth
+    /// population, so this is the record the visualizer reads.
+    /// [`crate::game::pop::Pop::split_off`] shares it by household share.
+    pub growth_households: f64,
+    /// Value of the savings target the last shop walk was working toward, in
+    /// the principal currency: days of basic desires times what a day costs.
+    ///
+    /// [`crate::game::pop::Pop`]'s shop walk writes it each time it checks a
+    /// savings phase, so it holds the last phase the walk reached. It is 0
+    /// when the walk stopped before any savings phase. It is a record only;
+    /// no decision reads it. The visualizer shows it beside coin held.
+    pub save_target: f64,
 }
 
 impl DemoRow {

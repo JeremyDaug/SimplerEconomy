@@ -3,7 +3,6 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
-use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 
 use crate::game::actor::Actor;
@@ -154,8 +153,22 @@ impl Good {
         self
     }
 
+    /// # Is Buyable
+    ///
+    /// Whether the open market can trade this good.
+    ///
+    /// A good tagged [`GoodTag::Untradeable`] cannot be traded. A good tagged
+    /// [`GoodTag::Auctioned`] trades only by auction, so the open market
+    /// posts no bid or offer for it. Returns false for either tag.
     pub fn is_buyable(&self) -> bool {
-        !self.tags.iter().contains(&GoodTag::Untradeable)
+        !self.tags.contains(&GoodTag::Untradeable) && !self.is_auctioned()
+    }
+
+    /// # Is Auctioned
+    ///
+    /// True when this good is tagged [`GoodTag::Auctioned`].
+    pub fn is_auctioned(&self) -> bool {
+        self.tags.contains(&GoodTag::Auctioned)
     }
 
     /// # Is Skill
@@ -288,6 +301,9 @@ pub enum GoodTag {
     Exposure,
     /// The good cannot be bought or sold and has no direct pricing.
     Untradeable,
+    /// The good trades only by auction, not on the open market. The open
+    /// market posts no bid, offer or price move for it. Land is one.
+    Auctioned,
     /// A skill. Priced like any other good, and tradeable.
     Skill,
     /// An industrial good. Capital-intensive, and not made by subsistence.
@@ -363,6 +379,7 @@ impl PartialEq for GoodTag {
             | (Self::Immobile, Self::Immobile)
             | (Self::Exposure, Self::Exposure)
             | (Self::Untradeable, Self::Untradeable)
+            | (Self::Auctioned, Self::Auctioned)
             | (Self::Skill, Self::Skill)
             | (Self::Industrial, Self::Industrial)
             | (Self::LandUse, Self::LandUse)
