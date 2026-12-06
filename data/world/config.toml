@@ -76,4 +76,5 @@
 # found_cooldown_days = 30
 # found_share = 0.1
 # found_hold_days = 30
+# owner_grace_days = 30
 # rent_offer_share = 1.0
