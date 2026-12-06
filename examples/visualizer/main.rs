@@ -23,7 +23,8 @@ use simpler_economy::game::firm::Firm;
 use simpler_economy::game::good::{GoodTag, TIME};
 use simpler_economy::game::ledger::CoinLedger;
 use simpler_economy::game::market::{OwnershipSubject, SimEvent};
-use simpler_economy::game::pop::{market_price, Pop};
+use simpler_economy::game::firm::StrategyMode;
+use simpler_economy::game::pop::{market_price, Pop, ShopStop};
 use simpler_economy::playstate::PlayState;
 
 use charts::{ChartAction, ChartSpec, ChartState, Layer, Series, Side};
@@ -247,6 +248,18 @@ struct PopDay {
     luxury: f64,
 }
 
+/// One actor's coin moving today, from the turn's trade events.
+#[derive(Clone, Copy, Default)]
+struct CoinFlow {
+    /// Coin received from buyers for goods and labor.
+    sales_in: f64,
+    /// Coin paid to sellers.
+    spent: f64,
+    /// Change in coin held that trades do not explain: owner pay and
+    /// dividends in or out, minted coin, founding capital and the like.
+    other_net: f64,
+}
+
 /// One day's snapshot for a firm.
 #[derive(Clone)]
 struct FirmDay {
@@ -314,6 +327,10 @@ struct Visualizer {
     agg_history: VecDeque<AggDay>,
     /// Last 50 days of principal-currency coin by holder and the ledger's flows.
     coin_history: VecDeque<CoinDay>,
+    /// Coin each actor moved on the last turn, keyed by firm flag and id.
+    coin_flow: HashMap<(bool, usize), CoinFlow>,
+    /// Coin each actor held after the last turn, for [`CoinFlow::other_net`].
+    last_coin: HashMap<(bool, usize), f64>,
     /// Collapsed charts and sections, kept across turns and Reset.
     charts: ChartState,
     /// Founding and death log. Separate because ids are recycled.
@@ -459,6 +476,8 @@ impl Visualizer {
             firm_history: HashMap::new(),
             agg_history: VecDeque::new(),
             coin_history: VecDeque::new(),
+            coin_flow: HashMap::new(),
+            last_coin: HashMap::new(),
             charts: ChartState::default(),
             life_events: Vec::new(),
             prev_pops: HashSet::new(),
@@ -796,6 +815,7 @@ impl Visualizer {
     /// `records.growth_households` and migration from the turn's
     /// `Migration` events, so splits and merges do not show up as either.
     fn record_actors(&mut self, events: &[SimEvent]) {
+        self.record_coin_flows(events);
         let day = self.state.turn;
         let pop_ids: HashSet<usize> = self.state.actors.pops.keys().copied().collect();
         let firm_ids = self.live_firm_ids();
@@ -999,6 +1019,46 @@ impl Visualizer {
             self.agg_history.pop_front();
         }
         self.record_coin(day);
+    }
+
+    /// # Record Coin Flows
+    ///
+    /// Sums the coin each actor received and paid in the turn's trade events,
+    /// and the part of its change in coin that trades do not explain.
+    ///
+    /// Every trade event is a payment in the principal currency, so a
+    /// seller's sum is its sales and a buyer's sum is its spending. The rest
+    /// of the change is owner pay and dividends, minted coin and capital.
+    /// A market with no principal records nothing.
+    fn record_coin_flows(&mut self, events: &[SimEvent]) {
+        let Some(currency) = self.state.market.principal() else {
+            return;
+        };
+        let mut flow: HashMap<(bool, usize), CoinFlow> = HashMap::new();
+        for ev in events {
+            if let SimEvent::Trade { buyer, buyer_firm, seller, seller_firm, good, money } = ev {
+                if *good != currency {
+                    continue;
+                }
+                flow.entry((*seller_firm, *seller)).or_default().sales_in += *money;
+                flow.entry((*buyer_firm, *buyer)).or_default().spent += *money;
+            }
+        }
+        let mut now: HashMap<(bool, usize), f64> = HashMap::new();
+        for (&id, pop) in &self.state.actors.pops {
+            now.insert((false, id), pop.holding(currency));
+        }
+        for (&id, firm) in &self.state.actors.firms {
+            now.insert((true, id), firm.holding(currency));
+        }
+        for (key, held) in &now {
+            let entry = flow.entry(*key).or_default();
+            if let Some(before) = self.last_coin.get(key) {
+                entry.other_net = (held - before) - entry.sales_in + entry.spent;
+            }
+        }
+        self.coin_flow = flow;
+        self.last_coin = now;
     }
 
     /// # Record Coin
@@ -1535,14 +1595,293 @@ impl Visualizer {
         let total = line("goods/coin/total", "Total held", charts::SAVINGS, |d| d.pops + d.firms);
         let minted = line("goods/coin/minted", "Minted by production (ledger)", charts::INCOME, |d| d.minted);
         let removed = line("goods/coin/removed", "Removed: destroyed, decayed, pruned (ledger)", charts::EXPENSES, |d| d.removed);
-        ui.horizontal(|ui| {
-            self.chart(ui, held);
-            self.chart(ui, total);
+        // The charts and the pooling panel sit side by side. Scroll sideways when narrow.
+        egui::ScrollArea::horizontal().id_salt("coin_side_by_side").auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        self.chart(ui, held);
+                        self.chart(ui, total);
+                    });
+                    ui.horizontal(|ui| {
+                        self.chart(ui, minted);
+                        self.chart(ui, removed);
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| self.coin_panel(ui));
+            });
         });
-        ui.horizontal(|ui| {
-            self.chart(ui, minted);
-            self.chart(ui, removed);
+    }
+
+    /// # Coin Panel
+    ///
+    /// The ten actors holding the most coin, and why it is not leaving them.
+    ///
+    /// Above the table is what the ten hold together, raw and as a share of
+    /// all coin (pops plus firms, the total the charts count), and what they
+    /// took in and spent today. Each row has the actor, its coin and share,
+    /// today's coin from sales, which is craft and labor combined, today's
+    /// owner pay (pops) or other flow (firms), coin spent, how much is held
+    /// back and how much is loose, and why it stopped buying or spending.
+    /// A click on the actor selects it.
+    fn coin_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(currency) = self.state.market.principal() else {
+            ui.label("No principal currency.");
+            return;
+        };
+        let mut rows: Vec<(bool, usize, f64)> = Vec::new();
+        for (&id, pop) in &self.state.actors.pops {
+            rows.push((false, id, pop.holding(currency)));
+        }
+        for (&id, firm) in &self.state.actors.firms {
+            rows.push((true, id, firm.holding(currency)));
+        }
+        let all: f64 = rows.iter().map(|r| r.2).sum();
+        let pops_total: f64 = rows.iter().filter(|r| !r.0).map(|r| r.2).sum();
+        rows.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+        rows.truncate(10);
+        let top: f64 = rows.iter().map(|r| r.2).sum();
+        let pct = |v: f64| if all > 0.0 { v / all * 100.0 } else { 0.0 };
+        ui.strong("Who holds the coin");
+        ui.label(format!(
+            "The top {} actors hold {:.0} coin between them, {:.1}% of all {:.0} (pops {:.0}, firms {:.0}).",
+            rows.len(), top, pct(top), all, pops_total, all - pops_total
+        ));
+        let flows: Vec<CoinFlow> = rows.iter().map(|r| self.coin_flow.get(&(r.0, r.1)).copied().unwrap_or_default()).collect();
+        let sales: f64 = flows.iter().map(|f| f.sales_in).sum();
+        let spent: f64 = flows.iter().map(|f| f.spent).sum();
+        let owner: f64 = rows.iter().filter(|r| !r.0)
+            .filter_map(|r| self.state.actors.pops.get(&r.1)).map(|p| p.records.owner_pay).sum();
+        ui.label(format!(
+            "Last turn they took in {:.1} from sales (craft and labor), {:.1} as owner pay (pops), and spent {:.1}.",
+            sales, owner, spent
+        ));
+        let mut kinds: Vec<(&'static str, usize)> = Vec::new();
+        for (firm, id, _) in &rows {
+            let kind = self.coin_stop_kind(*firm, *id);
+            match kinds.iter_mut().find(|k| k.0 == kind) {
+                Some(k) => k.1 += 1,
+                None => kinds.push((kind, 1)),
+            }
+        }
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        ui.label(format!(
+            "Stopped by: {}.",
+            kinds.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
+        ));
+        let mut short_of: Vec<(String, usize)> = Vec::new();
+        for (firm, id, _) in &rows {
+            let Some(pop) = (!*firm).then(|| self.state.actors.pops.get(id)).flatten() else { continue };
+            let ShopStop::Short { tier } = pop.shop_stop else { continue };
+            let mut seen: HashSet<String> = HashSet::new();
+            for (goods, _, offered) in self.unfilled_desires(pop, tier) {
+                let Some(first) = goods.first() else { continue };
+                let name = format!("{}{}", good_name(&self.state, *first), if offered <= 0.0 { " (none offered)" } else { "" });
+                if seen.insert(name.clone()) {
+                    match short_of.iter_mut().find(|k| k.0 == name) {
+                        Some(k) => k.1 += 1,
+                        None => short_of.push((name, 1)),
+                    }
+                }
+            }
+        }
+        short_of.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        if !short_of.is_empty() {
+            ui.label(format!(
+                "Unfilled desires of the short ones (pops): {}.",
+                short_of.iter().take(8).map(|(k, n)| format!("{k} ×{n}")).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        ui.add_space(4.0);
+        let mut select = None;
+        egui::Grid::new("coin_pool_grid").striped(true).min_col_width(40.0).show(ui, |ui| {
+            for (head, tip) in [
+                ("actor", "Click to select. Pops and firms together."),
+                ("role", "Pop: owner of a firm, craft and labor job. Firm: its owner pop and strategy."),
+                ("coin", "Coin held, loose and saved, as the charts count it."),
+                ("% all", "Share of all coin."),
+                ("sales in", "Coin received last turn for goods and labor sold. This is craft and labor combined."),
+                ("pay / other", "Pop: owner wage and dividends received. Firm: change in coin that trades do not explain (owner pay out is negative; minted coin and capital are positive)."),
+                ("spent", "Coin paid to sellers last turn."),
+                ("held back", "Pop: coin parked as savings. Firm: the dividend buffer plus unreleased founding capital."),
+                ("loose", "Coin not held back."),
+                ("why it stopped", "Pop: where the last shop walk stopped. Firm: why the coin was not spent. Hover for more."),
+            ] {
+                ui.label(head).on_hover_text(tip);
+            }
+            ui.end_row();
+            for (i, (firm, id, coin)) in rows.iter().enumerate() {
+                let (firm, id, coin) = (*firm, *id, *coin);
+                let name = if firm { format!("firm {id}") } else { format!("pop {id}") };
+                if ui.small_button(name).clicked() {
+                    select = Some((id, firm));
+                }
+                let (role, held_back, pay, stop, detail) = self.coin_row_facts(firm, id, currency, coin, &flows[i]);
+                ui.label(role);
+                ui.label(format!("{coin:.0}"));
+                ui.label(format!("{:.1}%", pct(coin)));
+                ui.label(format!("{:.1}", flows[i].sales_in));
+                ui.label(format!("{pay:.1}"));
+                ui.label(format!("{:.1}", flows[i].spent));
+                ui.label(format!("{held_back:.0}"));
+                ui.label(format!("{:.0}", (coin - held_back).max(0.0)));
+                ui.label(stop).on_hover_text(detail);
+                ui.end_row();
+            }
         });
+        if let Some((id, firm)) = select {
+            if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == id && *f == firm)) {
+                self.popups.push(Popup::Actor(id, firm));
+            }
+            self.selected_actor = Some((id, firm));
+        }
+    }
+
+    /// # Unfilled Desires
+    ///
+    /// The desires of `tier` that `pop` did not fill last turn.
+    ///
+    /// Each is the goods that can fill it, the share filled, and the units of
+    /// those goods offered on the market last turn. An offer of 0 means no one
+    /// was selling it.
+    fn unfilled_desires(&self, pop: &Pop, tier: u8) -> Vec<(Vec<usize>, f64, f64)> {
+        let Some(desires) = pop.desires.get(tier as usize) else { return Vec::new() };
+        desires.iter().filter_map(|desire| {
+            let filled: f64 = desire.last_fill.iter().map(|(good, units)| {
+                let eff = desire.target.iter().find(|t| t.good == *good).map(|t| t.efficiency).unwrap_or(1.0);
+                units * eff
+            }).sum();
+            if desire.amount <= 0.0 || filled + 1e-9 >= desire.amount {
+                return None;
+            }
+            let goods: Vec<usize> = desire.target.iter().map(|t| t.good).collect();
+            let offered: f64 = goods.iter()
+                .filter_map(|g| self.state.market.goods.get(g)).map(|row| row.offered).sum();
+            Some((goods, filled / desire.amount, offered))
+        }).collect()
+    }
+
+    /// # Coin Stop Kind
+    ///
+    /// One word for why the actor is not spending its coin, to count rows by.
+    fn coin_stop_kind(&self, firm: bool, id: usize) -> &'static str {
+        if firm {
+            let Some(f) = self.state.actors.firms.get(&id) else { return "gone" };
+            return if f.dead {
+                "dead"
+            } else if f.purse_cut > 1e-9 {
+                "purse-capped"
+            } else {
+                match f.strategy.mode {
+                    StrategyMode::Hold => "hold",
+                    StrategyMode::Grow => "grow",
+                    StrategyMode::Shrink => "shrink",
+                }
+            };
+        }
+        match self.state.actors.pops.get(&id).map(|p| p.shop_stop) {
+            Some(ShopStop::Idle) => "idle",
+            Some(ShopStop::Finished) => "finished",
+            Some(ShopStop::Purse { .. }) => "purse",
+            Some(ShopStop::Transport { .. }) => "transport",
+            Some(ShopStop::Short { .. }) => "short",
+            Some(ShopStop::Savings { .. }) => "savings",
+            None => "gone",
+        }
+    }
+
+    /// # Coin Row Facts
+    ///
+    /// The role, the coin held back, the owner pay or other flow, the short
+    /// stop text and the long stop text for one row of [`Self::coin_panel`].
+    ///
+    /// A pop holds back its saved coin. A firm holds back the dividend buffer
+    /// (`dividend_buffer_days` of its running cost) and the founding capital
+    /// not yet released, each capped by the coin it has.
+    fn coin_row_facts(&self, firm: bool, id: usize, currency: usize, coin: f64, flow: &CoinFlow) -> (String, f64, f64, String, String) {
+        let state = &self.state;
+        if !firm {
+            let Some(pop) = state.actors.pops.get(&id) else {
+                return ("gone".into(), 0.0, 0.0, "gone".into(), String::new());
+            };
+            let (craft, labor) = job_names(state, id);
+            let owns = self.entities.get(&ActorKey::Pop(id)).and_then(|e| e.owns);
+            let role = match owns {
+                Some(fid) => format!("owner of firm {fid}; {craft}/{labor}"),
+                None => format!("{craft}/{labor}"),
+            };
+            let saved = pop.savings().get(&currency).copied().unwrap_or(0.0).min(coin);
+            let target = pop.records.save_target;
+            let day_cost = pop.day_savings(&state.market);
+            let name = |g: usize| good_name(state, g);
+            let mut stop = pop.shop_stop.label(name);
+            let mut unfilled_text = String::new();
+            if let ShopStop::Short { tier } = pop.shop_stop {
+                let unfilled = self.unfilled_desires(pop, tier);
+                if let Some((goods, _, offered)) = unfilled.first() {
+                    let names: Vec<String> = goods.iter().take(2).map(|g| good_name(state, *g)).collect();
+                    stop = format!("{stop}: {}{}", names.join("/"), if *offered <= 0.0 { " (none offered)" } else { "" });
+                }
+                for (goods, frac, offered) in unfilled.iter().take(6) {
+                    let names: Vec<String> = goods.iter().take(3).map(|g| good_name(state, *g)).collect();
+                    unfilled_text.push_str(&format!("\n  {} filled {:.0}%, {:.1} offered on the market", names.join("/"), frac * 100.0, offered));
+                }
+                if !unfilled_text.is_empty() {
+                    unfilled_text = format!("\nDesires not filled:{unfilled_text}");
+                }
+            }
+            let why = match pop.shop_stop {
+                ShopStop::Idle => "Did not shop.".to_string(),
+                ShopStop::Finished => "Bought every tier it wants, including the top luxury level, and reached its top savings target. The rest of its coin has nothing left to buy.".to_string(),
+                ShopStop::Purse { good } => format!("Its loose coin could not pay for the next unit of {}. It is out of budget; the saved coin is not spent.", name(good)),
+                ShopStop::Transport { good } => format!("Its transport cover could not move the next unit of {}.", name(good)),
+                ShopStop::Short { tier } => format!("Stopped on the {} desire tier with coin left. The goods it wants are not on offer in enough supply: a shortage, not a budget limit.", match tier { 0 => "basic", 1 => "common", _ => "luxury" }),
+                ShopStop::Savings { days } => format!("Buying done up to the savings phase, which wants {days} days of basic desires saved. It is still short of that target and holds its coin."),
+            };
+            let detail = format!(
+                "{why}{unfilled_text}\nSavings target {target:.0} coin (one day of basic desires costs {day_cost:.1}). Saved {saved:.0}, loose {:.0}.",
+                (coin - saved).max(0.0)
+            );
+            return (role, saved, pop.records.owner_pay, stop, detail);
+        }
+        let Some(f) = state.actors.firms.get(&id) else {
+            return ("gone".into(), 0.0, 0.0, "gone".into(), String::new());
+        };
+        let config = &state.factuals.config.firm;
+        let owner = self.owner_pop_of(id).map(|p| format!("pop {p}")).unwrap_or_else(|| "no owner".into());
+        let mode = match f.strategy.mode {
+            StrategyMode::Hold => "hold",
+            StrategyMode::Grow => "grow",
+            StrategyMode::Shrink => "shrink",
+        };
+        let role = format!("owner {owner}; {mode}");
+        let buffer = config.dividend_buffer_days * f.buffer_cost;
+        let start = if config.found_hold_days > 0 {
+            f.starting_capital.unwrap_or(0.0) * f.held_days.min(config.found_hold_days) as f64 / config.found_hold_days as f64
+        } else {
+            0.0
+        };
+        let held_back = (buffer + start).min(coin);
+        let mut parts: Vec<String> = Vec::new();
+        if f.dead {
+            parts.push("dead".into());
+        }
+        if f.purse_cut > 1e-9 {
+            parts.push(format!("plan cut {:.1} runs by purse", f.purse_cut));
+        }
+        parts.push(format!("mode {mode}"));
+        if held_back > 0.0 {
+            parts.push(format!("buffer {held_back:.0} held"));
+        }
+        let excess = (coin - held_back).max(0.0);
+        let stop = parts.join(", ");
+        let detail = format!(
+            "{}Strategy mode {mode}; intent {:?}.\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out {:.0}% a day as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
+            if f.dead { "Dead: it could not fund one run of its first line, so it neither shops nor pays. Its coin sits.\n" } else { "" },
+            f.strategy.intent, f.purse_cut, buffer, config.dividend_buffer_days, f.buffer_cost, start, config.dividend_excess_share * 100.0
+        );
+        (role, held_back, flow.other_net, stop, detail)
     }
 
     /// # Pop Chart
@@ -1818,6 +2157,7 @@ impl Visualizer {
             let scale = self.chart_scale;
             let size = match key.as_str() {
                 "goods/totals" => [1020.0 * scale, 600.0 * scale],
+                "goods/coin" => [1560.0 * scale.max(1.0), 560.0 * scale],
                 "goods/detail" => [720.0 * scale, 520.0 * scale],
                 "goods/actors" => [520.0, 480.0],
                 "actors/detail" => [980.0, 640.0],

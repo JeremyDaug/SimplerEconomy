@@ -90,6 +90,14 @@ pub struct PopRecords {
     /// population, so this is the record the visualizer reads.
     /// [`crate::game::pop::Pop::split_off`] shares it by household share.
     pub growth_households: f64,
+    /// Value of the savings target the last shop walk was working toward, in
+    /// the principal currency: days of basic desires times what a day costs.
+    ///
+    /// [`crate::game::pop::Pop`]'s shop walk writes it each time it checks a
+    /// savings phase, so it holds the last phase the walk reached. It is 0
+    /// when the walk stopped before any savings phase. It is a record only;
+    /// no decision reads it. The visualizer shows it beside coin held.
+    pub save_target: f64,
 }
 
 impl DemoRow {

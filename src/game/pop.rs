@@ -4172,6 +4172,7 @@ fn shop_one(
     // Yesterday's haul is replaced by the cover this walk spends.
     pops[buyer_at].transport_spent = 0.0;
     pops[buyer_at].transport_purchased = 0.0;
+    pops[buyer_at].records.save_target = 0.0;
     // Reserved stock is already spoken for, so the purse cannot spend it.
     let mut claimed: HashMap<usize, f64> = HashMap::new();
     for (&good, row) in &pops[buyer_at].property {
@@ -4819,6 +4820,7 @@ fn save_days(
     let market = ctx.market;
     debug_assert!(days.is_finite() && days > 0.0);
     let target = days * pops[buyer_at].day_savings(market);
+    pops[buyer_at].records.save_target = target;
     if target <= 0.0 || savings_primary(&pops[buyer_at], market) + 1e-9 >= target {
         set_effective(pops, buyer_at, market);
         return Walk::Done;
