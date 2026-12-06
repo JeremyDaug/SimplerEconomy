@@ -1372,21 +1372,36 @@ impl Firm {
             let Some(process) = factuals.get_process(self.production_line[at].process) else {
                 continue;
             };
-            // A run of capital alone costs nothing, so the capital runs up to
-            // a share of what buyers sought, and the rest is held back.
+            // A run of capital alone costs nothing, so the aim is the capital
+            // runs, held to a share of what buyers sought. It steps toward
+            // that aim like any other line. Setting it straight to the
+            // holdings made a landowner bid for every optional input, such
+            // as craftsman labor, on the same day.
             if let Some(mut runs) = self.capital_runs(process) {
                 let share = factuals.config.firm.rent_offer_share;
-                let sought = market
+                let row = market
                     .zip(process.outputs.first())
-                    .and_then(|(market, output)| market.goods.get(&output.good))
-                    .map_or(0.0, |row| row.sought);
+                    .and_then(|(market, output)| market.goods.get(&output.good));
+                let sought = row.map_or(0.0, |row| row.sought);
                 if share > 0.0 && sought > 0.0 {
                     let made = self.realized_per_run(at, process, market);
                     if made > 1e-9 {
                         runs = runs.min(share * sought / made);
                     }
                 }
-                self.production_line[at].target = Some(runs);
+                let current = self.production_line[at].target
+                    .unwrap_or(self.production_line[at].attempted)
+                    .max(FIRM_MIN_TARGET);
+                let falling = row.is_some_and(|row| row.price_trend < -0.005);
+                let per_run = self.realized_per_run(at, process, market);
+                let unmet = (sought - row.map_or(0.0, |row| row.volume)).max(0.0);
+                let thin = unmet + 1e-9 < per_run * 0.5;
+                let next = if falling || thin {
+                    self.gap_step(current, runs.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
+                } else {
+                    self.gap_step(current, runs, FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
+                };
+                self.production_line[at].target = Some(next);
                 open.push(at);
                 continue;
             }
@@ -3026,7 +3041,8 @@ mod plan_should {
         firm.production_line.push(line(Some(1.0)));
         ran(&mut firm, 1.0, 1.0, 0.0, 2.0, 0.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 3.5);
+        // Current was 1. A 2.5 gap closes a tenth, at least 1, so it steps to 2.
+        near(firm.production_line[0].target.unwrap(), 2.0);
         let (mill, factuals) = workshop(2.0, 1.0, Some(4.0));
         assert_eq!(mill.capital_runs(&factuals.processes[&1]), None);
     }
@@ -3058,11 +3074,13 @@ mod plan_should {
         market.set_amv(OUTPUT, 1.0);
         market.set_amv(INPUT, 0.1);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 5.0);
-        // Upkeep that costs more than it adds is not counted.
+        // Current was 1, aim 5. A tenth of the gap is under 1, so it steps 1.
+        near(firm.production_line[0].target.unwrap(), 2.0);
+        // Upkeep that costs more than it adds is not counted. Aim is the 7
+        // land. Current is now 2, so it steps to 3.
         market.set_amv(INPUT, 10.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 7.0);
+        near(firm.production_line[0].target.unwrap(), 3.0);
     }
 
     #[test]
@@ -3085,15 +3103,17 @@ mod plan_should {
         row.sought = 5.0;
         market.goods.insert(OUTPUT, row);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 2.5);
-        // Half that share offers half as much.
+        // Current was 1, aim 2.5. It steps 1.
+        near(firm.production_line[0].target.unwrap(), 2.0);
+        // Half that share offers half as much. Aim is 1.25, so it steps down.
         factuals.config.firm.rent_offer_share = 0.5;
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[0].target.unwrap(), 1.25);
-        // A share of 0 sets no limit, and all the land runs.
+        // A share of 0 sets no limit. Aim is the 3.5 land. Current is 1.25,
+        // so it steps 1.
         factuals.config.firm.rent_offer_share = 0.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 3.5);
+        near(firm.production_line[0].target.unwrap(), 2.25);
     }
 
     #[test]
