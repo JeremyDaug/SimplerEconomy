@@ -3459,8 +3459,10 @@ pub(crate) fn shop_firm(
                 iterations * input.amount
             };
             let walk = buy_firm_input(firm, pops, &mut ctx, &mut claimed, input.good, need);
+            // An optional that cannot be hauled or paid is skipped. It must
+            // not abandon the rest of the list.
             if walk.is_broke() {
-                return ctx.book;
+                continue;
             }
         }
     }
@@ -5328,6 +5330,12 @@ fn purchase_cover(
     }
     if factuals.get_good(good).is_some_and(|spec| spec.is_transport()) {
         return TRANSACTION_COST;
+    }
+    // A weightless good has nothing to haul. The flat fee would block a
+    // firm that has the coins and the offer but no cargo, which is how a
+    // landowner bid for labor and took none of it.
+    if factuals.get_good(good).is_some_and(|spec| spec.bulk() <= 0.0) {
+        return 0.0;
     }
     basket_bill(factuals, friction, good, units, coins)
 }
