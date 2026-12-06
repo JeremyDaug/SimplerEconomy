@@ -35,6 +35,48 @@ const WORLD_DIR: &str = "world";
 const SUBSISTENCE_SERIES: usize = usize::MAX;
 const SCENARIO_DIR: &str = "firm_tester";
 
+/// How a native window ended this frame.
+#[derive(Clone, Copy, PartialEq)]
+enum NativeExit {
+    Open,
+    /// The window's close button.
+    Closed,
+    /// The Dock back button.
+    Docked,
+}
+
+/// # Apply Style
+///
+/// Sets the one look every window shares: dark theme and default spacing.
+///
+/// The root window calls it at startup and every native window calls it on
+/// its own context each frame, so a window cannot open in a different style.
+fn apply_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    let mut style = egui::Style::default();
+    style.visuals = egui::Visuals::dark();
+    if *ctx.style_of(egui::Theme::Dark) != style {
+        ctx.set_style_of(egui::Theme::Dark, style);
+    }
+}
+
+/// # Section Chart Scope
+///
+/// The chart key prefix of the charts inside section `key`, for the collapse
+/// and expand buttons of its window. A section with no charts has none.
+fn section_chart_scope(key: &str) -> Option<&'static str> {
+    match key {
+        "goods/compare" => Some("goods/compare"),
+        "goods/totals" => Some("goods/totals"),
+        "goods/coin" => Some("goods/coin"),
+        "goods/detail" => Some("goods/detail"),
+        "actors/detail" => Some("actors/pop-detail"),
+        "actors/pop-charts" => Some("actors/pops"),
+        "actors/firm-charts" => Some("actors/firms"),
+        _ => None,
+    }
+}
+
 /// How fast the simulation should run.
 #[derive(Clone, Copy, PartialEq)]
 enum Speed {
@@ -988,26 +1030,49 @@ impl Visualizer {
     ///
     /// Draws a section header and reports whether its body should show.
     ///
-    /// The header has a collapse button, a dock or pop button, and the title.
-    /// The collapsed state is kept as `scope/section/title` with the charts',
-    /// so it carries across turns and Reset. A floated section shows in its
-    /// own window, not here.
-    fn section_open(&mut self, ui: &mut egui::Ui, scope: &str, title: &str) -> bool {
-        let key = format!("{scope}/section/{title}");
-        self.charts.note_seen(&key);
-        let open = !self.charts.is_collapsed(&key);
-        let floated = self.floated.contains(title);
+    /// `key` is `scope/name`. The header has a collapse button, a pop or dock
+    /// button, and `title`. The collapsed state is kept as `scope/section/name`
+    /// with the charts', so it carries across turns and Reset. A popped
+    /// section shows in its own window through [`Self::show_floated`], not here.
+    fn section_open(&mut self, ui: &mut egui::Ui, key: &str, title: &str) -> bool {
+        let (scope, name) = key.split_once('/').unwrap_or((key, key));
+        let collapse_key = format!("{scope}/section/{name}");
+        self.charts.note_seen(&collapse_key);
+        let open = !self.charts.is_collapsed(&collapse_key);
+        let floated = self.floated.contains(key);
         ui.horizontal(|ui| {
             if ui.small_button(if open { "−" } else { "+" }).on_hover_text(if open { "Collapse this section" } else { "Expand this section" }).clicked() {
-                self.charts.toggle(&key);
+                self.charts.toggle(&collapse_key);
             }
-            if ui.small_button(if floated { "dock" } else { "pop" }).on_hover_text(if floated { "Put this section back in the window." } else { "Move this section into its own window." }).clicked() {
-                if floated { self.floated.remove(title); }
-                else { self.floated.insert(title.to_string()); }
+            if ui.small_button(if floated { "dock" } else { "pop" }).on_hover_text(if floated { "Put this section back in its window." } else { "Move this section into its own window." }).clicked() {
+                if floated { self.floated.remove(key); }
+                else { self.floated.insert(key.to_string()); }
             }
             ui.strong(title);
         });
         open && !floated
+    }
+
+    /// # Section Title
+    ///
+    /// The title of the section `key`, which follows the selected good or actor.
+    fn section_title(&self, key: &str) -> String {
+        let good = self.selected_good.map(|id| good_name(&self.state, id)).unwrap_or_else(|| "good".to_string());
+        match key {
+            "goods/compare" => "All visible goods".to_string(),
+            "goods/totals" => "Market totals (AMV)".to_string(),
+            "goods/coin" => "Coin held".to_string(),
+            "goods/detail" => format!("{good} — detail"),
+            "goods/actors" => format!("Producers and buyers — {good}"),
+            "actors/detail" => match self.selected_actor {
+                Some((id, true)) => format!("Firm {id} detail"),
+                Some((id, false)) => format!("Pop {id} detail"),
+                None => "Actor detail".to_string(),
+            },
+            "actors/pop-charts" => "Pop charts".to_string(),
+            "actors/firm-charts" => "Firm charts".to_string(),
+            other => other.to_string(),
+        }
     }
 
     /// # Chart Controls
@@ -1185,6 +1250,8 @@ impl Visualizer {
     /// The producers and the buyers of good `id`, each a table of actors that
     /// opens the actor's records on a click.
     fn good_actor_tables(&mut self, ui: &mut egui::Ui, id: usize, size: egui::Vec2) {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
                 ui.label("Producers");
                 egui::ScrollArea::vertical().id_salt("producers").max_height(size.y).show(ui, |ui| {
                     let producers = producers_of(&self.state, id);
@@ -1213,6 +1280,8 @@ impl Visualizer {
                         }
                     });
                 });
+            });
+            ui.vertical(|ui| {
                 ui.label("Buyers");
                 egui::ScrollArea::vertical().id_salt("buyers").max_height(size.y).show(ui, |ui| {
                     let buyers = buyers_of(&self.state, id);
@@ -1239,6 +1308,8 @@ impl Visualizer {
                         }
                     });
                 });
+            });
+        });
     }
 
     fn refresh_ownership(&mut self) {
@@ -1376,43 +1447,27 @@ impl Visualizer {
             self.chart_controls(ui, "actors");
         });
         ui.separator();
-        if let Some((id, is_firm)) = self.selected_actor {
-            let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
-            if is_firm {
-                if self.firm_history.contains_key(&id) {
-                    ui.strong(format!("Firm {} detail", id));
-                    self.firm_detail_charts(ui, id, size);
-                    ui.separator();
-                }
-            } else if self.pop_history.contains_key(&id) {
-                ui.strong(format!("Pop {} detail", id));
-                self.pop_detail_charts(ui, id, size);
-                ui.separator();
+        let detail_shown = match self.selected_actor {
+            Some((id, true)) => self.firm_history.contains_key(&id),
+            Some((id, false)) => self.pop_history.contains_key(&id),
+            None => false,
+        };
+        if detail_shown {
+            let title = self.section_title("actors/detail");
+            if self.section_open(ui, "actors/detail", &title) {
+                self.render_section(ui, "actors/detail");
             }
+            ui.separator();
         }
-        let size = egui::vec2(300.0 * self.chart_scale, 150.0 * self.chart_scale);
         if self.actor_tab == 0 {
-            ui.horizontal(|ui| {
-                self.pop_chart(ui, "income", "Income", size, |d| d.income);
-                self.pop_chart(ui, "expenses", "Expenses", size, |d| d.expenses);
-                self.pop_chart(ui, "savings", "Savings", size, |d| d.savings);
-            });
-            ui.horizontal(|ui| {
-                self.pop_chart(ui, "sol", "SOL", size, |d| d.sol);
-                self.pop_chart(ui, "size", "Size", size, |d| d.size);
-                self.pop_chart(ui, "growth", "Growth", size, |d| d.growth);
-            });
+            if self.section_open(ui, "actors/pop-charts", "Pop charts") {
+                self.render_section(ui, "actors/pop-charts");
+            }
             self.pop_table(ui);
         } else {
-            ui.horizontal(|ui| {
-                self.firm_chart(ui, "income", "Income", size, |d| d.income);
-                self.firm_chart(ui, "expenses", "Expenses", size, |d| d.expenses);
-                self.firm_chart(ui, "pnl", "P&L", size, |d| d.profits);
-            });
-            ui.horizontal(|ui| {
-                self.firm_chart(ui, "wealth", "Wealth", size, |d| d.savings);
-                self.firm_chart(ui, "reserve", "Reserve", size, |d| d.reserve_rate);
-            });
+            if self.section_open(ui, "actors/firm-charts", "Firm charts") {
+                self.render_section(ui, "actors/firm-charts");
+            }
             self.firm_table(ui);
         }
         ui.separator();
@@ -1747,42 +1802,164 @@ impl Visualizer {
         }
     }
 
+    /// # Show Floated
+    ///
+    /// Opens every popped section in its own native window.
+    ///
+    /// Each section is drawn by [`Self::render_section`], the same function
+    /// its docked form calls, inside the shared window frame of
+    /// [`Self::show_native`]. Closing the window or pressing Dock back docks
+    /// the section again.
     fn show_floated(&mut self, ctx: &egui::Context) {
-        let titles: Vec<String> = self.floated.iter().cloned().collect();
-        let mut dock = Vec::new();
-        for title in titles {
-            let mut open = true;
-            egui::Window::new(&title)
-                .open(&mut open)
-                .default_width(700.0)
-                .default_height(420.0)
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().id_salt(format!("float_{}", title)).show(ui, |ui| {
-                        self.render_floated(ui, &title);
-                    });
-                });
-            if !open {
-                dock.push(title);
+        let mut keys: Vec<String> = self.floated.iter().cloned().collect();
+        keys.sort();
+        for key in keys {
+            let title = self.section_title(&key);
+            let scale = self.chart_scale;
+            let size = match key.as_str() {
+                "goods/totals" => [1020.0 * scale, 600.0 * scale],
+                "goods/detail" => [720.0 * scale, 520.0 * scale],
+                "goods/actors" => [520.0, 480.0],
+                "actors/detail" => [980.0, 640.0],
+                "actors/pop-charts" | "actors/firm-charts" => [980.0, 560.0],
+                _ => [720.0 * scale, 520.0 * scale],
+            };
+            let scope = section_chart_scope(&key);
+            let exit = self.show_native(ctx, &format!("section/{key}"), &title, size, |this, ui| {
+                if let Some(scope) = scope {
+                    ui.horizontal(|ui| this.chart_controls(ui, scope));
+                    ui.separator();
+                }
+                egui::ScrollArea::both()
+                    .id_salt(format!("float_{key}"))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| this.render_section(ui, &key));
+            });
+            if exit != NativeExit::Open {
+                self.floated.remove(&key);
             }
-        }
-        for title in dock {
-            self.floated.remove(&title);
         }
     }
 
-    fn render_floated(&mut self, ui: &mut egui::Ui, title: &str) {
+    /// # Show Native
+    ///
+    /// Shows `body` in its own native window and reports how it ended.
+    ///
+    /// Every popped window goes through here, so they share one look. The
+    /// shared style is applied to the window's context, the content sits on
+    /// the same panel as the main window's, and the first row is a Dock back
+    /// button. Closing the window reports [`NativeExit::Closed`] and the
+    /// button [`NativeExit::Docked`].
+    fn show_native(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        title: &str,
+        size: [f32; 2],
+        mut body: impl FnMut(&mut Self, &mut egui::Ui),
+    ) -> NativeExit {
+        let mut exit = NativeExit::Open;
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of(id),
+            egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size(size)
+                .with_min_inner_size([360.0, 240.0]),
+            |ui, _class| {
+                apply_style(ui.ctx());
+                if ui.input(|i| i.viewport().close_requested()) {
+                    exit = NativeExit::Closed;
+                }
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if ui.button("Dock back").on_hover_text("Close this window and put its contents back where they came from.").clicked() {
+                        exit = NativeExit::Docked;
+                    }
+                    ui.separator();
+                    body(self, ui);
+                });
+            },
+        );
+        exit
+    }
+
+    /// # Render Section
+    ///
+    /// Draws the body of the section `key`. The docked and the popped form
+    /// both call this, so they cannot drift apart.
+    fn render_section(&mut self, ui: &mut egui::Ui, key: &str) {
         let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
-        match title {
-            "All visible goods" => self.goods_compare_charts(ui, size),
-            "Market totals (AMV)" => self.market_total_charts(ui, size),
-            "Coin held" => self.coin_section(ui, size),
-            other if other.ends_with("— detail") => {
-                if let Some(id) = self.selected_good {
+        match key {
+            "goods/compare" => self.goods_compare_charts(ui, size),
+            "goods/totals" => self.market_total_charts(ui, size),
+            "goods/coin" => self.coin_section(ui, size),
+            "goods/detail" => match self.selected_good {
+                Some(id) => {
                     ui.horizontal(|ui| self.good_detail_charts(ui, id, size));
                 }
+                None => {
+                    ui.label("Select a good in the goods window to see its detail.");
+                }
+            },
+            "goods/actors" => match self.selected_good {
+                Some(id) => self.good_actor_tables(ui, id, size),
+                None => {
+                    ui.label("Select a good in the goods window to see its producers and buyers.");
+                }
+            },
+            "actors/detail" => self.actor_detail_section(ui),
+            "actors/pop-charts" => self.pop_charts_section(ui),
+            "actors/firm-charts" => self.firm_charts_section(ui),
+            other => {
+                ui.label(other);
             }
-            _ => { ui.label(title); }
         }
+    }
+
+    /// # Actor Detail Section
+    ///
+    /// The detail charts of the selected pop or firm.
+    fn actor_detail_section(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+        match self.selected_actor {
+            Some((id, true)) if self.firm_history.contains_key(&id) => self.firm_detail_charts(ui, id, size),
+            Some((id, false)) if self.pop_history.contains_key(&id) => self.pop_detail_charts(ui, id, size),
+            _ => {
+                ui.label("Click a pop or firm id in a table to see its detail.");
+            }
+        }
+    }
+
+    /// # Pop Charts Section
+    ///
+    /// The charts that compare every shown pop.
+    fn pop_charts_section(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(300.0 * self.chart_scale, 150.0 * self.chart_scale);
+        ui.horizontal(|ui| {
+            self.pop_chart(ui, "income", "Income", size, |d| d.income);
+            self.pop_chart(ui, "expenses", "Expenses", size, |d| d.expenses);
+            self.pop_chart(ui, "savings", "Savings", size, |d| d.savings);
+        });
+        ui.horizontal(|ui| {
+            self.pop_chart(ui, "sol", "SOL", size, |d| d.sol);
+            self.pop_chart(ui, "size", "Size", size, |d| d.size);
+            self.pop_chart(ui, "growth", "Growth", size, |d| d.growth);
+        });
+    }
+
+    /// # Firm Charts Section
+    ///
+    /// The charts that compare every shown firm.
+    fn firm_charts_section(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(300.0 * self.chart_scale, 150.0 * self.chart_scale);
+        ui.horizontal(|ui| {
+            self.firm_chart(ui, "income", "Income", size, |d| d.income);
+            self.firm_chart(ui, "expenses", "Expenses", size, |d| d.expenses);
+            self.firm_chart(ui, "pnl", "P&L", size, |d| d.profits);
+        });
+        ui.horizontal(|ui| {
+            self.firm_chart(ui, "wealth", "Wealth", size, |d| d.savings);
+            self.firm_chart(ui, "reserve", "Reserve", size, |d| d.reserve_rate);
+        });
     }
 
     fn show_goods_window(&mut self, ctx: &egui::Context) {
@@ -1850,7 +2027,7 @@ impl Visualizer {
 
                 // Comparative graphs for non-hidden goods
                 let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
-                if self.section_open(ui, "goods", "All visible goods") {
+                if self.section_open(ui, "goods/compare", "All visible goods") {
                     self.goods_compare_charts(ui, size);
                 }
                 // resize handle for the chart row
@@ -1872,26 +2049,27 @@ impl Visualizer {
                 });
                 ui.separator();
 
-                if self.section_open(ui, "goods", "Market totals (AMV)") {
+                if self.section_open(ui, "goods/totals", "Market totals (AMV)") {
                     self.market_total_charts(ui, size);
                 }
                 ui.separator();
 
-                if self.section_open(ui, "goods", "Coin held") {
+                if self.section_open(ui, "goods/coin", "Coin held") {
                     self.coin_section(ui, size);
                 }
                 ui.separator();
 
-                // Individual graphs for the selected good
+                // Individual graphs and actor tables for the selected good
                 if let Some(id) = self.selected_good {
-                    let name = good_name(&self.state, id);
-                    if self.history.contains_key(&id) && self.section_open(ui, "goods", &format!("{} — detail", name)) {
-                        ui.horizontal(|ui| {
-                            self.good_detail_charts(ui, id, size);
-                            ui.vertical(|ui| {
-                                self.good_actor_tables(ui, id, size);
-                            });
-                        });
+                    if self.history.contains_key(&id) {
+                        let title = self.section_title("goods/detail");
+                        if self.section_open(ui, "goods/detail", &title) {
+                            self.render_section(ui, "goods/detail");
+                        }
+                        let title = self.section_title("goods/actors");
+                        if self.section_open(ui, "goods/actors", &title) {
+                            self.render_section(ui, "goods/actors");
+                        }
                     }
                 }
 
@@ -2584,28 +2762,13 @@ impl eframe::App for Visualizer {
         });
 
         if self.actors_detached {
-            let mut dock = false;
-            let mut close = false;
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of("actor_records"),
-                egui::ViewportBuilder::default()
-                    .with_title("Actor Records")
-                    .with_inner_size([1100.0, 760.0]),
-                |ui, _class| {
-                    if ui.input(|i| i.viewport().close_requested()) {
-                        close = true;
-                    }
-                    if ui.button("Dock back").clicked() {
-                        dock = true;
-                    }
-                    ui.separator();
-                    self.actors_body(ui, false);
-                },
-            );
-            if close || dock {
+            let exit = self.show_native(&ctx, "actor_records", "Actor Records", [1100.0, 760.0], |this, ui| {
+                this.actors_body(ui, false);
+            });
+            if exit != NativeExit::Open {
                 self.actors_detached = false;
             }
-            if dock {
+            if exit == NativeExit::Docked {
                 self.show_actors = true;
             }
         } else if self.show_actors {
@@ -2614,28 +2777,13 @@ impl eframe::App for Visualizer {
 
         // Goods history window
         if self.goods_detached {
-            let mut dock = false;
-            let mut close = false;
-            ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of("goods_history"),
-                egui::ViewportBuilder::default()
-                    .with_title("Goods History")
-                    .with_inner_size([920.0, 720.0]),
-                |ui, _class| {
-                    if ui.input(|i| i.viewport().close_requested()) {
-                        close = true;
-                    }
-                    if ui.button("Dock back").clicked() {
-                        dock = true;
-                    }
-                    ui.separator();
-                    self.goods_body(ui, false);
-                },
-            );
-            if close || dock {
+            let exit = self.show_native(&ctx, "goods_history", "Goods History", [920.0, 720.0], |this, ui| {
+                this.goods_body(ui, false);
+            });
+            if exit != NativeExit::Open {
                 self.goods_detached = false;
             }
-            if dock {
+            if exit == NativeExit::Docked {
                 self.show_goods = true;
             }
         } else if self.show_goods {
@@ -3090,6 +3238,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Market Visualizer",
         options,
-        Box::new(|_cc| Ok(Box::new(Visualizer::new()))),
+        Box::new(|cc| {
+            apply_style(&cc.egui_ctx);
+            Ok(Box::new(Visualizer::new()))
+        }),
     )
 }
