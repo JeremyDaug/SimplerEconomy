@@ -567,8 +567,9 @@ impl Pop {
     /// `currencies` and of each skill in `skills`, which moves from this
     /// pop, so the households take their skill with them. Its job, plans,
     /// windows, sell-through, offer records and stored effects start empty.
-    /// A population cap is split by the same share. `households` must be
-    /// above 0 and leave this pop at least one. Returns the new pop.
+    /// A population cap and [`PopRecords::growth_households`] are split by the
+    /// same share. `households` must be above 0 and leave this pop at least
+    /// one. Returns the new pop.
     pub fn split_off(&mut self, id: usize, households: f64, currencies: &[usize], skills: &[usize]) -> Pop {
         let count = self.demographics.household.count;
         debug_assert!(households > 0.0 && count - households >= 1.0);
@@ -578,6 +579,8 @@ impl Pop {
         new.id = id;
         self.pre_growth_population = before;
         new.pre_growth_population = before;
+        new.records.growth_households = self.records.growth_households * share;
+        self.records.growth_households -= new.records.growth_households;
         self.demographics.household.count = count - households;
         new.demographics.household.count = households;
         self.rescale();
@@ -1650,12 +1653,15 @@ impl Pop {
     /// effects stay. Births per woman are then scaled by this pop's sentiment.
     /// [`Household::update`] applies the bundle for
     /// [`crate::game::config::PopConfig::turn_length`].
-    /// The population before that update is stored for [`Self::rescale`].
-    /// The cap is a later step.
+    /// The population before that update is stored for [`Self::rescale`],
+    /// and the change in households is stored in
+    /// [`PopRecords::growth_households`]. The cap is a later step.
     pub fn growth_phase(&mut self, factuals: &Factuals) {
+        self.records.growth_households = 0.0;
         if self.demographics.household.count < 1.0 {
             return;
         }
+        let households_before = self.demographics.household.count;
         // Plans and desire amounts still match this size.
         self.pre_growth_population = self.demographics.total_population();
         let mut rates = factuals.get_demographic_rates(self.demographics);
@@ -1679,6 +1685,7 @@ impl Pop {
         );
         let turn_length = factuals.config.pop.turn_length;
         self.demographics.household.update(&rates, turn_length, &factuals.config.pop);
+        self.records.growth_households = self.demographics.household.count - households_before;
     }
 
     /// # Rescale
@@ -8553,6 +8560,26 @@ mod growth_phase_should {
         let before = pop.demographics.total_population();
         pop.growth_phase(&factuals);
         assert_eq!(pop.pre_growth_population, before);
+    }
+
+    #[test]
+    fn growth_records_the_change_in_households_and_survives_the_rescale() {
+        let factuals = Factuals::new();
+        let mut pop = pop_at(10.0);
+        pop.growth_phase(&factuals);
+        let change = pop.demographics.household.count - 10.0;
+        assert_eq!(pop.records.growth_households, change);
+        pop.rescale();
+        assert_eq!(pop.records.growth_households, change);
+    }
+
+    #[test]
+    fn a_pop_under_one_household_records_no_growth() {
+        let factuals = Factuals::new();
+        let mut pop = pop_at(0.5);
+        pop.records.growth_households = 3.0;
+        pop.growth_phase(&factuals);
+        assert_eq!(pop.records.growth_households, 0.0);
     }
 }
 
