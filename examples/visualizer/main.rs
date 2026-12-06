@@ -84,27 +84,6 @@ const SECTION_MIN_H: f32 = 80.0;
 const SECTION_MAX_H: f32 = 2000.0;
 const SECTION_MIN_W: f32 = 240.0;
 
-/// # Section Default Size
-///
-/// The starting size of section `key`. An x of 0 means the section uses the
-/// width of its window. Coin held starts short so the goods table keeps a
-/// usable height.
-fn section_default_size(key: &str) -> egui::Vec2 {
-    match key {
-        "goods/compare" => egui::vec2(0.0, 210.0),
-        "goods/totals" => egui::vec2(0.0, 210.0),
-        "goods/coin" => egui::vec2(0.0, 220.0),
-        "goods/detail" => egui::vec2(0.0, 380.0),
-        "goods/actors" => egui::vec2(0.0, 280.0),
-        "goods/table" => egui::vec2(0.0, 300.0),
-        "actors/detail" => egui::vec2(0.0, 340.0),
-        "actors/pop-charts" | "actors/firm-charts" => egui::vec2(0.0, 340.0),
-        "actors/pop-table" | "actors/firm-table" => egui::vec2(0.0, 280.0),
-        "actors/life" => egui::vec2(0.0, 180.0),
-        _ => egui::vec2(0.0, 300.0),
-    }
-}
-
 /// # Section Scrolls
 ///
 /// Whether the section's body scrolls inside its frame. Tables keep a sticky
@@ -419,8 +398,9 @@ struct Visualizer {
     chart_scale: f32,
     /// Size of each resizable section, kept across turns and Reset.
     ///
-    /// Keyed like the sections, `scope/name`. An x of 0 means the section
-    /// uses the width of its window. A missing key uses [`section_default_size`].
+    /// Keyed like the sections, `scope/name`. A missing key, or a 0 on an
+    /// axis, means that axis stays at its natural size until the user drags
+    /// the handle. A stored positive height or width is the user's choice.
     section_size: HashMap<String, egui::Vec2>,
     /// Tag names currently hidden from charts and table.
     tag_hide: HashSet<String>,
@@ -1173,45 +1153,66 @@ impl Visualizer {
 
     /// # Resize Body
     ///
-    /// Draws `body` in a frame whose height is set by dragging the bar at
-    /// its bottom edge. The size is stored in [`Self::section_size`], so it
-    /// lasts across turns and Reset. Contents that do not fit scroll inside.
-    /// Coin held also has a handle on its right edge.
+    /// Draws `body` with a drag handle under it, and for Coin held a handle
+    /// on its right edge.
+    ///
+    /// Until the user drags a handle, the section keeps its natural size:
+    /// the full content, with no inner scroll. A stored size in
+    /// [`Self::section_size`] is used only after a drag, and then content
+    /// that does not fit scrolls inside. Double-clicking a handle clears
+    /// that axis and the section returns to its natural size. The goods
+    /// table, when docked, still fills the leftover height in the window.
     fn resize_body(&mut self, ui: &mut egui::Ui, key: &str, body: impl FnOnce(&mut Self, &mut egui::Ui)) {
-        let default = section_default_size(key);
-        let stored = self.section_size.get(key).copied().unwrap_or(default);
+        let stored = self.section_size.get(key).copied();
         let avail_w = ui.available_width();
-        // The goods table fills leftover height so shrinking a section above
-        // it, or popping the table back, gives the table a usable size.
         let leftover = ui.available_height();
+        // The goods table fills leftover height so shrinking a section above
+        // it, or docking the table back, gives the table a usable size.
         let height = if key == "goods/table" {
-            leftover.max(SECTION_MIN_H)
+            Some(leftover.max(SECTION_MIN_H))
         } else {
-            stored.y.clamp(SECTION_MIN_H, SECTION_MAX_H)
+            stored.map(|s| s.y).filter(|&y| y > 0.0).map(|y| y.clamp(SECTION_MIN_H, SECTION_MAX_H))
         };
-        let width = if section_resize_width(key) && stored.x > 0.0 {
-            stored.x.clamp(SECTION_MIN_W, avail_w.max(SECTION_MIN_W))
+        let width_fixed = stored.map(|s| s.x).filter(|&x| x > 0.0);
+        let width = if section_resize_width(key) {
+            width_fixed
+                .map(|w| w.clamp(SECTION_MIN_W, avail_w.max(SECTION_MIN_W)))
+                .unwrap_or(avail_w)
         } else {
             avail_w
         };
-        let body_h = (height - SECTION_HANDLE).max(SECTION_MIN_H);
-        let mut new = egui::vec2(if section_resize_width(key) { width } else { 0.0 }, height);
+
+        let mut next = stored.unwrap_or(egui::Vec2::ZERO);
+        let mut changed = false;
+        let mut clear_y = false;
+        let mut clear_x = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.allocate_ui(egui::vec2(width, body_h), |ui| {
-                    ui.set_min_size(egui::vec2(width, body_h));
-                    ui.set_max_size(egui::vec2(width, body_h));
-                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                    if section_scrolls(key) {
-                        egui::ScrollArea::both()
-                            .id_salt(format!("section_scroll/{key}"))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| body(self, ui));
-                    } else {
+                let content_h = if let Some(h) = height {
+                    let body_h = (h - SECTION_HANDLE).max(SECTION_MIN_H);
+                    ui.allocate_ui(egui::vec2(width, body_h), |ui| {
+                        ui.set_min_size(egui::vec2(width, body_h));
+                        ui.set_max_size(egui::vec2(width, body_h));
+                        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                        if section_scrolls(key) {
+                            egui::ScrollArea::both()
+                                .id_salt(format!("section_scroll/{key}"))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| body(self, ui));
+                        } else {
+                            body(self, ui);
+                        }
+                    });
+                    body_h
+                } else {
+                    let inner = ui.scope(|ui| {
+                        ui.set_min_width(width);
+                        ui.set_max_width(width);
                         body(self, ui);
-                    }
-                });
-                let (handle, resp) = ui.allocate_exact_size(egui::vec2(width, SECTION_HANDLE), egui::Sense::drag());
+                    });
+                    inner.response.rect.height()
+                };
+                let (handle, resp) = ui.allocate_exact_size(egui::vec2(width, SECTION_HANDLE), egui::Sense::click_and_drag());
                 let hover = resp.hovered() || resp.dragged();
                 if hover {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
@@ -1223,13 +1224,22 @@ impl Visualizer {
                 };
                 let mid = handle.center();
                 ui.painter().hline(mid.x - 18.0..=mid.x + 18.0, mid.y, egui::Stroke::new(2.0, color));
-                if resp.dragged() {
-                    new.y = (height + resp.drag_delta().y).clamp(SECTION_MIN_H, SECTION_MAX_H);
+                if resp.double_clicked() {
+                    clear_y = true;
+                } else if resp.dragged() {
+                    let base = height.unwrap_or(content_h + SECTION_HANDLE);
+                    next.y = (base + resp.drag_delta().y).clamp(SECTION_MIN_H, SECTION_MAX_H);
+                    changed = true;
                 }
-                resp.on_hover_text("Drag to change this section's height.");
+                resp.on_hover_text("Drag to change this section's height. Double-click to restore its natural height.");
             });
             if section_resize_width(key) {
-                let (handle, resp) = ui.allocate_exact_size(egui::vec2(SECTION_HANDLE, body_h + SECTION_HANDLE), egui::Sense::drag());
+                let side_h = height.unwrap_or(0.0).max(SECTION_MIN_H + SECTION_HANDLE);
+                // When height is natural, the vertical layout already ran and
+                // this side handle cannot see its content height, so it uses
+                // the leftover of this row, which is enough to grab.
+                let side_h = if height.is_some() { side_h } else { ui.available_height().max(SECTION_HANDLE) };
+                let (handle, resp) = ui.allocate_exact_size(egui::vec2(SECTION_HANDLE, side_h), egui::Sense::click_and_drag());
                 let hover = resp.hovered() || resp.dragged();
                 if hover {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1241,13 +1251,30 @@ impl Visualizer {
                 };
                 let mid = handle.center();
                 ui.painter().vline(mid.x, mid.y - 18.0..=mid.y + 18.0, egui::Stroke::new(2.0, color));
-                if resp.dragged() {
-                    new.x = (width + resp.drag_delta().x).clamp(SECTION_MIN_W, 4000.0);
+                if resp.double_clicked() {
+                    clear_x = true;
+                } else if resp.dragged() {
+                    next.x = (width + resp.drag_delta().x).clamp(SECTION_MIN_W, 4000.0);
+                    changed = true;
                 }
-                resp.on_hover_text("Drag to change this section's width.");
+                resp.on_hover_text("Drag to change this section's width. Double-click to restore its natural width.");
             }
         });
-        self.section_size.insert(key.to_string(), new);
+        if clear_y {
+            next.y = 0.0;
+            changed = true;
+        }
+        if clear_x {
+            next.x = 0.0;
+            changed = true;
+        }
+        if changed {
+            if next.x <= 0.0 && next.y <= 0.0 {
+                self.section_size.remove(key);
+            } else {
+                self.section_size.insert(key.to_string(), next);
+            }
+        }
     }
 
     /// # Section Title
@@ -1627,6 +1654,7 @@ impl Visualizer {
     }
 
     fn actors_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
+        egui::ScrollArea::vertical().id_salt("actors_body").auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.selectable_label(self.actor_tab == 0, "Pops").clicked() {
                 self.actor_tab = 0;
@@ -1665,6 +1693,7 @@ impl Visualizer {
             self.show_section(ui, "actors/firm-table", "Firms");
         }
         self.show_section(ui, "actors/life", "Foundings and deaths");
+        });
     }
 
     /// # Coin Section
@@ -1697,15 +1726,17 @@ impl Visualizer {
         let total = line("goods/coin/total", "Total held", charts::SAVINGS, |d| d.pops + d.firms);
         let minted = line("goods/coin/minted", "Minted by production (ledger)", charts::INCOME, |d| d.minted);
         let removed = line("goods/coin/removed", "Removed: destroyed, decayed, pruned (ledger)", charts::EXPENSES, |d| d.removed);
-        // The charts and the pooling panel sit side by side. A drag bar
-        // between them sets the panel's width, kept in section_size.
-        let panel_w = self.section_size.get("goods/coin/panel")
+        // The charts and the pooling panel sit side by side. Until the user
+        // drags the bar between them, the panel keeps its natural width.
+        let stored_panel = self.section_size.get("goods/coin/panel")
             .map(|v| v.x)
-            .unwrap_or(560.0)
-            .clamp(240.0, 1600.0);
-        let mut new_panel = panel_w;
+            .filter(|&w| w > 0.0)
+            .map(|w| w.clamp(240.0, 1600.0));
+        let mut panel_changed = false;
+        let mut panel_next = stored_panel.unwrap_or(0.0);
+        let mut clear_panel = false;
         ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
+            let charts = ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     self.chart(ui, held);
                     self.chart(ui, total);
@@ -1715,8 +1746,8 @@ impl Visualizer {
                     self.chart(ui, removed);
                 });
             });
-            let split_h = ui.available_height().max(80.0);
-            let (handle, resp) = ui.allocate_exact_size(egui::vec2(SECTION_HANDLE, split_h), egui::Sense::drag());
+            let split_h = charts.response.rect.height().max(80.0);
+            let (handle, resp) = ui.allocate_exact_size(egui::vec2(SECTION_HANDLE, split_h), egui::Sense::click_and_drag());
             let hover = resp.hovered() || resp.dragged();
             if hover {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -1728,19 +1759,33 @@ impl Visualizer {
             };
             let mid = handle.center();
             ui.painter().vline(mid.x, mid.y - 18.0..=mid.y + 18.0, egui::Stroke::new(2.0, color));
-            if resp.dragged() {
-                new_panel = (panel_w - resp.drag_delta().x).clamp(240.0, 1600.0);
+            let panel = if let Some(panel_w) = stored_panel {
+                let inner = ui.allocate_ui(egui::vec2(panel_w, split_h), |ui| {
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                    egui::ScrollArea::both()
+                        .id_salt("coin_panel_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.coin_panel(ui));
+                });
+                inner.response.rect.width()
+            } else {
+                let inner = ui.scope(|ui| self.coin_panel(ui));
+                inner.response.rect.width()
+            };
+            if resp.double_clicked() {
+                clear_panel = true;
+            } else if resp.dragged() {
+                let base = stored_panel.unwrap_or(panel);
+                panel_next = (base - resp.drag_delta().x).clamp(240.0, 1600.0);
+                panel_changed = true;
             }
-            resp.on_hover_text("Drag to change the width of the coin panel.");
-            ui.allocate_ui(egui::vec2(panel_w, split_h), |ui| {
-                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                egui::ScrollArea::both()
-                    .id_salt("coin_panel_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.coin_panel(ui));
-            });
+            resp.on_hover_text("Drag to change the width of the coin panel. Double-click to restore its natural width.");
         });
-        self.section_size.insert("goods/coin/panel".to_string(), egui::vec2(new_panel, 0.0));
+        if clear_panel {
+            self.section_size.remove("goods/coin/panel");
+        } else if panel_changed {
+            self.section_size.insert("goods/coin/panel".to_string(), egui::vec2(panel_next, 0.0));
+        }
     }
 
     /// # Coin Panel
