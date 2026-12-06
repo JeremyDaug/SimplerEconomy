@@ -61,6 +61,24 @@ pub struct PopPRow {
     ///
     /// [`crate::game::pop::Pop::record_keeping`] clears it.
     pub subsisted: f64,
+    /// Units worn off capital and used goods tonight. Also counted in `lost`.
+    ///
+    /// [`crate::game::pop::Pop::decay_goods`] writes this.
+    /// [`crate::game::pop::Pop::record_keeping`] clears it.
+    pub worn: f64,
+
+    // Realized values
+    /// Average units a day sold or put to use: `consumed`, `spent` and
+    /// `worn`.
+    ///
+    /// `None` until [`crate::game::pop::Pop::record_keeping`] records a
+    /// day.
+    pub use_trend: Option<f64>,
+    /// Average units a day lost to rot, the part of `lost` not `worn`.
+    ///
+    /// `None` until [`crate::game::pop::Pop::record_keeping`] records a
+    /// day.
+    pub rot_trend: Option<f64>,
 }
 
 /// Records kept on a pop.
@@ -122,6 +140,19 @@ impl DemoRow {
     }
 }
 
+/// # Add Trends
+///
+/// Sum of two daily averages, either of which may not have started.
+///
+/// Two `None` stay `None`. Otherwise a missing side counts as 0. Returns
+/// that sum.
+fn add_trends(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+    }
+}
+
 impl PopPRow {
     /// # New
     ///
@@ -158,6 +189,30 @@ impl PopPRow {
         self.spent += other.spent;
         self.used += other.used;
         self.subsisted += other.subsisted;
+        self.worn += other.worn;
+        self.use_trend = add_trends(self.use_trend, other.use_trend);
+        self.rot_trend = add_trends(self.rot_trend, other.rot_trend);
+    }
+
+    /// # Realized Share
+    ///
+    /// Share of this good's units that leave as a sale or a use rather than
+    /// rot.
+    ///
+    /// [`Self::use_trend`] over it plus [`Self::rot_trend`]. Units still in
+    /// stock are in neither, so they count once they sell, are used, or
+    /// rot. A row with no units leaving yet returns 1. Returns that share,
+    /// from 0 to 1.
+    pub fn realized_share(&self) -> f64 {
+        let realized = self.use_trend.unwrap_or(0.0);
+        let rotted = self.rot_trend.unwrap_or(0.0);
+        debug_assert!(realized.is_finite() && realized >= 0.0);
+        debug_assert!(rotted.is_finite() && rotted >= 0.0);
+        let total = realized + rotted;
+        if total <= 1e-12 {
+            return 1.0;
+        }
+        (realized / total).clamp(0.0, 1.0)
     }
 
     /// # With Reserve
