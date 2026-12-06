@@ -266,6 +266,13 @@ pub const PLAN_STEP_SHARE: f64 = 0.01;
 /// Most planning steps a job line moves in one day when it sizes its output to demand.
 pub const PLAN_MAX_STEPS: u32 = 5;
 
+/// Fraction of the gap to its aim that a pop job line closes in one day.
+///
+/// A growing line aims at its own sales plus its share of unmet. It walks
+/// only this fraction of the way, so a bid pile does not become a full
+/// step-up the same day. The default is 0.25.
+pub const PLAN_GAP_STEP: f64 = 0.25;
+
 /// Minimum gain on one iteration's input cost that a firm plan expands toward.
 ///
 /// The gain is this share of the required destroyed or consumed inputs,
@@ -336,6 +343,20 @@ pub const FIRM_GROWTH_SELL_SHARE: f64 = 0.9;
 
 /// Days of running costs at one more run a firm's purse must cover before it adds that run. 0 skips the check.
 pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
+
+/// Multiplier a firm applies to its current target when Strategy sets Grow.
+/// Softened from 1.5 so a strong day does not jump the line far enough to
+/// overshoot and reverse the next window.
+pub const FIRM_GROW_AIM: f64 = 1.15;
+
+/// Multiplier a firm applies to its current target when Strategy sets Shrink.
+/// Softened from 0.9 so a weak window trims instead of cutting hard.
+pub const FIRM_SHRINK_AIM: f64 = 0.95;
+
+/// Fraction of the gap to the Strategy aim that one planning step closes.
+/// Softened from 0.25 so the daily move is smaller and prices have room to
+/// settle before the next step.
+pub const FIRM_GAP_STEP: f64 = 0.10;
 
 /// Coin a pop puts into a firm it founds.
 pub const FIRM_FOUND_CAPITAL: f64 = 500.0;

@@ -126,6 +126,32 @@ struct GoodDay {
     supply: f64,
     demand: f64,
     trade: f64,
+    /// Supply posted by pops.
+    pop_supply: f64,
+    /// Supply posted by firms.
+    firm_supply: f64,
+    /// Demand bid by pops.
+    pop_demand: f64,
+    /// Demand bid by firms.
+    firm_demand: f64,
+}
+
+/// One day's market-wide totals, valued at each good's AMV.
+#[derive(Clone, Default)]
+struct AggDay {
+    day: u64,
+    pop_offers: f64,
+    firm_offers: f64,
+    pop_demand: f64,
+    firm_demand: f64,
+    pop_buys: f64,
+    firm_buys: f64,
+    pop_sells: f64,
+    firm_sells: f64,
+    pop_produced: f64,
+    firm_produced: f64,
+    pop_consumed: f64,
+    firm_consumed: f64,
 }
 
 /// How the goods table is sorted.
@@ -229,6 +255,10 @@ struct Visualizer {
     pop_history: HashMap<usize, VecDeque<PopDay>>,
     /// Last 50 days per firm.
     firm_history: HashMap<usize, VecDeque<FirmDay>>,
+    /// Last 50 days of market-wide AMV totals.
+    agg_history: VecDeque<AggDay>,
+    /// Chart titles the user has collapsed.
+    collapsed: HashSet<String>,
     /// Founding and death log. Separate because ids are recycled.
     life_events: Vec<LifeEvent>,
     /// Pop ids seen last turn, for founding/death detection.
@@ -262,6 +292,8 @@ struct Visualizer {
     selected_good: Option<usize>,
     /// Goods window rendered in its own OS window.
     goods_detached: bool,
+    /// Section titles floated into their own windows.
+    floated: HashSet<String>,
     /// Table sort column.
     sort_col: SortCol,
     /// True = ascending.
@@ -368,6 +400,8 @@ impl Visualizer {
             history: HashMap::new(),
             pop_history: HashMap::new(),
             firm_history: HashMap::new(),
+            agg_history: VecDeque::new(),
+            collapsed: HashSet::new(),
             life_events: Vec::new(),
             prev_pops: HashSet::new(),
             prev_firms: HashSet::new(),
@@ -385,10 +419,11 @@ impl Visualizer {
             hidden_firms: HashSet::new(),
             selected_good: None,
             goods_detached: false,
+            floated: HashSet::new(),
             sort_col: SortCol::Name,
             sort_asc: true,
             chart_scale: 1.0,
-            table_height: 220.0,
+            table_height: 360.0,
             tag_hide: HashSet::new(),
             pulse: None,
             view_center: egui::pos2(400.0, 300.0),
@@ -733,6 +768,10 @@ impl Visualizer {
             supply: sub_hours,
             demand: 0.0,
             trade: sub_value,
+            pop_supply: sub_hours,
+            firm_supply: 0.0,
+            pop_demand: 0.0,
+            firm_demand: 0.0,
         };
         let hist = self.history.entry(sub_id).or_default();
         hist.push_back(sub_rec);
@@ -779,6 +818,10 @@ impl Visualizer {
                 supply: row.map(|r| r.offered).unwrap_or(0.0),
                 demand: row.map(|r| r.sought).unwrap_or(0.0),
                 trade: row.map(|r| r.volume).unwrap_or(0.0),
+                pop_supply: row.map(|r| r.pop_offered).unwrap_or(0.0),
+                firm_supply: row.map(|r| r.firm_offered).unwrap_or(0.0),
+                pop_demand: row.map(|r| r.pop_sought).unwrap_or(0.0),
+                firm_demand: row.map(|r| r.firm_sought).unwrap_or(0.0),
             };
             let hist = self.history.entry(id).or_default();
             hist.push_back(rec);
@@ -786,6 +829,55 @@ impl Visualizer {
                 hist.pop_front();
             }
         }
+        let mut agg = AggDay { day, ..AggDay::default() };
+        for (id, row) in &self.state.market.goods {
+            let amv = self.state.market.amv.get(id).copied().unwrap_or(1.0).abs();
+            agg.pop_offers += row.pop_offered * amv;
+            agg.firm_offers += row.firm_offered * amv;
+            agg.pop_demand += row.pop_sought * amv;
+            agg.firm_demand += row.firm_sought * amv;
+            agg.pop_buys += row.pop_bought * amv;
+            agg.firm_buys += row.firm_bought * amv;
+            agg.pop_sells += row.pop_sold * amv;
+            agg.firm_sells += row.firm_sold * amv;
+            agg.pop_produced += row.pop_production * amv;
+            agg.firm_produced += row.firm_production * amv;
+            agg.pop_consumed += (row.pop_consumption + row.pop_decayed) * amv;
+            agg.firm_consumed += (row.firm_consumption + row.firm_decayed) * amv;
+        }
+        self.agg_history.push_back(agg);
+        while self.agg_history.len() > HISTORY_DAYS {
+            self.agg_history.pop_front();
+        }
+    }
+
+    fn chart_open(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
+        let open = !self.collapsed.contains(title);
+        ui.horizontal(|ui| {
+            if ui.small_button(if open { "−" } else { "+" }).clicked() {
+                if open { self.collapsed.insert(title.to_string()); }
+                else { self.collapsed.remove(title); }
+            }
+            ui.label(title);
+        });
+        open
+    }
+
+    fn section_open(&mut self, ui: &mut egui::Ui, title: &str) -> bool {
+        let open = !self.collapsed.contains(title);
+        let floated = self.floated.contains(title);
+        ui.horizontal(|ui| {
+            if ui.small_button(if open { "−" } else { "+" }).clicked() {
+                if open { self.collapsed.insert(title.to_string()); }
+                else { self.collapsed.remove(title); }
+            }
+            if ui.small_button(if floated { "dock" } else { "pop" }).clicked() {
+                if floated { self.floated.remove(title); }
+                else { self.floated.insert(title.to_string()); }
+            }
+            ui.strong(title);
+        });
+        open && !floated
     }
 
     fn refresh_ownership(&mut self) {
@@ -1162,6 +1254,68 @@ impl Visualizer {
         }
     }
 
+    fn show_floated(&mut self, ctx: &egui::Context) {
+        let titles: Vec<String> = self.floated.iter().cloned().collect();
+        let mut dock = Vec::new();
+        for title in titles {
+            let mut open = true;
+            egui::Window::new(&title)
+                .open(&mut open)
+                .default_width(700.0)
+                .default_height(420.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().id_salt(format!("float_{}", title)).show(ui, |ui| {
+                        self.render_floated(ui, &title);
+                    });
+                });
+            if !open {
+                dock.push(title);
+            }
+        }
+        for title in dock {
+            self.floated.remove(&title);
+        }
+    }
+
+    fn render_floated(&mut self, ui: &mut egui::Ui, title: &str) {
+        let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
+        match title {
+            "All visible goods" => {
+                ui.horizontal(|ui| {
+                    self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
+                    self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
+                });
+                ui.horizontal(|ui| {
+                    self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
+                    self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                });
+            }
+            "Market totals (AMV)" => {
+                let agg = self.agg_history.clone();
+                ui.horizontal(|ui| {
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_offers, |d| d.firm_offers, false);
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_demand, |d| d.firm_demand, false);
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_buys, |d| d.firm_buys, false);
+                });
+                ui.horizontal(|ui| {
+                    draw_stacked_agg(ui, &agg, size, |d| d.pop_sells, |d| d.firm_sells, false);
+                    draw_double_agg(ui, &agg, size, |d| d.pop_produced, |d| d.firm_produced, |d| d.pop_consumed, |d| d.firm_consumed);
+                });
+            }
+            other if other.ends_with("— detail") => {
+                if let Some(id) = self.selected_good {
+                    if let Some(hist) = self.history.get(&id).cloned() {
+                        ui.horizontal(|ui| {
+                            draw_single(ui, "Price", &hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
+                            draw_exchange(ui, &hist, size);
+                        });
+                    }
+                }
+            }
+            _ => { ui.label(title); }
+        }
+    }
+
     fn show_goods_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_goods;
         egui::Window::new("Goods History")
@@ -1175,6 +1329,7 @@ impl Visualizer {
     }
 
     fn goods_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
+        egui::ScrollArea::vertical().id_salt("goods_body").auto_shrink([false, false]).show(ui, |ui| {
 
                 ui.horizontal(|ui| {
                     ui.label("Search");
@@ -1223,16 +1378,33 @@ impl Visualizer {
                 ui.separator();
 
                 // Comparative graphs for non-hidden goods
-                ui.strong("All visible goods");
                 let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
+                if self.section_open(ui, "All visible goods") {
                 ui.horizontal(|ui| {
-                    self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
-                    self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Price") {
+                            self.handle_chart(draw_compare(ui, "Price", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.price));
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Supply") {
+                            self.handle_chart(draw_compare(ui, "Supply", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.supply));
+                        }
+                    });
                 });
                 ui.horizontal(|ui| {
-                    self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
-                    self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Demand") {
+                            self.handle_chart(draw_compare(ui, "Demand", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.demand));
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        if self.chart_open(ui, "Compare Exchange") {
+                            self.handle_chart(draw_compare(ui, "Exchange", &self.history, &self.hidden_goods, &self.tag_hide, &self.state, size, |d| d.trade));
+                        }
+                    });
                 });
+                }
                 // resize handle for the chart row
                 ui.horizontal(|ui| {
                     ui.label("Chart size");
@@ -1244,7 +1416,7 @@ impl Visualizer {
                     }
                     ui.label("Table height");
                     if ui.button("−").clicked() {
-                        self.table_height = (self.table_height - 40.0).max(120.0);
+                        self.table_height = (self.table_height - 40.0).max(280.0);
                     }
                     if ui.button("+").clicked() {
                         self.table_height = (self.table_height + 40.0).min(600.0);
@@ -1252,16 +1424,103 @@ impl Visualizer {
                 });
                 ui.separator();
 
+                if self.section_open(ui, "Market totals (AMV)") {
+                let agg = self.agg_history.clone();
+                let cols = 3;
+                let titles = ["Offers", "Demand", "Buys", "Sells", "Produced / Consumed"];
+                for row in titles.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        for title in row {
+                            ui.vertical(|ui| {
+                                if self.chart_open(ui, title) {
+                                    match *title {
+                                        "Offers" => draw_stacked_agg(ui, &agg, size, |d| d.pop_offers, |d| d.firm_offers, false),
+                                        "Demand" => draw_stacked_agg(ui, &agg, size, |d| d.pop_demand, |d| d.firm_demand, false),
+                                        "Buys" => draw_stacked_agg(ui, &agg, size, |d| d.pop_buys, |d| d.firm_buys, false),
+                                        "Sells" => draw_stacked_agg(ui, &agg, size, |d| d.pop_sells, |d| d.firm_sells, false),
+                                        _ => draw_double_agg(ui, &agg, size, |d| d.pop_produced, |d| d.firm_produced, |d| d.pop_consumed, |d| d.firm_consumed),
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+                }
+                ui.separator();
+
                 // Individual graphs for the selected good
                 if let Some(id) = self.selected_good {
-                    if let Some(hist) = self.history.get(&id) {
-                        let name = good_name(&self.state, id);
-                        ui.strong(format!("{} — detail", name));
+                    let name = good_name(&self.state, id);
+                    let hist = self.history.get(&id).cloned();
+                    if let Some(hist) = hist {
+                        if self.section_open(ui, &format!("{} — detail", name)) {
                         ui.horizontal(|ui| {
-                            draw_single(ui, "Price", hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
-                            draw_exchange(ui, hist, size);
+                            ui.vertical(|ui| {
+                                draw_single(ui, "Price", &hist, size, |d| d.price, egui::Color32::from_rgb(80, 160, 255));
+                                draw_stacked(ui, "Supply by actor", &hist, size, |d| d.pop_supply, |d| d.firm_supply);
+                            });
+                            ui.vertical(|ui| {
+                                draw_exchange(ui, &hist, size);
+                                draw_stacked(ui, "Demand by actor", &hist, size, |d| d.pop_demand, |d| d.firm_demand);
+                            });
+                            ui.vertical(|ui| {
+                                ui.label("Producers");
+                                egui::ScrollArea::vertical().id_salt("producers").max_height(size.y).show(ui, |ui| {
+                                    let producers = producers_of(&self.state, id);
+                                    egui::Grid::new("producer_grid").striped(true).min_col_width(52.0).show(ui, |ui| {
+                                        ui.label("actor");
+                                        ui.label("offered");
+                                        ui.label("produced");
+                                        ui.label("sold");
+                                        ui.end_row();
+                                        if producers.is_empty() {
+                                            ui.label("none");
+                                            ui.end_row();
+                                        }
+                                        for (pid, is_firm, offered, produced, sold) in producers {
+                                            let name = if is_firm { format!("firm {}", pid) } else { format!("pop {}", pid) };
+                                            if ui.small_button(name).clicked() {
+                                                if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
+                                                    self.popups.push(Popup::Actor(pid, is_firm));
+                                                }
+                                                self.selected_actor = Some((pid, is_firm));
+                                            }
+                                            ui.label(format!("{:.0}", offered));
+                                            ui.label(format!("{:.0}", produced));
+                                            ui.label(format!("{:.0}", sold));
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                                ui.label("Buyers");
+                                egui::ScrollArea::vertical().id_salt("buyers").max_height(size.y).show(ui, |ui| {
+                                    let buyers = buyers_of(&self.state, id);
+                                    egui::Grid::new("buyer_grid").striped(true).min_col_width(52.0).show(ui, |ui| {
+                                        ui.label("actor");
+                                        ui.label("demanded");
+                                        ui.label("received");
+                                        ui.end_row();
+                                        if buyers.is_empty() {
+                                            ui.label("none");
+                                            ui.end_row();
+                                        }
+                                        for (pid, is_firm, demanded, received) in buyers {
+                                            let name = if is_firm { format!("firm {}", pid) } else { format!("pop {}", pid) };
+                                            if ui.small_button(name).clicked() {
+                                                if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && *f == is_firm)) {
+                                                    self.popups.push(Popup::Actor(pid, is_firm));
+                                                }
+                                                self.selected_actor = Some((pid, is_firm));
+                                            }
+                                            ui.label(format!("{:.0}", demanded));
+                                            ui.label(format!("{:.0}", received));
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                            });
                         });
-                        ui.separator();
+                        }
                     }
                 }
 
@@ -1299,7 +1558,7 @@ impl Visualizer {
                 let mut to_hide = None;
                 let mut to_select = None;
                 let mut sort_click = None;
-                egui::ScrollArea::vertical().id_salt("goods_table").max_height(self.table_height).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("goods_table").min_scrolled_height(self.table_height).max_height(self.table_height.max(280.0)).show(ui, |ui| {
                     egui::Grid::new("goods_grid")
                         .striped(true)
                         .min_col_width(100.0)
@@ -1357,6 +1616,7 @@ impl Visualizer {
                 }
                 ui.separator();
                 ui.label("Left-click a name to select it. Right-click to hide it. Show all brings them back.");
+        });
     }
 }
 
@@ -1976,6 +2236,7 @@ impl eframe::App for Visualizer {
         } else if self.show_goods {
             self.show_goods_window(&ctx);
         }
+        self.show_floated(&ctx);
 
         if self.action_mode {
             self.show_action_book(&ctx);
@@ -3018,12 +3279,208 @@ fn draw_single(
     }
 }
 
-fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) {
+fn draw_stacked(
+    ui: &mut egui::Ui,
+    title: &str,
+    hist: &VecDeque<GoodDay>,
+    size: egui::Vec2,
+    pop: impl Fn(&GoodDay) -> f64,
+    firm: impl Fn(&GoodDay) -> f64,
+) {
+    ui.horizontal(|ui| {
+        ui.label(title);
+        ui.colored_label(egui::Color32::from_rgb(80, 140, 255), "pop");
+        ui.colored_label(egui::Color32::from_rgb(80, 200, 120), "firm");
+    });
     let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
     painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
-    painter.text(rect.left_top() + egui::vec2(6.0, 4.0), egui::Align2::LEFT_TOP, "Market exchange", egui::FontId::proportional(12.0), egui::Color32::WHITE);
+    if hist.is_empty() {
+        return;
+    }
+    let pops: Vec<f64> = hist.iter().map(|d| pop(d)).collect();
+    let firms: Vec<f64> = hist.iter().map(|d| firm(d)).collect();
+    let totals: Vec<f64> = pops.iter().zip(firms.iter()).map(|(p, f)| p + f).collect();
+    let max_v = totals.iter().copied().fold(0.01, f64::max);
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(36.0, 22.0),
+        rect.right_bottom() - egui::vec2(8.0, 18.0),
+    );
+    for step in 0..=3 {
+        let t = step as f32 / 3.0;
+        let y = plot.bottom() - t * plot.height();
+        painter.line_segment(
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
+            egui::Stroke::new(1.0, egui::Color32::from_gray(50)),
+        );
+        painter.text(
+            egui::pos2(plot.left() - 4.0, y),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.1}", max_v * t as f64),
+            egui::FontId::proportional(9.0),
+            egui::Color32::from_gray(180),
+        );
+    }
+    let n = hist.len().max(2) as f32;
+    let x_of = |k: usize| plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+    let y_of = |v: f64| plot.bottom() - (v as f32 / max_v as f32) * plot.height();
+    let pop_color = egui::Color32::from_rgba_unmultiplied(80, 140, 255, 180);
+    let firm_color = egui::Color32::from_rgba_unmultiplied(80, 200, 120, 180);
+    for k in 0..totals.len().saturating_sub(1) {
+        let x0 = x_of(k);
+        let x1 = x_of(k + 1);
+        // pops on the bottom
+        let p0 = y_of(pops[k]);
+        let p1 = y_of(pops[k + 1]);
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, plot.bottom()), egui::pos2(x1, plot.bottom()), egui::pos2(x1, p1), egui::pos2(x0, p0)],
+            pop_color,
+            egui::Stroke::NONE,
+        ));
+        // firms stacked on top of pops
+        let f0 = y_of(pops[k] + firms[k]);
+        let f1 = y_of(pops[k + 1] + firms[k + 1]);
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, p0), egui::pos2(x1, p1), egui::pos2(x1, f1), egui::pos2(x0, f0)],
+            firm_color,
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
+fn draw_stacked_agg(
+    ui: &mut egui::Ui, hist: &VecDeque<AggDay>, size: egui::Vec2,
+    pop: impl Fn(&AggDay) -> f64, firm: impl Fn(&AggDay) -> f64, _unused: bool,
+) {
+    paint_stacks(ui, hist, size, &pop, &firm, None, None);
+}
+
+fn draw_double_agg(
+    ui: &mut egui::Ui, hist: &VecDeque<AggDay>, size: egui::Vec2,
+    pop_up: impl Fn(&AggDay) -> f64, firm_up: impl Fn(&AggDay) -> f64,
+    pop_dn: impl Fn(&AggDay) -> f64, firm_dn: impl Fn(&AggDay) -> f64,
+) {
+    paint_stacks(ui, hist, size, &pop_up, &firm_up, Some(&pop_dn), Some(&firm_dn));
+}
+
+fn paint_stacks(
+    ui: &mut egui::Ui, hist: &VecDeque<AggDay>, size: egui::Vec2,
+    pop_up: &dyn Fn(&AggDay) -> f64, firm_up: &dyn Fn(&AggDay) -> f64,
+    pop_dn: Option<&dyn Fn(&AggDay) -> f64>, firm_dn: Option<&dyn Fn(&AggDay) -> f64>,
+) {
+    ui.horizontal(|ui| {
+        ui.colored_label(egui::Color32::from_rgb(80, 140, 255), "pop");
+        ui.colored_label(egui::Color32::from_rgb(80, 200, 120), "firm");
+        if pop_dn.is_some() {
+            ui.colored_label(egui::Color32::from_rgb(230, 150, 60), "used pop");
+            ui.colored_label(egui::Color32::from_rgb(200, 90, 160), "used firm");
+        }
+    });
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
+    if hist.is_empty() {
+        return;
+    }
+    let pop_u: Vec<f64> = hist.iter().map(|d| pop_up(d)).collect();
+    let firm_u: Vec<f64> = hist.iter().map(|d| firm_up(d)).collect();
+    let pop_d: Vec<f64> = pop_dn.map(|f| hist.iter().map(|d| f(d)).collect()).unwrap_or_default();
+    let firm_d: Vec<f64> = firm_dn.map(|f| hist.iter().map(|d| f(d)).collect()).unwrap_or_default();
+    let max_up = pop_u.iter().zip(firm_u.iter()).map(|(p, f)| p + f).fold(0.01, f64::max);
+    let max_dn = pop_d.iter().zip(firm_d.iter()).map(|(p, f)| p + f).fold(0.01, f64::max);
+    let split = pop_dn.is_some();
+    let plot = egui::Rect::from_min_max(
+        rect.left_top() + egui::vec2(48.0, 18.0),
+        rect.right_bottom() - egui::vec2(8.0, 16.0),
+    );
+    let mid = if split { (plot.top() + plot.bottom()) * 0.5 } else { plot.bottom() };
+    let pop_color = egui::Color32::from_rgba_unmultiplied(80, 140, 255, 180);
+    let firm_color = egui::Color32::from_rgba_unmultiplied(80, 200, 120, 180);
+    // Consumed side uses warmer colors so it does not blend into produced.
+    let pop_dn_color = egui::Color32::from_rgba_unmultiplied(230, 150, 60, 180);
+    let firm_dn_color = egui::Color32::from_rgba_unmultiplied(200, 90, 160, 180);
+    let n = hist.len().max(2) as f32;
+    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+    let x_of = |k: usize| plot.left() + (k as f32 / (n - 1.0)) * plot.width();
+    let y_up = |v: f64| {
+        let span = if split { mid - plot.top() } else { plot.height() };
+        mid - (v as f32 / max_up as f32) * span
+    };
+    let y_dn = |v: f64| mid + (v as f32 / max_dn as f32) * (plot.bottom() - mid);
+    // axis guides and day markers
+    for step in 0..=2 {
+        let t = step as f32 / 2.0;
+        let y = if split { mid - t * (mid - plot.top()) } else { plot.bottom() - t * plot.height() };
+        painter.line_segment([egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+        painter.text(egui::pos2(plot.left() - 3.0, y), egui::Align2::RIGHT_CENTER, format!("{:.0}", max_up * t as f64), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+        if split && step > 0 {
+            let yd = mid + t * (plot.bottom() - mid);
+            painter.line_segment([egui::pos2(plot.left(), yd), egui::pos2(plot.right(), yd)], egui::Stroke::new(1.0, egui::Color32::from_gray(50)));
+            painter.text(egui::pos2(plot.left() - 3.0, yd), egui::Align2::RIGHT_CENTER, format!("-{:.0}", max_dn * t as f64), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+        }
+    }
+    let last = days.len().saturating_sub(1);
+    for (k, day) in days.iter().enumerate() {
+        if k % 10 != 0 && k != last { continue; }
+        painter.text(egui::pos2(x_of(k), plot.bottom() + 1.0), egui::Align2::CENTER_TOP, format!("{}", day), egui::FontId::proportional(9.0), egui::Color32::from_gray(180));
+    }
+    if split {
+        painter.line_segment([egui::pos2(plot.left(), mid), egui::pos2(plot.right(), mid)], egui::Stroke::new(1.0, egui::Color32::from_gray(100)));
+    }
+    for k in 0..pop_u.len().saturating_sub(1) {
+        let (x0, x1) = (x_of(k), x_of(k + 1));
+        let (p0, p1) = (y_up(pop_u[k]), y_up(pop_u[k + 1]));
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, p1), egui::pos2(x0, p0)],
+            pop_color, egui::Stroke::NONE,
+        ));
+        let (f0, f1) = (y_up(pop_u[k] + firm_u[k]), y_up(pop_u[k + 1] + firm_u[k + 1]));
+        painter.add(egui::Shape::convex_polygon(
+            vec![egui::pos2(x0, p0), egui::pos2(x1, p1), egui::pos2(x1, f1), egui::pos2(x0, f0)],
+            firm_color, egui::Stroke::NONE,
+        ));
+        if split && k < pop_d.len().saturating_sub(1) {
+            let (d0, d1) = (y_dn(pop_d[k]), y_dn(pop_d[k + 1]));
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, mid), egui::pos2(x1, mid), egui::pos2(x1, d1), egui::pos2(x0, d0)],
+                pop_dn_color, egui::Stroke::NONE,
+            ));
+            let (e0, e1) = (y_dn(pop_d[k] + firm_d[k]), y_dn(pop_d[k + 1] + firm_d[k + 1]));
+            painter.add(egui::Shape::convex_polygon(
+                vec![egui::pos2(x0, d0), egui::pos2(x1, d1), egui::pos2(x1, e1), egui::pos2(x0, e0)],
+                firm_dn_color, egui::Stroke::NONE,
+            ));
+        }
+    }
+    if let Some(pointer) = response.hover_pos() {
+        if plot.contains(pointer) {
+            let k = (((pointer.x - plot.left()) / plot.width()) * (n - 1.0)).round() as usize;
+            if k < pop_u.len() {
+                let tip = if split && k < pop_d.len() {
+                    format!("day {}\npop {:.0}  firm {:.0}\nused pop {:.0}  firm {:.0}", days[k], pop_u[k], firm_u[k], pop_d[k], firm_d[k])
+                } else {
+                    format!("day {}\npop {:.0}  firm {:.0}", days[k], pop_u[k], firm_u[k])
+                };
+                painter.text(pointer + egui::vec2(8.0, -14.0), egui::Align2::LEFT_BOTTOM, tip, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+                painter.circle_filled(egui::pos2(x_of(k), y_up(pop_u[k] + firm_u[k])), 3.0, egui::Color32::WHITE);
+            }
+        }
+    }
+}
+
+fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) {
+    ui.horizontal(|ui| {
+        ui.label("Market exchange");
+        ui.colored_label(egui::Color32::from_rgb(80, 160, 255), "unused");
+        ui.colored_label(egui::Color32::from_rgb(80, 200, 120), "traded");
+        ui.colored_label(egui::Color32::from_rgb(255, 120, 80), "unmet");
+    });
+    let (response, painter) = ui.allocate_painter(size, egui::Sense::hover());
+    let rect = response.rect;
+    painter.rect_filled(rect, 4.0, egui::Color32::from_gray(24));
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, egui::Color32::from_gray(60)), egui::StrokeKind::Inside);
     if hist.is_empty() {
         return;
     }
@@ -3134,20 +3591,8 @@ fn draw_exchange(ui: &mut egui::Ui, hist: &VecDeque<GoodDay>, size: egui::Vec2) 
             painter.text(pointer + egui::vec2(8.0, -12.0), egui::Align2::LEFT_BOTTOM, tip, egui::FontId::proportional(11.0), egui::Color32::WHITE);
         }
     }
-    // legend below the chart, vertical, matching stack order
-    ui.vertical(|ui| {
-        let swatch = |ui: &mut egui::Ui, color: egui::Color32, label: &str| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 2.0, color);
-                ui.label(egui::RichText::new(label).size(10.0));
-            });
-        };
-        swatch(ui, egui::Color32::from_rgb(80, 160, 255), "Unused supply");
-        swatch(ui, egui::Color32::from_rgb(80, 200, 120), "Traded");
-        swatch(ui, egui::Color32::from_rgb(255, 120, 80), "Unmet demand");
-    });
 }
+
 fn job_names(state: &PlayState, id: usize) -> (String, String) {
     let Some(pop) = state.actors.pops.get(&id) else {
         return ("—".into(), "—".into());
@@ -3182,6 +3627,54 @@ fn event_label(state: &PlayState, ev: &SimEvent) -> String {
         SimEvent::DiePop { id } => format!("Pop {} died", id),
         SimEvent::DieFirm { id } => format!("Firm {} died", id),
     }
+}
+
+fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64, f64)> {
+    let mut out = Vec::new();
+    let makes = |process: usize| -> bool {
+        state.factuals.get_process(process).is_some_and(|p| p.outputs.iter().any(|o| o.good == good))
+    };
+    for (id, pop) in &state.actors.pops {
+        if pop.job.lines.iter().any(|line| makes(line.process)) {
+            let offered = pop.offer_records.get(&good).map(|r| r.last_offered).unwrap_or(0.0);
+            let produced = pop.job.lines.iter().enumerate()
+                .filter(|(_, line)| makes(line.process))
+                .map(|(index, _)| pop.line_made.get(index).copied().unwrap_or(0.0))
+                .sum::<f64>();
+            let sold = pop.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
+            out.push((*id, false, offered, produced, sold));
+        }
+    }
+    for (id, firm) in &state.actors.firms {
+        if firm.production_line.iter().any(|line| makes(line.process)) {
+            let offered = firm.day_offered.get(&good).copied().unwrap_or(0.0);
+            let produced = firm.property.get(&good).map(|r| r.made).unwrap_or(0.0);
+            let sold = firm.property.get(&good).map(|r| r.sold).unwrap_or(0.0);
+            out.push((*id, true, offered, produced, sold));
+        }
+    }
+    out.sort_by(|a, b| b.4.partial_cmp(&a.4).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+fn buyers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64)> {
+    let mut out = Vec::new();
+    for (id, pop) in &state.actors.pops {
+        let sought = pop.day_sought.get(&good).copied().unwrap_or(0.0);
+        let got = pop.day_bought.get(&good).copied().unwrap_or(0.0);
+        if sought > 0.0 || got > 0.0 {
+            out.push((*id, false, sought, got));
+        }
+    }
+    for (id, firm) in &state.actors.firms {
+        let sought = firm.day_sought.get(&good).copied().unwrap_or(0.0);
+        let got = firm.day_bought.get(&good).copied().unwrap_or(0.0);
+        if sought > 0.0 || got > 0.0 {
+            out.push((*id, true, sought, got));
+        }
+    }
+    out.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    out
 }
 
 fn good_name(state: &PlayState, id: usize) -> String {

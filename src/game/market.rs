@@ -182,12 +182,40 @@ pub struct MarketGood {
     // Market Records
     /// Units offered in trade today.
     pub offered: f64,
+    /// Units of `offered` posted by pops.
+    pub pop_offered: f64,
+    /// Units of `offered` posted by firms.
+    pub firm_offered: f64,
     /// Units sought today.
     pub sought: f64,
+    /// Units of `sought` bid by pops.
+    pub pop_sought: f64,
+    /// Units of `sought` bid by firms.
+    pub firm_sought: f64,
+    /// Units bought by pops today.
+    pub pop_bought: f64,
+    /// Units bought by firms today.
+    pub firm_bought: f64,
+    /// Units sold by pops today.
+    pub pop_sold: f64,
+    /// Units sold by firms today.
+    pub firm_sold: f64,
     /// Units made today.
     pub production: f64,
-    /// Units consumed today, both processes and desires.
+    /// Units of `production` made by pops.
+    pub pop_production: f64,
+    /// Units of `production` made by firms.
+    pub firm_production: f64,
+    /// Units consumed today, both processes and desires, plus decay and use.
     pub consumption: f64,
+    /// Units of `consumption` from pops.
+    pub pop_consumption: f64,
+    /// Units of `consumption` from firms.
+    pub firm_consumption: f64,
+    /// Units lost to rot by pops.
+    pub pop_decayed: f64,
+    /// Units lost to rot by firms.
+    pub firm_decayed: f64,
     /// Units that survived from yesterday.
     pub stock: f64,
     /// Units of this good exchanged today.
@@ -370,6 +398,22 @@ impl Market {
             .find(|row| row.subject == subject && row.holder == holder)
             .map(|row| row.fraction)
             .unwrap_or(0.0)
+    }
+
+    /// # Owners Of
+    ///
+    /// The pops holding a fraction of `subject`, largest share first.
+    pub fn owners_of(&self, subject: OwnershipSubject) -> Vec<usize> {
+        let mut holders: Vec<(usize, f64)> = self
+            .ownership
+            .iter()
+            .filter_map(|row| match row.holder {
+                Actor::Pop(pop) if row.subject == subject && row.fraction > 0.0 => Some((pop, row.fraction)),
+                _ => None,
+            })
+            .collect();
+        holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        holders.into_iter().map(|(pop, _)| pop).collect()
     }
 
     /// # Issued Ownership
@@ -704,6 +748,12 @@ impl Market {
                 pops[pop_at].records.owner_pay += dividend;
             }
         }
+        for pop in pops.iter_mut() {
+            let hours = pop.time_grant(factuals).max(1.0);
+            let today = pop.records.owner_pay / hours;
+            let rate = pop.records.leisure_rate;
+            pop.records.leisure_rate = if rate <= 0.0 { today } else { rate + (today - rate) / 5.0 };
+        }
         paid
     }
 
@@ -793,6 +843,12 @@ impl Market {
         }
         // The book is the offers as posted. Later takes reduce what is left.
         let offered = posted_offers(&offers);
+        let mut pop_offered: HashMap<usize, f64> = HashMap::new();
+        let mut firm_offered: HashMap<usize, f64> = HashMap::new();
+        for offer in &offers {
+            let side = if offer.seller.is_firm() { &mut firm_offered } else { &mut pop_offered };
+            *side.entry(offer.good).or_insert(0.0) += offer.amount;
+        }
         // Firms shop in an order drawn from the day's rng, so no id goes first every day.
         let mut book = ShopBook::default();
         for (good, units) in owner_paid {
@@ -808,7 +864,7 @@ impl Market {
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Write the offers, the bids, and the completed exchanges.
-        self.consolidate(&offered, &book, factuals.config.market.unmet_window_days);
+        self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
     }
 
     /// # Consolidate
@@ -826,10 +882,21 @@ impl Market {
     /// good's short days return to 0. Each good's average unmet demand
     /// moves one part in `window` toward what was sought less what traded,
     /// at least 0.
-    fn consolidate(&mut self, offered: &HashMap<usize, f64>, book: &ShopBook, window: f64) {
+    fn consolidate(
+        &mut self, offered: &HashMap<usize, f64>, pop_offered: &HashMap<usize, f64>,
+        firm_offered: &HashMap<usize, f64>, book: &ShopBook, window: f64,
+    ) {
         for row in self.goods.values_mut() {
             row.offered = 0.0;
+            row.pop_offered = 0.0;
+            row.firm_offered = 0.0;
             row.sought = 0.0;
+            row.pop_sought = 0.0;
+            row.firm_sought = 0.0;
+            row.pop_bought = 0.0;
+            row.firm_bought = 0.0;
+            row.pop_sold = 0.0;
+            row.firm_sold = 0.0;
             row.volume = 0.0;
             row.paid = 0.0;
         }
@@ -838,9 +905,49 @@ impl Market {
                 self.goods.entry(good).or_default().offered = amount;
             }
         }
+        for (&good, &amount) in pop_offered {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_offered = amount;
+            }
+        }
+        for (&good, &amount) in firm_offered {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_offered = amount;
+            }
+        }
         for (&good, &amount) in &book.sought {
             if amount > 0.0 {
                 self.goods.entry(good).or_default().sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_sought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_sought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_bought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_bought = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_bought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_bought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_sold {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_sold = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_sold {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_sold = amount;
             }
         }
         for (&good, &amount) in &book.volume {
@@ -890,7 +997,13 @@ impl Market {
     ) {
         for row in self.goods.values_mut() {
             row.production = 0.0;
+            row.pop_production = 0.0;
+            row.firm_production = 0.0;
             row.consumption = 0.0;
+            row.pop_consumption = 0.0;
+            row.firm_consumption = 0.0;
+            row.pop_decayed = 0.0;
+            row.firm_decayed = 0.0;
             row.decayed = 0.0;
             row.subsisted = 0.0;
             row.eaten = 0.0;
@@ -909,9 +1022,15 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
+                // Decay stays on `decayed`. The ledger destroys `consumption`
+                // and `decayed` separately, so lost units must not be in both.
+                let used = row.consumed + row.spent;
                 market_row.production += row.produced;
-                market_row.consumption += row.consumed + row.spent;
+                market_row.pop_production += row.produced;
+                market_row.consumption += used;
+                market_row.pop_consumption += used;
                 market_row.decayed += row.lost;
+                market_row.pop_decayed += row.lost;
                 market_row.subsisted += row.subsisted;
                 market_row.eaten += row.consumed;
             }
@@ -926,9 +1045,13 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
+                let used = row.consumed + row.spent;
                 market_row.production += row.produced;
-                market_row.consumption += row.consumed + row.spent;
+                market_row.firm_production += row.produced;
+                market_row.consumption += used;
+                market_row.firm_consumption += used;
                 market_row.decayed += row.lost;
+                market_row.firm_decayed += row.lost;
             }
         }
         self.move_prices(factuals);
@@ -1438,14 +1561,28 @@ impl Default for MarketGood {
     fn default() -> Self {
         Self {
             salability: MarketConfig::default().salability_default,
-            production: 0.0,
-            consumption: 0.0,
             stock: 0.0,
             decayed: 0.0,
             volume: 0.0,
             availability: 0.0,
             offered: 0.0,
+            pop_offered: 0.0,
+            firm_offered: 0.0,
             sought: 0.0,
+            pop_sought: 0.0,
+            firm_sought: 0.0,
+            pop_bought: 0.0,
+            firm_bought: 0.0,
+            pop_sold: 0.0,
+            firm_sold: 0.0,
+            production: 0.0,
+            pop_production: 0.0,
+            firm_production: 0.0,
+            consumption: 0.0,
+            pop_consumption: 0.0,
+            firm_consumption: 0.0,
+            pop_decayed: 0.0,
+            firm_decayed: 0.0,
             paid: 0.0,
             subsisted: 0.0,
             eaten: 0.0,
@@ -1691,10 +1828,10 @@ mod orders_should {
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 10.0);
         book.volume.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &book, 4.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0);
         near(market.goods[&GRAIN].unmet, 2.0);
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &book, 4.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0);
         near(market.goods[&GRAIN].unmet, 1.5);
     }
 
@@ -1704,12 +1841,12 @@ mod orders_should {
         let offered = HashMap::from([(GRAIN, 2.0)]);
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 5.0);
-        market.consolidate(&offered, &book, 1.0);
-        market.consolidate(&offered, &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
         assert_eq!(market.goods[&GRAIN].short_days, 2);
         // Sought equal to offered is not short.
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
         assert_eq!(market.goods[&GRAIN].short_days, 0);
     }
 
@@ -1723,7 +1860,7 @@ mod orders_should {
         let mut book = ShopBook::default();
         book.volume.insert(GRAIN, 12.0);
         book.raised.insert(GRAIN, 6.0);
-        market.consolidate(&offered, &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
         near(market.goods[&GRAIN].offered, 10.0);
         near(market.goods[&GRAIN].volume, 12.0);
         near(market.goods[&GRAIN].salability, (0.5 + 12.0 / 16.0) / 2.0);
