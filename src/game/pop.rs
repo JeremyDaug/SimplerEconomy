@@ -653,7 +653,11 @@ impl Pop {
         // Production: job inputs, up to each line's plan.
         self.reserve_production(factuals);
         self.fill_tiers(factuals, DesireFill::Reserve, market);
-        self.sell_offers()
+        let mut offers = self.sell_offers();
+        if let Some(market) = market {
+            self.hold_back_leisure(&mut offers, factuals, market);
+        }
+        offers
     }
 
     /// # Reserve Production
@@ -1256,6 +1260,32 @@ impl Pop {
             .collect();
         offers.sort_by_key(|offer| offer.good);
         offers
+    }
+
+    /// # Hold Back Leisure
+    ///
+    /// An owner keeps back labor that leisure out-pays.
+    ///
+    /// Leisure is the smoothed profit per hour. Against a labor price `p`
+    /// the pop offers `p / (p + leisure)` of it, so equal value keeps half
+    /// and a fat profit keeps most of the day. Anything that is not labor,
+    /// and a pop that owns nothing, is left as it is.
+    fn hold_back_leisure(&self, offers: &mut [SellOffer], factuals: &Factuals, market: &Market) {
+        if !market.holds_shares(self.id) || self.records.leisure_rate <= 0.0 {
+            return;
+        }
+        let leisure = self.records.leisure_rate;
+        for offer in offers.iter_mut() {
+            let labor = factuals.processes.values().any(|process| {
+                process.is_labor() && process.outputs.iter().any(|output| output.good == offer.good)
+            });
+            if !labor {
+                continue;
+            }
+            let price = market.price(offer.good).max(0.0);
+            let share = price / (price + leisure);
+            offer.amount *= share;
+        }
     }
 
     /// # Produce
@@ -3784,11 +3814,41 @@ fn buy_firm_input(
     }
     ctx.book.note_sought_as(good, want, ctx.buyer_firm);
     firm.note_sought(good, want);
-    let take = take_for_firm(firm, pops, ctx, good, want);
-    if take.units > 0.0 {
-        *claimed.entry(good).or_insert(0.0) += take.units;
+    // A firm takes its owner's labor before the open market, up to the need.
+    let from_owner = take_owner_labor(firm, pops, ctx, good, want);
+    let take = take_for_firm(firm, pops, ctx, good, (want - from_owner).max(0.0), None);
+    let got = from_owner + take.units;
+    if got > 0.0 {
+        *claimed.entry(good).or_insert(0.0) += got;
     }
     take.walk
+}
+
+/// # Take Owner Labor
+///
+/// Buys up to `want` of `good` from the pop that owns `firm`, if that pop
+/// offers it.
+///
+/// Only a labor good is taken this way. The firm buys its owner's work
+/// before the open market, and only up to its need, so the owner can still
+/// sell the rest elsewhere. Returns the units moved.
+fn take_owner_labor(
+    firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+) -> f64 {
+    let is_labor = ctx.factuals.processes.values().any(|process| {
+        process.is_labor() && process.outputs.iter().any(|output| output.good == good)
+    });
+    if !is_labor || want <= 0.0 {
+        return 0.0;
+    }
+    let owner = ctx.market.owners_of(crate::game::market::OwnershipSubject::Firm(firm.id)).into_iter().next();
+    let Some(owner) = owner else { return 0.0 };
+    let Some(offer_at) = ctx.offers.iter().position(|offer| {
+        offer.good == good && offer.seller == Actor::Pop(owner) && offer.amount > 0.0
+    }) else { return 0.0 };
+    let room = ctx.offers[offer_at].amount.min(want);
+    let take = take_for_firm(firm, pops, ctx, good, room, Some(Actor::Pop(owner)));
+    take.units
 }
 
 /// # Take For Firm
@@ -3802,6 +3862,7 @@ fn buy_firm_input(
 /// [`Walk::Broke`] means the next step could not be paid.
 fn take_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+    prefer: Option<Actor>,
 ) -> Take {
     let (market, factuals) = (ctx.market, ctx.factuals);
     let step = buy_step(market, factuals, good);
@@ -3816,7 +3877,7 @@ fn take_for_firm(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Firm(firm.id);
-        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng) else {
+        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer) else {
             return Take { units: got, walk: Walk::Done };
         };
         let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
@@ -3825,13 +3886,17 @@ fn take_for_firm(
             Meeting::Stop => return Take { units: got, walk: Walk::Done },
             Meeting::Halt(Halt::Transport) => {
                 let gap = if transport.is_some() { 0.0 } else { quote.haul_gap(limit) };
-                if gap <= 1e-9 || !buy_transport_for_firm(firm, pops, ctx, gap) {
-                    return Take {
-                        units: got,
-                        walk: Walk::Broke { good, halt: Halt::Transport },
-                    };
+                if gap > 1e-9 {
+                    buy_transport_for_firm(firm, pops, ctx, gap);
                 }
-                continue;
+                // Buy the cheapest cover on offer, then take the largest
+                // order that cover can move. A short cover shrinks the
+                // deal instead of dropping it.
+                let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
+                match quote.meeting(limit) {
+                    Meeting::Take(priced) => priced,
+                    _ => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Transport } },
+                }
             }
             Meeting::Halt(halt) => {
                 return Take { units: got, walk: Walk::Broke { good, halt } };
@@ -3942,7 +4007,7 @@ fn buy_transport_for_firm(
         let before = transport_cover_free(firm, factuals, &[]);
         ctx.book.note_sought_as(good, need, ctx.buyer_firm);
         firm.note_sought(good, need);
-        let take = take_for_firm(firm, pops, ctx, good, need);
+        let take = take_for_firm(firm, pops, ctx, good, need, None);
         let after = transport_cover_free(firm, factuals, &[]);
         let added = (after - before).max(0.0);
         gained += added;
@@ -4921,7 +4986,7 @@ fn take_from_offers(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Pop(pops[buyer_at].id);
-        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng) else {
+        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng, None) else {
             return Take { units: got, walk: Walk::Done };
         };
         let quote = Quote { stock: &pops[buyer_at], market, factuals, good, price, step, below };
@@ -4981,10 +5046,17 @@ fn take_from_offers(
 /// or nothing when no offer qualifies.
 fn pick_seller(
     offers: &[SellOffer], good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
+    prefer: Option<Actor>,
 ) -> Option<(Actor, f64)> {
     let mut choices = Vec::new();
     let mut total = 0.0;
     for offer in offers {
+        if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
+            continue;
+        }
+        if prefer.is_some_and(|wanted| offer.seller != wanted) {
+            continue;
+        }
         if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
             continue;
         }
@@ -5330,12 +5402,6 @@ fn purchase_cover(
     }
     if factuals.get_good(good).is_some_and(|spec| spec.is_transport()) {
         return TRANSACTION_COST;
-    }
-    // A weightless good has nothing to haul. The flat fee would block a
-    // firm that has the coins and the offer but no cargo, which is how a
-    // landowner bid for labor and took none of it.
-    if factuals.get_good(good).is_some_and(|spec| spec.bulk() <= 0.0) {
-        return 0.0;
     }
     basket_bill(factuals, friction, good, units, coins)
 }
@@ -11462,7 +11528,7 @@ mod buy_should {
         for seed in 0..400u64 {
             let mut rng = StdRng::seed_from_u64(seed);
             let (seller, room) = pick_seller(
-                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng,
+                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None,
             )
             .expect("a seller");
             if seller == crate::game::actor::Actor::Pop(2) {
@@ -11478,7 +11544,7 @@ mod buy_should {
         let mut rng = StdRng::seed_from_u64(1);
         let own = vec![offer(1, BREAD, 100.0), offer(2, BREAD, 1.0)];
         let (seller, _) = pick_seller(
-            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng,
+            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None,
         )
         .expect("the other seller");
         assert_eq!(seller, crate::game::actor::Actor::Pop(2));

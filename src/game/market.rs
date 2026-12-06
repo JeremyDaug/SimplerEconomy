@@ -400,6 +400,22 @@ impl Market {
             .unwrap_or(0.0)
     }
 
+    /// # Owners Of
+    ///
+    /// The pops holding a fraction of `subject`, largest share first.
+    pub fn owners_of(&self, subject: OwnershipSubject) -> Vec<usize> {
+        let mut holders: Vec<(usize, f64)> = self
+            .ownership
+            .iter()
+            .filter_map(|row| match row.holder {
+                Actor::Pop(pop) if row.subject == subject && row.fraction > 0.0 => Some((pop, row.fraction)),
+                _ => None,
+            })
+            .collect();
+        holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        holders.into_iter().map(|(pop, _)| pop).collect()
+    }
+
     /// # Issued Ownership
     ///
     /// The fractions of `subject`, added up.
@@ -731,6 +747,12 @@ impl Market {
                 firms[firm_at].budget.dividend += dividend;
                 pops[pop_at].records.owner_pay += dividend;
             }
+        }
+        for pop in pops.iter_mut() {
+            let hours = pop.time_grant(factuals).max(1.0);
+            let today = pop.records.owner_pay / hours;
+            let rate = pop.records.leisure_rate;
+            pop.records.leisure_rate = if rate <= 0.0 { today } else { rate + (today - rate) / 5.0 };
         }
         paid
     }

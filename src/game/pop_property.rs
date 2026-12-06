@@ -78,6 +78,11 @@ pub struct PopRecords {
     /// Abstract value received as owner wage and dividend on the last
     /// market day. [`crate::game::market::Market::pay_owners`] writes it.
     pub owner_pay: f64,
+    /// Rolling profit per hour of owner time, for the leisure comparison.
+    ///
+    /// [`crate::game::market::Market::pay_owners`] moves it toward today's
+    /// owner pay per hour of time, so one fat day does not reprice leisure.
+    pub leisure_rate: f64,
 }
 
 impl DemoRow {
