@@ -78,6 +78,49 @@ fn section_chart_scope(key: &str) -> Option<&'static str> {
     }
 }
 
+/// Height of the drag handle at the bottom of a section.
+const SECTION_HANDLE: f32 = 8.0;
+const SECTION_MIN_H: f32 = 80.0;
+const SECTION_MAX_H: f32 = 2000.0;
+const SECTION_MIN_W: f32 = 240.0;
+
+/// # Section Default Size
+///
+/// The starting size of section `key`. An x of 0 means the section uses the
+/// width of its window. Coin held starts short so the goods table keeps a
+/// usable height.
+fn section_default_size(key: &str) -> egui::Vec2 {
+    match key {
+        "goods/compare" => egui::vec2(0.0, 210.0),
+        "goods/totals" => egui::vec2(0.0, 210.0),
+        "goods/coin" => egui::vec2(0.0, 220.0),
+        "goods/detail" => egui::vec2(0.0, 380.0),
+        "goods/actors" => egui::vec2(0.0, 280.0),
+        "goods/table" => egui::vec2(0.0, 300.0),
+        "actors/detail" => egui::vec2(0.0, 340.0),
+        "actors/pop-charts" | "actors/firm-charts" => egui::vec2(0.0, 340.0),
+        "actors/pop-table" | "actors/firm-table" => egui::vec2(0.0, 280.0),
+        "actors/life" => egui::vec2(0.0, 180.0),
+        _ => egui::vec2(0.0, 300.0),
+    }
+}
+
+/// # Section Scrolls
+///
+/// Whether the section's body scrolls inside its frame. Tables keep a sticky
+/// header and scroll their rows themselves.
+fn section_scrolls(key: &str) -> bool {
+    !matches!(key, "goods/table" | "actors/pop-table" | "actors/firm-table" | "actors/life")
+}
+
+/// # Section Resize Width
+///
+/// Whether the section has a drag handle on its right edge as well as its
+/// bottom. Coin held is side-by-side charts and a panel, so its width matters.
+fn section_resize_width(key: &str) -> bool {
+    key == "goods/coin"
+}
+
 /// How fast the simulation should run.
 #[derive(Clone, Copy, PartialEq)]
 enum Speed {
@@ -374,8 +417,11 @@ struct Visualizer {
     sort_asc: bool,
     /// Scale for chart size. Charts in a row share it.
     chart_scale: f32,
-    /// Height of the goods table.
-    table_height: f32,
+    /// Size of each resizable section, kept across turns and Reset.
+    ///
+    /// Keyed like the sections, `scope/name`. An x of 0 means the section
+    /// uses the width of its window. A missing key uses [`section_default_size`].
+    section_size: HashMap<String, egui::Vec2>,
     /// Tag names currently hidden from charts and table.
     tag_hide: HashSet<String>,
     /// Pull pulse: origin and remaining strength.
@@ -500,7 +546,7 @@ impl Visualizer {
             sort_col: SortCol::Name,
             sort_asc: true,
             chart_scale: 1.0,
-            table_height: 360.0,
+            section_size: HashMap::new(),
             tag_hide: HashSet::new(),
             pulse: None,
             view_center: egui::pos2(400.0, 300.0),
@@ -561,7 +607,7 @@ impl Visualizer {
         fresh.sort_col = self.sort_col;
         fresh.sort_asc = self.sort_asc;
         fresh.chart_scale = self.chart_scale;
-        fresh.table_height = self.table_height;
+        fresh.section_size = std::mem::take(&mut self.section_size);
         fresh.tag_hide = std::mem::take(&mut self.tag_hide);
         fresh.action_mode = self.action_mode;
         fresh.zoom = self.zoom;
@@ -1113,6 +1159,97 @@ impl Visualizer {
         open && !floated
     }
 
+    /// # Show Section
+    ///
+    /// Draws the header of section `key` and, when it is open and docked,
+    /// its body in a resizable frame. A collapsed or popped section has no
+    /// body height here.
+    fn show_section(&mut self, ui: &mut egui::Ui, key: &str, title: &str) {
+        if !self.section_open(ui, key, title) {
+            return;
+        }
+        self.resize_body(ui, key, |this, ui| this.render_section(ui, key));
+    }
+
+    /// # Resize Body
+    ///
+    /// Draws `body` in a frame whose height is set by dragging the bar at
+    /// its bottom edge. The size is stored in [`Self::section_size`], so it
+    /// lasts across turns and Reset. Contents that do not fit scroll inside.
+    /// Coin held also has a handle on its right edge.
+    fn resize_body(&mut self, ui: &mut egui::Ui, key: &str, body: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        let default = section_default_size(key);
+        let stored = self.section_size.get(key).copied().unwrap_or(default);
+        let avail_w = ui.available_width();
+        // The goods table fills leftover height so shrinking a section above
+        // it, or popping the table back, gives the table a usable size.
+        let leftover = ui.available_height();
+        let height = if key == "goods/table" {
+            leftover.max(SECTION_MIN_H)
+        } else {
+            stored.y.clamp(SECTION_MIN_H, SECTION_MAX_H)
+        };
+        let width = if section_resize_width(key) && stored.x > 0.0 {
+            stored.x.clamp(SECTION_MIN_W, avail_w.max(SECTION_MIN_W))
+        } else {
+            avail_w
+        };
+        let body_h = (height - SECTION_HANDLE).max(SECTION_MIN_H);
+        let mut new = egui::vec2(if section_resize_width(key) { width } else { 0.0 }, height);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.allocate_ui(egui::vec2(width, body_h), |ui| {
+                    ui.set_min_size(egui::vec2(width, body_h));
+                    ui.set_max_size(egui::vec2(width, body_h));
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                    if section_scrolls(key) {
+                        egui::ScrollArea::both()
+                            .id_salt(format!("section_scroll/{key}"))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| body(self, ui));
+                    } else {
+                        body(self, ui);
+                    }
+                });
+                let (handle, resp) = ui.allocate_exact_size(egui::vec2(width, SECTION_HANDLE), egui::Sense::drag());
+                let hover = resp.hovered() || resp.dragged();
+                if hover {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                let color = if hover {
+                    ui.visuals().widgets.active.bg_fill
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke.color
+                };
+                let mid = handle.center();
+                ui.painter().hline(mid.x - 18.0..=mid.x + 18.0, mid.y, egui::Stroke::new(2.0, color));
+                if resp.dragged() {
+                    new.y = (height + resp.drag_delta().y).clamp(SECTION_MIN_H, SECTION_MAX_H);
+                }
+                resp.on_hover_text("Drag to change this section's height.");
+            });
+            if section_resize_width(key) {
+                let (handle, resp) = ui.allocate_exact_size(egui::vec2(SECTION_HANDLE, body_h + SECTION_HANDLE), egui::Sense::drag());
+                let hover = resp.hovered() || resp.dragged();
+                if hover {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+                }
+                let color = if hover {
+                    ui.visuals().widgets.active.bg_fill
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke.color
+                };
+                let mid = handle.center();
+                ui.painter().vline(mid.x, mid.y - 18.0..=mid.y + 18.0, egui::Stroke::new(2.0, color));
+                if resp.dragged() {
+                    new.x = (width + resp.drag_delta().x).clamp(SECTION_MIN_W, 4000.0);
+                }
+                resp.on_hover_text("Drag to change this section's width.");
+            }
+        });
+        self.section_size.insert(key.to_string(), new);
+    }
+
     /// # Section Title
     ///
     /// The title of the section `key`, which follows the selected good or actor.
@@ -1124,6 +1261,7 @@ impl Visualizer {
             "goods/coin" => "Coin held".to_string(),
             "goods/detail" => format!("{good} — detail"),
             "goods/actors" => format!("Producers and buyers — {good}"),
+            "goods/table" => "Goods table".to_string(),
             "actors/detail" => match self.selected_actor {
                 Some((id, true)) => format!("Firm {id} detail"),
                 Some((id, false)) => format!("Pop {id} detail"),
@@ -1131,6 +1269,9 @@ impl Visualizer {
             },
             "actors/pop-charts" => "Pop charts".to_string(),
             "actors/firm-charts" => "Firm charts".to_string(),
+            "actors/pop-table" => "Pops".to_string(),
+            "actors/firm-table" => "Firms".to_string(),
+            "actors/life" => "Foundings and deaths".to_string(),
             other => other.to_string(),
         }
     }
@@ -1514,55 +1655,16 @@ impl Visualizer {
         };
         if detail_shown {
             let title = self.section_title("actors/detail");
-            if self.section_open(ui, "actors/detail", &title) {
-                self.render_section(ui, "actors/detail");
-            }
-            ui.separator();
+            self.show_section(ui, "actors/detail", &title);
         }
         if self.actor_tab == 0 {
-            if self.section_open(ui, "actors/pop-charts", "Pop charts") {
-                self.render_section(ui, "actors/pop-charts");
-            }
-            self.pop_table(ui);
+            self.show_section(ui, "actors/pop-charts", "Pop charts");
+            self.show_section(ui, "actors/pop-table", "Pops");
         } else {
-            if self.section_open(ui, "actors/firm-charts", "Firm charts") {
-                self.render_section(ui, "actors/firm-charts");
-            }
-            self.firm_table(ui);
+            self.show_section(ui, "actors/firm-charts", "Firm charts");
+            self.show_section(ui, "actors/firm-table", "Firms");
         }
-        ui.separator();
-        ui.strong("Foundings and deaths");
-        egui::ScrollArea::vertical()
-            .id_salt("actor_events")
-            .max_height(320.0)
-            .show(ui, |ui| {
-                let want = if self.actor_tab == 0 { "pop" } else { "firm" };
-                // one row per id: founded day and died day
-                let mut ids: Vec<usize> = self.life_events.iter()
-                    .filter(|e| e.actor == want)
-                    .map(|e| e.id)
-                    .collect();
-                ids.sort_unstable();
-                ids.dedup();
-                egui::Grid::new("life_grid").striped(true).min_col_width(100.0).show(ui, |ui| {
-                    ui.strong("ID");
-                    ui.strong("Founded");
-                    ui.strong("Died");
-                    ui.end_row();
-                    for id in ids {
-                        let founded = self.life_events.iter()
-                            .find(|e| e.actor == want && e.id == id && e.kind == "founded")
-                            .map(|e| e.day);
-                        let died = self.life_events.iter()
-                            .find(|e| e.actor == want && e.id == id && e.kind == "died")
-                            .map(|e| e.day);
-                        ui.label(format!("{}", id));
-                        ui.label(founded.map(|d| d.to_string()).unwrap_or_else(|| "—".into()));
-                        ui.label(died.map(|d| d.to_string()).unwrap_or_else(|| "—".into()));
-                        ui.end_row();
-                    }
-                });
-            });
+        self.show_section(ui, "actors/life", "Foundings and deaths");
     }
 
     /// # Coin Section
@@ -1595,23 +1697,50 @@ impl Visualizer {
         let total = line("goods/coin/total", "Total held", charts::SAVINGS, |d| d.pops + d.firms);
         let minted = line("goods/coin/minted", "Minted by production (ledger)", charts::INCOME, |d| d.minted);
         let removed = line("goods/coin/removed", "Removed: destroyed, decayed, pruned (ledger)", charts::EXPENSES, |d| d.removed);
-        // The charts and the pooling panel sit side by side. Scroll sideways when narrow.
-        egui::ScrollArea::horizontal().id_salt("coin_side_by_side").auto_shrink([false, true]).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        self.chart(ui, held);
-                        self.chart(ui, total);
-                    });
-                    ui.horizontal(|ui| {
-                        self.chart(ui, minted);
-                        self.chart(ui, removed);
-                    });
+        // The charts and the pooling panel sit side by side. A drag bar
+        // between them sets the panel's width, kept in section_size.
+        let panel_w = self.section_size.get("goods/coin/panel")
+            .map(|v| v.x)
+            .unwrap_or(560.0)
+            .clamp(240.0, 1600.0);
+        let mut new_panel = panel_w;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    self.chart(ui, held);
+                    self.chart(ui, total);
                 });
-                ui.separator();
-                ui.vertical(|ui| self.coin_panel(ui));
+                ui.horizontal(|ui| {
+                    self.chart(ui, minted);
+                    self.chart(ui, removed);
+                });
+            });
+            let split_h = ui.available_height().max(80.0);
+            let (handle, resp) = ui.allocate_exact_size(egui::vec2(SECTION_HANDLE, split_h), egui::Sense::drag());
+            let hover = resp.hovered() || resp.dragged();
+            if hover {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let color = if hover {
+                ui.visuals().widgets.active.bg_fill
+            } else {
+                ui.visuals().widgets.noninteractive.bg_stroke.color
+            };
+            let mid = handle.center();
+            ui.painter().vline(mid.x, mid.y - 18.0..=mid.y + 18.0, egui::Stroke::new(2.0, color));
+            if resp.dragged() {
+                new_panel = (panel_w - resp.drag_delta().x).clamp(240.0, 1600.0);
+            }
+            resp.on_hover_text("Drag to change the width of the coin panel.");
+            ui.allocate_ui(egui::vec2(panel_w, split_h), |ui| {
+                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                egui::ScrollArea::both()
+                    .id_salt("coin_panel_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.coin_panel(ui));
             });
         });
+        self.section_size.insert("goods/coin/panel".to_string(), egui::vec2(new_panel, 0.0));
     }
 
     /// # Coin Panel
@@ -2009,7 +2138,7 @@ impl Visualizer {
             if asc { ord } else { ord.reverse() }
         });
         let mut click = None;
-        egui::ScrollArea::vertical().id_salt("pop_table").max_height(280.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("pop_table").auto_shrink([false, false]).max_height(ui.available_height().max(80.0)).show(ui, |ui| {
             egui::Grid::new("pop_grid").striped(true).min_col_width(90.0).show(ui, |ui| {
                 for (i, h) in ["Pop", "Status", "Craft", "Labor", "Income", "Expenses", "Savings", "Size", "Growth", "Migr.", "Sub %", "Sub Inc", ""].iter().enumerate() {
                     if *h == "" {
@@ -2094,7 +2223,7 @@ impl Visualizer {
             if asc { ord } else { ord.reverse() }
         });
         let mut click = None;
-        egui::ScrollArea::vertical().id_salt("firm_table").max_height(280.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("firm_table").auto_shrink([false, false]).max_height(ui.available_height().max(80.0)).show(ui, |ui| {
             egui::Grid::new("firm_grid").striped(true).min_col_width(100.0).show(ui, |ui| {
                 for (i, h) in ["Firm", "Status", "Income", "Expenses", "Wealth", "Reserve", "Profits", ""].iter().enumerate() {
                     if *h == "" {
@@ -2160,8 +2289,11 @@ impl Visualizer {
                 "goods/coin" => [1560.0 * scale.max(1.0), 560.0 * scale],
                 "goods/detail" => [720.0 * scale, 520.0 * scale],
                 "goods/actors" => [520.0, 480.0],
+                "goods/table" => [720.0, 560.0],
                 "actors/detail" => [980.0, 640.0],
                 "actors/pop-charts" | "actors/firm-charts" => [980.0, 560.0],
+                "actors/pop-table" | "actors/firm-table" => [1100.0, 500.0],
+                "actors/life" => [520.0, 400.0],
                 _ => [720.0 * scale, 520.0 * scale],
             };
             let scope = section_chart_scope(&key);
@@ -2246,9 +2378,13 @@ impl Visualizer {
                     ui.label("Select a good in the goods window to see its producers and buyers.");
                 }
             },
+            "goods/table" => self.goods_table_section(ui),
             "actors/detail" => self.actor_detail_section(ui),
             "actors/pop-charts" => self.pop_charts_section(ui),
             "actors/firm-charts" => self.firm_charts_section(ui),
+            "actors/pop-table" => self.pop_table(ui),
+            "actors/firm-table" => self.firm_table(ui),
+            "actors/life" => self.life_table(ui),
             other => {
                 ui.label(other);
             }
@@ -2302,12 +2438,175 @@ impl Visualizer {
         });
     }
 
+
+    /// # Goods Table Section
+    ///
+    /// The goods table, with its sticky header and sort buttons.
+    ///
+    /// The search box is here so it comes along when the table is popped.
+    /// Left-click a name to select it. Right-click hides it.
+    fn goods_table_section(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            ui.add(egui::TextEdit::singleline(&mut self.goods_search).hint_text("part of a good's name"))
+                .on_hover_text("Shows only goods whose name contains this text, ignoring case.");
+            if ui.button("Show all").on_hover_text("Bring back every good hidden by a click on a chart line or a right-click in the table.").clicked() {
+                self.hidden_goods.clear();
+            }
+            ui.label(format!("{} hidden", self.hidden_goods.len()));
+        });
+        let query = self.goods_search.to_lowercase();
+        let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
+        for id in self.history.keys().copied() {
+            if self.hidden_goods.contains(&id) || self.tag_hidden(id) {
+                continue;
+            }
+            let name = good_name(&self.state, id);
+            if !query.is_empty() && !name.to_lowercase().contains(&query) {
+                continue;
+            }
+            let latest = self.history.get(&id).and_then(|h| h.back());
+            rows.push((
+                id,
+                name,
+                latest.map(|d| d.price).unwrap_or(0.0),
+                latest.map(|d| d.supply).unwrap_or(0.0),
+                latest.map(|d| d.demand).unwrap_or(0.0),
+                latest.map(|d| d.trade).unwrap_or(0.0),
+            ));
+        }
+        let asc = self.sort_asc;
+        rows.sort_by(|a, b| {
+            let ord = match self.sort_col {
+                SortCol::Name => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
+                SortCol::Price => a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal),
+                SortCol::Supply => a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal),
+                SortCol::Demand => a.4.partial_cmp(&b.4).unwrap_or(std::cmp::Ordering::Equal),
+                SortCol::Trade => a.5.partial_cmp(&b.5).unwrap_or(std::cmp::Ordering::Equal),
+            };
+            if asc { ord } else { ord.reverse() }
+        });
+        let mut to_hide = None;
+        let mut to_select = None;
+        let mut sort_click = None;
+        // The header sits outside the scroll area so it stays in view.
+        // Both grids use one fixed column width so the columns line up.
+        const GOODS_COL: f32 = 110.0;
+        egui::Grid::new("goods_grid_head")
+            .min_col_width(GOODS_COL)
+            .max_col_width(GOODS_COL)
+            .show(ui, |ui| {
+                let mut header = |ui: &mut egui::Ui, label: &str, col: SortCol, tip: &str| {
+                    let arrow = if self.sort_col == col { if self.sort_asc { " ↑" } else { " ↓" } } else { "" };
+                    if ui.button(format!("{}{}", label, arrow)).on_hover_text(tip).clicked() {
+                        sort_click = Some(col);
+                    }
+                };
+                header(ui, "Good", SortCol::Name, "Sort by good name.");
+                header(ui, "Price", SortCol::Price, "Latest market price. Sort by it.");
+                header(ui, "Supply", SortCol::Supply, "Units offered for sale today. Sort by it.");
+                header(ui, "Demand", SortCol::Demand, "Units sought today. Sort by it.");
+                header(ui, "Trade", SortCol::Trade, "Units traded today. Sort by it.");
+                ui.end_row();
+            });
+        egui::ScrollArea::vertical()
+            .id_salt("goods_table")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height().max(80.0))
+            .show(ui, |ui| {
+                if rows.is_empty() {
+                    ui.label("No goods match.");
+                }
+                egui::Grid::new("goods_grid")
+                    .striped(true)
+                    .min_col_width(GOODS_COL)
+                    .max_col_width(GOODS_COL)
+                    .show(ui, |ui| {
+                        for (id, name, price, supply, demand, trade) in rows {
+                            let selected = self.selected_good == Some(id);
+                            let label = if selected {
+                                egui::RichText::new(&name).strong()
+                            } else {
+                                egui::RichText::new(&name)
+                            };
+                            let resp = ui.add(egui::Label::new(label).truncate().sense(egui::Sense::click()));
+                            if resp.secondary_clicked() {
+                                to_hide = Some(id);
+                            }
+                            if resp.clicked() {
+                                to_select = Some(id);
+                            }
+                            ui.label(format!("{:.4}", price));
+                            ui.label(format!("{:.1}", supply));
+                            ui.label(format!("{:.1}", demand));
+                            ui.label(format!("{:.1}", trade));
+                            ui.end_row();
+                        }
+                    });
+            });
+        if let Some(col) = sort_click {
+            if self.sort_col == col {
+                self.sort_asc = !self.sort_asc;
+            } else {
+                self.sort_col = col;
+                self.sort_asc = true;
+            }
+        }
+        if let Some(id) = to_hide {
+            self.hidden_goods.insert(id);
+            if self.selected_good == Some(id) {
+                self.selected_good = None;
+            }
+        }
+        if let Some(id) = to_select {
+            self.selected_good = Some(id);
+        }
+        ui.label("Left-click a name to select it. Right-click to hide it. Show all brings them back. Clicking a line on a comparison chart works the same way: left-click selects, right-click hides.");
+    }
+
+    /// # Life Table
+    ///
+    /// Founding and death days for pops or firms, matching the current tab.
+    fn life_table(&mut self, ui: &mut egui::Ui) {
+        let want = if self.actor_tab == 0 { "pop" } else { "firm" };
+        let mut ids: Vec<usize> = self.life_events.iter()
+            .filter(|e| e.actor == want)
+            .map(|e| e.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        egui::ScrollArea::vertical()
+            .id_salt("actor_events")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height().max(80.0))
+            .show(ui, |ui| {
+                egui::Grid::new("life_grid").striped(true).min_col_width(100.0).show(ui, |ui| {
+                    ui.strong("ID");
+                    ui.strong("Founded");
+                    ui.strong("Died");
+                    ui.end_row();
+                    for id in ids {
+                        let founded = self.life_events.iter()
+                            .find(|e| e.actor == want && e.id == id && e.kind == "founded")
+                            .map(|e| e.day);
+                        let died = self.life_events.iter()
+                            .find(|e| e.actor == want && e.id == id && e.kind == "died")
+                            .map(|e| e.day);
+                        ui.label(format!("{}", id));
+                        ui.label(founded.map(|d| d.to_string()).unwrap_or_else(|| "—".into()));
+                        ui.label(died.map(|d| d.to_string()).unwrap_or_else(|| "—".into()));
+                        ui.end_row();
+                    }
+                });
+            });
+    }
+
     fn show_goods_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_goods;
         egui::Window::new("Goods History")
             .open(&mut open)
             .default_width(1000.0)
-            .default_height(640.0)
+            .default_height(800.0)
             .show(ctx, |ui| {
                 self.goods_body(ui, true);
             });
@@ -2366,11 +2665,6 @@ impl Visualizer {
                 ui.separator();
 
                 // Comparative graphs for non-hidden goods
-                let size = egui::vec2(320.0 * self.chart_scale, 180.0 * self.chart_scale);
-                if self.section_open(ui, "goods/compare", "All visible goods") {
-                    self.goods_compare_charts(ui, size);
-                }
-                // resize handle for the chart row
                 ui.horizontal(|ui| {
                     ui.label("Chart size");
                     if ui.button("−").clicked() {
@@ -2379,144 +2673,22 @@ impl Visualizer {
                     if ui.button("+").clicked() {
                         self.chart_scale = (self.chart_scale + 0.1).min(2.5);
                     }
-                    ui.label("Table height");
-                    if ui.button("−").clicked() {
-                        self.table_height = (self.table_height - 40.0).max(280.0);
-                    }
-                    if ui.button("+").clicked() {
-                        self.table_height = (self.table_height + 40.0).min(600.0);
-                    }
                 });
-                ui.separator();
-
-                if self.section_open(ui, "goods/totals", "Market totals (AMV)") {
-                    self.market_total_charts(ui, size);
-                }
-                ui.separator();
-
-                if self.section_open(ui, "goods/coin", "Coin held") {
-                    self.coin_section(ui, size);
-                }
-                ui.separator();
+                self.show_section(ui, "goods/compare", "All visible goods");
+                self.show_section(ui, "goods/totals", "Market totals (AMV)");
+                self.show_section(ui, "goods/coin", "Coin held");
 
                 // Individual graphs and actor tables for the selected good
                 if let Some(id) = self.selected_good {
                     if self.history.contains_key(&id) {
                         let title = self.section_title("goods/detail");
-                        if self.section_open(ui, "goods/detail", &title) {
-                            self.render_section(ui, "goods/detail");
-                        }
+                        self.show_section(ui, "goods/detail", &title);
                         let title = self.section_title("goods/actors");
-                        if self.section_open(ui, "goods/actors", &title) {
-                            self.render_section(ui, "goods/actors");
-                        }
+                        self.show_section(ui, "goods/actors", &title);
                     }
                 }
 
-                let query = self.goods_search.to_lowercase();
-                let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
-                for id in self.history.keys().copied() {
-                    if self.hidden_goods.contains(&id) || self.tag_hidden(id) {
-                        continue;
-                    }
-                    let name = good_name(&self.state, id);
-                    if !query.is_empty() && !name.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    let latest = self.history.get(&id).and_then(|h| h.back());
-                    rows.push((
-                        id,
-                        name,
-                        latest.map(|d| d.price).unwrap_or(0.0),
-                        latest.map(|d| d.supply).unwrap_or(0.0),
-                        latest.map(|d| d.demand).unwrap_or(0.0),
-                        latest.map(|d| d.trade).unwrap_or(0.0),
-                    ));
-                }
-                let asc = self.sort_asc;
-                rows.sort_by(|a, b| {
-                    let ord = match self.sort_col {
-                        SortCol::Name => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
-                        SortCol::Price => a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal),
-                        SortCol::Supply => a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal),
-                        SortCol::Demand => a.4.partial_cmp(&b.4).unwrap_or(std::cmp::Ordering::Equal),
-                        SortCol::Trade => a.5.partial_cmp(&b.5).unwrap_or(std::cmp::Ordering::Equal),
-                    };
-                    if asc { ord } else { ord.reverse() }
-                });
-                let mut to_hide = None;
-                let mut to_select = None;
-                let mut sort_click = None;
-                // The header sits outside the scroll area so it stays in view.
-                // Both grids use one fixed column width so the columns line up.
-                const GOODS_COL: f32 = 110.0;
-                egui::Grid::new("goods_grid_head")
-                    .min_col_width(GOODS_COL)
-                    .max_col_width(GOODS_COL)
-                    .show(ui, |ui| {
-                        let mut header = |ui: &mut egui::Ui, label: &str, col: SortCol, tip: &str| {
-                            let arrow = if self.sort_col == col { if self.sort_asc { " ↑" } else { " ↓" } } else { "" };
-                            if ui.button(format!("{}{}", label, arrow)).on_hover_text(tip).clicked() {
-                                sort_click = Some(col);
-                            }
-                        };
-                        header(ui, "Good", SortCol::Name, "Sort by good name.");
-                        header(ui, "Price", SortCol::Price, "Latest market price. Sort by it.");
-                        header(ui, "Supply", SortCol::Supply, "Units offered for sale today. Sort by it.");
-                        header(ui, "Demand", SortCol::Demand, "Units sought today. Sort by it.");
-                        header(ui, "Trade", SortCol::Trade, "Units traded today. Sort by it.");
-                        ui.end_row();
-                    });
-                egui::ScrollArea::vertical().id_salt("goods_table").min_scrolled_height(self.table_height).max_height(self.table_height.max(280.0)).show(ui, |ui| {
-                    if rows.is_empty() {
-                        ui.label("No goods match.");
-                    }
-                    egui::Grid::new("goods_grid")
-                        .striped(true)
-                        .min_col_width(GOODS_COL)
-                        .max_col_width(GOODS_COL)
-                        .show(ui, |ui| {
-                            for (id, name, price, supply, demand, trade) in rows {
-                                let selected = self.selected_good == Some(id);
-                                let label = if selected {
-                                    egui::RichText::new(&name).strong()
-                                } else {
-                                    egui::RichText::new(&name)
-                                };
-                                let resp = ui.add(egui::Label::new(label).truncate().sense(egui::Sense::click()));
-                                if resp.secondary_clicked() {
-                                    to_hide = Some(id);
-                                }
-                                if resp.clicked() {
-                                    to_select = Some(id);
-                                }
-                                ui.label(format!("{:.4}", price));
-                                ui.label(format!("{:.1}", supply));
-                                ui.label(format!("{:.1}", demand));
-                                ui.label(format!("{:.1}", trade));
-                                ui.end_row();
-                            }
-                        });
-                });
-                if let Some(col) = sort_click {
-                    if self.sort_col == col {
-                        self.sort_asc = !self.sort_asc;
-                    } else {
-                        self.sort_col = col;
-                        self.sort_asc = true;
-                    }
-                }
-                if let Some(id) = to_hide {
-                    self.hidden_goods.insert(id);
-                    if self.selected_good == Some(id) {
-                        self.selected_good = None;
-                    }
-                }
-                if let Some(id) = to_select {
-                    self.selected_good = Some(id);
-                }
-                ui.separator();
-                ui.label("Left-click a name to select it. Right-click to hide it. Show all brings them back. Clicking a line on a comparison chart works the same way: left-click selects, right-click hides.");
+                self.show_section(ui, "goods/table", "Goods table");
         });
     }
 }
@@ -3117,7 +3289,7 @@ impl eframe::App for Visualizer {
 
         // Goods history window
         if self.goods_detached {
-            let exit = self.show_native(&ctx, "goods_history", "Goods History", [920.0, 720.0], |this, ui| {
+            let exit = self.show_native(&ctx, "goods_history", "Goods History", [1000.0, 800.0], |this, ui| {
                 this.goods_body(ui, false);
             });
             if exit != NativeExit::Open {
@@ -3571,7 +3743,7 @@ fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
