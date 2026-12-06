@@ -257,6 +257,13 @@ pub struct MarketGood {
     /// `market.unmet_window_days` toward today's change. Positive is a
     /// rising price, negative a falling one.
     pub price_trend: f64,
+    /// Smoothed recent value of the good, in the principal currency. 0
+    /// until a value is written.
+    ///
+    /// [`Market::move_prices`] steps it one part in
+    /// `market.price_memory_days` toward each value it writes, and the first
+    /// value sets it. [`Market::reference_price`] reads it.
+    pub recent_price: f64,
 }
 
 impl Market {
@@ -560,6 +567,22 @@ impl Market {
         self.stored_amv(good).unwrap_or(self.time_price)
     }
 
+    /// # Reference Price
+    ///
+    /// The value to budget a good's purchases at.
+    ///
+    /// The higher of [`Self::price`] and the good's
+    /// [`MarketGood::recent_price`], so a price that is falling does not
+    /// shrink a budget at once. The principal currency, time, and a good with
+    /// no recent price read [`Self::price`]. Returns that value.
+    pub fn reference_price(&self, good: usize) -> f64 {
+        let price = self.price(good);
+        if self.principal() == Some(good) || good == TIME {
+            return price;
+        }
+        self.goods.get(&good).map_or(price, |row| price.max(row.recent_price))
+    }
+
     /// # Principal
     ///
     /// The currency every price on this market is counted in.
@@ -626,7 +649,11 @@ impl Market {
     /// cost a day. That cost is the larger of [`Firm::day_cost`] and its
     /// planned runs, [`Firm::planned_input_cost`] with the first line at
     /// least `min_line_target`, plus the holders' wages before the cap, so
-    /// a new or idle firm keeps what it needs to run. A firm without
+    /// a new or idle firm keeps what it needs to run. It keeps back at
+    /// least [`Firm::input_reserve`] too, `dividend_buffer_days` days of the
+    /// inputs its runs spend, priced at [`Self::reference_price`] with its
+    /// stock counted, plus the wages, so a price that falls does not
+    /// shrink what it holds for inputs at once. A firm without
     /// [`Firm::starting_capital`] first sets it to its tender, valued the
     /// same way, and [`Firm::held_days`] to `found_hold_days`. It also
     /// keeps back that capital times [`Firm::held_days`] over
@@ -737,6 +764,10 @@ impl Market {
             let day_cost = firms[firm_at].day_cost().unwrap_or(0.0).max(planned);
             let buffer_cost = lag_buffer(firms[firm_at].buffer_cost, day_cost);
             firms[firm_at].buffer_cost = buffer_cost;
+            // The same days are also held in inputs: the coin to buy what the
+            // firm's runs spend and it does not hold, at the higher of today's
+            // price and its recent price, plus the wage.
+            let input_reserve = firms[firm_at].input_reserve(factuals, self, min_line, buffer_days) + buffer_days * full_wage;
             let purse = tender_value(&firms[firm_at], &tender);
             // Starting capital is released an even share a day over the hold.
             let held = if hold_days > 0 {
@@ -746,7 +777,8 @@ impl Market {
                 0.0
             };
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
-            let excess = (purse - held - buffer_days * buffer_cost).max(0.0) * excess_share;
+            let reserve = (buffer_days * buffer_cost).max(input_reserve);
+            let excess = (purse - held - reserve).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }
@@ -1153,6 +1185,7 @@ impl Market {
             }
         }
         let window = factuals.config.market.unmet_window_days.max(1.0);
+        let memory = factuals.config.market.price_memory_days.max(1.0);
         for (good, amv) in priced {
             let morning = self.price(good);
             let change = if morning > 1e-12 { (amv - morning) / morning } else { 0.0 };
@@ -1162,6 +1195,13 @@ impl Market {
             let amv = amv.max(MIN_PRICE);
             debug_assert!(amv.is_finite() && amv >= MIN_PRICE);
             self.amv.insert(good, amv);
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.recent_price = if row.recent_price > 0.0 {
+                    row.recent_price + (amv - row.recent_price) / memory
+                } else {
+                    amv
+                };
+            }
         }
     }
 
@@ -1614,6 +1654,7 @@ impl Default for MarketGood {
             cap_lift: 0.0,
             unmet: 0.0,
             price_trend: 0.0,
+            recent_price: 0.0,
         }
     }
 }
@@ -2357,6 +2398,24 @@ mod move_prices_should {
     }
 
     #[test]
+    fn remember_a_price_that_falls_more_slowly_than_it_falls() {
+        // Grain is offered and never sought, so its value of 1 falls 0.5%
+        // a day. The first value written sets its recent price, and each day
+        // after moves it a thirtieth of the way toward the new value.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(5, super::MarketGood { offered: 6.0, ..super::MarketGood::new() });
+        let factuals = Factuals::new();
+        market.move_prices(&factuals);
+        let first = market.stored_amv(5).unwrap();
+        near(market.goods[&5].recent_price, first);
+        market.move_prices(&factuals);
+        let second = market.stored_amv(5).unwrap();
+        near(market.goods[&5].recent_price, first + (second - first) / 30.0);
+        assert!(market.goods[&5].recent_price > second);
+    }
+
+    #[test]
     fn an_unpriced_good_opens_at_its_dearest_cost() {
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
@@ -2756,9 +2815,10 @@ mod pay_should {
     use crate::game::demographic_source::DemographicSource;
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
     use crate::game::factuals::Factuals;
-    use crate::game::firm::{Firm, FirmPRow};
+    use crate::game::firm::{Firm, FirmPRow, ProductionLine};
     use crate::game::good::Good;
     use crate::game::pop::Pop;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
     use crate::game::scalingfactor::ScalingFactor;
 
     const COIN: usize = 45;
@@ -2879,6 +2939,63 @@ mod pay_should {
         let firm_row = firms[0].property.get(&COIN).unwrap();
         near(firm_row.consumed, 0.0);
         near(firm_row.spent, 0.0);
+    }
+
+    #[test]
+    fn hold_back_the_coin_for_the_inputs_at_their_recent_price() {
+        // The mill's five runs a day spend a grain each, so 20 days need 100
+        // grain. Its coin buffer at today's price of 1 is 100, and 300 coins
+        // pay half the 200 above it, 100. Grain was recently worth 4, so
+        // 400 coins hold it all back. Fifty grain on hand cut that to 50
+        // grain at 4, a reserve of 200, so half of the 100 above it is paid.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(GRAIN, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(TOOL, 1.0, false)),
+        );
+        let mill = |stock: f64| {
+            let mut firm = stocked(300.0, 0.0, 0.0, 0.0, 0.0);
+            firm.production_line.push(ProductionLine {
+                process: 1,
+                target: Some(5.0),
+                inputs: Vec::new(),
+                attempted: 0.0,
+                completed: 0.0,
+            });
+            if stock > 0.0 {
+                firm.property.insert(GRAIN, FirmPRow::new().with_quantity(stock));
+            }
+            firm
+        };
+        let paid = |market: &Market, factuals: &Factuals, stock: f64| {
+            let mut pops = [owner(30, GRAIN, 3.0)];
+            let mut firms = [mill(stock)];
+            market.pay_owners(factuals, &mut pops, &mut firms);
+            firms[0].budget.dividend
+        };
+        let close = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 0.002, "{actual} != {expected}");
+        close(paid(&market, &factuals, 0.0), 100.0);
+        market.goods.insert(GRAIN, super::MarketGood { recent_price: 4.0, ..super::MarketGood::new() });
+        close(paid(&market, &factuals, 0.0), 0.0);
+        close(paid(&market, &factuals, 50.0), 50.0);
+    }
+
+    #[test]
+    fn budget_at_the_higher_of_the_price_and_its_recent_value() {
+        let mut market = priced();
+        near(market.reference_price(GRAIN), 1.0);
+        market.goods.insert(GRAIN, super::MarketGood { recent_price: 4.0, ..super::MarketGood::new() });
+        near(market.reference_price(GRAIN), 4.0);
+        market.goods.insert(GRAIN, super::MarketGood { recent_price: 0.5, ..super::MarketGood::new() });
+        near(market.reference_price(GRAIN), 1.0);
+        // The principal currency is always worth 1.
+        market.goods.insert(COIN, super::MarketGood { recent_price: 9.0, ..super::MarketGood::new() });
+        near(market.reference_price(COIN), 1.0);
     }
 
     #[test]

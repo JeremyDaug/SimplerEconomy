@@ -447,6 +447,9 @@ pub const UNSOLD_FALL: f64 = 0.005;
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
 
+/// Days a good's recent price spreads over.
+pub const PRICE_MEMORY_DAYS: f64 = 30.0;
+
 /// Smallest abstract market value a pass writes.
 pub const MIN_PRICE: f64 = 0.001;
 
@@ -886,6 +889,12 @@ pub struct MarketConfig {
     /// in this many toward the day's unmet demand. At 1 it is today's
     /// alone. The default is [`UNMET_WINDOW_DAYS`].
     pub unmet_window_days: f64,
+    /// Days a good's recent price spreads over. Must be `>= 1`.
+    ///
+    /// Each day moves [`crate::game::market::MarketGood::recent_price`] one
+    /// part in this many toward the value just written. At 1 it is that
+    /// value. The default is [`PRICE_MEMORY_DAYS`].
+    pub price_memory_days: f64,
 }
 
 impl Default for MarketConfig {
@@ -895,7 +904,8 @@ impl Default for MarketConfig {
     /// gain is 0.10, the price cap is 0.20, the cost margin is
     /// [`COST_MARGIN`], the cap lift keys are [`CAP_LIFT_STEP`],
     /// [`CAP_LIFT_FALL`] and [`CAP_LIFT_MAX`], the unsold fall is
-    /// [`UNSOLD_FALL`], and the unmet window is [`UNMET_WINDOW_DAYS`].
+    /// [`UNSOLD_FALL`], the unmet window is [`UNMET_WINDOW_DAYS`], and the
+    /// price memory is [`PRICE_MEMORY_DAYS`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -908,6 +918,7 @@ impl Default for MarketConfig {
             cap_lift_max: CAP_LIFT_MAX,
             unsold_fall: UNSOLD_FALL,
             unmet_window_days: UNMET_WINDOW_DAYS,
+            price_memory_days: PRICE_MEMORY_DAYS,
         }
     }
 }
@@ -920,7 +931,7 @@ impl MarketConfig {
     /// above 0, when `price_cap` is not above 0 and at most 1, or when
     /// `cost_margin`, `cap_lift_step`, `cap_lift_fall` or `cap_lift_max` is
     /// not finite or is below 0, when `unsold_fall` is outside 0 to 1, or
-    /// when `unmet_window_days` is not finite or is below 1.
+    /// when `unmet_window_days` or `price_memory_days` is not finite or is below 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -936,6 +947,7 @@ impl MarketConfig {
         at_least(problems, "market.cap_lift_max", self.cap_lift_max, 0.0);
         unit_share(problems, "market.unsold_fall", self.unsold_fall);
         at_least(problems, "market.unmet_window_days", self.unmet_window_days, 1.0);
+        at_least(problems, "market.price_memory_days", self.price_memory_days, 1.0);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
