@@ -6985,6 +6985,7 @@ mod run_subsistence_should {
 
     fn desire(amount: f64, targets: Vec<DesireTarget>) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -7253,6 +7254,7 @@ mod split_goods_sale_reserve_should {
 
     fn desire(amount: f64, targets: Vec<DesireTarget>) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 1,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -7727,6 +7729,7 @@ mod produce_should {
         pop.property.insert(TIME, PopPRow::new(10.0));
         pop.property.insert(1, PopPRow::new(10.0));
         pop.desires[0].push(Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -7913,6 +7916,7 @@ mod consume_should {
 
     fn desire(amount: f64, targets: Vec<DesireTarget>) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 1,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -8573,6 +8577,7 @@ mod apply_demographic_changes_should {
 
     fn pop_desire(source: DemographicSource, goods: Vec<DesireTarget>, amount: f64) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source,
             demo_desire_id: 1,
@@ -8743,6 +8748,7 @@ mod decay_should {
 
     fn desire(amount: f64, satisfaction: f64, decay: f64) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -8896,6 +8902,7 @@ mod rescale_should {
 
     fn desire(amount: f64, satisfaction: f64) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -8972,6 +8979,7 @@ mod record_keeping_should {
 
     fn desire(satisfaction: f64) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -9204,6 +9212,7 @@ mod plan_votes_should {
     /// A desire of amount 5 with no satisfaction effects.
     fn level_desire(id: usize) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: id,
@@ -9737,6 +9746,7 @@ mod planning_should {
 
     fn desire(amount: f64, good_id: usize) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -10433,6 +10443,7 @@ mod buy_should {
 
     fn desire(amount: f64, targets: Vec<(usize, f64)>) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 1,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -11910,6 +11921,7 @@ mod sentiments_should {
 
     fn desire(id: usize, targets: Vec<DesireTarget>, amount: f64) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: id,
@@ -12641,6 +12653,7 @@ mod split_priced_goods_should {
 
     fn food() -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,

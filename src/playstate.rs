@@ -57,8 +57,9 @@ impl PlayState {
     /// 12. Record keeping.
     /// 13. Planning, then labor splits and the merges they lead to.
     /// 14. Firm founding.
+    /// 15. Idle owners that lost their firms merge into a matching pop.
     ///
-    /// The coin ledger opens before step 1 and closes after step 14, and
+    /// The coin ledger opens before step 1 and closes after step 15, and
     /// the day is pushed onto [`Self::ledger`]. Debug builds check that
     /// each currency's day balances.
     pub fn advance_turn(&mut self) {
@@ -83,6 +84,7 @@ impl PlayState {
         self.record_keeping();
         self.planning();
         self.found_firm();
+        self.merge_idle_owners();
         self.close_ledger_day(&mut day);
         for (good, flows) in &day.coins {
             debug_assert!(
@@ -580,7 +582,9 @@ impl PlayState {
     /// is pushed onto [`Market::foundings`]. A firm id with shares still on
     /// issue is not free. Coin only moves between listed
     /// actors, so the ledger books nothing. At most one firm is founded a
-    /// day.
+    /// day. A pop that holds a live firm founds no second one, and an owner
+    /// whose firms have died may found until [`Self::merge_idle_owners`] lets
+    /// it go.
 
     /// # Migrate
     ///
@@ -926,6 +930,62 @@ impl PlayState {
             good,
         });
         self.actors.firms.insert(firm_id, firm);
+    }
+
+    /// # Merge Idle Owners
+    ///
+    /// Lets a pop whose firms have all died found again for a while, then
+    /// merges it into a matching pop.
+    ///
+    /// A pop that holds shares and no live firm is idle, and the turn it
+    /// first is idle goes on [`Market::idle_owners`]. A pop with a live firm
+    /// leaves that list, and so does a pop that has left the market. Until
+    /// `firm.owner_grace_days` pass, an idle pop keeps its shares and
+    /// [`Self::found_firm`] lets it found again. After that it lets go of
+    /// the dead firms' shares, and [`matching_pop`] picks the pop it
+    /// merges into with [`Self::merge_into`]. A pop that matches none stays
+    /// on the list and tries again the next day. A pop that still holds a
+    /// live firm never merges. Coin only moves between listed pops, so the
+    /// ledger books nothing.
+    fn merge_idle_owners(&mut self) {
+        let grace = u64::from(self.factuals.config.firm.owner_grace_days);
+        let turn = self.turn;
+        let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        ids.sort_unstable();
+        // Note who holds no live firm and who has one again.
+        for &id in &ids {
+            let held = self.market.firms_held_by(id);
+            let live = held
+                .iter()
+                .any(|firm| self.actors.firms.get(firm).is_some_and(|firm| !firm.is_dead()));
+            if live {
+                self.market.idle_owners.remove(&id);
+            } else if !held.is_empty() {
+                self.market.idle_owners.entry(id).or_insert(turn);
+            }
+        }
+        self.market.idle_owners.retain(|id, _| ids.contains(id));
+        // Once the grace has passed, let go of the dead shares and merge.
+        let mut due: Vec<usize> = self
+            .market
+            .idle_owners
+            .iter()
+            .filter(|&(_, &since)| turn.saturating_sub(since) >= grace)
+            .map(|(&id, _)| id)
+            .collect();
+        due.sort_unstable();
+        for id in due {
+            if !self.actors.pops.contains_key(&id) {
+                continue;
+            }
+            let held = self.market.firms_held_by(id);
+            self.market.release_ownership(id, &held);
+            let target = matching_pop(&self.actors.pops, &self.market, &self.factuals, id);
+            if let Some(target) = target {
+                self.merge_into(id, target);
+                self.market.idle_owners.remove(&id);
+            }
+        }
     }
 
     /// # Split For Labor
@@ -1360,6 +1420,7 @@ mod coin_ledger_should {
 
     fn bread_desire() -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -1804,6 +1865,180 @@ mod coin_ledger_should {
         assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(2), Actor::Pop(1)), 1.0);
         assert_eq!(state.market.ownership_of(OwnershipSubject::Firm(1), Actor::Pop(1)), 1.0);
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
+    }
+
+    /// [`closed_market`] with pop 4 minting like pop 1, so pop 1 has a pop to merge into, and pop 1's bakery dead.
+    fn idle_owner_market() -> PlayState {
+        let mut state = closed_market();
+        let extra = pop(4, MINT, 0.0);
+        state.market.pops.insert(extra.id);
+        state.actors.pops.insert(extra.id, extra);
+        state.actors.firms.get_mut(&1).expect("bakery").dead = true;
+        state
+    }
+
+    #[test]
+    fn keep_an_owner_whose_firm_died_through_the_grace_then_merge_it() {
+        // Pop 1 owns the dead bakery and the grace is 30 days. It keeps its
+        // shares and stays a pop until the grace passes, then lets go of the
+        // shares and merges into pop 4, which mints the same way.
+        let mut state = idle_owner_market();
+        state.factuals.config.firm.owner_grace_days = 30;
+        let households = state.actors.pop(1).demographics.household.count
+            + state.actors.pop(4).demographics.household.count;
+        state.turn = 1;
+        state.merge_idle_owners();
+        assert_eq!(state.market.idle_owners.get(&1), Some(&1));
+        state.turn = 30;
+        state.merge_idle_owners();
+        assert!(state.actors.pops.contains_key(&1));
+        assert!(state.market.holds_shares(1));
+        state.turn = 31;
+        state.merge_idle_owners();
+        assert!(!state.actors.pops.contains_key(&1));
+        assert!(!state.market.holds_shares(1));
+        assert!(state.market.idle_owners.is_empty());
+        assert_eq!(state.actors.pop(4).demographics.household.count, households);
+    }
+
+    #[test]
+    fn merge_an_idle_owner_at_once_with_no_grace() {
+        let mut state = idle_owner_market();
+        state.factuals.config.firm.owner_grace_days = 0;
+        state.turn = 1;
+        state.merge_idle_owners();
+        assert!(!state.actors.pops.contains_key(&1));
+    }
+
+    #[test]
+    fn keep_an_idle_owner_that_matches_no_pop_and_try_again() {
+        // No other pop mints, so pop 1 lets go of its shares and stays
+        // listed, still waiting to merge.
+        let mut state = closed_market();
+        state.actors.firms.get_mut(&1).expect("bakery").dead = true;
+        state.factuals.config.firm.owner_grace_days = 0;
+        state.turn = 1;
+        state.merge_idle_owners();
+        assert!(state.actors.pops.contains_key(&1));
+        assert!(!state.market.holds_shares(1));
+        assert!(state.market.idle_owners.contains_key(&1));
+        let extra = pop(4, MINT, 0.0);
+        state.market.pops.insert(extra.id);
+        state.actors.pops.insert(extra.id, extra);
+        state.turn = 2;
+        state.merge_idle_owners();
+        assert!(!state.actors.pops.contains_key(&1));
+        assert!(state.market.idle_owners.is_empty());
+    }
+
+    #[test]
+    fn never_merge_an_owner_that_holds_a_live_firm() {
+        let mut state = idle_owner_market();
+        state.actors.firms.get_mut(&1).expect("bakery").dead = false;
+        state.factuals.config.firm.owner_grace_days = 0;
+        for turn in 1..40 {
+            state.turn = turn;
+            state.merge_idle_owners();
+        }
+        assert!(state.actors.pops.contains_key(&1));
+        assert!(state.market.holds_shares(1));
+        assert!(state.market.idle_owners.is_empty());
+    }
+
+    #[test]
+    fn let_an_owner_that_refounds_within_the_grace_stay_a_pop() {
+        // Pop 1 refounds on day 2, so it has a live firm and leaves the
+        // idle list, and it is not merged once the grace has passed.
+        const OVEN: usize = 5;
+        let mut state = idle_owner_market();
+        state.market.firms.clear();
+        state.factuals.config.firm.owner_grace_days = 30;
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 30.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(500.0));
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        row.unmet = 10.0;
+        state.market.goods.insert(BREAD, row);
+        state.turn = 1;
+        state.merge_idle_owners();
+        assert!(state.market.idle_owners.contains_key(&1));
+        state.turn = 2;
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        assert_eq!(state.market.foundings[0].owner, 1);
+        state.merge_idle_owners();
+        assert!(state.market.idle_owners.is_empty());
+        state.turn = 100;
+        state.merge_idle_owners();
+        assert!(state.actors.pops.contains_key(&1));
+        assert!(state.market.holds_shares(1));
+    }
+
+    #[test]
+    fn let_a_pop_that_owns_a_live_firm_found_no_second_one() {
+        // Pop 1 owns the live bakery and holds the most coin, and bread is
+        // short. It is passed over, and pop 2 founds, so pop 1 still owns one firm.
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        state.market.firms.clear();
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 30.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(5000.0));
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        row.unmet = 10.0;
+        state.market.goods.insert(BREAD, row);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        assert_eq!(state.market.foundings[0].founder, 2);
+        assert_eq!(state.market.firms_held_by(1), vec![1]);
+    }
+
+    #[test]
+    fn keep_an_auctioned_good_out_of_the_open_market() {
+        // The bakery rents out the land it holds and pop 3 holds land too.
+        // Untagged, the land is posted for sale and bid for. Tagged as
+        // auctioned, no bid, offer or price move reaches the open market.
+        const LAND: usize = 7;
+        const RENT: usize = 8;
+        for auctioned in [false, true] {
+            let mut state = closed_market();
+            let tags = if auctioned { HashSet::from([GoodTag::Auctioned]) } else { HashSet::new() };
+            state.factuals.goods.insert(LAND, good(LAND, 0.0, tags));
+            state.factuals.processes.insert(
+                RENT,
+                Process::new(RENT, "rent", 0)
+                    .with_input(ProcessInput::new(LAND, 1.0, false, InputType::Capital, false))
+                    .with_output(ProcessOutput::new(BREAD, 1.0, false)),
+            );
+            let firm = state.actors.firms.get_mut(&1).expect("bakery");
+            firm.property.insert(LAND, FirmPRow::new().with_quantity(10.0));
+            firm.production_line[0].process = RENT;
+            firm.production_line[0].target = Some(5.0);
+            state.actors.pop_mut(3).property.insert(LAND, PopPRow::new(5.0));
+            state.turn = 1;
+            state.market_day();
+            let row = state.market.goods.get(&LAND);
+            let traded = row.is_some_and(|row| row.offered > 0.0 || row.sought > 0.0);
+            assert_eq!(traded, !auctioned, "auctioned: {auctioned}");
+            if auctioned {
+                assert!(state.market.stored_amv(LAND).is_none());
+            }
+        }
     }
 
     #[test]

@@ -119,7 +119,7 @@ name = "land"
 mass = 0.0
 volume = 0.0
 decay_rate = 0.0
-tags = ["restricted", "immobile"]
+tags = ["restricted", "immobile", "auctioned"]
 
 [[goods]]
 id = 61
