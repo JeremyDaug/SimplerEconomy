@@ -268,6 +268,12 @@ pub struct Firm {
     pub yields: HashMap<usize, f64>,
     /// Multi-day intent. The daily planner does not write this.
     pub strategy: FirmStrategy,
+    /// Runs [`Self::cap_to_purse`] took off the lines' targets in the last
+    /// planning, because the purse could not buy their inputs.
+    ///
+    /// A record only; no decision reads it. 0 means the purse held no line
+    /// back. The visualizer shows it beside coin held.
+    pub purse_cut: f64,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -365,6 +371,7 @@ impl Firm {
             unmet_trend: None,
             yields: HashMap::new(),
             strategy: FirmStrategy::default(),
+            purse_cut: 0.0,
         }
     }
 
@@ -1669,6 +1676,7 @@ impl Firm {
     fn cap_to_purse(&mut self, factuals: &Factuals, market: &Market, open: &[usize]) {
         let reserve = factuals.config.firm.wage_reserve_days * self.budget.wage;
         let mut budget = firm_purse(self, market, factuals) - reserve;
+        self.purse_cut = 0.0;
         for &at in open {
             let Some(target) = self.production_line[at].target else {
                 continue;
@@ -1677,6 +1685,7 @@ impl Firm {
                 continue;
             };
             let runs = affordable_runs(self, process, market, factuals, budget, target);
+            self.purse_cut += (target - runs).max(0.0);
             budget -= purchase_cost(self, process, market, factuals, runs);
             self.production_line[at].target = Some(runs);
         }
