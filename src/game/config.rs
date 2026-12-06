@@ -389,6 +389,12 @@ pub const FIRM_FOUND_OWNER_HOUSEHOLDS: f64 = 2.0;
 /// dividend.
 pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
 
+/// Days a pop whose firms have all died may still found a new firm before
+/// it lets go of their shares and can merge into a matching pop. A served
+/// good must stay short 30 days before a firm is founded for it, so 30 days
+/// give the owner one full wait for a new chance.
+pub const FIRM_OWNER_GRACE_DAYS: u32 = 30;
+
 /// Most a capital-only line offers, as a share of what buyers sought of its
 /// good on the last market day.
 pub const FIRM_RENT_OFFER_SHARE: f64 = 1.0;
@@ -1206,6 +1212,14 @@ pub struct FirmConfig {
     /// [`crate::game::market::Market::pay_owners`] reads the hold. The
     /// default is [`FIRM_FOUND_HOLD_DAYS`].
     pub found_hold_days: u32,
+    /// Days after its last firm dies that a pop holds the shares and may
+    /// found a new firm. When they pass with no live firm, the pop lets go of
+    /// the dead firms' shares and can merge into a matching pop. 0 lets go
+    /// at once.
+    ///
+    /// [`crate::playstate::PlayState`] reads this when it merges idle
+    /// owners. The default is [`FIRM_OWNER_GRACE_DAYS`].
+    pub owner_grace_days: u32,
     /// Most a line whose process needs only capital, such as land rented
     /// out, runs, as a share of what buyers sought of its good on the last
     /// market day. The firm holds back the rest of its capital, so a glut
@@ -1232,7 +1246,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1260,6 +1274,7 @@ impl Default for FirmConfig {
             found_share: FIRM_FOUND_SHARE,
             found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
+            owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
         }
     }
