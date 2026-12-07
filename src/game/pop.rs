@@ -3363,6 +3363,23 @@ impl ShopBook {
     }
 }
 
+/// # Note Bid
+///
+/// Adds the part of a bid for `good` that the buyer can pay to `ctx`.
+///
+/// `stock` is the buyer and `want` the units it would take. `below`
+/// leaves out tender at least that durable, as the take that follows
+/// does. The buyer can pay [`units_affordable`] of its [`purse_value`] at
+/// [`Market::price`], on [`buy_step`]. The smaller of `want` and that is
+/// noted with [`ShopBook::note_sought_as`], so a want the purse cannot pay
+/// is not a shortage. The buyer's own record of what it sought is not cut.
+fn note_bid(ctx: &mut ShopCtx<'_>, stock: &dyn Stock, good: usize, want: f64, below: Option<f64>) {
+    let (market, factuals) = (ctx.market, ctx.factuals);
+    let purse = purse_value(stock, market, factuals, good, below);
+    let afford = units_affordable(purse, market.price(good), buy_step(market, factuals, good));
+    ctx.book.note_sought_as(good, want.min(afford), ctx.buyer_firm);
+}
+
 /// # Buy From Offers
 ///
 /// Pops buy from `offers`, in an order `rng` shuffles.
@@ -3375,8 +3392,9 @@ impl ShopBook {
 /// finished luxury level saves five days and each later level adds the
 /// step [`luxury_save_days`] names.
 /// No tender buys nothing, and those pops stay [`ShopStop::Idle`]. A pop
-/// does not buy its own offer. A bid is recorded before its take. The take
-/// is capped by that bid, then by the purse and by transport cover. Each
+/// does not buy its own offer. A bid is recorded before its take, at what
+/// the purse can pay, see [`note_bid`]. The take is capped by the bid it
+/// would have been, then by the purse and by transport cover. Each
 /// pop that shops stores why it stopped on [`Pop::shop_stop`]. Returns the
 /// bids and the completed exchanges.
 pub(crate) fn buy_from_offers(
@@ -3805,8 +3823,8 @@ pub(crate) fn firm_purse(firm: &Firm, market: &Market, factuals: &Factuals) -> f
 /// The gap rounds up onto [`buy_step`]. A gap of a billionth or less buys
 /// nothing. A whole good uses [`whole_units_up`]. A good that cannot be
 /// bought is skipped. Bought units are claimed. Returns [`Walk::Broke`]
-/// when the purse or the haul cannot pay the next step. `want` is added
-/// to the book before the take.
+/// when the purse or the haul cannot pay the next step. `want` is bid
+/// through [`note_bid`] before the take.
 fn buy_firm_input(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, claimed: &mut HashMap<usize, f64>,
     good: usize, need: f64,
@@ -3825,7 +3843,7 @@ fn buy_firm_input(
     if want <= 0.0 || !ctx.factuals.is_for_sale(good) {
         return Walk::Done;
     }
-    ctx.book.note_sought_as(good, want, ctx.buyer_firm);
+    note_bid(ctx, &*firm, good, want, None);
     firm.note_sought(good, want);
     // A firm takes its owner's labor before the open market, up to the need.
     let from_owner = take_owner_labor(firm, pops, ctx, good, want);
@@ -3986,9 +4004,9 @@ fn pay_from_firm(
 ///
 /// Offered transport goods are taken most cover per price first. A lower
 /// good id breaks a tie. Time and any other good that cannot be bought are
-/// left out. Cover still missing after that is noted as sought on the
-/// transport good from [`best_transport`], so its makers see a shortage
-/// even when nobody offers it. Returns whether any cover was added.
+/// left out. Cover still missing after that is bid through [`note_bid`] on
+/// the transport good from [`best_transport`], so its makers see a
+/// shortage the firm can pay for even when nobody offers it. Returns whether any cover was added.
 fn buy_transport_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, gap: f64,
 ) -> bool {
@@ -4018,7 +4036,7 @@ fn buy_transport_for_firm(
             continue;
         }
         let before = transport_cover_free(firm, factuals, &[]);
-        ctx.book.note_sought_as(good, need, ctx.buyer_firm);
+        note_bid(ctx, &*firm, good, need, None);
         firm.note_sought(good, need);
         let take = take_for_firm(firm, pops, ctx, good, need, None);
         let after = transport_cover_free(firm, factuals, &[]);
@@ -4032,7 +4050,7 @@ fn buy_transport_for_firm(
     if left > 1e-9 && gained <= 1e-9 {
         if let Some(good) = best_transport(market, factuals) {
             let efficiency = factuals.get_good(good).map_or(1.0, |spec| spec.transport_efficiency());
-            ctx.book.note_sought_as(good, (left + TRANSACTION_COST) / efficiency, ctx.buyer_firm);
+            note_bid(ctx, &*firm, good, (left + TRANSACTION_COST) / efficiency, None);
             firm.note_sought(good, (left + TRANSACTION_COST) / efficiency);
         }
     }
@@ -4368,8 +4386,8 @@ fn shop_inputs(
 /// The gap is truncated to [`buy_step`], so a purchase does not pass the
 /// plan. A gap below that step buys nothing. A good that cannot be bought
 /// is skipped. Bought units are claimed. Returns [`Walk::Broke`] when the
-/// purse or the haul cannot pay the next step. `want` is added to `ctx`
-/// before the take.
+/// purse or the haul cannot pay the next step. `want` is bid through
+/// [`note_bid`] before the take.
 fn buy_input(
     pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
     good: usize, need: f64,
@@ -4379,7 +4397,7 @@ fn buy_input(
     if want <= 0.0 || !ctx.factuals.is_for_sale(good) {
         return Walk::Done;
     }
-    ctx.book.note_sought_as(good, want, ctx.buyer_firm);
+    note_bid(ctx, &pops[buyer_at], good, want, None);
     pops[buyer_at].note_sought(good, want);
     let take = take_from_offers(pops, buyer_at, ctx, good, want, false, None);
     if take.units > 0.0 {
@@ -4581,8 +4599,8 @@ fn price_shares(
 /// the implicit share is not aimed. Goods that kept the floor take that
 /// share, cheapest first, up to their caps. The lower minimum takes it
 /// only when those goods cannot. Time and a good that cannot be bought
-/// are skipped. Returns whether the level was covered. A buy is added to
-/// `ctx` before the take.
+/// are skipped. Returns whether the level was covered. A buy is bid
+/// through [`note_bid`] before the take.
 
 /// # Desire Walk Setup
 ///
@@ -4687,7 +4705,7 @@ fn execute_aim(
     let held = claim_on_hand(&mut pops[buyer_at], ctx.offers, claimed, good, needed);
     let buy = satisfaction_buy(needed, held, buy_step(market, factuals, good));
     let take = if buy > 0.0 {
-        ctx.book.note_sought_as(good, (buy - sought_adjust).max(0.0), ctx.buyer_firm);
+        note_bid(ctx, &pops[buyer_at], good, (buy - sought_adjust).max(0.0), None);
         pops[buyer_at].note_sought(good, (buy - sought_adjust).max(0.0));
         take_from_offers(pops, buyer_at, ctx, good, buy, false, None)
     } else {
@@ -4852,8 +4870,8 @@ fn save_days(
 /// Payment is loose tender strictly less durable than the currency bought.
 /// The units land in savings, not in property. A currency that is not
 /// offered, or that the purse cannot start,
-/// is skipped. A purse or haul stop ends the buy. `want` is added to `ctx`
-/// before the take. Returns that stop, or [`Walk::Done`] when every
+/// is skipped. A purse or haul stop ends the buy. `want` is bid through
+/// [`note_bid`] before the take. Returns that stop, or [`Walk::Done`] when every
 /// currency has been tried.
 fn buy_durable(
     pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, target: f64,
@@ -4882,7 +4900,7 @@ fn buy_durable(
         if want <= 0.0 {
             continue;
         }
-        ctx.book.note_sought_as(currency, want, ctx.buyer_firm);
+        note_bid(ctx, &pops[buyer_at], currency, want, Some(rank));
         pops[buyer_at].note_sought(currency, want);
         let take = take_from_offers(pops, buyer_at, ctx, currency, want, true, Some(rank));
         if take.walk.is_broke() {
@@ -5344,7 +5362,7 @@ fn buy_transport_cover(
             continue;
         }
         let before = transport_cover_free(&pops[buyer_at], factuals, &[]);
-        ctx.book.note_sought_as(good, need, ctx.buyer_firm);
+        note_bid(ctx, &pops[buyer_at], good, need, None);
         pops[buyer_at].note_sought(good, need);
         let take = take_from_offers(pops, buyer_at, ctx, good, need, false, None);
         let after = transport_cover_free(&pops[buyer_at], factuals, &[]);
@@ -10587,6 +10605,40 @@ mod buy_should {
 
     fn destroyed(good: usize, amount: f64, optional: bool) -> ProcessInput {
         ProcessInput::new(good, amount, false, InputType::Destroyed, optional)
+    }
+
+    #[test]
+    fn a_bid_is_cut_to_what_the_purse_pays() {
+        // Four satisfaction asks for five loaves at one coin each. Two coins
+        // pay for two, so two are bid and the market sees no shortage.
+        let factuals = world(&[]);
+        let market = market();
+        let mut buyer = with_grain(1, 2.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(book.sought[&BREAD], 2.0);
+        near(book.volume[&BREAD], 2.0);
+        near(qty(&pops[0], BREAD), 2.0);
+    }
+
+    #[test]
+    fn a_purse_short_of_one_step_bids_nothing() {
+        // Half a coin cannot pay for one loaf, so the want is not a bid.
+        let factuals = world(&[]);
+        let market = market();
+        let mut buyer = with_grain(1, 0.5);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        assert!(book.sought.get(&BREAD).is_none());
+        assert!(book.volume.get(&BREAD).is_none());
     }
 
     #[test]
