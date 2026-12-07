@@ -2711,8 +2711,10 @@ mod labor_market_should {
         let (runs, hired, sought) = run(&mut state, 100);
         assert_eq!(runs, 0.0);
         assert_eq!(hired, 0.0);
-        // The bakery keeps asking for workers the whole time.
-        assert!(sought >= 90, "labor sought on {sought} days");
+        // The bakery starts holding a thousand loaves nobody has bought, so
+        // its batch cycle idles until the stock has rotted down to its
+        // sales. From then on it asks for workers every day.
+        assert!((40..90).contains(&sought), "labor sought on {sought} days");
     }
 
     #[test]

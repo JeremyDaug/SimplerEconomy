@@ -3470,7 +3470,8 @@ pub(crate) fn shop_firm(
     let lines: Vec<(usize, Option<f64>, Vec<usize>)> = firm
         .production_line
         .iter()
-        .map(|line| (line.process, line.target, line.inputs.clone()))
+        .enumerate()
+        .map(|(at, line)| (line.process, firm.run_target(at), line.inputs.clone()))
         .collect();
     for (process_id, target, _) in &lines {
         let Some(process) = factuals.get_process(*process_id) else {

@@ -344,6 +344,9 @@ pub const FIRM_FOUND_TARGET: f64 = 1.0;
 /// The hold is also limited by how long the good keeps, see
 /// [`crate::game::firm::buffer_days`].
 pub const FIRM_STOCK_BUFFER_DAYS: f64 = 4.0;
+/// Default for `firm.batch_days`: the longest a batch of a line planned
+/// under one run a day is meant to cover.
+pub const FIRM_BATCH_DAYS: f64 = 4.0;
 
 /// Days a firm spreads its unsold output stock over when it plans, so 1 takes it all off today's runs.
 pub const FIRM_UNSOLD_STOCK_DAYS: f64 = 1.0;
@@ -1275,6 +1278,18 @@ pub struct FirmConfig {
     /// `stock_keep_share`, so a good that rots fast holds less. The default
     /// is [`FIRM_STOCK_BUFFER_DAYS`].
     pub stock_buffer_days: f64,
+    /// Days of its average sales a line planned under one run a day makes in
+    /// each batch. Must be `>= 0`; 0 runs such a line as a fraction of a run
+    /// every day.
+    ///
+    /// [`crate::game::firm::Firm::plan_batches`] reads this. A line holds
+    /// its plan as a rate and runs it in whole runs: the rate adds to a tally
+    /// each day, and on the day the tally covers a run the line runs it,
+    /// buying its inputs in whole units. Other days it idles. A good that
+    /// rots runs a batch no longer than [`crate::game::firm::buffer_days`]
+    /// at `stock_keep_share` allows, and then makes a part of a run. The
+    /// default is [`FIRM_BATCH_DAYS`].
+    pub batch_days: f64,
     /// Days a firm spreads the output stock it still holds over when it
     /// plans against its sales. Must be `>= 1`. At 1 the whole stock comes
     /// off today's runs.
@@ -1388,7 +1403,7 @@ impl Default for FirmConfig {
     /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_STOCK_KEEP_SHARE`] is 0.9, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 0.05,
-    /// [`FIRM_FOUND_TARGET`] is 1, [`FIRM_STOCK_BUFFER_DAYS`] is 4,
+    /// [`FIRM_FOUND_TARGET`] is 1, [`FIRM_STOCK_BUFFER_DAYS`] is 4, [`FIRM_BATCH_DAYS`] is 4,
     /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_GROWTH_WINDOW_DAYS`] is 7,
     /// [`FIRM_GROWTH_SELL_SHARE`] is 0.9, [`FIRM_GROWTH_RUNWAY_DAYS`] is 10,
@@ -1412,6 +1427,7 @@ impl Default for FirmConfig {
             min_line_target: FIRM_MIN_LINE_TARGET,
             found_target: FIRM_FOUND_TARGET,
             stock_buffer_days: FIRM_STOCK_BUFFER_DAYS,
+            batch_days: FIRM_BATCH_DAYS,
             unsold_stock_days: FIRM_UNSOLD_STOCK_DAYS,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             growth_window_days: FIRM_GROWTH_WINDOW_DAYS,
@@ -1443,7 +1459,7 @@ impl FirmConfig {
     /// when `demand_window_days`, `unsold_stock_days` or
     /// `growth_window_days` is not finite or below 1, or when
     /// `demand_headroom`, `min_line_target`, `found_target`,
-    /// `stock_buffer_days`, `wage_reserve_days`,
+    /// `stock_buffer_days`, `batch_days`, `wage_reserve_days`,
     /// `growth_runway_days`,
     /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
     /// finite or below 0,
@@ -1468,6 +1484,7 @@ impl FirmConfig {
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
         at_least(problems, "firm.found_target", self.found_target, 0.0);
         at_least(problems, "firm.stock_buffer_days", self.stock_buffer_days, 0.0);
+        at_least(problems, "firm.batch_days", self.batch_days, 0.0);
         at_least(problems, "firm.unsold_stock_days", self.unsold_stock_days, 1.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.growth_window_days", self.growth_window_days, 1.0);
@@ -1657,6 +1674,10 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.firm.found_target = -1.0;
         assert!(message(cfg).contains("firm.found_target"));
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.batch_days = -1.0;
+        assert!(message(cfg).contains("firm.batch_days"));
     }
 
     #[test]
