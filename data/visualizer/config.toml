@@ -1,0 +1,90 @@
+# Visualizer starting conditions. Missing keys keep the defaults in
+# src/game/config.rs. This file replaces data/world/config.toml for the
+# visualizer only, so the visualizer's start can change without touching the
+# world or the firm tester (data/firm_tester/config.toml).
+#
+# Every value below is the world default, which is what the visualizer ran on
+# before it had its own file. Change a value here to change the visualizer's
+# start. The path is VISUALIZER_CONFIG in examples/visualizer/main.rs, or
+# `--config <path>` on the command line.
+
+[pop]
+childhood_years = 20.0
+adulthood_years = 40.0
+child_sex_ratio = 0.5
+partnership_trend = 0.13
+turn_length = 365.0
+subsistence_anchor = 0.75
+subsistence_common_share = 0.5
+desire_share_minimum_divisor = 2.0
+desire_share_minimum_tier = 1
+starting_coin_days = 10.0
+offer_window_days = 3
+offer_sold_share = 0.5
+offer_cut = 0.5
+offer_scale_min = 0.01
+craft_window_days = 3
+craft_sold_share = 0.5
+craft_cut = 0.5
+craft_unsold_cut = 1.0
+craft_recover_share = 0.9
+craft_min_steps = 1
+plan_step_share = 0.01
+plan_max_steps = 5
+swap_price_share = 0.8
+subsistence_stock_days = 5.0
+subsistence_land = 0.0
+switch_share = 0.5
+luxury_save_step_days = 2.0
+owner_luxury_save_step_days = 1.0
+labor_split_share = 0.1
+labor_split_wait_days = 10
+split_min_households = 25.0
+labor_trade_days = 30
+labor_trade_min_days = 3
+craft_sales_weight = 0.2
+labor_splits_per_day = 1
+craft_dying_days = 30
+craft_loss_days = 30
+
+[market]
+amv_epsilon = 1e-9
+salability_default = 1.0
+price_gain = 0.10
+price_cap = 0.20
+cost_margin = 0.10
+unsold_fall = 0.005
+
+[labor]
+time_per_labor = 16.0
+
+[firm]
+owner_wage_basic_days = 3.0
+owner_wage_margin_days = 30
+owner_profit_share = 0.10
+dividend_buffer_days = 20.0
+dividend_excess_share = 0.5
+dividend_cost_days = 30
+stock_offer_share = 0.10
+stock_keep_share = 0.9
+demand_window_days = 3.0
+demand_headroom = 0.10
+min_line_target = 0.05
+found_target = 1.0
+stock_buffer_days = 4.0
+batch_days = 4.0
+unsold_stock_days = 1.0
+wage_reserve_days = 1.0
+growth_window_days = 7.0
+growth_sell_share = 0.9
+growth_runway_days = 10.0
+found_capital = 500.0
+found_short_days = 10
+found_served_short_days = 30
+found_viable_days = 5.0
+found_min_margin = 0.0
+found_cooldown_days = 30
+found_share = 0.1
+found_hold_days = 30
+owner_grace_days = 30
+rent_offer_share = 1.0

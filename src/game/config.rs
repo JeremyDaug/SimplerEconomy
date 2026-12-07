@@ -266,16 +266,27 @@ pub const PLAN_STEP_SHARE: f64 = 0.01;
 /// Most planning steps a job line moves in one day when it sizes its output to demand.
 pub const PLAN_MAX_STEPS: u32 = 5;
 
+/// Fraction of the gap to its aim that a pop job line closes in one day.
+///
+/// A growing line aims at its own sales plus its share of unmet. It walks
+/// only this fraction of the way, so a bid pile does not become a full
+/// step-up the same day. The default is 0.25.
+pub const PLAN_GAP_STEP: f64 = 0.25;
+
 /// Minimum gain on one iteration's input cost that a firm plan expands toward.
 ///
 /// The gain is this share of the required destroyed or consumed inputs,
 /// whatever that spend is. The organization that will set this is not written.
 pub const FIRM_MIN_MARGIN: f64 = 0.05;
 
-/// Lowest target a firm plan writes.
+/// Lowest nonzero target a firm plan writes.
 ///
-/// A day with no marks steps down by one iteration and stops here.
-pub const FIRM_MIN_TARGET: f64 = 1.0;
+/// A day with no marks steps down and stops here. A run may be a fraction:
+/// a process scales its inputs and outputs by the iterations it is given,
+/// so a line can plan well under one run. Above one run a step is one
+/// iteration, and under one it is the line's own size, see
+/// [`crate::game::firm::run_step`].
+pub const FIRM_MIN_TARGET: f64 = 0.05;
 
 /// Share of the asked iterations a finished run may miss.
 pub const FIRM_FINISH_GRACE: f64 = 0.10;
@@ -320,7 +331,22 @@ pub const FIRM_DEMAND_WINDOW_DAYS: f64 = 3.0;
 pub const FIRM_DEMAND_HEADROOM: f64 = 0.10;
 
 /// Iterations a firm keeps on one line when demand would idle every line.
-pub const FIRM_MIN_LINE_TARGET: f64 = 1.0;
+///
+/// This is the smallest nonzero plan, so a firm needs only a plan above 0
+/// to keep working. It equals [`FIRM_MIN_TARGET`].
+pub const FIRM_MIN_LINE_TARGET: f64 = 0.05;
+
+/// Iterations a newly founded firm runs on its first line.
+pub const FIRM_FOUND_TARGET: f64 = 1.0;
+
+/// Days of a firm's average sales it holds back as stock that is never hard.
+///
+/// The hold is also limited by how long the good keeps, see
+/// [`crate::game::firm::buffer_days`].
+pub const FIRM_STOCK_BUFFER_DAYS: f64 = 4.0;
+/// Default for `firm.batch_days`: the longest a batch of a line planned
+/// under one run a day is meant to cover.
+pub const FIRM_BATCH_DAYS: f64 = 4.0;
 
 /// Days a firm spreads its unsold output stock over when it plans, so 1 takes it all off today's runs.
 pub const FIRM_UNSOLD_STOCK_DAYS: f64 = 1.0;
@@ -336,6 +362,20 @@ pub const FIRM_GROWTH_SELL_SHARE: f64 = 0.9;
 
 /// Days of running costs at one more run a firm's purse must cover before it adds that run. 0 skips the check.
 pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
+
+/// Multiplier a firm applies to its current target when Strategy sets Grow.
+/// Softened from 1.5 so a strong day does not jump the line far enough to
+/// overshoot and reverse the next window.
+pub const FIRM_GROW_AIM: f64 = 1.15;
+
+/// Multiplier a firm applies to its current target when Strategy sets Shrink.
+/// Softened from 0.9 so a weak window trims instead of cutting hard.
+pub const FIRM_SHRINK_AIM: f64 = 0.95;
+
+/// Fraction of the gap to the Strategy aim that one planning step closes.
+/// Softened from 0.25 so the daily move is smaller and prices have room to
+/// settle before the next step.
+pub const FIRM_GAP_STEP: f64 = 0.10;
 
 /// Coin a pop puts into a firm it founds.
 pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
@@ -357,10 +397,22 @@ pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
 /// Share of a founding pop's households that split off to own the new firm.
 pub const FIRM_FOUND_SHARE: f64 = 0.1;
+/// Households a new firm owner starts with. Must be at least 1.
+///
+/// The default is 2. A founding pop still needs room to leave one
+/// household behind, and the actual split is the smaller of this and
+/// what [`crate::playstate::split_households`] would take.
+pub const FIRM_FOUND_OWNER_HOUSEHOLDS: f64 = 2.0;
 
 /// Days over which a new firm releases its starting capital to the excess
 /// dividend.
 pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
+
+/// Days a pop whose firms have all died may still found a new firm before
+/// it lets go of their shares and can merge into a matching pop. A served
+/// good must stay short 30 days before a firm is founded for it, so 30 days
+/// give the owner one full wait for a new chance.
+pub const FIRM_OWNER_GRACE_DAYS: u32 = 30;
 
 /// Most a capital-only line offers, as a share of what buyers sought of its
 /// good on the last market day.
@@ -398,8 +450,21 @@ pub const CONTENTMENT_PULL: f64 = 0.15;
 /// Share above the dearest method's unit cost where an opening price sits and a rising price stops.
 pub const COST_MARGIN: f64 = 0.10;
 
+/// Fractional gain on a day's surplus or shortage ratio.
+///
+/// With [`PRICE_CAP`] a 10% shortage moves a price 1% and a 20% one 2%.
+pub const PRICE_GAIN: f64 = 0.10;
+
+/// Largest surplus or shortage ratio a day's price step counts.
+///
+/// With [`PRICE_GAIN`] a price moves at most 5% a day, up or down, and only
+/// when one side of the book is at least half again the other.
+pub const PRICE_CAP: f64 = 0.50;
+
 /// Share of the dearest unit cost a short good's rise stop lifts a day, at a full shortage.
-pub const CAP_LIFT_STEP: f64 = 0.01;
+///
+/// Two and a half times the earlier 0.01, in step with the 5% band.
+pub const CAP_LIFT_STEP: f64 = 0.025;
 
 /// Share of the dearest unit cost a good's lift falls on a day that is not short.
 pub const CAP_LIFT_FALL: f64 = 0.05;
@@ -409,10 +474,52 @@ pub const CAP_LIFT_FALL: f64 = 0.05;
 pub const CAP_LIFT_MAX: f64 = 3.9;
 
 /// Largest daily fall of a good that was offered and did not trade.
-pub const UNSOLD_FALL: f64 = 0.005;
+///
+/// A quarter of the largest traded step, as at the earlier 2% band.
+pub const UNSOLD_FALL: f64 = 0.0125;
+
+/// Days unsold soft stock takes to count fully as hard, for a good held for
+/// [`SOFT_AGE_REF_DAYS`].
+///
+/// Each day an offer is left with units unsold, one part in this many of
+/// its soft units counts as hard, so stock that does not move is pressed
+/// to sell. The period is scaled by how long the seller expects to hold the
+/// good, see [`SOFT_AGE_REF_DAYS`]. A sell-out starts the count over.
+pub const SOFT_AGE_DAYS: f64 = 10.0;
+
+/// Days a seller expects to hold a good at which [`SOFT_AGE_DAYS`] applies as it is.
+///
+/// The hold is the smaller of the good's shelf life, one over its decay
+/// rate, and the seller's days of cover, its stock over its average sales.
+/// The aging period is [`SOFT_AGE_DAYS`] times the hold over this, kept
+/// between [`SOFT_AGE_MIN_SCALE`] and [`SOFT_AGE_MAX_SCALE`]. A good that
+/// rots fast ages sooner and a durable, slow seller ages later.
+pub const SOFT_AGE_REF_DAYS: f64 = 10.0;
+
+/// Smallest share of [`SOFT_AGE_DAYS`] the aging period scales down to.
+pub const SOFT_AGE_MIN_SCALE: f64 = 0.25;
+
+/// Largest multiple of [`SOFT_AGE_DAYS`] the aging period scales up to.
+pub const SOFT_AGE_MAX_SCALE: f64 = 4.0;
+
+/// How strongly a partial sale slows the aging clock.
+///
+/// A day with units left adds one day minus this share of the units that
+/// sold. At 0 any unsold day adds one whole day. At 1 a day that sold
+/// half adds half a day.
+pub const SOFT_AGE_SALE_WEIGHT: f64 = 1.0;
+
+/// Share of the soft offers counted in the price-fall threshold.
+///
+/// A price falls when sought is below the hard offers plus this share of
+/// the soft offers. A rise still needs sought above all offered.
+pub const SOFT_FALL_SHARE: f64 = 0.5;
 
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
+
+/// Days a good's recent price spreads over.
+pub const PRICE_MEMORY_DAYS: f64 = 30.0;
 
 /// Smallest abstract market value a pass writes.
 pub const MIN_PRICE: f64 = 0.001;
@@ -820,11 +927,13 @@ pub struct MarketConfig {
     pub salability_default: f64,
     /// Fractional gain on a surplus or shortage. Must be `> 0`.
     ///
-    /// The design band is 0.05 to 0.15. The default is 0.10.
+    /// The design band is 0.05 to 0.15. The default is [`PRICE_GAIN`].
     pub price_gain: f64,
-    /// Largest fractional step from surplus or shortage. Must be `> 0` and `<= 1`.
+    /// Largest surplus or shortage ratio a day's step counts. Must be `> 0`
+    /// and `<= 1`.
     ///
-    /// The design example is 0.20. The day's ratio is already within 1.
+    /// The largest daily move is `price_gain` times this. The default is
+    /// [`PRICE_CAP`], so 5%. The day's ratio is already within 1.
     pub price_cap: f64,
     /// Share above a good's dearest unit cost where its opening price sits and
     /// a rising price stops. Must be `>= 0`.
@@ -857,28 +966,80 @@ pub struct MarketConfig {
     /// in this many toward the day's unmet demand. At 1 it is today's
     /// alone. The default is [`UNMET_WINDOW_DAYS`].
     pub unmet_window_days: f64,
+    /// Days a good's recent price spreads over. Must be `>= 1`.
+    ///
+    /// Each day moves [`crate::game::market::MarketGood::recent_price`] one
+    /// part in this many toward the value just written. At 1 it is that
+    /// value. The default is [`PRICE_MEMORY_DAYS`].
+    pub price_memory_days: f64,
+    /// Days unsold soft stock takes to count fully as hard, for a good held
+    /// for `soft_age_ref_days`. Must be `>= 1`.
+    ///
+    /// See [`crate::game::market::Market::hard_offers`]. The default is
+    /// [`SOFT_AGE_DAYS`].
+    pub soft_age_days: f64,
+    /// Days a seller expects to hold a good at which `soft_age_days` applies
+    /// unscaled. Must be above 0.
+    ///
+    /// The default is [`SOFT_AGE_REF_DAYS`].
+    pub soft_age_ref_days: f64,
+    /// Smallest scale on `soft_age_days`. Must be above 0 and at most
+    /// `soft_age_max_scale`.
+    ///
+    /// The default is [`SOFT_AGE_MIN_SCALE`].
+    pub soft_age_min_scale: f64,
+    /// Largest scale on `soft_age_days`. Must be at least `soft_age_min_scale`.
+    ///
+    /// The default is [`SOFT_AGE_MAX_SCALE`].
+    pub soft_age_max_scale: f64,
+    /// How strongly a partial sale slows the aging clock. Must be from 0 to 1.
+    ///
+    /// A day with units left adds one day less this share of the units
+    /// sold. At 0 the clock adds a whole day whenever anything is left.
+    /// The default is [`SOFT_AGE_SALE_WEIGHT`].
+    pub soft_age_sale_weight: f64,
+    /// Share of the soft offers that counts toward the fall threshold.
+    /// Must be from 0 to 1.
+    ///
+    /// A price falls when sought is below the hard offers plus this share
+    /// of the soft offers, see [`crate::game::market::Market::move_prices`]. At 0
+    /// it falls only below the hard offers. At 1 it falls whenever sought
+    /// is below all offered. The default is [`SOFT_FALL_SHARE`].
+    pub soft_fall_share: f64,
 }
 
 impl Default for MarketConfig {
     /// # Default
     ///
     /// The AMV dead zone is `1e-9`. Salability starts at one. Price
-    /// gain is 0.10, the price cap is 0.20, the cost margin is
+    /// gain is [`PRICE_GAIN`], the price cap is [`PRICE_CAP`], the cost margin is
     /// [`COST_MARGIN`], the cap lift keys are [`CAP_LIFT_STEP`],
     /// [`CAP_LIFT_FALL`] and [`CAP_LIFT_MAX`], the unsold fall is
-    /// [`UNSOLD_FALL`], and the unmet window is [`UNMET_WINDOW_DAYS`].
+    /// [`UNSOLD_FALL`], the unmet window is [`UNMET_WINDOW_DAYS`], the
+    /// price memory is [`PRICE_MEMORY_DAYS`], soft stock ages over
+    /// [`SOFT_AGE_DAYS`] at [`SOFT_AGE_REF_DAYS`] held, scaled from
+    /// [`SOFT_AGE_MIN_SCALE`] to [`SOFT_AGE_MAX_SCALE`], a partial sale
+    /// slows it by [`SOFT_AGE_SALE_WEIGHT`], and the soft fall share is
+    /// [`SOFT_FALL_SHARE`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
             salability_default: 1.0,
-            price_gain: 0.10,
-            price_cap: 0.20,
+            price_gain: PRICE_GAIN,
+            price_cap: PRICE_CAP,
             cost_margin: COST_MARGIN,
             cap_lift_step: CAP_LIFT_STEP,
             cap_lift_fall: CAP_LIFT_FALL,
             cap_lift_max: CAP_LIFT_MAX,
             unsold_fall: UNSOLD_FALL,
             unmet_window_days: UNMET_WINDOW_DAYS,
+            price_memory_days: PRICE_MEMORY_DAYS,
+            soft_age_days: SOFT_AGE_DAYS,
+            soft_age_ref_days: SOFT_AGE_REF_DAYS,
+            soft_age_min_scale: SOFT_AGE_MIN_SCALE,
+            soft_age_max_scale: SOFT_AGE_MAX_SCALE,
+            soft_age_sale_weight: SOFT_AGE_SALE_WEIGHT,
+            soft_fall_share: SOFT_FALL_SHARE,
         }
     }
 }
@@ -891,7 +1052,10 @@ impl MarketConfig {
     /// above 0, when `price_cap` is not above 0 and at most 1, or when
     /// `cost_margin`, `cap_lift_step`, `cap_lift_fall` or `cap_lift_max` is
     /// not finite or is below 0, when `unsold_fall` is outside 0 to 1, or
-    /// when `unmet_window_days` is not finite or is below 1.
+    /// when `unmet_window_days`, `price_memory_days` or `soft_age_days` is not
+    /// finite or is below 1, when `soft_age_ref_days` or `soft_age_min_scale`
+    /// is not above 0, when `soft_age_max_scale` is below `soft_age_min_scale`,
+    /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -907,6 +1071,13 @@ impl MarketConfig {
         at_least(problems, "market.cap_lift_max", self.cap_lift_max, 0.0);
         unit_share(problems, "market.unsold_fall", self.unsold_fall);
         at_least(problems, "market.unmet_window_days", self.unmet_window_days, 1.0);
+        at_least(problems, "market.price_memory_days", self.price_memory_days, 1.0);
+        at_least(problems, "market.soft_age_days", self.soft_age_days, 1.0);
+        above(problems, "market.soft_age_ref_days", self.soft_age_ref_days, 0.0);
+        above(problems, "market.soft_age_min_scale", self.soft_age_min_scale, 0.0);
+        at_least(problems, "market.soft_age_max_scale", self.soft_age_max_scale, self.soft_age_min_scale);
+        unit_share(problems, "market.soft_age_sale_weight", self.soft_age_sale_weight);
+        unit_share(problems, "market.soft_fall_share", self.soft_fall_share);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -1092,11 +1263,37 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_DEMAND_HEADROOM`].
     pub demand_headroom: f64,
-    /// Iterations a firm keeps on one line when demand would idle every
+    /// Smallest nonzero plan a firm keeps when demand would idle every
     /// line. Must be `>= 0`.
     ///
-    /// The default is [`FIRM_MIN_LINE_TARGET`].
+    /// A plan may be a fraction of a run. The default is [`FIRM_MIN_LINE_TARGET`].
     pub min_line_target: f64,
+    /// Iterations a newly founded firm runs on its first line. Must be `>= 0`.
+    ///
+    /// A founder's capital and a firm's dividend reserve are sized to this
+    /// many runs. A firm whose first good is short on the market keeps at
+    /// least this many, see [`crate::game::firm::Firm::planning`]. The
+    /// default is [`FIRM_FOUND_TARGET`].
+    pub found_target: f64,
+    /// Days of a firm's average sales it holds as stock that never counts as
+    /// hard in [`crate::game::market::Market::hard_offers`]. Must be `>= 0`.
+    ///
+    /// The hold is also capped by [`crate::game::firm::buffer_days`] at
+    /// `stock_keep_share`, so a good that rots fast holds less. The default
+    /// is [`FIRM_STOCK_BUFFER_DAYS`].
+    pub stock_buffer_days: f64,
+    /// Days of its average sales a line planned under one run a day makes in
+    /// each batch. Must be `>= 0`; 0 runs such a line as a fraction of a run
+    /// every day.
+    ///
+    /// [`crate::game::firm::Firm::plan_batches`] reads this. A line holds
+    /// its plan as a rate and runs it in whole runs: the rate adds to a tally
+    /// each day, and on the day the tally covers a run the line runs it,
+    /// buying its inputs in whole units. Other days it idles. A good that
+    /// rots runs a batch no longer than [`crate::game::firm::buffer_days`]
+    /// at `stock_keep_share` allows, and then makes a part of a run. The
+    /// default is [`FIRM_BATCH_DAYS`].
+    pub batch_days: f64,
     /// Days a firm spreads the output stock it still holds over when it
     /// plans against its sales. Must be `>= 1`. At 1 the whole stock comes
     /// off today's runs.
@@ -1165,8 +1362,16 @@ pub struct FirmConfig {
     /// Share of a founding pop's households that split off to own the new
     /// firm, at least one household. Must be above 0 and at most 1.
     ///
-    /// The default is [`FIRM_FOUND_SHARE`].
+    /// The default is [`FIRM_FOUND_SHARE`]. The actual number that leaves
+    /// is capped by [`Self::found_owner_households`].
     pub found_share: f64,
+    /// Households a new firm owner starts with. Must be at least 1.
+    ///
+    /// A founding pop still needs room to leave one household behind.
+    /// The actual split is the smaller of this and what
+    /// [`crate::playstate::split_households`] would take from
+    /// [`Self::found_share`]. The default is [`FIRM_FOUND_OWNER_HOUSEHOLDS`].
+    pub found_owner_households: f64,
     /// Days over which a new firm releases its starting capital to the
     /// coin the excess dividend pays from. It holds all of it on its first
     /// day and an even share less each day after, so none is held once the
@@ -1175,6 +1380,14 @@ pub struct FirmConfig {
     /// [`crate::game::market::Market::pay_owners`] reads the hold. The
     /// default is [`FIRM_FOUND_HOLD_DAYS`].
     pub found_hold_days: u32,
+    /// Days after its last firm dies that a pop holds the shares and may
+    /// found a new firm. When they pass with no live firm, the pop lets go of
+    /// the dead firms' shares and can merge into a matching pop. 0 lets go
+    /// at once.
+    ///
+    /// [`crate::playstate::PlayState`] reads this when it merges idle
+    /// owners. The default is [`FIRM_OWNER_GRACE_DAYS`].
+    pub owner_grace_days: u32,
     /// Most a line whose process needs only capital, such as land rented
     /// out, runs, as a share of what buyers sought of its good on the last
     /// market day. The firm holds back the rest of its capital, so a glut
@@ -1193,7 +1406,8 @@ impl Default for FirmConfig {
     /// [`OWNER_PROFIT_SHARE`] is 0.10, [`DIVIDEND_BUFFER_DAYS`] is 20,
     /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_STOCK_KEEP_SHARE`] is 0.9, [`FIRM_DEMAND_WINDOW_DAYS`] is
-    /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 1,
+    /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 0.05,
+    /// [`FIRM_FOUND_TARGET`] is 1, [`FIRM_STOCK_BUFFER_DAYS`] is 4, [`FIRM_BATCH_DAYS`] is 4,
     /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_GROWTH_WINDOW_DAYS`] is 7,
     /// [`FIRM_GROWTH_SELL_SHARE`] is 0.9, [`FIRM_GROWTH_RUNWAY_DAYS`] is 10,
@@ -1201,7 +1415,7 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_HOLD_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1215,6 +1429,9 @@ impl Default for FirmConfig {
             demand_window_days: FIRM_DEMAND_WINDOW_DAYS,
             demand_headroom: FIRM_DEMAND_HEADROOM,
             min_line_target: FIRM_MIN_LINE_TARGET,
+            found_target: FIRM_FOUND_TARGET,
+            stock_buffer_days: FIRM_STOCK_BUFFER_DAYS,
+            batch_days: FIRM_BATCH_DAYS,
             unsold_stock_days: FIRM_UNSOLD_STOCK_DAYS,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             growth_window_days: FIRM_GROWTH_WINDOW_DAYS,
@@ -1227,7 +1444,9 @@ impl Default for FirmConfig {
             found_min_margin: FIRM_FOUND_MIN_MARGIN,
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_share: FIRM_FOUND_SHARE,
+            found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
+            owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
         }
     }
@@ -1243,12 +1462,14 @@ impl FirmConfig {
     /// is not above 0 or is above 1,
     /// when `demand_window_days`, `unsold_stock_days` or
     /// `growth_window_days` is not finite or below 1, or when
-    /// `demand_headroom`, `min_line_target`, `wage_reserve_days`,
+    /// `demand_headroom`, `min_line_target`, `found_target`,
+    /// `stock_buffer_days`, `batch_days`, `wage_reserve_days`,
     /// `growth_runway_days`,
     /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
     /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_share` is not
-    /// above 0 and at most 1.
+    /// above 0 and at most 1, or when `found_owner_households` is not
+    /// finite or below 1.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1265,6 +1486,9 @@ impl FirmConfig {
         at_least(problems, "firm.demand_window_days", self.demand_window_days, 1.0);
         at_least(problems, "firm.demand_headroom", self.demand_headroom, 0.0);
         at_least(problems, "firm.min_line_target", self.min_line_target, 0.0);
+        at_least(problems, "firm.found_target", self.found_target, 0.0);
+        at_least(problems, "firm.stock_buffer_days", self.stock_buffer_days, 0.0);
+        at_least(problems, "firm.batch_days", self.batch_days, 0.0);
         at_least(problems, "firm.unsold_stock_days", self.unsold_stock_days, 1.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.growth_window_days", self.growth_window_days, 1.0);
@@ -1276,6 +1500,7 @@ impl FirmConfig {
         finite(problems, "firm.found_min_margin", self.found_min_margin);
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
+        at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
     }
 }
 
@@ -1426,6 +1651,50 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.market.unsold_fall = 0.0;
         cfg.validate().expect("no fall");
+    }
+
+    #[test]
+    fn the_soft_age_keys_must_be_in_range() {
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_age_ref_days = 0.0;
+        assert!(message(cfg).contains("market.soft_age_ref_days"));
+
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_age_min_scale = 0.0;
+        assert!(message(cfg).contains("market.soft_age_min_scale"));
+
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_age_max_scale = 0.1;
+        assert!(message(cfg).contains("market.soft_age_max_scale"));
+
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_age_sale_weight = 1.5;
+        assert!(message(cfg).contains("market.soft_age_sale_weight"));
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.stock_buffer_days = -1.0;
+        assert!(message(cfg).contains("firm.stock_buffer_days"));
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.found_target = -1.0;
+        assert!(message(cfg).contains("firm.found_target"));
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.batch_days = -1.0;
+        assert!(message(cfg).contains("firm.batch_days"));
+    }
+
+    #[test]
+    fn soft_fall_share_must_be_a_unit_share() {
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_fall_share = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("market.soft_fall_share"), "{msg}");
+        assert!(msg.contains("must be from 0 to 1"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_fall_share = 0.0;
+        cfg.validate().expect("no share");
     }
 
     #[test]

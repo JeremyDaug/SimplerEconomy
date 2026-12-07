@@ -6,7 +6,7 @@ use rand::seq::SliceRandom;
 use rand::RngCore;
 
 use crate::game::actor::Actor;
-use crate::game::firm::{Firm, FirmBudget};
+use crate::game::firm::{buffer_days, Firm, FirmBudget};
 use crate::game::good::TIME;
 use crate::game::pop::{buy_from_offers, grid_down, Pop, SellOffer, ShopBook};
 use crate::game::process::InputType;
@@ -104,6 +104,18 @@ pub struct PopRemoval {
 }
 
 /// The market. Member ids point at actors. Goods hold the day's ledger.
+/// One action between actors, recorded for the visualizer.
+#[derive(Debug, Clone)]
+pub enum SimEvent {
+    Trade { buyer: usize, buyer_firm: bool, seller: usize, seller_firm: bool, good: usize, money: f64 },
+    Dividend { firm: usize, pop: usize, amount: f64 },
+    Migration { from: usize, to: usize, households: f64 },
+    Split { parent: usize, child: usize },
+    FoundFirm { pop: usize, firm: usize },
+    DiePop { id: usize },
+    DieFirm { id: usize },
+}
+
 #[derive(Debug, Clone)]
 pub struct Market {
     /// Unique id.
@@ -131,12 +143,22 @@ pub struct Market {
     pop_removals: Vec<PopRemoval>,
     /// Rights in special goods. Empty means none are issued.
     ownership: Vec<OwnershipRight>,
+    /// Actions this day, for the visualizer. Cleared by the reader.
+    pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
     /// Labor splits here, oldest first.
     pub labor_splits: Vec<LaborSplit>,
     /// Dying crafts dropped here, oldest first.
     pub craft_drops: Vec<CraftDrop>,
+    /// Turn each pop lost its last live firm, by pop id. A pop with a live
+    /// firm has no row. [`crate::playstate::PlayState`] keeps it.
+    pub idle_owners: HashMap<usize, u64>,
+    /// Days each seller's offer of a good has been left with units unsold,
+    /// by seller and good. A partial sale adds less than a day, see
+    /// [`Self::age_soft_offers`]. A sell-out or a day without the offer drops
+    /// the row. [`Self::hard_offers`] reads it.
+    pub soft_days: HashMap<(Actor, usize), f64>,
 }
 
 /// A special good whose holders this market records.
@@ -168,12 +190,40 @@ pub struct MarketGood {
     // Market Records
     /// Units offered in trade today.
     pub offered: f64,
+    /// Units of `offered` posted by pops.
+    pub pop_offered: f64,
+    /// Units of `offered` posted by firms.
+    pub firm_offered: f64,
     /// Units sought today.
     pub sought: f64,
+    /// Units of `sought` bid by pops.
+    pub pop_sought: f64,
+    /// Units of `sought` bid by firms.
+    pub firm_sought: f64,
+    /// Units bought by pops today.
+    pub pop_bought: f64,
+    /// Units bought by firms today.
+    pub firm_bought: f64,
+    /// Units sold by pops today.
+    pub pop_sold: f64,
+    /// Units sold by firms today.
+    pub firm_sold: f64,
     /// Units made today.
     pub production: f64,
-    /// Units consumed today, both processes and desires.
+    /// Units of `production` made by pops.
+    pub pop_production: f64,
+    /// Units of `production` made by firms.
+    pub firm_production: f64,
+    /// Units consumed today, both processes and desires, plus decay and use.
     pub consumption: f64,
+    /// Units of `consumption` from pops.
+    pub pop_consumption: f64,
+    /// Units of `consumption` from firms.
+    pub firm_consumption: f64,
+    /// Units lost to rot by pops.
+    pub pop_decayed: f64,
+    /// Units lost to rot by firms.
+    pub firm_decayed: f64,
     /// Units that survived from yesterday.
     pub stock: f64,
     /// Units of this good exchanged today.
@@ -206,6 +256,26 @@ pub struct MarketGood {
     /// `market.unmet_window_days` toward the day's unmet demand, so one
     /// busy day doesn't stand for a lasting want.
     pub unmet: f64,
+    /// Smoothed fractional price change a day.
+    ///
+    /// [`Market::move_prices`] steps it one part in
+    /// `market.unmet_window_days` toward today's change. Positive is a
+    /// rising price, negative a falling one.
+    pub price_trend: f64,
+    /// Smoothed recent value of the good, in the principal currency. 0
+    /// until a value is written.
+    ///
+    /// [`Market::move_prices`] steps it one part in
+    /// `market.price_memory_days` toward each value it writes, and the first
+    /// value sets it. [`Market::reference_price`] reads it.
+    pub recent_price: f64,
+    /// Units of today's offers the sellers did not need to sell.
+    ///
+    /// The rest of [`Self::offered`] is hard, see [`Market::hard_offers`].
+    /// [`Market::move_prices`] lets a price fall only while what was sought
+    /// is under the hard units plus `market.soft_fall_share` of these soft
+    /// units. 0 counts every offered unit as hard.
+    pub soft_offered: f64,
 }
 
 impl Market {
@@ -228,9 +298,12 @@ impl Market {
             currencies: Vec::new(),
             pop_removals: Vec::new(),
             ownership: Vec::new(),
+            events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             foundings: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),
+            idle_owners: HashMap::new(),
+            soft_days: HashMap::new(),
         }
     }
 
@@ -311,6 +384,19 @@ impl Market {
             .any(|row| row.subject == subject && row.fraction > 0.0)
     }
 
+    /// # Release Ownership
+    ///
+    /// Drops every share pop `pop` holds in the firms in `firms`.
+    ///
+    /// A share in any other subject stays. The firms' shares are no longer
+    /// on issue. A pop with none of them changes nothing.
+    pub fn release_ownership(&mut self, pop: usize, firms: &[usize]) {
+        self.ownership.retain(|row| {
+            let OwnershipSubject::Firm(id) = row.subject;
+            !(row.holder == Actor::Pop(pop) && firms.contains(&id))
+        });
+    }
+
     /// # Holds Shares
     ///
     /// Whether pop `pop` owns part of any firm on this market.
@@ -349,6 +435,22 @@ impl Market {
             .find(|row| row.subject == subject && row.holder == holder)
             .map(|row| row.fraction)
             .unwrap_or(0.0)
+    }
+
+    /// # Owners Of
+    ///
+    /// The pops holding a fraction of `subject`, largest share first.
+    pub fn owners_of(&self, subject: OwnershipSubject) -> Vec<usize> {
+        let mut holders: Vec<(usize, f64)> = self
+            .ownership
+            .iter()
+            .filter_map(|row| match row.holder {
+                Actor::Pop(pop) if row.subject == subject && row.fraction > 0.0 => Some((pop, row.fraction)),
+                _ => None,
+            })
+            .collect();
+        holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        holders.into_iter().map(|(pop, _)| pop).collect()
     }
 
     /// # Issued Ownership
@@ -478,6 +580,22 @@ impl Market {
         self.stored_amv(good).unwrap_or(self.time_price)
     }
 
+    /// # Reference Price
+    ///
+    /// The value to budget a good's purchases at.
+    ///
+    /// The higher of [`Self::price`] and the good's
+    /// [`MarketGood::recent_price`], so a price that is falling does not
+    /// shrink a budget at once. The principal currency, time, and a good with
+    /// no recent price read [`Self::price`]. Returns that value.
+    pub fn reference_price(&self, good: usize) -> f64 {
+        let price = self.price(good);
+        if self.principal() == Some(good) || good == TIME {
+            return price;
+        }
+        self.goods.get(&good).map_or(price, |row| price.max(row.recent_price))
+    }
+
     /// # Principal
     ///
     /// The currency every price on this market is counted in.
@@ -543,8 +661,12 @@ impl Market {
     /// [`Self::price`] and keeps back `dividend_buffer_days` of its running
     /// cost a day. That cost is the larger of [`Firm::day_cost`] and its
     /// planned runs, [`Firm::planned_input_cost`] with the first line at
-    /// least `min_line_target`, plus the holders' wages before the cap, so
-    /// a new or idle firm keeps what it needs to run. A firm without
+    /// least `found_target`, plus the holders' wages before the cap, so
+    /// a new or idle firm keeps what it needs to run. It keeps back at
+    /// least [`Firm::input_reserve`] too, `dividend_buffer_days` days of the
+    /// inputs its runs spend, priced at [`Self::reference_price`] with its
+    /// stock counted, plus the wages, so a price that falls does not
+    /// shrink what it holds for inputs at once. A firm without
     /// [`Firm::starting_capital`] first sets it to its tender, valued the
     /// same way, and [`Firm::held_days`] to `found_hold_days`. It also
     /// keeps back that capital times [`Firm::held_days`] over
@@ -569,7 +691,7 @@ impl Market {
         let buffer_days = factuals.config.firm.dividend_buffer_days;
         let excess_share = factuals.config.firm.dividend_excess_share;
         let cost_days = factuals.config.firm.dividend_cost_days as usize;
-        let min_line = factuals.config.firm.min_line_target;
+        let min_line = factuals.config.firm.found_target;
         let hold_days = factuals.config.firm.found_hold_days;
         let mut paid = HashMap::new();
         for pop in pops.iter_mut() {
@@ -635,6 +757,9 @@ impl Market {
                 );
                 firms[firm_at].budget.wage += wage;
                 pops[pop_at].records.owner_pay += wage;
+                if wage > 0.0 {
+                    self.events.lock().unwrap().push(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
+                }
                 let dividend = pay_tender(
                     &mut firms[firm_at],
                     &mut pops[pop_at],
@@ -646,8 +771,16 @@ impl Market {
                 pops[pop_at].records.owner_pay += dividend;
             }
             // Coin above the buffer goes out after the wage and profit dividend.
+            // The buffer cost rises at once and falls a tenth of the way, so a cut in
+            // iterations does not empty the purse the same day.
             let planned = firms[firm_at].planned_input_cost(factuals, self, min_line) + full_wage;
             let day_cost = firms[firm_at].day_cost().unwrap_or(0.0).max(planned);
+            let buffer_cost = lag_buffer(firms[firm_at].buffer_cost, day_cost);
+            firms[firm_at].buffer_cost = buffer_cost;
+            // The same days are also held in inputs: the coin to buy what the
+            // firm's runs spend and it does not hold, at the higher of today's
+            // price and its recent price, plus the wage.
+            let input_reserve = firms[firm_at].input_reserve(factuals, self, min_line, buffer_days) + buffer_days * full_wage;
             let purse = tender_value(&firms[firm_at], &tender);
             // Starting capital is released an even share a day over the hold.
             let held = if hold_days > 0 {
@@ -657,7 +790,9 @@ impl Market {
                 0.0
             };
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
-            let excess = (purse - held - buffer_days * day_cost).max(0.0) * excess_share;
+            let reserve = (buffer_days * buffer_cost).max(input_reserve);
+            firms[firm_at].reserve_target = reserve + held;
+            let excess = (purse - held - reserve).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }
@@ -675,6 +810,12 @@ impl Market {
                 firms[firm_at].budget.dividend += dividend;
                 pops[pop_at].records.owner_pay += dividend;
             }
+        }
+        for pop in pops.iter_mut() {
+            let hours = pop.time_grant(factuals).max(1.0);
+            let today = pop.records.owner_pay / hours;
+            let rate = pop.records.leisure_rate;
+            pop.records.leisure_rate = if rate <= 0.0 { today } else { rate + (today - rate) / 5.0 };
         }
         paid
     }
@@ -763,8 +904,24 @@ impl Market {
             firm.clear_sold();
             offers.extend(firm.post_sale_offers(factuals));
         }
+        // An auctioned good never reaches the open market.
+        offers.retain(|offer| !factuals.is_auctioned(offer.good));
         // The book is the offers as posted. Later takes reduce what is left.
         let offered = posted_offers(&offers);
+        // Each seller's need splits its offers into hard and soft.
+        let hard = self.hard_offers(factuals, pops, firms, &offers);
+        let mut soft_offered: HashMap<usize, f64> = HashMap::new();
+        let mut posted: HashMap<(Actor, usize), f64> = HashMap::new();
+        for (offer, hard) in offers.iter().zip(&hard) {
+            *soft_offered.entry(offer.good).or_insert(0.0) += (offer.amount - hard).max(0.0);
+            *posted.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount;
+        }
+        let mut pop_offered: HashMap<usize, f64> = HashMap::new();
+        let mut firm_offered: HashMap<usize, f64> = HashMap::new();
+        for offer in &offers {
+            let side = if offer.seller.is_firm() { &mut firm_offered } else { &mut pop_offered };
+            *side.entry(offer.good).or_insert(0.0) += offer.amount;
+        }
         // Firms shop in an order drawn from the day's rng, so no id goes first every day.
         let mut book = ShopBook::default();
         for (good, units) in owner_paid {
@@ -780,7 +937,185 @@ impl Market {
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Write the offers, the bids, and the completed exchanges.
-        self.consolidate(&offered, &book, factuals.config.market.unmet_window_days);
+        self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
+        for (good, row) in self.goods.iter_mut() {
+            row.soft_offered = soft_offered.get(good).copied().unwrap_or(0.0).min(row.offered);
+        }
+        self.age_soft_offers(factuals, &posted, &offers);
+    }
+
+    /// # Hard Offers
+    ///
+    /// The units of each offer in `offers` its seller needs to sell today.
+    ///
+    /// A seller's need is coin. A firm needs the cost of its next planned
+    /// runs, [`Firm::planned_input_cost`] with the first line at least
+    /// `firm.min_line_target`, less the tender it holds. A pop needs one
+    /// day of its basic desires,
+    /// [`Pop::day_savings`], less the tender it holds. A dead firm needs
+    /// nothing. That coin over the value of what the seller holds of the
+    /// goods it offers at [`Self::price`], at most 1, is the share of each
+    /// offer that is hard. A pop holds what it posts. A firm holds its whole
+    /// unreserved stock of each good, posted and held back, so a falling
+    /// price does not turn every posted unit hard while the firm still has
+    /// stock to cover its need. A good's `decay_rate` is the share that
+    /// would rot by night, and that is hard too. What is left is soft. For
+    /// each day in [`Self::soft_days`] one part in the aging period, see
+    /// [`Self::soft_age_period`], of the soft units also counts as hard.
+    /// Of a firm's stock, `firm.stock_buffer_days` of its average sales, held
+    /// to the days the good keeps, see [`crate::game::firm::buffer_days`],
+    /// is never hard: the offer's hard units are held to the rest of the
+    /// stock's share of the offer. `factuals` supplies the goods and config,
+    /// `pops` and `firms` the sellers. A seller missing from both needs
+    /// nothing. Returns the hard units, one per offer, each at most its
+    /// amount.
+    pub fn hard_offers(
+        &self, factuals: &Factuals, pops: &[Pop], firms: &[Firm], offers: &[SellOffer],
+    ) -> Vec<f64> {
+        let firm_config = &factuals.config.firm;
+        // The units a seller holds of an offered good: a firm's whole open stock, a pop's posting.
+        let held = |offer: &SellOffer| -> f64 {
+            let posted = offer.amount.max(0.0);
+            match offer.seller {
+                Actor::Firm(id) => firms
+                    .iter()
+                    .find(|firm| firm.id == id)
+                    .and_then(|firm| firm.property.get(&offer.good))
+                    .map_or(posted, |row| row.available().max(posted)),
+                _ => posted,
+            }
+        };
+        let mut value: HashMap<Actor, f64> = HashMap::new();
+        for offer in offers {
+            *value.entry(offer.seller).or_insert(0.0) += held(offer) * self.price(offer.good);
+        }
+        let need: HashMap<Actor, f64> = value
+            .keys()
+            .map(|&seller| (seller, self.seller_need(factuals, pops, firms, seller)))
+            .collect();
+        offers
+            .iter()
+            .map(|offer| {
+                let amount = offer.amount.max(0.0);
+                let stock = held(offer);
+                let worth = value.get(&offer.seller).copied().unwrap_or(0.0);
+                let share = if worth > 0.0 {
+                    (need.get(&offer.seller).copied().unwrap_or(0.0) / worth).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let rot = factuals.get_good(offer.good).map_or(0.0, |good| good.decay_rate.clamp(0.0, 1.0));
+                // A firm's average sales set the stock it keeps off the hard side.
+                let sold_avg = match offer.seller {
+                    Actor::Firm(id) => firms
+                        .iter()
+                        .find(|firm| firm.id == id)
+                        .and_then(|firm| firm.property.get(&offer.good))
+                        .and_then(|row| row.sold_avg),
+                    _ => None,
+                };
+                let keep_days = buffer_days(rot, firm_config.stock_keep_share, firm_config.stock_buffer_days);
+                let buffer = sold_avg.map_or(0.0, |avg| (avg * keep_days).min(stock));
+                let open_share = if stock > 0.0 { ((stock - buffer) / stock).clamp(0.0, 1.0) } else { 1.0 };
+                let open = amount * open_share;
+                let base = (amount * (1.0 - (1.0 - share) * (1.0 - rot))).min(open);
+                let days = self.soft_days.get(&(offer.seller, offer.good)).copied().unwrap_or(0.0);
+                let period = self.soft_age_period(factuals, rot, stock, sold_avg);
+                let aged = (open - base).max(0.0) * (days / period).min(1.0);
+                (base + aged).min(amount)
+            })
+            .collect()
+    }
+
+    /// # Soft Age Period
+    ///
+    /// Days unsold soft stock of a good takes to count fully as hard.
+    ///
+    /// `rot` is the good's `decay_rate`, `stock` the seller's units of it,
+    /// and `sold_avg` the seller's average daily sales of it, or `None` when
+    /// it has no record. The seller's hold is the smaller of the good's shelf
+    /// life, one over `rot`, and its days of cover, `stock` over `sold_avg`.
+    /// A good that does not rot or has no sales to cover has no limit on that
+    /// side. The period is `market.soft_age_days` times the hold over
+    /// `market.soft_age_ref_days`, kept from `market.soft_age_min_scale` to
+    /// `market.soft_age_max_scale`. Returns those days, at least 1.
+    pub(crate) fn soft_age_period(
+        &self, factuals: &Factuals, rot: f64, stock: f64, sold_avg: Option<f64>,
+    ) -> f64 {
+        let config = &factuals.config.market;
+        let shelf = if rot > 0.0 { 1.0 / rot } else { f64::INFINITY };
+        let cover = match sold_avg {
+            Some(avg) if avg > 1e-9 => stock / avg,
+            _ => f64::INFINITY,
+        };
+        let hold = shelf.min(cover);
+        let scale = (hold / config.soft_age_ref_days.max(1e-9))
+            .clamp(config.soft_age_min_scale, config.soft_age_max_scale.max(config.soft_age_min_scale));
+        (config.soft_age_days * scale).max(1.0)
+    }
+
+    /// # Seller Need
+    ///
+    /// The coin `seller` needs from today's sales, see [`Self::hard_offers`].
+    ///
+    /// Returns that coin, at least 0.
+    fn seller_need(&self, factuals: &Factuals, pops: &[Pop], firms: &[Firm], seller: Actor) -> f64 {
+        let tender = |held: &dyn Fn(usize) -> f64| -> f64 {
+            self.currencies.iter().map(|&good| held(good) * self.price(good)).sum()
+        };
+        match seller {
+            Actor::Firm(id) => {
+                let Some(firm) = firms.iter().find(|firm| firm.id == id) else {
+                    return 0.0;
+                };
+                if firm.is_dead() {
+                    return 0.0;
+                }
+                let floor = factuals.config.firm.min_line_target;
+                let runs = firm.planned_input_cost(factuals, self, floor);
+                let purse = tender(&|good| firm.property.get(&good).map_or(0.0, |row| row.quantity));
+                (runs - purse).max(0.0)
+            }
+            Actor::Pop(id) => {
+                let Some(pop) = pops.iter().find(|pop| pop.id == id) else {
+                    return 0.0;
+                };
+                let purse = tender(&|good| pop.property.get(&good).map_or(0.0, |row| row.quantity));
+                (pop.day_savings(self) - purse).max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// # Age Soft Offers
+    ///
+    /// Counts the days each offer has been left with units unsold.
+    ///
+    /// `posted` is the units each seller posted of each good this morning,
+    /// and `left` the offers after the day's takes, `factuals` supplies
+    /// `market.soft_age_sale_weight`. A posted offer with units left adds
+    /// one day to its row in [`Self::soft_days`], less the share of its
+    /// posted units that sold times that weight, so a partial sale slows
+    /// the count. One that sold out, and any row not posted today, is
+    /// dropped.
+    fn age_soft_offers(
+        &mut self, factuals: &Factuals, posted: &HashMap<(Actor, usize), f64>, left: &[SellOffer],
+    ) {
+        let weight = factuals.config.market.soft_age_sale_weight;
+        let mut unsold: HashMap<(Actor, usize), f64> = HashMap::new();
+        for offer in left {
+            *unsold.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount.max(0.0);
+        }
+        let mut next = HashMap::new();
+        for (&key, &units) in posted {
+            let rest = unsold.get(&key).copied().unwrap_or(0.0);
+            if units > 0.0 && rest > 1e-9 {
+                let sold_share = (1.0 - rest / units).clamp(0.0, 1.0);
+                let day = 1.0 - weight * sold_share;
+                next.insert(key, self.soft_days.get(&key).copied().unwrap_or(0.0) + day);
+            }
+        }
+        self.soft_days = next;
     }
 
     /// # Consolidate
@@ -798,10 +1133,21 @@ impl Market {
     /// good's short days return to 0. Each good's average unmet demand
     /// moves one part in `window` toward what was sought less what traded,
     /// at least 0.
-    fn consolidate(&mut self, offered: &HashMap<usize, f64>, book: &ShopBook, window: f64) {
+    fn consolidate(
+        &mut self, offered: &HashMap<usize, f64>, pop_offered: &HashMap<usize, f64>,
+        firm_offered: &HashMap<usize, f64>, book: &ShopBook, window: f64,
+    ) {
         for row in self.goods.values_mut() {
             row.offered = 0.0;
+            row.pop_offered = 0.0;
+            row.firm_offered = 0.0;
             row.sought = 0.0;
+            row.pop_sought = 0.0;
+            row.firm_sought = 0.0;
+            row.pop_bought = 0.0;
+            row.firm_bought = 0.0;
+            row.pop_sold = 0.0;
+            row.firm_sold = 0.0;
             row.volume = 0.0;
             row.paid = 0.0;
         }
@@ -810,9 +1156,49 @@ impl Market {
                 self.goods.entry(good).or_default().offered = amount;
             }
         }
+        for (&good, &amount) in pop_offered {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_offered = amount;
+            }
+        }
+        for (&good, &amount) in firm_offered {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_offered = amount;
+            }
+        }
         for (&good, &amount) in &book.sought {
             if amount > 0.0 {
                 self.goods.entry(good).or_default().sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_sought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_sought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_bought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_bought = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_bought {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_bought = amount;
+            }
+        }
+        for (&good, &amount) in &book.pop_sold {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().pop_sold = amount;
+            }
+        }
+        for (&good, &amount) in &book.firm_sold {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().firm_sold = amount;
             }
         }
         for (&good, &amount) in &book.volume {
@@ -862,7 +1248,13 @@ impl Market {
     ) {
         for row in self.goods.values_mut() {
             row.production = 0.0;
+            row.pop_production = 0.0;
+            row.firm_production = 0.0;
             row.consumption = 0.0;
+            row.pop_consumption = 0.0;
+            row.firm_consumption = 0.0;
+            row.pop_decayed = 0.0;
+            row.firm_decayed = 0.0;
             row.decayed = 0.0;
             row.subsisted = 0.0;
             row.eaten = 0.0;
@@ -881,9 +1273,15 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
+                // Decay stays on `decayed`. The ledger destroys `consumption`
+                // and `decayed` separately, so lost units must not be in both.
+                let used = row.consumed + row.spent;
                 market_row.production += row.produced;
-                market_row.consumption += row.consumed + row.spent;
+                market_row.pop_production += row.produced;
+                market_row.consumption += used;
+                market_row.pop_consumption += used;
                 market_row.decayed += row.lost;
+                market_row.pop_decayed += row.lost;
                 market_row.subsisted += row.subsisted;
                 market_row.eaten += row.consumed;
             }
@@ -898,9 +1296,13 @@ impl Market {
                 debug_assert!(row.spent.is_finite() && row.spent >= 0.0);
                 debug_assert!(row.lost.is_finite() && row.lost >= 0.0);
                 let market_row = self.goods.entry(good_id).or_default();
+                let used = row.consumed + row.spent;
                 market_row.production += row.produced;
-                market_row.consumption += row.consumed + row.spent;
+                market_row.firm_production += row.produced;
+                market_row.consumption += used;
+                market_row.firm_consumption += used;
                 market_row.decayed += row.lost;
+                market_row.firm_decayed += row.lost;
             }
         }
         self.move_prices(factuals);
@@ -916,12 +1318,19 @@ impl Market {
     /// what was sought, up to `market.cap_lift_max`. On any other day it
     /// falls `market.cap_lift_fall`, down to 0. A good with volume above 0,
     /// or with a stored value and more sought than offered, is priced by
-    /// [`traded_price`], and a rise stops at its cost, see [`capped_rise`],
-    /// with `market.cost_margin` plus the good's lift as the margin. A good with a stored value, volume 0 and more
-    /// offered than sought is priced by [`unsold_price`]. Any other good with
-    /// a stored value keeps its morning value. A good with volume 0,
+    /// [`banded_price`], so a price rises only when more is sought than
+    /// all that was offered and falls only when less is sought than the
+    /// hard offers plus `market.soft_fall_share` of the soft part, see
+    /// [`MarketGood::soft_offered`]. A rise
+    /// stops at its cost, see [`capped_rise`], only while nothing has sold.
+    /// A good that traded is free of that cap. A good with a stored value,
+    /// volume 0 and sought under that same floor is priced by
+    /// [`unsold_price`] against the floor. Any other good with a stored
+    /// value keeps its morning value. A good with volume 0,
     /// posted supply or demand and no value opens at [`opening_price`]. The
-    /// principal currency is not moved. A value this pass writes is at least
+    /// principal currency is not moved, and neither is an auctioned good,
+    /// which keeps whatever value it has, [`Self::price`] reads one unit of
+    /// time when it has none. A value this pass writes is at least
     /// [`MIN_PRICE`]. Every value is read before any is written, so one
     /// good's new value does not feed the next.
     fn move_prices(&mut self, factuals: &Factuals) {
@@ -929,6 +1338,7 @@ impl Market {
         let cap = factuals.config.market.price_cap;
         let margin = factuals.config.market.cost_margin;
         let fall = factuals.config.market.unsold_fall;
+        let soft_fall_share = factuals.config.market.soft_fall_share;
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let step = factuals.config.market.cap_lift_step;
@@ -944,7 +1354,7 @@ impl Market {
         }
         let mut priced = Vec::new();
         for good in self.goods_to_price() {
-            if self.principal() == Some(good) {
+            if self.principal() == Some(good) || factuals.is_auctioned(good) {
                 continue;
             }
             let Some(row) = self.goods.get(&good) else {
@@ -959,23 +1369,47 @@ impl Market {
                 row.is_active().then(|| opening_price(cost, self.time_price, margin))
             } else {
                 let morning = self.price(good);
+                let hard = (row.offered - row.soft_offered).max(0.0);
+                let floor = hard + soft_fall_share * (row.offered - hard).max(0.0);
                 let next = if row.volume > 0.0 || row.sought > row.offered {
-                    traded_price(morning, row.sought, row.offered, gain, cap)
-                } else if row.offered > row.sought {
-                    unsold_price(morning, row.sought, row.offered, fall)
+                    banded_price(morning, row.sought, row.offered, hard, gain, cap, soft_fall_share)
+                } else if row.sought < floor {
+                    unsold_price(morning, row.sought, floor, fall)
                 } else {
                     morning
                 };
-                Some(capped_rise(morning, next, cost, margin + row.cap_lift))
+                // The cost cap only holds a price that is not trading. Once
+                // something sold, the traded step is free to go where the
+                // ledger says, including below cost. It may be safe to drop
+                // the cap entirely once trade is in.
+                if row.volume > 0.0 {
+                    Some(next)
+                } else {
+                    Some(capped_rise(morning, next, cost, margin + row.cap_lift))
+                }
             };
             if let Some(amv) = next {
                 priced.push((good, amv));
             }
         }
+        let window = factuals.config.market.unmet_window_days.max(1.0);
+        let memory = factuals.config.market.price_memory_days.max(1.0);
         for (good, amv) in priced {
+            let morning = self.price(good);
+            let change = if morning > 1e-12 { (amv - morning) / morning } else { 0.0 };
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.price_trend += (change - row.price_trend) / window;
+            }
             let amv = amv.max(MIN_PRICE);
             debug_assert!(amv.is_finite() && amv >= MIN_PRICE);
             self.amv.insert(good, amv);
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.recent_price = if row.recent_price > 0.0 {
+                    row.recent_price + (amv - row.recent_price) / memory
+                } else {
+                    amv
+                };
+            }
         }
     }
 
@@ -1012,8 +1446,10 @@ impl Market {
     /// optional and not factors, at [`Self::price`], divided by how much
     /// of `good` one iteration makes.
     /// Other outputs are not credited. A method with no such cost is left
-    /// out. Returns that cost, or `None` when every method is free or none
-    /// make the good.
+    /// out. An auctioned input is never priced on the open market, so it
+    /// reads [`Self::price`] as one unit of time, [`Self::time_price`], and
+    /// its cost stays fixed. Returns that cost, or `None` when every method
+    /// is free or none make the good.
     fn dearest_unit_cost(&self, factuals: &Factuals, good: usize) -> Option<f64> {
         let mut dearest = None;
         for process in factuals.each_process() {
@@ -1176,6 +1612,22 @@ fn firm_profit(firm: &Firm) -> f64 {
 /// leave the firm, are added to the pop, and are added to `paid` by good.
 /// The unpaid part of `bill` is not carried past this call. Returns the
 /// abstract value that left.
+
+/// # Lag Buffer
+///
+/// The excess buffer's cost, stepped toward `current`.
+///
+/// A rise is taken in full, so dearer inputs raise the reserve at once. A
+/// fall closes a tenth of the gap, so a cut in iterations barely releases
+/// the reserve. Returns that cost.
+fn lag_buffer(buffer: f64, current: f64) -> f64 {
+    if current >= buffer {
+        current
+    } else {
+        buffer - 0.1 * (buffer - current)
+    }
+}
+
 fn pay_tender(
     firm: &mut Firm, pop: &mut Pop, tender: &[(usize, f64)], bill: f64,
     paid_units: &mut HashMap<usize, f64>,
@@ -1329,6 +1781,33 @@ fn capped_rise(morning: f64, next: f64, cost: Option<f64>, margin: f64) -> f64 {
     next.min((cost * (1.0 + margin)).max(morning))
 }
 
+/// # Banded Price
+///
+/// The next abstract value of a good whose offers split into hard and soft.
+///
+/// `price` is the value before this step. `sought` is what buyers bid,
+/// `offered` every unit posted, and `hard` the posted units the sellers
+/// needed to sell, at most `offered`. `soft_fall_share` is
+/// `market.soft_fall_share`. More sought than offered rises by
+/// [`traded_price`] against `offered`. Less sought than the hard units
+/// plus that share of the soft units, `(offered - hard)`, falls by
+/// [`traded_price`] against that floor. Anything between holds. Returns
+/// that value.
+fn banded_price(
+    price: f64, sought: f64, offered: f64, hard: f64, gain: f64, cap: f64, soft_fall_share: f64,
+) -> f64 {
+    debug_assert!(hard.is_finite() && hard >= 0.0 && hard <= offered + 1e-9);
+    debug_assert!(soft_fall_share.is_finite() && (0.0..=1.0).contains(&soft_fall_share));
+    let floor = hard + soft_fall_share * (offered - hard).max(0.0);
+    if sought > offered {
+        traded_price(price, sought, offered, gain, cap)
+    } else if sought < floor {
+        traded_price(price, sought, floor, gain, cap)
+    } else {
+        price
+    }
+}
+
 /// # Traded Price
 ///
 /// The next abstract value of a good that traded.
@@ -1380,14 +1859,28 @@ impl Default for MarketGood {
     fn default() -> Self {
         Self {
             salability: MarketConfig::default().salability_default,
-            production: 0.0,
-            consumption: 0.0,
             stock: 0.0,
             decayed: 0.0,
             volume: 0.0,
             availability: 0.0,
             offered: 0.0,
+            pop_offered: 0.0,
+            firm_offered: 0.0,
             sought: 0.0,
+            pop_sought: 0.0,
+            firm_sought: 0.0,
+            pop_bought: 0.0,
+            firm_bought: 0.0,
+            pop_sold: 0.0,
+            firm_sold: 0.0,
+            production: 0.0,
+            pop_production: 0.0,
+            firm_production: 0.0,
+            consumption: 0.0,
+            pop_consumption: 0.0,
+            firm_consumption: 0.0,
+            pop_decayed: 0.0,
+            firm_decayed: 0.0,
             paid: 0.0,
             subsisted: 0.0,
             eaten: 0.0,
@@ -1395,6 +1888,9 @@ impl Default for MarketGood {
             trade_days: 0,
             cap_lift: 0.0,
             unmet: 0.0,
+            price_trend: 0.0,
+            recent_price: 0.0,
+            soft_offered: 0.0,
         }
     }
 }
@@ -1559,6 +2055,7 @@ mod orders_should {
 
     fn bread_desire(amount: f64) -> Desire {
         Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -1632,10 +2129,10 @@ mod orders_should {
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 10.0);
         book.volume.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &book, 4.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0);
         near(market.goods[&GRAIN].unmet, 2.0);
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &book, 4.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0);
         near(market.goods[&GRAIN].unmet, 1.5);
     }
 
@@ -1645,12 +2142,12 @@ mod orders_should {
         let offered = HashMap::from([(GRAIN, 2.0)]);
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 5.0);
-        market.consolidate(&offered, &book, 1.0);
-        market.consolidate(&offered, &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
         assert_eq!(market.goods[&GRAIN].short_days, 2);
         // Sought equal to offered is not short.
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
         assert_eq!(market.goods[&GRAIN].short_days, 0);
     }
 
@@ -1664,7 +2161,7 @@ mod orders_should {
         let mut book = ShopBook::default();
         book.volume.insert(GRAIN, 12.0);
         book.raised.insert(GRAIN, 6.0);
-        market.consolidate(&offered, &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
         near(market.goods[&GRAIN].offered, 10.0);
         near(market.goods[&GRAIN].volume, 12.0);
         near(market.goods[&GRAIN].salability, (0.5 + 12.0 / 16.0) / 2.0);
@@ -1730,6 +2227,45 @@ mod orders_should {
         near(firms[0].property[&OUTPUT].quantity, 8.0);
         near(firms[0].property[&OUTPUT].produced, 8.0);
         near(firms[0].property[&OUTPUT].fresh, 8.0);
+    }
+
+    #[test]
+    fn a_firm_bids_only_what_its_coins_pay_for() {
+        // The firm asks for two runs and the pad, three of the input at one
+        // grain each, but holds one grain. Its bid is the one it can pay.
+        const INPUT: usize = 4;
+        const OUTPUT: usize = 5;
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(GRAIN, plain(GRAIN));
+        factuals.goods.insert(INPUT, plain(INPUT));
+        factuals.goods.insert(OUTPUT, plain(OUTPUT));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(INPUT, 1.0, true, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(OUTPUT, 4.0, true)),
+        );
+        let mut market = Market::new(1);
+        market.currencies.push(GRAIN);
+        let mut seller = Pop::new(2);
+        seller.property.insert(INPUT, PopPRow::new(5.0));
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(1.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(2.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        let mut pops = [seller];
+        let mut firms = [firm];
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        near(market.goods[&INPUT].sought, 1.0);
+        near(market.goods[&INPUT].volume, 1.0);
+        near(firms[0].property[&INPUT].quantity, 1.0);
+        assert_eq!(market.goods[&INPUT].short_days, 0);
     }
 
     /// # Haul Market
@@ -2004,7 +2540,7 @@ mod record_keeping_should {
         near(good.subsisted, 3.0);
         near(good.eaten, 1.0);
         // Offered six, sought none. The morning value of 1 falls by the capped step.
-        near(market.stored_amv(1).unwrap(), 0.98);
+        near(market.stored_amv(1).unwrap(), 0.95);
         assert!(market.stored_amv(2).is_none());
     }
 }
@@ -2051,12 +2587,12 @@ mod move_prices_should {
         market.move_prices(&Factuals::new());
 
         // The whole clamped step lands on the one value.
-        near(market.stored_amv(5).unwrap(), 0.51);
-        near(market.price(5), 0.51);
+        near(market.stored_amv(5).unwrap(), 0.525);
+        near(market.price(5), 0.525);
         market.set_amv(1, 2.0);
         near(market.price(1), 2.0);
-        near(market.price(5), 0.51);
-        near(market.stored_amv(5).unwrap(), 0.51);
+        near(market.price(5), 0.525);
+        near(market.stored_amv(5).unwrap(), 0.525);
 
         let mut fresh = Market::new(2);
         fresh.goods.insert(
@@ -2070,7 +2606,7 @@ mod move_prices_should {
         );
         fresh.move_prices(&Factuals::new());
         // A missing value starts at 1 and takes the whole step.
-        near(fresh.stored_amv(6).unwrap(), 1.02);
+        near(fresh.stored_amv(6).unwrap(), 1.05);
         near(market.goods[&5].stock, 3.0);
         near(market.goods[&5].offered, 4.0);
     }
@@ -2092,6 +2628,66 @@ mod move_prices_should {
         factuals.config.market.price_gain = 0.05;
         market.move_prices(&factuals);
         near(market.stored_amv(5).unwrap(), 0.5025);
+    }
+
+    #[test]
+    fn leave_an_auctioned_good_alone_and_cost_what_it_feeds_at_a_unit_of_time() {
+        // Good 6 is auctioned and sought with nothing offered. It opens no
+        // value and keeps none. Good 8 is rented from it as capital, so its
+        // cost counts good 6 at one unit of time: 4 units of 6 per 1 of 8,
+        // and it opens at 4.4 whatever good 6 was bid.
+        let mut market = Market::new(1);
+        market.goods.insert(6, super::MarketGood { sought: 1.0, ..super::MarketGood::new() });
+        market.goods.insert(8, super::MarketGood { sought: 5.0, offered: 1.0, ..super::MarketGood::new() });
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(
+            6,
+            crate::game::good::Good {
+                id: 6,
+                name: "land".into(),
+                class: None,
+                decay_rate: 0.0,
+                wear_rate: 0.0,
+                decay_result: std::collections::HashMap::new(),
+                mass: 0.0,
+                volume: 0.0,
+                tags: std::collections::HashSet::from([crate::game::good::GoodTag::Auctioned]),
+                categories: vec![],
+            },
+        );
+        factuals.processes.insert(
+            1,
+            Process::new(1, "rent", 0)
+                .with_input(ProcessInput::new(6, 4.0, false, InputType::Capital, false))
+                .with_output(ProcessOutput::new(8, 1.0, false)),
+        );
+        market.move_prices(&factuals);
+        assert!(market.stored_amv(6).is_none());
+        near(market.price(6), 1.0);
+        near(market.stored_amv(8).unwrap(), 4.4);
+        // A stored value on an auctioned good stays where it is.
+        market.set_amv(6, 2.5);
+        market.goods.get_mut(&6).unwrap().sought = 4.0;
+        market.move_prices(&factuals);
+        near(market.stored_amv(6).unwrap(), 2.5);
+    }
+
+    #[test]
+    fn remember_a_price_that_falls_more_slowly_than_it_falls() {
+        // Grain is offered and never sought, so its value of 1 falls 0.5%
+        // a day. The first value written sets its recent price, and each day
+        // after moves it a thirtieth of the way toward the new value.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(5, super::MarketGood { offered: 6.0, ..super::MarketGood::new() });
+        let factuals = Factuals::new();
+        market.move_prices(&factuals);
+        let first = market.stored_amv(5).unwrap();
+        near(market.goods[&5].recent_price, first);
+        market.move_prices(&factuals);
+        let second = market.stored_amv(5).unwrap();
+        near(market.goods[&5].recent_price, first + (second - first) / 30.0);
+        assert!(market.goods[&5].recent_price > second);
     }
 
     #[test]
@@ -2131,6 +2727,79 @@ mod move_prices_should {
     }
 
     #[test]
+    fn a_price_holds_while_sought_sits_between_the_fall_floor_and_all_offered() {
+        // Each good is offered 10, of which 6 are soft, so 4 are hard. The
+        // fall floor is the hard units plus half the soft units, 7. Good 2
+        // sold 8: above that floor and below all 10, so it holds. Good 3
+        // sold 6, under the floor, and falls against 7, a seventh of the
+        // gain. Good 4 sold 2 and falls the full 5%. Good 5 was sought 12
+        // against all 10 and rises a sixth of the gain. Good 6 did not
+        // trade and is sought 3, under the floor, so it falls by the unsold
+        // fall times four sevenths. Good 7 did not trade and is sought 8,
+        // above the floor, so it holds.
+        let mut market = Market::new(1);
+        for good in 2..=7 {
+            market.set_amv(good, 1.0);
+        }
+        let row = |sought, volume| super::MarketGood { sought, offered: 10.0, soft_offered: 6.0, volume, ..super::MarketGood::new() };
+        market.goods.insert(2, row(8.0, 8.0));
+        market.goods.insert(3, row(6.0, 6.0));
+        market.goods.insert(4, row(2.0, 2.0));
+        market.goods.insert(5, row(12.0, 10.0));
+        market.goods.insert(6, row(3.0, 0.0));
+        market.goods.insert(7, row(8.0, 0.0));
+        market.move_prices(&Factuals::new());
+        near(market.stored_amv(2).unwrap(), 1.0);
+        near(market.stored_amv(3).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
+        near(market.stored_amv(4).unwrap(), 0.95);
+        near(market.stored_amv(5).unwrap(), 1.0 + 0.10 * (2.0 / 12.0));
+        near(market.stored_amv(6).unwrap(), 1.0 - 0.0125 * (4.0 / 7.0));
+        near(market.stored_amv(7).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_zero_soft_fall_share_holds_until_sought_is_under_the_hard_offers() {
+        // Offered 10, soft 6, hard 4. With soft_fall_share 0 the floor is
+        // the hard units, so a sale of 6 holds. With the default share the
+        // floor is 7 and the same sale falls against 7.
+        let row = || super::MarketGood { sought: 6.0, offered: 10.0, soft_offered: 6.0, volume: 6.0, ..super::MarketGood::new() };
+        let mut closed = Market::new(1);
+        closed.set_amv(2, 1.0);
+        closed.goods.insert(2, row());
+        let mut factuals = Factuals::new();
+        factuals.config.market.soft_fall_share = 0.0;
+        closed.move_prices(&factuals);
+        near(closed.stored_amv(2).unwrap(), 1.0);
+        let mut open = Market::new(1);
+        open.set_amv(2, 1.0);
+        open.goods.insert(2, row());
+        open.move_prices(&Factuals::new());
+        near(open.stored_amv(2).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
+    }
+
+    #[test]
+    fn a_modest_imbalance_moves_a_price_a_little_and_a_large_one_five_percent() {
+        // A tenth more sought than offered moves 1%, a fifth 2%, and half
+        // or more saturates at 5%, up and down alike.
+        let mut market = Market::new(1);
+        for good in 2..=6 {
+            market.set_amv(good, 1.0);
+        }
+        let row = |sought, offered| super::MarketGood { sought, offered, volume: 1.0, ..super::MarketGood::new() };
+        market.goods.insert(2, row(10.0, 9.0));
+        market.goods.insert(3, row(10.0, 8.0));
+        market.goods.insert(4, row(10.0, 5.0));
+        market.goods.insert(5, row(100.0, 1.0));
+        market.goods.insert(6, row(1.0, 100.0));
+        market.move_prices(&Factuals::new());
+        near(market.stored_amv(2).unwrap(), 1.01);
+        near(market.stored_amv(3).unwrap(), 1.02);
+        near(market.stored_amv(4).unwrap(), 1.05);
+        near(market.stored_amv(5).unwrap(), 1.05);
+        near(market.stored_amv(6).unwrap(), 0.95);
+    }
+
+    #[test]
     fn a_good_nobody_sold_rises_one_step_while_short() {
         // Good 2 costs 2 a unit and is short, so it takes one step, not the
         // cost. Good 4 is short and one step from its cap of 2.2. Good 6 is
@@ -2154,7 +2823,7 @@ mod move_prices_should {
         }
         market.move_prices(&factuals);
 
-        near(market.stored_amv(2).unwrap(), 0.51);
+        near(market.stored_amv(2).unwrap(), 0.525);
         near(market.stored_amv(4).unwrap(), 2.2);
         assert_eq!(market.stored_amv(6).unwrap(), 3.0);
         assert_eq!(market.stored_amv(8).unwrap(), 1.0);
@@ -2162,7 +2831,7 @@ mod move_prices_should {
 
     #[test]
     fn a_good_offered_and_not_sought_falls_by_the_unsold_fall() {
-        // Good 2 is offered with no demand, so it falls the whole 0.5%.
+        // Good 2 is offered with no demand, so it falls the whole 1.25%.
         // Good 3 has a quarter of its supply sought, so it falls
         // three quarters of that. Good 4 is sought more than offered and
         // rises instead. Good 5 holds when the unsold fall is 0.
@@ -2176,9 +2845,9 @@ mod move_prices_should {
         market.goods.insert(4, row(8.0, 2.0));
         let mut factuals = Factuals::new();
         market.move_prices(&factuals);
-        near(market.stored_amv(2).unwrap(), 0.995);
-        near(market.stored_amv(3).unwrap(), 1.0 - 0.005 * 0.75);
-        near(market.stored_amv(4).unwrap(), 1.02);
+        near(market.stored_amv(2).unwrap(), 0.9875);
+        near(market.stored_amv(3).unwrap(), 1.0 - 0.0125 * 0.75);
+        near(market.stored_amv(4).unwrap(), 1.05);
 
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
@@ -2190,8 +2859,8 @@ mod move_prices_should {
 
     #[test]
     fn the_cost_margin_sets_where_a_price_opens_and_stops() {
-        // Good 2 costs 2 a unit. At a margin of 0.5 it opens at 3, and a
-        // short good one step under 3 stops there, not at 2.2.
+        // Good 2 has no trade, so it opens at cost times 1.5, which is 3.
+        // Good 4 traded, so the cost cap is off and it takes the step.
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
         market.set_amv(4, 2.99);
@@ -2208,7 +2877,7 @@ mod move_prices_should {
         market.move_prices(&factuals);
 
         near(market.stored_amv(2).unwrap(), 3.0);
-        near(market.stored_amv(4).unwrap(), 3.0);
+        near(market.stored_amv(4).unwrap(), 2.99 * 1.05);
     }
 
     #[test]
@@ -2260,9 +2929,8 @@ mod move_prices_should {
 
     #[test]
     fn a_short_traded_good_stops_rising_at_its_dearest_cost() {
-        // Good 2 costs 2 a unit, so its rise stops at 2.2. Good 4 is already
-        // above that and holds. Good 6 has no method and takes the whole
-        // step. Good 7 has a surplus and falls under its cost.
+        // All four traded, so the cost cap is off. Each short good takes
+        // the step. Good 7 has a surplus and falls.
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
         market.set_amv(2, 2.18);
@@ -2284,10 +2952,10 @@ mod move_prices_should {
         factuals.processes.insert(3, method(3, vec![input(1, 4.0, false)], 7, 1.0));
         market.move_prices(&factuals);
 
-        near(market.stored_amv(2).unwrap(), 2.2);
-        near(market.stored_amv(4).unwrap(), 3.0);
-        near(market.stored_amv(6).unwrap(), 5.1);
-        near(market.stored_amv(7).unwrap(), 1.96);
+        near(market.stored_amv(2).unwrap(), 2.18 * 1.05);
+        near(market.stored_amv(4).unwrap(), 3.0 * 1.05);
+        near(market.stored_amv(6).unwrap(), 5.25);
+        near(market.stored_amv(7).unwrap(), 1.9);
     }
 
     #[test]
@@ -2379,7 +3047,7 @@ mod move_prices_should {
 
         // An offered good nobody bought then falls by the unsold step.
         market.move_prices(&factuals);
-        near(market.stored_amv(6).unwrap(), 0.55 * 0.995);
+        near(market.stored_amv(6).unwrap(), 0.55 * 0.9875);
     }
 
     #[test]
@@ -2492,12 +3160,14 @@ mod pay_should {
     use std::collections::{HashMap, HashSet};
 
     use super::{Market, OwnershipSubject};
+    use crate::game::actor::Actor;
     use crate::game::demographic_source::DemographicSource;
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
     use crate::game::factuals::Factuals;
-    use crate::game::firm::{Firm, FirmPRow};
+    use crate::game::firm::{Firm, FirmPRow, ProductionLine};
     use crate::game::good::Good;
-    use crate::game::pop::Pop;
+    use crate::game::pop::{Pop, SellOffer};
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
     use crate::game::scalingfactor::ScalingFactor;
 
     const COIN: usize = 45;
@@ -2520,6 +3190,7 @@ mod pay_should {
     fn owner(id: usize, good: usize, amount: f64) -> Pop {
         let mut pop = Pop::new(id);
         pop.desires[0].push(Desire {
+            last_fill: Vec::new(),
             tier: 0,
             source: DemographicSource::Species(0),
             demo_desire_id: 1,
@@ -2595,6 +3266,168 @@ mod pay_should {
     }
 
     #[test]
+    fn split_each_offer_into_what_the_seller_needs_and_the_rest() {
+        // The firm holds 20 coins and its planned runs cost 25, so it needs
+        // 5 of the 20 its tools and grain are worth: a quarter of each is
+        // hard. A reserve kept before a dividend is not part of that need.
+        // Half of grain rots by night, so of the rest half is hard too,
+        // 6.25 of 10. Pop 30 has more coin than a day of basics, so only
+        // its rotting half of grain is hard. Grain keeps two days, so its
+        // soft stock ages over 2.5, and 1.25 days unsold make half the
+        // rest hard, 3 of 4. Pop 31 holds 1 coin against a
+        // day of 3, so it needs 2 of the 5 its tool is worth.
+        let mut market = priced();
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(TOOL, good(TOOL, 0.0));
+        factuals.goods.insert(GRAIN, good(GRAIN, 0.5));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(GRAIN, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(TOOL, 1.0, false)),
+        );
+        let mut firm = stocked(20.0, 0.0, 0.0, 0.0, 0.0);
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(25.0),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.reserve_target = 100.0;
+        let mut rich = owner(30, GRAIN, 3.0);
+        rich.receive_payment(COIN, 10.0);
+        let mut poor = owner(31, GRAIN, 3.0);
+        poor.receive_payment(COIN, 1.0);
+        let offers = vec![
+            SellOffer { seller: Actor::Firm(1), good: TOOL, amount: 2.0 },
+            SellOffer { seller: Actor::Firm(1), good: GRAIN, amount: 10.0 },
+            SellOffer { seller: Actor::Pop(30), good: GRAIN, amount: 4.0 },
+            SellOffer { seller: Actor::Pop(31), good: TOOL, amount: 1.0 },
+        ];
+        market.soft_days.insert((Actor::Pop(30), GRAIN), 1.25);
+        let hard = market.hard_offers(&factuals, &[rich, poor], &[firm], &offers);
+        near(hard[0], 0.5);
+        near(hard[1], 6.25);
+        near(hard[2], 3.0);
+        near(hard[3], 0.4);
+    }
+
+    #[test]
+    fn count_the_days_an_offer_is_left_unsold() {
+        // Pop 1 had units left and adds a day. Pop 2 sold out and starts
+        // over. Pop 3 posted nothing today and is dropped.
+        let mut market = priced();
+        market.soft_days.insert((Actor::Pop(1), GRAIN), 2.0);
+        market.soft_days.insert((Actor::Pop(2), GRAIN), 4.0);
+        market.soft_days.insert((Actor::Pop(3), GRAIN), 5.0);
+        let posted = HashMap::from([((Actor::Pop(1), GRAIN), 4.0), ((Actor::Pop(2), GRAIN), 3.0)]);
+        let left = [
+            SellOffer { seller: Actor::Pop(1), good: GRAIN, amount: 1.0 },
+            SellOffer { seller: Actor::Pop(2), good: GRAIN, amount: 0.0 },
+        ];
+        let mut factuals = Factuals::new();
+        factuals.config.market.soft_age_sale_weight = 0.0;
+        market.age_soft_offers(&factuals, &posted, &left);
+        assert_eq!(market.soft_days, HashMap::from([((Actor::Pop(1), GRAIN), 3.0)]));
+    }
+
+    #[test]
+    fn a_partial_sale_slows_the_aging_clock() {
+        // Pop 1 posted 4 and sold 3, so at the default weight of 1 the day
+        // adds a quarter. Pop 2 sold nothing and adds a whole day. At a
+        // weight of 0 the same sale adds a whole day, and at half it adds
+        // five eighths.
+        let mut market = priced();
+        market.soft_days.insert((Actor::Pop(1), GRAIN), 2.0);
+        let posted = HashMap::from([((Actor::Pop(1), GRAIN), 4.0), ((Actor::Pop(2), GRAIN), 3.0)]);
+        let left = [
+            SellOffer { seller: Actor::Pop(1), good: GRAIN, amount: 1.0 },
+            SellOffer { seller: Actor::Pop(2), good: GRAIN, amount: 3.0 },
+        ];
+        let mut factuals = Factuals::new();
+        market.age_soft_offers(&factuals, &posted, &left);
+        near(market.soft_days[&(Actor::Pop(1), GRAIN)], 2.25);
+        near(market.soft_days[&(Actor::Pop(2), GRAIN)], 1.0);
+        factuals.config.market.soft_age_sale_weight = 0.5;
+        market.soft_days.insert((Actor::Pop(1), GRAIN), 2.0);
+        market.age_soft_offers(&factuals, &posted, &left);
+        near(market.soft_days[&(Actor::Pop(1), GRAIN)], 2.625);
+    }
+
+    #[test]
+    fn the_aging_period_follows_the_shelf_life_and_the_cover() {
+        // At the reference hold of 10 days the period is the base 10. A
+        // good that keeps two days ages over 2.5 (the 0.25 floor). A good that
+        // never rots and has no sales to cover ages over 40 (the 4x cap). A
+        // firm holding 20 days of sales of a durable good is held to 20 days
+        // of cover: twice the base. Fast sales hold it to 5 days: half.
+        let market = priced();
+        let factuals = Factuals::new();
+        near(market.soft_age_period(&factuals, 0.1, 100.0, None), 10.0);
+        near(market.soft_age_period(&factuals, 0.5, 100.0, None), 2.5);
+        near(market.soft_age_period(&factuals, 0.0, 100.0, None), 40.0);
+        near(market.soft_age_period(&factuals, 0.0, 100.0, Some(5.0)), 20.0);
+        near(market.soft_age_period(&factuals, 0.0, 25.0, Some(5.0)), 5.0);
+        // Rot caps the hold under the cover: 1/0.1 = 10 days, not 20.
+        near(market.soft_age_period(&factuals, 0.1, 100.0, Some(5.0)), 10.0);
+    }
+
+    /// A firm making grain that never rots, holding `stock` of it.
+    fn grain_holder(stock: f64, sold_avg: Option<f64>, runs: f64, coin: f64) -> (Market, Factuals, Firm) {
+        let market = priced();
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(TOOL, good(TOOL, 0.0));
+        factuals.goods.insert(GRAIN, good(GRAIN, 0.0));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(TOOL, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(GRAIN, 1.0, false)),
+        );
+        let mut firm = stocked(coin, 0.0, 0.0, 0.0, 0.0);
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(runs),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.property.insert(GRAIN, FirmPRow { sold_avg, ..FirmPRow::new().with_quantity(stock) });
+        (market, factuals, firm)
+    }
+
+    #[test]
+    fn a_firm_needs_coin_over_the_value_of_all_its_stock() {
+        // The firm posts 10 grain at 1 and holds 40. Its 5 runs need 5
+        // tools at 5 against no coin, a need of 25. Over the 40 held that
+        // is 0.625, so 6.25 of the 10 posted are hard. Over the posting
+        // alone the share would be 1 and all 10 hard.
+        let (market, factuals, firm) = grain_holder(40.0, None, 5.0, 0.0);
+        let offers = vec![SellOffer { seller: Actor::Firm(1), good: GRAIN, amount: 10.0 }];
+        let hard = market.hard_offers(&factuals, &[], &[firm], &offers);
+        near(hard[0], 6.25);
+    }
+
+    #[test]
+    fn a_stock_buffer_of_sales_is_never_hard() {
+        // Sales of 5 a day over the 4 buffer days keep 20 of 40 units off
+        // the hard side, half of each posted offer. The need alone makes all
+        // 10 hard, so the buffer holds it to 5. A good that rots by night
+        // keeps no buffer.
+        let (market, mut factuals, firm) = grain_holder(40.0, Some(5.0), 50.0, 0.0);
+        let offers = vec![SellOffer { seller: Actor::Firm(1), good: GRAIN, amount: 10.0 }];
+        let hard = market.hard_offers(&factuals, &[], &[firm.clone()], &offers);
+        near(hard[0], 5.0);
+        // Aged soft stock is held to the same limit.
+        let mut aged = market.clone();
+        aged.soft_days.insert((Actor::Firm(1), GRAIN), 100.0);
+        near(aged.hard_offers(&factuals, &[], &[firm.clone()], &offers)[0], 5.0);
+        factuals.goods.insert(GRAIN, good(GRAIN, 1.0));
+        near(market.hard_offers(&factuals, &[], &[firm], &offers)[0], 10.0);
+    }
+
+    #[test]
     fn one_owner_is_paid_the_wage_and_a_tenth_of_the_profit() {
         // Three grain a day at 1 is a basic day of 3, so the wage is 9.
         // Yesterday sold 30, spent 10 on inputs, and paid a wage of 6, so
@@ -2617,6 +3450,63 @@ mod pay_should {
         let firm_row = firms[0].property.get(&COIN).unwrap();
         near(firm_row.consumed, 0.0);
         near(firm_row.spent, 0.0);
+    }
+
+    #[test]
+    fn hold_back_the_coin_for_the_inputs_at_their_recent_price() {
+        // The mill's five runs a day spend a grain each, so 20 days need 100
+        // grain. Its coin buffer at today's price of 1 is 100, and 300 coins
+        // pay half the 200 above it, 100. Grain was recently worth 4, so
+        // 400 coins hold it all back. Fifty grain on hand cut that to 50
+        // grain at 4, a reserve of 200, so half of the 100 above it is paid.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(GRAIN, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(TOOL, 1.0, false)),
+        );
+        let mill = |stock: f64| {
+            let mut firm = stocked(300.0, 0.0, 0.0, 0.0, 0.0);
+            firm.production_line.push(ProductionLine {
+                process: 1,
+                target: Some(5.0),
+                inputs: Vec::new(),
+                attempted: 0.0,
+                completed: 0.0,
+            });
+            if stock > 0.0 {
+                firm.property.insert(GRAIN, FirmPRow::new().with_quantity(stock));
+            }
+            firm
+        };
+        let paid = |market: &Market, factuals: &Factuals, stock: f64| {
+            let mut pops = [owner(30, GRAIN, 3.0)];
+            let mut firms = [mill(stock)];
+            market.pay_owners(factuals, &mut pops, &mut firms);
+            firms[0].budget.dividend
+        };
+        let close = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 0.002, "{actual} != {expected}");
+        close(paid(&market, &factuals, 0.0), 100.0);
+        market.goods.insert(GRAIN, super::MarketGood { recent_price: 4.0, ..super::MarketGood::new() });
+        close(paid(&market, &factuals, 0.0), 0.0);
+        close(paid(&market, &factuals, 50.0), 50.0);
+    }
+
+    #[test]
+    fn budget_at_the_higher_of_the_price_and_its_recent_value() {
+        let mut market = priced();
+        near(market.reference_price(GRAIN), 1.0);
+        market.goods.insert(GRAIN, super::MarketGood { recent_price: 4.0, ..super::MarketGood::new() });
+        near(market.reference_price(GRAIN), 4.0);
+        market.goods.insert(GRAIN, super::MarketGood { recent_price: 0.5, ..super::MarketGood::new() });
+        near(market.reference_price(GRAIN), 1.0);
+        // The principal currency is always worth 1.
+        market.goods.insert(COIN, super::MarketGood { recent_price: 9.0, ..super::MarketGood::new() });
+        near(market.reference_price(COIN), 1.0);
     }
 
     #[test]
