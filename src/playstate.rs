@@ -2719,9 +2719,10 @@ mod labor_market_should {
     fn take_up_a_labor_nobody_sells_once_the_bakery_stays_short_of_it() {
         // No pop sells labor, so the bakery asks and finds none. That
         // shortage lasts long enough that its wage is a real one, and a pop
-        // that runs no labor line splits households off to sell it.
+        // that runs no labor line splits households off to sell it. At the
+        // 5% band the wage takes longer than 200 days to draw a hire.
         let mut state = labor_market(0);
-        let (runs, hired, sought) = run(&mut state, 200);
+        let (runs, hired, sought) = run(&mut state, 300);
         assert!(state.market.labor_splits.iter().any(|row| row.process == WORK));
         assert!(runs > 0.0 && hired > 0.0);
         assert!(sought > 0);
@@ -2738,7 +2739,15 @@ mod labor_market_should {
         // alone, and the baking pops the split makes match one another and
         // merge. The bakers' craft sits at a target of 0, so it is off, not
         // dying, and is never cut.
+        // The bakers glut bread here, and the day pop 4 weighs baking
+        // depends on how fast that price falls. This keeps the price rules
+        // the split timing was set against: the 2% band, and unsold stock
+        // counted as hard from its first day.
         let mut state = labor_market(1);
+        state.factuals.config.market.price_cap = 0.20;
+        state.factuals.config.market.unsold_fall = 0.005;
+        state.factuals.config.market.cap_lift_step = 0.01;
+        state.factuals.config.market.soft_age_days = 1.0;
         state.factuals.config.pop.labor_trade_days = 5;
         state.factuals.config.pop.labor_trade_min_days = 5;
         let people: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();

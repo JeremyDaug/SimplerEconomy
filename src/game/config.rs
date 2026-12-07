@@ -431,8 +431,21 @@ pub const CONTENTMENT_PULL: f64 = 0.15;
 /// Share above the dearest method's unit cost where an opening price sits and a rising price stops.
 pub const COST_MARGIN: f64 = 0.10;
 
+/// Fractional gain on a day's surplus or shortage ratio.
+///
+/// With [`PRICE_CAP`] a 10% shortage moves a price 1% and a 20% one 2%.
+pub const PRICE_GAIN: f64 = 0.10;
+
+/// Largest surplus or shortage ratio a day's price step counts.
+///
+/// With [`PRICE_GAIN`] a price moves at most 5% a day, up or down, and only
+/// when one side of the book is at least half again the other.
+pub const PRICE_CAP: f64 = 0.50;
+
 /// Share of the dearest unit cost a short good's rise stop lifts a day, at a full shortage.
-pub const CAP_LIFT_STEP: f64 = 0.01;
+///
+/// Two and a half times the earlier 0.01, in step with the 5% band.
+pub const CAP_LIFT_STEP: f64 = 0.025;
 
 /// Share of the dearest unit cost a good's lift falls on a day that is not short.
 pub const CAP_LIFT_FALL: f64 = 0.05;
@@ -442,7 +455,22 @@ pub const CAP_LIFT_FALL: f64 = 0.05;
 pub const CAP_LIFT_MAX: f64 = 3.9;
 
 /// Largest daily fall of a good that was offered and did not trade.
-pub const UNSOLD_FALL: f64 = 0.005;
+///
+/// A quarter of the largest traded step, as at the earlier 2% band.
+pub const UNSOLD_FALL: f64 = 0.0125;
+
+/// Days unsold soft stock takes to count fully as hard.
+///
+/// Each day an offer is left with units unsold, one part in this many of
+/// its soft units counts as hard, so stock that does not move is pressed
+/// to sell. A sell-out starts the count over.
+pub const SOFT_AGE_DAYS: f64 = 10.0;
+
+/// Share of the soft offers counted in the price-fall threshold.
+///
+/// A price falls when sought is below the hard offers plus this share of
+/// the soft offers. A rise still needs sought above all offered.
+pub const SOFT_FALL_SHARE: f64 = 0.5;
 
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
@@ -852,11 +880,13 @@ pub struct MarketConfig {
     pub salability_default: f64,
     /// Fractional gain on a surplus or shortage. Must be `> 0`.
     ///
-    /// The design band is 0.05 to 0.15. The default is 0.10.
+    /// The design band is 0.05 to 0.15. The default is [`PRICE_GAIN`].
     pub price_gain: f64,
-    /// Largest fractional step from surplus or shortage. Must be `> 0` and `<= 1`.
+    /// Largest surplus or shortage ratio a day's step counts. Must be `> 0`
+    /// and `<= 1`.
     ///
-    /// The design example is 0.20. The day's ratio is already within 1.
+    /// The largest daily move is `price_gain` times this. The default is
+    /// [`PRICE_CAP`], so 5%. The day's ratio is already within 1.
     pub price_cap: f64,
     /// Share above a good's dearest unit cost where its opening price sits and
     /// a rising price stops. Must be `>= 0`.
@@ -895,23 +925,37 @@ pub struct MarketConfig {
     /// part in this many toward the value just written. At 1 it is that
     /// value. The default is [`PRICE_MEMORY_DAYS`].
     pub price_memory_days: f64,
+    /// Days unsold soft stock takes to count fully as hard. Must be `>= 1`.
+    ///
+    /// See [`crate::game::market::Market::hard_offers`]. The default is
+    /// [`SOFT_AGE_DAYS`].
+    pub soft_age_days: f64,
+    /// Share of the soft offers that counts toward the fall threshold.
+    /// Must be from 0 to 1.
+    ///
+    /// A price falls when sought is below the hard offers plus this share
+    /// of the soft offers, see [`crate::game::market::Market::move_prices`]. At 0
+    /// it falls only below the hard offers. At 1 it falls whenever sought
+    /// is below all offered. The default is [`SOFT_FALL_SHARE`].
+    pub soft_fall_share: f64,
 }
 
 impl Default for MarketConfig {
     /// # Default
     ///
     /// The AMV dead zone is `1e-9`. Salability starts at one. Price
-    /// gain is 0.10, the price cap is 0.20, the cost margin is
+    /// gain is [`PRICE_GAIN`], the price cap is [`PRICE_CAP`], the cost margin is
     /// [`COST_MARGIN`], the cap lift keys are [`CAP_LIFT_STEP`],
     /// [`CAP_LIFT_FALL`] and [`CAP_LIFT_MAX`], the unsold fall is
-    /// [`UNSOLD_FALL`], the unmet window is [`UNMET_WINDOW_DAYS`], and the
-    /// price memory is [`PRICE_MEMORY_DAYS`].
+    /// [`UNSOLD_FALL`], the unmet window is [`UNMET_WINDOW_DAYS`], the
+    /// price memory is [`PRICE_MEMORY_DAYS`], soft stock ages over
+    /// [`SOFT_AGE_DAYS`], and the soft fall share is [`SOFT_FALL_SHARE`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
             salability_default: 1.0,
-            price_gain: 0.10,
-            price_cap: 0.20,
+            price_gain: PRICE_GAIN,
+            price_cap: PRICE_CAP,
             cost_margin: COST_MARGIN,
             cap_lift_step: CAP_LIFT_STEP,
             cap_lift_fall: CAP_LIFT_FALL,
@@ -919,6 +963,8 @@ impl Default for MarketConfig {
             unsold_fall: UNSOLD_FALL,
             unmet_window_days: UNMET_WINDOW_DAYS,
             price_memory_days: PRICE_MEMORY_DAYS,
+            soft_age_days: SOFT_AGE_DAYS,
+            soft_fall_share: SOFT_FALL_SHARE,
         }
     }
 }
@@ -931,7 +977,8 @@ impl MarketConfig {
     /// above 0, when `price_cap` is not above 0 and at most 1, or when
     /// `cost_margin`, `cap_lift_step`, `cap_lift_fall` or `cap_lift_max` is
     /// not finite or is below 0, when `unsold_fall` is outside 0 to 1, or
-    /// when `unmet_window_days` or `price_memory_days` is not finite or is below 1.
+    /// when `unmet_window_days`, `price_memory_days` or `soft_age_days` is not
+    /// finite or is below 1, or when `soft_fall_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -948,6 +995,8 @@ impl MarketConfig {
         unit_share(problems, "market.unsold_fall", self.unsold_fall);
         at_least(problems, "market.unmet_window_days", self.unmet_window_days, 1.0);
         at_least(problems, "market.price_memory_days", self.price_memory_days, 1.0);
+        at_least(problems, "market.soft_age_days", self.soft_age_days, 1.0);
+        unit_share(problems, "market.soft_fall_share", self.soft_fall_share);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -1487,6 +1536,19 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.market.unsold_fall = 0.0;
         cfg.validate().expect("no fall");
+    }
+
+    #[test]
+    fn soft_fall_share_must_be_a_unit_share() {
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_fall_share = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("market.soft_fall_share"), "{msg}");
+        assert!(msg.contains("must be from 0 to 1"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_fall_share = 0.0;
+        cfg.validate().expect("no share");
     }
 
     #[test]

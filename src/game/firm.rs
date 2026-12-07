@@ -202,6 +202,12 @@ pub struct Firm {
     /// [`Self::planning`] writes it. A dead firm does not plan, shop,
     /// produce, or pay its owners.
     pub dead: bool,
+    /// Coin this firm keeps back before an excess dividend.
+    ///
+    /// [`Market::pay_owners`] writes it each morning: the larger of the
+    /// coin buffer and the input reserve, plus the starting capital still
+    /// held.
+    pub reserve_target: f64,
     /// Units of each good posted for sale this morning.
     ///
     /// [`Self::post_sale_offers`] writes it. [`Self::clear_sold`] clears
@@ -356,6 +362,7 @@ impl Firm {
             production_line: vec![],
             budget: FirmBudget::default(),
             dead: false,
+            reserve_target: 0.0,
             day_offered: HashMap::new(),
             day_sought: HashMap::new(),
             day_bought: HashMap::new(),
