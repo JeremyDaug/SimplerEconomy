@@ -756,8 +756,10 @@ impl Firm {
     ///
     /// The walk behind [`Self::own_supply`].
     ///
-    /// `factuals` supplies the processes. Returns each take as the taking
-    /// line's process id, the good and the units, in run order.
+    /// `factuals` supplies the processes. A line's runs are its order today,
+    /// see [`Self::run_target`], so a line that idles between batches makes
+    /// and takes nothing. Returns each take as the taking line's process id,
+    /// the good and the units, in run order.
     fn own_takes(&self, factuals: &Factuals) -> Vec<(usize, usize, f64)> {
         let mut taken = Vec::new();
         if self.production_line.len() < 2 {
@@ -769,7 +771,7 @@ impl Firm {
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
             };
-            let runs = line.target.unwrap_or(line.attempted).max(0.0);
+            let runs = self.run_target(at).unwrap_or(line.attempted).max(0.0);
             if runs <= 0.0 {
                 continue;
             }
