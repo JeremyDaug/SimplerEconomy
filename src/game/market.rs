@@ -3671,3 +3671,28 @@ mod pay_should {
         assert!(pops[0].property.is_empty());
     }
 }
+
+#[cfg(test)]
+mod own_use_should {
+    use super::firm_profit;
+    use crate::game::actor::Actor;
+    use crate::game::firm::lines_should::mill_and_bakery;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn leave_own_use_out_of_the_owner_profit_and_the_hard_need() {
+        // The mill grinds the bakery's flour, so the firm only buys two
+        // grain at 1: that is its hard need with an empty purse.
+        let (mut firm, factuals, market) = mill_and_bakery();
+        let firms = vec![firm.clone()];
+        near(market.seller_need(&factuals, &[], &firms, Actor::Firm(1)), 2.0);
+        // Bread sold for 7 less the grain's 2 is the profit the owners
+        // share. The flour's 6 is neither a cost nor a sale.
+        firm.produce(&factuals, Some(&market));
+        firm.budget.sold_value = 7.0;
+        near(firm_profit(&firm), 5.0);
+    }
+}

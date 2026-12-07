@@ -3467,6 +3467,10 @@ pub(crate) fn shop_firm(
             claimed.insert(good, row.reserve);
         }
     }
+    // What the firm's own lines will make today counts as claimed stock.
+    for (good, units) in firm.own_supply(factuals) {
+        *claimed.entry(good).or_insert(0.0) += units;
+    }
     let lines: Vec<(usize, Option<f64>, Vec<usize>)> = firm
         .production_line
         .iter()
@@ -3662,10 +3666,12 @@ fn added_iteration_price(process: &Process, market: &Market) -> f64 {
 ///
 /// `factuals` chooses the buy step. Each required input's gap is truncated
 /// to that step. Factors are a lump once `runs` is positive. [`TIME`] is
-/// left out. Returns that cost.
+/// left out. Units the firm's other lines make for this process the same
+/// day, see [`Firm::own_cover`], count as on hand. Returns that cost.
 fn buy_gap_cost(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
 ) -> f64 {
+    let cover = firm.own_cover(factuals, process.id);
     let mut cost = 0.0;
     for input in &process.inputs {
         if input.is_optional() || input.good == TIME {
@@ -3676,7 +3682,8 @@ fn buy_gap_cost(
         } else {
             runs * input.amount
         };
-        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
+        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0)
+            + cover.get(&input.good).copied().unwrap_or(0.0);
         let gap = grid_down((need - have).max(0.0), buy_step(market, factuals, input.good));
         if gap <= 0.0 {
             continue;
@@ -3700,7 +3707,9 @@ fn buy_gap_cost(
 /// purchase. An input it does not hold must be bought in whole steps. A
 /// holding so worn that the gap rounds down to no step, such as a tool
 /// worn to a trace, counts as not held: one whole step is bought, and the
-/// purse has to cover that too. Returns whether that run can start.
+/// purse has to cover that too. Units the firm's other lines make for this
+/// line the same day, see [`Firm::own_cover`], count as held. Returns
+/// whether that run can start.
 pub(crate) fn can_fund_one(
     firm: &Firm, process: &Process, market: Option<&Market>, factuals: &Factuals,
 ) -> bool {
@@ -3716,20 +3725,19 @@ pub(crate) fn can_fund_one(
     if physical.is_empty() {
         return true;
     }
+    let cover = firm.own_cover(factuals, process.id);
+    let held = |good: usize| {
+        firm.property.get(&good).map_or(0.0, |row| row.quantity)
+            + cover.get(&good).copied().unwrap_or(0.0)
+    };
     let Some(market) = market else {
         // No market buys nothing, so every input has to be on hand.
-        return physical.iter().all(|input| {
-            firm.property.get(&input.good).is_some_and(|row| row.quantity > 1e-9)
-        });
+        return physical.iter().all(|input| held(input.good) > 1e-9);
     };
     let mut cost = buy_gap_cost(firm, process, market, factuals, 1.0);
     for input in physical {
         debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-        let have = firm
-            .property
-            .get(&input.good)
-            .map(|row| row.quantity)
-            .unwrap_or(0.0);
+        let have = held(input.good);
         let step = buy_step(market, factuals, input.good);
         let gap = (input.amount - have).max(0.0);
         if have + grid_down(gap, step) > 1e-9 {
@@ -3780,13 +3788,16 @@ pub(crate) fn affordable_runs(
 ///
 /// Each required input's need is `runs` times its amount. A factor is
 /// needed whole once `runs` is positive. [`TIME`] and optional inputs are
-/// left out. Stock the firm holds comes off the need. The gap rounds up
-/// onto the buy step from `factuals`, the way a purchase does, and is
-/// priced by [`Market::price`]. A missing or non-positive price adds
-/// nothing. Returns that cost.
+/// left out. Stock the firm holds comes off the need, and so do the units
+/// its other lines make for this line the same day, see
+/// [`Firm::own_cover`]. The gap rounds up onto the buy step from
+/// `factuals`, the way a purchase does, and is priced by
+/// [`Market::price`]. A missing or non-positive price adds nothing.
+/// Returns that cost.
 pub(crate) fn purchase_cost(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
 ) -> f64 {
+    let cover = firm.own_cover(factuals, process.id);
     let mut cost = 0.0;
     for input in &process.inputs {
         if input.is_optional() || input.good == TIME {
@@ -3797,7 +3808,8 @@ pub(crate) fn purchase_cost(
         } else {
             runs * input.amount
         };
-        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
+        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0)
+            + cover.get(&input.good).copied().unwrap_or(0.0);
         let gap = grid_up((need - have).max(0.0), buy_step(market, factuals, input.good));
         let price = market.price(input.good);
         if gap > 0.0 && price.is_finite() && price > 0.0 {

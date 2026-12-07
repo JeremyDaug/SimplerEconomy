@@ -399,6 +399,42 @@ pub const FIRM_OWNER_GRACE_DAYS: u32 = 30;
 /// good on the last market day.
 pub const FIRM_RENT_OFFER_SHARE: f64 = 1.0;
 
+/// Chance a day that a live firm in profit with spare coin adds a
+/// production line, before [`FIRM_ADD_LINE_FACTOR`] is applied once per line
+/// it already runs. With the default factor a one-line firm tries on 1% of
+/// days.
+pub const FIRM_ADD_LINE_CHANCE: f64 = 0.02;
+
+/// Factor the add-line chance is multiplied by for each line a firm already
+/// runs. A firm with `n` lines tries with
+/// `FIRM_ADD_LINE_CHANCE * FIRM_ADD_LINE_FACTOR^n`.
+pub const FIRM_ADD_LINE_FACTOR: f64 = 0.5;
+
+/// Pick weight factor for a new line that makes an input one of the firm's
+/// lines uses.
+pub const FIRM_RELATED_INPUT_WEIGHT: f64 = 3.0;
+
+/// Pick weight factor for a new line that uses a good one of the firm's
+/// lines makes.
+pub const FIRM_RELATED_OUTPUT_WEIGHT: f64 = 3.0;
+
+/// Pick weight factor for a new line that shares a process tag other than
+/// industrial, or an output good category, with one of the firm's lines.
+pub const FIRM_RELATED_TAG_WEIGHT: f64 = 2.0;
+
+/// Pick weight factor for a new line that uses an input good one of the
+/// firm's lines also uses.
+pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.5;
+
+/// Coin a day a new line unrelated to any of the firm's lines costs to
+/// manage. It is set to 0 so unrelated lines stay open while relatedness
+/// still weights the pick.
+pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
+
+/// Days in a row a later line may sit at the least target or fail to fund a
+/// run before the firm drops it.
+pub const FIRM_LINE_DROP_DAYS: u32 = 30;
+
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
 pub const BASIC_UNMET_SENTIMENT: f64 = 0.04;
@@ -1290,6 +1326,52 @@ pub struct FirmConfig {
     /// [`crate::game::firm::Firm::planning`] reads this. The default is
     /// [`FIRM_RENT_OFFER_SHARE`].
     pub rent_offer_share: f64,
+    /// Chance a day that a live firm in profit with coin past its reserve
+    /// target adds a production line, before [`Self::add_line_factor`].
+    /// Must be from 0 to 1. 0 never adds a line.
+    ///
+    /// [`crate::playstate::PlayState`] reads this when firms add lines. The
+    /// default is [`FIRM_ADD_LINE_CHANCE`].
+    pub add_line_chance: f64,
+    /// Factor the add-line chance is multiplied by once for each line the
+    /// firm already runs. Must be from 0 to 1.
+    ///
+    /// This stands in for a managerial cost that will rise with each line.
+    /// The default is [`FIRM_ADD_LINE_FACTOR`].
+    pub add_line_factor: f64,
+    /// Pick weight factor for a new line whose output is an input of one of
+    /// the firm's lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_INPUT_WEIGHT`].
+    pub related_input_weight: f64,
+    /// Pick weight factor for a new line that uses an output of one of the
+    /// firm's lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_OUTPUT_WEIGHT`].
+    pub related_output_weight: f64,
+    /// Pick weight factor for a new line that shares a process tag other
+    /// than industrial, or an output good category, with one of the firm's
+    /// lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_TAG_WEIGHT`].
+    pub related_tag_weight: f64,
+    /// Pick weight factor for a new line that shares an input good with
+    /// one of the firm's lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_SHARED_WEIGHT`].
+    pub related_shared_weight: f64,
+    /// Coin a day a new line with no relation to the firm's lines costs to
+    /// manage. It counts as an owner wage when the line is weighed and
+    /// costed. Must not be below 0.
+    ///
+    /// The default is [`FIRM_UNRELATED_LINE_COST`].
+    pub unrelated_line_cost: f64,
+    /// Days in a row a line after the first may stay at the least target or
+    /// fail to fund a run before the firm drops it. 0 never drops a line.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LINE_DROP_DAYS`].
+    pub line_drop_days: u32,
 }
 
 impl Default for FirmConfig {
@@ -1307,7 +1389,12 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
+    /// [`FIRM_ADD_LINE_CHANCE`] is 0.02, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
+    /// [`FIRM_RELATED_INPUT_WEIGHT`] is 3, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
+    /// 3, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
+    /// 1.5, [`FIRM_UNRELATED_LINE_COST`] is 0, and [`FIRM_LINE_DROP_DAYS`] is
+    /// 30.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1337,6 +1424,14 @@ impl Default for FirmConfig {
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
             owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
+            add_line_chance: FIRM_ADD_LINE_CHANCE,
+            add_line_factor: FIRM_ADD_LINE_FACTOR,
+            related_input_weight: FIRM_RELATED_INPUT_WEIGHT,
+            related_output_weight: FIRM_RELATED_OUTPUT_WEIGHT,
+            related_tag_weight: FIRM_RELATED_TAG_WEIGHT,
+            related_shared_weight: FIRM_RELATED_SHARED_WEIGHT,
+            unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
+            line_drop_days: FIRM_LINE_DROP_DAYS,
         }
     }
 }
@@ -1357,7 +1452,11 @@ impl FirmConfig {
     /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_share` is not
     /// above 0 and at most 1, or when `found_owner_households` is not
-    /// finite or below 1.
+    /// finite or below 1, when `add_line_chance` or `add_line_factor` is
+    /// outside 0 to 1, or when `related_input_weight`,
+    /// `related_output_weight`, `related_tag_weight`,
+    /// `related_shared_weight` or `unrelated_line_cost` is not finite or
+    /// below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1386,6 +1485,13 @@ impl FirmConfig {
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
         at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
+        unit_share(problems, "firm.add_line_chance", self.add_line_chance);
+        unit_share(problems, "firm.add_line_factor", self.add_line_factor);
+        at_least(problems, "firm.related_input_weight", self.related_input_weight, 0.0);
+        at_least(problems, "firm.related_output_weight", self.related_output_weight, 0.0);
+        at_least(problems, "firm.related_tag_weight", self.related_tag_weight, 0.0);
+        at_least(problems, "firm.related_shared_weight", self.related_shared_weight, 0.0);
+        at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
     }
 }
 
@@ -1400,6 +1506,38 @@ mod config_should {
     #[test]
     fn default_config_passes() {
         GameConfig::default().validate().expect("default");
+    }
+
+    #[test]
+    fn halve_the_add_line_chance_per_line_and_weight_related_lines_by_default() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.firm.add_line_chance, 0.02);
+        assert_eq!(cfg.firm.add_line_factor, 0.5);
+        assert_eq!(cfg.firm.related_input_weight, 3.0);
+        assert_eq!(cfg.firm.related_output_weight, 3.0);
+        assert_eq!(cfg.firm.related_tag_weight, 2.0);
+        assert_eq!(cfg.firm.related_shared_weight, 1.5);
+        assert_eq!(cfg.firm.unrelated_line_cost, 0.0);
+        assert_eq!(cfg.firm.line_drop_days, 30);
+    }
+
+    #[test]
+    fn reject_a_bad_line_setting() {
+        let cases: [(&str, fn(&mut FirmConfig)); 7] = [
+            ("firm.add_line_chance", |firm| firm.add_line_chance = 1.5),
+            ("firm.add_line_factor", |firm| firm.add_line_factor = -0.1),
+            ("firm.related_input_weight", |firm| firm.related_input_weight = -1.0),
+            ("firm.related_output_weight", |firm| firm.related_output_weight = f64::NAN),
+            ("firm.related_tag_weight", |firm| firm.related_tag_weight = -1.0),
+            ("firm.related_shared_weight", |firm| firm.related_shared_weight = -1.0),
+            ("firm.unrelated_line_cost", |firm| firm.unrelated_line_cost = -1.0),
+        ];
+        for (key, set) in cases {
+            let mut cfg = GameConfig::default();
+            set(&mut cfg.firm);
+            let msg = message(cfg);
+            assert!(msg.contains(key), "{msg}");
+        }
     }
 
     #[test]
