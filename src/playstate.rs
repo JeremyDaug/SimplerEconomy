@@ -948,7 +948,10 @@ impl PlayState {
     /// is its purse at market prices less what its first line's next run
     /// costs to buy, [`Firm::first_line_cost`], and less its
     /// [`Firm::reserve_target`], so a new line never takes the coin the
-    /// first line needs. Of the candidates from [`line_candidates`], those
+    /// first line needs, and no more than `firm.found_viable_days` days of
+    /// its free profit surplus, [`Firm::free_surplus`]: a new line is a loss
+    /// at first, so it is paid for out of profit and not out of the purse
+    /// or the other lines' sales. Of the candidates from [`line_candidates`], those
     /// whose good has demand and whose cost fits the spare coin are drawn
     /// from by weight. A good has demand when the units a day the firm's own
     /// lines spend of it, plus what buyers sought past what was offered or
@@ -978,9 +981,16 @@ impl PlayState {
             if roll >= add_line_chance(&self.factuals, firm.production_line.len()) {
                 continue;
             }
-            let spare = firm_purse(firm, &self.market, &self.factuals)
+            // A new line is a loss at first, so its cost comes out of the
+            // profit the firm's other lines clear, not out of the purse or
+            // its sales: at most `found_viable_days` days of the free
+            // surplus, and no more than the purse spare above the first
+            // line and the reserve.
+            let spare = (firm_purse(firm, &self.market, &self.factuals)
                 - firm.first_line_cost(&self.factuals, &self.market)
-                - firm.reserve_target;
+                - firm.reserve_target)
+                .min(firm.free_surplus(self.factuals.config.firm.line_ramp_days)
+                    * self.factuals.config.firm.found_viable_days);
             if spare <= 0.0 {
                 continue;
             }
@@ -1029,6 +1039,7 @@ impl PlayState {
                 completed: 0.0,
             });
             firm.lines_added += 1;
+            firm.line_age.insert(process, 0);
         }
     }
 
@@ -3362,6 +3373,7 @@ mod add_lines_should {
         firm.production_line = vec![line(BAKE, 2.0)];
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.budget.sold_value = 10.0;
+        firm.profit_avg = Some(50.0);
         let mut actors = Actors::new();
         actors.pops.insert(1, Pop::new(1));
         market.pops.insert(1);
@@ -3537,7 +3549,7 @@ mod add_lines_should {
         let shares = step(23, "pasta", 3, 57);
         let ties = line_relation(&shares, &[&with_tool], factuals).unwrap();
         assert!(ties.shared && !ties.input && !ties.output);
-        near(ties.factor(factuals), 1.5);
+        near(ties.factor(factuals), 1.25);
     }
 
     #[test]
@@ -3567,6 +3579,28 @@ mod add_lines_should {
         assert_eq!(firm.production_line[1].process, MILL);
         assert_eq!(firm.line_log[0].reason, crate::game::firm::LineReason::Security);
         near(firm.line_log[0].security_factor, 4.2);
+    }
+
+    #[test]
+    fn pay_for_a_new_line_out_of_profit_and_not_the_purse() {
+        // The purse holds 100 and could pay for either line, but the firm's
+        // profit surplus is 0.5 a day, so five days of it, 2.5, cannot pay
+        // for a line that costs more. No line is added until the surplus
+        // can.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(0.5);
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(-3.0);
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(50.0);
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.line_age.get(&firm.production_line[1].process), Some(&0));
     }
 }
 

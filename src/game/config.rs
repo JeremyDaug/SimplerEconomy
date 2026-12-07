@@ -423,7 +423,7 @@ pub const FIRM_RELATED_TAG_WEIGHT: f64 = 2.0;
 
 /// Pick weight factor for a new line that uses an input good one of the
 /// firm's lines also uses.
-pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.5;
+pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.25;
 
 /// Coin a day a new line unrelated to any of the firm's lines costs to
 /// manage. It is set to 0 so unrelated lines stay open while relatedness
@@ -449,6 +449,10 @@ pub const FIRM_SECURITY_WEIGHT: f64 = 4.0;
 /// line after the first plans to supply. The line steps toward it, see
 /// [`FIRM_GAP_STEP`].
 pub const FIRM_LINE_CHASE_SHARE: f64 = 0.5;
+
+/// Days a line after the first counts as new, and is funded only from the
+/// firm's profit surplus, before it joins the firm's collective budget.
+pub const FIRM_LINE_RAMP_DAYS: u32 = 30;
 
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
@@ -1410,6 +1414,15 @@ pub struct FirmConfig {
     /// [`crate::game::firm::Firm::planning`] reads this. The default is
     /// [`FIRM_LINE_CHASE_SHARE`].
     pub line_chase_share: f64,
+    /// Days after it is added that a line counts as new. A new line's
+    /// spend and its add cost come only out of the firm's profit surplus,
+    /// see [`crate::game::firm::Firm::line_surplus`], and not out of the
+    /// purse. 0 makes every line a normal one at once.
+    ///
+    /// [`crate::game::firm::Firm::planning`] and
+    /// [`crate::playstate::PlayState::add_firm_lines`] read this. The
+    /// default is [`FIRM_LINE_RAMP_DAYS`].
+    pub line_ramp_days: u32,
 }
 
 impl Default for FirmConfig {
@@ -1431,9 +1444,10 @@ impl Default for FirmConfig {
     /// [`FIRM_ADD_LINE_CHANCE`] is 0.10, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
     /// [`FIRM_RELATED_INPUT_WEIGHT`] is 6, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
     /// 6, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
-    /// 1.5, [`FIRM_UNRELATED_LINE_COST`] is 0, [`FIRM_LINE_DROP_DAYS`] is
+    /// 1.25, [`FIRM_UNRELATED_LINE_COST`] is 0, [`FIRM_LINE_DROP_DAYS`] is
     /// 30, and [`FIRM_LINE_DEMAND_SHARE`] is 1,
-    /// [`FIRM_SECURITY_WEIGHT`] is 4, and [`FIRM_LINE_CHASE_SHARE`] is 0.5.
+    /// [`FIRM_SECURITY_WEIGHT`] is 4, [`FIRM_LINE_CHASE_SHARE`] is 0.5, and
+    /// [`FIRM_LINE_RAMP_DAYS`] is 30.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1474,6 +1488,7 @@ impl Default for FirmConfig {
             line_demand_share: FIRM_LINE_DEMAND_SHARE,
             security_weight: FIRM_SECURITY_WEIGHT,
             line_chase_share: FIRM_LINE_CHASE_SHARE,
+            line_ramp_days: FIRM_LINE_RAMP_DAYS,
         }
     }
 }
@@ -1562,12 +1577,13 @@ mod config_should {
         assert_eq!(cfg.firm.related_input_weight, 6.0);
         assert_eq!(cfg.firm.related_output_weight, 6.0);
         assert_eq!(cfg.firm.related_tag_weight, 2.0);
-        assert_eq!(cfg.firm.related_shared_weight, 1.5);
+        assert_eq!(cfg.firm.related_shared_weight, 1.25);
         assert_eq!(cfg.firm.unrelated_line_cost, 0.0);
         assert_eq!(cfg.firm.line_drop_days, 30);
         assert_eq!(cfg.firm.line_demand_share, 1.0);
         assert_eq!(cfg.firm.security_weight, 4.0);
         assert_eq!(cfg.firm.line_chase_share, 0.5);
+        assert_eq!(cfg.firm.line_ramp_days, 30);
     }
 
     #[test]
