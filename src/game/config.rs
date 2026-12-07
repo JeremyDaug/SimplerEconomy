@@ -410,12 +410,12 @@ pub const FIRM_ADD_LINE_CHANCE: f64 = 0.10;
 pub const FIRM_ADD_LINE_FACTOR: f64 = 0.5;
 
 /// Pick weight factor for a new line that makes an input one of the firm's
-/// lines uses.
-pub const FIRM_RELATED_INPUT_WEIGHT: f64 = 3.0;
+/// lines uses. Ties that hold multiply.
+pub const FIRM_RELATED_INPUT_WEIGHT: f64 = 6.0;
 
 /// Pick weight factor for a new line that uses a good one of the firm's
 /// lines makes.
-pub const FIRM_RELATED_OUTPUT_WEIGHT: f64 = 3.0;
+pub const FIRM_RELATED_OUTPUT_WEIGHT: f64 = 6.0;
 
 /// Pick weight factor for a new line that shares a process tag other than
 /// industrial, or an output good category, with one of the firm's lines.
@@ -439,6 +439,16 @@ pub const FIRM_LINE_DROP_DAYS: u32 = 30;
 /// own lines spend of the good plus what buyers sought past what was
 /// offered or sold.
 pub const FIRM_LINE_DEMAND_SHARE: f64 = 1.0;
+
+/// Strength of the security factor. A line that makes a good the firm
+/// struggles to buy gets its pick weight multiplied by one plus this times
+/// the share of what the firm sought of the good that it did not get.
+pub const FIRM_SECURITY_WEIGHT: f64 = 4.0;
+
+/// Share of the demand buyers showed past what was offered or sold that a
+/// line after the first plans to supply. The line steps toward it, see
+/// [`FIRM_GAP_STEP`].
+pub const FIRM_LINE_CHASE_SHARE: f64 = 0.5;
 
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
@@ -1385,6 +1395,21 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_LINE_DEMAND_SHARE`].
     pub line_demand_share: f64,
+    /// Strength of the security factor. A new line that makes a good the
+    /// firm struggles to buy as an input has its pick weight multiplied by
+    /// one plus this times the share of what the firm sought of that good
+    /// that it did not get, see [`crate::game::firm::Firm::input_shortfall`].
+    /// Must not be below 0. 0 turns the factor off.
+    ///
+    /// The default is [`FIRM_SECURITY_WEIGHT`].
+    pub security_weight: f64,
+    /// Share of the demand buyers showed for a later line's good, past what
+    /// was offered or sold, that the line plans to supply. Must be from 0 to
+    /// 1.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LINE_CHASE_SHARE`].
+    pub line_chase_share: f64,
 }
 
 impl Default for FirmConfig {
@@ -1404,10 +1429,11 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
     /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
     /// [`FIRM_ADD_LINE_CHANCE`] is 0.10, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
-    /// [`FIRM_RELATED_INPUT_WEIGHT`] is 3, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
-    /// 3, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
+    /// [`FIRM_RELATED_INPUT_WEIGHT`] is 6, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
+    /// 6, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
     /// 1.5, [`FIRM_UNRELATED_LINE_COST`] is 0, [`FIRM_LINE_DROP_DAYS`] is
-    /// 30, and [`FIRM_LINE_DEMAND_SHARE`] is 1.
+    /// 30, and [`FIRM_LINE_DEMAND_SHARE`] is 1,
+    /// [`FIRM_SECURITY_WEIGHT`] is 4, and [`FIRM_LINE_CHASE_SHARE`] is 0.5.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1446,6 +1472,8 @@ impl Default for FirmConfig {
             unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
             line_drop_days: FIRM_LINE_DROP_DAYS,
             line_demand_share: FIRM_LINE_DEMAND_SHARE,
+            security_weight: FIRM_SECURITY_WEIGHT,
+            line_chase_share: FIRM_LINE_CHASE_SHARE,
         }
     }
 }
@@ -1470,7 +1498,8 @@ impl FirmConfig {
     /// outside 0 to 1, or when `related_input_weight`,
     /// `related_output_weight`, `related_tag_weight`,
     /// `related_shared_weight`, `unrelated_line_cost` or
-    /// `line_demand_share` is not finite or below 0.
+    /// `line_demand_share` or `security_weight` is not finite or below 0, or
+    /// when `line_chase_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1507,6 +1536,8 @@ impl FirmConfig {
         at_least(problems, "firm.related_shared_weight", self.related_shared_weight, 0.0);
         at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
         at_least(problems, "firm.line_demand_share", self.line_demand_share, 0.0);
+        at_least(problems, "firm.security_weight", self.security_weight, 0.0);
+        unit_share(problems, "firm.line_chase_share", self.line_chase_share);
     }
 }
 
@@ -1528,18 +1559,20 @@ mod config_should {
         let cfg = GameConfig::default();
         assert_eq!(cfg.firm.add_line_chance, 0.10);
         assert_eq!(cfg.firm.add_line_factor, 0.5);
-        assert_eq!(cfg.firm.related_input_weight, 3.0);
-        assert_eq!(cfg.firm.related_output_weight, 3.0);
+        assert_eq!(cfg.firm.related_input_weight, 6.0);
+        assert_eq!(cfg.firm.related_output_weight, 6.0);
         assert_eq!(cfg.firm.related_tag_weight, 2.0);
         assert_eq!(cfg.firm.related_shared_weight, 1.5);
         assert_eq!(cfg.firm.unrelated_line_cost, 0.0);
         assert_eq!(cfg.firm.line_drop_days, 30);
         assert_eq!(cfg.firm.line_demand_share, 1.0);
+        assert_eq!(cfg.firm.security_weight, 4.0);
+        assert_eq!(cfg.firm.line_chase_share, 0.5);
     }
 
     #[test]
     fn reject_a_bad_line_setting() {
-        let cases: [(&str, fn(&mut FirmConfig)); 8] = [
+        let cases: [(&str, fn(&mut FirmConfig)); 10] = [
             ("firm.add_line_chance", |firm| firm.add_line_chance = 1.5),
             ("firm.add_line_factor", |firm| firm.add_line_factor = -0.1),
             ("firm.related_input_weight", |firm| firm.related_input_weight = -1.0),
@@ -1548,6 +1581,8 @@ mod config_should {
             ("firm.related_shared_weight", |firm| firm.related_shared_weight = -1.0),
             ("firm.unrelated_line_cost", |firm| firm.unrelated_line_cost = -1.0),
             ("firm.line_demand_share", |firm| firm.line_demand_share = -1.0),
+            ("firm.security_weight", |firm| firm.security_weight = -1.0),
+            ("firm.line_chase_share", |firm| firm.line_chase_share = 1.5),
         ];
         for (key, set) in cases {
             let mut cfg = GameConfig::default();
