@@ -427,6 +427,47 @@ impl Firm {
             .sum()
     }
 
+    /// # Input Reserve
+    ///
+    /// The coin that buys `days` days of the inputs this firm's planned runs
+    /// spend, past what it holds.
+    ///
+    /// Each line's runs are those of [`Self::planned_input_cost`]. For each
+    /// required [`InputType::Destroyed`] or [`InputType::Consumed`] input
+    /// other than time, `days` times the runs times its amount is the units
+    /// the days need. The firm's stock of the good counts toward them, and
+    /// the units still missing are priced at [`Market::reference_price`].
+    /// `factuals` supplies the processes. A missing process adds nothing.
+    /// Returns the sum.
+    pub fn input_reserve(&self, factuals: &Factuals, market: &Market, floor: f64, days: f64) -> f64 {
+        let mut units: HashMap<usize, f64> = HashMap::new();
+        for (at, line) in self.production_line.iter().enumerate() {
+            let Some(process) = factuals.get_process(line.process) else {
+                continue;
+            };
+            let mut runs = line.target.unwrap_or(line.attempted);
+            if at == 0 {
+                runs = runs.max(floor);
+            }
+            for input in &process.inputs {
+                if input.good == TIME || input.is_optional() {
+                    continue;
+                }
+                if !matches!(input.input_type, InputType::Destroyed | InputType::Consumed) {
+                    continue;
+                }
+                *units.entry(input.good).or_insert(0.0) += days * runs * input.amount;
+            }
+        }
+        units
+            .into_iter()
+            .map(|(good, need)| {
+                let held = self.property.get(&good).map_or(0.0, |row| row.quantity);
+                (need - held).max(0.0) * market.reference_price(good)
+            })
+            .sum()
+    }
+
     /// # Record Margin
     ///
     /// Adds the day [`Self::budget`] closed on to [`Self::margins`].
