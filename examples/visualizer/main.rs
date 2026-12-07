@@ -1,11 +1,13 @@
 //! Market visualizer.
 //!
-//! Loads `data/world` then the firm-tester scenario (pops + firms + owners)
-//! and opens an interactive window. Pops are circles, firms are squares.
+//! Loads `data/world`, the firm-tester scenario (pops + firms + owners), then
+//! `data/visualizer/config.toml` (or `--config <path>`) and opens an
+//! interactive window. Pops are circles, firms are squares.
 //! Data refreshes after each completed turn.
 //!
 //! ```text
 //! cargo run --example visualizer
+//! cargo run --example visualizer -- --config visualizer/config.toml
 //! ```
 
 mod charts;
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use simpler_economy::game::actor::Actor;
 use simpler_economy::game::actors::Actors;
+use simpler_economy::game::config::GameConfig;
 use simpler_economy::game::factuals::Factuals;
 use simpler_economy::game::firm::Firm;
 use simpler_economy::game::good::{GoodTag, TIME};
@@ -35,6 +38,10 @@ const WORLD_DIR: &str = "world";
 /// Series id for the synthetic subsistence wage. No real good has this id.
 const SUBSISTENCE_SERIES: usize = usize::MAX;
 const SCENARIO_DIR: &str = "firm_tester";
+/// The visualizer's own config, under `data/`. It replaces the world config,
+/// so the visualizer's starting conditions stay apart from the world and the
+/// firm tester. `--config <path>` on the command line replaces this path.
+const VISUALIZER_CONFIG: &str = "visualizer/config.toml";
 
 /// How a native window ended this frame.
 #[derive(Clone, Copy, PartialEq)]
@@ -420,7 +427,7 @@ struct Visualizer {
 
 impl Visualizer {
     fn new() -> Self {
-        let state = stand_up(SCENARIO_DIR);
+        let state = stand_up(SCENARIO_DIR, &config_path());
         let mut entities = HashMap::new();
 
         // Place firms in a loose grid first.
@@ -3447,12 +3454,48 @@ impl eframe::App for Visualizer {
     }
 }
 
-fn stand_up(scenario: &str) -> PlayState {
+/// # Config Path
+///
+/// Where the visualizer reads its config.
+///
+/// Takes no inputs. The command line `--config <path>` wins, else
+/// [`VISUALIZER_CONFIG`]. A relative path is under `data/`. Returns the
+/// path, joined to `data/` so an absolute path is used as given.
+fn config_path() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--config" {
+            if let Some(path) = args.next() {
+                return root.join(path);
+            }
+            eprintln!("--config needs a path");
+            std::process::exit(1);
+        }
+    }
+    root.join(VISUALIZER_CONFIG)
+}
+
+/// # Stand Up
+///
+/// The world folder, the scenario folder, and the config file, at turn 0.
+///
+/// Inputs are the scenario folder name under `data/` and the config path.
+/// The config file replaces the world config, as the firm tester's scenario
+/// `config.toml` does; keys it leaves out keep their defaults. A file that
+/// is missing or does not load stops the program with the path and error.
+/// Returns the play state.
+fn stand_up(scenario: &str, config: &PathBuf) -> PlayState {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
     let world = root.join(WORLD_DIR);
     let mut factuals = Factuals::load_from_path(&world).expect("world load");
     let scenario_path = root.join(scenario);
     let loaded = load_scenario(&scenario_path, &mut factuals).expect("scenario load");
+    // The visualizer's own config replaces the world config.
+    factuals.config = GameConfig::load_from_path(config).unwrap_or_else(|err| {
+        eprintln!("load {}: {err}", config.display());
+        std::process::exit(1);
+    });
     for species in loaded.species {
         factuals.species.insert(species.id, species);
     }
