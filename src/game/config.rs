@@ -1264,7 +1264,9 @@ pub struct FirmConfig {
     /// Iterations a newly founded firm runs on its first line. Must be `>= 0`.
     ///
     /// A founder's capital and a firm's dividend reserve are sized to this
-    /// many runs. The default is [`FIRM_FOUND_TARGET`].
+    /// many runs. A firm whose first good is short on the market keeps at
+    /// least this many, see [`crate::game::firm::Firm::planning`]. The
+    /// default is [`FIRM_FOUND_TARGET`].
     pub found_target: f64,
     /// Days of a firm's average sales it holds as stock that never counts as
     /// hard in [`crate::game::market::Market::hard_offers`]. Must be `>= 0`.

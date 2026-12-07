@@ -1306,7 +1306,10 @@ impl Firm {
     /// firm can buy inputs for, see [`Self::cap_to_purse`]. Last, when
     /// every such line is under `firm.min_line_target`, the smallest nonzero
     /// plan, the first of them is raised to it, so the firm keeps working
-    /// and needs only a plan above 0, however small. The held stock comes off each line's demand spread over
+    /// and needs only a plan above 0, however small. When the first line's
+    /// output is short on `market` that floor is `firm.found_target`, so a
+    /// firm facing demand it is not meeting does not shrink under the size
+    /// it started at. The held stock comes off each line's demand spread over
     /// `firm.unsold_stock_days`. A line whose process needs only capital,
     /// such as land rented out, costs nothing more to run, so it skips all
     /// of that and its target is [`Self::capital_runs`], held to the runs
@@ -1544,7 +1547,23 @@ impl Firm {
         if let Some(market) = market {
             self.cap_to_purse(factuals, market, &open);
         }
-        let floor = factuals.config.firm.min_line_target;
+        // A firm whose first good is short keeps its starting size, since a
+        // line planned smaller than that gets no marks and cannot grow into
+        // the demand it is missing.
+        let first_short = open.first().is_some_and(|&at| {
+            market.is_some_and(|market| {
+                factuals
+                    .get_process(self.production_line[at].process)
+                    .and_then(|process| process.outputs.first())
+                    .and_then(|output| market.goods.get(&output.good))
+                    .is_some_and(|row| row.short_days > 0)
+            })
+        });
+        let floor = if first_short {
+            factuals.config.firm.min_line_target.max(factuals.config.firm.found_target)
+        } else {
+            factuals.config.firm.min_line_target
+        };
         let working = open.iter().any(|&at| {
             self.production_line[at]
                 .target
@@ -3044,6 +3063,29 @@ mod plan_should {
         near(run_step(0.5, false), 0.25);
         near(run_step(0.06, false), 0.05);
         near(run_step(0.0, true), 0.05);
+    }
+
+    #[test]
+    fn a_short_good_keeps_a_firm_at_its_starting_size() {
+        // Nothing sold, so the line would idle to the minimum. With the
+        // output short on the market it holds at the founding target of 3.
+        let mut market = Market::new(1);
+        let mut row = MarketGood::new();
+        row.short_days = 5;
+        market.goods.insert(OUTPUT, row);
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.05));
+        factuals.config.firm.found_target = 3.0;
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
+        ran(&mut firm, 0.05, 0.05, 0.1, 0.1, 0.0);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 3.0);
+        // Not short, the same firm keeps the small plan.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.05));
+        factuals.config.firm.found_target = 3.0;
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
+        ran(&mut firm, 0.05, 0.05, 0.1, 0.1, 0.0);
+        firm.planning(&factuals, Some(&Market::new(1)));
+        near(firm.production_line[0].target.unwrap(), FIRM_MIN_LINE_TARGET);
     }
 
     #[test]
