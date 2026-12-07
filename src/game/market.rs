@@ -272,7 +272,8 @@ pub struct MarketGood {
     ///
     /// The rest of [`Self::offered`] is hard, see [`Market::hard_offers`].
     /// [`Market::move_prices`] lets a price fall only while what was sought
-    /// is under the hard units. 0 counts every offered unit as hard.
+    /// is under the hard units plus `market.soft_fall_share` of these soft
+    /// units. 0 counts every offered unit as hard.
     pub soft_offered: f64,
 }
 
@@ -1248,11 +1249,12 @@ impl Market {
     /// or with a stored value and more sought than offered, is priced by
     /// [`banded_price`], so a price rises only when more is sought than
     /// all that was offered and falls only when less is sought than the
-    /// hard part, see [`MarketGood::soft_offered`]. A rise
+    /// hard offers plus `market.soft_fall_share` of the soft part, see
+    /// [`MarketGood::soft_offered`]. A rise
     /// stops at its cost, see [`capped_rise`], only while nothing has sold.
     /// A good that traded is free of that cap. A good with a stored value,
-    /// volume 0 and more hard offers than sought is priced by
-    /// [`unsold_price`] against the hard units. Any other good with a stored
+    /// volume 0 and sought under that same floor is priced by
+    /// [`unsold_price`] against the floor. Any other good with a stored
     /// value keeps its morning value. A good with volume 0,
     /// posted supply or demand and no value opens at [`opening_price`]. The
     /// principal currency is not moved, and neither is an auctioned good,
@@ -1265,6 +1267,7 @@ impl Market {
         let cap = factuals.config.market.price_cap;
         let margin = factuals.config.market.cost_margin;
         let fall = factuals.config.market.unsold_fall;
+        let soft_fall_share = factuals.config.market.soft_fall_share;
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let step = factuals.config.market.cap_lift_step;
@@ -1296,10 +1299,11 @@ impl Market {
             } else {
                 let morning = self.price(good);
                 let hard = (row.offered - row.soft_offered).max(0.0);
+                let floor = hard + soft_fall_share * (row.offered - hard).max(0.0);
                 let next = if row.volume > 0.0 || row.sought > row.offered {
-                    banded_price(morning, row.sought, row.offered, hard, gain, cap)
-                } else if hard > row.sought {
-                    unsold_price(morning, row.sought, hard, fall)
+                    banded_price(morning, row.sought, row.offered, hard, gain, cap, soft_fall_share)
+                } else if row.sought < floor {
+                    unsold_price(morning, row.sought, floor, fall)
                 } else {
                     morning
                 };
@@ -1712,16 +1716,22 @@ fn capped_rise(morning: f64, next: f64, cost: Option<f64>, margin: f64) -> f64 {
 ///
 /// `price` is the value before this step. `sought` is what buyers bid,
 /// `offered` every unit posted, and `hard` the posted units the sellers
-/// needed to sell, at most `offered`. More sought than offered rises by
-/// [`traded_price`] against `offered`. Less sought than `hard` falls by
-/// [`traded_price`] against `hard`. Anything between holds. Returns that
-/// value.
-fn banded_price(price: f64, sought: f64, offered: f64, hard: f64, gain: f64, cap: f64) -> f64 {
+/// needed to sell, at most `offered`. `soft_fall_share` is
+/// `market.soft_fall_share`. More sought than offered rises by
+/// [`traded_price`] against `offered`. Less sought than the hard units
+/// plus that share of the soft units, `(offered - hard)`, falls by
+/// [`traded_price`] against that floor. Anything between holds. Returns
+/// that value.
+fn banded_price(
+    price: f64, sought: f64, offered: f64, hard: f64, gain: f64, cap: f64, soft_fall_share: f64,
+) -> f64 {
     debug_assert!(hard.is_finite() && hard >= 0.0 && hard <= offered + 1e-9);
+    debug_assert!(soft_fall_share.is_finite() && (0.0..=1.0).contains(&soft_fall_share));
+    let floor = hard + soft_fall_share * (offered - hard).max(0.0);
     if sought > offered {
         traded_price(price, sought, offered, gain, cap)
-    } else if sought < hard {
-        traded_price(price, sought, hard, gain, cap)
+    } else if sought < floor {
+        traded_price(price, sought, floor, gain, cap)
     } else {
         price
     }
@@ -2646,30 +2656,54 @@ mod move_prices_should {
     }
 
     #[test]
-    fn a_price_holds_while_sought_sits_between_the_hard_offers_and_all_offered() {
-        // Each good is offered 10, of which 6 are soft, so 4 are hard.
-        // Good 2 sold 6: more than the hard 4, less than all 10, so it holds.
-        // Good 3 sold 2 of a hard 4 and falls against the hard units, the
-        // full 5%. Good 4 was sought 12 against all 10 and rises a sixth of
-        // the gain. Good 5 did not trade and is sought 3 of a hard 4, so it
-        // falls by the unsold fall times a quarter. Good 6 did not trade and
-        // is sought 5, above its hard units, so it holds.
+    fn a_price_holds_while_sought_sits_between_the_fall_floor_and_all_offered() {
+        // Each good is offered 10, of which 6 are soft, so 4 are hard. The
+        // fall floor is the hard units plus half the soft units, 7. Good 2
+        // sold 8: above that floor and below all 10, so it holds. Good 3
+        // sold 6, under the floor, and falls against 7, a seventh of the
+        // gain. Good 4 sold 2 and falls the full 5%. Good 5 was sought 12
+        // against all 10 and rises a sixth of the gain. Good 6 did not
+        // trade and is sought 3, under the floor, so it falls by the unsold
+        // fall times four sevenths. Good 7 did not trade and is sought 8,
+        // above the floor, so it holds.
         let mut market = Market::new(1);
-        for good in 2..=6 {
+        for good in 2..=7 {
             market.set_amv(good, 1.0);
         }
         let row = |sought, volume| super::MarketGood { sought, offered: 10.0, soft_offered: 6.0, volume, ..super::MarketGood::new() };
-        market.goods.insert(2, row(6.0, 6.0));
-        market.goods.insert(3, row(2.0, 2.0));
-        market.goods.insert(4, row(12.0, 10.0));
-        market.goods.insert(5, row(3.0, 0.0));
-        market.goods.insert(6, row(5.0, 0.0));
+        market.goods.insert(2, row(8.0, 8.0));
+        market.goods.insert(3, row(6.0, 6.0));
+        market.goods.insert(4, row(2.0, 2.0));
+        market.goods.insert(5, row(12.0, 10.0));
+        market.goods.insert(6, row(3.0, 0.0));
+        market.goods.insert(7, row(8.0, 0.0));
         market.move_prices(&Factuals::new());
         near(market.stored_amv(2).unwrap(), 1.0);
-        near(market.stored_amv(3).unwrap(), 0.95);
-        near(market.stored_amv(4).unwrap(), 1.0 + 0.10 * (2.0 / 12.0));
-        near(market.stored_amv(5).unwrap(), 1.0 - 0.0125 * 0.25);
-        near(market.stored_amv(6).unwrap(), 1.0);
+        near(market.stored_amv(3).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
+        near(market.stored_amv(4).unwrap(), 0.95);
+        near(market.stored_amv(5).unwrap(), 1.0 + 0.10 * (2.0 / 12.0));
+        near(market.stored_amv(6).unwrap(), 1.0 - 0.0125 * (4.0 / 7.0));
+        near(market.stored_amv(7).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_zero_soft_fall_share_holds_until_sought_is_under_the_hard_offers() {
+        // Offered 10, soft 6, hard 4. With soft_fall_share 0 the floor is
+        // the hard units, so a sale of 6 holds. With the default share the
+        // floor is 7 and the same sale falls against 7.
+        let row = || super::MarketGood { sought: 6.0, offered: 10.0, soft_offered: 6.0, volume: 6.0, ..super::MarketGood::new() };
+        let mut closed = Market::new(1);
+        closed.set_amv(2, 1.0);
+        closed.goods.insert(2, row());
+        let mut factuals = Factuals::new();
+        factuals.config.market.soft_fall_share = 0.0;
+        closed.move_prices(&factuals);
+        near(closed.stored_amv(2).unwrap(), 1.0);
+        let mut open = Market::new(1);
+        open.set_amv(2, 1.0);
+        open.goods.insert(2, row());
+        open.move_prices(&Factuals::new());
+        near(open.stored_amv(2).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
     }
 
     #[test]

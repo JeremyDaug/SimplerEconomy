@@ -466,6 +466,12 @@ pub const UNSOLD_FALL: f64 = 0.0125;
 /// to sell. A sell-out starts the count over.
 pub const SOFT_AGE_DAYS: f64 = 10.0;
 
+/// Share of the soft offers counted in the price-fall threshold.
+///
+/// A price falls when sought is below the hard offers plus this share of
+/// the soft offers. A rise still needs sought above all offered.
+pub const SOFT_FALL_SHARE: f64 = 0.5;
+
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
 
@@ -924,6 +930,14 @@ pub struct MarketConfig {
     /// See [`crate::game::market::Market::hard_offers`]. The default is
     /// [`SOFT_AGE_DAYS`].
     pub soft_age_days: f64,
+    /// Share of the soft offers that counts toward the fall threshold.
+    /// Must be from 0 to 1.
+    ///
+    /// A price falls when sought is below the hard offers plus this share
+    /// of the soft offers, see [`crate::game::market::Market::move_prices`]. At 0
+    /// it falls only below the hard offers. At 1 it falls whenever sought
+    /// is below all offered. The default is [`SOFT_FALL_SHARE`].
+    pub soft_fall_share: f64,
 }
 
 impl Default for MarketConfig {
@@ -934,8 +948,8 @@ impl Default for MarketConfig {
     /// [`COST_MARGIN`], the cap lift keys are [`CAP_LIFT_STEP`],
     /// [`CAP_LIFT_FALL`] and [`CAP_LIFT_MAX`], the unsold fall is
     /// [`UNSOLD_FALL`], the unmet window is [`UNMET_WINDOW_DAYS`], the
-    /// price memory is [`PRICE_MEMORY_DAYS`], and soft stock ages over
-    /// [`SOFT_AGE_DAYS`].
+    /// price memory is [`PRICE_MEMORY_DAYS`], soft stock ages over
+    /// [`SOFT_AGE_DAYS`], and the soft fall share is [`SOFT_FALL_SHARE`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -950,6 +964,7 @@ impl Default for MarketConfig {
             unmet_window_days: UNMET_WINDOW_DAYS,
             price_memory_days: PRICE_MEMORY_DAYS,
             soft_age_days: SOFT_AGE_DAYS,
+            soft_fall_share: SOFT_FALL_SHARE,
         }
     }
 }
@@ -963,7 +978,7 @@ impl MarketConfig {
     /// `cost_margin`, `cap_lift_step`, `cap_lift_fall` or `cap_lift_max` is
     /// not finite or is below 0, when `unsold_fall` is outside 0 to 1, or
     /// when `unmet_window_days`, `price_memory_days` or `soft_age_days` is not
-    /// finite or is below 1.
+    /// finite or is below 1, or when `soft_fall_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -981,6 +996,7 @@ impl MarketConfig {
         at_least(problems, "market.unmet_window_days", self.unmet_window_days, 1.0);
         at_least(problems, "market.price_memory_days", self.price_memory_days, 1.0);
         at_least(problems, "market.soft_age_days", self.soft_age_days, 1.0);
+        unit_share(problems, "market.soft_fall_share", self.soft_fall_share);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -1520,6 +1536,19 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.market.unsold_fall = 0.0;
         cfg.validate().expect("no fall");
+    }
+
+    #[test]
+    fn soft_fall_share_must_be_a_unit_share() {
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_fall_share = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("market.soft_fall_share"), "{msg}");
+        assert!(msg.contains("must be from 0 to 1"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.soft_fall_share = 0.0;
+        cfg.validate().expect("no share");
     }
 
     #[test]
