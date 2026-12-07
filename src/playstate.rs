@@ -577,7 +577,7 @@ impl PlayState {
     /// and the new pop owns the whole firm. A refounding owner keeps its
     /// households and owns the whole firm, and its owner wage in the checks
     /// covers all of them. The firm
-    /// runs the process with a target of `firm.min_line_target`. Both join
+    /// runs the process with a target of `firm.found_target`. Both join
     /// the market and the actors with the next free ids, and the founding
     /// is pushed onto [`Market::foundings`]. A firm id with shares still on
     /// issue is not free. Coin only moves between listed
@@ -704,7 +704,7 @@ impl PlayState {
         let owner_households = config.firm.found_owner_households;
         let min_households = config.pop.split_min_households;
         let reserve_days = config.pop.starting_coin_days;
-        let target = config.firm.min_line_target;
+        let target = config.firm.found_target;
         let viable_days = config.firm.found_viable_days;
         let min_margin = config.firm.found_min_margin;
         let cooldown = config.firm.found_cooldown_days;
@@ -773,7 +773,7 @@ impl PlayState {
         // output is not short. Cheap inputs raise the margin. A flooded
         // output is skipped.
         let mut seen: HashSet<usize> = goods.iter().map(|row| row.2).collect();
-        let target_runs = self.factuals.config.firm.min_line_target;
+        let target_runs = self.factuals.config.firm.found_target;
         let min_margin = self.factuals.config.firm.found_min_margin;
         for process in self.factuals.processes.values() {
             if !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial)) {
@@ -2069,7 +2069,7 @@ mod coin_ledger_should {
         state.factuals.config.firm.found_capital = 100.0;
         state.factuals.config.firm.found_viable_days = 0.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
-        state.factuals.config.firm.min_line_target = 1.0;
+        state.factuals.config.firm.found_target = 1.0;
         state.factuals.config.pop.starting_coin_days = 0.0;
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
         state.factuals.config.firm.found_min_margin = margin;
@@ -2154,7 +2154,7 @@ mod coin_ledger_should {
         let (mut state, oven) = oven_market(200.0);
         let run = 20.0 * state.market.price(BREAD);
         state.factuals.config.firm.found_capital = 1000.0;
-        state.factuals.config.firm.min_line_target = 1.0;
+        state.factuals.config.firm.found_target = 1.0;
         state.factuals.config.pop.starting_coin_days = 0.0;
         state.factuals.config.firm.owner_wage_basic_days = 1.0;
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(5000.0));
@@ -2711,8 +2711,10 @@ mod labor_market_should {
         let (runs, hired, sought) = run(&mut state, 100);
         assert_eq!(runs, 0.0);
         assert_eq!(hired, 0.0);
-        // The bakery keeps asking for workers the whole time.
-        assert!(sought >= 90, "labor sought on {sought} days");
+        // The bakery starts holding a thousand loaves nobody has bought, so
+        // its batch cycle idles until the stock has rotted down to its
+        // sales. From then on it asks for workers every day.
+        assert!((40..90).contains(&sought), "labor sought on {sought} days");
     }
 
     #[test]
