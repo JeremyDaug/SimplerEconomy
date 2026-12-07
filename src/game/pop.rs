@@ -2504,6 +2504,9 @@ impl Pop {
     ///
     /// Updates sell-through and rate windows, runs the craft judge, and
     /// returns the [`LinePlan`]. A line with an unknown process returns None.
+    /// A line that makes a currency of `market` counts its coin as sold,
+    /// skips the thin-bid and falling-price check, and moves one step at a
+    /// time, since coin has no unmet bids to size a step against.
     fn build_line_plan(
         &mut self, index: usize, process: usize, target: Option<f64>, completed: f64, factuals: &Factuals, market: Option<&Market>,
         step: f64, max_steps: i32, bar: f64, craft_floor: i32,
@@ -2516,7 +2519,8 @@ impl Pop {
         let (mut sold, held) = output
             .and_then(|output| self.property.get(&output.good))
             .map_or((0.0, 0.0), |row| (row.sold, row.quantity));
-        if output.is_some_and(|output| is_currency(market, factuals, output.good)) {
+        let makes_coin = output.is_some_and(|output| is_currency(market, factuals, output.good));
+        if makes_coin {
             sold = made;
         }
         let weight = factuals.config.pop.craft_sales_weight;
@@ -2567,8 +2571,9 @@ impl Pop {
         }
         // Do not grow a line into a falling price or thin unmet. A labor or
         // craft that is already covered will otherwise climb toward its share
-        // of sought and overshoot, then cut, then climb again.
-        if direction > 0 {
+        // of sought and overshoot, then cut, then climb again. A currency has
+        // no bids to run short of, so its line skips this check.
+        if direction > 0 && !makes_coin {
             if let Some(row) = output.and_then(|output| market.and_then(|market| market.goods.get(&output.good))) {
                 let unmet = (row.sought - row.offered).max(0.0);
                 let per_step = output.map_or(0.0, |output| {
@@ -2584,7 +2589,8 @@ impl Pop {
         let units_per_step = output.map_or(0.0, |output| {
             step_units(step, time_per, output.amount, self.made_per_time[index])
         });
-        let row = output.and_then(|output| market?.goods.get(&output.good));
+        // A currency has no unmet bids to aim at, so its line moves one step.
+        let row = output.filter(|_| !makes_coin).and_then(|output| market?.goods.get(&output.good));
         let size = sized_steps(steps, direction, units_per_step, sold, row, max_steps);
         if direction != 0 && size > 0 {
             self.line_bias[index] = direction as i8;
@@ -6186,6 +6192,10 @@ pub struct PlanVotes {
 /// at 0% each add one expand vote on a line in that share. Both add two.
 /// A total above 1 expands. A total below -1 contracts. A total between
 /// them holds.
+/// A line whose first output is a currency of `market`, see
+/// [`Market::is_currency`], is always taken: the coin it made counts as sold
+/// with no stock left over, and salability and demand stay silent, since the
+/// book for a currency is offers with no bids.
 /// An expansion whose `pay` does not beat `bar` holds; `pay` is the line's
 /// profit per time at what it can expect to sell, [`Pop::line_per_time`],
 /// and `None` uses the recipe's profit per time. An expansion of a share
@@ -6227,7 +6237,14 @@ pub fn plan_votes(
     let sought = row.map(|good| good.sought).unwrap_or(0.0);
     let offered = row.map(|good| good.offered).unwrap_or(0.0);
     let traded = row.map(|good| good.volume).unwrap_or(0.0);
-    let sold = held.map(|row| row.sold).unwrap_or(0.0);
+    // A currency is always taken, so what a line made of it counts as sold
+    // and no pile of it is unsold stock.
+    let makes_coin = output_good.is_some_and(|good| is_currency(market, factuals, good));
+    let (sold, stock) = if makes_coin {
+        (output, 0.0)
+    } else {
+        (held.map(|row| row.sold).unwrap_or(0.0), stock)
+    };
     // No earlier price is stored, so a price move cannot change the tally yet.
     let price_change = 0.0;
 
@@ -6240,14 +6257,16 @@ pub fn plan_votes(
         0
     };
     // Salability: the market is taking the good. A missing record uses the config default.
-    let salability_vote = if salability > PLAN_SALABILITY_YAY {
+    let salability_vote = if makes_coin {
+        0
+    } else if salability > PLAN_SALABILITY_YAY {
         1
     } else if salability < PLAN_SALABILITY_NAY {
         -1
     } else {
         0
     };
-    let demand_vote = offer_demand(sought, offered, traded);
+    let demand_vote = if makes_coin { 0 } else { offer_demand(sought, offered, traded) };
     // Under the share, luck nays. At the share the sales check stands.
     let missed = line.attempted > 0.0 && line.completed < line.attempted * PLAN_RUN_NEAR;
     let mut luck_vote = sell_luck(output, sold, stock);
@@ -10344,6 +10363,34 @@ mod planning_should {
         market.currencies.clear();
         uncoined.planning(&factuals, Some(&market));
         assert!(uncoined.job.lines[1].target.unwrap() < 4.0);
+    }
+
+    #[test]
+    fn a_line_that_makes_money_grows_against_an_unwanted_coin_book() {
+        // The coin book is all offers and no bids, since every pop holds
+        // coin and none shops for it. A mint line that finished its runs and
+        // beats subsistence still takes a step, because coin is always
+        // taken. The same recipe for a good the market does not take as
+        // money meets that book as a glut and holds.
+        let mut pop = worker();
+        pop.job.lines[1] = JobLine::new(2, Some(1.0), vec![]);
+        pop.job.lines[1].completed = 1.0;
+        pop.line_made[1] = 1.0;
+        let mut factuals = world(&[(TIME, 0.0), (5, 1.0)]);
+        factuals.goods.get_mut(&5).unwrap().tags.insert(GoodTag::Money);
+        factuals.processes.insert(2, process(2, vec![input(TIME, 1.0)], 5, 1.0));
+        let mut market = band(&[5]);
+        market.goods.get_mut(&5).unwrap().offered = 50.0;
+        let mut uncoined = pop.clone();
+        market.currencies.push(5);
+        pop.planning(&factuals, Some(&market));
+        assert!(pop.job.lines[1].target.unwrap() > 1.0);
+        assert_eq!(pop.line_votes[1].demand, 0);
+        assert_eq!(pop.line_votes[1].salability, 0);
+
+        market.currencies.clear();
+        uncoined.planning(&factuals, Some(&market));
+        near(uncoined.job.lines[1].target.unwrap(), 1.0);
     }
 
     #[test]
