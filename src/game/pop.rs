@@ -3691,9 +3691,10 @@ fn buy_gap_cost(
 
 /// # Can Fund One
 ///
-/// Whether `firm` can start one run of `process`.
+/// Whether `firm` can start `runs` of `process`, one run or a fraction of it.
 ///
-/// `market` prices a gap the firm still has to buy. No market cannot buy
+/// `runs` is the fraction of a run to fund, at most 1. `market` prices a gap
+/// the firm still has to buy. No market cannot buy
 /// one. `factuals` chooses the buy step. Time, factors, and optional inputs
 /// are left out. The purse has to cover [`buy_gap_cost`] of one run. An
 /// input the firm already holds, including a worn capital good, needs no
@@ -3702,7 +3703,7 @@ fn buy_gap_cost(
 /// worn to a trace, counts as not held: one whole step is bought, and the
 /// purse has to cover that too. Returns whether that run can start.
 pub(crate) fn can_fund_one(
-    firm: &Firm, process: &Process, market: Option<&Market>, factuals: &Factuals,
+    firm: &Firm, process: &Process, market: Option<&Market>, factuals: &Factuals, runs: f64,
 ) -> bool {
     let physical: Vec<&ProcessInput> = process
         .inputs
@@ -3722,7 +3723,7 @@ pub(crate) fn can_fund_one(
             firm.property.get(&input.good).is_some_and(|row| row.quantity > 1e-9)
         });
     };
-    let mut cost = buy_gap_cost(firm, process, market, factuals, 1.0);
+    let mut cost = buy_gap_cost(firm, process, market, factuals, runs);
     for input in physical {
         debug_assert!(input.amount.is_finite() && input.amount > 0.0);
         let have = firm
@@ -3731,7 +3732,7 @@ pub(crate) fn can_fund_one(
             .map(|row| row.quantity)
             .unwrap_or(0.0);
         let step = buy_step(market, factuals, input.good);
-        let gap = (input.amount - have).max(0.0);
+        let gap = (input.amount * runs - have).max(0.0);
         if have + grid_down(gap, step) > 1e-9 {
             continue;
         }

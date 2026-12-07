@@ -14,5 +14,5 @@ subsistence_land = 1.0
 [firm]
 # A new firm opens at five runs, as the starting firms do, so a founder
 # puts in five times the default capital to cover them.
-min_line_target = 5.0
+found_target = 5.0
 found_capital = 2500.0

@@ -97,6 +97,19 @@ pub(crate) fn buffer_days(decay_rate: f64, keep: f64, cap: f64) -> f64 {
     (keep.ln() / (1.0 - decay_rate).ln()).clamp(0.0, cap.max(0.0))
 }
 
+/// # Run Step
+///
+/// The size of one step a line takes from a target of `current` runs.
+///
+/// A run may be a fraction, so a step is one iteration only from one run
+/// up. Under that a step up is the line's own size, which doubles it, and a
+/// step down is half of it, so a small line moves in proportion to itself.
+/// Both are at least [`FIRM_MIN_TARGET`] and at most 1. Returns that step.
+pub(crate) fn run_step(current: f64, up: bool) -> f64 {
+    let size = if up { current } else { current / 2.0 };
+    size.clamp(FIRM_MIN_TARGET, 1.0)
+}
+
 /// # Trend Step
 ///
 /// Moves an average `avg` one part in `window` toward `today`.
@@ -566,14 +579,14 @@ impl Firm {
             (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else if has_trends {
             if selling && lasting && price_trend >= -0.005 {
-                (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + 1.0))
+                (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + run_step(current, true)))
             } else if !selling && (marks == 0 || unmet + 1e-9 < per_run * 0.5) {
                 (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
             } else {
                 (StrategyMode::Hold, current)
             }
         } else if marks == 3 && lasting {
-            (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + 1.0))
+            (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + run_step(current, true)))
         } else if marks == 0 || unmet + 1e-9 < per_run * 0.5 {
             (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else {
@@ -1262,13 +1275,16 @@ impl Firm {
     /// prices a run the firm still has to buy. No market cannot buy a
     /// missing input. A dead firm stays dead. A firm with no first line, or
     /// whose first process is missing, is left as it is. A firm that
-    /// cannot fund one run of its first line becomes dead and keeps its
-    /// targets.
+    /// cannot fund its first line's target, at most one run, becomes dead
+    /// and keeps its targets. A target may be a fraction of a run, since a
+    /// process scales its inputs and outputs by the iterations it is given.
     ///
     /// The first line plans from the iterations it was asked to run. It
-    /// rises by one when the day was profitable, the run finished, and the
-    /// firm sold, and [`Self::may_grow`] lets it. It holds when one or two of those are true. It falls by
-    /// one when none are, and it stops at [`FIRM_MIN_TARGET`]. Profitable
+    /// rises by one [`run_step`] when the day was profitable, the run
+    /// finished, and the firm sold, and [`Self::may_grow`] lets it. It holds
+    /// when one or two of those are true. It falls by one step when none are,
+    /// and it stops at [`FIRM_MIN_TARGET`]. A line of capital alone is not
+    /// stepped by the marks: it steps toward its own aim below. Profitable
     /// means [`FirmBudget::output_value`] cleared [`FIRM_MIN_MARGIN`] on
     /// [`FirmBudget::input_cost`]. A later line starts from its own target.
     ///
@@ -1284,8 +1300,9 @@ impl Firm {
     /// good pops also make for themselves is planned the same way. With a
     /// market, the lines whose process is there are then held to what the
     /// firm can buy inputs for, see [`Self::cap_to_purse`]. Last, when
-    /// every such line is under `firm.min_line_target`, the first of them
-    /// is raised to it, so the firm keeps working. The held stock comes off each line's demand spread over
+    /// every such line is under `firm.min_line_target`, the smallest nonzero
+    /// plan, the first of them is raised to it, so the firm keeps working
+    /// and needs only a plan above 0, however small. The held stock comes off each line's demand spread over
     /// `firm.unsold_stock_days`. A line whose process needs only capital,
     /// such as land rented out, costs nothing more to run, so it skips all
     /// of that and its target is [`Self::capital_runs`], held to the runs
@@ -1343,14 +1360,14 @@ impl Firm {
 
     /// # Gap Step
     ///
-    /// Moves `fraction` of the way from `current` to `aim`, at least 1 when
-    /// the gap is at least 1, and never past `aim`.
+    /// Moves `fraction` of the way from `current` to `aim`, at least one
+    /// [`run_step`], and never past `aim`.
     fn gap_step(&self, current: f64, aim: f64, fraction: f64) -> f64 {
         let gap = aim - current;
         if gap.abs() < 1e-9 {
             return current;
         }
-        let raw = (gap.abs() * fraction).max(1.0).min(gap.abs());
+        let raw = (gap.abs() * fraction).max(run_step(current, gap > 0.0)).min(gap.abs());
         if gap > 0.0 { current + raw } else { current - raw }
     }
 
@@ -1375,7 +1392,7 @@ impl Firm {
         // Linear search down from proposed until the cost fits. Runs are small.
         let mut runs = proposed;
         while runs > FIRM_MIN_TARGET && purse + 1e-9 < days * self.running_cost(process, runs, market, factuals) {
-            runs -= 1.0;
+            runs -= run_step(runs, false);
         }
         runs.max(FIRM_MIN_TARGET)
     }
@@ -1390,7 +1407,9 @@ impl Firm {
         let Some(process) = factuals.get_process(process_id) else {
             return;
         };
-        if !can_fund_one(self, process, market, factuals) {
+        // A line planning under one run need only fund that fraction of a run.
+        let funded = self.production_line[0].target.map_or(1.0, |target| target.clamp(FIRM_MIN_TARGET, 1.0));
+        if !can_fund_one(self, process, market, factuals, funded) {
             self.dead = true;
             return;
         }
@@ -1409,12 +1428,16 @@ impl Firm {
         // Review seeds lines and sets mode/aim from marks so Strategy drives.
         let window = factuals.config.firm.growth_window_days as u32;
         self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process, market, factuals);
-        let next = if let Some(aim) = self.strategy_aim(process_id) {
+        // A line of capital alone steps toward its own aim below, so the
+        // marks do not step it here too.
+        let next = if self.capital_runs(process).is_some() {
+            current
+        } else if let Some(aim) = self.strategy_aim(process_id) {
             self.step_toward(aim, current, marks, process, market, factuals)
         } else if marks == 3 && self.may_grow(process, current, market, factuals) {
-            current + 1.0
+            current + run_step(current, true)
         } else if marks == 0 {
-            (current - 1.0).max(FIRM_MIN_TARGET)
+            (current - run_step(current, false)).max(FIRM_MIN_TARGET)
         } else {
             current
         };
@@ -1504,7 +1527,7 @@ impl Firm {
             // A firm losing money on a good buyers have enough of gives up a run.
             if !profitable && !short && market.is_some() {
                 if let Some(target) = line.target {
-                    line.target = Some((target - 1.0).max(FIRM_MIN_TARGET));
+                    line.target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
                 }
             }
             line.target = match (line.target, demand) {
@@ -2319,6 +2342,19 @@ mod day_should {
     }
 
     #[test]
+    fn a_target_under_one_runs_that_fraction_of_the_process() {
+        // A target of a quarter takes a quarter of the one input and makes a
+        // quarter of the 3 output, and the line finishes the whole ask.
+        let (mut firm, factuals) = firm_with(Some(0.25), 5.0);
+        firm.produce(&factuals, None);
+        let line = &firm.production_line[0];
+        near(line.attempted, 0.25);
+        near(line.completed, 0.25);
+        near(firm.property[&INPUT].consumed, 0.25);
+        near(firm.property[&OUTPUT].produced, 0.75);
+    }
+
+    #[test]
     fn a_target_records_the_ask_and_the_finish() {
         let (mut firm, factuals) = firm_with(Some(2.0), 5.0);
         firm.produce(&factuals, None);
@@ -2637,7 +2673,8 @@ mod day_should {
 #[cfg(test)]
 mod plan_should {
     
-    use super::{buffer_days, Firm, FirmPRow, ProductionLine};
+    use super::{buffer_days, run_step, Firm, FirmPRow, ProductionLine};
+    use crate::game::config::FIRM_MIN_LINE_TARGET;
     use crate::game::good::Good;
     use crate::game::factuals::Factuals;
     use crate::game::market::{Market, MarketGood};
@@ -2985,8 +3022,56 @@ mod plan_should {
     }
 
     #[test]
+    fn a_step_is_one_run_from_one_up_and_proportional_under_it() {
+        // Above one run a step is 1. Under one a step up doubles the line and
+        // a step down halves it, never under the minimum target.
+        near(run_step(3.0, true), 1.0);
+        near(run_step(3.0, false), 1.0);
+        near(run_step(0.5, true), 0.5);
+        near(run_step(0.5, false), 0.25);
+        near(run_step(0.06, false), 0.05);
+        near(run_step(0.0, true), 0.05);
+    }
+
+    #[test]
+    fn a_demand_under_one_run_plans_a_fraction() {
+        // Sales of 1 with a tenth of headroom want 1.1 units, and a run
+        // makes 4, so the line plans 0.275 runs, not the one it ran.
+        let (mut firm, factuals) = workshop(4.0, 1.0, Some(1.0));
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(1.0), ..FirmPRow::new() });
+        ran(&mut firm, 1.0, 1.0, 2.0, 4.4, 4.0);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), 0.275);
+    }
+
+    #[test]
+    fn a_firm_that_funds_its_fraction_of_a_run_lives() {
+        // A run takes 4 of the input. A firm planning a quarter run needs 1
+        // and holds the coin for 1.5, so it lives. The same coin cannot pay
+        // for the 4 a whole run takes, so a firm planning 2 runs dies.
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        let price = market.price(INPUT);
+        for (target, lives) in [(0.25, true), (2.0, false)] {
+            let (mut firm, factuals) = workshop(2.0, 4.0, Some(target));
+            firm.property.remove(&INPUT);
+            firm.property.insert(1, FirmPRow::new().with_quantity(price * 1.5));
+            firm.planning(&factuals, Some(&market));
+            assert_eq!(!firm.is_dead(), lives, "target {target}");
+        }
+    }
+
+    #[test]
     fn keep_one_line_running_when_nothing_sells() {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
+        firm.planning(&factuals, None);
+        near(firm.production_line[0].target.unwrap(), FIRM_MIN_LINE_TARGET);
+
+        // A firm-wide minimum of one run keeps that many.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.min_line_target = 1.0;
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);

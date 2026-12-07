@@ -6,7 +6,7 @@ use rand::seq::SliceRandom;
 use rand::RngCore;
 
 use crate::game::actor::Actor;
-use crate::game::firm::{Firm, FirmBudget};
+use crate::game::firm::{buffer_days, Firm, FirmBudget};
 use crate::game::good::TIME;
 use crate::game::pop::{buy_from_offers, grid_down, Pop, SellOffer, ShopBook};
 use crate::game::process::InputType;
@@ -155,8 +155,9 @@ pub struct Market {
     /// firm has no row. [`crate::playstate::PlayState`] keeps it.
     pub idle_owners: HashMap<usize, u64>,
     /// Days each seller's offer of a good has been left with units unsold,
-    /// by seller and good. A sell-out or a day without the offer drops the
-    /// row. [`Self::hard_offers`] reads it.
+    /// by seller and good. A partial sale adds less than a day, see
+    /// [`Self::age_soft_offers`]. A sell-out or a day without the offer drops
+    /// the row. [`Self::hard_offers`] reads it.
     pub soft_days: HashMap<(Actor, usize), f64>,
 }
 
@@ -660,7 +661,7 @@ impl Market {
     /// [`Self::price`] and keeps back `dividend_buffer_days` of its running
     /// cost a day. That cost is the larger of [`Firm::day_cost`] and its
     /// planned runs, [`Firm::planned_input_cost`] with the first line at
-    /// least `min_line_target`, plus the holders' wages before the cap, so
+    /// least `found_target`, plus the holders' wages before the cap, so
     /// a new or idle firm keeps what it needs to run. It keeps back at
     /// least [`Firm::input_reserve`] too, `dividend_buffer_days` days of the
     /// inputs its runs spend, priced at [`Self::reference_price`] with its
@@ -690,7 +691,7 @@ impl Market {
         let buffer_days = factuals.config.firm.dividend_buffer_days;
         let excess_share = factuals.config.firm.dividend_excess_share;
         let cost_days = factuals.config.firm.dividend_cost_days as usize;
-        let min_line = factuals.config.firm.min_line_target;
+        let min_line = factuals.config.firm.found_target;
         let hold_days = factuals.config.firm.found_hold_days;
         let mut paid = HashMap::new();
         for pop in pops.iter_mut() {
@@ -940,7 +941,7 @@ impl Market {
         for (good, row) in self.goods.iter_mut() {
             row.soft_offered = soft_offered.get(good).copied().unwrap_or(0.0).min(row.offered);
         }
-        self.age_soft_offers(&posted, &offers);
+        self.age_soft_offers(factuals, &posted, &offers);
     }
 
     /// # Hard Offers
@@ -952,22 +953,41 @@ impl Market {
     /// `firm.min_line_target`, less the tender it holds. A pop needs one
     /// day of its basic desires,
     /// [`Pop::day_savings`], less the tender it holds. A dead firm needs
-    /// nothing. That coin over the value of all the seller's offers at
-    /// [`Self::price`], at most 1, is the share of each offer that is hard.
-    /// A good's `decay_rate` is the share that would rot by night, and that
-    /// is hard too. What is left is soft. For each day in
-    /// [`Self::soft_days`] one part in `market.soft_age_days` of the soft
-    /// units also counts as hard. `factuals` supplies the goods and config,
+    /// nothing. That coin over the value of what the seller holds of the
+    /// goods it offers at [`Self::price`], at most 1, is the share of each
+    /// offer that is hard. A pop holds what it posts. A firm holds its whole
+    /// unreserved stock of each good, posted and held back, so a falling
+    /// price does not turn every posted unit hard while the firm still has
+    /// stock to cover its need. A good's `decay_rate` is the share that
+    /// would rot by night, and that is hard too. What is left is soft. For
+    /// each day in [`Self::soft_days`] one part in the aging period, see
+    /// [`Self::soft_age_period`], of the soft units also counts as hard.
+    /// Of a firm's stock, `firm.stock_buffer_days` of its average sales, held
+    /// to the days the good keeps, see [`crate::game::firm::buffer_days`],
+    /// is never hard: the offer's hard units are held to the rest of the
+    /// stock's share of the offer. `factuals` supplies the goods and config,
     /// `pops` and `firms` the sellers. A seller missing from both needs
     /// nothing. Returns the hard units, one per offer, each at most its
     /// amount.
     pub fn hard_offers(
         &self, factuals: &Factuals, pops: &[Pop], firms: &[Firm], offers: &[SellOffer],
     ) -> Vec<f64> {
-        let age_days = factuals.config.market.soft_age_days.max(1.0);
+        let firm_config = &factuals.config.firm;
+        // The units a seller holds of an offered good: a firm's whole open stock, a pop's posting.
+        let held = |offer: &SellOffer| -> f64 {
+            let posted = offer.amount.max(0.0);
+            match offer.seller {
+                Actor::Firm(id) => firms
+                    .iter()
+                    .find(|firm| firm.id == id)
+                    .and_then(|firm| firm.property.get(&offer.good))
+                    .map_or(posted, |row| row.available().max(posted)),
+                _ => posted,
+            }
+        };
         let mut value: HashMap<Actor, f64> = HashMap::new();
         for offer in offers {
-            *value.entry(offer.seller).or_insert(0.0) += offer.amount.max(0.0) * self.price(offer.good);
+            *value.entry(offer.seller).or_insert(0.0) += held(offer) * self.price(offer.good);
         }
         let need: HashMap<Actor, f64> = value
             .keys()
@@ -977,6 +997,7 @@ impl Market {
             .iter()
             .map(|offer| {
                 let amount = offer.amount.max(0.0);
+                let stock = held(offer);
                 let worth = value.get(&offer.seller).copied().unwrap_or(0.0);
                 let share = if worth > 0.0 {
                     (need.get(&offer.seller).copied().unwrap_or(0.0) / worth).clamp(0.0, 1.0)
@@ -984,12 +1005,53 @@ impl Market {
                     0.0
                 };
                 let rot = factuals.get_good(offer.good).map_or(0.0, |good| good.decay_rate.clamp(0.0, 1.0));
-                let base = amount * (1.0 - (1.0 - share) * (1.0 - rot));
+                // A firm's average sales set the stock it keeps off the hard side.
+                let sold_avg = match offer.seller {
+                    Actor::Firm(id) => firms
+                        .iter()
+                        .find(|firm| firm.id == id)
+                        .and_then(|firm| firm.property.get(&offer.good))
+                        .and_then(|row| row.sold_avg),
+                    _ => None,
+                };
+                let keep_days = buffer_days(rot, firm_config.stock_keep_share, firm_config.stock_buffer_days);
+                let buffer = sold_avg.map_or(0.0, |avg| (avg * keep_days).min(stock));
+                let open_share = if stock > 0.0 { ((stock - buffer) / stock).clamp(0.0, 1.0) } else { 1.0 };
+                let open = amount * open_share;
+                let base = (amount * (1.0 - (1.0 - share) * (1.0 - rot))).min(open);
                 let days = self.soft_days.get(&(offer.seller, offer.good)).copied().unwrap_or(0.0);
-                let aged = (amount - base) * (days / age_days).min(1.0);
+                let period = self.soft_age_period(factuals, rot, stock, sold_avg);
+                let aged = (open - base).max(0.0) * (days / period).min(1.0);
                 (base + aged).min(amount)
             })
             .collect()
+    }
+
+    /// # Soft Age Period
+    ///
+    /// Days unsold soft stock of a good takes to count fully as hard.
+    ///
+    /// `rot` is the good's `decay_rate`, `stock` the seller's units of it,
+    /// and `sold_avg` the seller's average daily sales of it, or `None` when
+    /// it has no record. The seller's hold is the smaller of the good's shelf
+    /// life, one over `rot`, and its days of cover, `stock` over `sold_avg`.
+    /// A good that does not rot or has no sales to cover has no limit on that
+    /// side. The period is `market.soft_age_days` times the hold over
+    /// `market.soft_age_ref_days`, kept from `market.soft_age_min_scale` to
+    /// `market.soft_age_max_scale`. Returns those days, at least 1.
+    pub(crate) fn soft_age_period(
+        &self, factuals: &Factuals, rot: f64, stock: f64, sold_avg: Option<f64>,
+    ) -> f64 {
+        let config = &factuals.config.market;
+        let shelf = if rot > 0.0 { 1.0 / rot } else { f64::INFINITY };
+        let cover = match sold_avg {
+            Some(avg) if avg > 1e-9 => stock / avg,
+            _ => f64::INFINITY,
+        };
+        let hold = shelf.min(cover);
+        let scale = (hold / config.soft_age_ref_days.max(1e-9))
+            .clamp(config.soft_age_min_scale, config.soft_age_max_scale.max(config.soft_age_min_scale));
+        (config.soft_age_days * scale).max(1.0)
     }
 
     /// # Seller Need
@@ -1030,18 +1092,27 @@ impl Market {
     /// Counts the days each offer has been left with units unsold.
     ///
     /// `posted` is the units each seller posted of each good this morning,
-    /// and `left` the offers after the day's takes. A posted offer with
-    /// units left adds one day to its row in [`Self::soft_days`]. One that
-    /// sold out, and any row not posted today, is dropped.
-    fn age_soft_offers(&mut self, posted: &HashMap<(Actor, usize), f64>, left: &[SellOffer]) {
+    /// and `left` the offers after the day's takes, `factuals` supplies
+    /// `market.soft_age_sale_weight`. A posted offer with units left adds
+    /// one day to its row in [`Self::soft_days`], less the share of its
+    /// posted units that sold times that weight, so a partial sale slows
+    /// the count. One that sold out, and any row not posted today, is
+    /// dropped.
+    fn age_soft_offers(
+        &mut self, factuals: &Factuals, posted: &HashMap<(Actor, usize), f64>, left: &[SellOffer],
+    ) {
+        let weight = factuals.config.market.soft_age_sale_weight;
         let mut unsold: HashMap<(Actor, usize), f64> = HashMap::new();
         for offer in left {
             *unsold.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount.max(0.0);
         }
         let mut next = HashMap::new();
         for (&key, &units) in posted {
-            if units > 0.0 && unsold.get(&key).copied().unwrap_or(0.0) > 1e-9 {
-                next.insert(key, self.soft_days.get(&key).copied().unwrap_or(0.0) + 1.0);
+            let rest = unsold.get(&key).copied().unwrap_or(0.0);
+            if units > 0.0 && rest > 1e-9 {
+                let sold_share = (1.0 - rest / units).clamp(0.0, 1.0);
+                let day = 1.0 - weight * sold_share;
+                next.insert(key, self.soft_days.get(&key).copied().unwrap_or(0.0) + day);
             }
         }
         self.soft_days = next;
@@ -3201,8 +3272,9 @@ mod pay_should {
         // hard. A reserve kept before a dividend is not part of that need.
         // Half of grain rots by night, so of the rest half is hard too,
         // 6.25 of 10. Pop 30 has more coin than a day of basics, so only
-        // its rotting half of grain is hard, and five of ten days unsold
-        // make half the rest hard, 3 of 4. Pop 31 holds 1 coin against a
+        // its rotting half of grain is hard. Grain keeps two days, so its
+        // soft stock ages over 2.5, and 1.25 days unsold make half the
+        // rest hard, 3 of 4. Pop 31 holds 1 coin against a
         // day of 3, so it needs 2 of the 5 its tool is worth.
         let mut market = priced();
         let mut factuals = Factuals::new();
@@ -3233,7 +3305,7 @@ mod pay_should {
             SellOffer { seller: Actor::Pop(30), good: GRAIN, amount: 4.0 },
             SellOffer { seller: Actor::Pop(31), good: TOOL, amount: 1.0 },
         ];
-        market.soft_days.insert((Actor::Pop(30), GRAIN), 5.0);
+        market.soft_days.insert((Actor::Pop(30), GRAIN), 1.25);
         let hard = market.hard_offers(&factuals, &[rich, poor], &[firm], &offers);
         near(hard[0], 0.5);
         near(hard[1], 6.25);
@@ -3254,8 +3326,105 @@ mod pay_should {
             SellOffer { seller: Actor::Pop(1), good: GRAIN, amount: 1.0 },
             SellOffer { seller: Actor::Pop(2), good: GRAIN, amount: 0.0 },
         ];
-        market.age_soft_offers(&posted, &left);
+        let mut factuals = Factuals::new();
+        factuals.config.market.soft_age_sale_weight = 0.0;
+        market.age_soft_offers(&factuals, &posted, &left);
         assert_eq!(market.soft_days, HashMap::from([((Actor::Pop(1), GRAIN), 3.0)]));
+    }
+
+    #[test]
+    fn a_partial_sale_slows_the_aging_clock() {
+        // Pop 1 posted 4 and sold 3, so at the default weight of 1 the day
+        // adds a quarter. Pop 2 sold nothing and adds a whole day. At a
+        // weight of 0 the same sale adds a whole day, and at half it adds
+        // five eighths.
+        let mut market = priced();
+        market.soft_days.insert((Actor::Pop(1), GRAIN), 2.0);
+        let posted = HashMap::from([((Actor::Pop(1), GRAIN), 4.0), ((Actor::Pop(2), GRAIN), 3.0)]);
+        let left = [
+            SellOffer { seller: Actor::Pop(1), good: GRAIN, amount: 1.0 },
+            SellOffer { seller: Actor::Pop(2), good: GRAIN, amount: 3.0 },
+        ];
+        let mut factuals = Factuals::new();
+        market.age_soft_offers(&factuals, &posted, &left);
+        near(market.soft_days[&(Actor::Pop(1), GRAIN)], 2.25);
+        near(market.soft_days[&(Actor::Pop(2), GRAIN)], 1.0);
+        factuals.config.market.soft_age_sale_weight = 0.5;
+        market.soft_days.insert((Actor::Pop(1), GRAIN), 2.0);
+        market.age_soft_offers(&factuals, &posted, &left);
+        near(market.soft_days[&(Actor::Pop(1), GRAIN)], 2.625);
+    }
+
+    #[test]
+    fn the_aging_period_follows_the_shelf_life_and_the_cover() {
+        // At the reference hold of 10 days the period is the base 10. A
+        // good that keeps two days ages over 2.5 (the 0.25 floor). A good that
+        // never rots and has no sales to cover ages over 40 (the 4x cap). A
+        // firm holding 20 days of sales of a durable good is held to 20 days
+        // of cover: twice the base. Fast sales hold it to 5 days: half.
+        let market = priced();
+        let factuals = Factuals::new();
+        near(market.soft_age_period(&factuals, 0.1, 100.0, None), 10.0);
+        near(market.soft_age_period(&factuals, 0.5, 100.0, None), 2.5);
+        near(market.soft_age_period(&factuals, 0.0, 100.0, None), 40.0);
+        near(market.soft_age_period(&factuals, 0.0, 100.0, Some(5.0)), 20.0);
+        near(market.soft_age_period(&factuals, 0.0, 25.0, Some(5.0)), 5.0);
+        // Rot caps the hold under the cover: 1/0.1 = 10 days, not 20.
+        near(market.soft_age_period(&factuals, 0.1, 100.0, Some(5.0)), 10.0);
+    }
+
+    /// A firm making grain that never rots, holding `stock` of it.
+    fn grain_holder(stock: f64, sold_avg: Option<f64>, runs: f64, coin: f64) -> (Market, Factuals, Firm) {
+        let market = priced();
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(TOOL, good(TOOL, 0.0));
+        factuals.goods.insert(GRAIN, good(GRAIN, 0.0));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(TOOL, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(GRAIN, 1.0, false)),
+        );
+        let mut firm = stocked(coin, 0.0, 0.0, 0.0, 0.0);
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(runs),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.property.insert(GRAIN, FirmPRow { sold_avg, ..FirmPRow::new().with_quantity(stock) });
+        (market, factuals, firm)
+    }
+
+    #[test]
+    fn a_firm_needs_coin_over_the_value_of_all_its_stock() {
+        // The firm posts 10 grain at 1 and holds 40. Its 5 runs need 5
+        // tools at 5 against no coin, a need of 25. Over the 40 held that
+        // is 0.625, so 6.25 of the 10 posted are hard. Over the posting
+        // alone the share would be 1 and all 10 hard.
+        let (market, factuals, firm) = grain_holder(40.0, None, 5.0, 0.0);
+        let offers = vec![SellOffer { seller: Actor::Firm(1), good: GRAIN, amount: 10.0 }];
+        let hard = market.hard_offers(&factuals, &[], &[firm], &offers);
+        near(hard[0], 6.25);
+    }
+
+    #[test]
+    fn a_stock_buffer_of_sales_is_never_hard() {
+        // Sales of 5 a day over the 4 buffer days keep 20 of 40 units off
+        // the hard side, half of each posted offer. The need alone makes all
+        // 10 hard, so the buffer holds it to 5. A good that rots by night
+        // keeps no buffer.
+        let (market, mut factuals, firm) = grain_holder(40.0, Some(5.0), 50.0, 0.0);
+        let offers = vec![SellOffer { seller: Actor::Firm(1), good: GRAIN, amount: 10.0 }];
+        let hard = market.hard_offers(&factuals, &[], &[firm.clone()], &offers);
+        near(hard[0], 5.0);
+        // Aged soft stock is held to the same limit.
+        let mut aged = market.clone();
+        aged.soft_days.insert((Actor::Firm(1), GRAIN), 100.0);
+        near(aged.hard_offers(&factuals, &[], &[firm.clone()], &offers)[0], 5.0);
+        factuals.goods.insert(GRAIN, good(GRAIN, 1.0));
+        near(market.hard_offers(&factuals, &[], &[firm], &offers)[0], 10.0);
     }
 
     #[test]
