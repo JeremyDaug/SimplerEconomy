@@ -818,7 +818,8 @@ impl Firm {
     /// Prices in that check are 1. An output with anything left unreserved
     /// becomes one offer: the units made on the last day, up to what is
     /// unreserved, plus `stock_offer_share` of the unreserved units left
-    /// over. An output that made nothing on the last day offers the larger
+    /// over, and at least one whole unit when the firm has one unreserved. An
+    /// output that made nothing on the last day offers the larger
     /// of that share and its [`FirmPRow::sold_avg`], up to what is
     /// unreserved. The rest is held stock and stays off the book, as do other
     /// goods. A dead firm lists nothing. Returns those offers, in good-id
@@ -847,6 +848,9 @@ impl Firm {
             } else {
                 (share * available).max(row.sold_avg.unwrap_or(0.0).min(available))
             };
+            // A whole unit is the smallest sale, so a firm with a unit on
+            // hand lists it rather than a fraction no buyer can take.
+            let amount = if amount > 0.0 && amount < 1.0 && available >= 1.0 { 1.0 } else { amount };
             if amount > 0.0 {
                 self.day_offered.insert(good, amount);
                 offers.push(SellOffer {
@@ -2545,8 +2549,9 @@ mod day_should {
         assert_eq!(offers.len(), 1);
         assert_eq!(offers[0].seller, crate::game::actor::Actor::Firm(1));
         assert_eq!(offers[0].good, OUTPUT);
-        // Nothing was made yesterday, so a tenth of the 5 held is offered.
-        near(offers[0].amount, 0.5);
+        // Nothing was made yesterday, so a tenth of the 5 held is 0.5, which
+        // is under a whole unit, so one unit is offered.
+        near(offers[0].amount, 1.0);
         near(firm.property[&INPUT].reserve, 2.0);
         near(firm.property[&OUTPUT].reserve, 0.0);
         near(firm.property[&COIN].reserve, 0.0);
@@ -2594,6 +2599,14 @@ mod day_should {
         // A day with a run keeps the share rule: 1 made and a tenth of the other 4.
         firm.property.get_mut(&OUTPUT).unwrap().made = 1.0;
         near(firm.post_sale_offers(&factuals)[0].amount, 1.4);
+        // A fraction made on a stock of 5 lists one whole unit, not 0.2 plus a tenth.
+        firm.property.get_mut(&OUTPUT).unwrap().made = 0.2;
+        near(firm.post_sale_offers(&factuals)[0].amount, 1.0);
+        // Under a whole unit on hand, nothing a buyer could take is listed beyond it.
+        let row = firm.property.get_mut(&OUTPUT).unwrap();
+        row.quantity = 0.6;
+        row.made = 0.6;
+        near(firm.post_sale_offers(&factuals)[0].amount, 0.6);
     }
 
     #[test]
