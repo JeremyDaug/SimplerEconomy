@@ -292,6 +292,22 @@ pub struct Firm {
     /// [`Self::planning`] writes it and drops a line once its count reaches
     /// `firm.line_drop_days`.
     pub line_idle_days: HashMap<usize, u32>,
+    /// Days in a row each line after the first, by process id, did not pay
+    /// for itself.
+    ///
+    /// [`Self::planning`] writes it from [`Self::line_books`] and drops a
+    /// line once its count reaches `firm.line_drop_days`.
+    pub line_loss_days: HashMap<usize, u32>,
+    /// What each line made and bought on the last [`Self::produce`], by
+    /// process id, as the value at market of the goods it put out, own use
+    /// included, and the cost at market of the inputs it bought.
+    pub line_books: HashMap<usize, (f64, f64)>,
+    /// Lines this firm has added since it was founded. A record only.
+    pub lines_added: u32,
+    /// Lines dropped for staying idle. A record only.
+    pub lines_dropped_idle: u32,
+    /// Lines dropped for not paying for themselves. A record only.
+    pub lines_dropped_loss: u32,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -392,6 +408,11 @@ impl Firm {
             strategy: FirmStrategy::default(),
             purse_cut: 0.0,
             line_idle_days: HashMap::new(),
+            line_loss_days: HashMap::new(),
+            line_books: HashMap::new(),
+            lines_added: 0,
+            lines_dropped_idle: 0,
+            lines_dropped_loss: 0,
         }
     }
 
@@ -1121,6 +1142,7 @@ impl Firm {
             .collect();
         // Units earlier lines made today that no line has spent yet.
         let mut own_made: HashMap<usize, f64> = HashMap::new();
+        self.line_books.clear();
         for index in self.line_order(factuals) {
             let (process_id, target, optional) = lines[index].clone();
             let Some(process) = factuals.get_process(process_id) else {
@@ -1143,7 +1165,8 @@ impl Firm {
             let inputs = self.line_inputs(process, &optional);
             let result = process.do_process(&inputs, run_target, factuals);
             self.apply_result(&result);
-            self.note_run(&result, market, &mut own_made);
+            let book = self.note_run(&result, market, &mut own_made);
+            self.line_books.insert(process_id, book);
             self.record_run(index, attempted, result.iterations);
             if let Some(output) = process.outputs.first() {
                 if result.iterations > 1e-9 {
@@ -1382,11 +1405,14 @@ impl Firm {
     /// [`FirmBudget::output_value`] loses them, since the earlier line
     /// added them. [`FirmBudget::input_cost`] gains the rest of each spent
     /// input. [`FirmBudget::output_value`] then gains the goods put out,
-    /// and they are added to `own_made`. Time is skipped.
+    /// and they are added to `own_made`. Time is skipped. Returns the value
+    /// at `market` of the goods put out, whether or not a later line spent
+    /// them, and the cost of the inputs bought.
     fn note_run(
         &mut self, result: &ProcessResult, market: Option<&Market>,
         own_made: &mut HashMap<usize, f64>,
-    ) {
+    ) -> (f64, f64) {
+        let (mut made_value, mut bought) = (0.0, 0.0);
         for (&good, &spent) in &result.spent {
             if good == TIME || spent <= 0.0 {
                 continue;
@@ -1400,6 +1426,7 @@ impl Firm {
             self.budget.internal_value += own * price;
             self.budget.output_value -= own * price;
             self.budget.input_cost += (spent - own) * price;
+            bought += (spent - own) * price;
         }
         for (&good, &change) in &result.changes {
             if good == TIME {
@@ -1409,9 +1436,11 @@ impl Firm {
             let made = change + spent;
             if made > 0.0 {
                 self.budget.output_value += made * market_price(market, good);
+                made_value += made * market_price(market, good);
                 *own_made.entry(good).or_insert(0.0) += made;
             }
         }
+        (made_value, bought)
     }
 
     /// # Apply Result
@@ -1629,7 +1658,7 @@ impl Firm {
     /// lines are held to what the purse buys, suppliers first, see
     /// [`Self::cap_to_purse`]. When no line is left at
     /// `firm.min_line_target`, the first open line is set to it. Last, idle
-    /// later lines are dropped, see [`Self::drop_idle_lines`].
+    /// or money-losing later lines are dropped, see [`Self::drop_weak_lines`].
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -1791,48 +1820,84 @@ impl Firm {
         if let (false, Some(&first)) = (working, open.iter().min()) {
             self.production_line[first].target = Some(floor);
         }
-        self.drop_idle_lines(factuals, market);
+        self.drop_weak_lines(factuals, market);
     }
 
-    /// # Drop Idle Lines
+    /// # Drop Weak Lines
     ///
-    /// Removes the lines after the first that stayed idle too long.
+    /// Removes the lines after the first that stayed idle or lost money too
+    /// long.
     ///
     /// `factuals` supplies the processes and `firm.line_drop_days`, and
     /// `market` prices a run, see [`can_fund_one`]. A line after the first
     /// is idle on a day its target is at most [`FIRM_MIN_TARGET`] or it
-    /// cannot fund one run. Its count in [`Self::line_idle_days`] rises by
-    /// one on an idle day and is cleared on any other. A line whose count
-    /// reaches `firm.line_drop_days` is removed, with its count, and
-    /// [`Self::yields`] is moved down to the new line indexes. A missing
-    /// process is idle. 0 days never drops a line. The first line is left
-    /// to the firm's own death check.
-    fn drop_idle_lines(&mut self, factuals: &Factuals, market: Option<&Market>) {
+    /// cannot fund one run. It does not pay for itself on a day its
+    /// [`Self::line_books`] value, the goods it put out at market with own
+    /// use counted, is below the cost of the inputs it bought, plus an
+    /// equal share of the day's owner wage ([`FirmBudget::wage`]) over the
+    /// firm's lines, plus `firm.unrelated_line_cost` when the line ties to
+    /// none of the firm's other lines, see
+    /// [`crate::playstate::line_relation`]. A line with no book for the day
+    /// made nothing and bought nothing. Each count, in
+    /// [`Self::line_idle_days`] and [`Self::line_loss_days`], rises by one
+    /// on a day that condition holds and is cleared on any other. A line
+    /// whose idle count, or else whose loss count, reaches
+    /// `firm.line_drop_days` is removed with its counts, and
+    /// [`Self::yields`] is moved down to the new line indexes. The reason
+    /// is added to [`Self::lines_dropped_idle`] or
+    /// [`Self::lines_dropped_loss`]. A missing process is idle. 0 days never
+    /// drops a line. The first line is left to the firm's own death check.
+    fn drop_weak_lines(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let limit = factuals.config.firm.line_drop_days;
         if limit == 0 {
             return;
         }
+        let lines = self.production_line.len().max(1) as f64;
+        let wage_share = self.budget.wage / lines;
         let mut at = 1;
         while at < self.production_line.len() {
-            let line = &self.production_line[at];
-            let process_id = line.process;
-            let at_least = line.target.is_some_and(|target| target <= FIRM_MIN_TARGET + 1e-9);
+            let process_id = self.production_line[at].process;
+            let target = self.production_line[at].target;
+            let process = factuals.get_process(process_id);
+            let at_least = target.is_some_and(|target| target <= FIRM_MIN_TARGET + 1e-9);
             let idle = at_least
-                || factuals
-                    .get_process(process_id)
-                    .is_none_or(|process| !can_fund_one(self, process, market, factuals));
-            if !idle {
-                self.line_idle_days.remove(&process_id);
+                || process.is_none_or(|process| !can_fund_one(self, process, market, factuals));
+            let managed = process.map_or(0.0, |process| {
+                let others: Vec<&Process> = self
+                    .production_line
+                    .iter()
+                    .enumerate()
+                    .filter(|&(other, _)| other != at)
+                    .filter_map(|(_, line)| factuals.get_process(line.process))
+                    .collect();
+                match crate::playstate::line_relation(process, &others, factuals) {
+                    Some(_) => 0.0,
+                    None => factuals.config.firm.unrelated_line_cost,
+                }
+            });
+            let (made, bought) = self.line_books.get(&process_id).copied().unwrap_or((0.0, 0.0));
+            let loses = made + 1e-9 < bought + wage_share + managed;
+            let idle_days = bump(&mut self.line_idle_days, process_id, idle);
+            let loss_days = bump(&mut self.line_loss_days, process_id, loses);
+            let reason = if idle_days >= limit {
+                Some(true)
+            } else if loss_days >= limit {
+                Some(false)
+            } else {
+                None
+            };
+            let Some(idle_reason) = reason else {
                 at += 1;
                 continue;
-            }
-            let days = self.line_idle_days.entry(process_id).or_insert(0);
-            *days += 1;
-            if *days < limit {
-                at += 1;
-                continue;
+            };
+            if idle_reason {
+                self.lines_dropped_idle += 1;
+            } else {
+                self.lines_dropped_loss += 1;
             }
             self.line_idle_days.remove(&process_id);
+            self.line_loss_days.remove(&process_id);
+            self.line_books.remove(&process_id);
             self.production_line.remove(at);
             self.yields = std::mem::take(&mut self.yields)
                 .into_iter()
@@ -2456,6 +2521,20 @@ impl FirmPRow {
     }
 }
 
+
+/// # Bump
+///
+/// Counts one more day in `days` for `key` when `holds`, else clears it.
+/// Returns the count after.
+fn bump(days: &mut HashMap<usize, u32>, key: usize, holds: bool) -> u32 {
+    if !holds {
+        days.remove(&key);
+        return 0;
+    }
+    let count = days.entry(key).or_insert(0);
+    *count += 1;
+    *count
+}
 
 /// # Gap Toward
 ///
@@ -3902,5 +3981,56 @@ pub(crate) mod lines_should {
         assert!(!firm.is_dead());
         assert!(firm.line_idle_days.is_empty());
         assert_eq!(firm.yields, HashMap::from([(0, 1.0), (1, 5.0)]));
+    }
+
+    #[test]
+    fn drop_a_later_line_that_does_not_pay_for_itself() {
+        // The mill leads. The bakery's two loaves are worth 0.4 at market,
+        // with its flour the mill's own, against a share of the wage of 5.
+        // It is neither idle nor short of funds, so only the loss counts.
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        factuals.config.firm.line_drop_days = 2;
+        market.set_amv(BREAD, 0.2);
+        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
+        firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
+        for day in 1..=2 {
+            firm.budget = super::FirmBudget::default();
+            firm.budget.wage = 10.0;
+            firm.produce(&factuals, Some(&market));
+            let (made, bought) = firm.line_books[&BAKE];
+            assert!(made < 5.0 && bought == 0.0, "{made} {bought}");
+            firm.planning(&factuals, Some(&market));
+            if day == 1 {
+                assert_eq!(firm.production_line.len(), 2);
+                assert_eq!(firm.line_loss_days.get(&BAKE), Some(&1));
+                assert!(firm.line_idle_days.is_empty());
+            }
+        }
+        let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+        assert_eq!(processes, vec![MILL]);
+        assert_eq!((firm.lines_dropped_loss, firm.lines_dropped_idle), (1, 0));
+        assert_eq!(firm.yields, HashMap::from([(0, 1.0)]));
+        assert!(!firm.is_dead());
+    }
+
+    #[test]
+    fn keep_a_later_line_that_pays_for_itself_with_own_use_counted() {
+        // The mill's flour goes to the bakery, so the mill's six flour
+        // count at market even though none is sold. The same wage share
+        // that sinks a cheap bakery is covered here by the mill's flour.
+        let (mut firm, mut factuals, market) = mill_and_bakery();
+        factuals.config.firm.line_drop_days = 1;
+        firm.production_line = vec![line(BAKE, 6.0), line(MILL, 6.0)];
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
+        firm.budget.wage = 4.0;
+        firm.produce(&factuals, Some(&market));
+        let (made, bought) = firm.line_books[&MILL];
+        assert!(made > bought + 2.0, "{made} {bought}");
+        firm.planning(&factuals, Some(&market));
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.lines_dropped_loss, 0);
     }
 }

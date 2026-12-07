@@ -944,7 +944,7 @@ impl PlayState {
     /// Each live firm on the market, lowest id first, draws once from a
     /// generator seeded by the turn. A firm that made a profit today and
     /// runs `n` lines tries with the chance
-    /// `firm.add_line_chance * firm.add_line_factor^n`. Its spare coin is
+    /// `firm.add_line_chance * firm.add_line_factor^(n - 1)`. Its spare coin is
     /// its purse at market prices less its
     /// [`Firm::reserve_target`]. Of the candidates from
     /// [`line_candidates`], those whose cost fits the spare coin are drawn
@@ -991,6 +991,7 @@ impl PlayState {
                 attempted: 0.0,
                 completed: 0.0,
             });
+            firm.lines_added += 1;
         }
     }
 
@@ -1318,11 +1319,11 @@ fn matching_pop(
 /// The chance a day that a firm running `lines` lines tries to add one.
 ///
 /// `factuals` supplies `firm.add_line_chance` and `firm.add_line_factor`.
-/// The chance is the first times the second once per line. Returns that
-/// chance.
+/// The chance is the first times the second once per line past the first.
+/// A firm with no line counts as one. Returns that chance.
 fn add_line_chance(factuals: &Factuals, lines: usize) -> f64 {
     let config = &factuals.config.firm;
-    config.add_line_chance * config.add_line_factor.powi(lines.min(i32::MAX as usize) as i32)
+    config.add_line_chance * config.add_line_factor.powi(lines.saturating_sub(1).min(i32::MAX as usize) as i32)
 }
 
 /// # Line Candidate
@@ -1386,6 +1387,11 @@ pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market)
     let target = config.min_line_target;
     let running: HashSet<usize> = firm.production_line.iter().map(|line| line.process).collect();
     let made = firm.produced_goods(factuals);
+    let firm_lines: Vec<&Process> = firm
+        .production_line
+        .iter()
+        .filter_map(|line| factuals.get_process(line.process))
+        .collect();
     let mut own_use: HashMap<usize, f64> = HashMap::new();
     for line in &firm.production_line {
         let Some(process) = factuals.get_process(line.process) else {
@@ -1438,7 +1444,7 @@ pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market)
         if !reachable {
             continue;
         }
-        let relation = line_relation(process, firm, factuals);
+        let relation = line_relation(process, &firm_lines, factuals);
         let wage = if relation.is_none() { config.unrelated_line_cost } else { 0.0 };
         let margin = line_margin(process, target, market, factuals, wage, &own_use);
         if margin <= config.found_min_margin {
@@ -1459,7 +1465,8 @@ pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market)
 ///
 /// How closely `process` ties to the lines `firm` runs.
 ///
-/// `factuals` supplies the processes, goods and the `firm` weights. Each
+/// `lines` are the processes of the firm's other lines, and `factuals`
+/// supplies the goods and the `firm` weights. Each
 /// tie that holds gives its weight: `firm.related_input_weight` when an
 /// output of `process` is a required input of a firm line,
 /// `firm.related_output_weight` when a required input of `process` is an
@@ -1469,13 +1476,8 @@ pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market)
 /// `process` and a firm line share an input good other than time. A
 /// missing process ties nothing. Returns the largest weight that holds, or
 /// `None` when no tie holds.
-pub(crate) fn line_relation(process: &Process, firm: &Firm, factuals: &Factuals) -> Option<f64> {
+pub(crate) fn line_relation(process: &Process, lines: &[&Process], factuals: &Factuals) -> Option<f64> {
     let config = &factuals.config.firm;
-    let lines: Vec<&Process> = firm
-        .production_line
-        .iter()
-        .filter_map(|line| factuals.get_process(line.process))
-        .collect();
     let required = |row: &Process| -> HashSet<usize> {
         row.inputs
             .iter()
@@ -1510,7 +1512,7 @@ pub(crate) fn line_relation(process: &Process, firm: &Firm, factuals: &Factuals)
     let uses = inputs(process);
     let kinds = tags(process);
     let groups = categories(process);
-    for line in lines {
+    for &line in lines {
         if !made.is_disjoint(&required(line)) {
             tie(config.related_input_weight);
         }
@@ -3164,8 +3166,13 @@ mod add_lines_should {
         let state = bakery_market();
         let firm = &state.actors.firms[&1];
         let factuals = &state.factuals;
-        assert_eq!(line_relation(&factuals.processes[&MILL], firm, factuals), Some(3.0));
-        assert_eq!(line_relation(&factuals.processes[&BREW], firm, factuals), None);
+        let lines: Vec<&crate::game::process::Process> = firm
+            .production_line
+            .iter()
+            .filter_map(|line| factuals.get_process(line.process))
+            .collect();
+        assert_eq!(line_relation(&factuals.processes[&MILL], &lines, factuals), Some(3.0));
+        assert_eq!(line_relation(&factuals.processes[&BREW], &lines, factuals), None);
         let found = line_candidates(firm, factuals, &state.market);
         let weights: HashMap<usize, f64> = found.iter().map(|row| (row.process, row.weight)).collect();
         assert_eq!(weights.len(), 2, "{found:?}");
@@ -3186,16 +3193,19 @@ mod add_lines_should {
     #[test]
     fn take_the_chance_down_by_the_factor_for_each_line() {
         let factuals = Factuals::new();
-        near(add_line_chance(&factuals, 0), 0.02);
-        near(add_line_chance(&factuals, 1), 0.01);
-        near(add_line_chance(&factuals, 2), 0.005);
-        near(add_line_chance(&factuals, 3), 0.0025);
-        // A factor of 0 stops a firm with any line from adding another.
+        // A one-line firm tries on 10% of days, and each line past the
+        // first halves that.
+        near(add_line_chance(&factuals, 1), 0.10);
+        near(add_line_chance(&factuals, 2), 0.05);
+        near(add_line_chance(&factuals, 3), 0.025);
+        near(add_line_chance(&factuals, 4), 0.0125);
+        // A factor of 0 stops a firm with two lines from adding a third.
         let mut state = bakery_market();
         state.factuals.config.firm.add_line_chance = 1.0;
         state.factuals.config.firm.add_line_factor = 0.0;
+        state.actors.firms.get_mut(&1).unwrap().production_line.push(line(MILL, 1.0));
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line.len(), 2);
     }
 
     #[test]

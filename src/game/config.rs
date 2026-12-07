@@ -399,15 +399,14 @@ pub const FIRM_OWNER_GRACE_DAYS: u32 = 30;
 /// good on the last market day.
 pub const FIRM_RENT_OFFER_SHARE: f64 = 1.0;
 
-/// Chance a day that a live firm in profit with spare coin adds a
-/// production line, before [`FIRM_ADD_LINE_FACTOR`] is applied once per line
-/// it already runs. With the default factor a one-line firm tries on 1% of
-/// days.
-pub const FIRM_ADD_LINE_CHANCE: f64 = 0.02;
+/// Chance a day that a live firm in profit with spare coin adds its second
+/// production line. [`FIRM_ADD_LINE_FACTOR`] is applied once for each line
+/// past the first it already runs. A one-line firm tries on 10% of days.
+pub const FIRM_ADD_LINE_CHANCE: f64 = 0.10;
 
-/// Factor the add-line chance is multiplied by for each line a firm already
-/// runs. A firm with `n` lines tries with
-/// `FIRM_ADD_LINE_CHANCE * FIRM_ADD_LINE_FACTOR^n`.
+/// Factor the add-line chance is multiplied by for each line a firm runs
+/// past its first. A firm with `n` lines tries with
+/// `FIRM_ADD_LINE_CHANCE * FIRM_ADD_LINE_FACTOR^(n - 1)`.
 pub const FIRM_ADD_LINE_FACTOR: f64 = 0.5;
 
 /// Pick weight factor for a new line that makes an input one of the firm's
@@ -1327,14 +1326,15 @@ pub struct FirmConfig {
     /// [`FIRM_RENT_OFFER_SHARE`].
     pub rent_offer_share: f64,
     /// Chance a day that a live firm in profit with coin past its reserve
-    /// target adds a production line, before [`Self::add_line_factor`].
-    /// Must be from 0 to 1. 0 never adds a line.
+    /// target adds its second production line, before
+    /// [`Self::add_line_factor`]. Must be from 0 to 1. 0 never adds a
+    /// line.
     ///
     /// [`crate::playstate::PlayState`] reads this when firms add lines. The
     /// default is [`FIRM_ADD_LINE_CHANCE`].
     pub add_line_chance: f64,
     /// Factor the add-line chance is multiplied by once for each line the
-    /// firm already runs. Must be from 0 to 1.
+    /// firm already runs past its first. Must be from 0 to 1.
     ///
     /// This stands in for a managerial cost that will rise with each line.
     /// The default is [`FIRM_ADD_LINE_FACTOR`].
@@ -1367,7 +1367,8 @@ pub struct FirmConfig {
     /// The default is [`FIRM_UNRELATED_LINE_COST`].
     pub unrelated_line_cost: f64,
     /// Days in a row a line after the first may stay at the least target or
-    /// fail to fund a run before the firm drops it. 0 never drops a line.
+    /// fail to fund a run, and, counted apart, days in a row it may fail to
+    /// pay for itself, before the firm drops it. 0 never drops a line.
     ///
     /// [`crate::game::firm::Firm::planning`] reads this. The default is
     /// [`FIRM_LINE_DROP_DAYS`].
@@ -1390,7 +1391,7 @@ impl Default for FirmConfig {
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
     /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
-    /// [`FIRM_ADD_LINE_CHANCE`] is 0.02, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
+    /// [`FIRM_ADD_LINE_CHANCE`] is 0.10, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
     /// [`FIRM_RELATED_INPUT_WEIGHT`] is 3, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
     /// 3, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
     /// 1.5, [`FIRM_UNRELATED_LINE_COST`] is 0, and [`FIRM_LINE_DROP_DAYS`] is
@@ -1509,9 +1510,9 @@ mod config_should {
     }
 
     #[test]
-    fn halve_the_add_line_chance_per_line_and_weight_related_lines_by_default() {
+    fn start_the_add_line_chance_at_ten_percent_and_halve_it_per_extra_line_by_default() {
         let cfg = GameConfig::default();
-        assert_eq!(cfg.firm.add_line_chance, 0.02);
+        assert_eq!(cfg.firm.add_line_chance, 0.10);
         assert_eq!(cfg.firm.add_line_factor, 0.5);
         assert_eq!(cfg.firm.related_input_weight, 3.0);
         assert_eq!(cfg.firm.related_output_weight, 3.0);
