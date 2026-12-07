@@ -468,6 +468,9 @@ pub const FIRM_SECURITY_WEIGHT: f64 = 4.0;
 /// line after the first plans to supply. The line steps toward it, see
 /// [`FIRM_GAP_STEP`].
 pub const FIRM_LINE_CHASE_SHARE: f64 = 0.5;
+/// Default for `firm.line_chase_sales`: a later line chases at most its own
+/// sales a day of the market's unmet demand.
+pub const FIRM_LINE_CHASE_SALES: f64 = 1.0;
 
 /// Days a line after the first counts as new, and is funded only from the
 /// firm's profit surplus, before it joins the firm's collective budget.
@@ -1512,11 +1515,20 @@ pub struct FirmConfig {
     pub security_weight: f64,
     /// Share of the demand buyers showed for a later line's good, past what
     /// was offered or sold, that the line plans to supply. Must be from 0 to
-    /// 1.
+    /// 1. The share is split evenly among the live firms that make the good,
+    /// see [`crate::game::market::MarketGood::makers`].
     ///
     /// [`crate::game::firm::Firm::planning`] reads this. The default is
     /// [`FIRM_LINE_CHASE_SHARE`].
     pub line_chase_share: f64,
+    /// Most of the unmet demand a later line chases, as a multiple of what
+    /// it sells a day, or of one run's output when it has sold less. Must
+    /// not be below 0. 0 chases none.
+    ///
+    /// A line that is not selling does not grow toward a large gap.
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LINE_CHASE_SALES`].
+    pub line_chase_sales: f64,
     /// Days after it is added that a line counts as new. A new line's
     /// spend and its add cost come only out of the firm's profit surplus,
     /// see [`crate::game::firm::Firm::line_surplus`], and not out of the
@@ -1595,6 +1607,7 @@ impl Default for FirmConfig {
             line_demand_share: FIRM_LINE_DEMAND_SHARE,
             security_weight: FIRM_SECURITY_WEIGHT,
             line_chase_share: FIRM_LINE_CHASE_SHARE,
+            line_chase_sales: FIRM_LINE_CHASE_SALES,
             line_ramp_days: FIRM_LINE_RAMP_DAYS,
         }
     }
@@ -1621,8 +1634,8 @@ impl FirmConfig {
     /// outside 0 to 1, or when `related_input_weight`,
     /// `related_output_weight`, `related_tag_weight`,
     /// `related_shared_weight`, `unrelated_line_cost` or
-    /// `line_demand_share` or `security_weight` is not finite or below 0, or
-    /// when `line_chase_share` is outside 0 to 1.
+    /// `line_demand_share`, `security_weight` or `line_chase_sales` is not
+    /// finite or below 0, or when `line_chase_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1663,6 +1676,7 @@ impl FirmConfig {
         at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
         at_least(problems, "firm.line_demand_share", self.line_demand_share, 0.0);
         at_least(problems, "firm.security_weight", self.security_weight, 0.0);
+        at_least(problems, "firm.line_chase_sales", self.line_chase_sales, 0.0);
         unit_share(problems, "firm.line_chase_share", self.line_chase_share);
     }
 }
@@ -1699,7 +1713,7 @@ mod config_should {
 
     #[test]
     fn reject_a_bad_line_setting() {
-        let cases: [(&str, fn(&mut FirmConfig)); 10] = [
+        let cases: [(&str, fn(&mut FirmConfig)); 11] = [
             ("firm.add_line_chance", |firm| firm.add_line_chance = 1.5),
             ("firm.add_line_factor", |firm| firm.add_line_factor = -0.1),
             ("firm.related_input_weight", |firm| firm.related_input_weight = -1.0),
@@ -1710,6 +1724,7 @@ mod config_should {
             ("firm.line_demand_share", |firm| firm.line_demand_share = -1.0),
             ("firm.security_weight", |firm| firm.security_weight = -1.0),
             ("firm.line_chase_share", |firm| firm.line_chase_share = 1.5),
+            ("firm.line_chase_sales", |firm| firm.line_chase_sales = -1.0),
         ];
         for (key, set) in cases {
             let mut cfg = GameConfig::default();

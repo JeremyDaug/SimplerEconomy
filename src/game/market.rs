@@ -256,6 +256,9 @@ pub struct MarketGood {
     /// `market.unmet_window_days` toward the day's unmet demand, so one
     /// busy day doesn't stand for a lasting want.
     pub unmet: f64,
+    /// Live firms on this market with a line whose first output is this
+    /// good. [`crate::playstate::PlayState`] counts it before the firms plan.
+    pub makers: u32,
     /// Smoothed fractional price change a day.
     ///
     /// [`Market::move_prices`] steps it one part in
@@ -1888,6 +1891,7 @@ impl Default for MarketGood {
             trade_days: 0,
             cap_lift: 0.0,
             unmet: 0.0,
+            makers: 0,
             price_trend: 0.0,
             recent_price: 0.0,
             soft_offered: 0.0,

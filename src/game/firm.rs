@@ -1270,8 +1270,9 @@ impl Firm {
     /// `market` prices the goods. `factuals` supplies the processes.
     /// `offers` are the sell offers already posted, including this firm's.
     /// `pops` and the other firm slices are the sellers. This firm is not
-    /// in either slice. `rng` draws the seller. Required inputs are bought
-    /// before listed optionals. An optional is bought only when it keeps
+    /// in either slice. `rng` draws the seller. Lines that spend the same
+    /// good bid for the sum of their needs, see [`shop_firm`]. Required
+    /// inputs are bought before listed optionals. An optional is bought only when it keeps
     /// the iteration's margin. Time is not bought. An open line buys the
     /// iterations its coins can pay for, on top of the inputs already in
     /// stock. A line with a target buys the gap up to that target. A target
@@ -1309,7 +1310,11 @@ impl Firm {
     /// `factuals` supplies the processes. `market` prices the run for the
     /// budget. No market prices every good at 1. The lines run in
     /// [`Self::line_order`], so a line spends what its suppliers made the
-    /// same day. A missing process is skipped. `Some(0)` does not run. `None` runs
+    /// same day. A good that two or more set lines destroy or consume is
+    /// split by need: each line's run is cut to its share of what is on hand
+    /// when its turn comes, see [`Self::shared_share`], so 50 labor for two
+    /// lines that each need 50 runs both at half. A missing process is
+    /// skipped. `Some(0)` does not run. `None` runs
     /// as many iterations as the required inputs on hand allow. Each line
     /// records the iterations it was asked for and the iterations it
     /// finished. A line that finished some runs moves its entry in
@@ -1332,6 +1337,7 @@ impl Firm {
             .enumerate()
             .map(|(at, line)| (line.process, self.run_target(at), line.inputs.clone()))
             .collect();
+        let mut need_left = shared_needs(&lines, factuals);
         // Units earlier lines made today that no line has spent yet.
         let mut own_made: HashMap<usize, f64> = HashMap::new();
         // The process that put out each good in `own_made`.
@@ -1353,6 +1359,25 @@ impl Firm {
                         continue;
                     }
                     Some(n)
+                }
+                None => None,
+            };
+            // A line that shares a good with later lines takes only its
+            // share of what is on hand, so short goods slow every line
+            // that spends them alike.
+            let run_target = match run_target {
+                Some(n) => {
+                    let share = self.shared_share(process, &need_left);
+                    for input in process.inputs.iter().filter(|input| splits_by_runs(input)) {
+                        if let Some(left) = need_left.get_mut(&input.good) {
+                            *left = (*left - n * input.amount).max(0.0);
+                        }
+                    }
+                    if n * share <= 1e-12 {
+                        self.record_run(index, attempted, 0.0);
+                        continue;
+                    }
+                    Some(n * share)
                 }
                 None => None,
             };
@@ -1726,6 +1751,27 @@ impl Firm {
         debug_assert!(completed.is_finite() && completed >= 0.0);
         self.production_line[index].attempted = attempted;
         self.production_line[index].completed = completed;
+    }
+
+    /// # Shared Share
+    ///
+    /// Share of its set run that line `process` may take of the goods it
+    /// shares with other lines.
+    ///
+    /// `need_left` holds, for each shared good, the units the set lines that
+    /// have not run yet today need, this line included, see
+    /// [`shared_needs`]. For each required destroyed or consumed input of
+    /// `process` in `need_left`, the share is the units on hand over the
+    /// units still needed, at most 1. Returns the smallest of these, or 1
+    /// when the line shares no good.
+    fn shared_share(&self, process: &Process, need_left: &HashMap<usize, f64>) -> f64 {
+        process
+            .inputs
+            .iter()
+            .filter(|input| splits_by_runs(input))
+            .filter_map(|input| need_left.get(&input.good).map(|&left| (input.good, left)))
+            .map(|(good, left)| if left > 1e-9 { (self.on_hand(good) / left).min(1.0) } else { 1.0 })
+            .fold(1.0, f64::min)
     }
 
     /// # Line Inputs
@@ -2160,17 +2206,11 @@ impl Firm {
             let per_run = self.realized_per_run(at, process, market);
             // A later line chases what buyers sought of its own good past
             // what was offered or sold, and what the firm's own lines spend
-            // of it, not the first line's unmet demand.
+            // of it, not the first line's unmet demand. Its share of that gap
+            // is split with the other firms that make the good, and held to
+            // what the line sells, see [`Self::chase_gap`].
             let own_want = self.own_want(factuals, at);
-            let market_gap = if at > 0 {
-                factuals.config.firm.line_chase_share
-                    * market
-                        .zip(process.outputs.first())
-                        .and_then(|(market, output)| market.goods.get(&output.good))
-                        .map_or(0.0, |row| row.unmet.max(row.sought - row.offered).max(0.0))
-            } else {
-                0.0
-            };
+            let market_gap = if at > 0 { self.chase_gap(at, process, market, factuals) } else { 0.0 };
             let unmet = if at > 0 { market_gap + own_want } else { self.unmet_trend.unwrap_or(0.0) };
             let thin = unmet + 1e-9 < per_run * 0.5;
             let falling = price_trend < -0.005;
@@ -2191,6 +2231,7 @@ impl Firm {
                 )
             };
             let rested = self.is_resting(at);
+            let sells = self.sells_through(process, factuals);
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
             if !profitable && !short && market.is_some() && !rested {
@@ -2202,9 +2243,11 @@ impl Firm {
                 // A later line has no strategy of its own, so it steps
                 // toward its demand, or up one run while pulled.
                 (Some(target), demand) if at > 0 => {
+                    // A pulled line steps up only while it sells what it
+                    // makes, as the first line does in [`Self::may_grow`].
                     let aim = match demand {
                         Some(demand) => demand,
-                        None if pulled => target + 1.0,
+                        None if pulled && sells => target + run_step(target, true),
                         None => target,
                     };
                     Some(gap_toward(target, aim, FIRM_GAP_STEP).max(FIRM_MIN_TARGET))
@@ -2503,6 +2546,57 @@ impl Firm {
             };
             self.batch_tally.insert(at, tally - runs);
             self.batch_runs.insert(at, runs);
+        }
+    }
+
+    /// # Chase Gap
+    ///
+    /// Units a day of unmet market demand line `at`, running `process`,
+    /// plans to supply.
+    ///
+    /// The gap is the larger of the market's smoothed unmet demand for the
+    /// line's first output and what was sought past what was offered on
+    /// `market`, at least 0. The line takes `firm.line_chase_share` of it,
+    /// split evenly with the other live firms that make the good,
+    /// [`crate::game::market::MarketGood::makers`] less this one. That is
+    /// held to `firm.line_chase_sales` times what the line sells a day, the
+    /// good's [`FirmPRow::sold_avg`], or one run's output when that is
+    /// more, so a line grows toward the gap only as it sells. `factuals`
+    /// supplies the keys. No market or no output chases nothing. Returns
+    /// that.
+    fn chase_gap(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
+        let config = &factuals.config.firm;
+        let Some((row, good)) = market
+            .zip(process.outputs.first())
+            .and_then(|(market, output)| market.goods.get(&output.good).map(|row| (row, output.good)))
+        else {
+            return 0.0;
+        };
+        let gap = row.unmet.max(row.sought - row.offered).max(0.0);
+        let others = row.makers.saturating_sub(1) as f64;
+        let split = config.line_chase_share * gap / (1.0 + others);
+        let sold = self.property.get(&good).and_then(|row| row.sold_avg).unwrap_or(0.0);
+        let per_run = self.realized_per_run(at, process, market);
+        split.min(config.line_chase_sales * sold.max(per_run))
+    }
+
+    /// # Sells Through
+    ///
+    /// Whether this firm sells what `process`'s first output makes.
+    ///
+    /// True when that good's [`FirmPRow::sold_trend`] is at least
+    /// `firm.growth_sell_share` of its [`FirmPRow::made_trend`], and when
+    /// either trend is missing or nothing was made. `factuals` supplies the
+    /// key. Returns that.
+    fn sells_through(&self, process: &Process, factuals: &Factuals) -> bool {
+        let Some(output) = process.outputs.first() else {
+            return true;
+        };
+        match self.property.get(&output.good).map(|row| (row.sold_trend, row.made_trend)) {
+            Some((Some(sold), Some(made))) if made > 1e-9 => {
+                sold + 1e-9 >= factuals.config.firm.growth_sell_share * made
+            }
+            _ => true,
         }
     }
 
@@ -3198,6 +3292,43 @@ fn bump(days: &mut HashMap<usize, u32>, key: usize, holds: bool) -> u32 {
     let count = days.entry(key).or_insert(0);
     *count += 1;
     *count
+}
+
+/// # Splits By Runs
+///
+/// Whether `input` is a required good a line uses up in proportion to its
+/// runs: destroyed or consumed, not optional, and not time. Returns that.
+fn splits_by_runs(input: &crate::game::process::ProcessInput) -> bool {
+    !input.is_optional()
+        && input.good != TIME
+        && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+}
+
+/// # Shared Needs
+///
+/// Units each shared good is needed today by the lines with a set run.
+///
+/// `lines` holds each line's process, the day's run target and its listed
+/// optionals. `factuals` supplies the processes. A line with a target
+/// above 0 needs its target times the amount of each input that
+/// [`splits_by_runs`]. Only goods two or more such lines need are kept.
+/// Returns the summed need of each kept good.
+fn shared_needs(lines: &[(usize, Option<f64>, Vec<usize>)], factuals: &Factuals) -> HashMap<usize, f64> {
+    let mut need: HashMap<usize, (f64, u32)> = HashMap::new();
+    for (process_id, target, _) in lines {
+        let (Some(process), Some(n)) = (factuals.get_process(*process_id), *target) else {
+            continue;
+        };
+        if n <= 0.0 {
+            continue;
+        }
+        for input in process.inputs.iter().filter(|input| splits_by_runs(input)) {
+            let entry = need.entry(input.good).or_insert((0.0, 0));
+            entry.0 += n * input.amount;
+            entry.1 += 1;
+        }
+    }
+    need.into_iter().filter(|(_, (_, users))| *users >= 2).map(|(good, (units, _))| (good, units)).collect()
 }
 
 /// # Gap Toward
@@ -4993,26 +5124,97 @@ pub(crate) mod lines_should {
         assert!(mill > 2.0 && mill <= 6.0, "{mill}");
     }
 
+    /// A mill and a kiln that both spend grain, two runs each, with `grain`
+    /// on hand and plenty of coin. Returns the firm, the factuals and the
+    /// market.
+    fn mill_and_kiln(grain: f64) -> (Firm, Factuals, Market) {
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        factuals.goods.insert(BRICK, good(BRICK));
+        factuals.processes.insert(KILN, step(KILN, "kiln", GRAIN, BRICK));
+        market.set_amv(BRICK, 3.0);
+        firm.production_line = vec![line(MILL, 2.0), line(KILN, 2.0)];
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(grain));
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
+        (firm, factuals, market)
+    }
+
     #[test]
-    fn chase_the_markets_unmet_demand_with_a_later_line() {
-        // Buyers sought 20 bread past what was offered. The new bakery line
-        // aims at half of it, a share of 0.5, and steps up a tenth of the gap
-        // or one run a day, not staying at its least run.
+    fn split_a_short_shared_input_evenly_between_the_lines() {
+        // Both lines need 2 grain and only 2 is on hand, so each runs 1,
+        // not the first line 2 and the second none.
+        let (mut firm, factuals, market) = mill_and_kiln(2.0);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 1.0);
+        near(firm.production_line[1].completed, 1.0);
+        near(firm.property[&FLOUR].quantity, 1.0);
+        near(firm.property[&BRICK].quantity, 1.0);
+        // With all 4 on hand both run in full.
+        let (mut firm, factuals, market) = mill_and_kiln(4.0);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 2.0);
+        near(firm.production_line[1].completed, 2.0);
+    }
+
+    #[test]
+    fn buy_the_summed_need_of_lines_that_share_an_input() {
+        // Each line needs 2 grain, so the firm bids for 4, not 2.
+        let (mut firm, factuals, market) = mill_and_kiln(0.0);
+        use rand::SeedableRng;
+        let mut seller = crate::game::pop::Pop::new(9);
+        seller.property.insert(GRAIN, crate::game::pop::PopPRow::new(20.0));
+        let mut pops = vec![seller];
+        let mut offers = vec![crate::game::pop::SellOffer { seller: crate::game::actor::Actor::Pop(9), good: GRAIN, amount: 20.0 }];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let book = firm.market_day(&market, &factuals, &mut offers, &mut pops, &mut [], &mut [], &mut rng);
+        let sought = book.sought.get(&GRAIN).copied().unwrap_or(0.0);
+        assert!(sought >= 4.0 - 1e-9, "{sought}");
+        assert!(firm.property[&GRAIN].quantity >= 4.0 - 1e-9, "{:?}", firm.property[&GRAIN]);
+    }
+
+    /// The bakery at 1 run behind a mill, with 20 bread sought past what
+    /// was offered, `sold` bread a day sold on average, and `makers` live
+    /// firms making bread. Returns the bakery's planned target.
+    fn chase_bread(sold: Option<f64>, makers: u32) -> f64 {
         let (mut firm, mut factuals, mut market) = mill_and_bakery();
         factuals.config.firm.line_chase_share = 0.5;
         firm.production_line = vec![line(MILL, 2.0), line(BAKE, 1.0)];
         firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
+        if let Some(sold) = sold {
+            let mut bread = FirmPRow::new();
+            bread.sold_avg = Some(sold);
+            bread.sold_trend = Some(sold);
+            bread.made_trend = Some(sold);
+            firm.property.insert(BREAD, bread);
+        }
         let mut bread = crate::game::market::MarketGood::new();
         bread.unmet = 20.0;
         bread.sought = 20.0;
+        bread.makers = makers;
         market.goods.insert(BREAD, bread);
         market.currencies.push(COIN);
         firm.planning(&factuals, Some(&market));
-        let bakery = firm.production_line[1].target.unwrap();
-        // A losing firm gives up half a run first, then the line steps up a
-        // tenth of the gap, which is more than one least step.
-        assert!(bakery > 1.0 && bakery <= 10.0, "{bakery}");
+        firm.production_line[1].target.unwrap()
+    }
+
+    #[test]
+    fn chase_the_markets_unmet_demand_only_as_far_as_the_line_sells() {
+        // Half of the 20 bread gap is 10, but a line that has sold nothing
+        // chases only one run's output, so it does not climb toward 10.
+        let unsold = chase_bread(None, 1);
+        assert!(unsold <= 1.0 + 1e-9, "{unsold}");
+        // A line selling 4 bread a day chases up to 4 more, so it steps up.
+        let selling = chase_bread(Some(4.0), 1);
+        assert!(selling > 1.0 && selling <= 8.0, "{selling}");
+    }
+
+    #[test]
+    fn split_the_chased_gap_with_the_other_makers_of_the_good() {
+        // Selling 8 a day, alone it may chase all 10 of its share. With
+        // three other bakers it chases 10 / 4 = 2.5, so it plans less.
+        let alone = chase_bread(Some(8.0), 1);
+        let crowded = chase_bread(Some(8.0), 4);
+        assert!(crowded < alone, "{crowded} {alone}");
     }
 
     #[test]
