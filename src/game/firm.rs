@@ -299,15 +299,70 @@ pub struct Firm {
     /// line once its count reaches `firm.line_drop_days`.
     pub line_loss_days: HashMap<usize, u32>,
     /// What each line made and bought on the last [`Self::produce`], by
-    /// process id, as the value at market of the goods it put out, own use
-    /// included, and the cost at market of the inputs it bought.
-    pub line_books: HashMap<usize, (f64, f64)>,
+    /// process id.
+    pub line_books: HashMap<usize, LineBook>,
+    /// Every line this firm added or dropped, in order. A record only.
+    pub line_log: Vec<LineEvent>,
     /// Lines this firm has added since it was founded. A record only.
     pub lines_added: u32,
     /// Lines dropped for staying idle. A record only.
     pub lines_dropped_idle: u32,
     /// Lines dropped for not paying for themselves. A record only.
     pub lines_dropped_loss: u32,
+}
+
+/// What one production line made and bought on a day.
+///
+/// [`Firm::produce`] writes it. [`Firm::planning`] reads it when it weighs
+/// whether a later line pays for itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LineBook {
+    /// Value at market of the goods the line put out, sold or not.
+    pub made_value: f64,
+    /// Cost at market of the inputs the line bought. Goods an earlier line
+    /// made the same day are not bought.
+    pub bought: f64,
+    /// Value at market of this line's output that a later line spent the
+    /// same day.
+    pub internal: f64,
+}
+
+/// Why a line event was logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEventKind {
+    /// The firm added the line.
+    Added,
+    /// The firm dropped the line for staying idle.
+    DroppedIdle,
+    /// The firm dropped the line for not paying for itself.
+    DroppedLoss,
+}
+
+/// One line added or dropped, kept on the firm as a record.
+///
+/// No decision reads it. An add carries what the pick looked like; a drop
+/// carries only the process and the kind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineEvent {
+    /// The turn of an add. 0 for a drop.
+    pub turn: u64,
+    /// The line's process.
+    pub process: usize,
+    pub kind: LineEventKind,
+    /// The relatedness weight of the pick, or `None` when unrelated. 1 for a
+    /// drop.
+    pub relation: Option<f64>,
+    /// Share of the drawn pool's weight the pick held.
+    pub share: f64,
+    /// Share of the drawn pool's weight its heaviest candidate held.
+    pub top_share: f64,
+    /// Candidates in the drawn pool.
+    pub pool: usize,
+    /// Candidates with a positive margin before the demand and cost
+    /// filters.
+    pub all_pool: usize,
+    /// Share of those candidates' weight the heaviest held.
+    pub all_top_share: f64,
 }
 
 /// One process the firm can run, plus the day's quota.
@@ -410,6 +465,7 @@ impl Firm {
             line_idle_days: HashMap::new(),
             line_loss_days: HashMap::new(),
             line_books: HashMap::new(),
+            line_log: Vec::new(),
             lines_added: 0,
             lines_dropped_idle: 0,
             lines_dropped_loss: 0,
@@ -474,6 +530,29 @@ impl Firm {
             })
             .sum();
         (total - own).max(0.0)
+    }
+
+    /// # First Line Cost
+    ///
+    /// What the first line's next run costs this firm to buy.
+    ///
+    /// `factuals` supplies the process and `firm.min_line_target`, and
+    /// `market` the prices. The runs are the first line's target, or what it
+    /// attempted when it has none, and at least the floor. The cost is
+    /// [`purchase_cost`] of those runs: stock the firm holds, and units its
+    /// other lines make for the first line the same day, come off the need.
+    /// A firm with no first line or a missing process costs nothing.
+    /// Returns that cost.
+    pub fn first_line_cost(&self, factuals: &Factuals, market: &Market) -> f64 {
+        let Some(line) = self.production_line.first() else {
+            return 0.0;
+        };
+        let Some(process) = factuals.get_process(line.process) else {
+            return 0.0;
+        };
+        let floor = factuals.config.firm.min_line_target;
+        let runs = line.target.unwrap_or(line.attempted).max(floor);
+        purchase_cost(self, process, market, factuals, runs)
     }
 
     /// # Line Order
@@ -1142,6 +1221,8 @@ impl Firm {
             .collect();
         // Units earlier lines made today that no line has spent yet.
         let mut own_made: HashMap<usize, f64> = HashMap::new();
+        // The process that put out each good in `own_made`.
+        let mut makers: HashMap<usize, usize> = HashMap::new();
         self.line_books.clear();
         for index in self.line_order(factuals) {
             let (process_id, target, optional) = lines[index].clone();
@@ -1165,8 +1246,10 @@ impl Firm {
             let inputs = self.line_inputs(process, &optional);
             let result = process.do_process(&inputs, run_target, factuals);
             self.apply_result(&result);
-            let book = self.note_run(&result, market, &mut own_made);
-            self.line_books.insert(process_id, book);
+            let book = self.note_run(&result, market, &mut own_made, process_id, &mut makers);
+            let entry = self.line_books.entry(process_id).or_default();
+            entry.made_value += book.made_value;
+            entry.bought += book.bought;
             self.record_run(index, attempted, result.iterations);
             if let Some(output) = process.outputs.first() {
                 if result.iterations > 1e-9 {
@@ -1405,13 +1488,15 @@ impl Firm {
     /// [`FirmBudget::output_value`] loses them, since the earlier line
     /// added them. [`FirmBudget::input_cost`] gains the rest of each spent
     /// input. [`FirmBudget::output_value`] then gains the goods put out,
-    /// and they are added to `own_made`. Time is skipped. Returns the value
-    /// at `market` of the goods put out, whether or not a later line spent
-    /// them, and the cost of the inputs bought.
+    /// and they are added to `own_made`, with `process` as their maker in
+    /// `makers`. The value of the units a spent input took gives the maker's
+    /// [`LineBook::internal`]. Time is skipped. Returns the line's book for
+    /// the run: the value at `market` of the goods put out, whether or not a
+    /// later line spends them, and the cost of the inputs bought.
     fn note_run(
         &mut self, result: &ProcessResult, market: Option<&Market>,
-        own_made: &mut HashMap<usize, f64>,
-    ) -> (f64, f64) {
+        own_made: &mut HashMap<usize, f64>, process: usize, makers: &mut HashMap<usize, usize>,
+    ) -> LineBook {
         let (mut made_value, mut bought) = (0.0, 0.0);
         for (&good, &spent) in &result.spent {
             if good == TIME || spent <= 0.0 {
@@ -1424,6 +1509,11 @@ impl Firm {
                 take
             });
             self.budget.internal_value += own * price;
+            if own > 0.0 {
+                if let Some(&maker) = makers.get(&good) {
+                    self.line_books.entry(maker).or_default().internal += own * price;
+                }
+            }
             self.budget.output_value -= own * price;
             self.budget.input_cost += (spent - own) * price;
             bought += (spent - own) * price;
@@ -1438,9 +1528,10 @@ impl Firm {
                 self.budget.output_value += made * market_price(market, good);
                 made_value += made * market_price(market, good);
                 *own_made.entry(good).or_insert(0.0) += made;
+                makers.insert(good, process);
             }
         }
-        (made_value, bought)
+        LineBook { made_value, bought, internal: 0.0 }
     }
 
     /// # Apply Result
@@ -1832,13 +1923,15 @@ impl Firm {
     /// `market` prices a run, see [`can_fund_one`]. A line after the first
     /// is idle on a day its target is at most [`FIRM_MIN_TARGET`] or it
     /// cannot fund one run. It does not pay for itself on a day its
-    /// [`Self::line_books`] value, the goods it put out at market with own
-    /// use counted, is below the cost of the inputs it bought, plus an
-    /// equal share of the day's owner wage ([`FirmBudget::wage`]) over the
-    /// firm's lines, plus `firm.unrelated_line_cost` when the line ties to
-    /// none of the firm's other lines, see
-    /// [`crate::playstate::line_relation`]. A line with no book for the day
-    /// made nothing and bought nothing. Each count, in
+    /// revenue is below its cost. Revenue is the units of its outputs the
+    /// firm sold today at `market` prices (shared evenly by the lines that
+    /// put out the same good), plus the value of its output that a later
+    /// line spent the same day, [`LineBook::internal`]. Goods made and not
+    /// sold or used do not count. Cost is the inputs it bought, an equal
+    /// share of the day's owner wage ([`FirmBudget::wage`]) over the firm's
+    /// lines, and `firm.unrelated_line_cost` when the line ties to none of
+    /// the firm's other lines, see [`crate::playstate::line_relation`]. A
+    /// line with no book for the day bought nothing and used nothing. Each count, in
     /// [`Self::line_idle_days`] and [`Self::line_loss_days`], rises by one
     /// on a day that condition holds and is cleared on any other. A line
     /// whose idle count, or else whose loss count, reaches
@@ -1875,8 +1968,30 @@ impl Firm {
                     None => factuals.config.firm.unrelated_line_cost,
                 }
             });
-            let (made, bought) = self.line_books.get(&process_id).copied().unwrap_or((0.0, 0.0));
-            let loses = made + 1e-9 < bought + wage_share + managed;
+            let book = self.line_books.get(&process_id).copied().unwrap_or_default();
+            let sold: f64 = process.map_or(0.0, |process| {
+                process
+                    .outputs
+                    .iter()
+                    .filter(|output| output.good != TIME)
+                    .map(|output| {
+                        let makers = self
+                            .production_line
+                            .iter()
+                            .filter(|line| {
+                                factuals.get_process(line.process).is_some_and(|other| {
+                                    other.outputs.iter().any(|row| row.good == output.good)
+                                })
+                            })
+                            .count()
+                            .max(1) as f64;
+                        let units = self.property.get(&output.good).map_or(0.0, |row| row.sold);
+                        units / makers * market_price(market, output.good)
+                    })
+                    .sum()
+            });
+            let revenue = sold + book.internal;
+            let loses = revenue + 1e-9 < book.bought + wage_share + managed;
             let idle_days = bump(&mut self.line_idle_days, process_id, idle);
             let loss_days = bump(&mut self.line_loss_days, process_id, loses);
             let reason = if idle_days >= limit {
@@ -1895,6 +2010,17 @@ impl Firm {
             } else {
                 self.lines_dropped_loss += 1;
             }
+            self.line_log.push(LineEvent {
+                turn: 0,
+                process: process_id,
+                kind: if idle_reason { LineEventKind::DroppedIdle } else { LineEventKind::DroppedLoss },
+                relation: None,
+                share: 0.0,
+                top_share: 0.0,
+                pool: 0,
+                all_pool: 0,
+                all_top_share: 0.0,
+            });
             self.line_idle_days.remove(&process_id);
             self.line_loss_days.remove(&process_id);
             self.line_books.remove(&process_id);
@@ -2093,8 +2219,10 @@ impl Firm {
     ///
     /// The budget is the firm's purse at `market` prices, less
     /// `firm.wage_reserve_days` days of its last owner wage
-    /// ([`FirmBudget::wage`]) from `factuals`. The lines are taken in
-    /// the order of `open`. A line with a target keeps the most runs of it, up to that
+    /// ([`FirmBudget::wage`]) from `factuals`. The first line is held first,
+    /// and the [`purchase_cost`] of its runs comes off the budget before any
+    /// later line is taken, so later lines spend only what the first line's
+    /// next run leaves. The other lines are taken in the order of `open`. A line with a target keeps the most runs of it, up to that
     /// target, whose inputs the budget can buy, see [`affordable_runs`].
     /// The [`purchase_cost`] of those runs then comes out of the budget for
     /// the next line. A line with no target or a missing process is left as it is.
@@ -2104,7 +2232,23 @@ impl Firm {
         let reserve = factuals.config.firm.wage_reserve_days * self.budget.wage;
         let mut budget = firm_purse(self, market, factuals) - reserve;
         self.purse_cut = 0.0;
+        // The first line is held first, from the whole budget, and its cost
+        // comes off before any later line, so a later line never starves it.
+        let mut first_done = false;
+        if open.contains(&0) {
+            let line = &self.production_line[0];
+            if let (Some(target), Some(process)) = (line.target, factuals.get_process(line.process)) {
+                let runs = affordable_runs(self, process, market, factuals, budget, target);
+                self.purse_cut += (target - runs).max(0.0);
+                budget -= purchase_cost(self, process, market, factuals, runs);
+                self.production_line[0].target = Some(runs);
+                first_done = true;
+            }
+        }
         for &at in open {
+            if at == 0 && first_done {
+                continue;
+            }
             let Some(target) = self.production_line[at].target else {
                 continue;
             };
@@ -3984,13 +4128,13 @@ pub(crate) mod lines_should {
     }
 
     #[test]
-    fn drop_a_later_line_that_does_not_pay_for_itself() {
-        // The mill leads. The bakery's two loaves are worth 0.4 at market,
-        // with its flour the mill's own, against a share of the wage of 5.
-        // It is neither idle nor short of funds, so only the loss counts.
-        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+    fn drop_a_later_line_whose_goods_were_made_but_not_sold() {
+        // The mill leads. The bakery's loaves, worth over 10 at market, are
+        // made and left unsold, and its flour is the mill's own. Its share of
+        // the wage is 5, so it does not pay. It is neither idle nor short of
+        // funds, so only the loss counts.
+        let (mut firm, mut factuals, market) = mill_and_bakery();
         factuals.config.firm.line_drop_days = 2;
-        market.set_amv(BREAD, 0.2);
         firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
@@ -3999,8 +4143,8 @@ pub(crate) mod lines_should {
             firm.budget = super::FirmBudget::default();
             firm.budget.wage = 10.0;
             firm.produce(&factuals, Some(&market));
-            let (made, bought) = firm.line_books[&BAKE];
-            assert!(made < 5.0 && bought == 0.0, "{made} {bought}");
+            let book = firm.line_books[&BAKE];
+            assert!(book.made_value > 10.0 && book.bought == 0.0, "{book:?}");
             firm.planning(&factuals, Some(&market));
             if day == 1 {
                 assert_eq!(firm.production_line.len(), 2);
@@ -4013,13 +4157,32 @@ pub(crate) mod lines_should {
         assert_eq!((firm.lines_dropped_loss, firm.lines_dropped_idle), (1, 0));
         assert_eq!(firm.yields, HashMap::from([(0, 1.0)]));
         assert!(!firm.is_dead());
+        assert_eq!(firm.line_log.len(), 1);
+        assert_eq!(firm.line_log[0].kind, super::LineEventKind::DroppedLoss);
     }
 
     #[test]
-    fn keep_a_later_line_that_pays_for_itself_with_own_use_counted() {
-        // The mill's flour goes to the bakery, so the mill's six flour
-        // count at market even though none is sold. The same wage share
-        // that sinks a cheap bakery is covered here by the mill's flour.
+    fn keep_a_later_line_whose_goods_were_sold() {
+        // The same bakery sells its six loaves at 3.5, so it earns 21 against
+        // its share of the wage of 5 and stays.
+        let (mut firm, mut factuals, market) = mill_and_bakery();
+        factuals.config.firm.line_drop_days = 1;
+        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
+        firm.budget.wage = 10.0;
+        firm.produce(&factuals, Some(&market));
+        firm.property.get_mut(&BREAD).unwrap().sold = 6.0;
+        firm.planning(&factuals, Some(&market));
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.lines_dropped_loss, 0);
+    }
+
+    #[test]
+    fn count_goods_a_later_line_used_as_the_suppliers_revenue() {
+        // The mill's six flour go to the bakery and none is sold, so the
+        // mill earns their market value, 18, through own use. That beats
+        // its grain and its share of the wage.
         let (mut firm, mut factuals, market) = mill_and_bakery();
         factuals.config.firm.line_drop_days = 1;
         firm.production_line = vec![line(BAKE, 6.0), line(MILL, 6.0)];
@@ -4027,10 +4190,38 @@ pub(crate) mod lines_should {
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.budget.wage = 4.0;
         firm.produce(&factuals, Some(&market));
-        let (made, bought) = firm.line_books[&MILL];
-        assert!(made > bought + 2.0, "{made} {bought}");
+        let book = firm.line_books[&MILL];
+        near(book.internal, 18.0);
+        near(book.bought, 6.0);
         firm.planning(&factuals, Some(&market));
         assert_eq!(firm.production_line.len(), 2);
         assert_eq!(firm.lines_dropped_loss, 0);
+    }
+
+    #[test]
+    fn hold_the_first_lines_next_run_before_a_later_line_is_funded() {
+        // Grain costs 1 and the purse holds 3, with no grain in stock. The
+        // first line, the mill, wants 2 runs and takes 2 of the purse. The
+        // later kiln line wants 4 runs but has only the 1 left.
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        factuals.config.firm.wage_reserve_days = 0.0;
+        factuals.goods.insert(CLAY, good(CLAY));
+        factuals.goods.insert(BRICK, good(BRICK));
+        factuals.processes.insert(KILN, step(KILN, "kiln", CLAY, BRICK));
+        market.set_amv(CLAY, 1.0);
+        firm.property.clear();
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(3.0));
+        firm.production_line = vec![line(MILL, 2.0), line(KILN, 4.0)];
+        near(firm.first_line_cost(&factuals, &market), 2.0);
+        firm.cap_to_purse(&factuals, &market, &[1, 0]);
+        near(firm.production_line[0].target.unwrap(), 2.0);
+        near(firm.production_line[1].target.unwrap(), 1.0);
+        // A purse of 1 cannot fund both: the first line keeps what it can.
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(1.0));
+        firm.production_line[0].target = Some(2.0);
+        firm.production_line[1].target = Some(4.0);
+        firm.cap_to_purse(&factuals, &market, &[1, 0]);
+        near(firm.production_line[0].target.unwrap(), 1.0);
+        near(firm.production_line[1].target.unwrap(), 0.0);
     }
 }

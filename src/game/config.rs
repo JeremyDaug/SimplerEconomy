@@ -434,6 +434,12 @@ pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
 /// run before the firm drops it.
 pub const FIRM_LINE_DROP_DAYS: u32 = 30;
 
+/// Share of one least run's output that demand for a new line's good must
+/// reach before a firm adds the line. Demand is the units a day the firm's
+/// own lines spend of the good plus what buyers sought past what was
+/// offered or sold.
+pub const FIRM_LINE_DEMAND_SHARE: f64 = 1.0;
+
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
 pub const BASIC_UNMET_SENTIMENT: f64 = 0.04;
@@ -1373,6 +1379,12 @@ pub struct FirmConfig {
     /// [`crate::game::firm::Firm::planning`] reads this. The default is
     /// [`FIRM_LINE_DROP_DAYS`].
     pub line_drop_days: u32,
+    /// Share of one least run's output (`min_line_target` runs) that demand
+    /// for a new line's good must reach before a firm adds the line. 0 asks
+    /// only that demand be above 0. Must not be below 0.
+    ///
+    /// The default is [`FIRM_LINE_DEMAND_SHARE`].
+    pub line_demand_share: f64,
 }
 
 impl Default for FirmConfig {
@@ -1394,8 +1406,8 @@ impl Default for FirmConfig {
     /// [`FIRM_ADD_LINE_CHANCE`] is 0.10, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
     /// [`FIRM_RELATED_INPUT_WEIGHT`] is 3, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
     /// 3, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
-    /// 1.5, [`FIRM_UNRELATED_LINE_COST`] is 0, and [`FIRM_LINE_DROP_DAYS`] is
-    /// 30.
+    /// 1.5, [`FIRM_UNRELATED_LINE_COST`] is 0, [`FIRM_LINE_DROP_DAYS`] is
+    /// 30, and [`FIRM_LINE_DEMAND_SHARE`] is 1.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1433,6 +1445,7 @@ impl Default for FirmConfig {
             related_shared_weight: FIRM_RELATED_SHARED_WEIGHT,
             unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
             line_drop_days: FIRM_LINE_DROP_DAYS,
+            line_demand_share: FIRM_LINE_DEMAND_SHARE,
         }
     }
 }
@@ -1456,8 +1469,8 @@ impl FirmConfig {
     /// finite or below 1, when `add_line_chance` or `add_line_factor` is
     /// outside 0 to 1, or when `related_input_weight`,
     /// `related_output_weight`, `related_tag_weight`,
-    /// `related_shared_weight` or `unrelated_line_cost` is not finite or
-    /// below 0.
+    /// `related_shared_weight`, `unrelated_line_cost` or
+    /// `line_demand_share` is not finite or below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1493,6 +1506,7 @@ impl FirmConfig {
         at_least(problems, "firm.related_tag_weight", self.related_tag_weight, 0.0);
         at_least(problems, "firm.related_shared_weight", self.related_shared_weight, 0.0);
         at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
+        at_least(problems, "firm.line_demand_share", self.line_demand_share, 0.0);
     }
 }
 
@@ -1520,11 +1534,12 @@ mod config_should {
         assert_eq!(cfg.firm.related_shared_weight, 1.5);
         assert_eq!(cfg.firm.unrelated_line_cost, 0.0);
         assert_eq!(cfg.firm.line_drop_days, 30);
+        assert_eq!(cfg.firm.line_demand_share, 1.0);
     }
 
     #[test]
     fn reject_a_bad_line_setting() {
-        let cases: [(&str, fn(&mut FirmConfig)); 7] = [
+        let cases: [(&str, fn(&mut FirmConfig)); 8] = [
             ("firm.add_line_chance", |firm| firm.add_line_chance = 1.5),
             ("firm.add_line_factor", |firm| firm.add_line_factor = -0.1),
             ("firm.related_input_weight", |firm| firm.related_input_weight = -1.0),
@@ -1532,6 +1547,7 @@ mod config_should {
             ("firm.related_tag_weight", |firm| firm.related_tag_weight = -1.0),
             ("firm.related_shared_weight", |firm| firm.related_shared_weight = -1.0),
             ("firm.unrelated_line_cost", |firm| firm.unrelated_line_cost = -1.0),
+            ("firm.line_demand_share", |firm| firm.line_demand_share = -1.0),
         ];
         for (key, set) in cases {
             let mut cfg = GameConfig::default();
