@@ -206,7 +206,7 @@ pub struct Firm {
     ///
     /// [`Market::pay_owners`] writes it each morning: the larger of the
     /// coin buffer and the input reserve, plus the starting capital still
-    /// held. [`Market::hard_offers`] reads it.
+    /// held.
     pub reserve_target: f64,
     /// Units of each good posted for sale this morning.
     ///

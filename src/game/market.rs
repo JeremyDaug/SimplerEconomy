@@ -946,10 +946,10 @@ impl Market {
     ///
     /// The units of each offer in `offers` its seller needs to sell today.
     ///
-    /// A seller's need is coin. A firm needs the cost of its planned runs,
-    /// [`Firm::planned_input_cost`] with the first line at least
-    /// `firm.min_line_target`, plus its [`Firm::reserve_target`], less the
-    /// tender it holds. A pop needs one day of its basic desires,
+    /// A seller's need is coin. A firm needs the cost of its next planned
+    /// runs, [`Firm::planned_input_cost`] with the first line at least
+    /// `firm.min_line_target`, less the tender it holds. A pop needs one
+    /// day of its basic desires,
     /// [`Pop::day_savings`], less the tender it holds. A dead firm needs
     /// nothing. That coin over the value of all the seller's offers at
     /// [`Self::price`], at most 1, is the share of each offer that is hard.
@@ -1011,7 +1011,7 @@ impl Market {
                 let floor = factuals.config.firm.min_line_target;
                 let runs = firm.planned_input_cost(factuals, self, floor);
                 let purse = tender(&|good| firm.property.get(&good).map_or(0.0, |row| row.quantity));
-                (runs + firm.reserve_target - purse).max(0.0)
+                (runs - purse).max(0.0)
             }
             Actor::Pop(id) => {
                 let Some(pop) = pops.iter().find(|pop| pop.id == id) else {
@@ -3162,19 +3162,33 @@ mod pay_should {
 
     #[test]
     fn split_each_offer_into_what_the_seller_needs_and_the_rest() {
-        // The firm holds 20 coins and keeps back 25, so it needs 5 of the
-        // 20 its tools and grain are worth: a quarter of each is hard. Half
-        // of grain rots by night, so of the rest half is hard too, 6.25 of
-        // 10. Pop 30 has more coin than a day of basics, so only its rotting
-        // half of grain is hard, and five of ten days unsold make half the
-        // rest hard, 3 of 4. Pop 31 holds 1 coin against a day of 3, so it
-        // needs 2 of the 5 its tool is worth.
+        // The firm holds 20 coins and its planned runs cost 25, so it needs
+        // 5 of the 20 its tools and grain are worth: a quarter of each is
+        // hard. A reserve kept before a dividend is not part of that need.
+        // Half of grain rots by night, so of the rest half is hard too,
+        // 6.25 of 10. Pop 30 has more coin than a day of basics, so only
+        // its rotting half of grain is hard, and five of ten days unsold
+        // make half the rest hard, 3 of 4. Pop 31 holds 1 coin against a
+        // day of 3, so it needs 2 of the 5 its tool is worth.
         let mut market = priced();
         let mut factuals = Factuals::new();
         factuals.goods.insert(TOOL, good(TOOL, 0.0));
         factuals.goods.insert(GRAIN, good(GRAIN, 0.5));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(GRAIN, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(TOOL, 1.0, false)),
+        );
         let mut firm = stocked(20.0, 0.0, 0.0, 0.0, 0.0);
-        firm.reserve_target = 25.0;
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(25.0),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.reserve_target = 100.0;
         let mut rich = owner(30, GRAIN, 3.0);
         rich.receive_payment(COIN, 10.0);
         let mut poor = owner(31, GRAIN, 3.0);
