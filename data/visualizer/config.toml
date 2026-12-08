@@ -64,6 +64,7 @@ owner_wage_margin_days = 30
 owner_profit_share = 0.10
 dividend_buffer_days = 20.0
 dividend_excess_share = 0.5
+dividend_profit_days = 1.0
 dividend_cost_days = 30
 stock_offer_share = 0.10
 stock_keep_share = 0.9
