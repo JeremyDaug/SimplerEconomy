@@ -89,3 +89,6 @@
 # found_hold_days = 30
 # owner_grace_days = 30
 # rent_offer_share = 1.0
+# last_supplier_hold_days = 90
+# last_supplier_burn_share = 0.10
+# below_cost_offer_days = 1.0
