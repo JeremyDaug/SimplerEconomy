@@ -2615,6 +2615,13 @@ mod move_prices_should {
         );
     }
 
+    /// Factuals with a price tick of 0.001, so a test reads a one-thousandth grid.
+    fn cent_tick() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.config.market.price_tick = 0.001;
+        factuals
+    }
+
     /// Factuals whose price step is never slowed and not rounded, so a test reads the full step.
     fn flat() -> Factuals {
         let mut factuals = Factuals::new();
@@ -2646,7 +2653,7 @@ mod move_prices_should {
             5,
             super::MarketGood { sought: 100.0, offered: 101.0, volume: 100.0, ..super::MarketGood::new() },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 0.999);
         // The same gap the other way rises one tick.
         let mut market = Market::new(1);
@@ -2655,7 +2662,7 @@ mod move_prices_should {
             5,
             super::MarketGood { sought: 101.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 1.001);
         // Perfectly balanced holds where it is.
         let mut market = Market::new(1);
@@ -2664,7 +2671,7 @@ mod move_prices_should {
             5,
             super::MarketGood { sought: 100.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 1.0);
     }
 
@@ -2702,7 +2709,7 @@ mod move_prices_should {
             5,
             super::MarketGood { sought: 100.0, offered: 120.0, volume: 100.0, ..super::MarketGood::new() },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&cent_tick());
         let fell: f64 = 1.0 - 0.10 * (20.0 / 120.0) * 0.2;
         assert!(market.stored_amv(5).unwrap() < 1.0);
         near(market.stored_amv(5).unwrap(), (fell / 0.001_f64 + 1e-9).floor() * 0.001);
@@ -2713,7 +2720,7 @@ mod move_prices_should {
             5,
             super::MarketGood { sought: 120.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&cent_tick());
         let rose: f64 = 1.0 + 0.10 * (20.0 / 120.0) * 0.2;
         assert!(market.stored_amv(5).unwrap() > 1.0);
         near(market.stored_amv(5).unwrap(), (rose / 0.001_f64 - 1e-9).ceil() * 0.001);
@@ -2743,7 +2750,7 @@ mod move_prices_should {
             5,
             super::MarketGood { sought: 10.0, offered: 20.0, volume: 10.0, ..super::MarketGood::new() },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 0.001);
     }
 
