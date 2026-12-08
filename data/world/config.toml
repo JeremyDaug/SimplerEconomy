@@ -53,6 +53,8 @@
 # soft_age_max_scale = 4.0
 # soft_age_sale_weight = 1.0
 # soft_fall_share = 0.5
+# price_stab_weight = 1.0
+# price_tick = 0.0001
 
 # [labor]
 # time_per_labor = 16.0

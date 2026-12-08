@@ -7,11 +7,11 @@ use rand::SeedableRng;
 use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
-use crate::game::firm::{capital_life_days, Firm, FirmPRow, ProductionLine};
+use crate::game::firm::{capital_life_days, Firm, FirmPRow, LineEvent, LineEventKind, LineReason, ProductionLine};
 use crate::game::good::TIME;
 use crate::game::job::{Job, JobLine};
 use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnershipSubject};
-use crate::game::pop::{line_value, purchase_cost, Pop};
+use crate::game::pop::{firm_purse, line_value, purchase_cost, Pop};
 use crate::game::process::{InputType, Process, ProcessTag};
 
 /// # Play State
@@ -56,7 +56,8 @@ impl PlayState {
     /// 11. Rescale.
     /// 12. Record keeping.
     /// 13. Planning, then labor splits and the merges they lead to.
-    /// 14. Firm founding.
+    /// 14. Firm founding, then live firms adding lines, see
+    ///     [`Self::add_firm_lines`].
     /// 15. Idle owners that lost their firms merge into a matching pop.
     ///
     /// The coin ledger opens before step 1 and closes after step 15, and
@@ -84,6 +85,7 @@ impl PlayState {
         self.record_keeping();
         self.planning();
         self.found_firm();
+        self.add_firm_lines();
         self.merge_idle_owners();
         self.close_ledger_day(&mut day);
         for (good, flows) in &day.coins {
@@ -443,10 +445,38 @@ impl PlayState {
     /// Hands the walk to [`Actors::planning`], with the market a pop or firm
     /// reads for prices. Then [`Self::split_for_labor`] runs.
     fn planning(&mut self) {
+        self.count_makers();
         self.actors.planning(&self.factuals, &self.market);
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();
         self.split_for_labor();
+    }
+
+    /// # Count Makers
+    ///
+    /// Writes [`crate::game::market::MarketGood::makers`] for each good on
+    /// the market: the live listed firms with a line whose process's first
+    /// output is that good. A good no live firm makes counts 0. A firm with
+    /// two lines making the same good counts once.
+    fn count_makers(&mut self) {
+        let mut counts: HashMap<usize, u32> = HashMap::new();
+        for id in &self.market.firms {
+            let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) else {
+                continue;
+            };
+            let goods: HashSet<usize> = firm
+                .production_line
+                .iter()
+                .filter_map(|line| self.factuals.get_process(line.process))
+                .filter_map(|process| process.outputs.first().map(|output| output.good))
+                .collect();
+            for good in goods {
+                *counts.entry(good).or_insert(0) += 1;
+            }
+        }
+        for (good, row) in self.market.goods.iter_mut() {
+            row.makers = counts.get(good).copied().unwrap_or(0);
+        }
     }
 
     /// # Drop Dying Crafts
@@ -542,9 +572,11 @@ impl PlayState {
     /// Nothing happens when the market has no principal currency. The good
     /// is the first output of a [`ProcessTag::Industrial`] process, and its
     /// market row has been short some days in a row. A good no living firm
-    /// on the market makes needs `firm.found_short_days` days. A good a
-    /// living firm makes needs `firm.found_served_short_days` days, at
-    /// least one firm making it made a profit today
+    /// on the market supplies, see [`Self::supplied_goods`], needs
+    /// `firm.found_short_days` days: a firm whose lines put out the good
+    /// but that made and sold none of it for that many days does not count.
+    /// A good a living firm supplies needs `firm.found_served_short_days`
+    /// days, at least one firm supplying it made a profit today
     /// ([`Firm::made_a_profit`]), and no firm was founded for it in that
     /// many days before today. A window of 0 turns that kind off. The
     /// longer window founds for a served good at a lower rate. A good no
@@ -716,17 +748,7 @@ impl PlayState {
         if short_days == 0 && served_days == 0 {
             return;
         }
-        let mut served = HashSet::new();
-        let mut profitable = HashSet::new();
-        for id in &self.market.firms {
-            if let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) {
-                let goods = firm.produced_goods(&self.factuals);
-                if firm.made_a_profit() {
-                    profitable.extend(goods.iter().copied());
-                }
-                served.extend(goods);
-            }
-        }
+        let (served, profitable) = self.supplied_goods();
         let turn = self.turn;
         let founded_lately = |good: usize| {
             self.market.foundings.iter().any(|row| {
@@ -897,7 +919,16 @@ impl PlayState {
         let currencies = self.market.currencies.clone();
         let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
         payer.pay_out(principal, capital);
-        let owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies, &[]));
+        let mut owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies, &[]));
+        // The owner works the firm's labor, which the firm buys first, see
+        // `take_owner_labor`, so a thin labor market does not stop it.
+        let worker = match owner.as_mut() {
+            Some(owner) => Some(owner),
+            None => self.actors.pops.get_mut(&founder),
+        };
+        if let Some(worker) = worker {
+            give_owner_labor(worker, &self.factuals, process, target);
+        }
         self.market.events.lock().unwrap().push(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
         if owner.is_some() {
             self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: pop_id });
@@ -906,6 +937,9 @@ impl PlayState {
         let mut firm = Firm::new(firm_id, format!("{name} works"));
         firm.property
             .insert(principal, FirmPRow::new().with_quantity(capital));
+        // A firm is founded with one line. A later tech may let a founding
+        // open several; until then a live firm adds lines through
+        // `add_firm_lines`.
         firm.starting_capital = Some(capital);
         firm.held_days = hold_days;
         firm.production_line.push(ProductionLine {
@@ -930,6 +964,209 @@ impl PlayState {
             good,
         });
         self.actors.firms.insert(firm_id, firm);
+    }
+
+    /// # Supplied Goods
+    ///
+    /// The goods living firms on the market supply, and those of them that
+    /// a profitable supplier supplies.
+    ///
+    /// A firm supplies a good its lines put out when it made or sold some
+    /// of it in the last `firm.found_short_days` days, see
+    /// [`Firm::supplies`]. A supplier that [`Firm::made_a_profit`] today
+    /// adds the good to the second set. Returns the two sets.
+    fn supplied_goods(&self) -> (HashSet<usize>, HashSet<usize>) {
+        let window = self.factuals.config.firm.found_short_days;
+        let mut served = HashSet::new();
+        let mut profitable = HashSet::new();
+        for id in &self.market.firms {
+            let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) else {
+                continue;
+            };
+            for good in firm.produced_goods(&self.factuals) {
+                if firm.supplies(&self.factuals, good, window) {
+                    served.insert(good);
+                    if firm.made_a_profit() {
+                        profitable.insert(good);
+                    }
+                }
+            }
+        }
+        (served, profitable)
+    }
+
+    /// # Idle Short Goods
+    ///
+    /// Goods buyers are short of that no firm is supplying.
+    ///
+    /// A good counts when its market row has been short at least
+    /// `firm.found_short_days` days in a row, an
+    /// [`ProcessTag::Industrial`] process puts it out first, and it is not in
+    /// the first set of [`Self::supplied_goods`]. Returns those goods.
+    fn idle_short_goods(&self) -> HashSet<usize> {
+        let days = self.factuals.config.firm.found_short_days.max(1);
+        let (served, _) = self.supplied_goods();
+        self.market
+            .goods
+            .iter()
+            .filter(|(good, row)| row.short_days >= days && !served.contains(*good))
+            .filter(|(good, _)| {
+                self.factuals.processes.values().any(|process| {
+                    process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+                        && process.outputs.first().is_some_and(|output| output.good == **good)
+                })
+            })
+            .map(|(&good, _)| good)
+            .collect()
+    }
+
+    /// # Worked Labor
+    ///
+    /// The labor goods some listed pop has a job line for.
+    ///
+    /// A job line counts when its process is labor, see
+    /// [`crate::game::process::Process::is_labor`], whatever its target, and
+    /// each output of that process other than time is added. Returns those
+    /// goods.
+    pub(crate) fn worked_labor(&self) -> HashSet<usize> {
+        let mut goods = HashSet::new();
+        for pop in self.market.pops.iter().filter_map(|id| self.actors.pops.get(id)) {
+            for line in &pop.job.lines {
+                let Some(process) = self.factuals.get_process(line.process).filter(|process| process.is_labor()) else {
+                    continue;
+                };
+                goods.extend(process.outputs.iter().map(|output| output.good).filter(|&good| good != TIME));
+            }
+        }
+        goods
+    }
+
+    /// # Add Firm Lines
+    ///
+    /// Lets live firms take on another production line.
+    ///
+    /// Each live firm on the market, lowest id first, draws once from a
+    /// generator seeded by the turn. A firm that made a profit today and
+    /// runs `n` lines tries with the chance
+    /// `firm.add_line_chance * firm.add_line_factor^(n - 1)`. A firm that
+    /// did not make a profit today tries too when its
+    /// [`Firm::profit_surplus`] is above 0 and some good is in
+    /// [`Self::idle_short_goods`], and then only lines whose first output is
+    /// such a good are drawn from. Its spare coin
+    /// is its purse at market prices less what its first line's next run
+    /// costs to buy, [`Firm::first_line_cost`], and less its
+    /// [`Firm::reserve_target`], so a new line never takes the coin the
+    /// first line needs, and no more than `firm.found_viable_days` days of
+    /// its free profit surplus, [`Firm::free_surplus`]: a new line is a loss
+    /// at first, so it is paid for out of profit and not out of the purse
+    /// or the other lines' sales. Of the candidates from [`line_candidates`], those
+    /// whose good has demand and whose cost fits the spare coin are drawn
+    /// from by weight. A good has demand when the units a day the firm's own
+    /// lines spend of it, plus what buyers sought past what was offered or
+    /// sold, reach `firm.line_demand_share` of one starting run's output and
+    /// are above 0. The one drawn is added as a line at
+    /// `firm.found_target` runs, the size a new firm starts at, and may
+    /// shrink from there to `firm.min_line_target`. The pick is logged on
+    /// [`Firm::line_log`]. The firm keeps its owners and no pop is split
+    /// off. A firm adds at most one line a day. The per-line factor stands
+    /// in for a managerial cost that will later rise with each line.
+    pub(crate) fn add_firm_lines(&mut self) {
+        let config = &self.factuals.config.firm;
+        if config.add_line_chance <= 0.0 {
+            return;
+        }
+        let target = config.found_target;
+        let idle_short = self.idle_short_goods();
+        let worked = self.worked_labor();
+        let mut rng = StdRng::seed_from_u64(self.turn ^ 0x0ADD_11E5);
+        let mut ids: Vec<usize> = self.market.firms.iter().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
+                continue;
+            };
+            let roll = rng.r#gen::<f64>();
+            if firm.production_line.is_empty() {
+                continue;
+            }
+            // A firm that did not make a profit today may still add a line
+            // for a good nobody is supplying, when its smoothed profit is
+            // positive. That line is paid out of the same surplus.
+            let relaxed = !firm.made_a_profit();
+            if relaxed && (idle_short.is_empty() || firm.profit_surplus() <= 0.0) {
+                continue;
+            }
+            if roll >= add_line_chance(&self.factuals, firm.production_line.len()) {
+                continue;
+            }
+            // A new line is a loss at first, so its cost comes out of the
+            // profit the firm's other lines clear, not out of the purse or
+            // its sales: at most `found_viable_days` days of the free
+            // surplus, and no more than the purse spare above the first
+            // line and the reserve.
+            let spare = (firm_purse(firm, &self.market, &self.factuals)
+                - firm.first_line_cost(&self.factuals, &self.market)
+                - firm.reserve_target)
+                .min(firm.free_surplus(self.factuals.config.firm.line_ramp_days)
+                    * self.factuals.config.firm.found_viable_days);
+            if spare <= 0.0 {
+                continue;
+            }
+            let all = line_candidates_worked(firm, &self.factuals, &self.market, &worked);
+            let share = self.factuals.config.firm.line_demand_share;
+            let factuals = &self.factuals;
+            let viable: Vec<LineCandidate> = all
+                .iter()
+                .copied()
+                .filter(|row| row.demand > 1e-9 && row.demand + 1e-9 >= share * row.run_output)
+                .filter(|row| row.cost <= spare + 1e-9)
+                .filter(|row| {
+                    !relaxed
+                        || factuals
+                            .get_process(row.process)
+                            .and_then(|process| process.outputs.first())
+                            .is_some_and(|output| idle_short.contains(&output.good))
+                })
+                .collect();
+            let Some(pick) = pick_line(&viable, &mut rng) else {
+                continue;
+            };
+            let process = pick.process;
+            let all_total: f64 = all.iter().map(|row| row.weight).sum();
+            let all_top = all.iter().map(|row| row.weight).fold(0.0, f64::max);
+            let chosen = *viable.iter().find(|row| row.process == process).expect("pick is viable");
+            let firm = self.actors.firms.get_mut(&id).expect("firm is present");
+            firm.line_log.push(LineEvent {
+                turn: self.turn,
+                process,
+                kind: LineEventKind::Added,
+                relation: chosen.relation,
+                share: pick.share,
+                top_share: pick.top_share,
+                pool: viable.len(),
+                all_pool: all.len(),
+                all_top_share: if all_total > 0.0 { all_top / all_total } else { 0.0 },
+                reason: chosen.reason,
+                roi: chosen.roi,
+                profit_weight: chosen.profit_weight,
+                relation_factor: chosen.relation_factor,
+                security_factor: chosen.security_factor,
+                demand_market: chosen.demand_market,
+                demand_own: chosen.demand_own,
+                demand_security: chosen.demand_security,
+                idle_days: 0,
+                loss_days: 0,
+            });
+            firm.production_line.push(ProductionLine {
+                process,
+                target: Some(target),
+                inputs: Vec::new(),
+                attempted: 0.0,
+                completed: 0.0,
+            });
+            firm.lines_added += 1;
+            firm.line_age.insert(process, 0);
+        }
     }
 
     /// # Merge Idle Owners
@@ -1251,6 +1488,461 @@ fn matching_pop(
         .min()
 }
 
+/// # Add Line Chance
+///
+/// The chance a day that a firm running `lines` lines tries to add one.
+///
+/// `factuals` supplies `firm.add_line_chance` and `firm.add_line_factor`.
+/// The chance is the first times the second once per line past the first.
+/// A firm with no line counts as one. Returns that chance.
+fn add_line_chance(factuals: &Factuals, lines: usize) -> f64 {
+    let config = &factuals.config.firm;
+    config.add_line_chance * config.add_line_factor.powi(lines.saturating_sub(1).min(i32::MAX as usize) as i32)
+}
+
+/// # Line Candidate
+///
+/// One process a live firm could add as a line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LineCandidate {
+    /// The process the line would run.
+    pub process: usize,
+    /// Pick weight: the profit weight times the relatedness times the
+    /// security factor.
+    pub weight: f64,
+    /// Coin the line spends over `firm.found_viable_days` days at
+    /// `firm.found_target` runs, see [`founding_cost`].
+    pub cost: f64,
+    /// The relatedness weight, see [`line_relation`]. `None` is unrelated.
+    pub relation: Option<f64>,
+    /// Units a day of the line's first output that the firm's own lines
+    /// spend, plus what buyers sought past what was offered or sold.
+    pub demand: f64,
+    /// Units the line puts out of that first output at `firm.found_target`
+    /// runs.
+    pub run_output: f64,
+    /// The weight's profitability part, see [`profit_weight`].
+    pub profit_weight: f64,
+    /// The return on cost behind it: margin over spend.
+    pub roi: f64,
+    /// The weight's relatedness part: the product of the ties that hold, or
+    /// 1 when unrelated.
+    pub relation_factor: f64,
+    /// The weight's security part: one plus `firm.security_weight` times the
+    /// firm's shortfall in the goods the line makes that its lines spend.
+    pub security_factor: f64,
+    /// Units a day buyers sought past what was offered or sold.
+    pub demand_market: f64,
+    /// Units a day the firm's own lines spend of the line's good.
+    pub demand_own: f64,
+    /// Units a day the firm sought of the line's good and did not get.
+    pub demand_security: f64,
+    /// What justifies the line: the security shortfall when it reaches the
+    /// demand share, else own use when it does, else the market.
+    pub reason: LineReason,
+}
+
+/// # Line Pick
+///
+/// A draw from [`pick_line`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LinePick {
+    /// The process drawn.
+    pub process: usize,
+    /// Share of the pool's weight the drawn candidate held.
+    pub share: f64,
+    /// Share of the pool's weight its heaviest candidate held.
+    pub top_share: f64,
+}
+
+/// # Pick Line
+///
+/// Draws one of `candidates` with `rng`, each in proportion to its weight.
+///
+/// A weight below 0 counts as 0. Returns the drawn process with its share of
+/// the total weight and the heaviest candidate's share, or `None` when no
+/// weight is above 0.
+fn pick_line(candidates: &[LineCandidate], rng: &mut impl Rng) -> Option<LinePick> {
+    let total: f64 = candidates.iter().map(|row| row.weight.max(0.0)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let top = candidates.iter().map(|row| row.weight.max(0.0)).fold(0.0, f64::max);
+    let mut roll = rng.r#gen::<f64>() * total;
+    let drawn = candidates
+        .iter()
+        .find(|row| {
+            roll -= row.weight.max(0.0);
+            roll <= 0.0
+        })
+        .or(candidates.last())?;
+    Some(LinePick { process: drawn.process, share: drawn.weight.max(0.0) / total, top_share: top / total })
+}
+
+/// # Give Owner Labor
+///
+/// Gives a firm's owner pop a job line for the labor the firm's first line
+/// spends.
+///
+/// `owner` is the pop that owns the firm, `process` the firm's first line
+/// and `target` its starting runs. `factuals` supplies the processes and
+/// `pop.plan_step_share`. The labor is the first required input of
+/// `process` that a labor process puts out; the labor process is the
+/// lowest id one whose first output is that good. Its runs are what the
+/// line spends at `target` runs over what one labor run puts out, at most
+/// `pop.plan_step_share` of the owner's time over the labor's time a run,
+/// as a labor split gets. The line draws the labor's optional inputs. It
+/// fills the owner's first empty job slot. An owner that already works
+/// that labor, or has no empty slot, or a process with no labor input, is
+/// left alone. The owner offers what it makes, and the firm buys it before
+/// the open market.
+fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target: f64) {
+    let Some(named) = factuals.get_process(process) else {
+        return;
+    };
+    let mut labors: Vec<(&usize, &Process)> = factuals.processes.iter().filter(|(_, row)| row.is_labor()).collect();
+    labors.sort_by_key(|(id, _)| **id);
+    let picked = named
+        .inputs
+        .iter()
+        .filter(|input| !input.is_optional() && input.good != TIME)
+        .find_map(|input| {
+            labors
+                .iter()
+                .find(|(_, labor)| labor.outputs.first().is_some_and(|output| output.good == input.good))
+                .map(|(id, labor)| (**id, *labor, input.amount))
+        });
+    let Some((labor_id, labor, need)) = picked else {
+        return;
+    };
+    let works = owner.job.lines.iter().any(|line| {
+        line.process != 0
+            && factuals
+                .get_process(line.process)
+                .and_then(|row| row.outputs.first())
+                .zip(labor.outputs.first())
+                .is_some_and(|(made, wanted)| made.good == wanted.good)
+    });
+    if works {
+        return;
+    }
+    let Some(slot) = owner.job.lines.iter().position(|line| line.process == 0) else {
+        return;
+    };
+    let per_run = labor.outputs.first().map_or(0.0, |output| output.amount);
+    let time_per = labor.required_time();
+    let step = factuals.config.pop.plan_step_share * owner.time_grant(factuals);
+    let most = if time_per > 0.0 { step / time_per } else { step };
+    let iterations = if per_run > 0.0 { (target * need / per_run).min(most) } else { most };
+    if iterations <= 0.0 {
+        return;
+    }
+    let optional: Vec<usize> = labor.inputs.iter().filter(|input| input.is_optional()).map(|input| input.good).collect();
+    owner.job.lines[slot] = JobLine::new(labor_id, Some(iterations), optional);
+}
+
+/// # Line Candidates
+///
+/// The processes `firm` could add as a line, with their pick weights.
+///
+/// `factuals` supplies the processes and the `firm` config, and `market`
+/// the prices, offers and unmet demand. A candidate is an industrial
+/// process the firm does not run with an output, whose first output is not
+/// flooded (offered past twice what was sought and past 1), and whose
+/// required destroyed or consumed inputs, at least one, are each on offer
+/// on `market` or made by the firm. The managerial cost a day is
+/// `firm.unrelated_line_cost` for a candidate with no relation to the
+/// firm's lines, see [`line_relation`], and 0 otherwise. Its margin is
+/// [`line_margin`] at `firm.found_target` runs, with that cost as the
+/// wage and the units the firm's lines spend a day of each good as its own
+/// use. A margin of at most `firm.found_min_margin` drops the candidate.
+/// The margin counts the units the firm sought of the line's good and did
+/// not get as sold to the firm itself, beside its planned own use. Its weight is its [`profit_weight`] (a damped return on cost, not the
+/// margin) times the product of the ties that hold, see [`LineTies::factor`],
+/// or times 1 when unrelated, times the security factor, one plus
+/// `firm.security_weight` times the largest shortfall the firm has in a good
+/// the candidate makes and its lines spend, and its cost is [`founding_cost`] over
+/// `firm.found_viable_days` with that cost as the wage. Its demand is the
+/// units a day the firm's lines spend of its first output, or the units a
+/// day the firm sought of it and did not get if that is more, plus the larger
+/// of the market's unmet demand for it and what was sought past what was
+/// offered; the caller compares it with the output of `firm.found_target`
+/// runs. Returns the
+/// candidates, lowest process id first.
+pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market) -> Vec<LineCandidate> {
+    line_candidates_worked(firm, factuals, market, &HashSet::new())
+}
+
+/// # Line Candidates Worked
+///
+/// [`line_candidates`], where a labor good in `worked` counts as one the
+/// market can supply even on a day nobody offers it.
+///
+/// Labor is made to order: a pop with a job line for it works more of it
+/// when firms bid, so a line that needs it is not out of reach because no
+/// firm bid for it the day before. See [`PlayState::worked_labor`].
+pub(crate) fn line_candidates_worked(
+    firm: &Firm, factuals: &Factuals, market: &Market, worked: &HashSet<usize>,
+) -> Vec<LineCandidate> {
+    let config = &factuals.config.firm;
+    let target = config.found_target;
+    let running: HashSet<usize> = firm.production_line.iter().map(|line| line.process).collect();
+    let made = firm.produced_goods(factuals);
+    let firm_lines: Vec<&Process> = firm
+        .production_line
+        .iter()
+        .filter_map(|line| factuals.get_process(line.process))
+        .collect();
+    let mut own_use: HashMap<usize, f64> = HashMap::new();
+    for line in &firm.production_line {
+        let Some(process) = factuals.get_process(line.process) else {
+            continue;
+        };
+        let runs = line.target.unwrap_or(line.attempted).max(0.0);
+        for input in &process.inputs {
+            if input.good != TIME
+                && !input.is_optional()
+                && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+            {
+                *own_use.entry(input.good).or_insert(0.0) += runs * input.amount;
+            }
+        }
+    }
+    // What the firm would buy from its own line: the larger of its lines'
+    // planned use and what it sought of the good and did not get.
+    let own_buy: HashMap<usize, f64> = own_use
+        .iter()
+        .map(|(&good, &units)| (good, units.max(firm.input_gap_units(good))))
+        .collect();
+    let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
+    ids.sort_unstable();
+    let mut candidates = Vec::new();
+    for id in ids {
+        let process = &factuals.processes[&id];
+        if running.contains(&id)
+            || !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+        {
+            continue;
+        }
+        let Some(output) = process.outputs.first() else {
+            continue;
+        };
+        let flooded = market
+            .goods
+            .get(&output.good)
+            .is_some_and(|row| row.offered > row.sought * 2.0 && row.offered > 1.0);
+        if flooded {
+            continue;
+        }
+        let spent: Vec<usize> = process
+            .inputs
+            .iter()
+            .filter(|input| {
+                input.good != TIME
+                    && !input.is_optional()
+                    && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+            })
+            .map(|input| input.good)
+            .collect();
+        let reachable = !spent.is_empty()
+            && spent.iter().all(|good| {
+                made.contains(good)
+                    || worked.contains(good)
+                    || market.goods.get(good).is_some_and(|row| row.offered > 0.0)
+            });
+        if !reachable {
+            continue;
+        }
+        let ties = line_relation(process, &firm_lines, factuals);
+        let wage = if ties.is_none() { config.unrelated_line_cost } else { 0.0 };
+        let (revenue, spend) = line_terms(process, target, market, factuals, wage, &own_buy);
+        let margin = revenue - spend;
+        if margin <= config.found_min_margin {
+            continue;
+        }
+        let (profit, roi) = profit_weight(margin, spend);
+        let relation_factor = ties.map_or(1.0, |ties| ties.factor(factuals));
+        let cost = founding_cost(process, target, market, factuals, wage, config.found_viable_days);
+        let demand_market = market.goods.get(&output.good).map_or(0.0, |row| {
+            row.unmet.max(row.sought - row.offered).max(0.0)
+        });
+        let demand_own = own_use.get(&output.good).copied().unwrap_or(0.0);
+        // A good the firm's lines spend and the firm struggles to buy.
+        let mut shortfall: f64 = 0.0;
+        let mut demand_security = 0.0;
+        for row in process.outputs.iter().filter(|row| row.good != TIME) {
+            if own_use.contains_key(&row.good) {
+                shortfall = shortfall.max(firm.input_shortfall(row.good));
+                demand_security += firm.input_gap_units(row.good);
+            }
+        }
+        let security_factor = 1.0 + config.security_weight * shortfall;
+        let run_output = target * output.amount;
+        let bar = config.line_demand_share * run_output;
+        let reason = if shortfall > 0.0 && demand_security > 1e-9 && demand_security + 1e-9 >= bar {
+            LineReason::Security
+        } else if demand_own > 1e-9 && demand_own + 1e-9 >= bar {
+            LineReason::Own
+        } else {
+            LineReason::Market
+        };
+        candidates.push(LineCandidate {
+            process: id,
+            weight: profit * relation_factor * security_factor,
+            cost,
+            relation: ties.map(|ties| ties.factor(factuals)),
+            demand: demand_market + demand_own.max(demand_security),
+            run_output,
+            profit_weight: profit,
+            roi,
+            relation_factor,
+            security_factor,
+            demand_market,
+            demand_own,
+            demand_security,
+            reason,
+        });
+    }
+    candidates
+}
+
+/// # Line Relation
+///
+/// How closely `process` ties to the lines `firm` runs.
+///
+/// `lines` are the processes of the firm's other lines, and `factuals`
+/// supplies the goods and the `firm` weights. Each
+/// tie that holds gives its weight: `firm.related_input_weight` when an
+/// output of `process` is a required input of a firm line,
+/// `firm.related_output_weight` when a required input of `process` is an
+/// output of a firm line, `firm.related_tag_weight` when `process` shares
+/// a process tag other than industrial with a firm line or an output good
+/// category with a firm output, and `firm.related_shared_weight` when
+/// `process` and a firm line both spend a good (a required destroyed or
+/// consumed input, not shared capital) other than time. A
+/// missing process ties nothing. Ties that hold are kept apart so their
+/// weights multiply, see [`LineTies::factor`]. Returns them, or `None` when
+/// no tie holds.
+pub(crate) fn line_relation(process: &Process, lines: &[&Process], factuals: &Factuals) -> Option<LineTies> {
+    let required = |row: &Process| -> HashSet<usize> {
+        row.inputs
+            .iter()
+            .filter(|input| input.good != TIME && !input.is_optional())
+            .map(|input| input.good)
+            .collect()
+    };
+    // Only goods a run spends count for the shared tie. Capital such as a
+    // tool is common to every industrial process and ties nothing.
+    let spent = |row: &Process| -> HashSet<usize> {
+        row.inputs
+            .iter()
+            .filter(|input| {
+                input.good != TIME
+                    && !input.is_optional()
+                    && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+            })
+            .map(|input| input.good)
+            .collect()
+    };
+    let outputs = |row: &Process| -> HashSet<usize> {
+        row.outputs.iter().filter(|output| output.good != TIME).map(|output| output.good).collect()
+    };
+    let categories = |row: &Process| -> HashSet<String> {
+        row.outputs
+            .iter()
+            .filter_map(|output| factuals.get_good(output.good))
+            .flat_map(|good| good.categories.iter().cloned())
+            .collect()
+    };
+    let tags = |row: &Process| -> Vec<std::mem::Discriminant<ProcessTag>> {
+        row.process_tags
+            .iter()
+            .filter(|tag| !matches!(tag, ProcessTag::Industrial))
+            .map(std::mem::discriminant)
+            .collect()
+    };
+    let mut ties = LineTies::default();
+    let made = outputs(process);
+    let needs = required(process);
+    let uses = spent(process);
+    let kinds = tags(process);
+    let groups = categories(process);
+    for &line in lines {
+        ties.input |= !made.is_disjoint(&required(line));
+        ties.output |= !needs.is_disjoint(&outputs(line));
+        ties.tag |= tags(line).iter().any(|kind| kinds.contains(kind)) || !groups.is_disjoint(&categories(line));
+        ties.shared |= !uses.is_disjoint(&spent(line));
+    }
+    ties.any().then_some(ties)
+}
+
+/// # Line Ties
+///
+/// Which ties join a candidate line to a firm's lines, see
+/// [`line_relation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct LineTies {
+    /// The candidate makes a required input of a firm line.
+    pub input: bool,
+    /// The candidate needs a good a firm line makes.
+    pub output: bool,
+    /// The candidate shares a process tag other than industrial, or an
+    /// output good category, with a firm line.
+    pub tag: bool,
+    /// The candidate spends a good a firm line also spends.
+    pub shared: bool,
+}
+
+impl LineTies {
+    /// Whether any tie holds.
+    pub(crate) fn any(&self) -> bool {
+        self.input || self.output || self.tag || self.shared
+    }
+
+    /// # Factor
+    ///
+    /// The pick weight factor of these ties.
+    ///
+    /// `factuals` supplies `firm.related_input_weight`,
+    /// `firm.related_output_weight`, `firm.related_tag_weight` and
+    /// `firm.related_shared_weight`. Each tie that holds multiplies the
+    /// factor by its weight, once however many lines it joins. No tie is 1.
+    /// Returns the product.
+    pub(crate) fn factor(&self, factuals: &Factuals) -> f64 {
+        let config = &factuals.config.firm;
+        let mut factor = 1.0;
+        if self.input {
+            factor *= config.related_input_weight;
+        }
+        if self.output {
+            factor *= config.related_output_weight;
+        }
+        if self.tag {
+            factor *= config.related_tag_weight;
+        }
+        if self.shared {
+            factor *= config.related_shared_weight;
+        }
+        factor
+    }
+}
+
+/// # Profit Weight
+///
+/// The part of a pick weight that comes from how much a line earns.
+///
+/// `margin` is what the line clears a day and `spend` what it puts in a day:
+/// its inputs, the wear on its capital and its managerial cost. The return
+/// on cost is `margin / spend`, with `spend` at least a millionth. The
+/// weight is its natural log of one plus that return, at least 0.01. A thin
+/// margin on a dear good gets little weight, and a return of 100 weighs only
+/// about four and a half times one of 1.7, so the price spread cannot swamp
+/// the other factors. Returns the weight and the return on cost.
+pub(crate) fn profit_weight(margin: f64, spend: f64) -> (f64, f64) {
+    let roi = margin / spend.max(1e-6);
+    ((1.0 + roi.max(0.0)).ln().max(0.01), roi)
+}
+
 /// # Founding Cost
 ///
 /// What a new firm spends to run `process` for `days` days at its least
@@ -1303,13 +1995,45 @@ fn founding_cost(
 /// The margin is the expected revenue less `target` times the cost, that
 /// depreciation and `wage`. Returns that margin.
 fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64) -> f64 {
+    line_margin(process, target, market, factuals, wage, &HashMap::new())
+}
+
+/// # Line Margin
+///
+/// What a line running `process` at `target` runs would clear a day.
+///
+/// This is [`founding_margin`] with each output also selling to the owner:
+/// `own_use` holds the units a day of each good the owner's other lines
+/// spend, and those count as sold beside the market's unmet demand, still
+/// up to `target` times the output's amount. Returns that margin.
+fn line_margin(
+    process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64,
+    own_use: &HashMap<usize, f64>,
+) -> f64 {
+    let (revenue, spend) = line_terms(process, target, market, factuals, wage, own_use);
+    revenue - spend
+}
+
+/// # Line Terms
+///
+/// The revenue and the spend a day of a line running `process` at `target`
+/// runs, behind [`line_margin`].
+///
+/// Revenue is the output sold, as in [`line_margin`]. Spend is `target`
+/// times the cost of the required inputs a run spends, the wear on the
+/// capital the runs keep, and `wage`. Returns `(revenue, spend)`.
+fn line_terms(
+    process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64,
+    own_use: &HashMap<usize, f64>,
+) -> (f64, f64) {
     let value = line_value(process, Some(market), factuals);
     let revenue: f64 = process
         .outputs
         .iter()
         .filter(|row| row.good != TIME)
         .map(|row| {
-            let unmet = market.goods.get(&row.good).map_or(0.0, |good| good.unmet);
+            let unmet = market.goods.get(&row.good).map_or(0.0, |good| good.unmet)
+                + own_use.get(&row.good).copied().unwrap_or(0.0);
             (target * row.amount).min(unmet) * market.price(row.good)
         })
         .sum();
@@ -1322,7 +2046,7 @@ fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &F
             life.map_or(0.0, |days| target * input.amount * market.price(input.good) / days as f64)
         })
         .sum();
-    revenue - target * value.cost - wear - wage
+    (revenue, target * value.cost + wear + wage)
 }
 
 /// # Merge Target
@@ -1755,6 +2479,41 @@ mod coin_ledger_should {
         state.turn = 30;
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 2);
+    }
+
+    #[test]
+    fn found_a_firm_for_a_short_good_whose_maker_has_stopped_supplying_it() {
+        // The bakery makes bread on paper but has made and sold none for
+        // ten days, so bread founds like a good nobody makes: ten short days
+        // and no profit needed.
+        const OVEN: usize = 5;
+        let mut state = closed_market();
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(OVEN, oven);
+        state.factuals.config.firm.found_capital = 10.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+        let mut row = MarketGood::new();
+        row.short_days = 10;
+        row.unmet = 10.0;
+        state.market.goods.insert(BREAD, row);
+        // A bakery that is still supplying bread holds it to the served rule.
+        state.actors.firms.get_mut(&1).unwrap().quiet_days.insert(BREAD, 9);
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        state.actors.firms.get_mut(&1).unwrap().quiet_days.insert(BREAD, 10);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        assert_eq!(state.market.foundings[0].good, BREAD);
+        // The new firm supplies bread from its first day, so bread does
+        // not found again on the short rule.
+        state.turn = 1;
+        state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(500.0));
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
     }
 
     #[test]
@@ -2297,7 +3056,7 @@ mod closed_market_should {
         // too, so a glutted bake line gives its time to the mint and a short
         // one takes it back. Over the last 100 days bread stays inside a
         // narrow band well above the floor, never moves more than one
-        // step a day, and trades on most days.
+        // step a day, give or take a tick, and trades on most days.
         let mut state = settle_market(6);
         let mut prices = Vec::new();
         let mut trade_days = 0;
@@ -2315,8 +3074,10 @@ mod closed_market_should {
         assert!(low > 10.0 * MIN_PRICE, "bread sits near the floor at {low}");
         assert!(high <= 1.5 * low, "bread ranges {low} to {high}");
         let step = state.factuals.config.market.price_gain * state.factuals.config.market.price_cap;
+        let tick = state.factuals.config.market.price_tick;
+        // A move rounds out to the next tick, so it may pass the step by one.
         for pair in prices.windows(2) {
-            assert!((pair[1] / pair[0] - 1.0).abs() <= step + 1e-9, "{pair:?}");
+            assert!((pair[1] - pair[0]).abs() <= step * pair[0] + tick + 1e-9, "{pair:?}");
         }
         assert!(trade_days >= 50, "bread traded on {trade_days} of 100 days");
     }
@@ -2718,6 +3479,32 @@ mod labor_market_should {
     }
 
     #[test]
+    fn give_a_founded_owner_the_labor_its_firm_spends() {
+        // The mill spends one labor a run. A new owner with no job takes a
+        // work line for what one run spends, and the firm can buy it first.
+        let mut state = labor_market(0);
+        let mut owner = Pop::new(9);
+        owner.demographics.household = Household::with_count(1.0);
+        owner.job = Job::none();
+        crate::playstate::give_owner_labor(&mut owner, &state.factuals, MILL, 1.0);
+        assert_eq!(owner.job.lines[0].process, WORK);
+        let runs = owner.job.lines[0].target.unwrap();
+        assert!(runs > 0.0 && runs <= 1.0 + 1e-9, "{runs}");
+        assert_eq!(owner.job.lines[1].process, 0);
+        // An owner that already works that labor keeps its job.
+        owner.job.lines[0].target = Some(3.0);
+        crate::playstate::give_owner_labor(&mut owner, &state.factuals, MILL, 1.0);
+        assert_eq!(owner.job.lines[0].target, Some(3.0));
+        assert_eq!(owner.job.lines[1].process, 0);
+        // A process with no labor input gives none.
+        let mut idle = Pop::new(10);
+        idle.job = Job::none();
+        state.factuals.processes.get_mut(&MILL).unwrap().inputs.clear();
+        crate::playstate::give_owner_labor(&mut idle, &state.factuals, MILL, 1.0);
+        assert!(idle.job.lines.iter().all(|line| line.process == 0));
+    }
+
+    #[test]
     fn take_up_a_labor_nobody_sells_once_the_bakery_stays_short_of_it() {
         // No pop sells labor, so the bakery asks and finds none. That
         // shortage lasts long enough that its wage is a real one, and a pop
@@ -2814,3 +3601,319 @@ mod labor_market_should {
         assert!(!state.actors.pop(4).offer_records.contains_key(&LABOR));
     }
 }
+
+#[cfg(test)]
+mod add_lines_should {
+    use std::collections::HashMap;
+
+    use super::{add_line_chance, line_candidates, line_relation, PlayState};
+    use crate::game::actors::Actors;
+    use crate::game::factuals::Factuals;
+    use crate::game::firm::lines_should::{line, mill_and_bakery, step, BAKE, COIN, GRAIN, MILL};
+    use crate::game::firm::FirmPRow;
+    use crate::game::ledger::CoinLedger;
+    use crate::game::market::{MarketGood, OwnershipSubject};
+    use crate::game::pop::Pop;
+
+    const BEER: usize = 10;
+    const BREW: usize = 11;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    /// # Bakery Market
+    ///
+    /// Pop 1 owns firm 1, a bakery baking two loaves a day from bought
+    /// flour, that made a profit today and holds 100 coin. A mill could
+    /// grind its flour from grain, and a brewery could brew beer from
+    /// grain; both are industrial. Grain is on offer, beer is 10 units
+    /// short, and beer sells at 3 like flour. Returns that state.
+    fn bakery_market() -> PlayState {
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        factuals.processes.insert(BREW, step(BREW, "brew", GRAIN, BEER));
+        market.set_amv(BEER, 3.0);
+        let mut grain = MarketGood::new();
+        grain.offered = 10.0;
+        grain.sought = 10.0;
+        market.goods.insert(GRAIN, grain);
+        let mut beer = MarketGood::new();
+        beer.unmet = 10.0;
+        beer.sought = 10.0;
+        market.goods.insert(BEER, beer);
+        firm.production_line = vec![line(BAKE, 2.0)];
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
+        firm.budget.sold_value = 10.0;
+        firm.profit_avg = Some(50.0);
+        let mut actors = Actors::new();
+        actors.pops.insert(1, Pop::new(1));
+        market.pops.insert(1);
+        market.firms.insert(firm.id);
+        market.issue_ownership(OwnershipSubject::Firm(firm.id), 1, 1.0);
+        actors.firms.insert(firm.id, firm);
+        PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false }
+    }
+
+    #[test]
+    fn weight_a_related_line_over_an_unrelated_one() {
+        // The mill makes the bakery's flour, so it carries the input
+        // weight of 6. The brewery ties to nothing. Both clear 2 on a spend
+        // of 1, so both stay open and share a profit weight of ln 3, the
+        // mill at six times the weight.
+        let state = bakery_market();
+        let firm = &state.actors.firms[&1];
+        let factuals = &state.factuals;
+        let lines: Vec<&crate::game::process::Process> = firm
+            .production_line
+            .iter()
+            .filter_map(|line| factuals.get_process(line.process))
+            .collect();
+        let ties = line_relation(&factuals.processes[&MILL], &lines, factuals).unwrap();
+        assert!(ties.input && !ties.output && !ties.shared);
+        near(ties.factor(factuals), 6.0);
+        assert_eq!(line_relation(&factuals.processes[&BREW], &lines, factuals), None);
+        let found = line_candidates(firm, factuals, &state.market);
+        let weights: HashMap<usize, f64> = found.iter().map(|row| (row.process, row.weight)).collect();
+        assert_eq!(weights.len(), 2, "{found:?}");
+        near(weights[&MILL], 6.0 * 3.0_f64.ln());
+        near(weights[&BREW], 3.0_f64.ln());
+    }
+
+    #[test]
+    fn charge_the_managerial_cost_to_an_unrelated_line_only() {
+        // A cost of 5 a day sinks the brewery's margin of 2; the mill pays none.
+        let mut state = bakery_market();
+        state.factuals.config.firm.unrelated_line_cost = 5.0;
+        let found = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market);
+        let processes: Vec<usize> = found.iter().map(|row| row.process).collect();
+        assert_eq!(processes, vec![MILL]);
+    }
+
+    #[test]
+    fn take_the_chance_down_by_the_factor_for_each_line() {
+        let factuals = Factuals::new();
+        // A one-line firm tries on 10% of days, and each line past the
+        // first halves that.
+        near(add_line_chance(&factuals, 1), 0.10);
+        near(add_line_chance(&factuals, 2), 0.05);
+        near(add_line_chance(&factuals, 3), 0.025);
+        near(add_line_chance(&factuals, 4), 0.0125);
+        // A factor of 0 stops a firm with two lines from adding a third.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 0.0;
+        state.actors.firms.get_mut(&1).unwrap().production_line.push(line(MILL, 1.0));
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 2);
+    }
+
+    #[test]
+    fn add_a_line_for_a_good_nobody_supplies_to_a_firm_without_a_profit_today() {
+        // No sales today is no profit, so the bakery adds nothing until
+        // beer has been short ten days with no firm supplying it. Then only
+        // the brewery is drawn from, paid out of the smoothed profit.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.actors.firms.get_mut(&1).unwrap().budget.sold_value = 0.0;
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        state.market.goods.get_mut(&BEER).unwrap().short_days = state.factuals.config.firm.found_short_days;
+        assert!(state.idle_short_goods().contains(&BEER));
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line[1].process, BREW);
+        // A firm with no smoothed profit adds nothing.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        let firm = state.actors.firms.get_mut(&1).unwrap();
+        firm.budget.sold_value = 0.0;
+        firm.profit_avg = Some(0.0);
+        state.market.goods.get_mut(&BEER).unwrap().short_days = 10;
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+    }
+
+    #[test]
+    fn count_worked_labor_as_reachable_on_a_day_nobody_offers_it() {
+        // Nobody offers grain, so the brewery is out of reach until grain
+        // counts as worked.
+        let mut state = bakery_market();
+        state.market.goods.get_mut(&GRAIN).unwrap().offered = 0.0;
+        let firm = &state.actors.firms[&1];
+        let found = line_candidates(firm, &state.factuals, &state.market);
+        assert!(found.iter().all(|row| row.process != BREW), "{found:?}");
+        let found = super::line_candidates_worked(firm, &state.factuals, &state.market, &std::collections::HashSet::from([GRAIN]));
+        assert!(found.iter().any(|row| row.process == BREW), "{found:?}");
+    }
+
+    #[test]
+    fn add_a_line_to_the_firm_without_a_second_owner_pop() {
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        let added = &firm.production_line[1];
+        assert!([MILL, BREW].contains(&added.process), "{added:?}");
+        assert_eq!(added.target, Some(state.factuals.config.firm.found_target));
+        assert_eq!(state.actors.pops.len(), 1);
+        assert_eq!(state.market.pops.len(), 1);
+        assert_eq!(state.market.firms.len(), 1);
+        assert_eq!(state.market.firms_held_by(1), vec![1]);
+        assert!(state.market.foundings.is_empty());
+    }
+
+    #[test]
+    fn add_no_line_to_a_firm_without_spare_coin() {
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.actors.firms.get_mut(&1).unwrap().reserve_target = 100.0;
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+    }
+
+    #[test]
+    fn add_only_a_line_whose_good_has_demand() {
+        // Beer is sought only 0.5 past what is offered, under the 1 unit of
+        // one least brew. The bakery's own two runs a day use flour, so only
+        // the mill has demand, and it is the line added.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.market.goods.get_mut(&BEER).unwrap().unmet = 0.5;
+        state.market.goods.get_mut(&BEER).unwrap().sought = 0.5;
+        let found = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market);
+        let beer = found.iter().find(|row| row.process == BREW).unwrap();
+        near(beer.demand, 0.5);
+        near(beer.run_output, 1.0);
+        let mill = found.iter().find(|row| row.process == MILL).unwrap();
+        near(mill.demand, 2.0);
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line[1].process, MILL);
+        let pick = firm.line_log[0];
+        assert_eq!(pick.process, MILL);
+        assert_eq!(pick.relation, Some(6.0));
+        assert_eq!(pick.pool, 1);
+        assert_eq!(pick.all_pool, 2);
+        near(pick.share, 1.0);
+    }
+
+    #[test]
+    fn add_no_line_that_the_first_lines_next_run_needs_the_coin_for() {
+        // The bakery's next run buys 2 flour at 3: 6 coin. A purse of 6 has
+        // nothing spare, and a purse of 100 does.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        let firm = state.actors.firms.get_mut(&1).unwrap();
+        near(firm.first_line_cost(&state.factuals, &state.market), 6.0);
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(6.0));
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        state.actors.firms.get_mut(&1).unwrap().property.insert(COIN, FirmPRow::new().with_quantity(100.0));
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 2);
+    }
+
+    #[test]
+    fn weight_by_return_on_cost_and_not_by_price() {
+        // A margin of 2 on a spend of 1 is a return of 2: weight ln 3.
+        let (weight, roi) = super::profit_weight(2.0, 1.0);
+        near(weight, 3.0_f64.ln());
+        near(roi, 2.0);
+        // A dear good on a thin margin gets the floor, not its price.
+        let (thin, _) = super::profit_weight(0.05, 10.0);
+        near(thin, 0.01);
+        // A margin of 1000 on a spend of 10 weighs about four and a half
+        // times one that doubles its money, not five hundred times.
+        let (rich, _) = super::profit_weight(1000.0, 10.0);
+        assert!(rich / weight < 5.0 && rich > weight, "{rich}");
+    }
+
+    #[test]
+    fn multiply_the_ties_that_hold_and_leave_out_shared_capital() {
+        use crate::game::process::{InputType, ProcessInput};
+        let state = bakery_market();
+        let factuals = &state.factuals;
+        let bake = &factuals.processes[&BAKE];
+        // Flour into bread: a line making bread and needing flour.
+        // This one makes flour from bread, so it makes a bakery input and
+        // needs a bakery output: 6 times 6.
+        let both = step(20, "loop", 4, 3);
+        let ties = line_relation(&both, &[bake], factuals).unwrap();
+        assert!(ties.input && ties.output);
+        near(ties.factor(factuals), 36.0);
+        // A candidate sharing only a tool, as capital, with the bakery ties
+        // to nothing, so the unrelated cost applies to it.
+        let tool = |process: crate::game::process::Process| {
+            process.with_input(ProcessInput::new(77, 1.0, true, InputType::Capital, false))
+        };
+        let with_tool = tool(step(21, "bake with tool", 3, 4));
+        let cap_only = tool(step(22, "other", 55, 56));
+        assert_eq!(line_relation(&cap_only, &[&with_tool], factuals), None);
+        // Spending the same flour does tie them, at the shared weight.
+        let shares = step(23, "pasta", 3, 57);
+        let ties = line_relation(&shares, &[&with_tool], factuals).unwrap();
+        assert!(ties.shared && !ties.input && !ties.output);
+        near(ties.factor(factuals), 1.25);
+    }
+
+    #[test]
+    fn weight_a_line_that_makes_what_the_firm_struggles_to_buy() {
+        // The bakery sought 10 flour a day and got 2: a shortfall of 0.8, so
+        // the mill's weight is multiplied by 1 + 4 * 0.8. The brewery makes
+        // nothing the firm spends.
+        let mut state = bakery_market();
+        state.actors.firms.get_mut(&1).unwrap().input_gap.insert(3, (10.0, 2.0));
+        let found = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market);
+        let mill = found.iter().find(|row| row.process == MILL).unwrap();
+        let brew = found.iter().find(|row| row.process == BREW).unwrap();
+        near(mill.security_factor, 4.2);
+        near(brew.security_factor, 1.0);
+        near(mill.demand_security, 8.0);
+        assert_eq!(mill.reason, crate::game::firm::LineReason::Security);
+        // The shortfall alone is demand: the mill passes the gate with no
+        // own use and no market demand for flour.
+        state.actors.firms.get_mut(&1).unwrap().production_line[0].target = Some(0.0);
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.market.goods.get_mut(&BEER).unwrap().unmet = 0.0;
+        state.market.goods.get_mut(&BEER).unwrap().sought = 0.0;
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line[1].process, MILL);
+        assert_eq!(firm.line_log[0].reason, crate::game::firm::LineReason::Security);
+        near(firm.line_log[0].security_factor, 4.2);
+    }
+
+    #[test]
+    fn pay_for_a_new_line_out_of_profit_and_not_the_purse() {
+        // The purse holds 100 and could pay for either line, but the firm's
+        // profit surplus is 0.5 a day, so five days of it, 2.5, cannot pay
+        // for a line that costs more. No line is added until the surplus
+        // can.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(0.5);
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(-3.0);
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(50.0);
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.line_age.get(&firm.production_line[1].process), Some(&0));
+    }
+}
+

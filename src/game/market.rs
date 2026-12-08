@@ -256,6 +256,9 @@ pub struct MarketGood {
     /// `market.unmet_window_days` toward the day's unmet demand, so one
     /// busy day doesn't stand for a lasting want.
     pub unmet: f64,
+    /// Live firms on this market with a line whose first output is this
+    /// good. [`crate::playstate::PlayState`] counts it before the firms plan.
+    pub makers: u32,
     /// Smoothed fractional price change a day.
     ///
     /// [`Market::move_prices`] steps it one part in
@@ -1339,6 +1342,8 @@ impl Market {
         let margin = factuals.config.market.cost_margin;
         let fall = factuals.config.market.unsold_fall;
         let soft_fall_share = factuals.config.market.soft_fall_share;
+        let stab_weight = factuals.config.market.price_stab_weight;
+        let tick = factuals.config.market.price_tick;
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let step = factuals.config.market.cap_lift_step;
@@ -1365,14 +1370,16 @@ impl Market {
             debug_assert!(row.volume.is_finite() && row.volume >= 0.0);
             let cost = self.dearest_unit_cost(factuals, good);
             // A good nobody sold rises while it is short and falls slowly while it is offered.
-            let next = if row.volume == 0.0 && self.stored_amv(good).is_none() {
+            let opening = row.volume == 0.0 && self.stored_amv(good).is_none();
+            let next = if opening {
                 row.is_active().then(|| opening_price(cost, self.time_price, margin))
             } else {
                 let morning = self.price(good);
                 let hard = (row.offered - row.soft_offered).max(0.0);
                 let floor = hard + soft_fall_share * (row.offered - hard).max(0.0);
                 let next = if row.volume > 0.0 || row.sought > row.offered {
-                    banded_price(morning, row.sought, row.offered, hard, gain, cap, soft_fall_share)
+                    let stab = stability(row.sought, row.offered, row.volume, stab_weight);
+                    banded_price(morning, row.sought, row.offered, hard, gain * stab, cap, soft_fall_share)
                 } else if row.sought < floor {
                     unsold_price(morning, row.sought, floor, fall)
                 } else {
@@ -1389,7 +1396,8 @@ impl Market {
                 }
             };
             if let Some(amv) = next {
-                priced.push((good, amv));
+                let morning = if opening { amv } else { self.price(good) };
+                priced.push((good, on_tick(morning, amv, tick)));
             }
         }
         let window = factuals.config.market.unmet_window_days.max(1.0);
@@ -1781,6 +1789,53 @@ fn capped_rise(morning: f64, next: f64, cost: Option<f64>, margin: f64) -> f64 {
     next.min((cost * (1.0 + margin)).max(morning))
 }
 
+/// # Stability
+///
+/// The share of a traded price step that is kept.
+///
+/// `sought`, `offered` and `traded` are the good's ledger for the day.
+/// What was left over is the unmet bids, `max(sought - traded, 0)`, plus
+/// the unsold offers, `max(offered - traded, 0)`. The share is that over
+/// `weight` times `traded`, at most 1. A day that traded nothing, or a
+/// weight of 0, keeps the whole step. A good that cleared leaves little
+/// over, so its price barely moves, and thin trade never moves a price
+/// faster than the whole step. Returns that share.
+fn stability(sought: f64, offered: f64, traded: f64, weight: f64) -> f64 {
+    debug_assert!(sought.is_finite() && offered.is_finite() && traded.is_finite());
+    let scale = weight * traded;
+    if scale <= 0.0 {
+        return 1.0;
+    }
+    let left = (sought - traded).max(0.0) + (offered - traded).max(0.0);
+    (left / scale).min(1.0)
+}
+
+/// # On Tick
+///
+/// Puts the price `next` on the grid of `tick`.
+///
+/// `morning` is the price before the step. A price that rose rounds up to
+/// the next multiple of `tick`, and one that fell rounds down, so any move
+/// changes the price by at least one tick. A price that did not move is
+/// set to the nearest multiple, which leaves one already on the grid where
+/// it is. No result is under `tick`, and a `tick` of 0 or less leaves
+/// `next` as it is. Returns that price.
+fn on_tick(morning: f64, next: f64, tick: f64) -> f64 {
+    if tick <= 0.0 || !next.is_finite() {
+        return next;
+    }
+    let steps = next / tick;
+    let moved = (next - morning).abs() > morning.abs() * 1e-12;
+    let snapped = if !moved {
+        steps.round()
+    } else if next > morning {
+        (steps - 1e-9).ceil()
+    } else {
+        (steps + 1e-9).floor()
+    };
+    snapped.max(1.0) * tick
+}
+
 /// # Banded Price
 ///
 /// The next abstract value of a good whose offers split into hard and soft.
@@ -1789,7 +1844,8 @@ fn capped_rise(morning: f64, next: f64, cost: Option<f64>, margin: f64) -> f64 {
 /// `offered` every unit posted, and `hard` the posted units the sellers
 /// needed to sell, at most `offered`. `soft_fall_share` is
 /// `market.soft_fall_share`. More sought than offered rises by
-/// [`traded_price`] against `offered`. Less sought than the hard units
+/// [`traded_price`] against `offered`, with `gain` the step already scaled
+/// by [`stability`]. Less sought than the hard units
 /// plus that share of the soft units, `(offered - hard)`, falls by
 /// [`traded_price`] against that floor. Anything between holds. Returns
 /// that value.
@@ -1888,6 +1944,7 @@ impl Default for MarketGood {
             trade_days: 0,
             cap_lift: 0.0,
             unmet: 0.0,
+            makers: 0,
             price_trend: 0.0,
             recent_price: 0.0,
             soft_offered: 0.0,
@@ -2558,6 +2615,21 @@ mod move_prices_should {
         );
     }
 
+    /// Factuals with a price tick of 0.001, so a test reads a one-thousandth grid.
+    fn cent_tick() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.config.market.price_tick = 0.001;
+        factuals
+    }
+
+    /// Factuals whose price step is never slowed and not rounded, so a test reads the full step.
+    fn flat() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.config.market.price_stab_weight = 0.0;
+        factuals.config.market.price_tick = 0.0;
+        factuals
+    }
+
     fn method(id: usize, inputs: Vec<ProcessInput>, output: usize, amount: f64) -> Process {
         let mut process = Process::new(id, format!("p{id}"), 0);
         for input in inputs {
@@ -2568,6 +2640,118 @@ mod move_prices_should {
 
     fn input(good: usize, amount: f64, optional: bool) -> ProcessInput {
         ProcessInput::new(good, amount, false, InputType::Destroyed, optional)
+    }
+
+    #[test]
+    fn a_cleared_good_moves_one_tick_in_the_direction_of_its_gap() {
+        // Everything traded leaves almost nothing over: 100 sought against
+        // 101 offered, 100 traded leaves 1 of 100, a share of 0.01. The
+        // move is far under a tick, and rounds to one tick down.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(
+            5,
+            super::MarketGood { sought: 100.0, offered: 101.0, volume: 100.0, ..super::MarketGood::new() },
+        );
+        market.move_prices(&cent_tick());
+        near(market.stored_amv(5).unwrap(), 0.999);
+        // The same gap the other way rises one tick.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(
+            5,
+            super::MarketGood { sought: 101.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
+        );
+        market.move_prices(&cent_tick());
+        near(market.stored_amv(5).unwrap(), 1.001);
+        // Perfectly balanced holds where it is.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(
+            5,
+            super::MarketGood { sought: 100.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
+        );
+        market.move_prices(&cent_tick());
+        near(market.stored_amv(5).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_good_that_did_not_trade_moves_at_full_speed() {
+        // Nothing traded, or no weight on trade: the whole step.
+        near(super::stability(8.0, 4.0, 0.0, 1.0), 1.0);
+        near(super::stability(0.0, 5.0, 0.0, 1.0), 1.0);
+        near(super::stability(0.0, 0.0, 0.0, 1.0), 1.0);
+        near(super::stability(100.0, 120.0, 100.0, 0.0), 1.0);
+        // Left over beyond the weighted trade is capped at the whole step.
+        near(super::stability(100.0, 300.0, 10.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn weigh_what_is_left_over_against_what_traded() {
+        // 100 sought, 120 offered, 100 traded: 20 unsold, none unmet, so
+        // 20 / (1 * 100) = 0.2.
+        near(super::stability(100.0, 120.0, 100.0, 1.0), 0.2);
+        // 100 sought, 80 offered, 80 traded: 20 unmet over 80.
+        near(super::stability(100.0, 80.0, 80.0, 1.0), 0.25);
+        // Both sides add: 30 unmet and 10 unsold over 70.
+        near(super::stability(100.0, 80.0, 70.0, 1.0), 40.0 / 70.0);
+        // A weight of 2 halves it.
+        near(super::stability(100.0, 120.0, 100.0, 2.0), 0.1);
+    }
+
+    #[test]
+    fn a_traded_good_slows_its_step_and_keeps_its_direction() {
+        // 100 sought against 120 offered, 100 traded, every offer hard. The
+        // full step is 0.10 * (-20/120) and it keeps 0.2, falling.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(
+            5,
+            super::MarketGood { sought: 100.0, offered: 120.0, volume: 100.0, ..super::MarketGood::new() },
+        );
+        market.move_prices(&cent_tick());
+        let fell: f64 = 1.0 - 0.10 * (20.0 / 120.0) * 0.2;
+        assert!(market.stored_amv(5).unwrap() < 1.0);
+        near(market.stored_amv(5).unwrap(), (fell / 0.001_f64 + 1e-9).floor() * 0.001);
+        // 120 sought against 100 offered, 100 traded: rises.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(
+            5,
+            super::MarketGood { sought: 120.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
+        );
+        market.move_prices(&cent_tick());
+        let rose: f64 = 1.0 + 0.10 * (20.0 / 120.0) * 0.2;
+        assert!(market.stored_amv(5).unwrap() > 1.0);
+        near(market.stored_amv(5).unwrap(), (rose / 0.001_f64 - 1e-9).ceil() * 0.001);
+    }
+
+    #[test]
+    fn keep_every_price_on_the_tick_grid_and_never_below_one_tick() {
+        // Rounding is up for a rise and down for a fall.
+        near(super::on_tick(1.0, 1.0004, 0.001), 1.001);
+        near(super::on_tick(1.0, 0.9996, 0.001), 0.999);
+        // On the grid already it stays, up or down.
+        near(super::on_tick(1.0, 1.002, 0.001), 1.002);
+        near(super::on_tick(1.0, 0.998, 0.001), 0.998);
+        // A price that did not move goes to the nearest multiple.
+        near(super::on_tick(1.00049, 1.00049, 0.001), 1.0);
+        near(super::on_tick(1.00051, 1.00051, 0.001), 1.001);
+        // Never under one tick, even for a fall or a tiny start.
+        near(super::on_tick(0.0011, 0.0002, 0.001), 0.001);
+        near(super::on_tick(0.0001, 0.0001, 0.001), 0.001);
+        // No tick leaves the price alone.
+        near(super::on_tick(1.0, 1.0004, 0.0), 1.0004);
+        // A good that has not been priced opens on the grid, and a small
+        // step off a low price is a whole tick, half of 0.002.
+        let mut market = Market::new(1);
+        market.set_amv(5, 0.002);
+        market.goods.insert(
+            5,
+            super::MarketGood { sought: 10.0, offered: 20.0, volume: 10.0, ..super::MarketGood::new() },
+        );
+        market.move_prices(&cent_tick());
+        near(market.stored_amv(5).unwrap(), 0.001);
     }
 
     #[test]
@@ -2584,7 +2768,7 @@ mod move_prices_should {
                 ..super::MarketGood::new()
             },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&flat());
 
         // The whole clamped step lands on the one value.
         near(market.stored_amv(5).unwrap(), 0.525);
@@ -2604,7 +2788,7 @@ mod move_prices_should {
                 ..super::MarketGood::new()
             },
         );
-        fresh.move_prices(&Factuals::new());
+        fresh.move_prices(&flat());
         // A missing value starts at 1 and takes the whole step.
         near(fresh.stored_amv(6).unwrap(), 1.05);
         near(market.goods[&5].stock, 3.0);
@@ -2624,7 +2808,7 @@ mod move_prices_should {
                 ..super::MarketGood::new()
             },
         );
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.config.market.price_gain = 0.05;
         market.move_prices(&factuals);
         near(market.stored_amv(5).unwrap(), 0.5025);
@@ -2639,7 +2823,7 @@ mod move_prices_should {
         let mut market = Market::new(1);
         market.goods.insert(6, super::MarketGood { sought: 1.0, ..super::MarketGood::new() });
         market.goods.insert(8, super::MarketGood { sought: 5.0, offered: 1.0, ..super::MarketGood::new() });
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.goods.insert(
             6,
             crate::game::good::Good {
@@ -2680,7 +2864,7 @@ mod move_prices_should {
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         market.goods.insert(5, super::MarketGood { offered: 6.0, ..super::MarketGood::new() });
-        let factuals = Factuals::new();
+        let factuals = flat();
         market.move_prices(&factuals);
         let first = market.stored_amv(5).unwrap();
         near(market.goods[&5].recent_price, first);
@@ -2706,7 +2890,7 @@ mod move_prices_should {
         market.goods.insert(7, super::MarketGood::new());
         market.goods.insert(8, super::MarketGood::new());
         market.goods.insert(9, super::MarketGood::new());
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         // 4 inputs at 0.5 is a unit cost of 2. The optional pile is not in the cost.
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
         factuals.processes.insert(
@@ -2748,7 +2932,7 @@ mod move_prices_should {
         market.goods.insert(5, row(12.0, 10.0));
         market.goods.insert(6, row(3.0, 0.0));
         market.goods.insert(7, row(8.0, 0.0));
-        market.move_prices(&Factuals::new());
+        market.move_prices(&flat());
         near(market.stored_amv(2).unwrap(), 1.0);
         near(market.stored_amv(3).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
         near(market.stored_amv(4).unwrap(), 0.95);
@@ -2766,14 +2950,14 @@ mod move_prices_should {
         let mut closed = Market::new(1);
         closed.set_amv(2, 1.0);
         closed.goods.insert(2, row());
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.config.market.soft_fall_share = 0.0;
         closed.move_prices(&factuals);
         near(closed.stored_amv(2).unwrap(), 1.0);
         let mut open = Market::new(1);
         open.set_amv(2, 1.0);
         open.goods.insert(2, row());
-        open.move_prices(&Factuals::new());
+        open.move_prices(&flat());
         near(open.stored_amv(2).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
     }
 
@@ -2791,7 +2975,7 @@ mod move_prices_should {
         market.goods.insert(4, row(10.0, 5.0));
         market.goods.insert(5, row(100.0, 1.0));
         market.goods.insert(6, row(1.0, 100.0));
-        market.move_prices(&Factuals::new());
+        market.move_prices(&flat());
         near(market.stored_amv(2).unwrap(), 1.01);
         near(market.stored_amv(3).unwrap(), 1.02);
         near(market.stored_amv(4).unwrap(), 1.05);
@@ -2816,7 +3000,7 @@ mod move_prices_should {
         market.goods.insert(4, short.clone());
         market.goods.insert(6, short);
         market.goods.insert(8, super::MarketGood::new());
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.0;
         for (id, good) in [(1, 2), (2, 4), (3, 6)] {
             factuals.processes.insert(id, method(id, vec![input(1, 4.0, false)], good, 1.0));
@@ -2843,7 +3027,7 @@ mod move_prices_should {
         market.goods.insert(2, row(0.0, 8.0));
         market.goods.insert(3, row(2.0, 8.0));
         market.goods.insert(4, row(8.0, 2.0));
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         market.move_prices(&factuals);
         near(market.stored_amv(2).unwrap(), 0.9875);
         near(market.stored_amv(3).unwrap(), 1.0 - 0.0125 * 0.75);
@@ -2869,7 +3053,7 @@ mod move_prices_should {
             4,
             super::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..super::MarketGood::new() },
         );
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.0;
         factuals.config.market.cost_margin = 0.5;
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
@@ -2900,7 +3084,7 @@ mod move_prices_should {
             7,
             super::MarketGood { sought: 5.0, offered: 5.0, volume: 5.0, cap_lift: 0.3, ..super::MarketGood::new() },
         );
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.05;
         factuals.config.market.cap_lift_fall = 0.1;
         factuals.config.market.cap_lift_max = 10.0;
@@ -2920,7 +3104,7 @@ mod move_prices_should {
         let mut market = Market::new(1);
         market.set_amv(2, 1.0);
         market.goods.insert(2, super::MarketGood { sought: 10.0, cap_lift: 0.99, ..super::MarketGood::new() });
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.config.market.cap_lift_max = 1.0;
         market.move_prices(&factuals);
 
@@ -2945,7 +3129,7 @@ mod move_prices_should {
             7,
             super::MarketGood { sought: 1.0, offered: 10.0, volume: 1.0, ..super::MarketGood::new() },
         );
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.0;
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
         factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
@@ -2977,7 +3161,7 @@ mod move_prices_should {
             },
         );
         market.goods.insert(5, super::MarketGood::new());
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         // 0.0002 of an unpriced input makes one unit. With the margin that is 0.00022.
         factuals.processes.insert(1, method(1, vec![input(9, 0.0002, false)], 2, 1.0));
         market.move_prices(&factuals);
@@ -3030,7 +3214,7 @@ mod move_prices_should {
                 ..super::MarketGood::new()
             },
         );
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         // 4 of good 1 at the missing value of 1 is a unit cost of 4.
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
         // Half a unit of an unpriced input is a unit cost of 0.5.
@@ -3055,7 +3239,7 @@ mod move_prices_should {
         // Gold takes 5 time and opens at 5.5. A coin takes 8 time and a
         // gold, 13.5, and is worth 14.85 time. So time is 1/14.85 coin.
         use crate::game::good::TIME;
-        let mut factuals = Factuals::new();
+        let mut factuals = flat();
         factuals.processes.insert(1, method(1, vec![input(TIME, 5.0, false)], 4, 1.0));
         factuals.processes.insert(
             2,
@@ -3081,7 +3265,7 @@ mod move_prices_should {
     fn a_principal_nothing_makes_leaves_time_at_one() {
         let mut market = Market::new(1);
         market.currencies.push(45);
-        market.anchor_prices(&Factuals::new());
+        market.anchor_prices(&flat());
         near(market.time_price, 1.0);
         near(market.stored_amv(45).unwrap(), 1.0);
     }
@@ -3100,7 +3284,7 @@ mod move_prices_should {
                 ..super::MarketGood::new()
             },
         );
-        market.move_prices(&Factuals::new());
+        market.move_prices(&flat());
         near(market.stored_amv(45).unwrap(), 1.0);
         near(market.price(45), 1.0);
     }
@@ -3838,5 +4022,30 @@ mod pay_should {
         near(firms[0].budget.dividend, 0.0);
         near(firms[0].budget.sold_value, 0.0);
         assert!(pops[0].property.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod own_use_should {
+    use super::firm_profit;
+    use crate::game::actor::Actor;
+    use crate::game::firm::lines_should::mill_and_bakery;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn leave_own_use_out_of_the_owner_profit_and_the_hard_need() {
+        // The mill grinds the bakery's flour, so the firm only buys two
+        // grain at 1: that is its hard need with an empty purse.
+        let (mut firm, factuals, market) = mill_and_bakery();
+        let firms = vec![firm.clone()];
+        near(market.seller_need(&factuals, &[], &firms, Actor::Firm(1)), 2.0);
+        // Bread sold for 7 less the grain's 2 is the profit the owners
+        // share. The flour's 6 is neither a cost nor a sale.
+        firm.produce(&factuals, Some(&market));
+        firm.budget.sold_value = 7.0;
+        near(firm_profit(&firm), 5.0);
     }
 }

@@ -3434,13 +3434,18 @@ pub(crate) fn buy_from_offers(
 /// `firm` is the buyer. `firms_before` and `firms_after` are the other
 /// sellers. `pops` are the pop sellers. `market` prices the goods.
 /// `factuals` supplies the processes. `offers` are already posted. `rng`
-/// draws the seller. Required inputs on every line are bought before any
-/// optional. Time is not bought. A listed optional is bought only when
+/// draws the seller. Each input's need is summed over the firm's lines, so
+/// lines that spend the same good bid for all of it together, and each good
+/// is bought once. Required inputs are bought before any optional. Time is
+/// not bought. A listed optional is bought only when
 /// [`optional_keeps_value`] keeps it. An open line's ask is
 /// [`funded_iterations`]. A set target is that many iterations. Each
-/// uncovered need rounds up onto the buy step. After those needs are
-/// bought, the shop asks for [`FIRM_BUY_PAD`] more of each required input.
-/// A short purse on that extra does not stop the walk. No tender buys
+/// uncovered need rounds up onto the buy step. A good the purse or the
+/// market cannot cover is left short and the other goods are still bought.
+/// After those needs are bought, the shop asks for [`FIRM_BUY_PAD`] more of
+/// each required input that was covered, except a good two or more lines
+/// spend that was short on `market`. A
+/// short purse on that extra does not stop the walk. No tender buys
 /// nothing. The firm does not buy its own offer. Returns the bids and the
 /// completed exchanges.
 pub(crate) fn shop_firm(
@@ -3467,35 +3472,23 @@ pub(crate) fn shop_firm(
             claimed.insert(good, row.reserve);
         }
     }
+    // What the firm's own lines will make today counts as claimed stock.
+    for (good, units) in firm.own_supply(factuals) {
+        *claimed.entry(good).or_insert(0.0) += units;
+    }
     let lines: Vec<(usize, Option<f64>, Vec<usize>)> = firm
         .production_line
         .iter()
         .enumerate()
         .map(|(at, line)| (line.process, firm.run_target(at), line.inputs.clone()))
         .collect();
-    for (process_id, target, _) in &lines {
-        let Some(process) = factuals.get_process(*process_id) else {
-            continue;
-        };
-        let iterations = shop_iterations(firm, process, *target, market, factuals);
-        if iterations <= 0.0 {
-            continue;
-        }
-        for input in &process.inputs {
-            if input.is_optional() || input.good == TIME {
-                continue;
-            }
-            let need = if matches!(input.input_type, InputType::Factor) {
-                input.amount
-            } else {
-                iterations * input.amount
-            };
-            let walk = buy_firm_input(firm, pops, &mut ctx, &mut claimed, input.good, need);
-            if walk.is_broke() {
-                return ctx.book;
-            }
-        }
-    }
+    // Lines that spend the same good bid for the sum of their needs, so two
+    // lines of 50 labor each ask for 100. Goods go in the order the lines
+    // first name them.
+    let mut required: Vec<(usize, f64)> = Vec::new();
+    let mut optional: Vec<(usize, f64)> = Vec::new();
+    // Lines that need each required good.
+    let mut users: HashMap<usize, u32> = HashMap::new();
     for (process_id, target, listed) in &lines {
         let Some(process) = factuals.get_process(*process_id) else {
             continue;
@@ -3504,15 +3497,8 @@ pub(crate) fn shop_firm(
         if iterations <= 0.0 {
             continue;
         }
-        for good in listed {
-            let Some(input) = process
-                .inputs
-                .iter()
-                .find(|input| input.good == *good && input.is_optional())
-            else {
-                continue;
-            };
-            if !optional_keeps_value(process, input, Some(market)) {
+        for input in &process.inputs {
+            if input.good == TIME {
                 continue;
             }
             let need = if matches!(input.input_type, InputType::Factor) {
@@ -3520,48 +3506,50 @@ pub(crate) fn shop_firm(
             } else {
                 iterations * input.amount
             };
-            let walk = buy_firm_input(firm, pops, &mut ctx, &mut claimed, input.good, need);
-            // An optional that cannot be hauled or paid is skipped. It must
-            // not abandon the rest of the list.
-            if walk.is_broke() {
-                continue;
+            if !input.is_optional() {
+                add_need(&mut required, input.good, need);
+                *users.entry(input.good).or_insert(0) += 1;
+            } else if listed.contains(&input.good) && optional_keeps_value(process, input, Some(market)) {
+                add_need(&mut optional, input.good, need);
             }
         }
     }
-    // The extra share is spare. A short purse leaves it and shops the next input.
-    for (process_id, target, _) in &lines {
-        let Some(process) = factuals.get_process(*process_id) else {
-            continue;
-        };
-        let iterations = shop_iterations(firm, process, *target, market, factuals);
-        if iterations <= 0.0 {
+    // A good the purse or the haul cannot cover is left short. The other
+    // goods are still bought, so a later line is not dropped for it.
+    for &(good, need) in &required {
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
+    }
+    for &(good, need) in &optional {
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
+    }
+    // The extra share is spare. A short purse leaves it and shops the next
+    // input. A good two or more lines share that was short on the market
+    // gets no extra, so the pad does not stack on a summed need that others
+    // also want.
+    for &(good, recipe) in &required {
+        let shared = users.get(&good).is_some_and(|&count| count >= 2);
+        if shared && market.goods.get(&good).is_some_and(|row| row.short_days > 0) {
             continue;
         }
-        for input in &process.inputs {
-            if input.is_optional() || input.good == TIME {
-                continue;
-            }
-            let recipe = if matches!(input.input_type, InputType::Factor) {
-                input.amount
-            } else {
-                iterations * input.amount
-            };
-            // An uncovered recipe was already sought. The pad is only the extra.
-            let covered = claimed.get(&input.good).copied().unwrap_or(0.0);
-            if covered + 1e-9 < recipe {
-                continue;
-            }
-            let _ = buy_firm_input(
-                firm,
-                pops,
-                &mut ctx,
-                &mut claimed,
-                input.good,
-                recipe * (1.0 + FIRM_BUY_PAD),
-            );
+        // An uncovered recipe was already sought. The pad is only the extra.
+        let covered = claimed.get(&good).copied().unwrap_or(0.0);
+        if covered + 1e-9 < recipe {
+            continue;
         }
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, recipe * (1.0 + FIRM_BUY_PAD));
     }
     ctx.book
+}
+
+/// # Add Need
+///
+/// Adds `need` units of `good` to `needs`, onto the entry already there or
+/// as a new entry at the end.
+fn add_need(needs: &mut Vec<(usize, f64)>, good: usize, need: f64) {
+    match needs.iter_mut().find(|(row, _)| *row == good) {
+        Some((_, total)) => *total += need,
+        None => needs.push((good, need)),
+    }
 }
 
 /// # Shop Iterations
@@ -3663,10 +3651,12 @@ fn added_iteration_price(process: &Process, market: &Market) -> f64 {
 ///
 /// `factuals` chooses the buy step. Each required input's gap is truncated
 /// to that step. Factors are a lump once `runs` is positive. [`TIME`] is
-/// left out. Returns that cost.
+/// left out. Units the firm's other lines make for this process the same
+/// day, see [`Firm::own_cover`], count as on hand. Returns that cost.
 fn buy_gap_cost(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
 ) -> f64 {
+    let cover = firm.own_cover(factuals, process.id);
     let mut cost = 0.0;
     for input in &process.inputs {
         if input.is_optional() || input.good == TIME {
@@ -3677,7 +3667,8 @@ fn buy_gap_cost(
         } else {
             runs * input.amount
         };
-        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
+        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0)
+            + cover.get(&input.good).copied().unwrap_or(0.0);
         let gap = grid_down((need - have).max(0.0), buy_step(market, factuals, input.good));
         if gap <= 0.0 {
             continue;
@@ -3702,7 +3693,9 @@ fn buy_gap_cost(
 /// purchase. An input it does not hold must be bought in whole steps. A
 /// holding so worn that the gap rounds down to no step, such as a tool
 /// worn to a trace, counts as not held: one whole step is bought, and the
-/// purse has to cover that too. Returns whether that run can start.
+/// purse has to cover that too. Units the firm's other lines make for this
+/// line the same day, see [`Firm::own_cover`], count as held. Returns
+/// whether that run can start.
 pub(crate) fn can_fund_one(
     firm: &Firm, process: &Process, market: Option<&Market>, factuals: &Factuals, runs: f64,
 ) -> bool {
@@ -3718,20 +3711,19 @@ pub(crate) fn can_fund_one(
     if physical.is_empty() {
         return true;
     }
+    let cover = firm.own_cover(factuals, process.id);
+    let held = |good: usize| {
+        firm.property.get(&good).map_or(0.0, |row| row.quantity)
+            + cover.get(&good).copied().unwrap_or(0.0)
+    };
     let Some(market) = market else {
         // No market buys nothing, so every input has to be on hand.
-        return physical.iter().all(|input| {
-            firm.property.get(&input.good).is_some_and(|row| row.quantity > 1e-9)
-        });
+        return physical.iter().all(|input| held(input.good) > 1e-9);
     };
     let mut cost = buy_gap_cost(firm, process, market, factuals, runs);
     for input in physical {
         debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-        let have = firm
-            .property
-            .get(&input.good)
-            .map(|row| row.quantity)
-            .unwrap_or(0.0);
+        let have = held(input.good);
         let step = buy_step(market, factuals, input.good);
         let gap = (input.amount * runs - have).max(0.0);
         if have + grid_down(gap, step) > 1e-9 {
@@ -3782,13 +3774,16 @@ pub(crate) fn affordable_runs(
 ///
 /// Each required input's need is `runs` times its amount. A factor is
 /// needed whole once `runs` is positive. [`TIME`] and optional inputs are
-/// left out. Stock the firm holds comes off the need. The gap rounds up
-/// onto the buy step from `factuals`, the way a purchase does, and is
-/// priced by [`Market::price`]. A missing or non-positive price adds
-/// nothing. Returns that cost.
+/// left out. Stock the firm holds comes off the need, and so do the units
+/// its other lines make for this line the same day, see
+/// [`Firm::own_cover`]. The gap rounds up onto the buy step from
+/// `factuals`, the way a purchase does, and is priced by
+/// [`Market::price`]. A missing or non-positive price adds nothing.
+/// Returns that cost.
 pub(crate) fn purchase_cost(
     firm: &Firm, process: &Process, market: &Market, factuals: &Factuals, runs: f64,
 ) -> f64 {
+    let cover = firm.own_cover(factuals, process.id);
     let mut cost = 0.0;
     for input in &process.inputs {
         if input.is_optional() || input.good == TIME {
@@ -3799,7 +3794,8 @@ pub(crate) fn purchase_cost(
         } else {
             runs * input.amount
         };
-        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
+        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0)
+            + cover.get(&input.good).copied().unwrap_or(0.0);
         let gap = grid_up((need - have).max(0.0), buy_step(market, factuals, input.good));
         let price = market.price(input.good);
         if gap > 0.0 && price.is_finite() && price > 0.0 {

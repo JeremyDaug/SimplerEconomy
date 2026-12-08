@@ -418,6 +418,64 @@ pub const FIRM_OWNER_GRACE_DAYS: u32 = 30;
 /// good on the last market day.
 pub const FIRM_RENT_OFFER_SHARE: f64 = 1.0;
 
+/// Chance a day that a live firm in profit with spare coin adds its second
+/// production line. [`FIRM_ADD_LINE_FACTOR`] is applied once for each line
+/// past the first it already runs. A one-line firm tries on 10% of days.
+pub const FIRM_ADD_LINE_CHANCE: f64 = 0.10;
+
+/// Factor the add-line chance is multiplied by for each line a firm runs
+/// past its first. A firm with `n` lines tries with
+/// `FIRM_ADD_LINE_CHANCE * FIRM_ADD_LINE_FACTOR^(n - 1)`.
+pub const FIRM_ADD_LINE_FACTOR: f64 = 0.5;
+
+/// Pick weight factor for a new line that makes an input one of the firm's
+/// lines uses. Ties that hold multiply.
+pub const FIRM_RELATED_INPUT_WEIGHT: f64 = 6.0;
+
+/// Pick weight factor for a new line that uses a good one of the firm's
+/// lines makes.
+pub const FIRM_RELATED_OUTPUT_WEIGHT: f64 = 6.0;
+
+/// Pick weight factor for a new line that shares a process tag other than
+/// industrial, or an output good category, with one of the firm's lines.
+pub const FIRM_RELATED_TAG_WEIGHT: f64 = 2.0;
+
+/// Pick weight factor for a new line that uses an input good one of the
+/// firm's lines also uses.
+pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.25;
+
+/// Coin a day a new line unrelated to any of the firm's lines costs to
+/// manage. It is set to 0 so unrelated lines stay open while relatedness
+/// still weights the pick.
+pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
+
+/// Days in a row a later line may sit at the least target or fail to fund a
+/// run before the firm drops it.
+pub const FIRM_LINE_DROP_DAYS: u32 = 30;
+
+/// Share of one least run's output that demand for a new line's good must
+/// reach before a firm adds the line. Demand is the units a day the firm's
+/// own lines spend of the good plus what buyers sought past what was
+/// offered or sold.
+pub const FIRM_LINE_DEMAND_SHARE: f64 = 1.0;
+
+/// Strength of the security factor. A line that makes a good the firm
+/// struggles to buy gets its pick weight multiplied by one plus this times
+/// the share of what the firm sought of the good that it did not get.
+pub const FIRM_SECURITY_WEIGHT: f64 = 4.0;
+
+/// Share of the demand buyers showed past what was offered or sold that a
+/// line after the first plans to supply. The line steps toward it, see
+/// [`FIRM_GAP_STEP`].
+pub const FIRM_LINE_CHASE_SHARE: f64 = 0.5;
+/// Default for `firm.line_chase_sales`: a later line chases at most its own
+/// sales a day of the market's unmet demand.
+pub const FIRM_LINE_CHASE_SALES: f64 = 1.0;
+
+/// Days a line after the first counts as new, and is funded only from the
+/// firm's profit surplus, before it joins the firm's collective budget.
+pub const FIRM_LINE_RAMP_DAYS: u32 = 30;
+
 /// Share of the pop moved into anger and into fear for each full share of
 /// basic needs left unmet.
 pub const BASIC_UNMET_SENTIMENT: f64 = 0.04;
@@ -514,6 +572,19 @@ pub const SOFT_AGE_SALE_WEIGHT: f64 = 1.0;
 /// A price falls when sought is below the hard offers plus this share of
 /// the soft offers. A rise still needs sought above all offered.
 pub const SOFT_FALL_SHARE: f64 = 0.5;
+
+/// Weight of the units traded against the units left over in the price move.
+///
+/// The share of the full step kept is the left-over units over this many
+/// times the units traded, at most 1.
+pub const PRICE_STAB_WEIGHT: f64 = 1.0;
+
+/// Grid every price sits on, and the least a price moves.
+///
+/// A price that moves is rounded to a multiple of this, up for a rise and
+/// down for a fall, so any move changes it by at least one tick. It is a
+/// tenth of [`CURRENCY_STEP`].
+pub const PRICE_TICK: f64 = 0.0001;
 
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
@@ -1002,6 +1073,23 @@ pub struct MarketConfig {
     /// it falls only below the hard offers. At 1 it falls whenever sought
     /// is below all offered. The default is [`SOFT_FALL_SHARE`].
     pub soft_fall_share: f64,
+    /// Weight of the units traded against the left-over units in the price
+    /// move. Must be `>= 0`.
+    ///
+    /// The step of a price that moves on its ledger is scaled by the
+    /// left-over units, unmet plus unsold, over this weight times the
+    /// units traded, at most 1. A good that cleared leaves little over, so
+    /// its price barely moves. A larger weight slows a price more for the
+    /// same left-over units. At 0, and when nothing traded, the step is
+    /// whole. The default is [`PRICE_STAB_WEIGHT`].
+    pub price_stab_weight: f64,
+    /// Grid prices sit on. Must be `>= 0`.
+    ///
+    /// A price that moves is rounded to a multiple of this in the direction
+    /// of the move, so any move changes it by at least one tick, and a
+    /// price that opens or has not moved is set to the nearest multiple,
+    /// never 0. At 0 prices are not rounded. The default is [`PRICE_TICK`].
+    pub price_tick: f64,
 }
 
 impl Default for MarketConfig {
@@ -1016,7 +1104,8 @@ impl Default for MarketConfig {
     /// [`SOFT_AGE_DAYS`] at [`SOFT_AGE_REF_DAYS`] held, scaled from
     /// [`SOFT_AGE_MIN_SCALE`] to [`SOFT_AGE_MAX_SCALE`], a partial sale
     /// slows it by [`SOFT_AGE_SALE_WEIGHT`], and the soft fall share is
-    /// [`SOFT_FALL_SHARE`].
+    /// [`SOFT_FALL_SHARE`], the price move weighs the units traded by
+    /// [`PRICE_STAB_WEIGHT`], and prices sit on a grid of [`PRICE_TICK`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -1036,6 +1125,8 @@ impl Default for MarketConfig {
             soft_age_max_scale: SOFT_AGE_MAX_SCALE,
             soft_age_sale_weight: SOFT_AGE_SALE_WEIGHT,
             soft_fall_share: SOFT_FALL_SHARE,
+            price_stab_weight: PRICE_STAB_WEIGHT,
+            price_tick: PRICE_TICK,
         }
     }
 }
@@ -1051,7 +1142,9 @@ impl MarketConfig {
     /// when `unmet_window_days`, `price_memory_days` or `soft_age_days` is not
     /// finite or is below 1, when `soft_age_ref_days` or `soft_age_min_scale`
     /// is not above 0, when `soft_age_max_scale` is below `soft_age_min_scale`,
-    /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1.
+    /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1,
+    /// or when `price_stab_weight` or `price_tick` is not finite or is
+    /// below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -1074,6 +1167,8 @@ impl MarketConfig {
         at_least(problems, "market.soft_age_max_scale", self.soft_age_max_scale, self.soft_age_min_scale);
         unit_share(problems, "market.soft_age_sale_weight", self.soft_age_sale_weight);
         unit_share(problems, "market.soft_fall_share", self.soft_fall_share);
+        at_least(problems, "market.price_stab_weight", self.price_stab_weight, 0.0);
+        at_least(problems, "market.price_tick", self.price_tick, 0.0);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -1393,6 +1488,93 @@ pub struct FirmConfig {
     /// [`crate::game::firm::Firm::planning`] reads this. The default is
     /// [`FIRM_RENT_OFFER_SHARE`].
     pub rent_offer_share: f64,
+    /// Chance a day that a live firm in profit with coin past its reserve
+    /// target adds its second production line, before
+    /// [`Self::add_line_factor`]. Must be from 0 to 1. 0 never adds a
+    /// line.
+    ///
+    /// [`crate::playstate::PlayState`] reads this when firms add lines. The
+    /// default is [`FIRM_ADD_LINE_CHANCE`].
+    pub add_line_chance: f64,
+    /// Factor the add-line chance is multiplied by once for each line the
+    /// firm already runs past its first. Must be from 0 to 1.
+    ///
+    /// This stands in for a managerial cost that will rise with each line.
+    /// The default is [`FIRM_ADD_LINE_FACTOR`].
+    pub add_line_factor: f64,
+    /// Pick weight factor for a new line whose output is an input of one of
+    /// the firm's lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_INPUT_WEIGHT`].
+    pub related_input_weight: f64,
+    /// Pick weight factor for a new line that uses an output of one of the
+    /// firm's lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_OUTPUT_WEIGHT`].
+    pub related_output_weight: f64,
+    /// Pick weight factor for a new line that shares a process tag other
+    /// than industrial, or an output good category, with one of the firm's
+    /// lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_TAG_WEIGHT`].
+    pub related_tag_weight: f64,
+    /// Pick weight factor for a new line that shares an input good with
+    /// one of the firm's lines. Must not be below 0.
+    ///
+    /// The default is [`FIRM_RELATED_SHARED_WEIGHT`].
+    pub related_shared_weight: f64,
+    /// Coin a day a new line with no relation to the firm's lines costs to
+    /// manage. It counts as an owner wage when the line is weighed and
+    /// costed. Must not be below 0.
+    ///
+    /// The default is [`FIRM_UNRELATED_LINE_COST`].
+    pub unrelated_line_cost: f64,
+    /// Days in a row a line after the first may stay at the least target or
+    /// fail to fund a run, and, counted apart, days in a row it may fail to
+    /// pay for itself, before the firm drops it. 0 never drops a line.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LINE_DROP_DAYS`].
+    pub line_drop_days: u32,
+    /// Share of one least run's output (`min_line_target` runs) that demand
+    /// for a new line's good must reach before a firm adds the line. 0 asks
+    /// only that demand be above 0. Must not be below 0.
+    ///
+    /// The default is [`FIRM_LINE_DEMAND_SHARE`].
+    pub line_demand_share: f64,
+    /// Strength of the security factor. A new line that makes a good the
+    /// firm struggles to buy as an input has its pick weight multiplied by
+    /// one plus this times the share of what the firm sought of that good
+    /// that it did not get, see [`crate::game::firm::Firm::input_shortfall`].
+    /// Must not be below 0. 0 turns the factor off.
+    ///
+    /// The default is [`FIRM_SECURITY_WEIGHT`].
+    pub security_weight: f64,
+    /// Share of the demand buyers showed for a later line's good, past what
+    /// was offered or sold, that the line plans to supply. Must be from 0 to
+    /// 1. The share is split evenly among the live firms that make the good,
+    /// see [`crate::game::market::MarketGood::makers`].
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LINE_CHASE_SHARE`].
+    pub line_chase_share: f64,
+    /// Most of the unmet demand a later line chases, as a multiple of what
+    /// it sells a day, or of one run's output when it has sold less. Must
+    /// not be below 0. 0 chases none.
+    ///
+    /// A line that is not selling does not grow toward a large gap.
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LINE_CHASE_SALES`].
+    pub line_chase_sales: f64,
+    /// Days after it is added that a line counts as new. A new line's
+    /// spend and its add cost come only out of the firm's profit surplus,
+    /// see [`crate::game::firm::Firm::line_surplus`], and not out of the
+    /// purse. 0 makes every line a normal one at once.
+    ///
+    /// [`crate::game::firm::Firm::planning`] and
+    /// [`crate::playstate::PlayState::add_firm_lines`] read this. The
+    /// default is [`FIRM_LINE_RAMP_DAYS`].
+    pub line_ramp_days: u32,
 }
 
 impl Default for FirmConfig {
@@ -1411,7 +1593,14 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, and [`FIRM_RENT_OFFER_SHARE`] is 1.
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
+    /// [`FIRM_ADD_LINE_CHANCE`] is 0.10, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
+    /// [`FIRM_RELATED_INPUT_WEIGHT`] is 6, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
+    /// 6, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
+    /// 1.25, [`FIRM_UNRELATED_LINE_COST`] is 0, [`FIRM_LINE_DROP_DAYS`] is
+    /// 30, and [`FIRM_LINE_DEMAND_SHARE`] is 1,
+    /// [`FIRM_SECURITY_WEIGHT`] is 4, [`FIRM_LINE_CHASE_SHARE`] is 0.5, and
+    /// [`FIRM_LINE_RAMP_DAYS`] is 30.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1444,6 +1633,19 @@ impl Default for FirmConfig {
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
             owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
+            add_line_chance: FIRM_ADD_LINE_CHANCE,
+            add_line_factor: FIRM_ADD_LINE_FACTOR,
+            related_input_weight: FIRM_RELATED_INPUT_WEIGHT,
+            related_output_weight: FIRM_RELATED_OUTPUT_WEIGHT,
+            related_tag_weight: FIRM_RELATED_TAG_WEIGHT,
+            related_shared_weight: FIRM_RELATED_SHARED_WEIGHT,
+            unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
+            line_drop_days: FIRM_LINE_DROP_DAYS,
+            line_demand_share: FIRM_LINE_DEMAND_SHARE,
+            security_weight: FIRM_SECURITY_WEIGHT,
+            line_chase_share: FIRM_LINE_CHASE_SHARE,
+            line_chase_sales: FIRM_LINE_CHASE_SALES,
+            line_ramp_days: FIRM_LINE_RAMP_DAYS,
         }
     }
 }
@@ -1465,7 +1667,12 @@ impl FirmConfig {
     /// finite or below 0,
     /// when `found_min_margin` is not finite, or when `found_share` is not
     /// above 0 and at most 1, or when `found_owner_households` is not
-    /// finite or below 1.
+    /// finite or below 1, when `add_line_chance` or `add_line_factor` is
+    /// outside 0 to 1, or when `related_input_weight`,
+    /// `related_output_weight`, `related_tag_weight`,
+    /// `related_shared_weight`, `unrelated_line_cost` or
+    /// `line_demand_share`, `security_weight` or `line_chase_sales` is not
+    /// finite or below 0, or when `line_chase_share` is outside 0 to 1.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1497,6 +1704,17 @@ impl FirmConfig {
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
         at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
+        unit_share(problems, "firm.add_line_chance", self.add_line_chance);
+        unit_share(problems, "firm.add_line_factor", self.add_line_factor);
+        at_least(problems, "firm.related_input_weight", self.related_input_weight, 0.0);
+        at_least(problems, "firm.related_output_weight", self.related_output_weight, 0.0);
+        at_least(problems, "firm.related_tag_weight", self.related_tag_weight, 0.0);
+        at_least(problems, "firm.related_shared_weight", self.related_shared_weight, 0.0);
+        at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
+        at_least(problems, "firm.line_demand_share", self.line_demand_share, 0.0);
+        at_least(problems, "firm.security_weight", self.security_weight, 0.0);
+        at_least(problems, "firm.line_chase_sales", self.line_chase_sales, 0.0);
+        unit_share(problems, "firm.line_chase_share", self.line_chase_share);
     }
 }
 
@@ -1511,6 +1729,46 @@ mod config_should {
     #[test]
     fn default_config_passes() {
         GameConfig::default().validate().expect("default");
+    }
+
+    #[test]
+    fn start_the_add_line_chance_at_ten_percent_and_halve_it_per_extra_line_by_default() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.firm.add_line_chance, 0.10);
+        assert_eq!(cfg.firm.add_line_factor, 0.5);
+        assert_eq!(cfg.firm.related_input_weight, 6.0);
+        assert_eq!(cfg.firm.related_output_weight, 6.0);
+        assert_eq!(cfg.firm.related_tag_weight, 2.0);
+        assert_eq!(cfg.firm.related_shared_weight, 1.25);
+        assert_eq!(cfg.firm.unrelated_line_cost, 0.0);
+        assert_eq!(cfg.firm.line_drop_days, 30);
+        assert_eq!(cfg.firm.line_demand_share, 1.0);
+        assert_eq!(cfg.firm.security_weight, 4.0);
+        assert_eq!(cfg.firm.line_chase_share, 0.5);
+        assert_eq!(cfg.firm.line_ramp_days, 30);
+    }
+
+    #[test]
+    fn reject_a_bad_line_setting() {
+        let cases: [(&str, fn(&mut FirmConfig)); 11] = [
+            ("firm.add_line_chance", |firm| firm.add_line_chance = 1.5),
+            ("firm.add_line_factor", |firm| firm.add_line_factor = -0.1),
+            ("firm.related_input_weight", |firm| firm.related_input_weight = -1.0),
+            ("firm.related_output_weight", |firm| firm.related_output_weight = f64::NAN),
+            ("firm.related_tag_weight", |firm| firm.related_tag_weight = -1.0),
+            ("firm.related_shared_weight", |firm| firm.related_shared_weight = -1.0),
+            ("firm.unrelated_line_cost", |firm| firm.unrelated_line_cost = -1.0),
+            ("firm.line_demand_share", |firm| firm.line_demand_share = -1.0),
+            ("firm.security_weight", |firm| firm.security_weight = -1.0),
+            ("firm.line_chase_share", |firm| firm.line_chase_share = 1.5),
+            ("firm.line_chase_sales", |firm| firm.line_chase_sales = -1.0),
+        ];
+        for (key, set) in cases {
+            let mut cfg = GameConfig::default();
+            set(&mut cfg.firm);
+            let msg = message(cfg);
+            assert!(msg.contains(key), "{msg}");
+        }
     }
 
     #[test]
@@ -1691,6 +1949,24 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.market.soft_fall_share = 0.0;
         cfg.validate().expect("no share");
+    }
+
+    #[test]
+    fn price_stab_weight_and_tick_must_not_be_negative() {
+        let mut cfg = GameConfig::default();
+        cfg.market.price_stab_weight = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("market.price_stab_weight"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.price_tick = -0.001;
+        let msg = message(cfg);
+        assert!(msg.contains("market.price_tick"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.price_stab_weight = 0.0;
+        cfg.market.price_tick = 0.0;
+        cfg.validate().expect("no slowing");
     }
 
     #[test]
