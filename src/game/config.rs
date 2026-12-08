@@ -582,8 +582,8 @@ pub const PRICE_STAB_WEIGHT: f64 = 1.0;
 /// Grid every price sits on, and the least a price moves.
 ///
 /// A price that moves is rounded to a multiple of this, up for a rise and
-/// down for a fall, so any move changes it by at least one tick. It is the
-/// same size as [`CURRENCY_STEP`].
+/// down for a fall, so any move changes it by at least one tick. It is a
+/// tenth of [`CURRENCY_STEP`].
 pub const PRICE_TICK: f64 = 0.0001;
 
 /// Days a good's average unmet demand spreads over.
