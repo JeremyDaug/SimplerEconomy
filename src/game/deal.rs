@@ -57,6 +57,12 @@ pub struct DealGood {
     pub pull_move: f64,
     /// Whether today's pull used [`Self::stand_in_bid`] because nothing traded.
     pub stand_in_used: bool,
+    /// Whether the good had buyable supply posted this morning: an offer of
+    /// at least one buy step.
+    pub buyable: bool,
+    /// Whether today's core move was damped by `market.no_trade_damp`: it
+    /// had buyable supply posted and traded nothing.
+    pub damped: bool,
 }
 
 /// One market's deal counts for the day.
@@ -77,11 +83,38 @@ pub struct DealStats {
 pub struct BuyerOutcome {
     /// A take ended priced out while the purse could pay the bid.
     pub raise: bool,
-    /// A take got all it wanted.
-    pub filled: bool,
+    /// A take found no seller, or only offers under one buy step, while the
+    /// purse could pay the bid. With nothing bought all day it raises the bid
+    /// by `deal.step_max`, see [`Self::raises`].
+    pub no_seller: bool,
+    /// A take bought some units today.
+    pub bought: bool,
+    /// A take struck a meeting whose ask was under the bid by more than
+    /// `deal.overbid_margin`.
+    pub overbid: bool,
     /// The smallest gap, as a share of the market price, to a seller with a
     /// buy step in stock that turned the buyer down on price today.
     pub gap: Option<f64>,
+}
+
+impl BuyerOutcome {
+    /// # Finds No Seller
+    ///
+    /// Whether the buyer found no seller all day: a take met none, or only
+    /// offers under one buy step, and no take bought anything. A buyer that
+    /// bought some found a seller, and running out of sellers after that is
+    /// not a reason to raise its bid. Returns that.
+    pub fn finds_no_seller(&self) -> bool {
+        self.no_seller && !self.bought
+    }
+
+    /// # Raises
+    ///
+    /// Whether the buyer raises its bid: it was priced out, or found no
+    /// seller all day. Returns that.
+    pub fn raises(&self) -> bool {
+        self.raise || self.finds_no_seller()
+    }
 }
 
 /// One shop's deal records, folded into the day's book.
@@ -108,6 +141,8 @@ pub struct DealDay {
     /// and the bid of a buyer it turned down on price, by seller and good. Only
     /// sellers with a buy step in stock are noted.
     pub seller_gaps: HashMap<(Actor, usize), f64>,
+    /// Goods that had buyable supply posted this morning.
+    pub buyable: HashSet<usize>,
 }
 
 /// Keeps the smaller of two optional gaps.
@@ -132,6 +167,14 @@ impl DealDay {
         *row = row.min(gap);
         let outcome = self.outcomes.entry((buyer, good)).or_default();
         outcome.gap = smaller(outcome.gap, gap);
+    }
+
+    /// # Note Overbid
+    ///
+    /// Notes that `buyer` struck a meeting on `good` whose ask was far under
+    /// its bid.
+    pub fn note_overbid(&mut self, buyer: Actor, good: usize) {
+        self.outcomes.entry((buyer, good)).or_default().overbid = true;
     }
 
     /// # Note Trade
@@ -161,9 +204,10 @@ impl DealDay {
     /// # Absorb
     ///
     /// Adds `other`'s records onto this day. Outcomes for the same buyer
-    /// and good merge: either raise or fill holds.
+    /// and good merge: each flag holds if either had it, and the smaller gap holds.
     pub fn absorb(&mut self, other: DealDay) {
         self.refused.extend(other.refused);
+        self.buyable.extend(other.buyable);
         for (key, gap) in other.seller_gaps {
             let row = self.seller_gaps.entry(key).or_insert(gap);
             *row = row.min(gap);
@@ -200,7 +244,9 @@ impl DealDay {
         for (key, outcome) in other.outcomes {
             let row = self.outcomes.entry(key).or_default();
             row.raise |= outcome.raise;
-            row.filled |= outcome.filled;
+            row.no_seller |= outcome.no_seller;
+            row.bought |= outcome.bought;
+            row.overbid |= outcome.overbid;
             if let Some(gap) = outcome.gap {
                 row.gap = smaller(row.gap, gap);
             }
@@ -348,20 +394,34 @@ pub fn step_by(diff: f64, up: bool, amount: f64, config: &DealConfig) -> f64 {
     diff + sign * step
 }
 
-/// # Close Step
+/// # Fail Step
 ///
-/// The size of the move a refusal makes, as a share of the market price.
+/// The size of the move a failed meeting makes, as a share of the market price.
 ///
 /// `gap` is the smallest gap, as a share of the market price, between the ask
-/// and the bid that met on the day, when there was one. A gap under
-/// `deal.gap_close_max` moves `deal.gap_close_share` of it, at least
-/// `deal.step`. A wider gap, or none, moves `deal.step`. Returns that move.
-pub fn close_step(gap: Option<f64>, config: &DealConfig) -> f64 {
+/// and the bid that met on the day, when there was one. The move is the gap
+/// plus one `deal.step`, so it clears the gap with a step to spare, and at
+/// most `deal.step_max`. No gap, or one that is not a positive finite number,
+/// moves one `deal.step`. Returns that move.
+pub fn fail_step(gap: Option<f64>, config: &DealConfig) -> f64 {
     match gap {
-        Some(gap) if gap.is_finite() && gap > 0.0 && gap < config.gap_close_max => {
-            (gap * config.gap_close_share).max(config.step)
-        }
+        Some(gap) if gap.is_finite() && gap > 0.0 => (gap + config.step).min(config.step_max),
         _ => config.step,
+    }
+}
+
+/// # Raise Step
+///
+/// The size of the raise a buyer's bid takes, as a share of the market price.
+///
+/// A buyer that found no seller all day, or only offers under one buy step,
+/// has no gap to size the raise by, so it raises `deal.step_max`. Otherwise it is
+/// [`fail_step`] of its smallest gap. Returns that raise.
+pub fn raise_step(outcome: &BuyerOutcome, config: &DealConfig) -> f64 {
+    if outcome.finds_no_seller() {
+        config.step_max
+    } else {
+        fail_step(outcome.gap, config)
     }
 }
 
@@ -385,17 +445,6 @@ pub fn sold_out(posted: f64, remaining: f64, step: f64) -> bool {
 /// within `band` of 0. Returns the new differential.
 pub fn revert(diff: f64, rate: f64, band: f64) -> f64 {
     (diff * (1.0 - rate)).clamp(-band, band)
-}
-
-/// # Drift
-///
-/// Moves differential `diff` toward 0 by `by`, never past it. Returns that.
-pub fn drift(diff: f64, by: f64) -> f64 {
-    if diff.abs() <= by {
-        0.0
-    } else {
-        diff - diff.signum() * by
-    }
 }
 
 /// # Pull
@@ -490,45 +539,71 @@ mod deal_should {
     }
 
     #[test]
-    fn drift_toward_zero_without_crossing_it() {
-        near(drift(0.05, 0.005), 0.045);
-        near(drift(-0.003, 0.005), 0.0);
-        near(drift(-0.05, 0.005), -0.045);
-    }
-
-    #[test]
-    fn move_a_filled_bid_and_a_sold_out_ask_by_the_same_default_step() {
+    fn move_a_sold_out_ask_one_step_toward_the_clearing_price() {
         let config = DealConfig::default();
-        near(config.bid_drift, config.step);
-        // A filled bid and a sold-out ask both move a step toward the
-        // clearing price, from either side of 0.
-        near(drift(0.05, config.bid_drift), 0.04);
         near(step_diff(-0.05, true, &config), -0.04);
         near(step_by(0.05, true, 0.025, &config), 0.075);
     }
 
     #[test]
-    fn close_half_a_small_gap_but_never_less_than_a_step() {
+    fn size_a_failed_meeting_by_the_gap_and_a_step_up_to_the_most() {
         let config = DealConfig::default();
-        // A 4% gap moves 2%; a 1% gap would move half a percent, so a step.
-        near(close_step(Some(0.04), &config), 0.02);
-        near(close_step(Some(0.01), &config), 0.01);
-        // A gap at or over the limit, or none, is the normal step.
-        near(close_step(Some(0.05), &config), 0.01);
-        near(close_step(Some(0.20), &config), 0.01);
-        near(close_step(None, &config), 0.01);
-        near(close_step(Some(f64::NAN), &config), 0.01);
-        // The limit and the share come from the config.
+        near(config.step_max, 0.075);
+        // The gap and a step: a 2% gap moves 3%.
+        near(fail_step(Some(0.02), &config), 0.03);
+        near(fail_step(Some(0.005), &config), 0.015);
+        // A wide gap moves the most and no more.
+        near(fail_step(Some(0.065), &config), 0.075);
+        near(fail_step(Some(0.20), &config), 0.075);
+        // No gap, or a gap that is not a number to size by, is a step.
+        near(fail_step(None, &config), 0.01);
+        near(fail_step(Some(0.0), &config), 0.01);
+        near(fail_step(Some(f64::NAN), &config), 0.01);
+        // The step and the most come from the config, and a most of a step
+        // leaves a step.
         let mut wide = config.clone();
-        wide.gap_close_max = 0.10;
-        wide.gap_close_share = 0.4;
-        near(close_step(Some(0.08), &wide), 0.032);
-        let mut off = config.clone();
-        off.gap_close_max = 0.0;
-        near(close_step(Some(0.04), &off), 0.01);
+        wide.step = 0.02;
+        wide.step_max = 0.10;
+        near(fail_step(Some(0.05), &wide), 0.07);
+        near(fail_step(Some(0.30), &wide), 0.10);
+        let mut flat = config.clone();
+        flat.step_max = flat.step;
+        near(fail_step(Some(0.04), &flat), 0.01);
         // Moving by it past the band still shrinks the outward move.
         let shrunk = step_by(0.6, true, 0.02, &config);
         near(shrunk, 0.6 + 0.02 * (-2.0f64).exp());
+    }
+
+    #[test]
+    fn raise_a_bid_that_found_no_seller_by_the_most() {
+        let config = DealConfig::default();
+        let refused = BuyerOutcome { raise: true, gap: Some(0.02), ..Default::default() };
+        near(raise_step(&refused, &config), 0.03);
+        let none = BuyerOutcome { raise: true, no_seller: true, ..Default::default() };
+        near(raise_step(&none, &config), 0.075);
+        // Both on one day: the most.
+        let both = BuyerOutcome { raise: true, no_seller: true, gap: Some(0.01), ..Default::default() };
+        near(raise_step(&both, &config), 0.075);
+        // A buyer that bought some found a seller, so it does not raise.
+        let ran_out = BuyerOutcome { no_seller: true, bought: true, ..Default::default() };
+        assert!(!ran_out.raises());
+        assert!(!ran_out.finds_no_seller());
+        assert!(none.raises() && refused.raises());
+        // Priced out with no gap, a purse miss at a covering bid, is a step.
+        let purse = BuyerOutcome { raise: true, ..Default::default() };
+        near(raise_step(&purse, &config), 0.01);
+    }
+
+    #[test]
+    fn a_raise_stays_without_a_fall_back() {
+        let config = DealConfig::default();
+        assert_eq!(config.reversion_rate, 0.0);
+        let mut diff = 0.0;
+        for _ in 0..4 {
+            diff = revert(step_by(diff, true, config.step_max, &config), config.reversion_rate, config.band);
+        }
+        // Four most raises hold: nothing takes any of it back.
+        near(diff, 0.30);
     }
 
     #[test]
@@ -543,9 +618,10 @@ mod deal_should {
         // A rate of 0 only clamps.
         near(revert(0.3, 0.0, 0.5), 0.3);
         near(revert(0.7, 0.0, 0.5), 0.5);
-        // Under steady one-way pressure of a step a day it settles at the
-        // band: the step in equals the share out.
-        let config = DealConfig::default();
+        // Under steady one-way pressure of a step a day and a 2% fall-back it
+        // settles near the band: the step in equals the share out.
+        let mut config = DealConfig::default();
+        config.reversion_rate = 0.02;
         let mut diff = 0.0;
         for _ in 0..2000 {
             diff = revert(step_diff(diff, true, &config), config.reversion_rate, config.band);
@@ -606,12 +682,18 @@ mod deal_should {
         let mut other = DealDay::default();
         other.note_trade(1, 1.0, 1.0);
         other.note_try(2, false);
-        other.outcomes.insert((Actor::Pop(1), 1), BuyerOutcome { raise: true, filled: false, gap: None });
-        day.outcomes.insert((Actor::Pop(1), 1), BuyerOutcome { raise: false, filled: true, gap: None });
+        other.outcomes.insert((Actor::Pop(1), 1), BuyerOutcome { raise: true, no_seller: true, ..Default::default() });
+        other.buyable.insert(7);
+        day.outcomes.insert((Actor::Pop(1), 1), BuyerOutcome { overbid: true, ..Default::default() });
+        day.buyable.insert(8);
         day.absorb(other);
         near(day.traded_value[&1], 2.0);
         assert_eq!(day.tries, vec![1, 0, 1]);
         assert_eq!(day.misses, vec![1, 0, 0]);
-        assert_eq!(day.outcomes[&(Actor::Pop(1), 1)], BuyerOutcome { raise: true, filled: true, gap: None });
+        assert_eq!(
+            day.outcomes[&(Actor::Pop(1), 1)],
+            BuyerOutcome { raise: true, no_seller: true, overbid: true, bought: false, gap: None }
+        );
+        assert_eq!(day.buyable.len(), 2);
     }
 }

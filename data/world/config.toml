@@ -47,6 +47,9 @@
 # price_cap = 0.20
 # cost_margin = 0.10
 # unsold_fall = 0.005
+# Share of the core move kept on a day a good had buyable supply (an offer
+# of a buy step or more) and traded nothing. Needs [deal] enabled.
+# no_trade_damp = 0.25
 # soft_age_days = 10.0
 # soft_age_ref_days = 10.0
 # soft_age_min_scale = 0.25
@@ -108,10 +111,15 @@ enabled = true
 # pick_price_slope = 1.0
 # pick_price_floor = 0.05
 # step = 0.01
-# bid_drift = 0.01
-# reversion_rate = 0.02
-# gap_close_max = 0.05
-# gap_close_share = 0.5
+# A failed meeting moves a bid up and an ask down by min(step_max, gap + step).
+# A buyer that found no seller all day raises by step_max.
+# step_max = 0.075
+# Share of every differential that falls back toward 0 a day. 0 turns it off.
+# reversion_rate = 0.0
+# A buyer that struck an ask more than overbid_margin under its bid lowers
+# its bid by overbid_step.
+# overbid_margin = 0.05
+# overbid_step = 0.01
 # band = 0.50
 # band_firmness = 10.0
 # pull_rate = 0.4

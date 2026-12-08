@@ -5249,7 +5249,8 @@ fn firm_terms(firm: &mut Firm, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> 
 /// market price, so the purse stop is the one it always was. The buyer's
 /// own offer and an offer under one `step` are left out. Each meeting and
 /// miss is counted on the book, and a miss on price notes its gap over the
-/// bid for [`crate::game::deal::close_step`]. Returns the pick.
+/// bid for [`crate::game::deal::fail_step`]. A meeting struck with an ask
+/// far under the bid notes the buyer overbid. Returns the pick.
 fn pick_deal(
     ctx: &mut ShopCtx<'_>, stock: &dyn Stock, below: Option<f64>, good: usize, buyer: Actor, step: f64,
     prefer: Option<Actor>, terms: &mut Option<Terms>,
@@ -5336,6 +5337,11 @@ fn pick_deal(
         let meets = terms.bid + 1e-12 >= ask && units_affordable(purse, meet, step) + 1e-12 >= step;
         ctx.book.deal.note_try(at as usize, !meets);
         if meets {
+            // A bid far over the ask pays half the excess too much. The
+            // buyer takes a small step down for it, see `deal.overbid_margin`.
+            if price > 0.0 && (terms.bid - ask) / price > config.overbid_margin + 1e-12 {
+                ctx.book.deal.note_overbid(buyer, good);
+            }
             return Pick::Meet { seller, room, price: meet };
         }
         terms.rejected.push(seller);
@@ -5362,9 +5368,11 @@ fn pick_deal(
 /// The purse, see [`purse_value`] with `below`, can pay the bid when it
 /// covers one buy step at it. A priced-out take records its bid as a
 /// would-pay bid and the units it still wanted, and, when the purse can
-/// pay the bid, a stand-in bid and a raise. A take that got all it wanted
-/// is a fill. A take that found no seller at all records a stand-in bid
-/// when the purse can pay it.
+/// pay the bid, a stand-in bid and a raise. A take that found no seller at
+/// all records a stand-in bid when the purse can pay it, and notes that no
+/// seller was found, which raises the bid by the most if the buyer bought
+/// nothing all day, see [`crate::game::deal::raise_step`]. Any take that
+/// bought units notes it.
 #[allow(clippy::too_many_arguments)]
 fn settle_terms(
     ctx: &mut ShopCtx<'_>, stock: &dyn Stock, actor: Actor, good: usize, want: f64, take: &Take, terms: &Terms,
@@ -5385,12 +5393,16 @@ fn settle_terms(
             row.1 += 1;
             deal.outcomes.entry((actor, good)).or_default().raise = true;
         }
-    } else if take.units + 1e-9 >= want {
-        deal.outcomes.entry((actor, good)).or_default().filled = true;
-    } else if terms.empty && affordable {
+    } else if terms.empty && take.units + 1e-9 < want && affordable {
         let row = deal.stand_in.entry(good).or_insert((0.0, 0));
         row.0 += terms.bid;
         row.1 += 1;
+        // The take met no seller, or only offers under one step. If the buyer
+        // bought nothing all day it raises its bid by the most.
+        deal.outcomes.entry((actor, good)).or_default().no_seller = true;
+    }
+    if take.units > 1e-9 {
+        deal.outcomes.entry((actor, good)).or_default().bought = true;
     }
 }
 
@@ -10957,8 +10969,10 @@ mod buy_should {
         assert_eq!(book.deal.tries.len(), 1);
         assert!(book.deal.tries[0] >= 1);
         assert_eq!(book.deal.misses, vec![0]);
-        // The purse ran out before the want was filled: no raise, no drift.
-        assert!(book.deal.outcomes.get(&(crate::game::actor::Actor::Pop(1), BREAD)).is_none());
+        // The purse ran out before the want was filled: no raise. The ask was
+        // far under the bid, so the buyer notes it overbid.
+        let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
+        assert!(!outcome.raises() && outcome.bought && outcome.overbid);
     }
 
     #[test]
@@ -11028,6 +11042,94 @@ mod buy_should {
         let mut offers = vec![offer(2, BREAD, 5.0)];
         let book = shop_book(&mut pops, &cheap_market, &factuals, &mut offers);
         assert!(book.deal.seller_gaps.is_empty());
+    }
+
+    #[test]
+    fn note_a_buyer_overbid_when_the_ask_it_struck_is_far_under_its_bid() {
+        // A bid of 1.10 meets an ask of 0.80: 30% over, past the 5% margin.
+        let factuals = dealing(2);
+        let mut far = market();
+        let seller = crate::game::actor::Actor::Pop(2);
+        far.deal_asks.insert((seller, BREAD), 0.80);
+        let mut buyer = with_grain(1, 2.0);
+        buyer.deal.bid.insert(BREAD, 0.10);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller_pop = Pop::new(2);
+        seller_pop.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller_pop];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &far, &factuals, &mut offers);
+        let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
+        assert!(outcome.overbid);
+        assert!(!outcome.raise);
+        // An ask 4% under the bid is inside the margin: no overbid.
+        let mut near_ask = market();
+        near_ask.deal_asks.insert((seller, BREAD), 1.06);
+        let mut buyer = with_grain(1, 2.0);
+        buyer.deal.bid.insert(BREAD, 0.10);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller_pop = Pop::new(2);
+        seller_pop.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller_pop];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &near_ask, &factuals, &mut offers);
+        let outcome = book.deal.outcomes.get(&(crate::game::actor::Actor::Pop(1), BREAD)).copied().unwrap_or_default();
+        assert!(!outcome.overbid);
+    }
+
+    #[test]
+    fn raise_by_the_most_a_buyer_that_found_no_seller_or_only_crumbs() {
+        // Nobody offers bread: the take is empty and the buyer, whose purse
+        // pays its bid, notes a raise with no gap to size it by.
+        let factuals = dealing(2);
+        let empty_market = market();
+        let mut buyer = with_grain(1, 10.0);
+        buyer.deal.bid.insert(BREAD, 0.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut pops = [buyer];
+        let mut offers = Vec::new();
+        let book = shop_book(&mut pops, &empty_market, &factuals, &mut offers);
+        let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
+        assert!(outcome.raises() && outcome.finds_no_seller());
+        assert!(outcome.gap.is_none());
+        assert!(book.deal.stand_in.contains_key(&BREAD));
+        assert_eq!(book.deal.priced_out_takes, 0);
+        // An offer under one buy step is no choice: the same.
+        let mut crumb_market = market();
+        crumb_market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 1.0);
+        let mut buyer = with_grain(1, 10.0);
+        buyer.deal.bid.insert(BREAD, 0.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut crumb = Pop::new(2);
+        crumb.property.insert(BREAD, PopPRow::new(0.5));
+        let mut pops = [buyer, crumb];
+        let mut offers = vec![offer(2, BREAD, 0.5)];
+        let book = shop_book(&mut pops, &crumb_market, &factuals, &mut offers);
+        let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
+        assert!(outcome.raises() && outcome.finds_no_seller());
+    }
+
+    #[test]
+    fn leave_the_bid_of_a_buyer_that_bought_some_and_ran_out_of_sellers() {
+        // Two loaves on offer against a want of four: the buyer got a seller,
+        // so its bid is not raised by the most. The want is short, but there
+        // was no one left to bid against.
+        let factuals = dealing(2);
+        let mut market = market();
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 0.9);
+        let mut buyer = with_grain(1, 10.0);
+        buyer.deal.bid.insert(BREAD, 0.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller_pop = Pop::new(2);
+        seller_pop.property.insert(BREAD, PopPRow::new(2.0));
+        let mut pops = [buyer, seller_pop];
+        let mut offers = vec![offer(2, BREAD, 2.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], BREAD), 2.0);
+        let outcome = book.deal.outcomes.get(&(crate::game::actor::Actor::Pop(1), BREAD)).copied().unwrap_or_default();
+        assert!(outcome.bought);
+        assert!(!outcome.finds_no_seller());
+        assert!(!outcome.raises());
     }
 
     #[test]
@@ -11152,7 +11254,9 @@ mod buy_should {
         let (bids, count) = book.deal.stand_in[&BREAD];
         let mean = bids / count as f64;
         assert!(mean >= 1.0 && mean <= 1.10 + 1e-9, "{mean}");
-        assert!(book.deal.outcomes.is_empty());
+        // It found no seller all day, so its bid is raised by the most.
+        let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
+        assert!(outcome.finds_no_seller() && !outcome.raise);
     }
 
     #[test]
