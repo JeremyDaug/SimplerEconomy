@@ -1047,12 +1047,17 @@ impl Market {
     ///
     /// Does nothing with `deal.enabled` off. A seller with an ask in
     /// [`Self::deal_asks`] whose `posted` offer is left with less than one
-    /// buy step in `offers` sold out, and raises its ask one step, see
-    /// [`crate::game::deal::step_diff`]. One left with more has unsold
-    /// surplus and lowers its ask one step, unless the unit cost of its own
-    /// recipe for the good, see [`seller_unit_cost`], is over the market
-    /// price: then it raises the ask, which resists the price but is no
-    /// floor. Each buyer in `day`'s outcomes raises its bid one step when
+    /// buy step in `offers` after selling some of it sold out, and raises
+    /// its ask one step, see [`crate::game::deal::step_diff`]. Any other
+    /// seller has unsold surplus. When the unit cost of its own recipe for
+    /// the good, see [`seller_unit_cost`], is over the market price, the
+    /// ask rises one step while it is under that cost and holds once it
+    /// reaches it. That resists the price but is no floor, since a meeting
+    /// still clears under it. Otherwise the ask falls one step when the
+    /// surplus is the ask's doing: a buyer in `day` turned it down, or it
+    /// sold none while the good traded. A seller that sold part of its
+    /// offer and was never turned down, or whose good found no buyer at
+    /// all, holds its ask. Each buyer in `day`'s outcomes raises its bid one step when
     /// it was priced out while it could pay its bid, and otherwise moves
     /// its bid `deal.bid_drift` toward 0 when it got all it wanted.
     /// `factuals` supplies the keys, `pops` and `firms` the agents.
@@ -1094,11 +1099,34 @@ impl Market {
                 },
                 _ => continue,
             };
-            let sold_out = remaining + 1e-9 < step;
-            let resists = || seller_unit_cost(&processes, good, self, factuals).is_some_and(|cost| cost > price);
-            let up = sold_out || resists();
-            if let Some(diff) = book.ask.get_mut(&good) {
-                *diff = deal::step_diff(*diff, up, config);
+            // Sold out needs a sale: an offer under one step that sold
+            // nothing is unsold.
+            let sold = amount - remaining > 1e-9;
+            let sold_out = sold && remaining + 1e-9 < step;
+            let ask = self.deal_asks[&(seller, good)];
+            let Some(diff) = book.ask.get_mut(&good) else {
+                continue;
+            };
+            if sold_out {
+                *diff = deal::step_diff(*diff, true, config);
+                continue;
+            }
+            // Unsold. A recipe cost over the market price resists the fall:
+            // the ask rises while it is under that cost and holds once it is
+            // there. That is no floor, since a meeting can still clear under
+            // the cost at the midpoint.
+            match seller_unit_cost(&processes, good, self, factuals) {
+                Some(cost) if cost > price && ask < cost => *diff = deal::step_diff(*diff, true, config),
+                Some(cost) if cost > price => {}
+                _ => {
+                    // The surplus is the ask's fault only when a buyer turned
+                    // it down, or when others sold the good and it sold none.
+                    let lost = day.refused.contains(&(seller, good))
+                        || (!sold && day.traded_value.get(&good).is_some_and(|value| *value > 0.0));
+                    if lost {
+                        *diff = deal::step_diff(*diff, false, config);
+                    }
+                }
             }
         }
         for (&(buyer, good), outcome) in &day.outcomes {
@@ -3639,7 +3667,7 @@ mod settle_deals_should {
     }
 
     #[test]
-    fn raise_a_sold_out_ask_and_lower_an_unsold_one() {
+    fn raise_a_sold_out_ask_and_lower_a_turned_down_one() {
         // Pop 1 sold all five loaves; pop 2 has three of five left.
         let factuals = dealing();
         let mut market = Market::new(1);
@@ -3651,10 +3679,34 @@ mod settle_deals_should {
             pop.deal.ask.insert(BREAD, -0.05);
         }
         let posted = HashMap::from([((Actor::Pop(1), BREAD), 5.0), ((Actor::Pop(2), BREAD), 5.0)]);
+        // Pop 2 was turned down once.
         let offers = vec![SellOffer { seller: Actor::Pop(2), good: BREAD, amount: 3.0 }];
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        let mut day = DealDay::default();
+        day.refused.insert((Actor::Pop(2), BREAD));
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
         near(pops[0].deal.ask[&BREAD], -0.04);
         near(pops[1].deal.ask[&BREAD], -0.06);
+    }
+
+    #[test]
+    fn hold_an_unsold_ask_no_buyer_turned_down() {
+        // Half a loaf posted and still there is unsold, not sold out.
+        let factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.deal_asks.insert((Actor::Pop(1), BREAD), 0.95);
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.ask.insert(BREAD, -0.05);
+        let posted = HashMap::from([((Actor::Pop(1), BREAD), 0.5)]);
+        let offers = vec![SellOffer { seller: Actor::Pop(1), good: BREAD, amount: 0.5 }];
+        // No buyer turned it down and bread did not trade: the ask holds.
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        near(pops[0].deal.ask[&BREAD], -0.05);
+        // Turned down by a buyer, it falls a step.
+        let mut day = DealDay::default();
+        day.refused.insert((Actor::Pop(1), BREAD));
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
+        near(pops[0].deal.ask[&BREAD], -0.06);
     }
 
     #[test]

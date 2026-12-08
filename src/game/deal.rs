@@ -10,7 +10,7 @@
 //! [`crate::game::market::Market::market_day`]. The keys are in
 //! [`crate::game::config::DealConfig`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -96,6 +96,9 @@ pub struct DealDay {
     pub outcomes: HashMap<(Actor, usize), BuyerOutcome>,
     /// Buyer takes that ended priced out.
     pub priced_out_takes: u64,
+    /// Sellers a buyer met and passed over because its bid was under the
+    /// ask, by seller and good.
+    pub refused: HashSet<(Actor, usize)>,
 }
 
 impl DealDay {
@@ -128,6 +131,7 @@ impl DealDay {
     /// Adds `other`'s records onto this day. Outcomes for the same buyer
     /// and good merge: either raise or fill holds.
     pub fn absorb(&mut self, other: DealDay) {
+        self.refused.extend(other.refused);
         for (good, value) in other.traded_value {
             *self.traded_value.entry(good).or_insert(0.0) += value;
         }

@@ -5324,6 +5324,7 @@ fn pick_deal(
             return Pick::Meet { seller, room, price: crate::game::deal::meet_price(terms.bid, ask, tick) };
         }
         terms.rejected.push(seller);
+        ctx.book.deal.refused.insert((seller, good));
         terms.strikes += 1;
         if terms.strikes > config.random_tries {
             terms.priced_out = true;
