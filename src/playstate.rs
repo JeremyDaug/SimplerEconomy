@@ -3056,7 +3056,7 @@ mod closed_market_should {
         // too, so a glutted bake line gives its time to the mint and a short
         // one takes it back. Over the last 100 days bread stays inside a
         // narrow band well above the floor, never moves more than one
-        // step a day, and trades on most days.
+        // step a day, give or take a tick, and trades on most days.
         let mut state = settle_market(6);
         let mut prices = Vec::new();
         let mut trade_days = 0;
@@ -3074,8 +3074,10 @@ mod closed_market_should {
         assert!(low > 10.0 * MIN_PRICE, "bread sits near the floor at {low}");
         assert!(high <= 1.5 * low, "bread ranges {low} to {high}");
         let step = state.factuals.config.market.price_gain * state.factuals.config.market.price_cap;
+        let tick = state.factuals.config.market.price_tick;
+        // A move rounds out to the next tick, so it may pass the step by one.
         for pair in prices.windows(2) {
-            assert!((pair[1] / pair[0] - 1.0).abs() <= step + 1e-9, "{pair:?}");
+            assert!((pair[1] - pair[0]).abs() <= step * pair[0] + tick + 1e-9, "{pair:?}");
         }
         assert!(trade_days >= 50, "bread traded on {trade_days} of 100 days");
     }

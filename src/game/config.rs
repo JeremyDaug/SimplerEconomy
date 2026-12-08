@@ -573,6 +573,19 @@ pub const SOFT_AGE_SALE_WEIGHT: f64 = 1.0;
 /// the soft offers. A rise still needs sought above all offered.
 pub const SOFT_FALL_SHARE: f64 = 0.5;
 
+/// Weight of the units traded against the units left over in the price move.
+///
+/// The share of the full step kept is the left-over units over this many
+/// times the units traded, at most 1.
+pub const PRICE_STAB_WEIGHT: f64 = 1.0;
+
+/// Grid every price sits on, and the least a price moves.
+///
+/// A price that moves is rounded to a multiple of this, up for a rise and
+/// down for a fall, so any move changes it by at least one tick. It is the
+/// same size as [`CURRENCY_STEP`].
+pub const PRICE_TICK: f64 = 0.001;
+
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
 
@@ -1060,6 +1073,23 @@ pub struct MarketConfig {
     /// it falls only below the hard offers. At 1 it falls whenever sought
     /// is below all offered. The default is [`SOFT_FALL_SHARE`].
     pub soft_fall_share: f64,
+    /// Weight of the units traded against the left-over units in the price
+    /// move. Must be `>= 0`.
+    ///
+    /// The step of a price that moves on its ledger is scaled by the
+    /// left-over units, unmet plus unsold, over this weight times the
+    /// units traded, at most 1. A good that cleared leaves little over, so
+    /// its price barely moves. A larger weight slows a price more for the
+    /// same left-over units. At 0, and when nothing traded, the step is
+    /// whole. The default is [`PRICE_STAB_WEIGHT`].
+    pub price_stab_weight: f64,
+    /// Grid prices sit on. Must be `>= 0`.
+    ///
+    /// A price that moves is rounded to a multiple of this in the direction
+    /// of the move, so any move changes it by at least one tick, and a
+    /// price that opens or has not moved is set to the nearest multiple,
+    /// never 0. At 0 prices are not rounded. The default is [`PRICE_TICK`].
+    pub price_tick: f64,
 }
 
 impl Default for MarketConfig {
@@ -1074,7 +1104,8 @@ impl Default for MarketConfig {
     /// [`SOFT_AGE_DAYS`] at [`SOFT_AGE_REF_DAYS`] held, scaled from
     /// [`SOFT_AGE_MIN_SCALE`] to [`SOFT_AGE_MAX_SCALE`], a partial sale
     /// slows it by [`SOFT_AGE_SALE_WEIGHT`], and the soft fall share is
-    /// [`SOFT_FALL_SHARE`].
+    /// [`SOFT_FALL_SHARE`], the price move weighs the units traded by
+    /// [`PRICE_STAB_WEIGHT`], and prices sit on a grid of [`PRICE_TICK`].
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -1094,6 +1125,8 @@ impl Default for MarketConfig {
             soft_age_max_scale: SOFT_AGE_MAX_SCALE,
             soft_age_sale_weight: SOFT_AGE_SALE_WEIGHT,
             soft_fall_share: SOFT_FALL_SHARE,
+            price_stab_weight: PRICE_STAB_WEIGHT,
+            price_tick: PRICE_TICK,
         }
     }
 }
@@ -1109,7 +1142,9 @@ impl MarketConfig {
     /// when `unmet_window_days`, `price_memory_days` or `soft_age_days` is not
     /// finite or is below 1, when `soft_age_ref_days` or `soft_age_min_scale`
     /// is not above 0, when `soft_age_max_scale` is below `soft_age_min_scale`,
-    /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1.
+    /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1,
+    /// or when `price_stab_weight` or `price_tick` is not finite or is
+    /// below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -1132,6 +1167,8 @@ impl MarketConfig {
         at_least(problems, "market.soft_age_max_scale", self.soft_age_max_scale, self.soft_age_min_scale);
         unit_share(problems, "market.soft_age_sale_weight", self.soft_age_sale_weight);
         unit_share(problems, "market.soft_fall_share", self.soft_fall_share);
+        at_least(problems, "market.price_stab_weight", self.price_stab_weight, 0.0);
+        at_least(problems, "market.price_tick", self.price_tick, 0.0);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -1912,6 +1949,24 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.market.soft_fall_share = 0.0;
         cfg.validate().expect("no share");
+    }
+
+    #[test]
+    fn price_stab_weight_and_tick_must_not_be_negative() {
+        let mut cfg = GameConfig::default();
+        cfg.market.price_stab_weight = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("market.price_stab_weight"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.price_tick = -0.001;
+        let msg = message(cfg);
+        assert!(msg.contains("market.price_tick"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.price_stab_weight = 0.0;
+        cfg.market.price_tick = 0.0;
+        cfg.validate().expect("no slowing");
     }
 
     #[test]
