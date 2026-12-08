@@ -2637,7 +2637,8 @@ mod coin_ledger_should {
     fn found_for_the_better_return_on_cost_over_the_larger_profit() {
         // Both goods are short and unserved. A cheap one clears 1 on 1 of
         // bought labor a run, a return of 1; a dear one clears 3 on 10, a return of
-        // 0.3. Blended three to one toward return, the cheap one scores
+        // 0.3. At the default weight of 1 the cheap one scores 1 and the
+        // dear one 0.3. Blended three to one toward return, the cheap one scores
         // 0.75 + 0.25 / 3 and the dear one 0.225 + 0.25, under three
         // quarters of the best, so only the cheap one is drawn. Ranked on
         // profit alone the dear one is the only one left.
@@ -2672,6 +2673,7 @@ mod coin_ledger_should {
             state.found_firm();
             state.market.foundings.first().map(|row| row.good)
         };
+        assert_eq!(founded(1.0), Some(CHEAP));
         assert_eq!(founded(0.75), Some(CHEAP));
         assert_eq!(founded(0.0), Some(DEAR));
     }

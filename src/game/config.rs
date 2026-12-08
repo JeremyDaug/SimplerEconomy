@@ -390,7 +390,7 @@ pub const FIRM_FOUND_VIABLE_DAYS: f64 = 5.0;
 pub const FIRM_FOUND_MIN_MARGIN: f64 = 0.0;
 
 /// Weight of return on cost against absolute profit when founding candidates and new lines are ranked.
-pub const FIRM_FOUND_ROC_WEIGHT: f64 = 0.75;
+pub const FIRM_FOUND_ROC_WEIGHT: f64 = 1.0;
 
 /// Largest share of an owner's spare coin it pays into its own firm at once to fund a new line.
 pub const OWNER_REINVEST_SHARE: f64 = 0.5;
@@ -1483,6 +1483,10 @@ pub struct FirmConfig {
     /// ranks founding candidates and a firm's new-line candidates. Must be
     /// from 0 to 1.
     ///
+    /// Return on cost and absolute profit are separate measures of a line's
+    /// value. The default ranks on return on cost only, and a lower value
+    /// mixes in absolute profit.
+    ///
     /// A candidate's score is this weight times its return on cost over the
     /// best return on cost in the set, plus the rest times its daily profit
     /// over the best daily profit in the set. Only candidates with a
@@ -1683,7 +1687,7 @@ impl Default for FirmConfig {
     /// 1.25, [`FIRM_UNRELATED_LINE_COST`] is 0, [`FIRM_LINE_DROP_DAYS`] is
     /// 30, and [`FIRM_LINE_DEMAND_SHARE`] is 1,
     /// [`FIRM_SECURITY_WEIGHT`] is 4, [`FIRM_LINE_CHASE_SHARE`] is 0.5, and
-    /// [`FIRM_LINE_RAMP_DAYS`] is 30, [`FIRM_FOUND_ROC_WEIGHT`] is 0.75,
+    /// [`FIRM_LINE_RAMP_DAYS`] is 30, [`FIRM_FOUND_ROC_WEIGHT`] is 1,
     /// [`OWNER_REINVEST_SHARE`] is 0.5, and [`OWNER_REINVEST_SHORT_DAYS`]
     /// is 10.
     fn default() -> Self {
