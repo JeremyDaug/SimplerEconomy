@@ -1319,8 +1319,22 @@ pub const DEAL_PICK_PRICE_FLOOR: f64 = 0.05;
 pub const DEAL_STEP: f64 = 0.01;
 
 /// Default for `deal.bid_drift`: the share of the market price a filled
-/// buyer's bid differential moves back toward 0 in a day.
-pub const DEAL_BID_DRIFT: f64 = 0.005;
+/// buyer's bid differential moves back toward 0 in a day. It equals
+/// [`DEAL_STEP`], so a filled buyer's bid gives back what a priced-out
+/// buyer's bid and a sold-out seller's ask gain in a day.
+pub const DEAL_BID_DRIFT: f64 = 0.01;
+
+/// Default for `deal.reversion_rate`: the share of every differential that
+/// falls back toward 0 each day.
+pub const DEAL_REVERSION_RATE: f64 = 0.02;
+
+/// Default for `deal.gap_close_max`: the widest gap, as a share of the market
+/// price, that a refused buyer and its seller close between them.
+pub const DEAL_GAP_CLOSE_MAX: f64 = 0.05;
+
+/// Default for `deal.gap_close_share`: the share of that gap each of the two
+/// moves, so together they meet.
+pub const DEAL_GAP_CLOSE_SHARE: f64 = 0.5;
 
 /// Default for `deal.band`: the differential past which a step outward shrinks.
 pub const DEAL_BAND: f64 = 0.50;
@@ -1396,6 +1410,27 @@ pub struct DealConfig {
     /// back toward 0 in a day. Must be `>= 0`. The default is
     /// [`DEAL_BID_DRIFT`].
     pub bid_drift: f64,
+    /// Share of every bid and ask differential that falls back toward 0 each
+    /// day, whatever happened to it. Must be from 0 to 1.
+    ///
+    /// It runs after the day's steps. A differential is then held to within
+    /// `band` of 0, so `band` is a hard edge for the morning's bids and asks
+    /// while a step still shrinks outward through it. 0 turns it off. The
+    /// default is [`DEAL_REVERSION_RATE`].
+    pub reversion_rate: f64,
+    /// Widest gap that a refusal closes by halves. Must be `>= 0`.
+    ///
+    /// The gap is the ask less the bid, as a share of the market price. When a
+    /// buyer is refused by a seller that had a buy step in stock and the gap
+    /// is under this, the seller's ask falls and a priced-out buyer's bid
+    /// rises by `gap_close_share` of the gap, but never by less than `step`.
+    /// A wider gap, or 0 here, moves one `step` as before. The default is
+    /// [`DEAL_GAP_CLOSE_MAX`].
+    pub gap_close_max: f64,
+    /// Share of the gap each side of a refused small gap moves. Must be from
+    /// 0 to 1. At 0.5 the two meet at the midpoint. The default is
+    /// [`DEAL_GAP_CLOSE_SHARE`].
+    pub gap_close_share: f64,
     /// Differential past which a step that moves it farther from 0
     /// shrinks. Must be above 0. The default is [`DEAL_BAND`].
     pub band: f64,
@@ -1430,6 +1465,9 @@ impl Default for DealConfig {
             pick_price_floor: DEAL_PICK_PRICE_FLOOR,
             step: DEAL_STEP,
             bid_drift: DEAL_BID_DRIFT,
+            reversion_rate: DEAL_REVERSION_RATE,
+            gap_close_max: DEAL_GAP_CLOSE_MAX,
+            gap_close_share: DEAL_GAP_CLOSE_SHARE,
             band: DEAL_BAND,
             band_firmness: DEAL_BAND_FIRMNESS,
             pull_rate: DEAL_PULL_RATE,
@@ -1443,9 +1481,10 @@ impl DealConfig {
     ///
     /// Appends a problem when `bid_start_max`, `ask_start_max`,
     /// `wealth_bonus_rate`, `wealth_bonus_max`, `pick_price_slope`, `step`,
-    /// `bid_drift`, `band_firmness`, `pull_rate` or `pull_cap` is not finite
-    /// or is below 0, when `pick_price_floor` is not above 0 or is over 1,
-    /// or when `band` is not above 0.
+    /// `bid_drift`, `band_firmness`, `gap_close_max`, `pull_rate` or
+    /// `pull_cap` is not finite or is below 0, when `pick_price_floor` is
+    /// not above 0 or is over 1, when `reversion_rate` or `gap_close_share`
+    /// is not from 0 to 1, or when `band` is not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);
@@ -1458,6 +1497,9 @@ impl DealConfig {
         }
         at_least(problems, "deal.step", self.step, 0.0);
         at_least(problems, "deal.bid_drift", self.bid_drift, 0.0);
+        unit_share(problems, "deal.reversion_rate", self.reversion_rate);
+        at_least(problems, "deal.gap_close_max", self.gap_close_max, 0.0);
+        unit_share(problems, "deal.gap_close_share", self.gap_close_share);
         above(problems, "deal.band", self.band, 0.0);
         at_least(problems, "deal.band_firmness", self.band_firmness, 0.0);
         at_least(problems, "deal.pull_rate", self.pull_rate, 0.0);
@@ -2462,8 +2504,20 @@ mod config_should {
         cfg.deal.band = 0.0;
         cfg.deal.pull_cap = f64::NAN;
         cfg.deal.band_firmness = -1.0;
+        cfg.deal.reversion_rate = 1.5;
+        cfg.deal.gap_close_max = -0.05;
+        cfg.deal.gap_close_share = f64::NAN;
         let msg = message(cfg);
-        for key in ["deal.step", "deal.pick_price_floor", "deal.band", "deal.pull_cap", "deal.band_firmness"] {
+        for key in [
+            "deal.step",
+            "deal.pick_price_floor",
+            "deal.band",
+            "deal.pull_cap",
+            "deal.band_firmness",
+            "deal.reversion_rate",
+            "deal.gap_close_max",
+            "deal.gap_close_share",
+        ] {
             assert!(msg.contains(key), "{msg}");
         }
         let mut cfg = GameConfig::default();
@@ -2482,6 +2536,12 @@ mod config_should {
         assert!(cfg.deal.enabled);
         assert_eq!(cfg.deal.step, 0.02);
         assert_eq!(cfg.deal.pull_rate, DEAL_PULL_RATE);
+        // The drift of a filled bid matches the raise step.
+        assert_eq!(DEAL_BID_DRIFT, DEAL_STEP);
+        let cfg = GameConfig::load_from_toml("[deal]\nreversion_rate = 0.05\ngap_close_max = 0.08\ngap_close_share = 0.4\n").unwrap();
+        assert_eq!(cfg.deal.reversion_rate, 0.05);
+        assert_eq!(cfg.deal.gap_close_max, 0.08);
+        assert_eq!(cfg.deal.gap_close_share, 0.4);
     }
 
     #[test]
