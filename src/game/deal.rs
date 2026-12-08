@@ -43,6 +43,8 @@ pub struct DealGood {
     pub traded_value: f64,
     /// Mean bid of today's buyers that could pay their bid and went
     /// unmet, priced out or with no seller at all, when there were any.
+    /// On a day with no trade the price pulls toward the middle of it and
+    /// the lowest ask standing, or the market price when none stands.
     pub stand_in_bid: Option<f64>,
     /// Mean bid of today's priced-out buyers, when there were any. It is a
     /// record for firms, not demand.
@@ -285,15 +287,16 @@ pub fn pick_weight(ask: f64, price: f64, room: f64, slope: f64, floor: f64) -> f
 /// Moves differential `diff` one step up or down.
 ///
 /// The step is `deal.step`. A step that moves the differential farther
-/// from 0 while it is past `deal.band` shrinks by `exp(-(|diff| - band) /
-/// band_softness)`, so it slows but never stops. A step toward 0 is whole.
+/// from 0 while it is past `deal.band` shrinks by `exp(-band_firmness *
+/// (|diff| - band) / band)`, so it slows fast but never stops. A step toward
+/// 0 is whole.
 /// Returns the new differential.
 pub fn step_diff(diff: f64, up: bool, config: &DealConfig) -> f64 {
     let sign = if up { 1.0 } else { -1.0 };
     let outward = diff * sign >= 0.0;
     let past = diff.abs() - config.band;
     let step = if outward && past > 0.0 {
-        config.step * (-past / config.band_softness).exp()
+        config.step * (-config.band_firmness * past / config.band).exp()
     } else {
         config.step
     };
@@ -385,13 +388,21 @@ mod deal_should {
         near(step_diff(-0.2, false, &config), -0.21);
         // Past the band an outward step shrinks, and an inward one is whole.
         let past = step_diff(-0.7, false, &config);
-        assert!(past < -0.7 && past > -0.7 - 0.01 * 0.2);
+        near(past, -0.7 - 0.01 * (-10.0f64 * 0.2 / 0.5).exp());
+        // A firmness of 0 is no shrink, and a higher one shrinks more.
+        let mut soft = config.clone();
+        soft.band_firmness = 0.0;
+        near(step_diff(-0.7, false, &soft), -0.71);
+        let mut firm = config.clone();
+        firm.band_firmness = 20.0;
+        assert!(step_diff(-0.7, false, &firm) > past);
         near(step_diff(-0.7, true, &config), -0.69);
         let mut diff = 0.0;
         for _ in 0..5000 {
             diff = step_diff(diff, true, &config);
         }
-        assert!(diff > 0.5 && diff < 1.5, "{diff}");
+        // Never a hard stop, but 5,000 steps get only a third past the band.
+        assert!(diff > 0.5 && diff < 0.9, "{diff}");
     }
 
     #[test]

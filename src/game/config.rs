@@ -1325,9 +1325,12 @@ pub const DEAL_BID_DRIFT: f64 = 0.005;
 /// Default for `deal.band`: the differential past which a step outward shrinks.
 pub const DEAL_BAND: f64 = 0.50;
 
-/// Default for `deal.band_softness`: how far past the band a step outward
-/// shrinks by a factor of e.
-pub const DEAL_BAND_SOFTNESS: f64 = 0.10;
+/// Default for `deal.band_firmness`: a step outward shrinks by
+/// `exp(-firmness * excess / band)`, `excess` being how far past the band
+/// the differential is. At 10 a step a tenth of a band past is 0.14 of a
+/// step, and one a full band past is 0.00005. The old softness of 0.10 was
+/// a firmness of 5.
+pub const DEAL_BAND_FIRMNESS: f64 = 10.0;
 
 /// Default for `deal.pull_rate`: share of the gap to the day's effective
 /// trade price added to a price move.
@@ -1396,10 +1399,12 @@ pub struct DealConfig {
     /// Differential past which a step that moves it farther from 0
     /// shrinks. Must be above 0. The default is [`DEAL_BAND`].
     pub band: f64,
-    /// How far past `band` a step outward shrinks by a factor of e. Must be
-    /// above 0. A step back toward 0 is never shrunk. The default is
-    /// [`DEAL_BAND_SOFTNESS`].
-    pub band_softness: f64,
+    /// How fast a step outward shrinks past `band`: by
+    /// `exp(-band_firmness * excess / band)`, `excess` being how far past
+    /// the band the differential is. Must be `>= 0`. The shrink is never
+    /// a hard stop, and a step back toward 0 is never shrunk. The default
+    /// is [`DEAL_BAND_FIRMNESS`].
+    pub band_firmness: f64,
     /// Share of the gap from the price to the day's effective trade price
     /// added to the price move. Must be `>= 0`. The default is
     /// [`DEAL_PULL_RATE`].
@@ -1426,7 +1431,7 @@ impl Default for DealConfig {
             step: DEAL_STEP,
             bid_drift: DEAL_BID_DRIFT,
             band: DEAL_BAND,
-            band_softness: DEAL_BAND_SOFTNESS,
+            band_firmness: DEAL_BAND_FIRMNESS,
             pull_rate: DEAL_PULL_RATE,
             pull_cap: DEAL_PULL_CAP,
         }
@@ -1438,9 +1443,9 @@ impl DealConfig {
     ///
     /// Appends a problem when `bid_start_max`, `ask_start_max`,
     /// `wealth_bonus_rate`, `wealth_bonus_max`, `pick_price_slope`, `step`,
-    /// `bid_drift`, `pull_rate` or `pull_cap` is not finite or is below 0,
-    /// when `pick_price_floor` is not above 0 or is over 1, or when `band`
-    /// or `band_softness` is not above 0.
+    /// `bid_drift`, `band_firmness`, `pull_rate` or `pull_cap` is not finite
+    /// or is below 0, when `pick_price_floor` is not above 0 or is over 1,
+    /// or when `band` is not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);
@@ -1454,7 +1459,7 @@ impl DealConfig {
         at_least(problems, "deal.step", self.step, 0.0);
         at_least(problems, "deal.bid_drift", self.bid_drift, 0.0);
         above(problems, "deal.band", self.band, 0.0);
-        above(problems, "deal.band_softness", self.band_softness, 0.0);
+        at_least(problems, "deal.band_firmness", self.band_firmness, 0.0);
         at_least(problems, "deal.pull_rate", self.pull_rate, 0.0);
         at_least(problems, "deal.pull_cap", self.pull_cap, 0.0);
     }
@@ -2456,8 +2461,9 @@ mod config_should {
         cfg.deal.pick_price_floor = 0.0;
         cfg.deal.band = 0.0;
         cfg.deal.pull_cap = f64::NAN;
+        cfg.deal.band_firmness = -1.0;
         let msg = message(cfg);
-        for key in ["deal.step", "deal.pick_price_floor", "deal.band", "deal.pull_cap"] {
+        for key in ["deal.step", "deal.pick_price_floor", "deal.band", "deal.pull_cap", "deal.band_firmness"] {
             assert!(msg.contains(key), "{msg}");
         }
         let mut cfg = GameConfig::default();

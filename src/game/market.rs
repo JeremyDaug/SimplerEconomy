@@ -1566,6 +1566,15 @@ impl Market {
     /// time when it has none. A value this pass writes is at least
     /// [`MIN_PRICE`]. Every value is read before any is written, so one
     /// good's new value does not feed the next.
+    ///
+    /// With `deal.enabled`, a good with a stored value is then pulled, see
+    /// [`crate::game::deal::pull`], toward its effective price. On a day that
+    /// traded that is the volume-weighted trade price, and the pull adds to
+    /// the move above. On a day with no trade it is the middle of the mean
+    /// bid of affordable unmet buyers, see [`DealGood::stand_in_bid`], and
+    /// the lowest ask standing, or the market price when none stands, and
+    /// the larger of the core move and the pull moves the price, never
+    /// both. With no such bid the pull is 0.
     fn move_prices(&mut self, factuals: &Factuals) {
         let gain = factuals.config.market.price_gain;
         let cap = factuals.config.market.price_cap;
@@ -1577,6 +1586,12 @@ impl Market {
         let deal_on = factuals.config.deal.enabled;
         let (pull_rate, pull_cap) = (factuals.config.deal.pull_rate, factuals.config.deal.pull_cap);
         let mut moves: Vec<(usize, f64, f64, bool)> = Vec::new();
+        // The lowest ask standing for each good this morning.
+        let mut lowest_ask: HashMap<usize, f64> = HashMap::new();
+        for (&(_, good), &ask) in &self.deal_asks {
+            let row = lowest_ask.entry(good).or_insert(ask);
+            *row = row.min(ask);
+        }
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let step = factuals.config.market.cap_lift_step;
@@ -1634,10 +1649,25 @@ impl Market {
                 let amv = if deal_on && !opening && morning > 0.0 {
                     let traded = (row.volume > 0.0 && row.deal.traded_value > 0.0)
                         .then(|| row.deal.traded_value / row.volume);
-                    let eff = traded.or(row.deal.stand_in_bid);
+                    // With no trade, the price a buyer would pay and the
+                    // lowest ask standing, or the market price when none
+                    // stands, meet in the middle.
+                    let stand_in = row.deal.stand_in_bid.map(|bid| {
+                        let ask = lowest_ask.get(&good).copied().unwrap_or(morning);
+                        (bid + ask) / 2.0
+                    });
+                    let eff = traded.or(stand_in);
                     let pulled = eff.map_or(0.0, |eff| deal::pull(morning, eff, pull_rate, pull_cap));
                     moves.push((good, (amv - morning) / morning, pulled / morning, traded.is_none() && eff.is_some()));
-                    amv + pulled
+                    if traded.is_some() {
+                        amv + pulled
+                    } else if pulled.abs() > (amv - morning).abs() {
+                        // No trade: the larger of the core move and the
+                        // pull moves the price, never both.
+                        morning + pulled
+                    } else {
+                        amv
+                    }
                 } else {
                     amv
                 };
@@ -2997,18 +3027,29 @@ mod move_prices_should {
     }
 
     #[test]
-    fn pull_toward_the_stand_in_bid_when_nothing_traded() {
+    fn pull_toward_the_middle_of_the_stand_in_bid_and_the_lowest_ask() {
         // Nothing traded or was asked for, so the core holds. Affordable
-        // unmet buyers bid 1.10, which pulls 0.4 of the way: 1.04.
+        // unmet buyers bid 1.10 and no ask stands, so the market price 1.00
+        // stands in for it: 1.05, a pull of 0.4 of the 5%, which is 1.02.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         let mut row = super::MarketGood::new();
         row.deal.stand_in_bid = Some(1.1);
         market.goods.insert(5, row);
         market.move_prices(&dealing());
-        near(market.stored_amv(5).unwrap(), 1.04);
+        near(market.stored_amv(5).unwrap(), 1.02);
         assert!(market.goods[&5].deal.stand_in_used);
         assert_eq!(market.deal_stats.stand_in_goods, 1);
+        // The lowest standing ask, 0.80 of two, makes it 0.95: the price falls.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood::new();
+        row.deal.stand_in_bid = Some(1.1);
+        market.goods.insert(5, row);
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(1), 5), 0.8);
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), 5), 1.3);
+        market.move_prices(&dealing());
+        near(market.stored_amv(5).unwrap(), 0.98);
         // With no stand-in the pull is 0.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
@@ -3016,6 +3057,43 @@ mod move_prices_should {
         market.move_prices(&dealing());
         near(market.stored_amv(5).unwrap(), 1.0);
         assert_eq!(market.deal_stats.stand_in_goods, 0);
+    }
+
+    #[test]
+    fn apply_the_larger_of_the_core_and_the_pull_when_nothing_traded() {
+        // Short with no trade: the core rises. A stand-in of 1.5 against
+        // the market price 1.0 pulls 10%, at the cap. Only the larger of
+        // the two moves the price.
+        let short = || {
+            let mut market = Market::new(1);
+            market.set_amv(5, 1.0);
+            let mut row = super::MarketGood { sought: 10.0, offered: 5.0, ..super::MarketGood::new() };
+            row.deal.stand_in_bid = Some(1.5);
+            market.goods.insert(5, row);
+            market
+        };
+        let mut core_only = short();
+        core_only.goods.get_mut(&5).unwrap().deal.stand_in_bid = None;
+        core_only.move_prices(&dealing());
+        let core = core_only.stored_amv(5).unwrap();
+        assert!(core > 1.0);
+        let mut both = short();
+        both.move_prices(&dealing());
+        let price = both.stored_amv(5).unwrap();
+        near(price, core.max(1.1));
+        assert!(price < core + 0.1 - 1e-6, "{price} stacked on {core}");
+        // A day that traded still stacks the pull on the core.
+        let mut traded = Market::new(1);
+        traded.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        row.deal.traded_value = 12.0;
+        traded.goods.insert(5, row);
+        traded.move_prices(&dealing());
+        let mut plain = Market::new(1);
+        plain.set_amv(5, 1.0);
+        plain.goods.insert(5, super::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() });
+        plain.move_prices(&flat());
+        near(traded.stored_amv(5).unwrap(), plain.stored_amv(5).unwrap() + 0.08);
     }
 
     #[test]
@@ -3727,7 +3805,7 @@ mod settle_deals_should {
     #[test]
     fn step_past_the_band_more_slowly() {
         // At 0.6, a tenth past the band of 0.5, an outward step shrinks by
-        // e^-1; an inward step does not.
+        // e^-2 at a firmness of 10; an inward step does not.
         let factuals = dealing();
         let market = Market::new(1);
         let mut pops = vec![Pop::new(1), Pop::new(2)];
@@ -3737,7 +3815,7 @@ mod settle_deals_should {
         day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { raise: true, filled: false });
         day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome { raise: false, filled: true });
         market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
-        near(pops[0].deal.bid[&BREAD], 0.6 + 0.01 * (-1.0f64).exp());
+        near(pops[0].deal.bid[&BREAD], 0.6 + 0.01 * (-2.0f64).exp());
         near(pops[1].deal.bid[&BREAD], 0.595);
     }
 }

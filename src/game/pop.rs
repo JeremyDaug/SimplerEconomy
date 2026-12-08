@@ -3932,10 +3932,9 @@ fn take_firm_meetings(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Firm(firm.id);
-        let (seller, room, price) = match pick_deal(ctx, good, buyer, step, prefer, terms) {
+        let (seller, room, price) = match pick_deal(ctx, &*firm, None, good, buyer, step, prefer, terms) {
             Pick::Meet { seller, room, price } => (seller, room, price),
-            Pick::Empty => return Take { units: got, walk: Walk::Done },
-            Pick::PricedOut => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
+            Pick::Empty | Pick::PricedOut => return Take { units: got, walk: Walk::Done },
         };
         let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
         let limit = (want - got).min(room);
@@ -5065,10 +5064,9 @@ fn take_pop_meetings(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Pop(pops[buyer_at].id);
-        let (seller, room, price) = match pick_deal(ctx, good, buyer, step, None, terms) {
+        let (seller, room, price) = match pick_deal(ctx, &pops[buyer_at], below, good, buyer, step, None, terms) {
             Pick::Meet { seller, room, price } => (seller, room, price),
-            Pick::Empty => return Take { units: got, walk: Walk::Done },
-            Pick::PricedOut => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
+            Pick::Empty | Pick::PricedOut => return Take { units: got, walk: Walk::Done },
         };
         let quote = Quote { stock: &pops[buyer_at], market, factuals, good, price, step, below };
         let limit = (want - got).min(room);
@@ -5242,12 +5240,18 @@ fn firm_terms(firm: &mut Firm, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> 
 /// ask in [`Market::deal_asks`] and the units it still offers, and the
 /// next goes to the lowest ask. A seller whose ask is over the bid is a
 /// miss: it is not met again, and the next meeting is tried. A bid at
-/// least the ask meets at [`crate::game::deal::meet_price`]. A miss on the
-/// lowest ask, or a refusal from every seller, is priced out. The buyer's
+/// least the ask meets at [`crate::game::deal::meet_price`], when the
+/// buyer's purse, `stock` less `below`, pays it for one `step`. A miss on
+/// the lowest ask, or a refusal from every seller, is priced out, which
+/// the walk treats as it treats a good with no seller: the want stays
+/// unmet and shopping goes on to the next good. A buyer whose purse
+/// cannot pay one `step` at the market price is given a meeting at the
+/// market price, so the purse stop is the one it always was. The buyer's
 /// own offer and an offer under one `step` are left out. Each meeting and
 /// miss is counted on the book. Returns the pick.
 fn pick_deal(
-    ctx: &mut ShopCtx<'_>, good: usize, buyer: Actor, step: f64, prefer: Option<Actor>, terms: &mut Option<Terms>,
+    ctx: &mut ShopCtx<'_>, stock: &dyn Stock, below: Option<f64>, good: usize, buyer: Actor, step: f64,
+    prefer: Option<Actor>, terms: &mut Option<Terms>,
 ) -> Pick {
     let price = ctx.market.price(good);
     let Some(terms) = terms.as_mut().filter(|_| prefer.is_none()) else {
@@ -5288,6 +5292,14 @@ fn pick_deal(
             ctx.book.deal.priced_out_takes += 1;
             return Pick::PricedOut;
         }
+        // A buyer that cannot pay one step at the market price meets at the
+        // market price, so the meeting halts on its purse as it always did.
+        // The bids and asks never move that stop.
+        let purse = purse_value(stock, ctx.market, ctx.factuals, good, below);
+        if units_affordable(purse, price, step) + 1e-12 < step {
+            let (seller, room, _) = choices[0];
+            return Pick::Meet { seller, room, price };
+        }
         let at = terms.strikes.min(config.random_tries);
         let chosen = if terms.strikes < config.random_tries {
             let weights: Vec<f64> = choices
@@ -5318,10 +5330,12 @@ fn pick_deal(
             best
         };
         let (seller, room, ask) = choices[chosen];
-        let meets = terms.bid + 1e-12 >= ask;
+        let meet = crate::game::deal::meet_price(terms.bid, ask, tick);
+        // A trade also needs a purse that pays the meet price for a step.
+        let meets = terms.bid + 1e-12 >= ask && units_affordable(purse, meet, step) + 1e-12 >= step;
         ctx.book.deal.note_try(at as usize, !meets);
         if meets {
-            return Pick::Meet { seller, room, price: crate::game::deal::meet_price(terms.bid, ask, tick) };
+            return Pick::Meet { seller, room, price: meet };
         }
         terms.rejected.push(seller);
         ctx.book.deal.refused.insert((seller, good));
@@ -10967,14 +10981,16 @@ mod buy_should {
         assert_eq!(book.deal.tries, vec![2]);
         assert_eq!(book.deal.misses, vec![1]);
         assert_eq!(book.deal.priced_out_takes, 1);
-        assert!(matches!(pops[0].shop_stop, ShopStop::Purse { good: BREAD }));
+        // Priced out is an unmet want, not a purse stop.
+        assert!(!matches!(pops[0].shop_stop, ShopStop::Purse { .. }));
     }
 
     #[test]
     fn price_out_a_buyer_only_after_its_last_try_and_record_its_bid() {
         // Three sellers all ask 2 against a bid of 1. Two random misses and a
-        // miss on the lowest ask price the buyer out. That stops its walk,
-        // is a stand-in bid, since the purse could pay the bid, and raises it.
+        // miss on the lowest ask price the buyer out. That is a stand-in bid,
+        // since the purse could pay the bid, and raises it. It is no purse
+        // stop. The want stays sought and unmet, as with no seller at all.
         let factuals = dealing(2);
         let mut market = market();
         for id in [2, 3, 4] {
@@ -10993,15 +11009,85 @@ mod buy_should {
         }
         let book = shop_book(&mut pops, &market, &factuals, &mut offers);
         assert!(book.volume.get(&BREAD).is_none());
-        assert_eq!(book.deal.tries, vec![1, 1, 1]);
-        assert_eq!(book.deal.misses, vec![1, 1, 1]);
-        assert!(matches!(pops[0].shop_stop, ShopStop::Purse { good: BREAD }));
+        // Every take of bread tries each of the three, and all miss.
+        let takes = book.deal.priced_out_takes;
+        assert!(takes >= 1);
+        assert_eq!(book.deal.tries, vec![takes, takes, takes]);
+        assert_eq!(book.deal.misses, vec![takes, takes, takes]);
+        assert!(!matches!(pops[0].shop_stop, ShopStop::Purse { .. }));
         let (_, bids, count) = book.deal.priced_out[&BREAD];
         near(bids / count as f64, 1.0);
-        near(book.deal.stand_in[&BREAD].0, 1.0);
+        near(book.deal.stand_in[&BREAD].0 / book.deal.stand_in[&BREAD].1 as f64, 1.0);
         assert!(book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)].raise);
         // The sought ledger is what the purse pays at the market price, as before.
         near(book.sought[&BREAD], 5.0);
+    }
+
+    #[test]
+    fn go_on_to_the_next_good_after_a_priced_out_one() {
+        // Bread asks 2 against a bid of 1, so the buyer is priced out of it.
+        // Beer asks 1 and is on the same list, so the buyer buys it.
+        let factuals = dealing(2);
+        let mut market = market();
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 2.0);
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(3), BEER), 1.0);
+        let mut buyer = with_grain(1, 10.0);
+        buyer.deal.bid.insert(BREAD, 0.0);
+        buyer.deal.bid.insert(BEER, 0.0);
+        buyer.desires[0].push(desire(2.0, vec![(BREAD, 1.0)]));
+        buyer.desires[0].push(desire(2.0, vec![(BEER, 1.0)]));
+        let mut baker = Pop::new(2);
+        baker.property.insert(BREAD, PopPRow::new(5.0));
+        let mut brewer = Pop::new(3);
+        brewer.property.insert(BEER, PopPRow::new(5.0));
+        let mut pops = [buyer, baker, brewer];
+        let mut offers = vec![offer(2, BREAD, 5.0), offer(3, BEER, 5.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], BREAD), 0.0);
+        assert!(qty(&pops[0], BEER) >= 2.0);
+        assert!(book.deal.priced_out_takes >= 1);
+        assert!(book.sought[&BREAD] > 0.0);
+        assert!(!matches!(pops[0].shop_stop, ShopStop::Purse { .. }));
+    }
+
+    #[test]
+    fn still_stop_at_a_good_the_purse_cannot_pay_at_the_market_price() {
+        // Half a coin cannot pay one loaf at the market price 1, whatever
+        // the ask. The buyer stops on its purse and trades nothing.
+        let factuals = dealing(2);
+        let mut market = market();
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 0.4);
+        let mut buyer = with_grain(1, 0.5);
+        buyer.deal.bid.insert(BREAD, 0.10);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        assert!(book.volume.get(&BREAD).is_none());
+        assert!(book.deal.priced_out.is_empty());
+    }
+
+    #[test]
+    fn miss_a_meeting_the_purse_pays_at_market_but_not_at_the_meet_price() {
+        // The bid 1.20 covers the ask 1.16 and meets at 1.18. A purse of 1.1
+        // pays the market price 1, but not 1.18, so the meeting is a miss,
+        // not a purse stop.
+        let factuals = dealing(2);
+        let mut market = market();
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 1.16);
+        let mut buyer = with_grain(1, 1.1);
+        buyer.deal.bid.insert(BREAD, 0.20);
+        buyer.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        assert!(book.volume.get(&BREAD).is_none());
+        assert!(book.deal.priced_out_takes >= 1);
+        assert!(!matches!(pops[0].shop_stop, ShopStop::Purse { .. }));
     }
 
     #[test]

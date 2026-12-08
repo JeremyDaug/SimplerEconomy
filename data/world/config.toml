@@ -110,6 +110,6 @@ enabled = true
 # step = 0.01
 # bid_drift = 0.005
 # band = 0.50
-# band_softness = 0.10
+# band_firmness = 10.0
 # pull_rate = 0.4
 # pull_cap = 0.10
