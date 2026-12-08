@@ -676,10 +676,7 @@ impl Market {
     /// `found_hold_days`, and the day counts down by one, so the capital is
     /// released evenly over the hold. It pays
     /// `dividend_excess_share` of the rest as a further dividend, each
-    /// holder its fraction, whatever its margin, but no more in a day than
-    /// `dividend_profit_days` of [`Firm::profit_surplus`]: the coin a firm
-    /// holds is paid out only as fast as it earns, so a firm whose sales
-    /// have stopped keeps what it has to buy inputs when they return. Tender is spent least durable first, in
+    /// holder its fraction, whatever its margin. Tender is spent least durable first, in
     /// [`CURRENCY_STEP`] units, and only up to the units on hand. Each
     /// firm's budget is cleared, then the wage and dividend that left are
     /// stored on it.
@@ -696,7 +693,6 @@ impl Market {
         let profit_share = factuals.config.firm.owner_profit_share;
         let buffer_days = factuals.config.firm.dividend_buffer_days;
         let excess_share = factuals.config.firm.dividend_excess_share;
-        let profit_days = factuals.config.firm.dividend_profit_days;
         let cost_days = factuals.config.firm.dividend_cost_days as usize;
         let min_line = factuals.config.firm.found_target;
         let hold_days = factuals.config.firm.found_hold_days;
@@ -799,10 +795,7 @@ impl Market {
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
             let reserve = (buffer_days * buffer_cost).max(input_reserve);
             firms[firm_at].reserve_target = reserve + held;
-            // The excess goes out only as fast as the firm's smoothed profit
-            // earns it, so a stop in sales does not drain the coin it holds.
-            let earned = profit_days * firms[firm_at].profit_surplus();
-            let excess = ((purse - held - reserve).max(0.0) * excess_share).min(earned);
+            let excess = (purse - held - reserve).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }
@@ -3223,8 +3216,6 @@ mod pay_should {
     fn stocked(coins: f64, tools: f64, sold: f64, inputs: f64, wage: f64) -> Firm {
         let mut firm = Firm::new(1, "agri".into());
         firm.starting_capital = Some(0.0);
-        // Earning well, so the profit cap on the excess dividend is out of the way.
-        firm.profit_avg = Some(1000.0);
         if coins > 0.0 {
             firm.property
                 .insert(COIN, FirmPRow::new().with_quantity(coins));
@@ -3591,39 +3582,6 @@ mod pay_should {
         firms[0].margins = vec![-40.0];
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(firms[0].budget.dividend, 30.0);
-    }
-
-    #[test]
-    fn pay_the_excess_no_faster_than_the_firm_earns_it() {
-        // 100 coin above a buffer of 40 would pay half of 60, 30. A smoothed
-        // profit of 4 a day caps it at 4, a profit of 0 pays nothing, and so
-        // does a firm that has no profit written yet. Two days of it pay 8.
-        let mut market = priced();
-        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
-        let mut factuals = Factuals::new();
-        factuals.config.firm.owner_wage_basic_days = 0.0;
-        factuals.config.firm.owner_profit_share = 0.0;
-        let mut pops = [owner(30, GRAIN, 3.0)];
-        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
-        firms[0].profit_avg = Some(4.0);
-        market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.dividend, 4.0);
-        factuals.config.firm.dividend_profit_days = 2.0;
-        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
-        firms[0].profit_avg = Some(4.0);
-        market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.dividend, 8.0);
-        for avg in [Some(0.0), Some(-3.0), None] {
-            let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
-            firms[0].profit_avg = avg;
-            market.pay_owners(&factuals, &mut pops, &mut firms);
-            near(firms[0].budget.dividend, 0.0);
-        }
-        // A cap of 0 days pays no excess at all.
-        factuals.config.firm.dividend_profit_days = 0.0;
-        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
-        market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.dividend, 0.0);
     }
 
     #[test]

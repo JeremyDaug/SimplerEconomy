@@ -315,9 +315,6 @@ pub const DIVIDEND_BUFFER_DAYS: f64 = 20.0;
 /// Share of a firm's coin above its buffer paid to its owners as a dividend each day.
 pub const DIVIDEND_EXCESS_SHARE: f64 = 0.5;
 
-/// Days of a firm's smoothed daily profit that its excess dividend may pay out in one day.
-pub const DIVIDEND_PROFIT_DAYS: f64 = 1.0;
-
 /// Days of running cost a firm averages to size its dividend buffer.
 pub const DIVIDEND_COST_DAYS: u32 = 30;
 
@@ -1295,15 +1292,6 @@ pub struct FirmConfig {
     ///
     /// The default is [`DIVIDEND_EXCESS_SHARE`].
     pub dividend_excess_share: f64,
-    /// Days of the firm's smoothed daily profit, see
-    /// `Firm::profit_surplus`, that the excess dividend may pay out in one
-    /// day. The excess is the lesser of `dividend_excess_share` of the coin
-    /// above the buffer and this many days of that profit, so a firm that
-    /// is not earning, or whose sales have stopped, pays nothing out of the
-    /// coin it holds. Must be `>= 0`. 0 pays no excess.
-    ///
-    /// The default is [`DIVIDEND_PROFIT_DAYS`].
-    pub dividend_profit_days: f64,
     /// Days of input cost and owner wage a firm averages for its running
     /// cost. 0 pays no excess.
     ///
@@ -1557,8 +1545,7 @@ impl Default for FirmConfig {
     ///
     /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_WAGE_MARGIN_DAYS`] is 30,
     /// [`OWNER_PROFIT_SHARE`] is 0.10, [`DIVIDEND_BUFFER_DAYS`] is 20,
-    /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_PROFIT_DAYS`] is 1,
-    /// [`DIVIDEND_COST_DAYS`] is 30,
+    /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_STOCK_KEEP_SHARE`] is 0.9, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 0.05,
     /// [`FIRM_FOUND_TARGET`] is 1, [`FIRM_STOCK_BUFFER_DAYS`] is 4, [`FIRM_BATCH_DAYS`] is 4,
@@ -1584,7 +1571,6 @@ impl Default for FirmConfig {
             owner_profit_share: OWNER_PROFIT_SHARE,
             dividend_buffer_days: DIVIDEND_BUFFER_DAYS,
             dividend_excess_share: DIVIDEND_EXCESS_SHARE,
-            dividend_profit_days: DIVIDEND_PROFIT_DAYS,
             dividend_cost_days: DIVIDEND_COST_DAYS,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
             stock_keep_share: FIRM_STOCK_KEEP_SHARE,
@@ -1631,8 +1617,8 @@ impl FirmConfig {
     /// # Validate
     ///
     /// Appends a problem when `owner_wage_basic_days` or
-    /// `dividend_buffer_days` or `dividend_profit_days` is not finite or is
-    /// below 0, when `owner_profit_share`, `dividend_excess_share` or `stock_offer_share`
+    /// `dividend_buffer_days` is not finite or is below 0, when
+    /// `owner_profit_share`, `dividend_excess_share` or `stock_offer_share`
     /// or `growth_sell_share` is outside 0 to 1, when `stock_keep_share`
     /// is not above 0 or is above 1,
     /// when `demand_window_days`, `unsold_stock_days` or
@@ -1659,7 +1645,6 @@ impl FirmConfig {
         );
         unit_share(problems, "firm.owner_profit_share", self.owner_profit_share);
         at_least(problems, "firm.dividend_buffer_days", self.dividend_buffer_days, 0.0);
-        at_least(problems, "firm.dividend_profit_days", self.dividend_profit_days, 0.0);
         unit_share(problems, "firm.dividend_excess_share", self.dividend_excess_share);
         unit_share(problems, "firm.stock_offer_share", self.stock_offer_share);
         unit_share(problems, "firm.stock_keep_share", self.stock_keep_share);
@@ -1941,11 +1926,6 @@ mod config_should {
         cfg.firm.dividend_buffer_days = -1.0;
         let msg = message(cfg);
         assert!(msg.contains("firm.dividend_buffer_days"), "{msg}");
-
-        let mut cfg = GameConfig::default();
-        cfg.firm.dividend_profit_days = -1.0;
-        let msg = message(cfg);
-        assert!(msg.contains("firm.dividend_profit_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.firm.dividend_excess_share = 1.5;
