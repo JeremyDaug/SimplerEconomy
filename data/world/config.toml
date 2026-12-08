@@ -55,6 +55,8 @@
 # soft_fall_share = 0.5
 # price_stab_weight = 1.0
 # price_tick = 0.0001
+# steady_flow_days = 30.0
+# wear_flow_headroom = 0.5
 
 # [labor]
 # time_per_labor = 16.0

@@ -1063,8 +1063,9 @@ impl PlayState {
     /// whose good has demand and whose cost fits the spare coin are drawn
     /// from by weight. A good has demand when the units a day the firm's own
     /// lines spend of it, plus what buyers sought past what was offered or
-    /// sold, reach `firm.line_demand_share` of one starting run's output and
-    /// are above 0. The one drawn is added as a line at
+    /// sold held to the good's
+    /// [`crate::game::market::MarketGood::steady_room`], reach
+    /// `firm.line_demand_share` of one starting run's output and are above 0. The one drawn is added as a line at
     /// `firm.found_target` runs, the size a new firm starts at, and may
     /// shrink from there to `firm.min_line_target`. The pick is logged on
     /// [`Firm::line_log`]. The firm keeps its owners and no pop is split
@@ -1763,8 +1764,10 @@ pub(crate) fn line_candidates_worked(
         let (profit, roi) = profit_weight(margin, spend);
         let relation_factor = ties.map_or(1.0, |ties| ties.factor(factuals));
         let cost = founding_cost(process, target, market, factuals, wage, config.found_viable_days);
+        // Market demand is held to the steady room, so a burst of buyers
+        // refilling their stock does not add a line lasting demand cannot use.
         let demand_market = market.goods.get(&output.good).map_or(0.0, |row| {
-            row.unmet.max(row.sought - row.offered).max(0.0)
+            row.unmet.max(row.sought - row.offered).max(0.0).min(row.steady_room(&factuals.config.market))
         });
         let demand_own = own_use.get(&output.good).copied().unwrap_or(0.0);
         // A good the firm's lines spend and the firm struggles to buy.
@@ -2019,7 +2022,10 @@ fn line_margin(
 /// The revenue and the spend a day of a line running `process` at `target`
 /// runs, behind [`line_margin`].
 ///
-/// Revenue is the output sold, as in [`line_margin`]. Spend is `target`
+/// Revenue is the output sold, as in [`line_margin`]. The market's unmet
+/// demand counted is held to the good's
+/// [`crate::game::market::MarketGood::steady_room`], so a founder or a new
+/// line sizes its sales to lasting demand. Spend is `target`
 /// times the cost of the required inputs a run spends, the wear on the
 /// capital the runs keep, and `wage`. Returns `(revenue, spend)`.
 fn line_terms(
@@ -2032,7 +2038,10 @@ fn line_terms(
         .iter()
         .filter(|row| row.good != TIME)
         .map(|row| {
-            let unmet = market.goods.get(&row.good).map_or(0.0, |good| good.unmet)
+            let unmet = market
+                .goods
+                .get(&row.good)
+                .map_or(0.0, |good| good.unmet.min(good.steady_room(&factuals.config.market)))
                 + own_use.get(&row.good).copied().unwrap_or(0.0);
             (target * row.amount).min(unmet) * market.price(row.good)
         })
@@ -2798,6 +2807,27 @@ mod coin_ledger_should {
                 assert!(state.market.stored_amv(LAND).is_none());
             }
         }
+    }
+
+    #[test]
+    fn size_a_founders_sales_to_the_steady_room() {
+        // The oven makes 20 bread a run and 20 went unbought, but lasting
+        // demand is 5 a day. The founder counts 5 bread sold, not 20.
+        const OVEN: usize = 5;
+        const WHEAT: usize = 9;
+        let mut state = closed_market();
+        let mut oven = Process::new(OVEN, "oven", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(ProcessInput::new(WHEAT, 10.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 20.0, false));
+        oven.process_tags.push(ProcessTag::Industrial);
+        let row = MarketGood { unmet: 20.0, sought: 20.0, ..MarketGood::new() };
+        state.market.goods.insert(BREAD, row.clone());
+        let whole = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
+        state.market.goods.insert(BREAD, MarketGood { steady_flow: Some(5.0), ..row });
+        let held = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
+        let price = state.market.price(BREAD);
+        assert!((whole - held - 15.0 * price).abs() < 1e-9, "{whole} {held} {price}");
     }
 
     #[test]

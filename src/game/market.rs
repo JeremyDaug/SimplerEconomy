@@ -14,6 +14,7 @@ use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
 };
 use crate::game::factuals::Factuals;
+use crate::game::desire::DesireTargetType;
 
 /// # Posted Offers
 ///
@@ -259,6 +260,20 @@ pub struct MarketGood {
     /// Live firms on this market with a line whose first output is this
     /// good. [`crate::playstate::PlayState`] counts it before the firms plan.
     pub makers: u32,
+    /// Smoothed units a day that traded plus the units sought past what
+    /// traded. `None` until the first market day writes it.
+    ///
+    /// [`Market::step_steady_flow`] moves it one part in
+    /// `market.steady_flow_days` toward the day's value, and the first day
+    /// sets it. A burst of buyers refilling their stock moves it only a
+    /// little, so the capacity firms build follows lasting demand.
+    pub steady_flow: Option<f64>,
+    /// Units of this good the listed pops held at the last record keeping.
+    pub pop_held: f64,
+    /// Share of a held unit pops lose to wear a day, when some listed pop
+    /// keeps this good as a "use" good and its decay rate is above 0 and
+    /// under 1. 0 for every other good. [`Market::record_keeping`] writes it.
+    pub wear_rate: f64,
     /// Smoothed fractional price change a day.
     ///
     /// [`Market::move_prices`] steps it one part in
@@ -941,6 +956,7 @@ impl Market {
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Write the offers, the bids, and the completed exchanges.
         self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
+        self.step_steady_flow(factuals.config.market.steady_flow_days);
         for (good, row) in self.goods.iter_mut() {
             row.soft_offered = soft_offered.get(good).copied().unwrap_or(0.0).min(row.offered);
         }
@@ -1232,6 +1248,28 @@ impl Market {
         }
     }
 
+    /// # Step Steady Flow
+    ///
+    /// Moves each good's [`MarketGood::steady_flow`] toward today's flow.
+    ///
+    /// Today's flow is the units that traded plus the units sought past
+    /// them. The first day sets it, and each later day moves it one part in
+    /// `window`. A good with nothing sought or traded and no flow yet is
+    /// left unwritten. A `window` of 0 leaves every flow as it is.
+    fn step_steady_flow(&mut self, window: f64) {
+        if window <= 0.0 {
+            return;
+        }
+        for row in self.goods.values_mut() {
+            let today = row.volume + (row.sought - row.volume).max(0.0);
+            row.steady_flow = match row.steady_flow {
+                Some(flow) => Some(flow + (today - flow) / window.max(1.0)),
+                None if today > 0.0 => Some(today),
+                None => None,
+            };
+        }
+    }
+
     /// # Record Keeping
     ///
     /// Rolls member output, consumption, and rot into this market's goods.
@@ -1261,6 +1299,8 @@ impl Market {
             row.decayed = 0.0;
             row.subsisted = 0.0;
             row.eaten = 0.0;
+            row.pop_held = 0.0;
+            row.wear_rate = 0.0;
         }
         let mut pop_ids: Vec<usize> = self.pops.iter().copied().collect();
         pop_ids.sort_unstable();
@@ -1287,6 +1327,17 @@ impl Market {
                 market_row.pop_decayed += row.lost;
                 market_row.subsisted += row.subsisted;
                 market_row.eaten += row.consumed;
+                market_row.pop_held += row.quantity;
+            }
+            // A good the pop keeps for use, and that wears, sets its rate.
+            for target in pop.desires.iter().flatten().flat_map(|desire| desire.target.iter()) {
+                if !matches!(target.desire_type, DesireTargetType::Use) {
+                    continue;
+                }
+                let rate = factuals.goods.get(&target.good).map_or(0.0, |good| good.decay_rate);
+                if rate > 0.0 && rate < 1.0 {
+                    self.goods.entry(target.good).or_default().wear_rate = rate;
+                }
             }
         }
         for id in firm_ids {
@@ -1945,6 +1996,9 @@ impl Default for MarketGood {
             cap_lift: 0.0,
             unmet: 0.0,
             makers: 0,
+            steady_flow: None,
+            pop_held: 0.0,
+            wear_rate: 0.0,
             price_trend: 0.0,
             recent_price: 0.0,
             soft_offered: 0.0,
@@ -1958,6 +2012,46 @@ impl MarketGood {
     /// Same value as [`Self::default`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// # Steady Demand
+    ///
+    /// The units a day of this good that buyers want lastingly.
+    ///
+    /// This is [`Self::steady_flow`], unbounded while it has not been
+    /// written. A good with a
+    /// [`Self::wear_rate`] above 0 is also held to one plus
+    /// `market.wear_flow_headroom` times that rate times what pops hold plus
+    /// what pops sought today, [`Self::pop_held`] and [`Self::pop_sought`]:
+    /// the units a day that keep the holdings pops want whole as they wear.
+    /// What they sought is counted beside what they hold, so a stock run
+    /// down while the good was missing does not shrink the rate that would
+    /// keep it full. `config` supplies the headroom. Returns that.
+    pub fn steady_demand(&self, config: &MarketConfig) -> f64 {
+        let flow = self.steady_flow.unwrap_or(f64::INFINITY);
+        if self.wear_rate > 0.0 {
+            let wear = (1.0 + config.wear_flow_headroom) * self.wear_rate * (self.pop_held + self.pop_sought);
+            flow.min(wear)
+        } else {
+            flow
+        }
+    }
+
+    /// # Steady Room
+    ///
+    /// Units a day of lasting demand that today's trade leaves unserved.
+    ///
+    /// This is [`Self::steady_demand`] less today's [`Self::volume`], at
+    /// least 0. Firms chase, add lines and found up to this, so a burst of
+    /// buyers refilling their stock does not build capacity that lasting
+    /// demand cannot use. A `market.steady_flow_days` of 0 leaves capacity
+    /// unheld, and the room is infinite. `config` supplies the keys.
+    /// Returns that room.
+    pub fn steady_room(&self, config: &MarketConfig) -> f64 {
+        if config.steady_flow_days <= 0.0 {
+            return f64::INFINITY;
+        }
+        (self.steady_demand(config) - self.volume).max(0.0)
     }
     
     /// # With Salability
@@ -2599,6 +2693,143 @@ mod record_keeping_should {
         // Offered six, sought none. The morning value of 1 falls by the capped step.
         near(market.stored_amv(1).unwrap(), 0.95);
         assert!(market.stored_amv(2).is_none());
+    }
+}
+
+#[cfg(test)]
+mod steady_flow_should {
+    use std::collections::HashMap;
+
+    use super::{Market, MarketGood};
+    use crate::game::config::MarketConfig;
+    use crate::game::demographic_source::DemographicSource;
+    use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
+    use crate::game::factuals::Factuals;
+    use crate::game::firm::Firm;
+    use crate::game::good::Good;
+    use crate::game::pop::Pop;
+    use crate::game::pop_property::PopPRow;
+    use crate::game::scalingfactor::ScalingFactor;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    fn good(id: usize, decay_rate: f64) -> Good {
+        Good {
+            id,
+            name: format!("g{id}"),
+            class: None,
+            decay_rate,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 0.0,
+            tags: std::collections::HashSet::new(),
+            categories: vec![],
+        }
+    }
+
+    fn desire(good: usize, kind: DesireTargetType) -> Desire {
+        Desire {
+            last_fill: Vec::new(),
+            tier: 1,
+            source: DemographicSource::Species(0),
+            demo_desire_id: 1,
+            priority: 0,
+            target: vec![DesireTarget::new(good, kind, 1.0)],
+            amount: 1.0,
+            satisfaction: 0.0,
+            category: None,
+            effect: Vec::new(),
+            scalar: ScalingFactor::Household(1.0),
+            decay: 0.0,
+        }
+    }
+
+    #[test]
+    fn set_on_the_first_day_and_then_move_one_part_in_the_window() {
+        let mut market = Market::new(1);
+        market.goods.insert(1, MarketGood { sought: 40.0, volume: 10.0, ..MarketGood::new() });
+        market.goods.insert(2, MarketGood::new());
+        market.step_steady_flow(10.0);
+        // Ten traded and thirty sought past them: forty.
+        near(market.goods[&1].steady_flow.unwrap(), 40.0);
+        // Nothing sought or traded leaves a new good unwritten.
+        assert!(market.goods[&2].steady_flow.is_none());
+        // A day of 400 moves it a tenth of the way, not to 400.
+        market.goods.get_mut(&1).unwrap().sought = 400.0;
+        market.step_steady_flow(10.0);
+        near(market.goods[&1].steady_flow.unwrap(), 76.0);
+        // A window of 0 leaves it where it is.
+        market.step_steady_flow(0.0);
+        near(market.goods[&1].steady_flow.unwrap(), 76.0);
+    }
+
+    #[test]
+    fn leave_room_only_for_lasting_demand_past_what_traded() {
+        let config = MarketConfig::default();
+        // A burst of 1000 sought with a steady flow of 35 leaves room for 35.
+        let burst = MarketGood { sought: 1000.0, steady_flow: Some(35.0), ..MarketGood::new() };
+        near(burst.steady_room(&config), 35.0);
+        // What already traded comes off the room.
+        let served = MarketGood { sought: 1000.0, volume: 30.0, steady_flow: Some(35.0), ..MarketGood::new() };
+        near(served.steady_room(&config), 5.0);
+        // No flow yet leaves the room unheld.
+        let fresh = MarketGood { sought: 20.0, ..MarketGood::new() };
+        assert!(fresh.steady_room(&config).is_infinite());
+        // Steady flow off leaves the room unheld.
+        let off = MarketConfig { steady_flow_days: 0.0, ..MarketConfig::default() };
+        assert!(burst.steady_room(&off).is_infinite());
+    }
+
+    #[test]
+    fn hold_a_worn_use_good_to_its_wear_replacement_rate() {
+        let config = MarketConfig { wear_flow_headroom: 0.5, ..MarketConfig::default() };
+        // Pops hold 300 and seek 1000 more of a good that wears 2% a day.
+        // Keeping 1300 whole takes 26 a day, and the headroom allows 39.
+        let worn = MarketGood {
+            sought: 1000.0,
+            pop_sought: 1000.0,
+            pop_held: 300.0,
+            wear_rate: 0.02,
+            steady_flow: Some(500.0),
+            ..MarketGood::new()
+        };
+        near(worn.steady_demand(&config), 39.0);
+        near(worn.steady_room(&config), 39.0);
+        // A flow under the wear rate is kept.
+        let low = MarketGood { steady_flow: Some(10.0), ..worn.clone() };
+        near(low.steady_demand(&config), 10.0);
+        // A good that does not wear is not held to it.
+        let kept = MarketGood { wear_rate: 0.0, ..worn };
+        near(kept.steady_demand(&config), 500.0);
+    }
+
+    #[test]
+    fn record_what_pops_hold_and_the_wear_of_goods_they_keep_for_use() {
+        let mut market = Market::new(1);
+        market.pops.insert(1);
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(1, good(1, 0.02));
+        factuals.goods.insert(2, good(2, 0.02));
+        factuals.goods.insert(3, good(3, 1.0));
+        let mut pop = Pop::new(1);
+        pop.desires[1].push(desire(1, DesireTargetType::Use));
+        pop.desires[1].push(desire(2, DesireTargetType::Consume));
+        pop.desires[1].push(desire(3, DesireTargetType::Use));
+        pop.property.insert(1, PopPRow::new(7.0));
+        pop.property.insert(2, PopPRow::new(4.0));
+        let pops = HashMap::from([(1, pop)]);
+        let firms: HashMap<usize, Firm> = HashMap::new();
+        market.record_keeping(&factuals, &pops, &firms);
+        near(market.goods[&1].pop_held, 7.0);
+        near(market.goods[&1].wear_rate, 0.02);
+        // Eaten, not kept: no wear rate.
+        near(market.goods[&2].pop_held, 4.0);
+        near(market.goods[&2].wear_rate, 0.0);
+        // Gone in a day: not a worn good.
+        near(market.goods.get(&3).map_or(0.0, |row| row.wear_rate), 0.0);
     }
 }
 

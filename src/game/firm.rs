@@ -116,6 +116,18 @@ pub(crate) fn run_step(current: f64, up: bool) -> f64 {
     size.clamp(FIRM_MIN_TARGET, 1.0)
 }
 
+/// # Steady Room
+///
+/// The [`crate::game::market::MarketGood::steady_room`] of `process`'s first
+/// output on `market`, with `factuals` supplying the keys. No market, no
+/// output, or no market row leaves the room infinite. Returns that room.
+pub(crate) fn steady_room(process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
+    market
+        .zip(process.outputs.first())
+        .and_then(|(market, output)| market.goods.get(&output.good))
+        .map_or(f64::INFINITY, |row| row.steady_room(&factuals.config.market))
+}
+
 /// # Trend Step
 ///
 /// Moves an average `avg` one part in `window` toward `today`.
@@ -2277,7 +2289,13 @@ impl Firm {
             // what the line sells, see [`Self::chase_gap`].
             let own_want = self.own_want(factuals, at);
             let market_gap = if at > 0 { self.chase_gap(at, process, market, factuals) } else { 0.0 };
-            let unmet = if at > 0 { market_gap + own_want } else { self.unmet_trend.unwrap_or(0.0) };
+            // The first line's unmet demand is held to the steady room too,
+            // so a stock-refill burst does not pull it up a run a day.
+            let unmet = if at > 0 {
+                market_gap + own_want
+            } else {
+                self.unmet_trend.unwrap_or(0.0).min(steady_room(process, market, factuals))
+            };
             let thin = unmet + 1e-9 < per_run * 0.5;
             let falling = price_trend < -0.005;
             // A line that made or sold nothing has no sales or output value
@@ -2646,7 +2664,9 @@ impl Firm {
     ///
     /// The gap is the larger of the market's smoothed unmet demand for the
     /// line's first output and what was sought past what was offered on
-    /// `market`, at least 0. The line takes `firm.line_chase_share` of it,
+    /// `market`, at least 0, held to the good's
+    /// [`crate::game::market::MarketGood::steady_room`], so a burst of
+    /// buyers refilling their stock is not chased as lasting demand. The line takes `firm.line_chase_share` of it,
     /// split evenly with the other live firms that make the good,
     /// [`crate::game::market::MarketGood::makers`] less this one. That is
     /// held to `firm.line_chase_sales` times what the line sells a day, the
@@ -2662,7 +2682,7 @@ impl Firm {
         else {
             return 0.0;
         };
-        let gap = row.unmet.max(row.sought - row.offered).max(0.0);
+        let gap = row.unmet.max(row.sought - row.offered).max(0.0).min(row.steady_room(&factuals.config.market));
         let others = row.makers.saturating_sub(1) as f64;
         let split = config.line_chase_share * gap / (1.0 + others);
         let sold = self.property.get(&good).and_then(|row| row.sold_avg).unwrap_or(0.0);
@@ -5381,6 +5401,46 @@ pub(crate) mod lines_should {
         market.currencies.push(COIN);
         firm.planning(&factuals, Some(&market));
         firm.production_line[1].target.unwrap()
+    }
+
+    /// The bakery's chase gap at 1 run behind a mill, selling 20 bread a
+    /// day, with 20 bread sought past what was offered and the bread
+    /// market's steady flow at `flow`. Returns that gap.
+    fn bread_gap_with_flow(flow: f64) -> f64 {
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        factuals.config.firm.line_chase_share = 1.0;
+        firm.production_line = vec![line(MILL, 2.0), line(BAKE, 1.0)];
+        let mut bread = FirmPRow::new();
+        bread.sold_avg = Some(20.0);
+        firm.property.insert(BREAD, bread);
+        let mut row = crate::game::market::MarketGood::new();
+        row.unmet = 20.0;
+        row.sought = 20.0;
+        row.makers = 1;
+        row.steady_flow = Some(flow);
+        market.goods.insert(BREAD, row);
+        let process = factuals.get_process(BAKE).unwrap().clone();
+        firm.chase_gap(1, &process, Some(&market), &factuals)
+    }
+
+    #[test]
+    fn chase_only_the_room_the_steady_flow_leaves() {
+        // A 20 bread gap on a steady flow of 20 is chased whole.
+        near(bread_gap_with_flow(20.0), 20.0);
+        // On a steady flow of 3 the burst past it is not lasting demand.
+        near(bread_gap_with_flow(3.0), 3.0);
+        // Steady flow off chases the whole gap again.
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        factuals.config.market.steady_flow_days = 0.0;
+        firm.production_line = vec![line(MILL, 2.0), line(BAKE, 1.0)];
+        let mut bread = FirmPRow::new();
+        bread.sold_avg = Some(20.0);
+        firm.property.insert(BREAD, bread);
+        let row = crate::game::market::MarketGood { unmet: 20.0, sought: 20.0, makers: 1, steady_flow: Some(3.0), ..crate::game::market::MarketGood::new() };
+        market.goods.insert(BREAD, row);
+        let process = factuals.get_process(BAKE).unwrap().clone();
+        factuals.config.firm.line_chase_share = 1.0;
+        near(firm.chase_gap(1, &process, Some(&market), &factuals), 20.0);
     }
 
     #[test]

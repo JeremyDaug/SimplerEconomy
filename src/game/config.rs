@@ -592,6 +592,22 @@ pub const UNMET_WINDOW_DAYS: f64 = 7.0;
 /// Days a good's recent price spreads over.
 pub const PRICE_MEMORY_DAYS: f64 = 30.0;
 
+/// Days a good's steady flow spreads over.
+///
+/// Steady flow is the smoothed units a day that traded plus the units
+/// sought past what traded. Firms size new capacity to it, so a burst of
+/// buyers refilling their stock of a good does not read as lasting demand.
+pub const STEADY_FLOW_DAYS: f64 = 30.0;
+
+/// Share above the wear-replacement rate that a worn good's steady flow may
+/// reach.
+///
+/// Pops keep a "use" good and it wears at its decay rate, so the units a day
+/// they need to keep their holdings whole is the decay rate times what they
+/// hold plus what they still seek. Steady flow for such a good is held to
+/// one plus this share times that rate.
+pub const WEAR_FLOW_HEADROOM: f64 = 0.5;
+
 /// Smallest abstract market value a pass writes.
 pub const MIN_PRICE: f64 = 0.001;
 
@@ -1039,6 +1055,23 @@ pub struct MarketConfig {
     /// part in this many toward the value just written. At 1 it is that
     /// value. The default is [`PRICE_MEMORY_DAYS`].
     pub price_memory_days: f64,
+    /// Days a good's steady flow spreads over. Must be 0 or `>= 1`.
+    ///
+    /// Each day moves [`crate::game::market::MarketGood::steady_flow`] one
+    /// part in this many toward the units that traded plus the units sought
+    /// past what traded. Firms chase, add lines and found against the room
+    /// that flow leaves, see [`crate::game::market::MarketGood::steady_room`].
+    /// At 1 it is today's alone. At 0 capacity is not held to it. The
+    /// default is [`STEADY_FLOW_DAYS`].
+    pub steady_flow_days: f64,
+    /// Share above the wear-replacement rate a worn good's steady flow may
+    /// reach. Must be `>= 0`.
+    ///
+    /// A good some pop keeps as a "use" good and that wears is held to one
+    /// plus this share times its decay rate times what pops hold plus what
+    /// they sought, see [`crate::game::market::MarketGood::steady_demand`].
+    /// The default is [`WEAR_FLOW_HEADROOM`].
+    pub wear_flow_headroom: f64,
     /// Days unsold soft stock takes to count fully as hard, for a good held
     /// for `soft_age_ref_days`. Must be `>= 1`.
     ///
@@ -1100,7 +1133,8 @@ impl Default for MarketConfig {
     /// [`COST_MARGIN`], the cap lift keys are [`CAP_LIFT_STEP`],
     /// [`CAP_LIFT_FALL`] and [`CAP_LIFT_MAX`], the unsold fall is
     /// [`UNSOLD_FALL`], the unmet window is [`UNMET_WINDOW_DAYS`], the
-    /// price memory is [`PRICE_MEMORY_DAYS`], soft stock ages over
+    /// price memory is [`PRICE_MEMORY_DAYS`], steady flow spreads over
+    /// [`STEADY_FLOW_DAYS`] with a wear headroom of [`WEAR_FLOW_HEADROOM`], soft stock ages over
     /// [`SOFT_AGE_DAYS`] at [`SOFT_AGE_REF_DAYS`] held, scaled from
     /// [`SOFT_AGE_MIN_SCALE`] to [`SOFT_AGE_MAX_SCALE`], a partial sale
     /// slows it by [`SOFT_AGE_SALE_WEIGHT`], and the soft fall share is
@@ -1119,6 +1153,8 @@ impl Default for MarketConfig {
             unsold_fall: UNSOLD_FALL,
             unmet_window_days: UNMET_WINDOW_DAYS,
             price_memory_days: PRICE_MEMORY_DAYS,
+            steady_flow_days: STEADY_FLOW_DAYS,
+            wear_flow_headroom: WEAR_FLOW_HEADROOM,
             soft_age_days: SOFT_AGE_DAYS,
             soft_age_ref_days: SOFT_AGE_REF_DAYS,
             soft_age_min_scale: SOFT_AGE_MIN_SCALE,
@@ -1144,7 +1180,8 @@ impl MarketConfig {
     /// is not above 0, when `soft_age_max_scale` is below `soft_age_min_scale`,
     /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1,
     /// or when `price_stab_weight` or `price_tick` is not finite or is
-    /// below 0.
+    /// below 0, when `steady_flow_days` is not finite or is neither 0 nor
+    /// at least 1, or when `wear_flow_headroom` is not finite or is below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -1169,6 +1206,10 @@ impl MarketConfig {
         unit_share(problems, "market.soft_fall_share", self.soft_fall_share);
         at_least(problems, "market.price_stab_weight", self.price_stab_weight, 0.0);
         at_least(problems, "market.price_tick", self.price_tick, 0.0);
+        if self.steady_flow_days != 0.0 {
+            at_least(problems, "market.steady_flow_days", self.steady_flow_days, 1.0);
+        }
+        at_least(problems, "market.wear_flow_headroom", self.wear_flow_headroom, 0.0);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -1967,6 +2008,24 @@ mod config_should {
         cfg.market.price_stab_weight = 0.0;
         cfg.market.price_tick = 0.0;
         cfg.validate().expect("no slowing");
+    }
+
+    #[test]
+    fn steady_flow_days_is_zero_or_at_least_one_and_headroom_not_negative() {
+        let mut cfg = GameConfig::default();
+        cfg.market.steady_flow_days = 0.5;
+        let msg = message(cfg);
+        assert!(msg.contains("market.steady_flow_days"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.wear_flow_headroom = -0.1;
+        let msg = message(cfg);
+        assert!(msg.contains("market.wear_flow_headroom"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.steady_flow_days = 0.0;
+        cfg.market.wear_flow_headroom = 0.0;
+        cfg.validate().expect("steady flow off");
     }
 
     #[test]
