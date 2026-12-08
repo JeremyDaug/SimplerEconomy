@@ -2545,8 +2545,10 @@ impl Firm {
     /// drops a line. A line that reached its count while it could still
     /// fund a run, and that [`Self::may_hold`] keeps as the last supplier
     /// of its good, is set to the least target and kept in
-    /// [`Self::held_lines`] instead. The first line is left to the firm's
-    /// own death check.
+    /// [`Self::held_lines`] instead. A held line has a day added to its
+    /// hold, and that day's loss added to its burn, on a resting day too,
+    /// and is dropped once [`Self::may_hold`] no longer keeps it. The first
+    /// line is left to the firm's own death check.
     fn drop_weak_lines(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let limit = factuals.config.firm.line_drop_days;
         if limit == 0 {
@@ -2563,8 +2565,10 @@ impl Firm {
                 held.quiet_days = if completed > 1e-9 { 0 } else { held.quiet_days + 1 };
             }
             // A day a batch line idles between runs is no idle or losing day:
-            // its counts stay as they were.
-            if self.is_resting(at) {
+            // its counts stay as they were. A held line's hold days and burn
+            // still count on such a day.
+            let resting = self.is_resting(at);
+            if resting && !self.held_lines.contains_key(&process_id) {
                 at += 1;
                 continue;
             }
@@ -2596,14 +2600,30 @@ impl Firm {
                 !can_fund_one(self, process, market, factuals, funded)
             });
             let idle = (at_least && revenue <= 1e-9) || unfunded;
-            let idle_days = bump(&mut self.line_idle_days, process_id, idle);
-            let loss_days = bump(&mut self.line_loss_days, process_id, loses);
+            let (idle_days, loss_days) = if resting {
+                (
+                    self.line_idle_days.get(&process_id).copied().unwrap_or(0),
+                    self.line_loss_days.get(&process_id).copied().unwrap_or(0),
+                )
+            } else {
+                (
+                    bump(&mut self.line_idle_days, process_id, idle),
+                    bump(&mut self.line_loss_days, process_id, loses),
+                )
+            };
             let reason = if idle_days >= limit {
                 Some(true)
             } else if loss_days >= limit {
                 Some(false)
             } else {
                 None
+            };
+            // A held line stays at its drop count on a resting day, so its
+            // hold goes on being counted.
+            let reason = if resting && reason.is_none() {
+                Some(loss_days >= idle_days)
+            } else {
+                reason
             };
             let Some(idle_reason) = reason else {
                 self.held_lines.remove(&process_id);
@@ -2612,12 +2632,15 @@ impl Firm {
             };
             // The last supplier of a good steps down to the least target and
             // holds, while the firm can fund it, for a limited time and coin.
+            // A held line the firm can no longer fund is dropped on any day.
             let lost = (book.bought + wage_share + managed - revenue).max(0.0);
             if !unfunded && process.is_some_and(|process| self.may_hold(process, market, factuals, lost)) {
                 let held = self.held_lines.entry(process_id).or_default();
                 held.days += 1;
                 held.burned += lost;
-                self.production_line[at].target = Some(FIRM_MIN_TARGET);
+                if !resting {
+                    self.production_line[at].target = Some(FIRM_MIN_TARGET);
+                }
                 at += 1;
                 continue;
             }
@@ -5391,6 +5414,47 @@ pub(crate) mod lines_should {
         // A hold of 0 days drops the last supplier as any other line.
         let off = unsold_bakery(1, 0, 2);
         assert_eq!(off.production_line.len(), 1);
+    }
+
+    #[test]
+    fn release_a_resting_held_line_at_the_hold_limit() {
+        // The bakery is held from day 2, as in
+        // [`hold_the_last_supplier_at_the_least_target_instead_of_dropping_it`].
+        // It then rests between batch runs every day, with no wage charged.
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        factuals.config.firm.line_drop_days = 2;
+        factuals.config.firm.last_supplier_hold_days = 5;
+        factuals.config.firm.last_supplier_burn_share = 1.0;
+        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(500.0));
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
+        firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
+        let row = crate::game::market::MarketGood { makers: 1, firm_production: 100.0, ..crate::game::market::MarketGood::new() };
+        market.goods.insert(BREAD, row);
+        for _ in 0..2 {
+            firm.budget = super::FirmBudget::default();
+            firm.budget.wage = 10.0;
+            firm.produce(&factuals, Some(&market));
+            firm.planning(&factuals, Some(&market));
+        }
+        assert_eq!(firm.held_lines[&BAKE].days, 1);
+        let mut days = 1;
+        for _ in 0..10 {
+            firm.batch_runs.insert(1, 0.0);
+            assert!(firm.is_resting(1));
+            firm.budget = super::FirmBudget::default();
+            firm.planning(&factuals, Some(&market));
+            if !firm.held_lines.contains_key(&BAKE) {
+                break;
+            }
+            days += 1;
+            assert_eq!(firm.held_lines[&BAKE].days, days);
+        }
+        // Held on 5 days in all, then dropped on the next resting day.
+        assert_eq!(days, 5);
+        let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+        assert_eq!(processes, vec![MILL]);
+        assert_eq!(firm.lines_dropped_loss + firm.lines_dropped_idle, 1);
     }
 
     #[test]
