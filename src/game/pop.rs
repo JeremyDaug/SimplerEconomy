@@ -536,15 +536,16 @@ impl Pop {
     ///
     /// Takes `amount` of `good` out of this pop to pay another actor.
     ///
-    /// Units come from [`Self::property`] first, then from currency
-    /// savings. The caller hands them to the payee, so nothing is booked as
-    /// spent. `amount` must be at most [`Self::holding`].
+    /// Units come from [`Self::property`] first, aged before fresh, then
+    /// from currency savings. The caller hands them to the payee, so nothing
+    /// is booked as spent. `amount` must be at most [`Self::holding`].
     pub fn pay_out(&mut self, good: usize, amount: f64) {
         debug_assert!(amount.is_finite() && amount >= 0.0);
         debug_assert!(amount <= self.holding(good) + 1e-9);
         let mut left = amount;
         if let Some(row) = self.property.get_mut(&good) {
             let taken = left.min(row.quantity);
+            row.spend_aged_first(taken);
             row.quantity -= taken;
             left -= taken;
         }
@@ -6964,6 +6965,24 @@ fn subsistence_batch(factuals: &Factuals, desire: &Desire, cover: f64) -> Vec<(u
             (good, desire.amount * share * scale / efficiency)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod pay_out_should {
+    use super::Pop;
+    use crate::game::pop_property::PopPRow;
+
+    #[test]
+    fn pay_aged_units_before_fresh_ones() {
+        // Two of five coins are fresh. Paying four leaves one, and it is fresh.
+        let mut pop = Pop::new(1);
+        let mut row = PopPRow::new(5.0);
+        row.fresh = 2.0;
+        pop.property.insert(7, row);
+        pop.pay_out(7, 4.0);
+        assert_eq!(pop.property[&7].quantity, 1.0);
+        assert_eq!(pop.property[&7].fresh, 1.0);
+    }
 }
 
 #[cfg(test)]
