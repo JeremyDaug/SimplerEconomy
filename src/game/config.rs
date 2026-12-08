@@ -389,6 +389,15 @@ pub const FIRM_FOUND_VIABLE_DAYS: f64 = 5.0;
 /// Coin a day a new firm's least output must clear, at today's prices, over its inputs and owner wage before a pop founds it.
 pub const FIRM_FOUND_MIN_MARGIN: f64 = 0.0;
 
+/// Weight of return on cost against absolute profit when founding candidates and new lines are ranked.
+pub const FIRM_FOUND_ROC_WEIGHT: f64 = 0.75;
+
+/// Largest share of an owner's spare coin it pays into its own firm at once to fund a new line.
+pub const OWNER_REINVEST_SHARE: f64 = 0.5;
+
+/// Days in a row a good must be short before an owner pays into its firm for a line that makes it.
+pub const OWNER_REINVEST_SHORT_DAYS: u32 = 10;
+
 /// Days after founding a firm before the same pop may found another.
 pub const FIRM_FOUND_COOLDOWN_DAYS: u32 = 30;
 
@@ -1445,6 +1454,31 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_MIN_MARGIN`].
     pub found_min_margin: f64,
+    /// Weight of return on cost against absolute profit in the score that
+    /// ranks founding candidates and a firm's new-line candidates. Must be
+    /// from 0 to 1.
+    ///
+    /// A candidate's score is this weight times its return on cost over the
+    /// best return on cost in the set, plus the rest times its daily profit
+    /// over the best daily profit in the set. Only candidates with a
+    /// positive profit are scored. At 1 a cheap line that pays well for
+    /// what it costs ranks first however small its profit; at 0 the largest
+    /// profit does. The default is [`FIRM_FOUND_ROC_WEIGHT`].
+    pub found_roc_weight: f64,
+    /// Largest share of an owner pop's spare coin it pays into its own firm
+    /// at once to fund a new line. Must be from 0 to 1. 0 turns owner
+    /// funding off.
+    ///
+    /// Spare coin is the owner's principal holding less
+    /// `pop.starting_coin_days` of its day savings. The line's cost, see
+    /// `found_viable_days`, must fit in this share. The default is
+    /// [`OWNER_REINVEST_SHARE`].
+    pub owner_reinvest_share: f64,
+    /// Days in a row a good must have been short before an owner pays into
+    /// its own firm for a line that makes it. Must be at least 1.
+    ///
+    /// The default is [`OWNER_REINVEST_SHORT_DAYS`].
+    pub owner_reinvest_short_days: u32,
     /// Days after a pop founds a firm before it may found another. 0 sets
     /// no wait.
     ///
@@ -1600,7 +1634,9 @@ impl Default for FirmConfig {
     /// 1.25, [`FIRM_UNRELATED_LINE_COST`] is 0, [`FIRM_LINE_DROP_DAYS`] is
     /// 30, and [`FIRM_LINE_DEMAND_SHARE`] is 1,
     /// [`FIRM_SECURITY_WEIGHT`] is 4, [`FIRM_LINE_CHASE_SHARE`] is 0.5, and
-    /// [`FIRM_LINE_RAMP_DAYS`] is 30.
+    /// [`FIRM_LINE_RAMP_DAYS`] is 30, [`FIRM_FOUND_ROC_WEIGHT`] is 0.75,
+    /// [`OWNER_REINVEST_SHARE`] is 0.5, and [`OWNER_REINVEST_SHORT_DAYS`]
+    /// is 10.
     fn default() -> Self {
         Self {
             owner_wage_basic_days: OWNER_WAGE_BASIC_DAYS,
@@ -1627,6 +1663,9 @@ impl Default for FirmConfig {
             found_served_short_days: FIRM_FOUND_SERVED_SHORT_DAYS,
             found_viable_days: FIRM_FOUND_VIABLE_DAYS,
             found_min_margin: FIRM_FOUND_MIN_MARGIN,
+            found_roc_weight: FIRM_FOUND_ROC_WEIGHT,
+            owner_reinvest_share: OWNER_REINVEST_SHARE,
+            owner_reinvest_short_days: OWNER_REINVEST_SHORT_DAYS,
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_share: FIRM_FOUND_SHARE,
             found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
@@ -1665,7 +1704,9 @@ impl FirmConfig {
     /// `growth_runway_days`,
     /// `found_capital`, `found_viable_days` or `rent_offer_share` is not
     /// finite or below 0,
-    /// when `found_min_margin` is not finite, or when `found_share` is not
+    /// when `found_min_margin` is not finite, when `found_roc_weight` or
+    /// `owner_reinvest_share` is outside 0 to 1, when
+    /// `owner_reinvest_short_days` is 0, or when `found_share` is not
     /// above 0 and at most 1, or when `found_owner_households` is not
     /// finite or below 1, when `add_line_chance` or `add_line_factor` is
     /// outside 0 to 1, or when `related_input_weight`,
@@ -1701,6 +1742,11 @@ impl FirmConfig {
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);
         finite(problems, "firm.found_min_margin", self.found_min_margin);
+        unit_share(problems, "firm.found_roc_weight", self.found_roc_weight);
+        unit_share(problems, "firm.owner_reinvest_share", self.owner_reinvest_share);
+        if self.owner_reinvest_short_days < 1 {
+            problems.push("firm.owner_reinvest_short_days must be >= 1, got 0".to_string());
+        }
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
         at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
@@ -2096,6 +2142,16 @@ mod config_should {
         cfg.firm.found_viable_days = -1.0;
         let msg = message(cfg);
         assert!(msg.contains("firm.found_viable_days"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.found_roc_weight = 1.5;
+        assert!(message(cfg).contains("firm.found_roc_weight"));
+        let mut cfg = GameConfig::default();
+        cfg.firm.owner_reinvest_share = -0.5;
+        assert!(message(cfg).contains("firm.owner_reinvest_share"));
+        let mut cfg = GameConfig::default();
+        cfg.firm.owner_reinvest_short_days = 0;
+        assert!(message(cfg).contains("firm.owner_reinvest_short_days"));
 
         let mut cfg = GameConfig::default();
         cfg.firm.found_min_margin = f64::NAN;

@@ -55,6 +55,20 @@ pub struct FirmFounding {
     pub good: usize,
 }
 
+/// Coin an owner paid into its own firm for a new line.
+///
+/// `turn` is the day. `pop` paid `amount` of the principal into `firm`,
+/// which added a line running `process` for the short good `good`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnerReinvestment {
+    pub turn: u64,
+    pub pop: usize,
+    pub firm: usize,
+    pub process: usize,
+    pub good: usize,
+    pub amount: f64,
+}
+
 /// Households that split off a pop to run a labor or craft line.
 ///
 /// `turn` is the day. `from` is the pop they left and `pop` the new pop.
@@ -147,6 +161,8 @@ pub struct Market {
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
+    /// Coin owners paid into their own firms for new lines, oldest first.
+    pub reinvestments: Vec<OwnerReinvestment>,
     /// Labor splits here, oldest first.
     pub labor_splits: Vec<LaborSplit>,
     /// Dying crafts dropped here, oldest first.
@@ -303,6 +319,7 @@ impl Market {
             ownership: Vec::new(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             foundings: Vec::new(),
+            reinvestments: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),
             idle_owners: HashMap::new(),
@@ -674,7 +691,8 @@ impl Market {
     /// same way, and [`Firm::held_days`] to `found_hold_days`. It also
     /// keeps back that capital times [`Firm::held_days`] over
     /// `found_hold_days`, and the day counts down by one, so the capital is
-    /// released evenly over the hold. It pays
+    /// released evenly over the hold. Its [`Firm::line_fund`] is kept back
+    /// too. It pays
     /// `dividend_excess_share` of the rest as a further dividend, each
     /// holder its fraction, whatever its margin. Tender is spent least durable first, in
     /// [`CURRENCY_STEP`] units, and only up to the units on hand. Each
@@ -795,7 +813,8 @@ impl Market {
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
             let reserve = (buffer_days * buffer_cost).max(input_reserve);
             firms[firm_at].reserve_target = reserve + held;
-            let excess = (purse - held - reserve).max(0.0) * excess_share;
+            // Coin an owner paid in for new lines stays for them.
+            let excess = (purse - held - reserve - firms[firm_at].line_fund).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }

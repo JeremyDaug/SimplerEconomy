@@ -10,7 +10,7 @@ use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
 use crate::game::firm::{capital_life_days, Firm, FirmPRow, LineEvent, LineEventKind, LineReason, ProductionLine};
 use crate::game::good::TIME;
 use crate::game::job::{Job, JobLine};
-use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnershipSubject};
+use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnerReinvestment, OwnershipSubject};
 use crate::game::pop::{firm_purse, line_value, purchase_cost, Pop};
 use crate::game::process::{InputType, Process, ProcessTag};
 
@@ -579,9 +579,13 @@ impl PlayState {
     /// days, at least one firm supplying it made a profit today
     /// ([`Firm::made_a_profit`]), and no firm was founded for it in that
     /// many days before today. A window of 0 turns that kind off. The
-    /// longer window founds for a served good at a lower rate. A good no
-    /// firm makes wins over one a firm makes, then the longest short wins,
-    /// and a lower good id breaks a tie. The process is the lowest such id.
+    /// longer window founds for a served good at a lower rate. The process
+    /// is the lowest such id. Each candidate is scored by
+    /// [`blend_scores`] on its daily margin and spend at
+    /// `firm.found_target` runs, with `firm.found_roc_weight` on the return
+    /// on cost; one with no margin is dropped. The score is raised by its
+    /// salability and its short days, and those within three quarters of
+    /// the best score are drawn from by score.
     ///
     /// The founder is a listed pop with no share in a living firm, whose
     /// principal holding less `pop.starting_coin_days` of
@@ -822,17 +826,32 @@ impl PlayState {
         if goods.is_empty() {
             return;
         }
-        // Score by margin first. Shortage and salability raise the weight.
-        // A near-best set is drawn from, so profit leads but is not the only pick.
+        // Score by a blend of return on cost and profit, see [`blend_scores`].
+        // Shortage and salability raise the weight. A near-best set is drawn
+        // from, so the best return leads but is not the only pick. A
+        // candidate with no profit is not scored.
+        let terms: Vec<(f64, f64)> = goods
+            .iter()
+            .map(|&(_, _, _, process)| {
+                let row = &self.factuals.processes[&process];
+                let (revenue, spend) = line_terms(row, target, &self.market, &self.factuals, 0.0, &HashMap::new());
+                (revenue - spend, spend)
+            })
+            .collect();
+        let scores = blend_scores(&terms, self.factuals.config.firm.found_roc_weight);
         let mut scored: Vec<(f64, usize, usize)> = Vec::new();
-        for &(_, _, good, process) in &goods {
-            let row = &self.factuals.processes[&process];
-            let margin = founding_margin(row, target, &self.market, &self.factuals, 0.0).max(0.01);
+        for (at, &(_, _, good, process)) in goods.iter().enumerate() {
+            if scores[at] <= 0.0 {
+                continue;
+            }
             let market_row = self.market.goods.get(&good);
             let salability = market_row.map_or(0.5, |row| row.salability.clamp(0.0, 1.0));
             let short_days = market_row.map_or(0, |row| row.short_days) as f64;
-            let weight = margin * (1.0 + salability) * (1.0 + short_days * 0.1);
+            let weight = scores[at] * (1.0 + salability) * (1.0 + short_days * 0.1);
             scored.push((weight, good, process));
+        }
+        if scored.is_empty() {
+            return;
         }
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
         let best = scored[0].0;
@@ -1070,13 +1089,27 @@ impl PlayState {
     /// [`Firm::line_log`]. The firm keeps its owners and no pop is split
     /// off. A firm adds at most one line a day. The per-line factor stands
     /// in for a managerial cost that will later rise with each line.
+    ///
+    /// When the firm cannot pay for a line itself, its largest owner may:
+    /// a firm whose owner has spare coin, its principal holding less
+    /// `pop.starting_coin_days` of its day savings, tries at the same
+    /// chance. Of the candidates with demand whose first output is in
+    /// [`Self::reinvest_goods`], those whose cost fits
+    /// `firm.owner_reinvest_share` of that spare coin are drawn from by
+    /// weight. The owner pays the line's cost into the firm, where it is
+    /// kept in [`Firm::line_fund`] for the new line, and the payment is
+    /// logged on [`Market::reinvestments`]. The owner keeps its one firm.
     pub(crate) fn add_firm_lines(&mut self) {
         let config = &self.factuals.config.firm;
         if config.add_line_chance <= 0.0 {
             return;
         }
         let target = config.found_target;
+        let reinvest_share = config.owner_reinvest_share;
+        let reserve_days = self.factuals.config.pop.starting_coin_days;
+        let principal = self.market.principal();
         let idle_short = self.idle_short_goods();
+        let reinvest_goods = self.reinvest_goods();
         let worked = self.worked_labor();
         let mut rng = StdRng::seed_from_u64(self.turn ^ 0x0ADD_11E5);
         let mut ids: Vec<usize> = self.market.firms.iter().copied().collect();
@@ -1093,7 +1126,18 @@ impl PlayState {
             // for a good nobody is supplying, when its smoothed profit is
             // positive. That line is paid out of the same surplus.
             let relaxed = !firm.made_a_profit();
-            if relaxed && (idle_short.is_empty() || firm.profit_surplus() <= 0.0) {
+            let self_funds = !(relaxed && (idle_short.is_empty() || firm.profit_surplus() <= 0.0));
+            // Its owner may pay in for a line that makes a good buyers have
+            // gone short of.
+            let owner = self.market.owners_of(OwnershipSubject::Firm(id)).first().copied();
+            let owner_budget = match (owner.and_then(|pop| self.actors.pops.get(&pop)), principal) {
+                (Some(pop), Some(principal)) => {
+                    reinvest_share * (pop.holding(principal) - reserve_days * pop.day_savings(&self.market)).max(0.0)
+                }
+                _ => 0.0,
+            };
+            let owner_funds = owner_budget > 0.0 && !reinvest_goods.is_empty();
+            if !self_funds && !owner_funds {
                 continue;
             }
             if roll >= add_line_chance(&self.factuals, firm.production_line.len()) {
@@ -1109,25 +1153,37 @@ impl PlayState {
                 - firm.reserve_target)
                 .min(firm.free_surplus(self.factuals.config.firm.line_ramp_days)
                     * self.factuals.config.firm.found_viable_days);
-            if spare <= 0.0 {
-                continue;
-            }
             let all = line_candidates_worked(firm, &self.factuals, &self.market, &worked);
             let share = self.factuals.config.firm.line_demand_share;
             let factuals = &self.factuals;
-            let viable: Vec<LineCandidate> = all
-                .iter()
-                .copied()
-                .filter(|row| row.demand > 1e-9 && row.demand + 1e-9 >= share * row.run_output)
-                .filter(|row| row.cost <= spare + 1e-9)
-                .filter(|row| {
-                    !relaxed
-                        || factuals
-                            .get_process(row.process)
-                            .and_then(|process| process.outputs.first())
-                            .is_some_and(|output| idle_short.contains(&output.good))
-                })
-                .collect();
+            let makes = |row: &LineCandidate, goods: &HashSet<usize>| {
+                factuals
+                    .get_process(row.process)
+                    .and_then(|process| process.outputs.first())
+                    .is_some_and(|output| goods.contains(&output.good))
+            };
+            let wanted = |row: &&LineCandidate| row.demand > 1e-9 && row.demand + 1e-9 >= share * row.run_output;
+            let mut viable: Vec<LineCandidate> = if self_funds && spare > 0.0 {
+                all.iter()
+                    .filter(wanted)
+                    .filter(|row| row.cost <= spare + 1e-9)
+                    .filter(|row| !relaxed || makes(row, &idle_short))
+                    .copied()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut owner_paid = false;
+            if viable.is_empty() && owner_funds {
+                viable = all
+                    .iter()
+                    .filter(wanted)
+                    .filter(|row| row.cost <= owner_budget + 1e-9)
+                    .filter(|row| makes(row, &reinvest_goods))
+                    .copied()
+                    .collect();
+                owner_paid = true;
+            }
             let Some(pick) = pick_line(&viable, &mut rng) else {
                 continue;
             };
@@ -1135,7 +1191,31 @@ impl PlayState {
             let all_total: f64 = all.iter().map(|row| row.weight).sum();
             let all_top = all.iter().map(|row| row.weight).fold(0.0, f64::max);
             let chosen = *viable.iter().find(|row| row.process == process).expect("pick is viable");
+            let good = factuals.get_process(process).and_then(|row| row.outputs.first()).map_or(0, |row| row.good);
+            let paid = match (owner_paid, owner, principal) {
+                (true, Some(pop), Some(principal)) => {
+                    let payer = self.actors.pops.get_mut(&pop).expect("owner is present");
+                    let amount = chosen.cost.min(payer.holding(principal)).max(0.0);
+                    payer.pay_out(principal, amount);
+                    self.market.reinvestments.push(OwnerReinvestment {
+                        turn: self.turn,
+                        pop,
+                        firm: id,
+                        process,
+                        good,
+                        amount,
+                    });
+                    Some((principal, amount))
+                }
+                _ => None,
+            };
             let firm = self.actors.firms.get_mut(&id).expect("firm is present");
+            if let Some((principal, amount)) = paid {
+                let row = firm.property.entry(principal).or_insert_with(FirmPRow::new);
+                row.quantity += amount;
+                firm.line_fund += amount;
+                firm.owner_funded += amount;
+            }
             firm.line_log.push(LineEvent {
                 turn: self.turn,
                 process,
@@ -1167,6 +1247,32 @@ impl PlayState {
             firm.lines_added += 1;
             firm.line_age.insert(process, 0);
         }
+    }
+
+    /// # Reinvest Goods
+    ///
+    /// Goods an owner may pay into its own firm for a line that makes them.
+    ///
+    /// A good counts when an [`ProcessTag::Industrial`] process puts it out
+    /// first and its market row is short: short at least
+    /// `firm.owner_reinvest_short_days` days in a row, or short at all with
+    /// no live firm supplying it, see [`Self::supplied_goods`]. Returns
+    /// those goods.
+    fn reinvest_goods(&self) -> HashSet<usize> {
+        let days = self.factuals.config.firm.owner_reinvest_short_days.max(1);
+        let (served, _) = self.supplied_goods();
+        self.market
+            .goods
+            .iter()
+            .filter(|(good, row)| row.short_days >= days || (row.short_days > 0 && !served.contains(*good)))
+            .filter(|(good, _)| {
+                self.factuals.processes.values().any(|process| {
+                    process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+                        && process.outputs.first().is_some_and(|output| output.good == **good)
+                })
+            })
+            .map(|(&good, _)| good)
+            .collect()
     }
 
     /// # Merge Idle Owners
@@ -1510,6 +1616,10 @@ pub(crate) struct LineCandidate {
     /// Pick weight: the profit weight times the relatedness times the
     /// security factor.
     pub weight: f64,
+    /// Coin a day the line clears, see [`line_margin`].
+    pub margin: f64,
+    /// Coin a day the line puts in, see [`line_terms`].
+    pub spend: f64,
     /// Coin the line spends over `firm.found_viable_days` days at
     /// `firm.found_target` runs, see [`founding_cost`].
     pub cost: f64,
@@ -1521,7 +1631,8 @@ pub(crate) struct LineCandidate {
     /// Units the line puts out of that first output at `firm.found_target`
     /// runs.
     pub run_output: f64,
-    /// The weight's profitability part, see [`profit_weight`].
+    /// The weight's profitability part: its score in [`blend_scores`]
+    /// across the firm's candidates, at least 0.01.
     pub profit_weight: f64,
     /// The return on cost behind it: margin over spend.
     pub roi: f64,
@@ -1657,8 +1768,10 @@ fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target
 /// wage and the units the firm's lines spend a day of each good as its own
 /// use. A margin of at most `firm.found_min_margin` drops the candidate.
 /// The margin counts the units the firm sought of the line's good and did
-/// not get as sold to the firm itself, beside its planned own use. Its weight is its [`profit_weight`] (a damped return on cost, not the
-/// margin) times the product of the ties that hold, see [`LineTies::factor`],
+/// not get as sold to the firm itself, beside its planned own use. Its
+/// weight is its score in [`blend_scores`] across all the candidates, at
+/// least 0.01, with `firm.found_roc_weight` on the return on cost, times
+/// the product of the ties that hold, see [`LineTies::factor`],
 /// or times 1 when unrelated, times the security factor, one plus
 /// `firm.security_weight` times the largest shortfall the firm has in a good
 /// the candidate makes and its lines spend, and its cost is [`founding_cost`] over
@@ -1760,7 +1873,7 @@ pub(crate) fn line_candidates_worked(
         if margin <= config.found_min_margin {
             continue;
         }
-        let (profit, roi) = profit_weight(margin, spend);
+        let (_, roi) = profit_weight(margin, spend);
         let relation_factor = ties.map_or(1.0, |ties| ties.factor(factuals));
         let cost = founding_cost(process, target, market, factuals, wage, config.found_viable_days);
         let demand_market = market.goods.get(&output.good).map_or(0.0, |row| {
@@ -1788,12 +1901,14 @@ pub(crate) fn line_candidates_worked(
         };
         candidates.push(LineCandidate {
             process: id,
-            weight: profit * relation_factor * security_factor,
+            weight: relation_factor * security_factor,
+            margin,
+            spend,
             cost,
             relation: ties.map(|ties| ties.factor(factuals)),
             demand: demand_market + demand_own.max(demand_security),
             run_output,
-            profit_weight: profit,
+            profit_weight: 0.0,
             roi,
             relation_factor,
             security_factor,
@@ -1802,6 +1917,14 @@ pub(crate) fn line_candidates_worked(
             demand_security,
             reason,
         });
+    }
+    // The profit part of each weight is its blend of return on cost and
+    // profit across this set, at least 0.01.
+    let terms: Vec<(f64, f64)> = candidates.iter().map(|row| (row.margin, row.spend)).collect();
+    let scores = blend_scores(&terms, config.found_roc_weight);
+    for (row, score) in candidates.iter_mut().zip(scores) {
+        row.profit_weight = score.max(0.01);
+        row.weight *= row.profit_weight;
     }
     candidates
 }
@@ -1925,6 +2048,35 @@ impl LineTies {
         }
         factor
     }
+}
+
+/// # Blend Scores
+///
+/// The rank score of each candidate in a set from its profit and its
+/// return on cost.
+///
+/// `terms` holds each candidate's daily margin and daily spend. Its return
+/// on cost is the margin over the spend, with the spend at least a
+/// millionth. A candidate with a margin of 0 or less scores 0. Each other
+/// candidate scores `roc_weight` times its return on cost over the best
+/// return on cost among them, plus `1 - roc_weight` times its margin over
+/// the best margin among them, so the best at both scores 1. Returns the
+/// scores in the order of `terms`.
+pub(crate) fn blend_scores(terms: &[(f64, f64)], roc_weight: f64) -> Vec<f64> {
+    let roc = |margin: f64, spend: f64| margin / spend.max(1e-6);
+    let paying = terms.iter().filter(|row| row.0 > 0.0);
+    let best_margin = paying.clone().map(|row| row.0).fold(0.0, f64::max);
+    let best_roc = paying.map(|row| roc(row.0, row.1)).fold(0.0, f64::max);
+    terms
+        .iter()
+        .map(|&(margin, spend)| {
+            if margin <= 0.0 || best_margin <= 0.0 || best_roc <= 0.0 {
+                0.0
+            } else {
+                roc_weight * roc(margin, spend) / best_roc + (1.0 - roc_weight) * margin / best_margin
+            }
+        })
+        .collect()
 }
 
 /// # Profit Weight
@@ -2479,6 +2631,49 @@ mod coin_ledger_should {
         state.turn = 30;
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 2);
+    }
+
+    #[test]
+    fn found_for_the_better_return_on_cost_over_the_larger_profit() {
+        // Both goods are short and unserved. A cheap one clears 1 on 1 of
+        // bought labor a run, a return of 1; a dear one clears 3 on 10, a return of
+        // 0.3. Blended three to one toward return, the cheap one scores
+        // 0.75 + 0.25 / 3 and the dear one 0.225 + 0.25, under three
+        // quarters of the best, so only the cheap one is drawn. Ranked on
+        // profit alone the dear one is the only one left.
+        const CHEAP: usize = 20;
+        const DEAR: usize = 21;
+        const CHEAP_WORKS: usize = 22;
+        const DEAR_WORKS: usize = 23;
+        const HANDS: usize = 24;
+        let founded = |roc_weight: f64| {
+            let mut state = closed_market();
+            state.factuals.goods.insert(HANDS, good(HANDS, 0.0, HashSet::new()));
+            for (id, made, hands) in [(CHEAP_WORKS, CHEAP, 1.0), (DEAR_WORKS, DEAR, 10.0)] {
+                state.factuals.goods.insert(made, good(made, 0.0, HashSet::new()));
+                let mut process = Process::new(id, "works", 0)
+                    .with_input(ProcessInput::new(HANDS, hands, false, InputType::Destroyed, false))
+                    .with_output(ProcessOutput::new(made, 1.0, false));
+                process.process_tags.push(ProcessTag::Industrial);
+                state.factuals.processes.insert(id, process);
+            }
+            state.market.set_amv(HANDS, 1.0);
+            state.market.set_amv(CHEAP, 2.0);
+            state.market.set_amv(DEAR, 13.0);
+            for made in [CHEAP, DEAR] {
+                let mut row = MarketGood::new();
+                row.short_days = 10;
+                row.unmet = 10.0;
+                state.market.goods.insert(made, row);
+            }
+            state.factuals.config.firm.found_roc_weight = roc_weight;
+            state.factuals.config.pop.starting_coin_days = 0.0;
+            state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(1_000_000.0));
+            state.found_firm();
+            state.market.foundings.first().map(|row| row.good)
+        };
+        assert_eq!(founded(0.75), Some(CHEAP));
+        assert_eq!(founded(0.0), Some(DEAR));
     }
 
     #[test]
@@ -3614,6 +3809,7 @@ mod add_lines_should {
     use crate::game::ledger::CoinLedger;
     use crate::game::market::{MarketGood, OwnershipSubject};
     use crate::game::pop::Pop;
+    use crate::game::pop_property::PopPRow;
 
     const BEER: usize = 10;
     const BREW: usize = 11;
@@ -3658,8 +3854,9 @@ mod add_lines_should {
     fn weight_a_related_line_over_an_unrelated_one() {
         // The mill makes the bakery's flour, so it carries the input
         // weight of 6. The brewery ties to nothing. Both clear 2 on a spend
-        // of 1, so both stay open and share a profit weight of ln 3, the
-        // mill at six times the weight.
+        // of 1, the best return and the best profit of the set, so both
+        // stay open with a profit weight of 1, the mill at six times the
+        // weight.
         let state = bakery_market();
         let firm = &state.actors.firms[&1];
         let factuals = &state.factuals;
@@ -3675,8 +3872,8 @@ mod add_lines_should {
         let found = line_candidates(firm, factuals, &state.market);
         let weights: HashMap<usize, f64> = found.iter().map(|row| (row.process, row.weight)).collect();
         assert_eq!(weights.len(), 2, "{found:?}");
-        near(weights[&MILL], 6.0 * 3.0_f64.ln());
-        near(weights[&BREW], 3.0_f64.ln());
+        near(weights[&MILL], 6.0);
+        near(weights[&BREW], 1.0);
     }
 
     #[test]
@@ -3705,6 +3902,77 @@ mod add_lines_should {
         state.actors.firms.get_mut(&1).unwrap().production_line.push(line(MILL, 1.0));
         state.add_firm_lines();
         assert_eq!(state.actors.firms[&1].production_line.len(), 2);
+    }
+
+    #[test]
+    fn blend_return_on_cost_and_profit_into_one_score() {
+        // A cheap line clears 1 on 1, a dear one 4 on 20, and a losing one
+        // nothing. Three to one toward return, the cheap one scores
+        // 0.75 + 0.25 * 0.25 and the dear one 0.75 * 0.2 + 0.25.
+        let terms = [(1.0, 1.0), (4.0, 20.0), (-1.0, 5.0)];
+        let scores = super::blend_scores(&terms, 0.75);
+        near(scores[0], 0.8125);
+        near(scores[1], 0.4);
+        near(scores[2], 0.0);
+        // All on profit the dear one leads; all on return the cheap one.
+        let scores = super::blend_scores(&terms, 0.0);
+        near(scores[0], 0.25);
+        near(scores[1], 1.0);
+        let scores = super::blend_scores(&terms, 1.0);
+        near(scores[0], 1.0);
+        near(scores[1], 0.2);
+        // Nothing that pays scores nothing.
+        assert!(super::blend_scores(&[(0.0, 1.0), (-2.0, 1.0)], 0.75).iter().all(|&score| score == 0.0));
+    }
+
+    #[test]
+    fn let_an_owner_pay_for_a_line_its_firm_cannot() {
+        // The bakery made no profit and has no smoothed profit, so it adds
+        // nothing on its own. Once beer has been short ten days its owner,
+        // with 100 spare coin, pays the brewery's cost into the firm.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        let firm = state.actors.firms.get_mut(&1).unwrap();
+        firm.budget.sold_value = 0.0;
+        firm.profit_avg = Some(0.0);
+        state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(100.0));
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert!(state.market.reinvestments.is_empty());
+        state.market.goods.get_mut(&BEER).unwrap().short_days = state.factuals.config.firm.owner_reinvest_short_days;
+        let cost = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market)
+            .iter()
+            .find(|row| row.process == BREW)
+            .unwrap()
+            .cost;
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line[1].process, BREW);
+        near(firm.line_fund, cost);
+        near(firm.owner_funded, cost);
+        near(firm.property[&COIN].quantity, 100.0 + cost);
+        near(state.actors.pops[&1].holding(COIN), 100.0 - cost);
+        assert_eq!(state.market.reinvestments.len(), 1);
+        assert_eq!(state.market.reinvestments[0].good, BEER);
+        assert_eq!(state.market.reinvestments[0].pop, 1);
+        // No share of spare coin, or too little of it, pays for nothing.
+        for (share, coin) in [(0.0, 100.0), (0.5, 2.0 * cost - 1e-6)] {
+            let mut state = bakery_market();
+            state.factuals.config.firm.add_line_chance = 1.0;
+            state.factuals.config.firm.add_line_factor = 1.0;
+            state.factuals.config.pop.starting_coin_days = 0.0;
+            state.factuals.config.firm.owner_reinvest_share = share;
+            let firm = state.actors.firms.get_mut(&1).unwrap();
+            firm.budget.sold_value = 0.0;
+            firm.profit_avg = Some(0.0);
+            state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(coin));
+            state.market.goods.get_mut(&BEER).unwrap().short_days = 10;
+            state.add_firm_lines();
+            assert_eq!(state.actors.firms[&1].production_line.len(), 1, "share {share} coin {coin}");
+        }
     }
 
     #[test]

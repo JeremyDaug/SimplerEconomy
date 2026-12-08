@@ -320,6 +320,16 @@ pub struct Firm {
     /// What each line made and bought on the last [`Self::produce`], by
     /// process id.
     pub line_books: HashMap<usize, LineBook>,
+    /// Coin an owner paid into the firm for its new lines that those lines
+    /// have not spent yet.
+    ///
+    /// [`Self::cap_to_purse`] lets the new lines draw on it beside the
+    /// profit surplus, and the excess dividend leaves it in the firm.
+    /// [`Self::record_keeping`] takes off what the new lines bought, and
+    /// clears it once no line is new.
+    pub line_fund: f64,
+    /// Coin owners have paid into the firm for new lines, all told.
+    pub owner_funded: f64,
     /// Days since each line the firm added was added, by process id.
     ///
     /// [`crate::playstate::PlayState::add_firm_lines`] sets a new line at 0
@@ -572,6 +582,8 @@ impl Firm {
             line_loss_days: HashMap::new(),
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
+            line_fund: 0.0,
+            owner_funded: 0.0,
             line_age: HashMap::new(),
             profit_avg: None,
             line_log: Vec::new(),
@@ -1422,9 +1434,24 @@ impl Firm {
     /// `sold` stays. Quantity stays. The budget stays. Each good the firm's
     /// lines put out adds a day to [`Self::quiet_days`] when the firm made
     /// and sold none of it today, and starts over at 0 otherwise. A good no
-    /// line puts out leaves the count.
+    /// line puts out leaves the count. What the new lines, see
+    /// [`Self::is_new_line`] under `firm.line_ramp_days`, bought today comes
+    /// off [`Self::line_fund`], to at least 0, and the fund is cleared when
+    /// no line is new.
     pub fn record_keeping(&mut self, factuals: &Factuals) {
         self.note_input_gap(factuals.config.firm.demand_window_days);
+        if self.line_fund > 0.0 {
+            let ramp = factuals.config.firm.line_ramp_days;
+            let new: Vec<usize> = self
+                .production_line
+                .iter()
+                .skip(1)
+                .filter(|line| self.is_new_line(line.process, ramp))
+                .map(|line| line.process)
+                .collect();
+            let bought: f64 = new.iter().map(|process| self.line_books.get(process).map_or(0.0, |book| book.bought)).sum();
+            self.line_fund = if new.is_empty() { 0.0 } else { (self.line_fund - bought).max(0.0) };
+        }
         let outputs = self.produced_goods(factuals);
         self.quiet_days.retain(|good, _| outputs.contains(good));
         for good in outputs {
@@ -2889,7 +2916,8 @@ impl Firm {
     /// The new lines come last, in the order of `open`, and are held to the
     /// profit surplus, see [`Self::profit_surplus`]. Their pool is the least
     /// of that surplus and what the budget has left above
-    /// [`Self::reserve_target`], at least 0. Each new line takes its
+    /// [`Self::reserve_target`], at least 0, plus [`Self::line_fund`] up to
+    /// what the budget has left. Each new line takes its
     /// [`purchase_cost`] off that pool and off the budget, so together they
     /// spend no more than the pool, and nothing they take is left for the
     /// lines that came first. A firm that grows only while it can still pay
@@ -2929,8 +2957,10 @@ impl Firm {
             budget -= purchase_cost(self, process, market, factuals, runs);
             self.production_line[at].target = Some(runs);
         }
-        // New lines draw only on the profit surplus, above the reserve.
-        let mut pool = self.profit_surplus().min((budget - self.reserve_target).max(0.0));
+        // New lines draw on the profit surplus, above the reserve, and on
+        // what an owner paid in for them.
+        let mut pool = self.profit_surplus().min((budget - self.reserve_target).max(0.0))
+            + self.line_fund.min(budget.max(0.0));
         for &at in open {
             if !is_new(self, at) {
                 continue;
@@ -3932,6 +3962,26 @@ mod day_should {
         row.quantity = 0.6;
         row.made = 0.6;
         near(firm.post_sale_offers(&factuals)[0].amount, 0.6);
+    }
+
+    #[test]
+    fn spend_the_line_fund_on_new_lines_and_clear_it_after() {
+        let line = |process| ProductionLine { process, target: None, inputs: vec![], attempted: 0.0, completed: 0.0 };
+        let mut firm = Firm::new(1, "mill".into());
+        firm.production_line.push(line(1));
+        firm.production_line.push(line(2));
+        firm.line_age.insert(2, 0);
+        firm.line_fund = 5.0;
+        firm.line_books.insert(1, super::LineBook { bought: 4.0, ..Default::default() });
+        firm.line_books.insert(2, super::LineBook { bought: 2.0, ..Default::default() });
+        let factuals = Factuals::new();
+        // Only the new line's purchases come off the fund.
+        firm.record_keeping(&factuals);
+        assert!((firm.line_fund - 3.0).abs() < 1e-9, "{}", firm.line_fund);
+        // Once no line is new, what is left goes back to the purse.
+        firm.line_age.insert(2, factuals.config.firm.line_ramp_days);
+        firm.record_keeping(&factuals);
+        assert_eq!(firm.line_fund, 0.0);
     }
 
     #[test]
