@@ -55,6 +55,8 @@
 # soft_fall_share = 0.5
 # price_stab_weight = 1.0
 # price_tick = 0.0001
+# price_streak_growth = 0.25
+# price_streak_max = 4.0
 
 # [labor]
 # time_per_labor = 16.0

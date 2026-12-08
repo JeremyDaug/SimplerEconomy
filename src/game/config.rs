@@ -586,6 +586,17 @@ pub const PRICE_STAB_WEIGHT: f64 = 1.0;
 /// tenth of [`CURRENCY_STEP`].
 pub const PRICE_TICK: f64 = 0.0001;
 
+/// Growth of a price's upward step for each earlier day in a row that a good was short and nothing traded.
+///
+/// On the fifth such day in a row the step is `1 + 4 * 0.25 = 2` times the
+/// usual one. The day a good trades, or stops being short, ends the run.
+pub const PRICE_STREAK_GROWTH: f64 = 0.25;
+
+/// Most times the usual step an upward price step reaches in a run of short days with no trade.
+///
+/// With [`PRICE_CAP`] and [`PRICE_GAIN`] the step tops out at 20% a day.
+pub const PRICE_STREAK_MAX: f64 = 4.0;
+
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
 
@@ -1090,6 +1101,21 @@ pub struct MarketConfig {
     /// price that opens or has not moved is set to the nearest multiple,
     /// never 0. At 0 prices are not rounded. The default is [`PRICE_TICK`].
     pub price_tick: f64,
+    /// Growth of the upward price step for each earlier day in a row that
+    /// the good was short with no trade. Must be `>= 0`.
+    ///
+    /// A good with volume 0 and more sought than offered rises by its usual
+    /// step times `1 + growth * (days)`, where days counts the earlier days
+    /// of that run, up to [`Self::price_streak_max`]. At 0 the step stays
+    /// the usual one. The default is [`PRICE_STREAK_GROWTH`].
+    pub price_streak_growth: f64,
+    /// Most times the usual step the streak raises an upward price step.
+    /// Must be `>= 1`.
+    ///
+    /// The cost stop on a price that has not traded, see
+    /// [`Self::cap_lift_max`], is not raised by the streak. A value of 1
+    /// turns the streak off. The default is [`PRICE_STREAK_MAX`].
+    pub price_streak_max: f64,
 }
 
 impl Default for MarketConfig {
@@ -1105,7 +1131,9 @@ impl Default for MarketConfig {
     /// [`SOFT_AGE_MIN_SCALE`] to [`SOFT_AGE_MAX_SCALE`], a partial sale
     /// slows it by [`SOFT_AGE_SALE_WEIGHT`], and the soft fall share is
     /// [`SOFT_FALL_SHARE`], the price move weighs the units traded by
-    /// [`PRICE_STAB_WEIGHT`], and prices sit on a grid of [`PRICE_TICK`].
+    /// [`PRICE_STAB_WEIGHT`], prices sit on a grid of [`PRICE_TICK`], and a
+    /// short good with no trade steps up faster by [`PRICE_STREAK_GROWTH`] a
+    /// day to at most [`PRICE_STREAK_MAX`] times.
     fn default() -> Self {
         Self {
             amv_epsilon: 1e-9,
@@ -1127,6 +1155,8 @@ impl Default for MarketConfig {
             soft_fall_share: SOFT_FALL_SHARE,
             price_stab_weight: PRICE_STAB_WEIGHT,
             price_tick: PRICE_TICK,
+            price_streak_growth: PRICE_STREAK_GROWTH,
+            price_streak_max: PRICE_STREAK_MAX,
         }
     }
 }
@@ -1143,8 +1173,9 @@ impl MarketConfig {
     /// finite or is below 1, when `soft_age_ref_days` or `soft_age_min_scale`
     /// is not above 0, when `soft_age_max_scale` is below `soft_age_min_scale`,
     /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1,
-    /// or when `price_stab_weight` or `price_tick` is not finite or is
-    /// below 0.
+    /// when `price_stab_weight`, `price_tick` or `price_streak_growth` is not
+    /// finite or is below 0, or when `price_streak_max` is not finite or is
+    /// below 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(
@@ -1169,6 +1200,8 @@ impl MarketConfig {
         unit_share(problems, "market.soft_fall_share", self.soft_fall_share);
         at_least(problems, "market.price_stab_weight", self.price_stab_weight, 0.0);
         at_least(problems, "market.price_tick", self.price_tick, 0.0);
+        at_least(problems, "market.price_streak_growth", self.price_streak_growth, 0.0);
+        at_least(problems, "market.price_streak_max", self.price_streak_max, 1.0);
         if self.price_cap.is_finite() && self.price_cap > 1.0 {
             problems.push(format!(
                 "market.price_cap must be <= 1, got {}",
@@ -1967,6 +2000,24 @@ mod config_should {
         cfg.market.price_stab_weight = 0.0;
         cfg.market.price_tick = 0.0;
         cfg.validate().expect("no slowing");
+    }
+
+    #[test]
+    fn price_streak_growth_must_not_be_negative_and_max_at_least_one() {
+        let mut cfg = GameConfig::default();
+        cfg.market.price_streak_growth = -0.1;
+        let msg = message(cfg);
+        assert!(msg.contains("market.price_streak_growth"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.price_streak_max = 0.5;
+        let msg = message(cfg);
+        assert!(msg.contains("market.price_streak_max"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.market.price_streak_growth = 0.0;
+        cfg.market.price_streak_max = 1.0;
+        cfg.validate().expect("streak off");
     }
 
     #[test]

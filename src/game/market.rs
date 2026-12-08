@@ -244,6 +244,12 @@ pub struct MarketGood {
     ///
     /// [`Market::market_day`] counts it. A day with no trade resets it to 0.
     pub trade_days: u32,
+    /// Days in a row that more was sought than offered and nothing traded.
+    ///
+    /// [`Market::move_prices`] counts it. A day with volume above 0, or
+    /// with no more sought than offered, resets it to 0. It grows the
+    /// upward price step, see `market.price_streak_growth`.
+    pub short_idle_days: u32,
     /// Share of the dearest unit cost added to `market.cost_margin` where
     /// a rising price stops.
     ///
@@ -1324,7 +1330,11 @@ impl Market {
     /// [`banded_price`], so a price rises only when more is sought than
     /// all that was offered and falls only when less is sought than the
     /// hard offers plus `market.soft_fall_share` of the soft part, see
-    /// [`MarketGood::soft_offered`]. A rise
+    /// [`MarketGood::soft_offered`]. A good with volume 0 and more sought
+    /// than offered counts the day in [`MarketGood::short_idle_days`], and
+    /// its rise is [`streak_gain`] times the usual step, so a good nobody
+    /// is supplying climbs faster for each such day in a row. The cost
+    /// stop below is not changed by the count. A rise
     /// stops at its cost, see [`capped_rise`], only while nothing has sold.
     /// A good that traded is free of that cap. A good with a stored value,
     /// volume 0 and sought under that same floor is priced by
@@ -1344,12 +1354,19 @@ impl Market {
         let soft_fall_share = factuals.config.market.soft_fall_share;
         let stab_weight = factuals.config.market.price_stab_weight;
         let tick = factuals.config.market.price_tick;
+        let streak_growth = factuals.config.market.price_streak_growth;
+        let streak_max = factuals.config.market.price_streak_max;
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let step = factuals.config.market.cap_lift_step;
         let lift_fall = factuals.config.market.cap_lift_fall;
         let lift_max = factuals.config.market.cap_lift_max;
         for row in self.goods.values_mut() {
+            row.short_idle_days = if row.volume == 0.0 && row.sought > row.offered + 1e-9 {
+                row.short_idle_days + 1
+            } else {
+                0
+            };
             row.cap_lift = if row.sought > row.offered + 1e-9 {
                 let unmet = (row.sought - row.offered) / row.sought;
                 (row.cap_lift + step * unmet).min(lift_max)
@@ -1379,7 +1396,8 @@ impl Market {
                 let floor = hard + soft_fall_share * (row.offered - hard).max(0.0);
                 let next = if row.volume > 0.0 || row.sought > row.offered {
                     let stab = stability(row.sought, row.offered, row.volume, stab_weight);
-                    banded_price(morning, row.sought, row.offered, hard, gain * stab, cap, soft_fall_share)
+                    let streak = streak_gain(row.short_idle_days, streak_growth, streak_max);
+                    banded_price(morning, row.sought, row.offered, hard, gain * stab * streak, cap, soft_fall_share)
                 } else if row.sought < floor {
                     unsold_price(morning, row.sought, floor, fall)
                 } else {
@@ -1810,6 +1828,22 @@ fn stability(sought: f64, offered: f64, traded: f64, weight: f64) -> f64 {
     (left / scale).min(1.0)
 }
 
+/// # Streak Gain
+///
+/// How many times the usual step an upward price step takes after a run of
+/// short days with no trade.
+///
+/// `days` is [`MarketGood::short_idle_days`], counting today, `growth` is
+/// `market.price_streak_growth` and `max` is `market.price_streak_max`. The
+/// first day of a run is the usual step, and each later day adds `growth`,
+/// up to `max`. No run, `days` of 0, is the usual step. Returns that
+/// multiple, at least 1.
+fn streak_gain(days: u32, growth: f64, max: f64) -> f64 {
+    debug_assert!(growth.is_finite() && growth >= 0.0);
+    debug_assert!(max.is_finite() && max >= 1.0);
+    (1.0 + growth * f64::from(days.saturating_sub(1))).min(max)
+}
+
 /// # On Tick
 ///
 /// Puts the price `next` on the grid of `tick`.
@@ -1942,6 +1976,7 @@ impl Default for MarketGood {
             eaten: 0.0,
             short_days: 0,
             trade_days: 0,
+            short_idle_days: 0,
             cap_lift: 0.0,
             unmet: 0.0,
             makers: 0,
@@ -3062,6 +3097,123 @@ mod move_prices_should {
 
         near(market.stored_amv(2).unwrap(), 3.0);
         near(market.stored_amv(4).unwrap(), 2.99 * 1.05);
+    }
+
+    fn short_row() -> super::MarketGood {
+        super::MarketGood { sought: 8.0, offered: 2.0, ..super::MarketGood::new() }
+    }
+
+    #[test]
+    fn step_up_faster_for_each_day_a_short_good_goes_untraded() {
+        // The usual step on this gap is the 5% cap. Day 1 is that step,
+        // each later day adds 0.25 of it, and the fifth day and on stay at
+        // the 4x max.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(5, short_row());
+        let factuals = flat();
+        let mut price = 1.0;
+        for day in 1..=16u32 {
+            market.move_prices(&factuals);
+            let multiple = (1.0 + 0.25 * f64::from(day - 1)).min(4.0);
+            price *= 1.0 + 0.05 * multiple;
+            near(market.stored_amv(5).unwrap(), price);
+            assert_eq!(market.goods[&5].short_idle_days, day);
+        }
+    }
+
+    #[test]
+    fn end_the_streak_when_the_good_trades_or_stops_being_short() {
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(5, short_row());
+        let factuals = flat();
+        for _ in 0..4 {
+            market.move_prices(&factuals);
+        }
+        assert_eq!(market.goods[&5].short_idle_days, 4);
+        // Some of it traded: the run ends and the step is the usual one.
+        let row = market.goods.get_mut(&5).unwrap();
+        row.volume = 1.0;
+        let before = market.stored_amv(5).unwrap();
+        market.move_prices(&factuals);
+        assert_eq!(market.goods[&5].short_idle_days, 0);
+        near(market.stored_amv(5).unwrap(), before * 1.05);
+        // The next short day with no trade starts over at the usual step.
+        let row = market.goods.get_mut(&5).unwrap();
+        row.volume = 0.0;
+        let before = market.stored_amv(5).unwrap();
+        market.move_prices(&factuals);
+        assert_eq!(market.goods[&5].short_idle_days, 1);
+        near(market.stored_amv(5).unwrap(), before * 1.05);
+        market.move_prices(&factuals);
+        assert_eq!(market.goods[&5].short_idle_days, 2);
+        // A day with the good met ends it too.
+        let row = market.goods.get_mut(&5).unwrap();
+        row.sought = 2.0;
+        market.move_prices(&factuals);
+        assert_eq!(market.goods[&5].short_idle_days, 0);
+    }
+
+    #[test]
+    fn leave_the_cost_stop_where_it_is_however_long_the_streak() {
+        // Good 2 costs 2 a unit, so with a margin of 0.1 and no lift it
+        // stops at 2.2. A streak of 9 days at the 4x max would step 20%,
+        // but the price cannot pass the stop.
+        let mut market = Market::new(1);
+        market.set_amv(1, 0.5);
+        market.set_amv(2, 2.0);
+        let mut row = short_row();
+        row.short_idle_days = 8;
+        market.goods.insert(2, row);
+        let mut factuals = flat();
+        factuals.config.market.cap_lift_step = 0.0;
+        factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
+        market.move_prices(&factuals);
+        near(market.stored_amv(2).unwrap(), 2.2);
+        market.move_prices(&factuals);
+        near(market.stored_amv(2).unwrap(), 2.2);
+    }
+
+    #[test]
+    fn keep_the_usual_step_when_the_streak_is_off() {
+        for (growth, max) in [(0.0, 4.0), (0.25, 1.0)] {
+            let mut market = Market::new(1);
+            market.set_amv(5, 1.0);
+            market.goods.insert(5, short_row());
+            let mut factuals = flat();
+            factuals.config.market.price_streak_growth = growth;
+            factuals.config.market.price_streak_max = max;
+            let mut price = 1.0;
+            for _ in 0..6 {
+                market.move_prices(&factuals);
+                price *= 1.05;
+                near(market.stored_amv(5).unwrap(), price);
+            }
+        }
+    }
+
+    #[test]
+    fn never_speed_a_fall_with_the_streak() {
+        // Good 5 is offered and not sought, so it falls the usual way even
+        // with a streak on its row.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 0.0, offered: 8.0, ..super::MarketGood::new() };
+        row.short_idle_days = 9;
+        market.goods.insert(5, row);
+        market.move_prices(&flat());
+        near(market.stored_amv(5).unwrap(), 0.9875);
+        assert_eq!(market.goods[&5].short_idle_days, 0);
+    }
+
+    #[test]
+    fn read_the_streak_gain_as_one_plus_growth_a_day_up_to_the_max() {
+        near(super::streak_gain(0, 0.25, 4.0), 1.0);
+        near(super::streak_gain(1, 0.25, 4.0), 1.0);
+        near(super::streak_gain(5, 0.25, 4.0), 2.0);
+        near(super::streak_gain(40, 0.25, 4.0), 4.0);
+        near(super::streak_gain(40, 0.0, 4.0), 1.0);
     }
 
     #[test]
