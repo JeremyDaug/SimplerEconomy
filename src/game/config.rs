@@ -462,6 +462,31 @@ pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
 /// run before the firm drops it.
 pub const FIRM_LINE_DROP_DAYS: u32 = 30;
 
+/// Most days in a row a later line that is the last supplier of its good
+/// is held at the least target instead of being dropped.
+///
+/// A line whose idle or loss count reaches `line_drop_days` while no other
+/// firm makes or supplies its good would leave the good with no maker. It
+/// steps down to the least target and holds for up to this many days, so
+/// the good keeps a maker through a glut.
+pub const FIRM_LAST_SUPPLIER_HOLD_DAYS: u32 = 90;
+
+/// Most coin a held last-supplier line may lose, as a share of its firm's
+/// purse.
+///
+/// The losses a line takes while held add up. Once they pass this share of
+/// the firm's purse at market prices, the line is dropped.
+pub const FIRM_LAST_SUPPLIER_BURN_SHARE: f64 = 0.10;
+
+/// Days of a firm's average sales of a good it offers while the good sells
+/// below what a run of its line costs.
+///
+/// A firm whose line for a good does not clear its inputs at market prices
+/// holds its stock back and offers this many days of its average sales,
+/// and at least one whole unit, so the good stays on the market without
+/// being sold into the floor.
+pub const FIRM_BELOW_COST_OFFER_DAYS: f64 = 1.0;
+
 /// Share of one least run's output that demand for a new line's good must
 /// reach before a firm adds the line. Demand is the units a day the firm's
 /// own lines spend of the good plus what buyers sought past what was
@@ -1609,6 +1634,30 @@ pub struct FirmConfig {
     /// [`crate::playstate::PlayState::add_firm_lines`] read this. The
     /// default is [`FIRM_LINE_RAMP_DAYS`].
     pub line_ramp_days: u32,
+    /// Most days in a row a later line that is the last supplier of its
+    /// good is held at the least target instead of being dropped. 0 drops
+    /// it as any other line.
+    ///
+    /// A line is the last supplier when no other live firm makes its first
+    /// output, or no other firm produced any of it the day before.
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LAST_SUPPLIER_HOLD_DAYS`].
+    pub last_supplier_hold_days: u32,
+    /// Most coin a held last-supplier line may lose, as a share of its
+    /// firm's purse at market prices. Must be from 0 to 1.
+    ///
+    /// [`crate::game::firm::Firm::planning`] reads this. The default is
+    /// [`FIRM_LAST_SUPPLIER_BURN_SHARE`].
+    pub last_supplier_burn_share: f64,
+    /// Days of its average sales a firm offers of a good whose line does
+    /// not clear its inputs at market prices. Must not be below 0. 0 offers
+    /// as usual.
+    ///
+    /// The rest of the stock is held back, and at least one whole unit is
+    /// offered. A good buyers are short of offers as usual.
+    /// [`crate::game::firm::Firm::post_sale_offers`] reads this. The default
+    /// is [`FIRM_BELOW_COST_OFFER_DAYS`].
+    pub below_cost_offer_days: f64,
 }
 
 impl Default for FirmConfig {
@@ -1685,6 +1734,9 @@ impl Default for FirmConfig {
             line_chase_share: FIRM_LINE_CHASE_SHARE,
             line_chase_sales: FIRM_LINE_CHASE_SALES,
             line_ramp_days: FIRM_LINE_RAMP_DAYS,
+            last_supplier_hold_days: FIRM_LAST_SUPPLIER_HOLD_DAYS,
+            last_supplier_burn_share: FIRM_LAST_SUPPLIER_BURN_SHARE,
+            below_cost_offer_days: FIRM_BELOW_COST_OFFER_DAYS,
         }
     }
 }
@@ -1713,7 +1765,9 @@ impl FirmConfig {
     /// `related_output_weight`, `related_tag_weight`,
     /// `related_shared_weight`, `unrelated_line_cost` or
     /// `line_demand_share`, `security_weight` or `line_chase_sales` is not
-    /// finite or below 0, or when `line_chase_share` is outside 0 to 1.
+    /// finite or below 0, or when `line_chase_share` is outside 0 to 1,
+    /// when `last_supplier_burn_share` is outside 0 to 1, or when
+    /// `below_cost_offer_days` is not finite or below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -1761,6 +1815,8 @@ impl FirmConfig {
         at_least(problems, "firm.security_weight", self.security_weight, 0.0);
         at_least(problems, "firm.line_chase_sales", self.line_chase_sales, 0.0);
         unit_share(problems, "firm.line_chase_share", self.line_chase_share);
+        unit_share(problems, "firm.last_supplier_burn_share", self.last_supplier_burn_share);
+        at_least(problems, "firm.below_cost_offer_days", self.below_cost_offer_days, 0.0);
     }
 }
 
@@ -2195,6 +2251,25 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.pop.starting_coin_days = 0.0;
         cfg.validate().expect("no starting coin");
+    }
+
+    #[test]
+    fn last_supplier_burn_share_is_a_unit_share_and_offer_days_not_negative() {
+        let mut cfg = GameConfig::default();
+        cfg.firm.last_supplier_burn_share = 1.5;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.last_supplier_burn_share"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.below_cost_offer_days = -1.0;
+        let msg = message(cfg);
+        assert!(msg.contains("firm.below_cost_offer_days"), "{msg}");
+
+        let mut cfg = GameConfig::default();
+        cfg.firm.last_supplier_hold_days = 0;
+        cfg.firm.last_supplier_burn_share = 0.0;
+        cfg.firm.below_cost_offer_days = 0.0;
+        cfg.validate().expect("holds off");
     }
 
     #[test]
