@@ -2,6 +2,7 @@ pub mod actor;
 pub mod actors;
 pub mod config;
 pub mod culture;
+pub mod deal;
 pub mod demographic_source;
 pub mod desire;
 pub mod effects;

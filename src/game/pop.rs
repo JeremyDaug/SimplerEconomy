@@ -227,6 +227,8 @@ pub struct Pop {
     /// [`Self::consume`] moves the land use the pop holds here, and
     /// [`Self::run_subsistence`] spends it.
     pub land_rented: f64,
+    /// This pop's bid and ask differentials, see [`crate::game::deal`].
+    pub deal: crate::game::deal::DealBook,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -364,6 +366,7 @@ impl Pop {
             craft_idle_days: 0,
             craft_books: Vec::new(),
             land_rented: 0.0,
+            deal: crate::game::deal::DealBook::default(),
         }
     }
 
@@ -3227,6 +3230,8 @@ pub(crate) struct ShopBook {
     pub raised: HashMap<usize, f64>,
     /// Currency units paid from one actor to another, by good.
     pub paid: HashMap<usize, f64>,
+    /// Trade values, meetings and buyer outcomes, see [`crate::game::deal::DealDay`].
+    pub deal: crate::game::deal::DealDay,
 }
 
 impl ShopBook {
@@ -3361,6 +3366,7 @@ impl ShopBook {
         for (good, amount) in other.paid {
             self.note_paid(good, amount);
         }
+        self.deal.absorb(other.deal);
     }
 }
 
@@ -3894,21 +3900,42 @@ fn take_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
     prefer: Option<Actor>,
 ) -> Take {
+    // The owner's own labor goes to its firm at the market price.
+    let mut terms = if prefer.is_some() { None } else { firm_terms(firm, ctx, good) };
+    let take = take_firm_meetings(firm, pops, ctx, good, want, prefer, &mut terms);
+    if let Some(terms) = &terms {
+        let buyer = Actor::Firm(firm.id);
+        settle_terms(ctx, &*firm, buyer, good, want, &take, terms, None);
+    }
+    take
+}
+
+/// # Take Firm Meetings
+///
+/// The meetings of [`take_for_firm`]. `terms` is the firm's bid under
+/// `deal.enabled`, see [`pick_deal`], and `None` buys at the market price.
+/// Returns the units moved and how the take ended.
+fn take_firm_meetings(
+    firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+    prefer: Option<Actor>, terms: &mut Option<Terms>,
+) -> Take {
     let (market, factuals) = (ctx.market, ctx.factuals);
     let step = buy_step(market, factuals, good);
     if want <= 0.0 || step <= 0.0 {
         return Take { units: 0.0, walk: Walk::Done };
     }
-    let price = market.price(good);
-    if !(price.is_finite() && price > 0.0) {
+    let market_price = market.price(good);
+    if !(market_price.is_finite() && market_price > 0.0) {
         return Take { units: 0.0, walk: Walk::Done };
     }
     let transport = factuals.get_good(good).filter(|spec| spec.is_transport());
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Firm(firm.id);
-        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer) else {
-            return Take { units: got, walk: Walk::Done };
+        let (seller, room, price) = match pick_deal(ctx, good, buyer, step, prefer, terms) {
+            Pick::Meet { seller, room, price } => (seller, room, price),
+            Pick::Empty => return Take { units: got, walk: Walk::Done },
+            Pick::PricedOut => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
         let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
         let limit = (want - got).min(room);
@@ -3937,7 +3964,8 @@ fn take_for_firm(
             return Take { units: got, walk: Walk::Done };
         }
         pay_from_firm(firm, pops, ctx, seller, &priced.coins);
-        pull_from_seller(pops, ctx, seller, good, priced.units);
+        pull_from_seller(pops, ctx, seller, good, priced.units, price);
+        ctx.book.deal.note_trade(good, priced.units, price);
         firm.note_capital(factuals, good, priced.units, priced.units * price);
         if transport.is_some() {
             let row = firm.property.entry(good).or_default();
@@ -5005,21 +5033,42 @@ fn take_from_offers(
     pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, good: usize, want: f64,
     into_savings: bool, below: Option<f64>,
 ) -> Take {
+    let mut terms = pop_terms(pops, buyer_at, ctx, good);
+    let take = take_pop_meetings(pops, buyer_at, ctx, good, want, into_savings, below, &mut terms);
+    if let Some(terms) = &terms {
+        let buyer = Actor::Pop(pops[buyer_at].id);
+        settle_terms(ctx, &pops[buyer_at], buyer, good, want, &take, terms, below);
+    }
+    take
+}
+
+/// # Take Pop Meetings
+///
+/// The meetings of [`take_from_offers`]. `terms` is the buyer's bid under
+/// `deal.enabled`, see [`pick_deal`], and `None` buys at the market price.
+/// Returns the units moved and how the take ended.
+#[allow(clippy::too_many_arguments)]
+fn take_pop_meetings(
+    pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+    into_savings: bool, below: Option<f64>, terms: &mut Option<Terms>,
+) -> Take {
     let (market, factuals) = (ctx.market, ctx.factuals);
     let step = buy_step(market, factuals, good);
     if want <= 0.0 || step <= 0.0 {
         return Take { units: 0.0, walk: Walk::Done };
     }
-    let price = market.price(good);
-    if !(price.is_finite() && price > 0.0) {
+    let market_price = market.price(good);
+    if !(market_price.is_finite() && market_price > 0.0) {
         return Take { units: 0.0, walk: Walk::Done };
     }
     let transport = factuals.get_good(good).filter(|spec| spec.is_transport());
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Pop(pops[buyer_at].id);
-        let Some((seller, room)) = pick_seller(ctx.offers, good, buyer, step, ctx.rng, None) else {
-            return Take { units: got, walk: Walk::Done };
+        let (seller, room, price) = match pick_deal(ctx, good, buyer, step, None, terms) {
+            Pick::Meet { seller, room, price } => (seller, room, price),
+            Pick::Empty => return Take { units: got, walk: Walk::Done },
+            Pick::PricedOut => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
         let quote = Quote { stock: &pops[buyer_at], market, factuals, good, price, step, below };
         let limit = (want - got).min(room);
@@ -5044,7 +5093,8 @@ fn take_from_offers(
             return Take { units: got, walk: Walk::Done };
         }
         pay_coins(pops, buyer_at, seller, ctx, &priced.coins);
-        pull_from_seller(pops, ctx, seller, good, priced.units);
+        pull_from_seller(pops, ctx, seller, good, priced.units, price);
+        ctx.book.deal.note_trade(good, priced.units, price);
         if let Some(spec) = transport {
             pops[buyer_at].transport_purchased += spec.transport_cover(priced.units);
             let row = pops[buyer_at].property.entry(good).or_default();
@@ -5110,6 +5160,217 @@ fn pick_seller(
         }
     }
     None
+}
+
+/// One buyer's bid for one take of a good while `deal.enabled` is on.
+struct Terms {
+    /// The bid: the market price times one plus the bid differential and
+    /// any wealth bonus, rounded up to the tick, see [`crate::game::deal::bid_price`].
+    bid: f64,
+    /// Meetings missed so far in this take.
+    strikes: u32,
+    /// Sellers whose ask was over the bid. They are not met again.
+    rejected: Vec<Actor>,
+    /// The take ended with no ask the bid could meet.
+    priced_out: bool,
+    /// The take ended with no seller left to meet, none having refused.
+    empty: bool,
+}
+
+/// The seller one meeting goes to.
+enum Pick {
+    /// Meet `seller`, which still offers `room` units on the step, at `price`.
+    Meet { seller: Actor, room: f64, price: f64 },
+    /// No seller offers the good.
+    Empty,
+    /// No ask the bid can meet is left.
+    PricedOut,
+}
+
+/// # Deal Terms
+///
+/// A buyer's terms for one take of `good`.
+///
+/// `book` holds its differentials and `actor` is the buyer. A good with no
+/// bid differential yet draws one from 0 to `deal.bid_start_max`, see
+/// [`crate::game::deal::start_draw`]. `bonus` is the buyer's wealth bonus.
+/// With `deal.enabled` off, or for a currency, there are no terms and the
+/// take meets at the market price. Returns those terms.
+fn deal_terms(
+    book: &mut crate::game::deal::DealBook, actor: Actor, good: usize, bonus: f64, ctx: &ShopCtx<'_>,
+) -> Option<Terms> {
+    let config = &ctx.factuals.config.deal;
+    if !config.enabled || ctx.market.is_currency(ctx.factuals, good) {
+        return None;
+    }
+    let diff = *book
+        .bid
+        .entry(good)
+        .or_insert_with(|| crate::game::deal::start_draw(actor, good, true, config.bid_start_max));
+    let bid = crate::game::deal::bid_price(ctx.market.price(good), diff, bonus, ctx.factuals.config.market.price_tick);
+    Some(Terms { bid, strikes: 0, rejected: Vec::new(), priced_out: false, empty: false })
+}
+
+/// # Pop Terms
+///
+/// [`deal_terms`] for the pop at `buyer_at`, with the wealth bonus its coin
+/// in the principal currency earns against [`Market::deal_mean_coin`], see
+/// [`crate::game::deal::wealth_bonus`]. Returns those terms.
+fn pop_terms(pops: &mut [Pop], buyer_at: usize, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> {
+    let config = &ctx.factuals.config.deal;
+    let coin = ctx.market.principal().map_or(0.0, |principal| pops[buyer_at].holding(principal));
+    let bonus = crate::game::deal::wealth_bonus(coin, ctx.market.deal_mean_coin, config.wealth_bonus_rate, config.wealth_bonus_max);
+    let actor = Actor::Pop(pops[buyer_at].id);
+    deal_terms(&mut pops[buyer_at].deal, actor, good, bonus, ctx)
+}
+
+/// # Firm Terms
+///
+/// [`deal_terms`] for `firm`, which earns no wealth bonus. Returns those terms.
+fn firm_terms(firm: &mut Firm, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> {
+    let actor = Actor::Firm(firm.id);
+    deal_terms(&mut firm.deal, actor, good, 0.0, ctx)
+}
+
+/// # Pick Deal
+///
+/// The seller of `good` the next meeting goes to, and the price.
+///
+/// With no `terms`, or a `prefer`red seller, it is [`pick_seller`] at the
+/// market price. Otherwise the first `deal.random_tries` meetings draw a
+/// seller at random, weighted by [`crate::game::deal::pick_weight`] of its
+/// ask in [`Market::deal_asks`] and the units it still offers, and the
+/// next goes to the lowest ask. A seller whose ask is over the bid is a
+/// miss: it is not met again, and the next meeting is tried. A bid at
+/// least the ask meets at [`crate::game::deal::meet_price`]. A miss on the
+/// lowest ask, or a refusal from every seller, is priced out. The buyer's
+/// own offer and an offer under one `step` are left out. Each meeting and
+/// miss is counted on the book. Returns the pick.
+fn pick_deal(
+    ctx: &mut ShopCtx<'_>, good: usize, buyer: Actor, step: f64, prefer: Option<Actor>, terms: &mut Option<Terms>,
+) -> Pick {
+    let price = ctx.market.price(good);
+    let Some(terms) = terms.as_mut().filter(|_| prefer.is_none()) else {
+        return match pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer) {
+            Some((seller, room)) => Pick::Meet { seller, room, price },
+            None => Pick::Empty,
+        };
+    };
+    let config = &ctx.factuals.config.deal;
+    let tick = ctx.factuals.config.market.price_tick;
+    loop {
+        let mut choices: Vec<(Actor, f64, f64)> = Vec::new();
+        for offer in ctx.offers.iter() {
+            if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
+                continue;
+            }
+            if terms.rejected.contains(&offer.seller) {
+                continue;
+            }
+            let room = grid_down(offer.amount, step);
+            if room + 1e-12 < step {
+                continue;
+            }
+            let ask = ctx
+                .market
+                .deal_asks
+                .get(&(offer.seller, good))
+                .copied()
+                .unwrap_or_else(|| crate::game::deal::ask_price(price, 0.0, tick));
+            choices.push((offer.seller, room, ask));
+        }
+        if choices.is_empty() {
+            if terms.rejected.is_empty() {
+                terms.empty = true;
+                return Pick::Empty;
+            }
+            terms.priced_out = true;
+            ctx.book.deal.priced_out_takes += 1;
+            return Pick::PricedOut;
+        }
+        let at = terms.strikes.min(config.random_tries);
+        let chosen = if terms.strikes < config.random_tries {
+            let weights: Vec<f64> = choices
+                .iter()
+                .map(|&(_, room, ask)| {
+                    crate::game::deal::pick_weight(ask, price, room, config.pick_price_slope, config.pick_price_floor)
+                })
+                .collect();
+            let total: f64 = weights.iter().sum();
+            let mut cursor = (ctx.rng.next_u64() as f64) / (u64::MAX as f64) * total;
+            let mut chosen = choices.len() - 1;
+            for (index, weight) in weights.iter().enumerate() {
+                cursor -= weight;
+                if cursor <= 0.0 {
+                    chosen = index;
+                    break;
+                }
+            }
+            chosen
+        } else {
+            // The lowest ask. The first listed breaks a tie.
+            let mut best = 0;
+            for (index, choice) in choices.iter().enumerate() {
+                if choice.2 < choices[best].2 {
+                    best = index;
+                }
+            }
+            best
+        };
+        let (seller, room, ask) = choices[chosen];
+        let meets = terms.bid + 1e-12 >= ask;
+        ctx.book.deal.note_try(at as usize, !meets);
+        if meets {
+            return Pick::Meet { seller, room, price: crate::game::deal::meet_price(terms.bid, ask, tick) };
+        }
+        terms.rejected.push(seller);
+        terms.strikes += 1;
+        if terms.strikes > config.random_tries {
+            terms.priced_out = true;
+            ctx.book.deal.priced_out_takes += 1;
+            return Pick::PricedOut;
+        }
+    }
+}
+
+/// # Settle Terms
+///
+/// Books how one take under `terms` ended.
+///
+/// `stock` is the buyer, `actor` its id, and `want` the units it sought.
+/// The purse, see [`purse_value`] with `below`, can pay the bid when it
+/// covers one buy step at it. A priced-out take records its bid as a
+/// would-pay bid and the units it still wanted, and, when the purse can
+/// pay the bid, a stand-in bid and a raise. A take that got all it wanted
+/// is a fill. A take that found no seller at all records a stand-in bid
+/// when the purse can pay it.
+#[allow(clippy::too_many_arguments)]
+fn settle_terms(
+    ctx: &mut ShopCtx<'_>, stock: &dyn Stock, actor: Actor, good: usize, want: f64, take: &Take, terms: &Terms,
+    below: Option<f64>,
+) {
+    let step = buy_step(ctx.market, ctx.factuals, good);
+    let purse = purse_value(stock, ctx.market, ctx.factuals, good, below);
+    let affordable = step > 0.0 && units_affordable(purse, terms.bid, step) + 1e-12 >= step;
+    let deal = &mut ctx.book.deal;
+    if terms.priced_out {
+        let row = deal.priced_out.entry(good).or_insert((0.0, 0.0, 0));
+        row.0 += (want - take.units).max(0.0);
+        row.1 += terms.bid;
+        row.2 += 1;
+        if affordable {
+            let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+            row.0 += terms.bid;
+            row.1 += 1;
+            deal.outcomes.entry((actor, good)).or_default().raise = true;
+        }
+    } else if take.units + 1e-9 >= want {
+        deal.outcomes.entry((actor, good)).or_default().filled = true;
+    } else if terms.empty && affordable {
+        let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+        row.0 += terms.bid;
+        row.1 += 1;
+    }
 }
 
 /// One buyer's terms for meetings that buy `good`.
@@ -5757,9 +6018,10 @@ fn spend_transport_units(pop: &mut Pop, offers: &mut [SellOffer], good: usize, u
 ///
 /// Removes `units` of `good` from `seller` and from that offer.
 ///
-/// Aged units leave before fresh. The row must already be there.
+/// Aged units leave before fresh. The row must already be there. A firm
+/// books the sale at `price`, what the units traded at.
 fn pull_from_seller(
-    pops: &mut [Pop], ctx: &mut ShopCtx<'_>, seller: Actor, good: usize, units: f64,
+    pops: &mut [Pop], ctx: &mut ShopCtx<'_>, seller: Actor, good: usize, units: f64, price: f64,
 ) {
     match seller {
         Actor::Pop(id) => {
@@ -5778,7 +6040,6 @@ fn pull_from_seller(
             debug_assert!(row.quantity + 1e-9 >= row.reserved);
         }
         Actor::Firm(id) => {
-            let price = ctx.market.price(good);
             let firm = firm_mut(ctx, id);
             {
                 let row = firm.property.get_mut(&good).expect("offered good has a row");
@@ -5951,7 +6212,7 @@ fn is_currency(market: Option<&Market>, factuals: &Factuals, good: usize) -> boo
 ///
 /// A currency of `market`, see [`Market::is_currency`], uses
 /// [`CURRENCY_STEP`]. Any other good uses 1. Returns that step.
-fn buy_step(market: &Market, factuals: &Factuals, good: usize) -> f64 {
+pub(crate) fn buy_step(market: &Market, factuals: &Factuals, good: usize) -> f64 {
     if market.is_currency(factuals, good) {
         CURRENCY_STEP
     } else {
@@ -10640,6 +10901,145 @@ mod buy_should {
         near(book.sought[&BREAD], 2.0);
         near(book.volume[&BREAD], 2.0);
         near(qty(&pops[0], BREAD), 2.0);
+    }
+
+    /// The world of [`world`] with bids and asks on, on a tick of a cent,
+    /// and `tries` random draws before the lowest ask.
+    fn dealing(tries: u32) -> Factuals {
+        let mut factuals = world(&[]);
+        factuals.config.deal.enabled = true;
+        factuals.config.deal.random_tries = tries;
+        factuals.config.market.price_tick = 0.01;
+        factuals
+    }
+
+    #[test]
+    fn meet_an_ask_the_bid_covers_at_the_midpoint() {
+        // Bread is at 1. A bid of 1.10 meets an ask of 0.80 at 0.95, so
+        // two coins buy two loaves for 1.90.
+        let factuals = dealing(2);
+        let mut market = market();
+        let seller = crate::game::actor::Actor::Pop(2);
+        market.deal_asks.insert((seller, BREAD), 0.80);
+        let mut buyer = with_grain(1, 2.0);
+        buyer.deal.bid.insert(BREAD, 0.10);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller_pop = Pop::new(2);
+        seller_pop.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller_pop];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], BREAD), 2.0);
+        near(qty(&pops[1], GRAIN), 1.9);
+        near(book.deal.traded_value[&BREAD], 1.9);
+        // Each take of the walk is one met first try.
+        assert_eq!(book.deal.tries.len(), 1);
+        assert!(book.deal.tries[0] >= 1);
+        assert_eq!(book.deal.misses, vec![0]);
+        // The purse ran out before the want was filled: no raise, no drift.
+        assert!(book.deal.outcomes.get(&(crate::game::actor::Actor::Pop(1), BREAD)).is_none());
+    }
+
+    #[test]
+    fn pass_over_an_ask_over_the_bid_and_meet_the_lowest_ask() {
+        // With no random draws the buyer goes to the lowest ask. The large
+        // seller asks 1.50 and is never met; the small one asks 0.90.
+        let factuals = dealing(0);
+        let mut market = market();
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 1.50);
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(3), BREAD), 0.90);
+        let mut buyer = with_grain(1, 10.0);
+        buyer.deal.bid.insert(BREAD, 0.0);
+        buyer.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
+        let mut dear = Pop::new(2);
+        dear.property.insert(BREAD, PopPRow::new(50.0));
+        let mut cheap = Pop::new(3);
+        cheap.property.insert(BREAD, PopPRow::new(1.0));
+        let mut pops = [buyer, dear, cheap];
+        let mut offers = vec![offer(2, BREAD, 50.0), offer(3, BREAD, 1.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[2], BREAD), 0.0);
+        near(qty(&pops[1], BREAD), 50.0);
+        // One loaf met at 0.95. The second loaf finds only the dear ask, a
+        // miss on the last try, so the buyer is priced out.
+        near(book.deal.traded_value[&BREAD], 0.95);
+        assert_eq!(book.deal.tries, vec![2]);
+        assert_eq!(book.deal.misses, vec![1]);
+        assert_eq!(book.deal.priced_out_takes, 1);
+        assert!(matches!(pops[0].shop_stop, ShopStop::Purse { good: BREAD }));
+    }
+
+    #[test]
+    fn price_out_a_buyer_only_after_its_last_try_and_record_its_bid() {
+        // Three sellers all ask 2 against a bid of 1. Two random misses and a
+        // miss on the lowest ask price the buyer out. That stops its walk,
+        // is a stand-in bid, since the purse could pay the bid, and raises it.
+        let factuals = dealing(2);
+        let mut market = market();
+        for id in [2, 3, 4] {
+            market.deal_asks.insert((crate::game::actor::Actor::Pop(id), BREAD), 2.0);
+        }
+        let mut buyer = with_grain(1, 10.0);
+        buyer.deal.bid.insert(BREAD, 0.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut pops = vec![buyer];
+        let mut offers = Vec::new();
+        for id in [2, 3, 4] {
+            let mut seller = Pop::new(id);
+            seller.property.insert(BREAD, PopPRow::new(5.0));
+            pops.push(seller);
+            offers.push(offer(id, BREAD, 5.0));
+        }
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        assert!(book.volume.get(&BREAD).is_none());
+        assert_eq!(book.deal.tries, vec![1, 1, 1]);
+        assert_eq!(book.deal.misses, vec![1, 1, 1]);
+        assert!(matches!(pops[0].shop_stop, ShopStop::Purse { good: BREAD }));
+        let (_, bids, count) = book.deal.priced_out[&BREAD];
+        near(bids / count as f64, 1.0);
+        near(book.deal.stand_in[&BREAD].0, 1.0);
+        assert!(book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)].raise);
+        // The sought ledger is what the purse pays at the market price, as before.
+        near(book.sought[&BREAD], 5.0);
+    }
+
+    #[test]
+    fn draw_a_first_bid_differential_and_record_a_stand_in_with_no_seller() {
+        // No one sells bread. The buyer draws its first bid differential,
+        // from 0 to a tenth, and its affordable bid is a stand-in.
+        let factuals = dealing(2);
+        let market = market();
+        let mut buyer = with_grain(1, 10.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut pops = [buyer];
+        let mut offers = Vec::new();
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        let diff = pops[0].deal.bid[&BREAD];
+        assert!((0.0..=0.10).contains(&diff), "{diff}");
+        // Each empty take of the walk records the same bid.
+        let (bids, count) = book.deal.stand_in[&BREAD];
+        let mean = bids / count as f64;
+        assert!(mean >= 1.0 && mean <= 1.10 + 1e-9, "{mean}");
+        assert!(book.deal.outcomes.is_empty());
+    }
+
+    #[test]
+    fn trade_at_the_market_price_with_deals_off() {
+        // The same meeting with deals off pays the market price.
+        let factuals = world(&[]);
+        let mut market = market();
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 0.80);
+        let mut buyer = with_grain(1, 2.0);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[1], GRAIN), 2.0);
+        near(book.deal.traded_value[&BREAD], 2.0);
+        assert!(book.deal.tries.is_empty());
+        assert!(pops[0].deal.bid.is_empty());
     }
 
     #[test]

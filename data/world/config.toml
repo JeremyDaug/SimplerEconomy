@@ -95,3 +95,21 @@
 # last_supplier_hold_days = 90
 # last_supplier_burn_share = 0.10
 # below_cost_offer_days = 1.0
+
+# Bids and asks: each buyer and seller holds a signed share off the market
+# price per good, and a trade needs the bid to cover the ask.
+[deal]
+enabled = true
+# bid_start_max = 0.10
+# ask_start_max = 0.10
+# wealth_bonus_rate = 0.01
+# wealth_bonus_max = 0.25
+# random_tries = 2
+# pick_price_slope = 1.0
+# pick_price_floor = 0.05
+# step = 0.01
+# bid_drift = 0.005
+# band = 0.50
+# band_softness = 0.10
+# pull_rate = 0.4
+# pull_cap = 0.10
