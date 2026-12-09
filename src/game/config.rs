@@ -428,6 +428,13 @@ pub const FIRM_FOUND_SHARE: f64 = 0.1;
 /// what [`crate::playstate::split_households`] would take.
 pub const FIRM_FOUND_OWNER_HOUSEHOLDS: f64 = 2.0;
 
+/// Whether a pop that holds a firm share may split in half to found a
+/// firm when no other founder is found. The default is on.
+pub const FIRM_OWNER_SPLIT_FOUND: bool = true;
+/// Days of its basic needs the new half of an owner split keeps out of the
+/// starting capital it pays in. The default is 3.
+pub const FIRM_OWNER_SPLIT_CUSHION_DAYS: f64 = 3.0;
+
 /// Days over which a new firm releases its starting capital to the excess
 /// dividend.
 pub const FIRM_FOUND_HOLD_DAYS: u32 = 30;
@@ -1844,6 +1851,17 @@ pub struct FirmConfig {
     /// [`crate::playstate::split_households`] would take from
     /// [`Self::found_share`]. The default is [`FIRM_FOUND_OWNER_HOUSEHOLDS`].
     pub found_owner_households: f64,
+    /// Whether a pop that holds a firm share may split in half so the new
+    /// half founds a firm, on a day no other founder is found. See
+    /// [`crate::playstate::PlayState::found_by_owner_split`].
+    ///
+    /// The default is [`FIRM_OWNER_SPLIT_FOUND`].
+    pub owner_split_found: bool,
+    /// Days of its basic needs the new half of an owner split keeps; the
+    /// rest of the coin it took goes in as starting capital. At least 0.
+    ///
+    /// The default is [`FIRM_OWNER_SPLIT_CUSHION_DAYS`].
+    pub owner_split_cushion_days: f64,
     /// Days over which a new firm releases its starting capital to the
     /// coin the excess dividend pays from. It holds all of it on its first
     /// day and an even share less each day after, so none is held once the
@@ -2000,7 +2018,8 @@ impl Default for FirmConfig {
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_OWNER_SPLIT_FOUND`] is on,
+    /// [`FIRM_OWNER_SPLIT_CUSHION_DAYS`] is 3, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
     /// [`FIRM_ADD_LINE_CHANCE`] is 0.10, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
     /// [`FIRM_RELATED_INPUT_WEIGHT`] is 6, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
     /// 6, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
@@ -2045,6 +2064,8 @@ impl Default for FirmConfig {
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_share: FIRM_FOUND_SHARE,
             found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
+            owner_split_found: FIRM_OWNER_SPLIT_FOUND,
+            owner_split_cushion_days: FIRM_OWNER_SPLIT_CUSHION_DAYS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
             owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
@@ -2136,6 +2157,7 @@ impl FirmConfig {
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
         at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
+        at_least(problems, "firm.owner_split_cushion_days", self.owner_split_cushion_days, 0.0);
         unit_share(problems, "firm.add_line_chance", self.add_line_chance);
         unit_share(problems, "firm.add_line_factor", self.add_line_factor);
         at_least(problems, "firm.related_input_weight", self.related_input_weight, 0.0);

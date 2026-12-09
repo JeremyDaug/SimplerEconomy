@@ -619,9 +619,13 @@ impl PlayState {
     /// is pushed onto [`Market::foundings`]. A firm id with shares still on
     /// issue is not free. Coin only moves between listed
     /// actors, so the ledger books nothing. At most one firm is founded a
-    /// day. A pop that holds a live firm founds no second one, and an owner
-    /// whose firms have died may found until [`Self::merge_idle_owners`] lets
-    /// it go.
+    /// day. A pop that holds a live firm founds no second one this way, and
+    /// an owner whose firms have died may found until
+    /// [`Self::merge_idle_owners`] lets it go.
+    ///
+    /// When no founder is chosen and `firm.owner_split_found` is on, the same
+    /// scored candidates go to [`Self::found_by_owner_split`], where a pop
+    /// that holds a firm share splits in half and the new half founds.
 
     /// # Migrate
     ///
@@ -746,7 +750,6 @@ impl PlayState {
         let min_margin = config.firm.found_min_margin;
         let cooldown = config.firm.found_cooldown_days;
         let wage_days = config.firm.owner_wage_basic_days;
-        let hold_days = config.firm.found_hold_days;
         let Some(principal) = self.market.principal() else {
             return;
         };
@@ -922,6 +925,9 @@ impl PlayState {
             }
         }
         let Some((founder, refound, households, good, process, capital)) = chosen else {
+            if self.factuals.config.firm.owner_split_found {
+                self.found_by_owner_split(&scored, &mut rng);
+            }
             return;
         };
         let removed = self.market.pop_removals().iter().map(|row| row.id);
@@ -930,12 +936,6 @@ impl PlayState {
         } else {
             self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1
         };
-        let listed = self.market.firms.iter().copied();
-        let mut firm_id = self.actors.firms.keys().copied().chain(listed).max().unwrap_or(0) + 1;
-        // An id with shares still on issue belongs to an old firm.
-        while self.market.issued_ownership(OwnershipSubject::Firm(firm_id)) > 0.0 {
-            firm_id += 1;
-        }
         let currencies = self.market.currencies.clone();
         let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
         payer.pay_out(principal, capital);
@@ -949,9 +949,43 @@ impl PlayState {
         if let Some(worker) = worker {
             give_owner_labor(worker, &self.factuals, process, target);
         }
+        if let Some(owner) = owner {
+            self.market.pops.insert(pop_id);
+            self.actors.pops.insert(pop_id, owner);
+        }
+        self.open_firm(founder, pop_id, good, process, capital, false);
+    }
+
+    /// # Open Firm
+    ///
+    /// Starts a firm owned by pop `owner` for `good` with `process`.
+    ///
+    /// `founder` is the pop the founding came from, and `capital` is the
+    /// principal the firm starts with, already paid out of the founder's
+    /// side. The firm takes the next free id; an id with shares still on
+    /// issue belongs to an old firm and is passed over. It runs one line
+    /// of `process` at `firm.found_target`, holds its capital out of the
+    /// excess dividend over `firm.found_hold_days`, and `owner` gets the
+    /// whole of it. A founding event goes on the market's events, a split
+    /// event as well when `owner` is not `founder`, and the founding is
+    /// pushed onto [`Market::foundings`] with `owner_split` marking the
+    /// owner split route, see [`Self::found_by_owner_split`]. Returns the
+    /// firm id.
+    fn open_firm(&mut self, founder: usize, owner: usize, good: usize, process: usize, capital: f64, owner_split: bool) -> usize {
+        let Some(principal) = self.market.principal() else {
+            return 0;
+        };
+        let target = self.factuals.config.firm.found_target;
+        let hold_days = self.factuals.config.firm.found_hold_days;
+        let listed = self.market.firms.iter().copied();
+        let mut firm_id = self.actors.firms.keys().copied().chain(listed).max().unwrap_or(0) + 1;
+        // An id with shares still on issue belongs to an old firm.
+        while self.market.issued_ownership(OwnershipSubject::Firm(firm_id)) > 0.0 {
+            firm_id += 1;
+        }
         self.market.events.lock().unwrap().push(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
-        if owner.is_some() {
-            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: pop_id });
+        if owner != founder {
+            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: owner });
         }
         let name = self.factuals.goods.get(&good).map_or("good", |row| row.name.as_str());
         let mut firm = Firm::new(firm_id, format!("{name} works"));
@@ -969,21 +1003,113 @@ impl PlayState {
             attempted: 0.0,
             completed: 0.0,
         });
-        if let Some(owner) = owner {
-            self.market.pops.insert(pop_id);
-            self.actors.pops.insert(pop_id, owner);
-        }
         self.market.firms.insert(firm_id);
         self.market
-            .issue_ownership(OwnershipSubject::Firm(firm_id), pop_id, 1.0);
+            .issue_ownership(OwnershipSubject::Firm(firm_id), owner, 1.0);
         self.market.foundings.push(FirmFounding {
             turn: self.turn,
             firm: firm_id,
-            owner: pop_id,
+            owner,
             founder,
             good,
+            owner_split,
         });
         self.actors.firms.insert(firm_id, firm);
+        firm_id
+    }
+
+    /// # Found By Owner Split
+    ///
+    /// Lets a pop that holds a firm share split in half so the new half
+    /// founds a firm, when [`Self::found_firm`] found no founder.
+    ///
+    /// `scored` is that day's candidates from [`Self::found_firm`], as
+    /// (weight, good, process). `rng` draws among the viable ones as
+    /// [`Self::found_firm`] does. A candidate owner is a listed pop with a
+    /// share above 0 in some firm, at least 2 households, and no founding
+    /// in the last `firm.found_cooldown_days` days. Its half is half its
+    /// principal holding, and its half reserve is `pop.starting_coin_days`
+    /// of half its [`Pop::day_savings`]: the households that leave take
+    /// half the basic day with them. An owner whose half is not above its
+    /// half reserve is passed over. The richest half spare goes first, and
+    /// a lower id breaks a tie.
+    ///
+    /// The new pop keeps a cushion of `firm.owner_split_cushion_days` of
+    /// its basic day and pays the rest of its half in as the firm's
+    /// starting capital. A candidate good is viable when that capital is at
+    /// least [`founding_cost`] for `firm.found_viable_days` days and
+    /// [`founding_margin`] is above `firm.found_min_margin`, both with an
+    /// owner wage of `firm.owner_wage_basic_days` of the new pop's basic
+    /// day. The first owner with a viable good splits through
+    /// [`Pop::split_half`], the new pop takes the next free pop id, works
+    /// the firm's labor as a normal founding owner does, joins the market,
+    /// and owns the whole new firm through [`Self::open_firm`]. The old pop
+    /// keeps its shares. Nothing happens when no owner has a viable good.
+    /// Coin only moves between listed actors, so the ledger books nothing.
+    fn found_by_owner_split(&mut self, scored: &[(f64, usize, usize)], rng: &mut StdRng) {
+        let Some(principal) = self.market.principal() else {
+            return;
+        };
+        let config = &self.factuals.config;
+        let reserve_days = config.pop.starting_coin_days;
+        let cushion_days = config.firm.owner_split_cushion_days;
+        let target = config.firm.found_target;
+        let viable_days = config.firm.found_viable_days;
+        let min_margin = config.firm.found_min_margin;
+        let cooldown = config.firm.found_cooldown_days;
+        let wage_days = config.firm.owner_wage_basic_days;
+        let turn = self.turn;
+        let mut owners: Vec<(f64, usize)> = self
+            .market
+            .pops
+            .iter()
+            .filter_map(|id| self.actors.pops.get(id))
+            .filter(|pop| {
+                self.market.holds_shares(pop.id)
+                    && pop.demographics.household.count >= 2.0
+                    && !self.market.foundings.iter().any(|row| {
+                        row.founder == pop.id && turn.saturating_sub(row.turn) < u64::from(cooldown)
+                    })
+            })
+            .map(|pop| {
+                let half = 0.5 * pop.holding(principal);
+                let half_day = 0.5 * pop.day_savings(&self.market);
+                (half - reserve_days * half_day, pop.id)
+            })
+            .filter(|(spare, _)| *spare > 0.0)
+            .collect();
+        owners.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut chosen: Option<(usize, usize, usize, f64)> = None;
+        for &(_, id) in &owners {
+            let pop = &self.actors.pops[&id];
+            let half_day = 0.5 * pop.day_savings(&self.market);
+            let capital = 0.5 * pop.holding(principal) - cushion_days * half_day;
+            let wage = wage_days * half_day;
+            let mut viable: Vec<(f64, f64, usize, usize)> = Vec::new();
+            for &(weight, good, process) in scored {
+                let row = &self.factuals.processes[&process];
+                let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
+                let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
+                if capital + 1e-9 >= cost && margin > min_margin {
+                    viable.push((weight, cost, good, process));
+                }
+            }
+            if let Some((_, _, good, process)) = weighted_cost(&viable, rng) {
+                chosen = Some((id, good, process, capital));
+                break;
+            }
+        }
+        let Some((parent, good, process, capital)) = chosen else {
+            return;
+        };
+        let removed = self.market.pop_removals().iter().map(|row| row.id);
+        let child_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
+        let mut child = self.actors.pops.get_mut(&parent).expect("splitting owner is present").split_half(child_id);
+        child.pay_out(principal, capital);
+        give_owner_labor(&mut child, &self.factuals, process, target);
+        self.market.pops.insert(child_id);
+        self.actors.pops.insert(child_id, child);
+        self.open_firm(parent, child_id, good, process, capital, true);
     }
 
     /// # Supplied Goods
@@ -2492,8 +2618,10 @@ mod coin_ledger_should {
     fn not_found_a_firm_from_a_pop_under_the_minimum_households() {
         // Ten households is under the default minimum of 25, so the pop
         // founds nothing, however much coin it holds. Twenty-five are enough.
+        // The owner split is off so only the normal founding rule is read.
         let mut state = founding_market(10.0);
         state.factuals.config.pop.split_min_households = crate::game::config::POP_SPLIT_MIN_HOUSEHOLDS;
+        state.factuals.config.firm.owner_split_found = false;
         state.found_firm();
         assert!(state.market.foundings.is_empty());
         assert_eq!(state.actors.pop(2).demographics.household.count, 10.0);
@@ -2564,7 +2692,7 @@ mod coin_ledger_should {
         state.found_firm();
         assert_eq!(
             state.market.foundings,
-            vec![FirmFounding { turn: 0, firm: 2, owner: 4, founder: 2, good: BREAD }]
+            vec![FirmFounding { turn: 0, firm: 2, owner: 4, founder: 2, good: BREAD, owner_split: false }]
         );
         // Firm 1's shares are still on issue, so the new firm is 2.
         let firm = &state.actors.firms[&2];
@@ -2812,7 +2940,7 @@ mod coin_ledger_should {
         state.found_firm();
         assert_eq!(
             state.market.foundings,
-            vec![FirmFounding { turn: 0, firm: 2, owner: 1, founder: 1, good: BREAD }]
+            vec![FirmFounding { turn: 0, firm: 2, owner: 1, founder: 1, good: BREAD, owner_split: false }]
         );
         assert_eq!(state.actors.pops.len(), pops);
         let owner = state.actors.pop(1);
@@ -2936,6 +3064,85 @@ mod coin_ledger_should {
         state.merge_idle_owners();
         assert!(state.actors.pops.contains_key(&1));
         assert!(state.market.holds_shares(1));
+    }
+
+    /// # Near
+    ///
+    /// Asserts `actual` is within 1e-9 of `expected`, scaled by its size.
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() <= 1e-9 * expected.abs().max(1.0), "{actual} vs {expected}");
+    }
+
+    /// Bread is short and only pop 1, the bakery's owner, has coin. Pop 2
+    /// holds under the founding minimum of households, so no pop may found
+    /// the normal way. `owner_households` sets pop 1's households.
+    fn owner_split_market(owner_households: f64) -> PlayState {
+        let mut state = founding_market(10.0);
+        state.factuals.config.pop.split_min_households = crate::game::config::POP_SPLIT_MIN_HOUSEHOLDS;
+        state.actors.pop_mut(1).demographics.household = Household::with_count(owner_households);
+        state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(1000.0));
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(0.0));
+        state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(0.0));
+        state
+    }
+
+    #[test]
+    fn let_an_owner_split_in_half_to_found_when_no_pop_can_found() {
+        let mut state = owner_split_market(4.0);
+        let pops_before = state.actors.pops.len();
+        let coin_before: f64 = state.actors.pops.values().map(|pop| pop.holding(DUCKATS)).sum();
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        let founding = state.market.foundings[0].clone();
+        assert!(founding.owner_split);
+        assert_eq!(founding.founder, 1);
+        assert_eq!(state.actors.pops.len(), pops_before + 1);
+        let child = founding.owner;
+        assert!(state.market.pops.contains(&child));
+        // The households split evenly, and the parent keeps its own firm.
+        near(state.actors.pops[&1].demographics.household.count, 2.0);
+        near(state.actors.pops[&child].demographics.household.count, 2.0);
+        assert_eq!(state.market.firms_held_by(1), vec![1]);
+        assert_eq!(state.market.firms_held_by(child), vec![founding.firm]);
+        // The new pop paid most of its half in and kept its cushion.
+        let firm = &state.actors.firms[&founding.firm];
+        let capital = firm.property[&DUCKATS].quantity;
+        near(state.actors.pops[&1].holding(DUCKATS), 500.0);
+        assert!(capital > 0.9 * 500.0, "capital {capital}");
+        near(state.actors.pops[&child].holding(DUCKATS) + capital, 500.0);
+        // Coin is only moved.
+        let coin_after: f64 = state.actors.pops.values().map(|pop| pop.holding(DUCKATS)).sum::<f64>() + capital;
+        near(coin_after, coin_before);
+    }
+
+    #[test]
+    fn not_split_an_owner_with_under_two_households() {
+        let mut state = owner_split_market(1.5);
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        near(state.actors.pops[&1].demographics.household.count, 1.5);
+    }
+
+    #[test]
+    fn not_split_an_owner_when_the_switch_is_off() {
+        let mut state = owner_split_market(4.0);
+        state.factuals.config.firm.owner_split_found = false;
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+    }
+
+    #[test]
+    fn found_the_normal_way_before_any_owner_split() {
+        // Pop 2 can found the normal way, so the rich owner does not split.
+        let mut state = owner_split_market(4.0);
+        state.actors.pop_mut(2).demographics.household = Household::with_count(30.0);
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
+        assert!(!state.market.foundings[0].owner_split);
+        assert_eq!(state.market.foundings[0].founder, 2);
+        near(state.actors.pops[&1].demographics.household.count, 4.0);
+        near(state.actors.pops[&1].holding(DUCKATS), 1000.0);
     }
 
     #[test]

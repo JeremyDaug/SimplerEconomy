@@ -45,8 +45,11 @@ pub enum PopExit {
 /// A firm a pop founded.
 ///
 /// `turn` is the day it was founded. `firm` is the new firm, `owner` the
-/// pop split off to own it, `founder` the pop that paid for it, and `good`
-/// the short good it makes.
+/// pop that owns it, `founder` the pop the founding came from, and `good`
+/// the short good it makes. In a normal founding the founder pays the
+/// capital and `owner` is the pop split off from it, or the founder itself
+/// when it refounds. In an owner split the founder is the owner pop that
+/// split in half and `owner` is the new half, which paid the capital.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirmFounding {
     pub turn: u64,
@@ -54,6 +57,9 @@ pub struct FirmFounding {
     pub owner: usize,
     pub founder: usize,
     pub good: usize,
+    /// Whether an owner split founded it, see
+    /// [`crate::playstate::PlayState::found_by_owner_split`].
+    pub owner_split: bool,
 }
 
 /// Coin an owner paid into its own firm for a new line.

@@ -624,6 +624,37 @@ impl Pop {
         new
     }
 
+    /// # Split Half
+    ///
+    /// Splits this pop in two even halves and returns the new half as pop `id`.
+    ///
+    /// The pop needs at least 2 households, so each half keeps at least
+    /// one. The households go through [`Self::split_off`] at half the
+    /// count, with no goods named there. Then each good this pop holds,
+    /// coin, skills, and stock alike, moves half of its stock plus savings
+    /// to the new pop through [`Self::pay_out`] and
+    /// [`Self::receive_payment`], so each good's total is kept. Capital in
+    /// use on a job line, [`PopPRow::used`], stays with the old pop, which
+    /// keeps its job. The new pop has no job. Returns the new pop.
+    pub fn split_half(&mut self, id: usize) -> Pop {
+        let count = self.demographics.household.count;
+        debug_assert!(count >= 2.0);
+        let mut goods: Vec<usize> = self.property.keys().chain(self.savings.keys()).copied().collect();
+        goods.sort_unstable();
+        goods.dedup();
+        let mut new = self.split_off(id, 0.5 * count, &[], &[]);
+        for good in goods {
+            let stock = self.property.get(&good).map_or(0.0, |row| row.quantity)
+                + self.savings.get(&good).copied().unwrap_or(0.0);
+            let moved = 0.5 * stock;
+            if moved > 0.0 {
+                self.pay_out(good, moved);
+                new.receive_payment(good, moved);
+            }
+        }
+        new
+    }
+
     /// # Split Goods Sale Reserve
     ///
     /// Splits this pop's property into reserves and sell offers.
@@ -10503,6 +10534,35 @@ mod planning_should {
         near(pop.holding(5), 80.0);
         near(pop.holding(9), 8.0);
         near(pop.holding(1), 50.0);
+    }
+
+    #[test]
+    fn split_half_keeps_every_total() {
+        // Ten and a half households, coin in stock and savings, a skill and
+        // a stock good: each half takes half of each, and the totals stay.
+        let mut pop = worker();
+        pop.demographics.household.count = 10.5;
+        pop.property.insert(5, PopPRow::new(101.0));
+        pop.savings.insert(5, 7.0);
+        pop.property.insert(9, PopPRow::new(0.03));
+        pop.property.insert(1, PopPRow::new(3.0));
+        let new = pop.split_half(2);
+        near(new.demographics.household.count, 5.25);
+        near(pop.demographics.household.count, 5.25);
+        for (good, total) in [(5, 108.0), (9, 0.03), (1, 3.0)] {
+            near(new.holding(good), 0.5 * total);
+            near(pop.holding(good) + new.holding(good), total);
+        }
+        assert_eq!(new.id, 2);
+    }
+
+    #[test]
+    fn split_half_leaves_one_household_of_two() {
+        let mut pop = worker();
+        pop.demographics.household.count = 2.0;
+        let new = pop.split_half(2);
+        near(pop.demographics.household.count, 1.0);
+        near(new.demographics.household.count, 1.0);
     }
 
     #[test]
