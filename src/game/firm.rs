@@ -324,6 +324,8 @@ pub struct Firm {
     /// [`Self::planning`] writes it. [`Self::post_sale_offers`] offers only
     /// `firm.below_cost_offer_days` of average sales of these goods.
     pub below_cost: HashSet<usize>,
+    /// This firm's bid and ask differentials, see [`crate::game::deal`].
+    pub deal: crate::game::deal::DealBook,
     /// Days in a row the firm neither made nor sold each good its lines
     /// put out, by good id.
     ///
@@ -595,6 +597,7 @@ impl Firm {
             line_loss_days: HashMap::new(),
             held_lines: HashMap::new(),
             below_cost: HashSet::new(),
+            deal: crate::game::deal::DealBook::default(),
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
             line_fund: 0.0,

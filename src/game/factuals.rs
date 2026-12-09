@@ -609,7 +609,10 @@ tags = [{ credit = { institution = 2 } }]
         assert!((grain.inputs[0].amount - 5.0).abs() < 1e-12);
         assert_eq!(grain.outputs[0].good, 1);
         assert!((grain.outputs[0].amount - 40.0).abs() < 1e-12);
-        assert_eq!(factuals.config, GameConfig::default());
+        // The world turns bids and asks on; every other key is the default.
+        let mut expected = GameConfig::default();
+        expected.deal.enabled = true;
+        assert_eq!(factuals.config, expected);
     }
 
     #[test]

@@ -47,6 +47,12 @@
 # price_cap = 0.20
 # cost_margin = 0.10
 # unsold_fall = 0.005
+# Share of the core move kept on a day a good had buyable supply (an offer
+# of a buy step or more) and traded nothing. Needs [deal] enabled.
+# no_trade_damp = 0.25
+# Weight of the core sought-and-offered move in the daily price move. 1 is
+# the whole move; 0 turns the core move off, leaving recentering and the pull.
+# core_weight = 1.0
 # soft_age_days = 10.0
 # soft_age_ref_days = 10.0
 # soft_age_min_scale = 0.25
@@ -95,3 +101,35 @@
 # last_supplier_hold_days = 90
 # last_supplier_burn_share = 0.10
 # below_cost_offer_days = 1.0
+
+# Bids and asks: each buyer and seller holds a signed share off the market
+# price per good, and a trade needs the bid to cover the ask.
+[deal]
+enabled = true
+# bid_start_max = 0.10
+# ask_start_max = 0.10
+# wealth_bonus_rate = 0.01
+# wealth_bonus_max = 0.25
+# random_tries = 2
+# pick_price_slope = 1.0
+# pick_price_floor = 0.05
+# step = 0.01
+# A failed meeting moves a bid up and an ask down by min(step_max, gap + step).
+# A buyer that found no seller all day raises by step_max.
+# step_max = 0.075
+# Share of every differential that falls back toward 0 a day. 0 turns it off.
+# reversion_rate = 0.0
+# A buyer that struck an ask more than overbid_margin under its bid lowers
+# its bid by overbid_step.
+# overbid_margin = 0.05
+# overbid_step = 0.01
+# Hard cap on every bid and ask differential: held within -band to +band
+# after every move, the daily reversion and the daily recentering.
+# band = 0.50
+# Share of each day's average trade premium (trade price over the morning
+# price, less 1, value-weighted) moved into the core price, with every
+# differential of the good shifted the opposite way so effective prices hold.
+# 0 turns recentering off.
+# recenter_rate = 0.25
+# pull_rate = 0.4
+# pull_cap = 0.10

@@ -16,3 +16,8 @@ subsistence_land = 1.0
 # puts in five times the default capital to cover them.
 found_target = 5.0
 found_capital = 2500.0
+
+[deal]
+# Bids and asks on, as in data/world/config.toml. Other keys keep the
+# defaults in src/game/config.rs.
+enabled = true

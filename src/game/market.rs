@@ -8,7 +8,8 @@ use rand::RngCore;
 use crate::game::actor::Actor;
 use crate::game::firm::{buffer_days, Firm, FirmBudget};
 use crate::game::good::TIME;
-use crate::game::pop::{buy_from_offers, grid_down, Pop, SellOffer, ShopBook};
+use crate::game::deal::{self, DealDay, DealGood, DealStats};
+use crate::game::pop::{buy_from_offers, buy_step, grid_down, Pop, SellOffer, ShopBook};
 use crate::game::process::InputType;
 use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
@@ -175,6 +176,15 @@ pub struct Market {
     /// [`Self::age_soft_offers`]. A sell-out or a day without the offer drops
     /// the row. [`Self::hard_offers`] reads it.
     pub soft_days: HashMap<(Actor, usize), f64>,
+    /// Today's ask, by seller and good, set once the offers are posted
+    /// while `deal.enabled` is on. A seller with no row asks the market
+    /// price rounded down to the tick.
+    pub deal_asks: HashMap<(Actor, usize), f64>,
+    /// Mean coin of the market's pops at the start of today's shops, in the
+    /// principal currency. The wealth bonus reads it.
+    pub deal_mean_coin: f64,
+    /// Today's deal counts, see [`crate::game::deal::DealStats`].
+    pub deal_stats: crate::game::deal::DealStats,
 }
 
 /// A special good whose holders this market records.
@@ -295,6 +305,9 @@ pub struct MarketGood {
     /// is under the hard units plus `market.soft_fall_share` of these soft
     /// units. 0 counts every offered unit as hard.
     pub soft_offered: f64,
+    /// Today's deal record: trade value, unmet bids and the price pull,
+    /// see [`crate::game::deal::DealGood`].
+    pub deal: crate::game::deal::DealGood,
 }
 
 impl Market {
@@ -324,6 +337,9 @@ impl Market {
             craft_drops: Vec::new(),
             idle_owners: HashMap::new(),
             soft_days: HashMap::new(),
+            deal_asks: HashMap::new(),
+            deal_mean_coin: 0.0,
+            deal_stats: crate::game::deal::DealStats::default(),
         }
     }
 
@@ -890,6 +906,12 @@ impl Market {
     /// sellers too.
     /// Offers, bids, completed exchanges, and currency paid, owner pay
     /// included, are written after the shops.
+    ///
+    /// With `deal.enabled` on, each seller asks from its own differential
+    /// once the offers are posted, see [`Self::post_asks`], every meeting
+    /// is a bid against an ask, see [`crate::game::deal`], and after the
+    /// shops each buyer and seller moves its differential, see
+    /// [`Self::settle_deals`]. The pooled ledger is written as before.
     pub fn market_day(
         &mut self,
         factuals: &Factuals,
@@ -928,6 +950,8 @@ impl Market {
         }
         // An auctioned good never reaches the open market.
         offers.retain(|offer| !factuals.is_auctioned(offer.good));
+        // Each seller's ask for the day, from its own differential.
+        self.post_asks(factuals, pops, firms, &offers);
         // The book is the offers as posted. Later takes reduce what is left.
         let offered = posted_offers(&offers);
         // Each seller's need splits its offers into hard and soft.
@@ -946,6 +970,16 @@ impl Market {
         }
         // Firms shop in an order drawn from the day's rng, so no id goes first every day.
         let mut book = ShopBook::default();
+        // A good has buyable supply when some seller posted at least one buy
+        // step of it. Price damping on a no-trade day reads this.
+        if factuals.config.deal.enabled {
+            for (&(_, good), &amount) in &posted {
+                let step = buy_step(self, factuals, good).max(1e-9);
+                if grid_down(amount, step) + 1e-12 >= step {
+                    book.deal.buyable.insert(good);
+                }
+            }
+        }
         for (good, units) in owner_paid {
             book.note_paid(good, units);
         }
@@ -958,12 +992,312 @@ impl Market {
         }
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
+        // Each buyer and seller moves its differential on how the day went.
+        self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
         // Write the offers, the bids, and the completed exchanges.
         self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
         for (good, row) in self.goods.iter_mut() {
             row.soft_offered = soft_offered.get(good).copied().unwrap_or(0.0).min(row.offered);
         }
         self.age_soft_offers(factuals, &posted, &offers);
+        // Last, the day's trades recenter the core price and the differentials.
+        self.recenter(factuals, pops, firms, &book.deal);
+    }
+
+    /// # Recenter
+    ///
+    /// Moves the day's average trade premium into each good's core price, and
+    /// every differential with it, so no effective price jumps.
+    ///
+    /// Does nothing with `deal.enabled` off or `deal.recenter_rate` at 0. For
+    /// each good in `day` that traded at least one unit with a trade price,
+    /// other than the principal currency, time and an auctioned good, and that
+    /// has a stored value, the premium is
+    /// `traded_value / (traded_units * price) - 1`, with `price` the core price
+    /// the day traded at. Every trade of a good counts at its trade price, so
+    /// the average is weighted by value. A good with no trade has no premium
+    /// and is not recentered. The core price becomes
+    /// `price * (1 + deal.recenter_rate * premium)`, put on the nearest
+    /// multiple of `market.price_tick`, at least one tick and at least
+    /// [`MIN_PRICE`]. Rounding to the nearest tick, not away from the old
+    /// price as [`Self::move_prices`] does, keeps a sub-tick premium from
+    /// moving the price a whole tick. With `shift` the share the price
+    /// actually moved, every bid and ask differential of the good on every pop
+    /// and firm becomes `(1 + d) / (1 + shift) - 1`, then is held within
+    /// `deal.band`, see [`crate::game::deal::clamp_diff`]. An effective price
+    /// `price * (1 + d)` therefore stays put, to the float, unless the hard band
+    /// clamps the new differential. The wealth bonus is added to a pop's bid
+    /// outside the differential and is not rescaled. The shift is written on the
+    /// good's [`DealGood::recentered`], and the premium on
+    /// [`DealGood::premium`].
+    ///
+    /// The order is today's trades first: [`Self::market_day`]
+    /// calls this last, after the trades and [`Self::settle_deals`], and
+    /// [`Self::move_prices`] runs later in the day on the recentered price. So
+    /// the core sought-and-offered move starts from the price the trades
+    /// centered, and `deal.recenter_rate` and `market.core_weight` split the
+    /// day's price change between the two. Each good is recentered alone, and
+    /// the premium of one does not feed another.
+    fn recenter(&mut self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm], day: &DealDay) {
+        let config = &factuals.config.deal;
+        if !config.enabled || config.recenter_rate <= 0.0 {
+            return;
+        }
+        let tick = factuals.config.market.price_tick;
+        let mut goods: Vec<usize> = day.traded_value.keys().copied().collect();
+        goods.sort_unstable();
+        for good in goods {
+            if self.principal() == Some(good) || good == TIME || factuals.is_auctioned(good) {
+                continue;
+            }
+            let Some(price) = self.stored_amv(good) else {
+                continue;
+            };
+            let value = day.traded_value.get(&good).copied().unwrap_or(0.0);
+            let units = day.traded_units.get(&good).copied().unwrap_or(0.0);
+            if !(price > 0.0 && value > 0.0 && units > 0.0) {
+                continue;
+            }
+            let premium = value / (units * price) - 1.0;
+            let target = price * (1.0 + config.recenter_rate * premium);
+            let snapped = if tick > 0.0 { (target / tick).round().max(1.0) * tick } else { target };
+            let next = snapped.max(MIN_PRICE);
+            self.goods.entry(good).or_default().deal.premium = premium;
+            if !next.is_finite() || (next - price).abs() <= price * 1e-12 {
+                continue;
+            }
+            let factor = next / price;
+            self.amv.insert(good, next);
+            self.goods.entry(good).or_default().deal.recentered = factor - 1.0;
+            let shift = |book: &mut deal::DealBook| {
+                for diff in book.bid.get_mut(&good).into_iter().chain(book.ask.get_mut(&good)) {
+                    *diff = deal::clamp_diff((1.0 + *diff) / factor - 1.0, config.band);
+                }
+            };
+            for pop in pops.iter_mut() {
+                shift(&mut pop.deal);
+            }
+            for firm in firms.iter_mut() {
+                shift(&mut firm.deal);
+            }
+        }
+    }
+
+    /// # Post Asks
+    ///
+    /// Sets each seller's ask for the day in [`Self::deal_asks`].
+    ///
+    /// With `deal.enabled` off the asks are cleared and nothing else is
+    /// done. Otherwise [`Self::deal_mean_coin`] is set to the mean coin of
+    /// `pops` in the principal currency, and each offer in `offers` of a good
+    /// that is not a currency or time asks
+    /// [`crate::game::deal::ask_price`] from its seller's ask differential.
+    /// A seller with no differential for the good draws one from minus
+    /// `deal.ask_start_max` to 0, see [`crate::game::deal::start_draw`].
+    /// `factuals` supplies the keys and `firms` the firm sellers. A seller
+    /// in neither slice keeps the market price.
+    pub fn post_asks(&mut self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm], offers: &[SellOffer]) {
+        self.deal_asks.clear();
+        let config = &factuals.config.deal;
+        if !config.enabled {
+            return;
+        }
+        let tick = factuals.config.market.price_tick;
+        self.deal_mean_coin = match self.principal() {
+            Some(principal) if !pops.is_empty() => {
+                pops.iter().map(|pop| pop.holding(principal)).sum::<f64>() / pops.len() as f64
+            }
+            _ => 0.0,
+        };
+        let pop_at: HashMap<usize, usize> = pops.iter().enumerate().map(|(at, pop)| (pop.id, at)).collect();
+        let firm_at: HashMap<usize, usize> = firms.iter().enumerate().map(|(at, firm)| (firm.id, at)).collect();
+        for offer in offers {
+            if offer.good == TIME || self.is_currency(factuals, offer.good) {
+                continue;
+            }
+            let book = match offer.seller {
+                Actor::Pop(id) => pop_at.get(&id).map(|&at| &mut pops[at].deal),
+                Actor::Firm(id) => firm_at.get(&id).map(|&at| &mut firms[at].deal),
+                _ => None,
+            };
+            let Some(book) = book else {
+                continue;
+            };
+            let diff = *book
+                .ask
+                .entry(offer.good)
+                .or_insert_with(|| -deal::start_draw(offer.seller, offer.good, false, config.ask_start_max));
+            self.deal_asks.insert((offer.seller, offer.good), deal::ask_price(self.price(offer.good), diff, tick));
+        }
+    }
+
+    /// # Settle Deals
+    ///
+    /// Moves each seller's ask differential and each buyer's bid
+    /// differential on how the day went.
+    ///
+    /// Does nothing with `deal.enabled` off. A seller with an ask in
+    /// [`Self::deal_asks`] whose `posted` offer is left with less than one
+    /// buy step in `offers` after selling some of it sold out, and raises
+    /// its ask one step, see [`crate::game::deal::step_diff`]. Any other
+    /// seller has unsold surplus. When the unit cost of its own recipe for
+    /// the good, see [`seller_unit_cost`], is over the market price, the
+    /// ask rises one step while it is under that cost and holds once it
+    /// reaches it. That resists the price but is no floor, since a meeting
+    /// still clears under it. Otherwise the ask falls one step when the
+    /// surplus is the ask's doing: a buyer in `day` turned it down, or it
+    /// sold none while the good traded. A seller that sold part of its
+    /// offer and was never turned down, or whose good found no buyer at
+    /// all, holds its ask. A turned-down ask falls by [`crate::game::deal::fail_step`]
+    /// of the smallest gap a buyer's bid was under it: the gap and a step, at
+    /// most `deal.step_max`. Each buyer in `day`'s outcomes whose take failed
+    /// raises its bid, when it could pay its bid: by the same step for a
+    /// refusal, by `deal.step_max` when it found no seller, see
+    /// [`crate::game::deal::raise_step`]. A buyer that did not raise and
+    /// struck a meeting far under its bid lowers its bid `deal.overbid_step`.
+    /// A filled buyer takes nothing off its bid. Last, every differential in the
+    /// books falls `deal.reversion_rate` of the way to 0 and is held within
+    /// `deal.band`, see [`crate::game::deal::revert`]. By default that is
+    /// off: nothing falls back. The hard band still caps every differential.
+    /// `factuals` supplies the keys, `pops` and `firms` the agents.
+    fn settle_deals(
+        &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm], posted: &HashMap<(Actor, usize), f64>,
+        offers: &[SellOffer], day: &DealDay,
+    ) {
+        let config = &factuals.config.deal;
+        if !config.enabled {
+            return;
+        }
+        let pop_at: HashMap<usize, usize> = pops.iter().enumerate().map(|(at, pop)| (pop.id, at)).collect();
+        let firm_at: HashMap<usize, usize> = firms.iter().enumerate().map(|(at, firm)| (firm.id, at)).collect();
+        let mut left: HashMap<(Actor, usize), f64> = HashMap::new();
+        for offer in offers {
+            *left.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount.max(0.0);
+        }
+        for (&(seller, good), &amount) in posted {
+            if amount <= 0.0 || !self.deal_asks.contains_key(&(seller, good)) {
+                continue;
+            }
+            let remaining = left.get(&(seller, good)).copied().unwrap_or(0.0);
+            let step = buy_step(self, factuals, good).max(1e-9);
+            let price = self.price(good);
+            let (book, processes): (&mut deal::DealBook, Vec<usize>) = match seller {
+                Actor::Pop(id) => match pop_at.get(&id) {
+                    Some(&at) => {
+                        let processes = pops[at].job.lines.iter().map(|line| line.process).collect();
+                        (&mut pops[at].deal, processes)
+                    }
+                    None => continue,
+                },
+                Actor::Firm(id) => match firm_at.get(&id) {
+                    Some(&at) => {
+                        let processes = firms[at].production_line.iter().map(|line| line.process).collect();
+                        (&mut firms[at].deal, processes)
+                    }
+                    None => continue,
+                },
+                _ => continue,
+            };
+            // Sold out needs a sale, and leaves under one step: a crumb no
+            // buyer can take. An offer posted under one step that sold
+            // nothing is unsold.
+            let sold = amount - remaining > 1e-9;
+            let sold_out = deal::sold_out(amount, remaining, step);
+            let ask = self.deal_asks[&(seller, good)];
+            let Some(diff) = book.ask.get_mut(&good) else {
+                continue;
+            };
+            if sold_out {
+                *diff = deal::step_diff(*diff, true, config);
+                continue;
+            }
+            // Unsold. A recipe cost over the market price resists the fall:
+            // the ask rises while it is under that cost and holds once it is
+            // there. That is no floor, since a meeting can still clear under
+            // the cost at the midpoint.
+            match seller_unit_cost(&processes, good, self, factuals) {
+                Some(cost) if cost > price && ask < cost => *diff = deal::step_diff(*diff, true, config),
+                Some(cost) if cost > price => {}
+                _ => {
+                    // The surplus is the ask's fault only when a buyer turned
+                    // it down, or when others sold the good and it sold none.
+                    let lost = day.refused.contains(&(seller, good))
+                        || (!sold && day.traded_value.get(&good).is_some_and(|value| *value > 0.0));
+                    if lost {
+                        // A small gap to a buyer that turned it down closes by
+                        // half, at least a step.
+                        let gap = day.seller_gaps.get(&(seller, good)).copied();
+                        *diff = deal::step_by(*diff, false, deal::fail_step(gap, config), config);
+                    }
+                }
+            }
+        }
+        for (&(buyer, good), outcome) in &day.outcomes {
+            let book = match buyer {
+                Actor::Pop(id) => pop_at.get(&id).map(|&at| &mut pops[at].deal),
+                Actor::Firm(id) => firm_at.get(&id).map(|&at| &mut firms[at].deal),
+                _ => None,
+            };
+            let Some(diff) = book.and_then(|book| book.bid.get_mut(&good)) else {
+                continue;
+            };
+            if outcome.raises() {
+                *diff = deal::step_by(*diff, true, deal::raise_step(outcome, config), config);
+            } else if outcome.overbid {
+                *diff = deal::step_by(*diff, false, config.overbid_step, config);
+            }
+        }
+        // Every differential falls back toward 0 by the reversion rate, and
+        // none is left past the band. At 0, the default, nothing falls back
+        // and the band stays soft.
+        if config.reversion_rate > 0.0 {
+            let revert = |book: &mut deal::DealBook| {
+                for diff in book.bid.values_mut().chain(book.ask.values_mut()) {
+                    *diff = deal::revert(*diff, config.reversion_rate, config.band);
+                }
+            };
+            for pop in pops.iter_mut() {
+                revert(&mut pop.deal);
+            }
+            for firm in firms.iter_mut() {
+                revert(&mut firm.deal);
+            }
+        }
+    }
+
+    /// # Write Deal Day
+    ///
+    /// Writes `day`'s trade values, priced-out units, would-pay bids and
+    /// stand-in bids onto each good's [`MarketGood::deal`], and its meeting
+    /// counts onto [`Self::deal_stats`]. The rows were already cleared.
+    fn write_deal_day(&mut self, day: &DealDay) {
+        for (&good, &value) in &day.traded_value {
+            self.goods.entry(good).or_default().deal.traded_value = value;
+        }
+        for (&good, &units) in &day.traded_units {
+            self.goods.entry(good).or_default().deal.traded_units = units;
+        }
+        for &good in &day.buyable {
+            self.goods.entry(good).or_default().deal.buyable = true;
+        }
+        for (&good, &(units, bids, count)) in &day.priced_out {
+            if count > 0 {
+                let row = &mut self.goods.entry(good).or_default().deal;
+                row.priced_out = units;
+                row.would_pay = Some(bids / count as f64);
+            }
+        }
+        for (&good, &(bids, count)) in &day.stand_in {
+            if count > 0 {
+                self.goods.entry(good).or_default().deal.stand_in_bid = Some(bids / count as f64);
+            }
+        }
+        self.deal_stats = DealStats {
+            tries: day.tries.clone(),
+            misses: day.misses.clone(),
+            priced_out: day.priced_out_takes,
+            stand_in_goods: 0,
+        };
     }
 
     /// # Hard Offers
@@ -1172,7 +1506,9 @@ impl Market {
             row.firm_sold = 0.0;
             row.volume = 0.0;
             row.paid = 0.0;
+            row.deal = DealGood::default();
         }
+        self.write_deal_day(&book.deal);
         for (&good, &amount) in offered {
             if amount > 0.0 {
                 self.goods.entry(good).or_default().offered = amount;
@@ -1355,6 +1691,15 @@ impl Market {
     /// time when it has none. A value this pass writes is at least
     /// [`MIN_PRICE`]. Every value is read before any is written, so one
     /// good's new value does not feed the next.
+    ///
+    /// With `deal.enabled`, a good with a stored value is then pulled, see
+    /// [`crate::game::deal::pull`], toward its effective price. On a day that
+    /// traded that is the volume-weighted trade price, and the pull adds to
+    /// the move above. On a day with no trade it is the middle of the mean
+    /// bid of affordable unmet buyers, see [`DealGood::stand_in_bid`], and
+    /// the lowest ask standing, or the market price when none stands, and
+    /// the larger of the core move and the pull moves the price, never
+    /// both. With no such bid the pull is 0.
     fn move_prices(&mut self, factuals: &Factuals) {
         let gain = factuals.config.market.price_gain;
         let cap = factuals.config.market.price_cap;
@@ -1363,6 +1708,18 @@ impl Market {
         let soft_fall_share = factuals.config.market.soft_fall_share;
         let stab_weight = factuals.config.market.price_stab_weight;
         let tick = factuals.config.market.price_tick;
+        let deal_on = factuals.config.deal.enabled;
+        let (pull_rate, pull_cap) = (factuals.config.deal.pull_rate, factuals.config.deal.pull_cap);
+        let damp = factuals.config.market.no_trade_damp;
+        let core_weight = factuals.config.market.core_weight;
+        let mut moves: Vec<(usize, f64, f64, bool)> = Vec::new();
+        let mut damped: Vec<usize> = Vec::new();
+        // The lowest ask standing for each good this morning.
+        let mut lowest_ask: HashMap<usize, f64> = HashMap::new();
+        for (&(_, good), &ask) in &self.deal_asks {
+            let row = lowest_ask.entry(good).or_insert(ask);
+            *row = row.min(ask);
+        }
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
         let step = factuals.config.market.cap_lift_step;
@@ -1404,6 +1761,17 @@ impl Market {
                 } else {
                     morning
                 };
+                // The core step is weighted: 0 turns the core move off.
+                let next = morning + (next - morning) * core_weight;
+                // A day with buyable supply posted and no trade keeps a share
+                // of the core move, so bids and asks that did not meet have
+                // time to overlap. A day with nothing buyable keeps it whole.
+                let next = if deal_on && row.deal.buyable && row.volume <= 0.0 && next != morning {
+                    damped.push(good);
+                    morning + (next - morning) * damp
+                } else {
+                    next
+                };
                 // The cost cap only holds a price that is not trading. Once
                 // something sold, the traded step is free to go where the
                 // ledger says, including below cost. It may be safe to drop
@@ -1416,7 +1784,48 @@ impl Market {
             };
             if let Some(amv) = next {
                 let morning = if opening { amv } else { self.price(good) };
+                // The day's trades pull the price toward what they paid.
+                let amv = if deal_on && !opening && morning > 0.0 {
+                    let traded = (row.volume > 0.0 && row.deal.traded_value > 0.0)
+                        .then(|| row.deal.traded_value / row.volume);
+                    // With no trade, the price a buyer would pay and the
+                    // lowest ask standing, or the market price when none
+                    // stands, meet in the middle.
+                    let stand_in = row.deal.stand_in_bid.map(|bid| {
+                        let ask = lowest_ask.get(&good).copied().unwrap_or(morning);
+                        (bid + ask) / 2.0
+                    });
+                    let eff = traded.or(stand_in);
+                    let pulled = eff.map_or(0.0, |eff| deal::pull(morning, eff, pull_rate, pull_cap));
+                    moves.push((good, (amv - morning) / morning, pulled / morning, traded.is_none() && eff.is_some()));
+                    if traded.is_some() {
+                        amv + pulled
+                    } else if pulled.abs() > (amv - morning).abs() {
+                        // No trade: the larger of the core move and the
+                        // pull moves the price, never both.
+                        morning + pulled
+                    } else {
+                        amv
+                    }
+                } else {
+                    amv
+                };
                 priced.push((good, on_tick(morning, amv, tick)));
+            }
+        }
+        for good in damped {
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.deal.damped = true;
+            }
+        }
+        for (good, core, pulled, stand_in) in moves {
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.deal.core_move = core;
+                row.deal.pull_move = pulled;
+                row.deal.stand_in_used = stand_in;
+            }
+            if stand_in {
+                self.deal_stats.stand_in_goods += 1;
             }
         }
         let window = factuals.config.market.unmet_window_days.max(1.0);
@@ -1610,6 +2019,41 @@ impl Market {
 /// `tender` is each currency and its price, from
 /// [`Market::payment_tender`]. Each currency's quantity on the firm, 0 when
 /// it holds none, times its price. Returns the sum.
+/// # Seller Unit Cost
+///
+/// What one unit of `good` costs a seller to make by its own recipes.
+///
+/// `processes` are the seller's lines. For each that puts out `good`, the
+/// cost is its required inputs that are used up, at `market` prices, over
+/// the units of `good` it makes. Time, capital, factors and optional inputs
+/// are left out. `factuals` supplies the processes. Returns the lowest such
+/// cost, or nothing when no line makes the good.
+fn seller_unit_cost(processes: &[usize], good: usize, market: &Market, factuals: &Factuals) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for &id in processes {
+        let Some(process) = factuals.get_process(id) else {
+            continue;
+        };
+        let made: f64 = process.outputs.iter().filter(|row| row.good == good).map(|row| row.amount).sum();
+        if made <= 0.0 {
+            continue;
+        }
+        let cost: f64 = process
+            .inputs
+            .iter()
+            .filter(|input| {
+                input.good != TIME
+                    && !input.is_optional()
+                    && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+            })
+            .map(|input| input.amount * market.price(input.good))
+            .sum();
+        let unit = cost / made;
+        best = Some(best.map_or(unit, |low: f64| low.min(unit)));
+    }
+    best
+}
+
 fn tender_value(firm: &Firm, tender: &[(usize, f64)]) -> f64 {
     tender
         .iter()
@@ -1967,6 +2411,7 @@ impl Default for MarketGood {
             price_trend: 0.0,
             recent_price: 0.0,
             soft_offered: 0.0,
+            deal: crate::game::deal::DealGood::default(),
         }
     }
 }
@@ -2694,6 +3139,213 @@ mod move_prices_should {
         near(market.stored_amv(5).unwrap(), 1.0);
     }
 
+    /// [`flat`] with bids and asks on.
+    fn dealing() -> Factuals {
+        let mut factuals = flat();
+        factuals.config.deal.enabled = true;
+        factuals
+    }
+
+    #[test]
+    fn damp_the_core_move_on_a_day_with_buyable_supply_and_no_trade() {
+        // Short, 10 sought of 5 offered, nothing traded: the core rises 5%.
+        // With buyable supply posted a quarter of that is kept: 1.0125.
+        let short = |buyable: bool| {
+            let mut market = Market::new(1);
+            market.set_amv(5, 1.0);
+            let mut row = super::MarketGood { sought: 10.0, offered: 5.0, ..super::MarketGood::new() };
+            row.deal.buyable = buyable;
+            market.goods.insert(5, row);
+            market
+        };
+        let mut whole = short(false);
+        whole.move_prices(&dealing());
+        near(whole.stored_amv(5).unwrap(), 1.05);
+        assert!(!whole.goods[&5].deal.damped);
+        let mut damped = short(true);
+        damped.move_prices(&dealing());
+        near(damped.stored_amv(5).unwrap(), 1.0125);
+        assert!(damped.goods[&5].deal.damped);
+        // The share comes from the config, and 1 damps nothing.
+        let mut factuals = dealing();
+        factuals.config.market.no_trade_damp = 0.5;
+        let mut half = short(true);
+        half.move_prices(&factuals);
+        near(half.stored_amv(5).unwrap(), 1.025);
+        factuals.config.market.no_trade_damp = 1.0;
+        let mut none = short(true);
+        none.move_prices(&factuals);
+        near(none.stored_amv(5).unwrap(), 1.05);
+    }
+
+    #[test]
+    fn damp_a_fall_the_same_way_and_leave_a_day_that_traded_whole() {
+        // 3 sought of 100 offered, unsold and nothing traded: the whole step
+        // is the unsold fall; damped it is a quarter.
+        let unsold = |buyable: bool, volume: f64| {
+            let mut market = Market::new(1);
+            market.set_amv(5, 1.0);
+            let mut row = super::MarketGood { sought: 0.0, offered: 100.0, volume, ..super::MarketGood::new() };
+            row.deal.buyable = buyable;
+            market.goods.insert(5, row);
+            market
+        };
+        let mut whole = unsold(false, 0.0);
+        whole.move_prices(&dealing());
+        let fall = 1.0 - whole.stored_amv(5).unwrap();
+        assert!(fall > 0.0);
+        let mut damped = unsold(true, 0.0);
+        damped.move_prices(&dealing());
+        near(1.0 - damped.stored_amv(5).unwrap(), fall * 0.25);
+        // Something traded: the day is not a no-trade day, so no damping.
+        let mut traded = unsold(true, 5.0);
+        traded.goods.get_mut(&5).unwrap().sought = 5.0;
+        traded.move_prices(&dealing());
+        assert!(!traded.goods[&5].deal.damped);
+        // A good that did not move was not damped.
+        let mut still = Market::new(1);
+        still.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 5.0, offered: 5.0, ..super::MarketGood::new() };
+        row.deal.buyable = true;
+        still.goods.insert(5, row);
+        still.move_prices(&dealing());
+        near(still.stored_amv(5).unwrap(), 1.0);
+        assert!(!still.goods[&5].deal.damped);
+    }
+
+    #[test]
+    fn leave_the_move_whole_with_the_deal_layer_off() {
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 10.0, offered: 5.0, ..super::MarketGood::new() };
+        row.deal.buyable = true;
+        market.goods.insert(5, row);
+        market.move_prices(&flat());
+        near(market.stored_amv(5).unwrap(), 1.05);
+    }
+
+    #[test]
+    fn mark_a_good_buyable_only_when_a_seller_posts_a_buy_step_of_it() {
+        // Pop 1 posts 0.6 of bread, a crumb under the step of 1, and pop 2
+        // posts 2 of cheese. Only cheese is buyable.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.set_amv(6, 1.0);
+        let factuals = dealing();
+        let mut pops = vec![crate::game::pop::Pop::new(1), crate::game::pop::Pop::new(2)];
+        pops[0].property.insert(5, crate::game::pop_property::PopPRow::new(0.6));
+        pops[1].property.insert(6, crate::game::pop_property::PopPRow::new(2.0));
+        let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        assert!(!market.goods[&5].deal.buyable);
+        assert!(market.goods[&6].deal.buyable);
+    }
+
+    #[test]
+    fn pull_the_price_toward_what_the_day_paid() {
+        // A balanced ledger holds bread at 1. Ten loaves traded for 12, so
+        // the pull is 0.4 of the 20% gap: 1.08.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        row.deal.traded_value = 12.0;
+        market.goods.insert(5, row);
+        market.move_prices(&dealing());
+        near(market.stored_amv(5).unwrap(), 1.08);
+        near(market.goods[&5].deal.core_move, 0.0);
+        near(market.goods[&5].deal.pull_move, 0.08);
+        assert!(!market.goods[&5].deal.stand_in_used);
+        // A wide gap is capped at a tenth of the price.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        row.deal.traded_value = 30.0;
+        market.goods.insert(5, row);
+        market.move_prices(&dealing());
+        near(market.stored_amv(5).unwrap(), 1.1);
+    }
+
+    #[test]
+    fn pull_toward_the_middle_of_the_stand_in_bid_and_the_lowest_ask() {
+        // Nothing traded or was asked for, so the core holds. Affordable
+        // unmet buyers bid 1.10 and no ask stands, so the market price 1.00
+        // stands in for it: 1.05, a pull of 0.4 of the 5%, which is 1.02.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood::new();
+        row.deal.stand_in_bid = Some(1.1);
+        market.goods.insert(5, row);
+        market.move_prices(&dealing());
+        near(market.stored_amv(5).unwrap(), 1.02);
+        assert!(market.goods[&5].deal.stand_in_used);
+        assert_eq!(market.deal_stats.stand_in_goods, 1);
+        // The lowest standing ask, 0.80 of two, makes it 0.95: the price falls.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood::new();
+        row.deal.stand_in_bid = Some(1.1);
+        market.goods.insert(5, row);
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(1), 5), 0.8);
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), 5), 1.3);
+        market.move_prices(&dealing());
+        near(market.stored_amv(5).unwrap(), 0.98);
+        // With no stand-in the pull is 0.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        market.goods.insert(5, super::MarketGood::new());
+        market.move_prices(&dealing());
+        near(market.stored_amv(5).unwrap(), 1.0);
+        assert_eq!(market.deal_stats.stand_in_goods, 0);
+    }
+
+    #[test]
+    fn apply_the_larger_of_the_core_and_the_pull_when_nothing_traded() {
+        // Short with no trade: the core rises. A stand-in of 1.5 against
+        // the market price 1.0 pulls 10%, at the cap. Only the larger of
+        // the two moves the price.
+        let short = || {
+            let mut market = Market::new(1);
+            market.set_amv(5, 1.0);
+            let mut row = super::MarketGood { sought: 10.0, offered: 5.0, ..super::MarketGood::new() };
+            row.deal.stand_in_bid = Some(1.5);
+            market.goods.insert(5, row);
+            market
+        };
+        let mut core_only = short();
+        core_only.goods.get_mut(&5).unwrap().deal.stand_in_bid = None;
+        core_only.move_prices(&dealing());
+        let core = core_only.stored_amv(5).unwrap();
+        assert!(core > 1.0);
+        let mut both = short();
+        both.move_prices(&dealing());
+        let price = both.stored_amv(5).unwrap();
+        near(price, core.max(1.1));
+        assert!(price < core + 0.1 - 1e-6, "{price} stacked on {core}");
+        // A day that traded still stacks the pull on the core.
+        let mut traded = Market::new(1);
+        traded.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        row.deal.traded_value = 12.0;
+        traded.goods.insert(5, row);
+        traded.move_prices(&dealing());
+        let mut plain = Market::new(1);
+        plain.set_amv(5, 1.0);
+        plain.goods.insert(5, super::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() });
+        plain.move_prices(&flat());
+        near(traded.stored_amv(5).unwrap(), plain.stored_amv(5).unwrap() + 0.08);
+    }
+
+    #[test]
+    fn not_pull_with_deals_off() {
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = super::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        row.deal.traded_value = 12.0;
+        market.goods.insert(5, row);
+        market.move_prices(&flat());
+        near(market.stored_amv(5).unwrap(), 1.0);
+    }
+
     #[test]
     fn a_good_that_did_not_trade_moves_at_full_speed() {
         // Nothing traded, or no weight on trade: the whole step.
@@ -3290,6 +3942,33 @@ mod move_prices_should {
     }
 
     #[test]
+    fn weight_the_core_move_and_turn_it_off_at_zero() {
+        let mut market = Market::new(1);
+        let row = super::MarketGood { sought: 8.0, offered: 4.0, volume: 1.0, ..super::MarketGood::new() };
+        market.set_amv(5, 1.0);
+        market.goods.insert(5, row.clone());
+        market.move_prices(&flat());
+        let full = market.price(5);
+        assert!(full > 1.0);
+        // Half the weight is half the move; 0 holds the price.
+        let mut half = flat();
+        half.config.market.core_weight = 0.5;
+        market.set_amv(5, 1.0);
+        market.move_prices(&half);
+        near(market.price(5), 1.0 + (full - 1.0) * 0.5);
+        let mut off = flat();
+        off.config.market.core_weight = 0.0;
+        market.set_amv(5, 1.0);
+        market.move_prices(&off);
+        near(market.price(5), 1.0);
+        // The same on the way down.
+        market.goods.insert(5, super::MarketGood { sought: 2.0, offered: 8.0, volume: 1.0, ..super::MarketGood::new() });
+        market.set_amv(5, 1.0);
+        market.move_prices(&off);
+        near(market.price(5), 1.0);
+    }
+
+    #[test]
     fn the_principal_does_not_move() {
         let mut market = Market::new(1);
         market.currencies.push(45);
@@ -3306,6 +3985,418 @@ mod move_prices_should {
         market.move_prices(&flat());
         near(market.stored_amv(45).unwrap(), 1.0);
         near(market.price(45), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod settle_deals_should {
+    use std::collections::HashMap;
+
+    use super::Market;
+    use crate::game::actor::Actor;
+    use crate::game::deal::{BuyerOutcome, DealDay};
+    use crate::game::factuals::Factuals;
+    use crate::game::firm::Firm;
+    use crate::game::pop::{Pop, SellOffer};
+
+    const BREAD: usize = 5;
+    const WHEAT: usize = 6;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    fn dealing() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.config.deal.enabled = true;
+        // The steps are checked alone; the daily reversion has its own tests.
+        factuals
+    }
+
+    /// A day in which `units` of `good` traded for `value` in all.
+    fn traded(good: usize, units: f64, value: f64) -> DealDay {
+        let mut day = DealDay::default();
+        day.note_trade(good, units, value / units);
+        day
+    }
+
+    /// Two pops and a firm with differentials on bread and wheat, at a price
+    /// of 1 on a 0.001 grid.
+    fn recentering() -> (Factuals, Market, Vec<Pop>, Vec<Firm>) {
+        let mut factuals = dealing();
+        factuals.config.market.price_tick = 0.001;
+        // The whole premium, so the tests read the premium itself.
+        factuals.config.deal.recenter_rate = 1.0;
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.set_amv(WHEAT, 1.0);
+        let mut pops = vec![Pop::new(1), Pop::new(2)];
+        pops[0].deal.bid.insert(BREAD, 0.02);
+        pops[0].deal.ask.insert(BREAD, -0.03);
+        pops[1].deal.bid.insert(BREAD, -0.2);
+        pops[1].deal.ask.insert(WHEAT, 0.1);
+        let mut firms = vec![Firm::new(1, "bakery".to_string())];
+        firms[0].deal.bid.insert(BREAD, 0.4);
+        firms[0].deal.ask.insert(BREAD, 0.0);
+        (factuals, market, pops, firms)
+    }
+
+    #[test]
+    fn recenter_the_core_price_without_moving_an_effective_price() {
+        // 10 loaves cleared for 11: a premium of 10%. The price goes to 1.1,
+        // and every differential falls so core * (1 + d) holds.
+        let (factuals, mut market, mut pops, mut firms) = recentering();
+        let before = [1.02, 0.97, 0.8, 1.4, 1.0];
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 11.0));
+        near(market.price(BREAD), 1.1);
+        let after = [
+            pops[0].deal.bid[&BREAD],
+            pops[0].deal.ask[&BREAD],
+            pops[1].deal.bid[&BREAD],
+            firms[0].deal.bid[&BREAD],
+            firms[0].deal.ask[&BREAD],
+        ];
+        for (before, after) in before.iter().zip(after) {
+            near(1.1 * (1.0 + after), *before);
+        }
+        near(market.goods[&BREAD].deal.premium, 0.1);
+        near(market.goods[&BREAD].deal.recentered, 0.1);
+        // A good that did not trade keeps its price and its differentials.
+        near(market.price(WHEAT), 1.0);
+        near(pops[1].deal.ask[&WHEAT], 0.1);
+        // A premium under 0 recenters down the same way.
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 10.89));
+        near(market.price(BREAD), 1.1 * 0.99);
+        near(1.1 * 0.99 * (1.0 + pops[0].deal.bid[&BREAD]), 1.02);
+    }
+
+    #[test]
+    fn recenter_by_the_rate_and_leave_the_effective_price_alone() {
+        let (mut factuals, mut market, mut pops, mut firms) = recentering();
+        factuals.config.deal.recenter_rate = 0.5;
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 11.0));
+        near(market.price(BREAD), 1.05);
+        near(1.05 * (1.0 + pops[0].deal.bid[&BREAD]), 1.02);
+        near(market.goods[&BREAD].deal.recentered, 0.05);
+    }
+
+    #[test]
+    fn leave_prices_alone_with_recentering_off_or_no_trade() {
+        let (mut factuals, mut market, mut pops, mut firms) = recentering();
+        factuals.config.deal.recenter_rate = 0.0;
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 11.0));
+        near(market.price(BREAD), 1.0);
+        near(pops[0].deal.bid[&BREAD], 0.02);
+        near(firms[0].deal.bid[&BREAD], 0.4);
+        // On, a day with no trade and one with no units do not recenter.
+        factuals.config.deal.recenter_rate = 1.0;
+        market.recenter(&factuals, &mut pops, &mut firms, &DealDay::default());
+        let mut empty = DealDay::default();
+        empty.traded_value.insert(BREAD, 5.0);
+        market.recenter(&factuals, &mut pops, &mut firms, &empty);
+        near(market.price(BREAD), 1.0);
+        near(pops[0].deal.bid[&BREAD], 0.02);
+        // A day that traded at the price has no shift either.
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 10.0));
+        near(market.price(BREAD), 1.0);
+        near(market.goods[&BREAD].deal.recentered, 0.0);
+        // With the deal layer off nothing recenters.
+        factuals.config.deal.enabled = false;
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 11.0));
+        near(market.price(BREAD), 1.0);
+    }
+
+    #[test]
+    fn recenter_to_the_nearest_tick_and_not_for_the_principal() {
+        // A premium of 0.4% on a grid of 1% rounds back to the price, so no
+        // differential moves; 0.6% rounds up to a whole tick, and the
+        // differentials follow the tick, not the premium.
+        let (mut factuals, mut market, mut pops, mut firms) = recentering();
+        factuals.config.market.price_tick = 0.01;
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 10.04));
+        near(market.price(BREAD), 1.0);
+        near(pops[0].deal.bid[&BREAD], 0.02);
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 10.06));
+        near(market.price(BREAD), 1.01);
+        near(1.01 * (1.0 + pops[0].deal.bid[&BREAD]), 1.02);
+        // The principal never recenters.
+        market.currencies.push(45);
+        market.set_amv(45, 1.0);
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(45, 10.0, 12.0));
+        near(market.price(45), 1.0);
+    }
+
+    #[test]
+    fn hold_every_differential_in_the_band_when_recentering() {
+        // A firm bid at 0.4 against a fall of 20% would be 1.4 / 0.8 - 1 = 0.75.
+        let (factuals, mut market, mut pops, mut firms) = recentering();
+        market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, 8.0));
+        near(market.price(BREAD), 0.8);
+        near(firms[0].deal.bid[&BREAD], 0.5);
+        near(pops[1].deal.bid[&BREAD], 0.0);
+        // However the days swing, no bid or ask goes past plus or minus the band.
+        for day in 0..200 {
+            let value = if day % 2 == 0 { 14.0 } else { 7.0 };
+            market.recenter(&factuals, &mut pops, &mut firms, &traded(BREAD, 10.0, value * market.price(BREAD)));
+            let books = pops.iter().map(|pop| &pop.deal).chain(firms.iter().map(|firm| &firm.deal));
+            for book in books {
+                for diff in book.bid.values().chain(book.ask.values()) {
+                    assert!(diff.abs() <= 0.5 + 1e-12, "{diff}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raise_a_sold_out_ask_and_lower_a_turned_down_one() {
+        // Pop 1 sold all five loaves; pop 2 has three of five left.
+        let factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.deal_asks.insert((Actor::Pop(1), BREAD), 0.95);
+        market.deal_asks.insert((Actor::Pop(2), BREAD), 0.95);
+        let mut pops = vec![Pop::new(1), Pop::new(2)];
+        for pop in pops.iter_mut() {
+            pop.deal.ask.insert(BREAD, -0.05);
+        }
+        let posted = HashMap::from([((Actor::Pop(1), BREAD), 5.0), ((Actor::Pop(2), BREAD), 5.0)]);
+        // Pop 2 was turned down once.
+        let offers = vec![SellOffer { seller: Actor::Pop(2), good: BREAD, amount: 3.0 }];
+        let mut day = DealDay::default();
+        day.refused.insert((Actor::Pop(2), BREAD));
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
+        near(pops[0].deal.ask[&BREAD], -0.04);
+        near(pops[1].deal.ask[&BREAD], -0.06);
+    }
+
+    #[test]
+    fn hold_an_unsold_ask_no_buyer_turned_down() {
+        // Half a loaf posted and still there is unsold, not sold out.
+        let factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.deal_asks.insert((Actor::Pop(1), BREAD), 0.95);
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.ask.insert(BREAD, -0.05);
+        let posted = HashMap::from([((Actor::Pop(1), BREAD), 0.5)]);
+        let offers = vec![SellOffer { seller: Actor::Pop(1), good: BREAD, amount: 0.5 }];
+        // No buyer turned it down and bread did not trade: the ask holds.
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        near(pops[0].deal.ask[&BREAD], -0.05);
+        // Turned down by a buyer, it falls a step.
+        let mut day = DealDay::default();
+        day.refused.insert((Actor::Pop(1), BREAD));
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
+        near(pops[0].deal.ask[&BREAD], -0.06);
+    }
+
+    #[test]
+    fn raise_an_unmet_bid_and_leave_a_filled_one_where_it_is() {
+        let factuals = dealing();
+        let market = Market::new(1);
+        let mut pops = vec![Pop::new(1), Pop::new(2), Pop::new(3)];
+        for pop in pops.iter_mut() {
+            pop.deal.bid.insert(BREAD, 0.05);
+        }
+        let mut day = DealDay::default();
+        // Pop 1 was priced out with no gap on record: a step.
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { raise: true, ..Default::default() });
+        // Pop 2 got all it wanted at fair meetings: it takes nothing back.
+        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome::default());
+        // Pop 3 raised and was also overbid at another meeting: it only raises.
+        day.outcomes.insert((Actor::Pop(3), BREAD), BuyerOutcome { raise: true, overbid: true, ..Default::default() });
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&BREAD], 0.06);
+        near(pops[1].deal.bid[&BREAD], 0.05);
+        near(pops[2].deal.bid[&BREAD], 0.06);
+    }
+
+    #[test]
+    fn lower_the_bid_of_a_buyer_that_struck_a_meeting_far_under_it() {
+        let mut factuals = dealing();
+        let market = Market::new(1);
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.bid.insert(BREAD, 0.30);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { overbid: true, ..Default::default() });
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        // One small step, `deal.overbid_step`, not the most.
+        near(pops[0].deal.bid[&BREAD], 0.29);
+        factuals.config.deal.overbid_step = 0.02;
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&BREAD], 0.27);
+        // A day with no outcome moves nothing, and no reversion is on by default.
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &DealDay::default());
+        near(pops[0].deal.bid[&BREAD], 0.27);
+    }
+
+    #[test]
+    fn raise_the_bid_of_a_buyer_that_found_no_seller_by_the_most() {
+        let factuals = dealing();
+        let market = Market::new(1);
+        let mut pops = vec![Pop::new(1), Pop::new(2)];
+        pops[0].deal.bid.insert(BREAD, 0.0);
+        pops[1].deal.bid.insert(BREAD, 0.0);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { no_seller: true, ..Default::default() });
+        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome { raise: true, gap: Some(0.02), ..Default::default() });
+        // Pop 3 found no seller on one take, bought on another: no raise.
+        pops.push(Pop::new(3));
+        pops[2].deal.bid.insert(BREAD, 0.0);
+        day.outcomes.insert((Actor::Pop(3), BREAD), BuyerOutcome { no_seller: true, bought: true, ..Default::default() });
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&BREAD], 0.075);
+        near(pops[1].deal.bid[&BREAD], 0.03);
+        near(pops[2].deal.bid[&BREAD], 0.0);
+    }
+
+    #[test]
+    fn hold_a_step_at_the_hard_band() {
+        // At 0.6, a tenth past the band of 0.5, a raise lands on the band
+        // and a cut of a step lands on it too.
+        let factuals = dealing();
+        let market = Market::new(1);
+        let mut pops = vec![Pop::new(1), Pop::new(2)];
+        pops[0].deal.bid.insert(BREAD, 0.6);
+        pops[1].deal.bid.insert(BREAD, 0.6);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { raise: true, ..Default::default() });
+        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome { overbid: true, ..Default::default() });
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&BREAD], 0.5);
+        near(pops[1].deal.bid[&BREAD], 0.5);
+    }
+
+    #[test]
+    fn leave_a_filled_bid_and_raise_a_sold_out_ask_a_step() {
+        let factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.deal_asks.insert((Actor::Pop(2), BREAD), 0.95);
+        let mut pops = vec![Pop::new(1), Pop::new(2)];
+        pops[0].deal.bid.insert(BREAD, 0.05);
+        pops[1].deal.ask.insert(BREAD, -0.05);
+        let posted = HashMap::from([((Actor::Pop(2), BREAD), 5.0)]);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome::default());
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &[], &day);
+        near(pops[0].deal.bid[&BREAD], 0.05);
+        near(pops[1].deal.ask[&BREAD] + 0.05, factuals.config.deal.step);
+    }
+
+    #[test]
+    fn pull_every_differential_back_a_share_each_day_and_hold_the_band() {
+        let mut factuals = dealing();
+        factuals.config.deal.reversion_rate = 0.02;
+        let market = Market::new(1);
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.bid.insert(BREAD, 0.10);
+        pops[0].deal.bid.insert(BREAD + 1, -0.20);
+        pops[0].deal.ask.insert(BREAD, 0.9);
+        pops[0].deal.ask.insert(BREAD + 1, -2.0);
+        let mut firms = vec![crate::game::firm::Firm::new(1, "bakery".to_string())];
+        firms[0].deal.ask.insert(BREAD, -0.30);
+        firms[0].deal.bid.insert(BREAD, 0.0);
+        // No outcome today: untouched entries still revert.
+        market.settle_deals(&factuals, &mut pops, &mut firms, &HashMap::new(), &[], &DealDay::default());
+        near(pops[0].deal.bid[&BREAD], 0.098);
+        near(pops[0].deal.bid[&(BREAD + 1)], -0.196);
+        near(pops[0].deal.ask[&BREAD], 0.5);
+        near(pops[0].deal.ask[&(BREAD + 1)], -0.5);
+        near(firms[0].deal.ask[&BREAD], -0.294);
+        near(firms[0].deal.bid[&BREAD], 0.0);
+        // A step that day reverts too: 0.10 + 0.01 then 2% off.
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { raise: true, ..Default::default() });
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.bid.insert(BREAD, 0.10);
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&BREAD], 0.11 * 0.98);
+        // A rate of 0 leaves them be, band edge and all.
+        factuals.config.deal.reversion_rate = 0.0;
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.bid.insert(BREAD, 0.7);
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &DealDay::default());
+        near(pops[0].deal.bid[&BREAD], 0.7);
+    }
+
+    #[test]
+    fn size_a_refusal_by_the_gap_and_a_step_up_to_the_most() {
+        // Pop 1 asks 1.04 over a market price of 1 and was refused by a bid
+        // 4% under it: its ask falls the gap and a step, 5%. Pop 2's gap is
+        // 1%: 2%. Pop 3's gap is 20%: the most, 7.5%. Buyer 4 was priced out
+        // by a 3% gap and raises 4%; buyer 5 by a 9% gap and raises 7.5%.
+        let factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        let mut pops = vec![Pop::new(1), Pop::new(2), Pop::new(3), Pop::new(4), Pop::new(5)];
+        let mut posted = HashMap::new();
+        let mut offers = Vec::new();
+        let mut day = DealDay::default();
+        for (id, gap) in [(1usize, 0.04), (2, 0.01), (3, 0.20)] {
+            market.deal_asks.insert((Actor::Pop(id), BREAD), 1.0 + gap);
+            pops[id - 1].deal.ask.insert(BREAD, gap);
+            posted.insert((Actor::Pop(id), BREAD), 5.0);
+            offers.push(SellOffer { seller: Actor::Pop(id), good: BREAD, amount: 5.0 });
+            day.refused.insert((Actor::Pop(id), BREAD));
+            day.note_refusal(Actor::Pop(10), Actor::Pop(id), BREAD, gap);
+        }
+        for (id, gap) in [(4usize, 0.03), (5, 0.09)] {
+            pops[id - 1].deal.bid.insert(BREAD, 0.0);
+            day.outcomes.insert((Actor::Pop(id), BREAD), BuyerOutcome { raise: true, gap: Some(gap), ..Default::default() });
+        }
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
+        near(pops[0].deal.ask[&BREAD], 0.04 - 0.05);
+        near(pops[1].deal.ask[&BREAD], 0.01 - 0.02);
+        near(pops[2].deal.ask[&BREAD], 0.20 - 0.075);
+        near(pops[3].deal.bid[&BREAD], 0.04);
+        near(pops[4].deal.bid[&BREAD], 0.075);
+    }
+
+    #[test]
+    fn leave_a_refused_pair_a_small_gap_apart_meeting_the_next_day() {
+        // An ask of 1.03 turned down a bid of 1.00. The ask falls 4% and the
+        // bid rises 4%: the bid clears the ask with room to spare.
+        let factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.deal_asks.insert((Actor::Pop(1), BREAD), 1.03);
+        let mut pops = vec![Pop::new(1), Pop::new(2)];
+        pops[0].deal.ask.insert(BREAD, 0.03);
+        pops[1].deal.bid.insert(BREAD, 0.0);
+        let posted = HashMap::from([((Actor::Pop(1), BREAD), 5.0)]);
+        let offers = vec![SellOffer { seller: Actor::Pop(1), good: BREAD, amount: 5.0 }];
+        let mut day = DealDay::default();
+        day.refused.insert((Actor::Pop(1), BREAD));
+        day.note_refusal(Actor::Pop(2), Actor::Pop(1), BREAD, 0.03);
+        day.outcomes.entry((Actor::Pop(2), BREAD)).or_default().raise = true;
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
+        let tick = 0.001;
+        let ask = crate::game::deal::ask_price(1.0, pops[0].deal.ask[&BREAD], tick);
+        let bid = crate::game::deal::bid_price(1.0, pops[1].deal.bid[&BREAD], 0.0, tick);
+        assert!(bid > ask, "{bid} not over {ask}");
+    }
+
+    #[test]
+    fn count_a_crumb_left_after_a_sale_as_sold_out_and_a_crumb_posted_as_unsold() {
+        // A step of 1: pop 1 sold 2.5 of 3 and 0.5 is left, a crumb, so its
+        // ask rises. Pop 2 posted 0.5 and sold none, so its ask holds.
+        let factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.deal_asks.insert((Actor::Pop(1), BREAD), 1.0);
+        market.deal_asks.insert((Actor::Pop(2), BREAD), 1.0);
+        let mut pops = vec![Pop::new(1), Pop::new(2)];
+        pops[0].deal.ask.insert(BREAD, 0.0);
+        pops[1].deal.ask.insert(BREAD, 0.0);
+        let posted = HashMap::from([((Actor::Pop(1), BREAD), 3.0), ((Actor::Pop(2), BREAD), 0.5)]);
+        let offers = vec![
+            SellOffer { seller: Actor::Pop(1), good: BREAD, amount: 0.5 },
+            SellOffer { seller: Actor::Pop(2), good: BREAD, amount: 0.5 },
+        ];
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        near(pops[0].deal.ask[&BREAD], 0.01);
+        near(pops[1].deal.ask[&BREAD], 0.0);
     }
 }
 
