@@ -364,6 +364,16 @@ pub const FIRM_GROWTH_SELL_SHARE: f64 = 0.9;
 /// Days of running costs at one more run a firm's purse must cover before it adds that run. 0 skips the check.
 pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
 
+/// Margin a line's run must clear before the margin push can fire: a run's output at market prices
+/// over its input cost, less 1. 2 is a run worth three times its inputs.
+pub const FIRM_MARGIN_PUSH_MARGIN: f64 = 2.0;
+
+/// Share of its target a line's margin push adds for each run's output of lasting unmet demand.
+pub const FIRM_MARGIN_PUSH_WEIGHT: f64 = 0.05;
+
+/// Most the margin push adds to a line's target in one review, as a share of that target. 0 turns the push off.
+pub const FIRM_MARGIN_PUSH_MAX: f64 = 0.15;
+
 /// Multiplier a firm applies to its current target when Strategy sets Grow.
 /// Softened from 1.5 so a strong day does not jump the line far enough to
 /// overshoot and reverse the next window.
@@ -1734,6 +1744,25 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_GROWTH_RUNWAY_DAYS`].
     pub growth_runway_days: f64,
+    /// Margin a firm's first line must clear for the margin push: one run's
+    /// output at market prices over its input cost, less 1. Must be `>= 0`.
+    ///
+    /// 2 is a run worth three times its inputs. [`crate::game::firm::Firm::margin_push`]
+    /// reads it. The default is [`FIRM_MARGIN_PUSH_MARGIN`].
+    pub margin_push_margin: f64,
+    /// Share of its target the margin push adds per run's output of lasting
+    /// unmet demand, see [`crate::game::firm::Firm::margin_push`]. Must be
+    /// `>= 0`. 0 turns the push off.
+    ///
+    /// The default is [`FIRM_MARGIN_PUSH_WEIGHT`].
+    pub margin_push_weight: f64,
+    /// Most the margin push adds to a first line's target in one review, as
+    /// a share of that target. Must be `>= 0`. 0 turns the push off.
+    ///
+    /// The push lets a line with a big margin and lasting unmet demand grow
+    /// even when its own sales trail its output. The default is
+    /// [`FIRM_MARGIN_PUSH_MAX`].
+    pub margin_push_max: f64,
     /// Coin a pop puts into a firm it founds. Must be `>= 0`.
     ///
     /// [`crate::playstate::PlayState::advance_turn`] founds firms. The
@@ -1960,6 +1989,8 @@ impl Default for FirmConfig {
     /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_GROWTH_WINDOW_DAYS`] is 7,
     /// [`FIRM_GROWTH_SELL_SHARE`] is 0.9, [`FIRM_GROWTH_RUNWAY_DAYS`] is 10,
+    /// [`FIRM_MARGIN_PUSH_MARGIN`] is 2, [`FIRM_MARGIN_PUSH_WEIGHT`] is 0.05,
+    /// [`FIRM_MARGIN_PUSH_MAX`] is 0.15,
     /// [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
@@ -1994,6 +2025,9 @@ impl Default for FirmConfig {
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             growth_window_days: FIRM_GROWTH_WINDOW_DAYS,
             growth_sell_share: FIRM_GROWTH_SELL_SHARE,
+            margin_push_margin: FIRM_MARGIN_PUSH_MARGIN,
+            margin_push_weight: FIRM_MARGIN_PUSH_WEIGHT,
+            margin_push_max: FIRM_MARGIN_PUSH_MAX,
             growth_runway_days: FIRM_GROWTH_RUNWAY_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
@@ -2055,7 +2089,9 @@ impl FirmConfig {
     /// `line_demand_share`, `security_weight` or `line_chase_sales` is not
     /// finite or below 0, or when `line_chase_share` is outside 0 to 1,
     /// when `last_supplier_burn_share` is outside 0 to 1, or when
-    /// `below_cost_offer_days` is not finite or below 0.
+    /// `below_cost_offer_days` is not finite or below 0, or when
+    /// `margin_push_margin`, `margin_push_weight` or `margin_push_max` is not
+    /// finite or below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -2079,6 +2115,9 @@ impl FirmConfig {
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.growth_window_days", self.growth_window_days, 1.0);
         unit_share(problems, "firm.growth_sell_share", self.growth_sell_share);
+        at_least(problems, "firm.margin_push_margin", self.margin_push_margin, 0.0);
+        at_least(problems, "firm.margin_push_weight", self.margin_push_weight, 0.0);
+        at_least(problems, "firm.margin_push_max", self.margin_push_max, 0.0);
         at_least(problems, "firm.growth_runway_days", self.growth_runway_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
@@ -2401,6 +2440,9 @@ mod config_should {
             ("firm.growth_window_days", |cfg| cfg.firm.growth_window_days = 0.5),
             ("firm.growth_sell_share", |cfg| cfg.firm.growth_sell_share = 1.5),
             ("firm.growth_runway_days", |cfg| cfg.firm.growth_runway_days = -1.0),
+            ("firm.margin_push_margin", |cfg| cfg.firm.margin_push_margin = -1.0),
+            ("firm.margin_push_weight", |cfg| cfg.firm.margin_push_weight = -0.1),
+            ("firm.margin_push_max", |cfg| cfg.firm.margin_push_max = -0.1),
         ] {
             let mut cfg = GameConfig::default();
             change(&mut cfg);

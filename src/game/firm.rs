@@ -190,6 +190,13 @@ pub struct FirmStrategy {
     /// Cash runway Strategy wants before it will set Grow.
     pub cash_target_days: f64,
     pub lines: Vec<StrategyLine>,
+    /// Whether the last review set Grow by the margin push, see
+    /// [`Firm::margin_push`], and not by the firm's own sales.
+    pub pushed: bool,
+    /// Reviews that ran.
+    pub reviews: u32,
+    /// Reviews that were a margin push.
+    pub pushes: u32,
 }
 
 impl Default for FirmStrategy {
@@ -200,6 +207,9 @@ impl Default for FirmStrategy {
             review_in: 0,
             cash_target_days: 0.0,
             lines: Vec::new(),
+            pushed: false,
+            reviews: 0,
+            pushes: 0,
         }
     }
 }
@@ -981,7 +991,10 @@ impl Firm {
     ///
     /// Decrements `review_in` most days. When it hits zero, sets mode from
     /// sell-through and runway, leaves intent unchanged for now, and resets
-    /// the review timer. Does not write production line targets.
+    /// the review timer. A line that would not grow, with a big margin and
+    /// lasting unmet demand, grows by [`Self::margin_push`] instead and the
+    /// review is noted in [`FirmStrategy::pushed`]. Does not write production
+    /// line targets.
 
     pub fn review_strategy(
         &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64,
@@ -1028,6 +1041,14 @@ impl Firm {
         } else {
             (StrategyMode::Hold, current)
         };
+        // A big margin with lasting unmet demand grows the line a little even
+        // when its own sales trail its output. A falling price does not.
+        let push = self.margin_push(process, market, factuals);
+        let pushed = push > 0.0 && mode != StrategyMode::Grow;
+        let (mode, aim) = if pushed { (StrategyMode::Grow, current * (1.0 + push)) } else { (mode, aim) };
+        self.strategy.pushed = pushed;
+        self.strategy.reviews += 1;
+        self.strategy.pushes += u32::from(pushed);
         self.strategy.mode = mode;
         if let Some(line) = self.strategy.lines.iter_mut().find(|line| line.process == process_id) {
             line.target_runs = aim;
@@ -1041,6 +1062,46 @@ impl Firm {
         self.strategy.review_in = window.max(1);
     }
 
+
+    /// # Margin Push
+    ///
+    /// The share of its target the first line may add at a review on the
+    /// strength of its margin and the unmet demand it faces.
+    ///
+    /// `process` is the first line's recipe and `market` prices it. The push
+    /// is 0 with no market, when `firm.margin_push_max` or
+    /// `firm.margin_push_weight` is 0, when the recipe's margin, see
+    /// [`crate::game::pop::LineValue::margin_percent`], is under
+    /// `firm.margin_push_margin`, when the output price is falling, or when
+    /// the line is not facing lasting unmet demand: [`Self::unmet_trend`],
+    /// whole units sought past whole units offered, must be at least one
+    /// run's output, see [`Self::realized_per_run`]. Otherwise it is
+    /// `firm.margin_push_weight` for each run's output of that trend, at
+    /// most `firm.margin_push_max`. Returns that share.
+    pub fn margin_push(&self, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
+        let config = &factuals.config.firm;
+        let Some(market) = market else {
+            return 0.0;
+        };
+        if config.margin_push_max <= 0.0 || config.margin_push_weight <= 0.0 {
+            return 0.0;
+        }
+        let Some(margin) = line_value(process, Some(market), factuals).margin_percent() else {
+            return 0.0;
+        };
+        if margin / 100.0 + 1e-9 < config.margin_push_margin || output_price_trend(process, Some(market)) < -0.005 {
+            return 0.0;
+        }
+        let per_run = self.realized_per_run(0, process, Some(market));
+        if per_run <= 1e-9 {
+            return 0.0;
+        }
+        let runs = self.unmet_trend.unwrap_or(0.0) / per_run;
+        if runs + 1e-9 < 1.0 {
+            return 0.0;
+        }
+        (config.margin_push_weight * runs).min(config.margin_push_max)
+    }
 
     /// # Has Sales Trends
     ///
@@ -2345,7 +2406,10 @@ impl Firm {
             // inputs at market prices also pulls it.
             let stalled = short && self.line_stalled(at, process);
             let pays = profitable || self.output_paid() || (stalled && recipe_pays(process, market, factuals));
-            let pulled = short && pays && !thin && !falling;
+            // A margin push holds a line off its demand cap too, since its
+            // own sales are what the push grows past.
+            let pushed = at == 0 && self.strategy.pushed;
+            let pulled = if pushed { !thin && !falling } else { short && pays && !thin && !falling };
             let demand = if pulled {
                 None
             } else {
@@ -2372,7 +2436,7 @@ impl Firm {
             let sells = self.sells_through(process, factuals) || (short && held <= per_run.max(1.0) + 1e-9);
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
-            if !profitable && !short && market.is_some() && !rested {
+            if !profitable && !short && !pushed && market.is_some() && !rested {
                 if let Some(target) = line.target {
                     line.target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
                 }
@@ -2884,7 +2948,8 @@ impl Firm {
     ///
     /// - **Steady sales.** The first output's [`FirmPRow::sold_trend`] is at
     ///   least `firm.growth_sell_share` of its [`FirmPRow::made_trend`], so
-    ///   the firm has been selling what it makes over the growth window.
+    ///   the firm has been selling what it makes over the growth window. A
+    ///   line growing by the margin push, see [`Self::margin_push`], skips it.
     /// - **Lasting shortage.** When that good is short on `market`,
     ///   [`Self::unmet_trend`] is at least one run's output as its runs
     ///   have been making it, see [`Self::realized_per_run`], so a one-day spike in demand doesn't
@@ -2900,7 +2965,8 @@ impl Firm {
         let Some(output) = process.outputs.first() else {
             return true;
         };
-        if let Some(row) = self.property.get(&output.good) {
+        // A margin push does not wait on the firm's own sales.
+        if let Some(row) = self.property.get(&output.good).filter(|_| !self.strategy.pushed) {
             if let (Some(sold), Some(made)) = (row.sold_trend, row.made_trend) {
                 if made > 1e-9 && sold + 1e-9 < config.growth_sell_share * made {
                     return false;
@@ -4658,6 +4724,101 @@ mod plan_should {
         firm.review_strategy(7, 14.0, 3, 4.0, &process, Some(&market), &factuals);
         assert_eq!(firm.strategy.mode, super::StrategyMode::Hold);
         near(firm.strategy.lines[0].target_runs, 4.0);
+    }
+
+    /// A workshop whose output sells at `price` against an input of 1, with
+    /// sales trailing output and `unmet` units a day of lasting unmet demand.
+    fn pushing(price: f64, unmet: f64) -> (Firm, Factuals, Market) {
+        let mut market = Market::new(1);
+        market.set_amv(INPUT, 1.0);
+        market.set_amv(OUTPUT, price);
+        market.goods.insert(OUTPUT, MarketGood::new());
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.insert(
+            OUTPUT,
+            FirmPRow { sold_trend: Some(4.0), made_trend: Some(8.0), ..FirmPRow::new() },
+        );
+        firm.unmet_trend = Some(unmet);
+        (firm, factuals, market)
+    }
+
+    fn review(firm: &mut Firm, factuals: &Factuals, market: &Market) {
+        let process = factuals.get_process(firm.production_line[0].process).unwrap().clone();
+        firm.review_strategy(7, 14.0, 3, 4.0, &process, Some(market), factuals);
+    }
+
+    #[test]
+    fn push_a_big_margin_line_with_lasting_unmet_demand_though_its_sales_trail() {
+        // A run of 2 sells for 20 against an input of 1: a margin of 1900%,
+        // past the 200% the push asks for.
+        // Unmet demand of 3 a day is 1.5 runs of 2, so the push is 0.05 a
+        // run, 0.075, and the line grows from 4 to 4.3 although it sold only
+        // half of what it made.
+        let (mut firm, factuals, market) = pushing(10.0, 3.0);
+        review(&mut firm, &factuals, &market);
+        assert_eq!(firm.strategy.mode, super::StrategyMode::Grow);
+        near(firm.strategy.lines[0].target_runs, 4.3);
+        assert!(firm.strategy.pushed);
+        assert_eq!((firm.strategy.reviews, firm.strategy.pushes), (1, 1));
+        // Without the push the same firm holds.
+        let (mut firm, mut factuals, market) = pushing(10.0, 3.0);
+        factuals.config.firm.margin_push_max = 0.0;
+        review(&mut firm, &factuals, &market);
+        assert_eq!(firm.strategy.mode, super::StrategyMode::Hold);
+        near(firm.strategy.lines[0].target_runs, 4.0);
+        assert!(!firm.strategy.pushed);
+        assert_eq!((firm.strategy.reviews, firm.strategy.pushes), (1, 0));
+    }
+
+    #[test]
+    fn hold_the_push_to_its_most_and_to_the_margin_and_the_unmet_trend() {
+        // A trend of 100 would add 2.5 a run of weight, but the push stops at 0.15.
+        let (firm, factuals, market) = pushing(10.0, 100.0);
+        let process = factuals.get_process(1).unwrap().clone();
+        near(firm.margin_push(&process, Some(&market), &factuals), 0.15);
+        // No market gives nothing to price a margin with.
+        near(firm.margin_push(&process, None, &factuals), 0.0);
+        // A run worth 1.6 against 1 of input is a margin of 60%, under 200%.
+        let (firm, factuals, market) = pushing(0.8, 3.0);
+        near(firm.margin_push(&process, Some(&market), &factuals), 0.0);
+        // Unmet demand of 1 a day is half a run, which is not lasting.
+        let (firm, factuals, market) = pushing(10.0, 1.0);
+        near(firm.margin_push(&process, Some(&market), &factuals), 0.0);
+        // A falling output price is a glut, not a shortage.
+        let (firm, factuals, mut market) = pushing(10.0, 3.0);
+        market.goods.get_mut(&OUTPUT).unwrap().price_trend = -0.02;
+        near(firm.margin_push(&process, Some(&market), &factuals), 0.0);
+        // Each knob turns it off alone.
+        for off in [|cfg: &mut Factuals| cfg.config.firm.margin_push_weight = 0.0, |cfg: &mut Factuals| cfg.config.firm.margin_push_max = 0.0] {
+            let (firm, mut factuals, market) = pushing(10.0, 3.0);
+            off(&mut factuals);
+            near(firm.margin_push(&process, Some(&market), &factuals), 0.0);
+        }
+    }
+
+    #[test]
+    fn keep_a_pushed_line_off_its_demand_cap_and_its_loss_step_down() {
+        // The firm sold little, so demand would pull its target back down.
+        // The push grows it instead, and a day with no profit does not
+        // take a run off it.
+        let (mut firm, factuals, mut market) = pushing(10.0, 3.0);
+        market.currencies.push(1);
+        market.goods.get_mut(&OUTPUT).unwrap().sought = 30.0;
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, Some(&market));
+        assert!(firm.strategy.pushed);
+        near(firm.production_line[0].target.unwrap(), 4.6);
+        // The same day with the push off is cut to what it sold.
+        let (mut firm, mut factuals, mut market) = pushing(10.0, 3.0);
+        factuals.config.firm.margin_push_max = 0.0;
+        market.currencies.push(1);
+        market.goods.get_mut(&OUTPUT).unwrap().sought = 30.0;
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+        firm.planning(&factuals, Some(&market));
+        assert!(!firm.strategy.pushed);
+        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9);
     }
 
     #[test]
