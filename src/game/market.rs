@@ -1158,7 +1158,7 @@ impl Market {
     /// A filled buyer takes nothing off its bid. Last, every differential in the
     /// books falls `deal.reversion_rate` of the way to 0 and is held within
     /// `deal.band`, see [`crate::game::deal::revert`]. By default that is
-    /// off: nothing falls back and the band stays soft.
+    /// off: nothing falls back. The hard band still caps every differential.
     /// `factuals` supplies the keys, `pops` and `firms` the agents.
     fn settle_deals(
         &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm], posted: &HashMap<(Actor, usize), f64>,

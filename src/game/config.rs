@@ -1461,11 +1461,9 @@ pub struct DealConfig {
     /// Share of every bid and ask differential that falls back toward 0 each
     /// day, whatever happened to it. Must be from 0 to 1.
     ///
-    /// It runs after the day's steps, and a differential is then held to
-    /// within `band` of 0, so `band` is a hard edge for the morning's bids and
-    /// asks while a step still shrinks outward through it. 0, the default,
-    /// turns both off: nothing falls back, and `band` only shrinks an outward
-    /// step. The default is [`DEAL_REVERSION_RATE`].
+    /// It runs after the day's steps, and the differential is then held
+    /// within `band` of 0. 0, the default, turns the fallback off, and `band`
+    /// still caps every differential. The default is [`DEAL_REVERSION_RATE`].
     pub reversion_rate: f64,
     /// How far under its bid, as a share of the market price, the ask of a
     /// meeting a buyer struck must be for the buyer to lower its bid. Must
