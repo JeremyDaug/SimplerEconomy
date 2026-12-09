@@ -993,7 +993,7 @@ impl Market {
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Each buyer and seller moves its differential on how the day went.
-        self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
+        book.deal.margin = self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
         // Write the offers, the bids, and the completed exchanges.
         self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
         for (good, row) in self.goods.iter_mut() {
@@ -1073,8 +1073,14 @@ impl Market {
     /// raises its bid, when it could pay its bid: by the same step for a
     /// refusal, by `deal.step_max` when it found no seller, see
     /// [`crate::game::deal::raise_step`]. A buyer that did not raise and
-    /// struck a meeting far under its bid lowers its bid `deal.overbid_step`.
-    /// A filled buyer takes nothing off its bid. Last, every differential in the
+    /// struck a meeting far under its bid lowers its bid by the gap, at most
+    /// `deal.step_max`, see [`crate::game::deal::cut_step`]. A filled buyer
+    /// that did not strike one takes nothing off its bid.
+    ///
+    /// A firm's raise for an input of a line with room in its margin is lifted
+    /// and capped, see [`crate::game::deal::line_margin`] and
+    /// [`firm_line_margin`]. Returns how often that was used.
+    /// Last, every differential in the
     /// books falls `deal.reversion_rate` of the way to 0 and is held within
     /// `deal.band`, see [`crate::game::deal::revert`]. By default that is
     /// off: nothing falls back and the band stays soft.
@@ -1082,10 +1088,11 @@ impl Market {
     fn settle_deals(
         &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm], posted: &HashMap<(Actor, usize), f64>,
         offers: &[SellOffer], day: &DealDay,
-    ) {
+    ) -> deal::MarginStats {
         let config = &factuals.config.deal;
+        let mut stats = deal::MarginStats::default();
         if !config.enabled {
-            return;
+            return stats;
         }
         let pop_at: HashMap<usize, usize> = pops.iter().enumerate().map(|(at, pop)| (pop.id, at)).collect();
         let firm_at: HashMap<usize, usize> = firms.iter().enumerate().map(|(at, firm)| (firm.id, at)).collect();
@@ -1152,6 +1159,12 @@ impl Market {
             }
         }
         for (&(buyer, good), outcome) in &day.outcomes {
+            let margin = match buyer {
+                Actor::Firm(id) if outcome.raises() => {
+                    firm_at.get(&id).and_then(|&at| firm_line_margin(&firms[at], good, self, factuals))
+                }
+                _ => None,
+            };
             let book = match buyer {
                 Actor::Pop(id) => pop_at.get(&id).map(|&at| &mut pops[at].deal),
                 Actor::Firm(id) => firm_at.get(&id).map(|&at| &mut firms[at].deal),
@@ -1161,9 +1174,27 @@ impl Market {
                 continue;
             };
             if outcome.raises() {
-                *diff = deal::step_by(*diff, true, deal::raise_step(outcome, config), config);
-            } else if outcome.overbid {
-                *diff = deal::step_by(*diff, false, config.overbid_step, config);
+                let plain = deal::raise_step(outcome, config);
+                if matches!(buyer, Actor::Firm(_)) {
+                    stats.firm_raises += 1;
+                }
+                let step = margin.map_or(plain, |line| deal::margin_raise_step(outcome, &line, config));
+                let mut next = deal::step_by(*diff, true, step, config);
+                if let Some(line) = margin {
+                    stats.margined += 1;
+                    if step > plain + 1e-12 {
+                        stats.boosted += 1;
+                    }
+                    // A bid already past the cap holds and is not pushed down.
+                    let top = line.cap.max(*diff);
+                    if next > top {
+                        stats.capped += 1;
+                        next = top;
+                    }
+                }
+                *diff = next;
+            } else if let Some(gap) = outcome.overbid {
+                *diff = deal::step_by(*diff, false, deal::cut_step(gap, config), config);
             }
         }
         // Every differential falls back toward 0 by the reversion rate, and
@@ -1182,6 +1213,7 @@ impl Market {
                 revert(&mut firm.deal);
             }
         }
+        stats
     }
 
     /// # Write Deal Day
@@ -1213,6 +1245,7 @@ impl Market {
             misses: day.misses.clone(),
             priced_out: day.priced_out_takes,
             stand_in_goods: 0,
+            margin: day.margin,
         };
     }
 
@@ -1676,10 +1709,11 @@ impl Market {
                 } else {
                     morning
                 };
-                // A day with buyable supply posted and no trade keeps a share
-                // of the core move, so bids and asks that did not meet have
-                // time to overlap. A day with nothing buyable keeps it whole.
-                let next = if deal_on && row.deal.buyable && row.volume <= 0.0 && next != morning {
+                // A day with buyable supply posted, buyers who sought it, and no
+                // trade keeps a share of the core move, so bids and asks that
+                // did not meet have time to overlap. A day with nothing
+                // buyable, or with no buyer, keeps it whole.
+                let next = if deal_on && row.deal.buyable && row.volume <= 0.0 && row.sought > 0.0 && next != morning {
                     damped.push(good);
                     morning + (next - morning) * damp
                 } else {
@@ -1932,6 +1966,50 @@ impl Market {
 /// `tender` is each currency and its price, from
 /// [`Market::payment_tender`]. Each currency's quantity on the firm, 0 when
 /// it holds none, times its price. Returns the sum.
+/// # Firm Line Margin
+///
+/// The room a firm's line leaves it to pay more for `good`.
+///
+/// Of the firm's lines that use `good` as an input, other than time, the one
+/// with the largest margin share counts. A line's expected revenue is its
+/// process's outputs, and its expected cost its inputs that are used up
+/// (destroyed or consumed, required, other than time), both for one run at the
+/// current market prices. Capital and factors are not in the cost, so they do
+/// not take up the margin. See [`deal::line_margin`] for what the revenue and
+/// cost give. Returns nothing when no such line has room.
+fn firm_line_margin(firm: &Firm, good: usize, market: &Market, factuals: &Factuals) -> Option<deal::LineMargin> {
+    if good == TIME {
+        return None;
+    }
+    let mut best: Option<deal::LineMargin> = None;
+    for line in &firm.production_line {
+        let Some(process) = factuals.get_process(line.process) else {
+            continue;
+        };
+        if !process.inputs.iter().any(|input| input.good == good && !input.is_optional()) {
+            continue;
+        }
+        let revenue: f64 =
+            process.outputs.iter().filter(|row| row.good != TIME).map(|row| row.amount * market.price(row.good)).sum();
+        let cost: f64 = process
+            .inputs
+            .iter()
+            .filter(|input| {
+                input.good != TIME
+                    && !input.is_optional()
+                    && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+            })
+            .map(|input| input.amount * market.price(input.good))
+            .sum();
+        if let Some(found) = deal::line_margin(revenue, cost, &factuals.config.deal) {
+            if best.is_none_or(|held| found.share > held.share) {
+                best = Some(found);
+            }
+        }
+    }
+    best
+}
+
 /// # Seller Unit Cost
 ///
 /// What one unit of `good` costs a seller to make by its own recipes.
@@ -3095,14 +3173,15 @@ mod move_prices_should {
     fn damp_a_fall_the_same_way_and_leave_a_day_that_traded_whole() {
         // 3 sought of 100 offered, unsold and nothing traded: the whole step
         // is the unsold fall; damped it is a quarter.
-        let unsold = |buyable: bool, volume: f64| {
+        let unsold_sought = |buyable: bool, volume: f64, sought: f64| {
             let mut market = Market::new(1);
             market.set_amv(5, 1.0);
-            let mut row = super::MarketGood { sought: 0.0, offered: 100.0, volume, ..super::MarketGood::new() };
+            let mut row = super::MarketGood { sought, offered: 100.0, volume, ..super::MarketGood::new() };
             row.deal.buyable = buyable;
             market.goods.insert(5, row);
             market
         };
+        let unsold = |buyable: bool, volume: f64| unsold_sought(buyable, volume, 3.0);
         let mut whole = unsold(false, 0.0);
         whole.move_prices(&dealing());
         let fall = 1.0 - whole.stored_amv(5).unwrap();
@@ -3110,6 +3189,14 @@ mod move_prices_should {
         let mut damped = unsold(true, 0.0);
         damped.move_prices(&dealing());
         near(1.0 - damped.stored_amv(5).unwrap(), fall * 0.25);
+        // Nobody sought it: buyable supply and no buyer, so the whole fall.
+        let mut no_buyer = unsold_sought(false, 0.0, 0.0);
+        no_buyer.move_prices(&dealing());
+        let mut nobody = unsold_sought(true, 0.0, 0.0);
+        nobody.move_prices(&dealing());
+        near(nobody.stored_amv(5).unwrap(), no_buyer.stored_amv(5).unwrap());
+        assert!(nobody.stored_amv(5).unwrap() < 1.0);
+        assert!(!nobody.goods[&5].deal.damped);
         // Something traded: the day is not a no-trade day, so no damping.
         let mut traded = unsold(true, 5.0);
         traded.goods.get_mut(&5).unwrap().sought = 5.0;
@@ -3882,9 +3969,160 @@ mod settle_deals_should {
     use crate::game::actor::Actor;
     use crate::game::deal::{BuyerOutcome, DealDay};
     use crate::game::factuals::Factuals;
+    use crate::game::firm::{Firm, ProductionLine};
     use crate::game::pop::{Pop, SellOffer};
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
 
     const BREAD: usize = 5;
+    const WHEAT: usize = 6;
+    const YEAST: usize = 7;
+
+    /// A bakery whose run takes one wheat and one yeast, both at a price of 1,
+    /// and makes `made` bread at a price of 1: a cost of 2 and a revenue of `made`.
+    fn bakery(made: f64) -> (Factuals, Market, Vec<Firm>) {
+        let mut factuals = dealing();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "bake", 0)
+                .with_input(ProcessInput::new(WHEAT, 1.0, false, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(YEAST, 1.0, false, InputType::Consumed, false))
+                .with_output(ProcessOutput::new(BREAD, made, false)),
+        );
+        let mut market = Market::new(1);
+        for good in [BREAD, WHEAT, YEAST] {
+            market.set_amv(good, 1.0);
+        }
+        let mut firm = Firm::new(1, "bakery".to_string());
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: None,
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.deal.bid.insert(WHEAT, 0.0);
+        (factuals, market, vec![firm])
+    }
+
+    fn no_seller(firm: usize, good: usize) -> DealDay {
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Firm(firm), good), BuyerOutcome { no_seller: true, ..Default::default() });
+        day
+    }
+
+    #[test]
+    fn lift_a_firm_raise_for_an_input_of_a_line_with_margin() {
+        // Cost 2, revenue 3: a margin share of a third. The firm that found
+        // no seller raises 0.075 * (1 + 0.5 / 3) = 0.0875, not 0.075.
+        let (factuals, market, mut firms) = bakery(3.0);
+        let stats = market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.075 * (1.0 + 0.5 / 3.0));
+        assert_eq!((stats.firm_raises, stats.margined, stats.boosted, stats.capped), (1, 1, 1, 0));
+        // At full margin the step is 1.5 times the most: revenue far over cost.
+        let (factuals, market, mut firms) = bakery(1000.0);
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.075 * (1.0 + 0.5 * (1.0 - 2.0 / 1000.0)));
+        // A boost of 0 raises as a pop does.
+        let (mut factuals, market, mut firms) = bakery(3.0);
+        factuals.config.deal.margin_boost = 0.0;
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.075);
+    }
+
+    #[test]
+    fn leave_a_pop_and_a_firm_with_a_thin_line_raising_as_before() {
+        // Revenue 2.05 over a cost of 2 is a margin share of 2.4%, under the
+        // 5% thin mark: no boost, no cap.
+        let (factuals, market, mut firms) = bakery(2.05);
+        firms[0].deal.bid.insert(WHEAT, 0.40);
+        let stats = market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.475);
+        assert_eq!((stats.firm_raises, stats.margined, stats.boosted, stats.capped), (1, 0, 0, 0));
+        // A line that loses money is thin too.
+        let (factuals, market, mut firms) = bakery(1.0);
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.075);
+        // A pop raising by the same outcome gets no boost even when a firm would.
+        let (factuals, market, _) = bakery(3.0);
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.bid.insert(WHEAT, 0.0);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(1), WHEAT), BuyerOutcome { no_seller: true, ..Default::default() });
+        let stats = market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&WHEAT], 0.075);
+        assert_eq!(stats.firm_raises, 0);
+        // A firm buying a good none of its lines use gets no boost either.
+        let (factuals, market, mut firms) = bakery(3.0);
+        firms[0].deal.bid.insert(BREAD + 10, 0.0);
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, BREAD + 10));
+        near(firms[0].deal.bid[&(BREAD + 10)], 0.075);
+    }
+
+    #[test]
+    fn stop_a_firm_bid_where_the_line_would_keep_half_its_margin() {
+        // Cost 2, revenue 3: the line may pay (1 - 0.5) * 1 / 2 = 25% over
+        // the market price for each input and still keep half of its margin.
+        let (factuals, market, mut firms) = bakery(3.0);
+        // 0.22 and a 0.0875 step is 0.3075: held at the cap, 0.25.
+        firms[0].deal.bid.insert(WHEAT, 0.22);
+        let stats = market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.25);
+        assert_eq!((stats.margined, stats.boosted, stats.capped), (1, 1, 1));
+        // At the cap, the bid holds.
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.25);
+        // Already past the cap, it holds where it is, and is not pushed down.
+        firms[0].deal.bid.insert(WHEAT, 0.40);
+        let stats = market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.40);
+        assert_eq!(stats.capped, 1);
+        // The yeast has the same cap: every input is allowed the same factor.
+        firms[0].deal.bid.insert(YEAST, 0.24);
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, YEAST));
+        near(firms[0].deal.bid[&YEAST], 0.25);
+        // The share kept is config: keeping all of it leaves no room to raise.
+        let (mut factuals, market, mut firms) = bakery(3.0);
+        factuals.config.deal.margin_keep = 1.0;
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.0);
+    }
+
+    #[test]
+    fn size_a_firm_refusal_raise_by_the_gap_under_the_lifted_top() {
+        let (factuals, market, mut firms) = bakery(3.0);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Firm(1), WHEAT), BuyerOutcome { raise: true, gap: Some(0.02), ..Default::default() });
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &day);
+        near(firms[0].deal.bid[&WHEAT], 0.03);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Firm(1), WHEAT), BuyerOutcome { raise: true, gap: Some(0.30), ..Default::default() });
+        firms[0].deal.bid.insert(WHEAT, 0.0);
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &day);
+        near(firms[0].deal.bid[&WHEAT], 0.075 * (1.0 + 0.5 / 3.0));
+    }
+
+    #[test]
+    fn take_the_best_margin_of_the_lines_that_use_an_input() {
+        // A second line uses wheat too and makes five bread for the same
+        // cost: its share, 60%, is the larger.
+        let (mut factuals, market, mut firms) = bakery(3.0);
+        factuals.processes.insert(
+            2,
+            Process::new(2, "feast", 0)
+                .with_input(ProcessInput::new(WHEAT, 1.0, false, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(YEAST, 1.0, false, InputType::Consumed, false))
+                .with_output(ProcessOutput::new(BREAD, 5.0, false)),
+        );
+        firms[0].production_line.push(ProductionLine {
+            process: 2,
+            target: None,
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &no_seller(1, WHEAT));
+        near(firms[0].deal.bid[&WHEAT], 0.075 * (1.0 + 0.5 * 0.6));
+    }
 
     fn near(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
@@ -3954,7 +4192,7 @@ mod settle_deals_should {
         // Pop 2 got all it wanted at fair meetings: it takes nothing back.
         day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome::default());
         // Pop 3 raised and was also overbid at another meeting: it only raises.
-        day.outcomes.insert((Actor::Pop(3), BREAD), BuyerOutcome { raise: true, overbid: true, ..Default::default() });
+        day.outcomes.insert((Actor::Pop(3), BREAD), BuyerOutcome { raise: true, overbid: Some(0.2), ..Default::default() });
         market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
         near(pops[0].deal.bid[&BREAD], 0.06);
         near(pops[1].deal.bid[&BREAD], 0.05);
@@ -3968,16 +4206,21 @@ mod settle_deals_should {
         let mut pops = vec![Pop::new(1)];
         pops[0].deal.bid.insert(BREAD, 0.30);
         let mut day = DealDay::default();
-        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { overbid: true, ..Default::default() });
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
-        // One small step, `deal.overbid_step`, not the most.
-        near(pops[0].deal.bid[&BREAD], 0.29);
-        factuals.config.deal.overbid_step = 0.02;
+        // The ask was 3% under the bid: the cut is that gap.
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { overbid: Some(0.03), ..Default::default() });
         market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
         near(pops[0].deal.bid[&BREAD], 0.27);
+        // A gap over `deal.step_max` cuts the most, 7.5%.
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { overbid: Some(0.40), ..Default::default() });
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&BREAD], 0.195);
+        factuals.config.deal.step_max = 0.5;
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid[&BREAD], -0.205);
         // A day with no outcome moves nothing, and no reversion is on by default.
         market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &DealDay::default());
-        near(pops[0].deal.bid[&BREAD], 0.27);
+        near(pops[0].deal.bid[&BREAD], -0.205);
     }
 
     #[test]
@@ -4011,7 +4254,7 @@ mod settle_deals_should {
         pops[1].deal.bid.insert(BREAD, 0.6);
         let mut day = DealDay::default();
         day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { raise: true, ..Default::default() });
-        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome { overbid: true, ..Default::default() });
+        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome { overbid: Some(0.01), ..Default::default() });
         market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
         near(pops[0].deal.bid[&BREAD], 0.6 + 0.01 * (-2.0f64).exp());
         near(pops[1].deal.bid[&BREAD], 0.59);

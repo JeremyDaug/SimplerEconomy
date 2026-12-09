@@ -5338,9 +5338,11 @@ fn pick_deal(
         ctx.book.deal.note_try(at as usize, !meets);
         if meets {
             // A bid far over the ask pays half the excess too much. The
-            // buyer takes a small step down for it, see `deal.overbid_margin`.
-            if price > 0.0 && (terms.bid - ask) / price > config.overbid_margin + 1e-12 {
-                ctx.book.deal.note_overbid(buyer, good);
+            // buyer cuts its bid by that gap, at most `deal.step_max`, see
+            // `deal.overbid_margin`.
+            let gap = (terms.bid - ask) / price;
+            if price > 0.0 && gap > config.overbid_margin + 1e-12 {
+                ctx.book.deal.note_overbid(buyer, good, gap);
             }
             return Pick::Meet { seller, room, price: meet };
         }
@@ -10972,7 +10974,7 @@ mod buy_should {
         // The purse ran out before the want was filled: no raise. The ask was
         // far under the bid, so the buyer notes it overbid.
         let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
-        assert!(!outcome.raises() && outcome.bought && outcome.overbid);
+        assert!(!outcome.raises() && outcome.bought && outcome.overbid.is_some());
     }
 
     #[test]
@@ -11060,7 +11062,8 @@ mod buy_should {
         let mut offers = vec![offer(2, BREAD, 6.0)];
         let book = shop_book(&mut pops, &far, &factuals, &mut offers);
         let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
-        assert!(outcome.overbid);
+        // The gap is the bid less the ask over the market price, about 0.30.
+        assert!((outcome.overbid.expect("overbid") - 0.30).abs() < 0.01, "{:?}", outcome.overbid);
         assert!(!outcome.raise);
         // An ask 4% under the bid is inside the margin: no overbid.
         let mut near_ask = market();
@@ -11074,7 +11077,7 @@ mod buy_should {
         let mut offers = vec![offer(2, BREAD, 6.0)];
         let book = shop_book(&mut pops, &near_ask, &factuals, &mut offers);
         let outcome = book.deal.outcomes.get(&(crate::game::actor::Actor::Pop(1), BREAD)).copied().unwrap_or_default();
-        assert!(!outcome.overbid);
+        assert!(outcome.overbid.is_none());
     }
 
     #[test]

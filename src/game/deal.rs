@@ -76,6 +76,8 @@ pub struct DealStats {
     pub priced_out: u64,
     /// Goods whose pull used a stand-in bid.
     pub stand_in_goods: u64,
+    /// How the day's firm bid raises used the line margin.
+    pub margin: MarginStats,
 }
 
 /// What one buyer's takes of one good came to over the day.
@@ -89,9 +91,10 @@ pub struct BuyerOutcome {
     pub no_seller: bool,
     /// A take bought some units today.
     pub bought: bool,
-    /// A take struck a meeting whose ask was under the bid by more than
-    /// `deal.overbid_margin`.
-    pub overbid: bool,
+    /// The smallest gap, as a share of the market price, by which the ask of a
+    /// meeting a take struck was under the bid, when that was more than
+    /// `deal.overbid_margin`. It sizes the cut, see [`cut_step`].
+    pub overbid: Option<f64>,
     /// The smallest gap, as a share of the market price, to a seller with a
     /// buy step in stock that turned the buyer down on price today.
     pub gap: Option<f64>,
@@ -143,6 +146,23 @@ pub struct DealDay {
     pub seller_gaps: HashMap<(Actor, usize), f64>,
     /// Goods that had buyable supply posted this morning.
     pub buyable: HashSet<usize>,
+    /// What the day's firm raises made of the line margins, written by
+    /// `Market::settle_deals`.
+    pub margin: MarginStats,
+}
+
+/// How the day's firm bid raises used the line margin.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MarginStats {
+    /// Firm bids that rose or would have.
+    pub firm_raises: u64,
+    /// Of those, ones for an input of a line at or over `deal.margin_min`,
+    /// so the step could be boosted.
+    pub margined: u64,
+    /// Of those, ones whose step was larger than the unboosted step.
+    pub boosted: u64,
+    /// Of those, ones held back or cut short by the half-margin cap.
+    pub capped: u64,
 }
 
 /// Keeps the smaller of two optional gaps.
@@ -171,10 +191,17 @@ impl DealDay {
 
     /// # Note Overbid
     ///
-    /// Notes that `buyer` struck a meeting on `good` whose ask was far under
-    /// its bid.
-    pub fn note_overbid(&mut self, buyer: Actor, good: usize) {
-        self.outcomes.entry((buyer, good)).or_default().overbid = true;
+    /// Notes that `buyer` struck a meeting on `good` whose ask was `gap`
+    /// under its bid, as a share of the market price.
+    ///
+    /// A gap that is not a positive finite number is left out. The smallest
+    /// gap holds.
+    pub fn note_overbid(&mut self, buyer: Actor, good: usize, gap: f64) {
+        if !(gap.is_finite() && gap > 0.0) {
+            return;
+        }
+        let outcome = self.outcomes.entry((buyer, good)).or_default();
+        outcome.overbid = smaller(outcome.overbid, gap);
     }
 
     /// # Note Trade
@@ -246,7 +273,9 @@ impl DealDay {
             row.raise |= outcome.raise;
             row.no_seller |= outcome.no_seller;
             row.bought |= outcome.bought;
-            row.overbid |= outcome.overbid;
+            if let Some(gap) = outcome.overbid {
+                row.overbid = smaller(row.overbid, gap);
+            }
             if let Some(gap) = outcome.gap {
                 row.gap = smaller(row.gap, gap);
             }
@@ -422,6 +451,78 @@ pub fn raise_step(outcome: &BuyerOutcome, config: &DealConfig) -> f64 {
         config.step_max
     } else {
         fail_step(outcome.gap, config)
+    }
+}
+
+/// # Cut Step
+///
+/// The size of the cut a buyer's bid takes after it struck a meeting far under
+/// it, as a share of the market price.
+///
+/// `gap` is the bid less the ask, over the market price. The cut is the gap, at
+/// most `deal.step_max`, the mirror of a raise. A gap that is not a positive
+/// finite number cuts nothing. Returns that cut.
+pub fn cut_step(gap: f64, config: &DealConfig) -> f64 {
+    if gap.is_finite() && gap > 0.0 {
+        gap.min(config.step_max)
+    } else {
+        0.0
+    }
+}
+
+/// A line's room to pay more for its inputs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineMargin {
+    /// Expected revenue less expected cost over expected revenue, from 0 to 1.
+    pub share: f64,
+    /// The differential, over the market price, at which a bid for one of
+    /// the line's inputs stops rising.
+    pub cap: f64,
+}
+
+/// # Line Margin
+///
+/// What a line leaves its firm to pay more for an input.
+///
+/// `revenue` and `cost` are one run's expected revenue and expected cost at
+/// the current market prices. The margin share is `(revenue - cost) / revenue`
+/// clamped to 0 to 1. A line with no revenue, no cost, a non-finite value,
+/// or a share under `deal.margin_min` has no room, and returns nothing, so
+/// its firm raises as it did without a margin. Otherwise every input of the
+/// line is allowed to cost more by the same factor, so each keeps its cost
+/// share, up to the factor at which the line keeps `deal.margin_keep` of its
+/// margin. A bid for any one input stops rising at `(1 - margin_keep) *
+/// (revenue - cost) / cost` over its market price. Returns that room.
+pub fn line_margin(revenue: f64, cost: f64, config: &DealConfig) -> Option<LineMargin> {
+    if !(revenue.is_finite() && cost.is_finite() && revenue > 0.0 && cost > 0.0) {
+        return None;
+    }
+    let share = ((revenue - cost) / revenue).clamp(0.0, 1.0);
+    if share <= 0.0 || share < config.margin_min {
+        return None;
+    }
+    let cap = (1.0 - config.margin_keep) * (revenue - cost) / cost;
+    Some(LineMargin { share, cap })
+}
+
+/// # Margin Raise Step
+///
+/// The size of the raise a firm's bid takes for an input of a line with
+/// `margin`, as a share of the market price.
+///
+/// It is [`raise_step`] with the top lifted from `deal.step_max` to
+/// `step_max * (1 + margin_boost * share)`. A buyer that found no seller takes
+/// that top, and one sized by a gap takes the gap and a step under it. Returns
+/// that raise.
+pub fn margin_raise_step(outcome: &BuyerOutcome, margin: &LineMargin, config: &DealConfig) -> f64 {
+    let top = config.step_max * (1.0 + config.margin_boost * margin.share);
+    if outcome.finds_no_seller() {
+        top
+    } else {
+        match outcome.gap {
+            Some(gap) if gap.is_finite() && gap > 0.0 => (gap + config.step).min(top),
+            _ => config.step,
+        }
     }
 }
 
@@ -675,6 +776,91 @@ mod deal_should {
     }
 
     #[test]
+    fn cut_a_bid_by_the_gap_up_to_the_most() {
+        let config = DealConfig::default();
+        near(cut_step(0.03, &config), 0.03);
+        near(cut_step(0.075, &config), 0.075);
+        near(cut_step(0.40, &config), 0.075);
+        near(cut_step(0.0, &config), 0.0);
+        near(cut_step(-0.1, &config), 0.0);
+        near(cut_step(f64::NAN, &config), 0.0);
+        let wide = DealConfig { step_max: 0.2, ..DealConfig::default() };
+        near(cut_step(0.15, &wide), 0.15);
+        near(cut_step(0.40, &wide), 0.20);
+    }
+
+    #[test]
+    fn note_the_smallest_overbid_gap_and_leave_out_a_bad_one() {
+        let mut day = DealDay::default();
+        day.note_overbid(Actor::Pop(1), 3, 0.30);
+        day.note_overbid(Actor::Pop(1), 3, 0.12);
+        day.note_overbid(Actor::Pop(1), 3, 0.50);
+        day.note_overbid(Actor::Pop(2), 3, 0.0);
+        day.note_overbid(Actor::Pop(2), 3, f64::NAN);
+        near(day.outcomes[&(Actor::Pop(1), 3)].overbid.unwrap(), 0.12);
+        assert!(!day.outcomes.contains_key(&(Actor::Pop(2), 3)));
+    }
+
+    #[test]
+    fn find_a_lines_room_to_pay_more_for_an_input() {
+        let config = DealConfig::default();
+        // Revenue 2, cost 1: half the revenue is margin. Inputs may cost
+        // 1.5 times as much and the line keeps half of its margin: cap 0.5.
+        let line = line_margin(2.0, 1.0, &config).unwrap();
+        near(line.share, 0.5);
+        near(line.cap, 0.5);
+        // Revenue 1.2, cost 1.0: share 1/6, cap 0.1. Raising every input
+        // 10% leaves 0.1 of the 0.2 margin.
+        let line = line_margin(1.2, 1.0, &config).unwrap();
+        near(line.share, 1.0 / 6.0);
+        near(line.cap, 0.1);
+        near(1.2 - 1.0 * (1.0 + line.cap), 0.5 * (1.2 - 1.0));
+        // A share is at most 1, and a free line has a cost of 0: no room.
+        assert!(line_margin(5.0, 0.0, &config).is_none());
+        // Thin, none and losing lines get nothing.
+        assert!(line_margin(1.04, 1.0, &config).is_none());
+        assert!(line_margin(1.0, 1.0, &config).is_none());
+        assert!(line_margin(0.8, 1.0, &config).is_none());
+        assert!(line_margin(f64::NAN, 1.0, &config).is_none());
+        assert!(line_margin(0.0, 1.0, &config).is_none());
+        // The keep share and the thin line mark are config.
+        let keep_all = DealConfig { margin_keep: 1.0, ..DealConfig::default() };
+        near(line_margin(2.0, 1.0, &keep_all).unwrap().cap, 0.0);
+        let keep_none = DealConfig { margin_keep: 0.0, margin_min: 0.0, ..DealConfig::default() };
+        near(line_margin(2.0, 1.0, &keep_none).unwrap().cap, 1.0);
+        assert!(line_margin(1.04, 1.0, &keep_none).is_some());
+    }
+
+    #[test]
+    fn lift_the_top_of_a_firm_raise_with_the_margin() {
+        let config = DealConfig::default();
+        let full = LineMargin { share: 1.0, cap: 1.0 };
+        let half = LineMargin { share: 0.5, cap: 1.0 };
+        let none = BuyerOutcome { no_seller: true, ..Default::default() };
+        // No seller: the top, 1.5 times the most at full margin.
+        near(margin_raise_step(&none, &full, &config), 0.075 * 1.5);
+        near(margin_raise_step(&none, &half, &config), 0.075 * 1.25);
+        // A gap is still the gap and a step, under the lifted top.
+        let small = BuyerOutcome { raise: true, gap: Some(0.02), ..Default::default() };
+        near(margin_raise_step(&small, &full, &config), 0.03);
+        let large = BuyerOutcome { raise: true, gap: Some(0.30), ..Default::default() };
+        near(margin_raise_step(&large, &full, &config), 0.075 * 1.5);
+        near(margin_raise_step(&large, &half, &config), 0.075 * 1.25);
+        near(margin_raise_step(&large, &none_margin(), &config), 0.075);
+        // No gap: one step.
+        let gapless = BuyerOutcome { raise: true, ..Default::default() };
+        near(margin_raise_step(&gapless, &full, &config), 0.01);
+        // A boost of 0 gives the plain raise.
+        let flat = DealConfig { margin_boost: 0.0, ..DealConfig::default() };
+        near(margin_raise_step(&none, &full, &flat), raise_step(&none, &flat));
+        near(margin_raise_step(&large, &full, &flat), raise_step(&large, &flat));
+    }
+
+    fn none_margin() -> LineMargin {
+        LineMargin { share: 0.0, cap: 0.0 }
+    }
+
+    #[test]
     fn merge_two_days_of_records() {
         let mut day = DealDay::default();
         day.note_trade(1, 2.0, 0.5);
@@ -684,7 +870,8 @@ mod deal_should {
         other.note_try(2, false);
         other.outcomes.insert((Actor::Pop(1), 1), BuyerOutcome { raise: true, no_seller: true, ..Default::default() });
         other.buyable.insert(7);
-        day.outcomes.insert((Actor::Pop(1), 1), BuyerOutcome { overbid: true, ..Default::default() });
+        day.outcomes.insert((Actor::Pop(1), 1), BuyerOutcome { overbid: Some(0.2), ..Default::default() });
+        other.note_overbid(Actor::Pop(1), 1, 0.12);
         day.buyable.insert(8);
         day.absorb(other);
         near(day.traded_value[&1], 2.0);
@@ -692,7 +879,7 @@ mod deal_should {
         assert_eq!(day.misses, vec![1, 0, 0]);
         assert_eq!(
             day.outcomes[&(Actor::Pop(1), 1)],
-            BuyerOutcome { raise: true, no_seller: true, overbid: true, bought: false, gap: None }
+            BuyerOutcome { raise: true, no_seller: true, overbid: Some(0.12), bought: false, gap: None }
         );
         assert_eq!(day.buyable.len(), 2);
     }
