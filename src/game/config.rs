@@ -572,12 +572,12 @@ pub const CAP_LIFT_MAX: f64 = 3.9;
 pub const UNSOLD_FALL: f64 = 0.0125;
 
 /// Share of a good's core price move kept on a day it had buyable supply
-/// posted, buyers who sought it, and no trade.
+/// posted and traded nothing.
 ///
 /// The move is the day's whole step, rise or fall. Such a day has bids and
 /// asks that did not meet, so the price waits for them to overlap instead of
-/// running away from them. A day with nothing buyable posted, or nothing
-/// sought, keeps the whole move. It only applies with `deal.enabled`.
+/// running away from them. A day with nothing buyable posted keeps the whole
+/// move. It only applies with `deal.enabled`.
 pub const NO_TRADE_DAMP: f64 = 0.25;
 
 /// Days unsold soft stock takes to count fully as hard, for a good held for
@@ -1072,17 +1072,27 @@ pub struct MarketConfig {
     /// share lets a glut collapse a price faster. At 0 an unsold price holds.
     pub unsold_fall: f64,
     /// Share of the core price move kept on a day a good had buyable supply
-    /// posted, buyers who sought it, and no trade. Must be from 0 to 1.
+    /// posted and traded nothing. Must be from 0 to 1.
     ///
-    /// Buyable supply is a posted offer of at least one buy step, and a buyer
-    /// who sought it is `sought` over 0 that day. The move is
+    /// Buyable supply is a posted offer of at least one buy step. The move is
     /// the day's whole core step, a rise or a fall, and it is scaled before
     /// the cost cap. At 1 nothing is damped and at 0 the price holds. A day
-    /// with nothing buyable posted, or nothing sought, keeps the whole move. It applies to every
+    /// with nothing buyable posted keeps the whole move. It applies to every
     /// good the same way, labor included, and only when `deal.enabled` is
     /// on, so with the deal layer off the price moves as before. The default
     /// is [`NO_TRADE_DAMP`].
     pub no_trade_damp: f64,
+    /// Weight of the core sought-and-offered move in the daily price move.
+    /// Must be `>= 0`.
+    ///
+    /// The core step, the move [`crate::game::market::Market::move_prices`]
+    /// makes from `sought`, `offered` and `volume`, is multiplied by it before
+    /// damping and the cost cap. At 1, the default, the step is whole. At 0 the
+    /// core move is off, and the price only moves by recentering
+    /// (`deal.recenter_rate`) and the pull (`deal.pull_rate`). A good's opening
+    /// price is not weighted. Applies to every good the same way, labor
+    /// included. The default is [`CORE_WEIGHT`].
+    pub core_weight: f64,
     /// Days a good's average unmet demand spreads over. Must be `>= 1`.
     ///
     /// Each day moves [`crate::game::market::MarketGood::unmet`] one part
@@ -1174,6 +1184,7 @@ impl Default for MarketConfig {
             cap_lift_max: CAP_LIFT_MAX,
             unsold_fall: UNSOLD_FALL,
             no_trade_damp: NO_TRADE_DAMP,
+            core_weight: CORE_WEIGHT,
             unmet_window_days: UNMET_WINDOW_DAYS,
             price_memory_days: PRICE_MEMORY_DAYS,
             soft_age_days: SOFT_AGE_DAYS,
@@ -1218,6 +1229,7 @@ impl MarketConfig {
         at_least(problems, "market.cap_lift_max", self.cap_lift_max, 0.0);
         unit_share(problems, "market.unsold_fall", self.unsold_fall);
         unit_share(problems, "market.no_trade_damp", self.no_trade_damp);
+        at_least(problems, "market.core_weight", self.core_weight, 0.0);
         at_least(problems, "market.unmet_window_days", self.unmet_window_days, 1.0);
         at_least(problems, "market.price_memory_days", self.price_memory_days, 1.0);
         at_least(problems, "market.soft_age_days", self.soft_age_days, 1.0);
@@ -1358,27 +1370,21 @@ pub const DEAL_REVERSION_RATE: f64 = 0.0;
 /// buyer to count it overbid.
 pub const DEAL_OVERBID_MARGIN: f64 = 0.05;
 
-/// Default for `deal.margin_boost`: how much a firm's raise step grows at full
-/// margin. At full margin the step is 1.5 times `deal.step_max`.
-pub const DEAL_MARGIN_BOOST: f64 = 0.5;
+/// Default for `deal.overbid_step`: the share of the market price an overbid
+/// buyer's bid differential falls by. It equals [`DEAL_STEP`], a small step
+/// against the [`DEAL_STEP_MAX`] a failed meeting raises it by.
+pub const DEAL_OVERBID_STEP: f64 = 0.01;
 
-/// Default for `deal.margin_keep`: the share of a line's margin it keeps when a
-/// firm's bid for one of its inputs stops rising. Half.
-pub const DEAL_MARGIN_KEEP: f64 = 0.5;
+/// Default for `market.core_weight`: the whole sought-and-offered move.
+pub const CORE_WEIGHT: f64 = 1.0;
 
-/// Default for `deal.margin_min`: the margin share under which a line counts as
-/// thin, so its firm's bids get no boost and no cap.
-pub const DEAL_MARGIN_MIN: f64 = 0.05;
+/// Default for `deal.recenter_rate`: the whole average trade premium is moved
+/// into the core price each day.
+pub const DEAL_RECENTER_RATE: f64 = 1.0;
 
-/// Default for `deal.band`: the differential past which a step outward shrinks.
+/// Default for `deal.band`: the hard cap on every bid and ask differential,
+/// either side of 0.
 pub const DEAL_BAND: f64 = 0.50;
-
-/// Default for `deal.band_firmness`: a step outward shrinks by
-/// `exp(-firmness * excess / band)`, `excess` being how far past the band
-/// the differential is. At 10 a step a tenth of a band past is 0.14 of a
-/// step, and one a full band past is 0.00005. The old softness of 0.10 was
-/// a firmness of 5.
-pub const DEAL_BAND_FIRMNESS: f64 = 10.0;
 
 /// Default for `deal.pull_rate`: share of the gap to the day's effective
 /// trade price added to a price move.
@@ -1468,47 +1474,32 @@ pub struct DealConfig {
     /// The bid less the ask, over the market price. The buyer pays the
     /// midpoint, so a bid far over the ask overpays by half of the excess.
     /// This is the only thing that lowers a bid without a seller's refusal.
-    /// The buyer then lowers its bid differential by `min(step_max, gap)`,
-    /// the gap being that excess. The default is [`DEAL_OVERBID_MARGIN`].
+    /// The default is [`DEAL_OVERBID_MARGIN`].
     pub overbid_margin: f64,
-    /// How much a firm's raise grows with the margin of the line the input is
-    /// for. Must be `>= 0`.
+    /// Share of the market price an overbid buyer's bid differential falls
+    /// by, once on the day, whatever the excess. Must be `>= 0`. A buyer
+    /// that also raised its bid the same day raises it and does not lower
+    /// it. The default is [`DEAL_OVERBID_STEP`].
+    pub overbid_step: f64,
+    /// Share of each day's average trade premium moved into the core price.
+    /// Must be from 0 to 1.
     ///
-    /// The margin share of a line, `m`, is its expected revenue less its
-    /// expected cost over its expected revenue, for one run at the current
-    /// market prices, clamped to 0 to 1. A firm that raises its bid for an
-    /// input of a line with `m` at or over `margin_min` raises by up to
-    /// `step_max * (1 + margin_boost * m)` instead of `step_max`, so at full
-    /// margin the step is `1 + margin_boost` times `step_max`. A raise sized
-    /// by a gap is still the gap and a step, under that top. Pops, and firms
-    /// buying for a thin line, raise as before. 0 turns the boost off. The
-    /// default is [`DEAL_MARGIN_BOOST`].
-    pub margin_boost: f64,
-    /// Share of a line's margin it keeps when a firm's bid for one of its
-    /// inputs stops rising. Must be from 0 to 1.
-    ///
-    /// The line's cost is spread over its inputs by raising every input's price
-    /// by the same factor `f`, so each input keeps its cost share. `f` is the
-    /// factor at which `revenue - f * cost = margin_keep * (revenue - cost)`,
-    /// so the bid for any one input stops rising at `(1 - margin_keep) *
-    /// (revenue - cost) / cost` over the market price. A bid already past that
-    /// holds, and is never pushed down by it. It only binds a line at or over
-    /// `margin_min`. The default is [`DEAL_MARGIN_KEEP`].
-    pub margin_keep: f64,
-    /// Margin share of a line under which it is thin. Must be from 0 to 1.
-    ///
-    /// A firm buying for a thin line gets no boost and no cap, so it behaves as
-    /// it did without them. The default is [`DEAL_MARGIN_MIN`].
-    pub margin_min: f64,
-    /// Differential past which a step that moves it farther from 0
-    /// shrinks. Must be above 0. The default is [`DEAL_BAND`].
+    /// Each day, per good with trades, the premium is the value the trades
+    /// cleared at over the units times the day's core price, less 1. The core
+    /// price is multiplied by `1 + recenter_rate * premium`, and every
+    /// agent's bid and ask differential for the good is divided the same way,
+    /// `d_new = (1 + d) / (1 + shift) - 1`, so no effective price
+    /// `core * (1 + d)` jumps from the recentering. A day with no trade has no
+    /// premium and does not recenter. 0 turns it off. See
+    /// `Market::recenter` for the order within the day. Applies to every good
+    /// the same way, labor included. The default is [`DEAL_RECENTER_RATE`].
+    pub recenter_rate: f64,
+    /// Hard cap on every bid and ask differential: each is held within
+    /// `-band` to `+band` after every update, see
+    /// [`crate::game::deal::clamp_diff`]. Must be above 0, and at least
+    /// `bid_start_max` and `ask_start_max`. Universal: every good and every
+    /// agent, labor included. The default is [`DEAL_BAND`].
     pub band: f64,
-    /// How fast a step outward shrinks past `band`: by
-    /// `exp(-band_firmness * excess / band)`, `excess` being how far past
-    /// the band the differential is. Must be `>= 0`. The shrink is never
-    /// a hard stop, and a step back toward 0 is never shrunk. The default
-    /// is [`DEAL_BAND_FIRMNESS`].
-    pub band_firmness: f64,
     /// Share of the gap from the price to the day's effective trade price
     /// added to the price move. Must be `>= 0`. The default is
     /// [`DEAL_PULL_RATE`].
@@ -1536,11 +1527,9 @@ impl Default for DealConfig {
             step_max: DEAL_STEP_MAX,
             reversion_rate: DEAL_REVERSION_RATE,
             overbid_margin: DEAL_OVERBID_MARGIN,
-            margin_boost: DEAL_MARGIN_BOOST,
-            margin_keep: DEAL_MARGIN_KEEP,
-            margin_min: DEAL_MARGIN_MIN,
+            overbid_step: DEAL_OVERBID_STEP,
+            recenter_rate: DEAL_RECENTER_RATE,
             band: DEAL_BAND,
-            band_firmness: DEAL_BAND_FIRMNESS,
             pull_rate: DEAL_PULL_RATE,
             pull_cap: DEAL_PULL_CAP,
         }
@@ -1552,11 +1541,12 @@ impl DealConfig {
     ///
     /// Appends a problem when `bid_start_max`, `ask_start_max`,
     /// `wealth_bonus_rate`, `wealth_bonus_max`, `pick_price_slope`, `step`,
-    /// `overbid_margin`, `margin_boost`, `band_firmness`, `pull_rate` or
+    /// `overbid_margin`, `overbid_step`, `pull_rate` or
     /// `pull_cap` is not finite or is below 0, when `pick_price_floor` is
     /// not above 0 or is over 1, when `step_max` is not finite or is under
-    /// `step`, when `reversion_rate`, `margin_keep` or `margin_min` is not
-    /// from 0 to 1, or when `band` is not above 0.
+    /// `step`, when `reversion_rate` or `recenter_rate` is not from 0 to 1,
+    /// when `band` is not above 0, or when `bid_start_max` or
+    /// `ask_start_max` is over `band`.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);
@@ -1571,11 +1561,14 @@ impl DealConfig {
         at_least(problems, "deal.step_max", self.step_max, self.step.max(0.0));
         unit_share(problems, "deal.reversion_rate", self.reversion_rate);
         at_least(problems, "deal.overbid_margin", self.overbid_margin, 0.0);
-        at_least(problems, "deal.margin_boost", self.margin_boost, 0.0);
-        unit_share(problems, "deal.margin_keep", self.margin_keep);
-        unit_share(problems, "deal.margin_min", self.margin_min);
+        at_least(problems, "deal.overbid_step", self.overbid_step, 0.0);
+        unit_share(problems, "deal.recenter_rate", self.recenter_rate);
         above(problems, "deal.band", self.band, 0.0);
-        at_least(problems, "deal.band_firmness", self.band_firmness, 0.0);
+        for (name, start) in [("deal.bid_start_max", self.bid_start_max), ("deal.ask_start_max", self.ask_start_max)] {
+            if start.is_finite() && self.band.is_finite() && start > self.band {
+                problems.push(format!("{name} must be <= deal.band, got {start}"));
+            }
+        }
         at_least(problems, "deal.pull_rate", self.pull_rate, 0.0);
         at_least(problems, "deal.pull_cap", self.pull_cap, 0.0);
     }
@@ -2577,26 +2570,26 @@ mod config_should {
         cfg.deal.pick_price_floor = 0.0;
         cfg.deal.band = 0.0;
         cfg.deal.pull_cap = f64::NAN;
-        cfg.deal.band_firmness = -1.0;
+        cfg.deal.bid_start_max = 0.9;
+        cfg.deal.recenter_rate = 1.5;
+        cfg.market.core_weight = -1.0;
         cfg.deal.reversion_rate = 1.5;
         cfg.deal.step_max = -0.1;
         cfg.deal.overbid_margin = -0.05;
-        cfg.deal.margin_boost = f64::NAN;
-        cfg.deal.margin_keep = 1.5;
-        cfg.deal.margin_min = -0.1;
+        cfg.deal.overbid_step = f64::NAN;
         let msg = message(cfg);
         for key in [
             "deal.step",
             "deal.pick_price_floor",
             "deal.band",
             "deal.pull_cap",
-            "deal.band_firmness",
+            "deal.bid_start_max",
+            "deal.recenter_rate",
+            "market.core_weight",
             "deal.reversion_rate",
             "deal.step_max",
             "deal.overbid_margin",
-            "deal.margin_boost",
-            "deal.margin_keep",
-            "deal.margin_min",
+            "deal.overbid_step",
         ] {
             assert!(msg.contains(key), "{msg}");
         }
@@ -2619,18 +2612,24 @@ mod config_should {
         // Nothing drifts back by default, and a failed meeting moves a bid more than a step.
         assert_eq!(DEAL_REVERSION_RATE, 0.0);
         assert!(DEAL_STEP_MAX > DEAL_STEP);
-        assert_eq!(DEAL_MARGIN_BOOST, 0.5);
-        assert_eq!(DEAL_MARGIN_KEEP, 0.5);
+        assert_eq!(DEAL_OVERBID_STEP, DEAL_STEP);
         let cfg = GameConfig::load_from_toml(
-            "[deal]\nreversion_rate = 0.05\nstep_max = 0.1\noverbid_margin = 0.08\nmargin_boost = 0.8\nmargin_keep = 0.3\nmargin_min = 0.1\n",
+            "[deal]\nreversion_rate = 0.05\nstep_max = 0.1\noverbid_margin = 0.08\noverbid_step = 0.02\n",
         )
         .unwrap();
         assert_eq!(cfg.deal.reversion_rate, 0.05);
         assert_eq!(cfg.deal.step_max, 0.1);
         assert_eq!(cfg.deal.overbid_margin, 0.08);
-        assert_eq!(cfg.deal.margin_boost, 0.8);
-        assert_eq!(cfg.deal.margin_keep, 0.3);
-        assert_eq!(cfg.deal.margin_min, 0.1);
+        assert_eq!(cfg.deal.overbid_step, 0.02);
+        let cfg = GameConfig::load_from_toml("[deal]\nrecenter_rate = 0.5\n[market]\ncore_weight = 0.25\n").unwrap();
+        assert_eq!(cfg.deal.recenter_rate, 0.5);
+        assert_eq!(cfg.market.core_weight, 0.25);
+        assert_eq!(GameConfig::default().deal.recenter_rate, DEAL_RECENTER_RATE);
+        assert_eq!(GameConfig::default().market.core_weight, CORE_WEIGHT);
+        let mut cfg = GameConfig::default();
+        cfg.deal.recenter_rate = 0.0;
+        cfg.market.core_weight = 0.0;
+        assert!(cfg.validate().is_ok());
         let cfg = GameConfig::load_from_toml("[market]\nno_trade_damp = 0.5\n").unwrap();
         assert_eq!(cfg.market.no_trade_damp, 0.5);
         assert_eq!(GameConfig::default().market.no_trade_damp, NO_TRADE_DAMP);
