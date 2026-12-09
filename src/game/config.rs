@@ -1378,9 +1378,9 @@ pub const DEAL_OVERBID_STEP: f64 = 0.01;
 /// Default for `market.core_weight`: the whole sought-and-offered move.
 pub const CORE_WEIGHT: f64 = 1.0;
 
-/// Default for `deal.recenter_rate`: the whole average trade premium is moved
-/// into the core price each day.
-pub const DEAL_RECENTER_RATE: f64 = 1.0;
+/// Default for `deal.recenter_rate`: a quarter of each day's average trade
+/// premium is moved into the core price each day, the value of the fh_0 run.
+pub const DEAL_RECENTER_RATE: f64 = 0.25;
 
 /// Default for `deal.band`: the hard cap on every bid and ask differential,
 /// either side of 0.

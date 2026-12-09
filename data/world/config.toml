@@ -130,6 +130,6 @@ enabled = true
 # price, less 1, value-weighted) moved into the core price, with every
 # differential of the good shifted the opposite way so effective prices hold.
 # 0 turns recentering off.
-# recenter_rate = 1.0
+# recenter_rate = 0.25
 # pull_rate = 0.4
 # pull_cap = 0.10

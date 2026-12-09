@@ -4025,6 +4025,8 @@ mod settle_deals_should {
     fn recentering() -> (Factuals, Market, Vec<Pop>, Vec<Firm>) {
         let mut factuals = dealing();
         factuals.config.market.price_tick = 0.001;
+        // The whole premium, so the tests read the premium itself.
+        factuals.config.deal.recenter_rate = 1.0;
         let mut market = Market::new(1);
         market.set_amv(BREAD, 1.0);
         market.set_amv(WHEAT, 1.0);
