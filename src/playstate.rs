@@ -623,9 +623,11 @@ impl PlayState {
     /// an owner whose firms have died may found until
     /// [`Self::merge_idle_owners`] lets it go.
     ///
-    /// When no founder is chosen and `firm.owner_split_found` is on, the same
-    /// scored candidates go to [`Self::found_by_owner_split`], where a pop
-    /// that holds a firm share splits in half and the new half founds.
+    /// Capable founders are collected first: non-owners (or idle owners) who can
+    /// fund at least one scored good, and, when `firm.owner_split_found` is on,
+    /// owners who can split in half and fund one. The draw is weighted by spare
+    /// coin (or half spare for a split). The chosen pop then draws its good from
+    /// its viable set. An owner that splits pays the cost from the new half.
 
     /// # Migrate
     ///
@@ -874,86 +876,127 @@ impl PlayState {
                     .iter()
                     .all(|id| self.actors.firms.get(id).is_none_or(|firm| firm.is_dead()))
         };
-        let mut founders: Vec<(f64, usize)> = self
-            .market
-            .pops
-            .iter()
-            .filter_map(|id| self.actors.pops.get(id))
-            .filter(|pop| {
-                let room = if idle_owner(pop.id) {
-                    pop.demographics.household.count >= 1.0
-                } else {
-                    !self.market.holds_shares(pop.id)
-                        && split_households(found_share, pop.demographics.household.count, min_households).is_some()
-                };
-                room && !founded_recently(pop.id)
-            })
-            .map(|pop| {
-                let spare = pop.holding(principal) - reserve_days * pop.day_savings(&self.market);
-                (spare, pop.id)
-            })
-            .filter(|(spare, _)| *spare > 0.0)
-            .collect();
-        founders.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        // The richest founder with a viable good founds it.
-        let mut chosen: Option<(usize, bool, f64, usize, usize, f64)> = None;
-        'founders: for &(_, founder) in &founders {
-            let refound = idle_owner(founder);
-            // The owner's wage is its share of the founder's basic day.
-            let payer = &self.actors.pops[&founder];
-            let count = payer.demographics.household.count;
-            let households = split_households(found_share, count, min_households)
-                .unwrap_or(0.0)
-                .min(owner_households);
-            let share = if refound { 1.0 } else { households / count };
-            let wage = wage_days * payer.day_savings(&self.market) * share;
-            let spare = self.actors.pops[&founder].holding(principal)
-                - reserve_days * self.actors.pops[&founder].day_savings(&self.market);
-            let mut viable: Vec<(f64, f64, usize, usize)> = Vec::new();
-            for &(weight, good, process) in &scored {
-                let row = &self.factuals.processes[&process];
-                let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
-                let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
-                // The firm starts with its running cost, not a flat sum.
-                if spare + 1e-9 >= cost && margin > min_margin {
-                    viable.push((weight, cost, good, process));
+        // Capable founders: non-owners (or idle owners) who can fund at least
+        // one scored good, and owners who can split in half and fund one.
+        // Each carries its spare (or half spare) so the draw can weight by it.
+        enum Kind { Normal { households: f64, refound: bool }, Split }
+        struct Capable { pop: usize, spare: f64, kind: Kind, viable: Vec<(f64, f64, usize, usize)> }
+        let mut capable: Vec<Capable> = Vec::new();
+        for id in &self.market.pops {
+            let Some(pop) = self.actors.pops.get(id) else { continue };
+            if founded_recently(*id) { continue; }
+            let count = pop.demographics.household.count;
+            let day = pop.day_savings(&self.market);
+            let holding = pop.holding(principal);
+            // Normal path: no shares (or idle), enough households to split off an owner.
+            let can_normal = if idle_owner(*id) {
+                count >= 1.0
+            } else {
+                !self.market.holds_shares(*id)
+                    && split_households(found_share, count, min_households).is_some()
+            };
+            if can_normal {
+                let spare = holding - reserve_days * day;
+                if spare > 0.0 {
+                    let refound = idle_owner(*id);
+                    let households = split_households(found_share, count, min_households)
+                        .unwrap_or(0.0)
+                        .min(owner_households);
+                    let share = if refound { 1.0 } else { households / count };
+                    let wage = wage_days * day * share;
+                    let mut viable = Vec::new();
+                    for &(weight, good, process) in &scored {
+                        let row = &self.factuals.processes[&process];
+                        let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
+                        let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
+                        if spare + 1e-9 >= cost && margin > min_margin {
+                            viable.push((weight, cost, good, process));
+                        }
+                    }
+                    if !viable.is_empty() {
+                        capable.push(Capable { pop: *id, spare, kind: Kind::Normal { households, refound }, viable });
+                    }
                 }
             }
-            if let Some((_, cost, good, process)) = weighted_cost(&viable, &mut rng) {
-                chosen = Some((founder, refound, households, good, process, cost));
-                break 'founders;
+            // Owner split path: holds shares, at least 2 households, half can fund.
+            if self.factuals.config.firm.owner_split_found
+                && self.market.holds_shares(*id)
+                && count >= 2.0
+            {
+                let half = 0.5 * holding;
+                let half_day = 0.5 * day;
+                let spare = half - reserve_days * half_day;
+                let capital = half - self.factuals.config.firm.owner_split_cushion_days * half_day;
+                if spare > 0.0 && capital > 0.0 {
+                    let wage = wage_days * half_day;
+                    let mut viable = Vec::new();
+                    for &(weight, good, process) in &scored {
+                        let row = &self.factuals.processes[&process];
+                        let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
+                        let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
+                        if capital + 1e-9 >= cost && margin > min_margin {
+                            viable.push((weight, cost, good, process));
+                        }
+                    }
+                    if !viable.is_empty() {
+                        capable.push(Capable { pop: *id, spare, kind: Kind::Split, viable });
+                    }
+                }
             }
         }
-        let Some((founder, refound, households, good, process, capital)) = chosen else {
-            if self.factuals.config.firm.owner_split_found {
-                self.found_by_owner_split(&scored, &mut rng);
+        if capable.is_empty() {
+            return;
+        }
+        // Weighted draw by spare coin. Wealthier pops are more likely to found.
+        let total: f64 = capable.iter().map(|c| c.spare).sum();
+        let mut roll = rng.r#gen::<f64>() * total;
+        let mut chosen = &capable[0];
+        for c in &capable {
+            roll -= c.spare;
+            if roll <= 0.0 {
+                chosen = c;
+                break;
             }
+        }
+        let Some((_, cost, good, process)) = weighted_cost(&chosen.viable, &mut rng) else {
             return;
         };
-        let removed = self.market.pop_removals().iter().map(|row| row.id);
-        let pop_id = if refound {
-            founder
-        } else {
-            self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1
-        };
-        let currencies = self.market.currencies.clone();
-        let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
-        payer.pay_out(principal, capital);
-        let mut owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies, &[]));
-        // The owner works the firm's labor, which the firm buys first, see
-        // `take_owner_labor`, so a thin labor market does not stop it.
-        let worker = match owner.as_mut() {
-            Some(owner) => Some(owner),
-            None => self.actors.pops.get_mut(&founder),
-        };
-        if let Some(worker) = worker {
-            give_owner_labor(worker, &self.factuals, process, target);
+        match chosen.kind {
+            Kind::Normal { households, refound } => {
+                let removed = self.market.pop_removals().iter().map(|row| row.id);
+                let pop_id = if refound {
+                    chosen.pop
+                } else {
+                    self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1
+                };
+                let currencies = self.market.currencies.clone();
+                let payer = self.actors.pops.get_mut(&chosen.pop).expect("founder is present");
+                payer.pay_out(principal, cost);
+                let mut owner = (!refound).then(|| payer.split_off(pop_id, households, &currencies, &[]));
+                let worker = match owner.as_mut() {
+                    Some(owner) => Some(owner),
+                    None => self.actors.pops.get_mut(&chosen.pop),
+                };
+                if let Some(worker) = worker {
+                    give_owner_labor(worker, &self.factuals, process, target);
+                }
+                if let Some(owner) = owner {
+                    self.market.pops.insert(pop_id);
+                    self.actors.pops.insert(pop_id, owner);
+                }
+                self.open_firm(chosen.pop, pop_id, good, process, cost, false);
+            }
+            Kind::Split => {
+                let removed = self.market.pop_removals().iter().map(|row| row.id);
+                let child_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
+                let mut child = self.actors.pops.get_mut(&chosen.pop).expect("splitting owner is present").split_half(child_id);
+                child.pay_out(principal, cost);
+                give_owner_labor(&mut child, &self.factuals, process, target);
+                self.market.pops.insert(child_id);
+                self.actors.pops.insert(child_id, child);
+                self.open_firm(chosen.pop, child_id, good, process, cost, true);
+            }
         }
-        if let Some(owner) = owner {
-            self.market.pops.insert(pop_id);
-            self.actors.pops.insert(pop_id, owner);
-        }
-        self.open_firm(founder, pop_id, good, process, capital, false);
     }
 
     /// # Open Firm
@@ -969,7 +1012,7 @@ impl PlayState {
     /// whole of it. A founding event goes on the market's events, a split
     /// event as well when `owner` is not `founder`, and the founding is
     /// pushed onto [`Market::foundings`] with `owner_split` marking the
-    /// owner split route, see [`Self::found_by_owner_split`]. Returns the
+    /// owner split route. Returns the
     /// firm id.
     fn open_firm(&mut self, founder: usize, owner: usize, good: usize, process: usize, capital: f64, owner_split: bool) -> usize {
         let Some(principal) = self.market.principal() else {
@@ -1016,100 +1059,6 @@ impl PlayState {
         });
         self.actors.firms.insert(firm_id, firm);
         firm_id
-    }
-
-    /// # Found By Owner Split
-    ///
-    /// Lets a pop that holds a firm share split in half so the new half
-    /// founds a firm, when [`Self::found_firm`] found no founder.
-    ///
-    /// `scored` is that day's candidates from [`Self::found_firm`], as
-    /// (weight, good, process). `rng` draws among the viable ones as
-    /// [`Self::found_firm`] does. A candidate owner is a listed pop with a
-    /// share above 0 in some firm, at least 2 households, and no founding
-    /// in the last `firm.found_cooldown_days` days. Its half is half its
-    /// principal holding, and its half reserve is `pop.starting_coin_days`
-    /// of half its [`Pop::day_savings`]: the households that leave take
-    /// half the basic day with them. An owner whose half is not above its
-    /// half reserve is passed over. The richest half spare goes first, and
-    /// a lower id breaks a tie.
-    ///
-    /// The new pop keeps a cushion of `firm.owner_split_cushion_days` of
-    /// its basic day and pays the rest of its half in as the firm's
-    /// starting capital. A candidate good is viable when that capital is at
-    /// least [`founding_cost`] for `firm.found_viable_days` days and
-    /// [`founding_margin`] is above `firm.found_min_margin`, both with an
-    /// owner wage of `firm.owner_wage_basic_days` of the new pop's basic
-    /// day. The first owner with a viable good splits through
-    /// [`Pop::split_half`], the new pop takes the next free pop id, works
-    /// the firm's labor as a normal founding owner does, joins the market,
-    /// and owns the whole new firm through [`Self::open_firm`]. The old pop
-    /// keeps its shares. Nothing happens when no owner has a viable good.
-    /// Coin only moves between listed actors, so the ledger books nothing.
-    fn found_by_owner_split(&mut self, scored: &[(f64, usize, usize)], rng: &mut StdRng) {
-        let Some(principal) = self.market.principal() else {
-            return;
-        };
-        let config = &self.factuals.config;
-        let reserve_days = config.pop.starting_coin_days;
-        let cushion_days = config.firm.owner_split_cushion_days;
-        let target = config.firm.found_target;
-        let viable_days = config.firm.found_viable_days;
-        let min_margin = config.firm.found_min_margin;
-        let cooldown = config.firm.found_cooldown_days;
-        let wage_days = config.firm.owner_wage_basic_days;
-        let turn = self.turn;
-        let mut owners: Vec<(f64, usize)> = self
-            .market
-            .pops
-            .iter()
-            .filter_map(|id| self.actors.pops.get(id))
-            .filter(|pop| {
-                self.market.holds_shares(pop.id)
-                    && pop.demographics.household.count >= 2.0
-                    && !self.market.foundings.iter().any(|row| {
-                        row.founder == pop.id && turn.saturating_sub(row.turn) < u64::from(cooldown)
-                    })
-            })
-            .map(|pop| {
-                let half = 0.5 * pop.holding(principal);
-                let half_day = 0.5 * pop.day_savings(&self.market);
-                (half - reserve_days * half_day, pop.id)
-            })
-            .filter(|(spare, _)| *spare > 0.0)
-            .collect();
-        owners.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        let mut chosen: Option<(usize, usize, usize, f64)> = None;
-        for &(_, id) in &owners {
-            let pop = &self.actors.pops[&id];
-            let half_day = 0.5 * pop.day_savings(&self.market);
-            let capital = 0.5 * pop.holding(principal) - cushion_days * half_day;
-            let wage = wage_days * half_day;
-            let mut viable: Vec<(f64, f64, usize, usize)> = Vec::new();
-            for &(weight, good, process) in scored {
-                let row = &self.factuals.processes[&process];
-                let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
-                let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
-                if capital + 1e-9 >= cost && margin > min_margin {
-                    viable.push((weight, cost, good, process));
-                }
-            }
-            if let Some((_, _, good, process)) = weighted_cost(&viable, rng) {
-                chosen = Some((id, good, process, capital));
-                break;
-            }
-        }
-        let Some((parent, good, process, capital)) = chosen else {
-            return;
-        };
-        let removed = self.market.pop_removals().iter().map(|row| row.id);
-        let child_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
-        let mut child = self.actors.pops.get_mut(&parent).expect("splitting owner is present").split_half(child_id);
-        child.pay_out(principal, capital);
-        give_owner_labor(&mut child, &self.factuals, process, target);
-        self.market.pops.insert(child_id);
-        self.actors.pops.insert(child_id, child);
-        self.open_firm(parent, child_id, good, process, capital, true);
     }
 
     /// # Supplied Goods
