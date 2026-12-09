@@ -303,7 +303,8 @@ impl PlayState {
     /// Hands the walk to [`Actors::sentiments`], with the market a pop
     /// reads for wealth.
     fn sentiments(&mut self) {
-        self.actors.sentiments(&self.market);
+        let untradeable = self.factuals.untradeable_goods();
+        self.actors.sentiments(&self.market, &untradeable);
     }
 
     /// # Growth

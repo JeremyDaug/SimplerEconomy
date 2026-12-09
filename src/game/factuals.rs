@@ -257,6 +257,28 @@ impl Factuals {
         self.get_good(good).is_some_and(|good| good.is_buyable())
     }
 
+    /// # Is Untradeable
+    ///
+    /// Whether `good` is tagged untradeable, such as a skill.
+    ///
+    /// A missing good is not. [`Good::is_untradeable`] decides a loaded good.
+    /// Returns that check.
+    pub fn is_untradeable(&self, good: usize) -> bool {
+        self.get_good(good).is_some_and(|good| good.is_untradeable())
+    }
+
+    /// # Untradeable Goods
+    ///
+    /// The ids of every untradeable good, in order.
+    ///
+    /// Market posting and wealth leave these out. Returns that list.
+    pub fn untradeable_goods(&self) -> Vec<usize> {
+        let mut ids: Vec<usize> =
+            self.goods.iter().filter(|(_, good)| good.is_untradeable()).map(|(&id, _)| id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// # Is Auctioned
     ///
     /// Whether `good` trades only by auction.
@@ -601,6 +623,9 @@ tags = [{ credit = { institution = 2 } }]
         assert!((survival.decay_rate - 0.05).abs() < 1e-12);
         assert!(survival.is_skill());
         assert!(survival.tags.contains(&GoodTag::Untradeable));
+        assert!(factuals.is_untradeable(survival.id));
+        assert!(factuals.untradeable_goods().contains(&survival.id));
+        assert!(!factuals.is_untradeable(0));
         let grain = factuals.processes.get(&1).expect("make grain");
         assert_eq!(grain.name, "make grain");
         assert!(!grain.is_subsistence());

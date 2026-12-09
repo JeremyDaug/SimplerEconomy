@@ -1958,6 +1958,8 @@ impl Pop {
     /// Moves this pop's mood from today's satisfaction, wealth, and living.
     ///
     /// `market` prices wealth. A missing market prices every good at 1.
+    /// `untradeable` lists the goods wealth leaves out, see
+    /// [`Self::wealth_per_household`].
     /// Desire sentiment arms are read from each desire. Stored sentiment
     /// arms are applied and removed. Other stored effects stay.
     /// [`Self::push_living_mods`] then adds the tier, wealth, and living
@@ -1965,7 +1967,7 @@ impl Pop {
     /// toward contentment. The list is applied together through
     /// [`Sentiment::apply_mods_simultaniously`]. An empty list leaves the
     /// sentiment. Today's living is recorded after that.
-    pub fn update_sentiments(&mut self, market: Option<&Market>) {
+    pub fn update_sentiments(&mut self, market: Option<&Market>, untradeable: &[usize]) {
         let mut mods = Vec::new();
         // Desire arms, from the satisfaction consume wrote.
         for tier in &self.desires {
@@ -2005,7 +2007,7 @@ impl Pop {
             }
             _ => true,
         });
-        self.push_living_mods(market, &mut mods);
+        self.push_living_mods(market, untradeable, &mut mods);
         self.push_contentment_pull(&mut mods);
         if !mods.is_empty() {
             self.sentiment.apply_mods_simultaniously(mods);
@@ -2081,23 +2083,24 @@ impl Pop {
     /// Holding value of what this pop still has, divided by its household count.
     ///
     /// `market` prices each unit through [`market_price`]. Time is the day's
-    /// labor and is left out. Property quantity and [`Self::savings`] both
-    /// count. A household count at or below 0, or a non-finite result,
+    /// labor and is left out, and so is every good in `untradeable`, such as
+    /// a skill: it cannot be sold, so it is not wealth the pop can spend.
+    /// Property quantity and [`Self::savings`] both count. A household count at or below 0, or a non-finite result,
     /// returns 0.
-    pub(crate) fn wealth_per_household(&self, market: Option<&Market>) -> f64 {
+    pub(crate) fn wealth_per_household(&self, market: Option<&Market>, untradeable: &[usize]) -> f64 {
         let households = self.demographics.household.count;
         if households <= 0.0 {
             return 0.0;
         }
         let mut value = 0.0;
         for (&good, row) in &self.property {
-            if good == TIME || row.quantity == 0.0 {
+            if good == TIME || row.quantity == 0.0 || untradeable.contains(&good) {
                 continue;
             }
             value += row.quantity * market_price(market, good);
         }
         for (&good, &qty) in &self.savings {
-            if good == TIME || qty == 0.0 {
+            if good == TIME || qty == 0.0 || untradeable.contains(&good) {
                 continue;
             }
             value += qty * market_price(market, good);
@@ -2188,7 +2191,7 @@ impl Pop {
     /// since its recent average moves [`SOL_CHANGE_SENTIMENT`] per point
     /// into hope and the same share into happiness. A fall moves that share
     /// into anger and the same share into fear. A zero level adds nothing.
-    fn push_living_mods(&self, market: Option<&Market>, mods: &mut Vec<SentimentMod>) {
+    fn push_living_mods(&self, market: Option<&Market>, untradeable: &[usize], mods: &mut Vec<SentimentMod>) {
         let basic = self.basic_unmet();
         if basic > 0.0 {
             let delta = basic * BASIC_UNMET_SENTIMENT;
@@ -2220,7 +2223,7 @@ impl Pop {
                 delta,
             });
         }
-        let wealth = self.wealth_per_household(market);
+        let wealth = self.wealth_per_household(market, untradeable);
         if wealth != 0.0 {
             let delta = wealth * WEALTH_SENTIMENT;
             if delta > 0.0 {
@@ -12748,7 +12751,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::SentimentFlat(SentimentKind::Happiness, 0.2, true));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.happiness(), 0.2 / 1.2);
         near(pop.sentiment.contentment(), 1.0 / 1.2);
@@ -12769,7 +12772,7 @@ mod sentiments_should {
         });
         pop.stored_effects.push(PopEffect::Birthrate(0.01));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.24 / 1.48);
         near(pop.sentiment.fear(), 0.04 / 1.48);
@@ -12787,7 +12790,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::SentimentRelative(SentimentKind::Hope, 0.5, true));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.27 / 1.1);
         near(pop.sentiment.happiness(), 0.17 / 1.1);
@@ -12799,7 +12802,7 @@ mod sentiments_should {
         let mut pop = make_pop();
         pop.property.insert(1, PopPRow::new(10.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.10 / 1.10);
         near(pop.sentiment.contentment(), 1.0 / 1.10);
@@ -12815,7 +12818,7 @@ mod sentiments_should {
         market.currencies = vec![9];
         market.set_amv(1, 0.5);
 
-        pop.update_sentiments(Some(&market));
+        pop.update_sentiments(Some(&market), &[]);
 
         near(pop.sentiment.hope(), 0.05 / 1.05);
         near(pop.sentiment.contentment(), 1.0 / 1.05);
@@ -12830,7 +12833,7 @@ mod sentiments_should {
         pop.desires[0].push(met);
         pop.desires[0].push(unmet);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.02 / 1.04);
         near(pop.sentiment.fear(), 0.02 / 1.04);
@@ -12845,7 +12848,7 @@ mod sentiments_should {
         common.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[1].push(common);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 1.03 / 1.03);
         assert_eq!(pop.sentiment.anger(), 0.0);
@@ -12861,7 +12864,7 @@ mod sentiments_should {
             pop.desires[2].push(luxury);
         }
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.02 / 1.04);
         near(pop.sentiment.happiness(), 0.02 / 1.04);
@@ -12875,7 +12878,7 @@ mod sentiments_should {
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 1, amount: 1.5 });
         pop.stored_effects.push(PopEffect::Birthrate(0.01));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 1.03 / 1.03);
         assert_eq!(
@@ -12894,7 +12897,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sol_samples.len(), 1);
@@ -12910,7 +12913,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.25 / 1.50);
         near(pop.sentiment.happiness(), 0.25 / 1.50);
@@ -12927,7 +12930,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.25 / 1.50);
         near(pop.sentiment.fear(), 0.25 / 1.50);
@@ -12945,7 +12948,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.35 / 1.60);
         near(pop.sentiment.happiness(), 0.25 / 1.60);
@@ -12960,7 +12963,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.05 / 1.10);
         near(pop.sentiment.happiness(), 0.05 / 1.10);
@@ -12974,7 +12977,7 @@ mod sentiments_should {
         let mut pop = make_pop();
         pop.sol_samples.push_back(1.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sol_samples, VecDeque::from([1.0]));
@@ -12987,7 +12990,7 @@ mod sentiments_should {
         pop.property.insert(TIME, PopPRow::new(100.0));
         pop.property.insert(1, PopPRow::new(10.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.02 / 1.02);
         near(pop.sentiment.contentment(), 1.0 / 1.02);
@@ -12995,11 +12998,25 @@ mod sentiments_should {
     }
 
     #[test]
+    fn update_sentiments_leaves_an_untradeable_good_out_of_wealth() {
+        // Ten of good 1 is wealth. Ten of good 2, listed untradeable, is not.
+        let mut pop = make_pop();
+        pop.demographics.household.count = 5.0;
+        pop.property.insert(1, PopPRow::new(10.0));
+        pop.property.insert(2, PopPRow::new(1000.0));
+        pop.savings.insert(2, 1000.0);
+        near(pop.wealth_per_household(None, &[2]), 2.0);
+        near(pop.wealth_per_household(None, &[]), 2.0 + 400.0);
+        pop.update_sentiments(None, &[2]);
+        near(pop.sentiment.hope(), 0.02 / 1.02);
+    }
+
+    #[test]
     fn update_sentiments_moves_fear_from_negative_wealth() {
         let mut pop = make_pop();
         pop.savings.insert(1, -10.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.fear(), 0.10 / 1.10);
         near(pop.sentiment.contentment(), 1.0 / 1.10);
@@ -13013,7 +13030,7 @@ mod sentiments_should {
         pop.demographics.household.count = 0.0;
         pop.property.insert(1, PopPRow::new(10.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sentiment.hope(), 0.0);
@@ -13025,7 +13042,7 @@ mod sentiments_should {
         pop.desires[0].push(desire(1, vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)], 4.0));
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 0, amount: 0.5 });
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.02 / 1.04);
         near(pop.sentiment.fear(), 0.02 / 1.04);
@@ -13042,7 +13059,7 @@ mod sentiments_should {
         pop.desires[0].push(desire(1, vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)], 4.0));
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 0, amount: 1.5 });
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sentiment.anger(), 0.0);
@@ -13060,7 +13077,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::Satisfaction(0.5, false));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.06 / 1.12);
         near(pop.sentiment.fear(), 0.06 / 1.12);
@@ -13075,7 +13092,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sentiment.hope(), 0.0);
@@ -13092,7 +13109,7 @@ mod sentiments_should {
         common.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[1].push(common);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 0.35 / 1.03);
         near(pop.sentiment.happiness(), 0.17 / 1.03);
@@ -13109,7 +13126,7 @@ mod sentiments_should {
         luxury.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[2].push(luxury);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.03 / 1.06);
         near(pop.sentiment.happiness(), 0.03 / 1.06);
@@ -13124,7 +13141,7 @@ mod sentiments_should {
         common.effect.push(DesireEffect::Satisfaction(0.5, false));
         pop.desires[1].push(common);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 0.32);
         near(pop.sentiment.happiness(), 0.17);
@@ -13139,7 +13156,7 @@ mod sentiments_should {
         pop.sentiment = Sentiment::even();
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 1, amount: 1.5 });
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 0.35 / 1.03);
         near(pop.sentiment.happiness(), 0.17 / 1.03);
@@ -13159,7 +13176,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sol_samples, VecDeque::from([1.0, 1.0]));
@@ -13173,8 +13190,8 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
+        pop.update_sentiments(None, &[]);
 
         let carried_hope = 0.25 / 1.50;
         let carried_contentment = 1.0 / 1.50;
@@ -13194,7 +13211,7 @@ mod sentiments_should {
         pop.sol_samples.push_back(1.0);
         pop.desires[0].push(desire(1, vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)], 4.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.29 / 1.58);
         near(pop.sentiment.fear(), 0.29 / 1.58);
@@ -13210,8 +13227,8 @@ mod sentiments_should {
         let mut near_pop = make_pop();
         near_pop.sentiment = Sentiment::from_parts(0.0, 0.8, 0.2, 0.0, 0.0);
 
-        far.update_sentiments(None);
-        near_pop.update_sentiments(None);
+        far.update_sentiments(None, &[]);
+        near_pop.update_sentiments(None, &[]);
 
         near(far.sentiment.anger(), 0.68);
         near(far.sentiment.contentment(), 0.32);
@@ -13224,7 +13241,7 @@ mod sentiments_should {
         let mut pop = make_pop();
         pop.sentiment = Sentiment::from_parts(0.0, 0.0, 1.0, 0.0, 0.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.85);
         near(pop.sentiment.contentment(), 0.15);
@@ -13232,7 +13249,7 @@ mod sentiments_should {
         assert_eq!(pop.sentiment.happiness(), 0.0);
         assert_eq!(pop.sentiment.fear(), 0.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.7225);
         near(pop.sentiment.contentment(), 0.2775);

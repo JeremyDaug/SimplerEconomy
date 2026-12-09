@@ -166,16 +166,17 @@ impl Actors {
     ///
     /// Runs sentiments for each pop.
     ///
-    /// `market` is the market. Each pop runs on its own thread. A pop
+    /// `market` is the market, and `untradeable` the goods wealth leaves
+    /// out. Each pop runs on its own thread. A pop
     /// listed on the market prices its wealth against it. The mood is
     /// updated first, then stored satisfaction is dropped.
-    pub fn sentiments(&mut self, market: &Market) {
+    pub fn sentiments(&mut self, market: &Market, untradeable: &[usize]) {
         let pops = &mut self.pops;
         std::thread::scope(|scope| {
             for pop in pops.values_mut() {
                 let read = market.pops.contains(&pop.id).then_some(market);
                 scope.spawn(move || {
-                    pop.update_sentiments(read);
+                    pop.update_sentiments(read, untradeable);
                     pop.calculate_sol();
                 });
             }
