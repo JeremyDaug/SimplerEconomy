@@ -1058,7 +1058,8 @@ impl Market {
     /// Does nothing with `deal.enabled` off. A seller with an ask in
     /// [`Self::deal_asks`] whose `posted` offer is left with less than one
     /// buy step in `offers` after selling some of it sold out, and raises
-    /// its ask one step, see [`crate::game::deal::step_diff`]. Any other
+    /// its ask `deal.step_max`, the most a failed meeting moves, the mirror of
+    /// the fall of a turned-down ask. Any other
     /// seller has unsold surplus. When the unit cost of its own recipe for
     /// the good, see [`seller_unit_cost`], is over the market price, the
     /// ask rises one step while it is under that cost and holds once it
@@ -1134,7 +1135,9 @@ impl Market {
                 continue;
             };
             if sold_out {
-                *diff = deal::step_diff(*diff, true, config);
+                // The rise mirrors the fall of a turned-down ask: the most a
+                // failed meeting moves, `deal.step_max`, not one `deal.step`.
+                *diff = deal::step_by(*diff, true, config.step_max, config);
                 continue;
             }
             // Unsold. A recipe cost over the market price resists the fall:
@@ -4153,8 +4156,39 @@ mod settle_deals_should {
         let mut day = DealDay::default();
         day.refused.insert((Actor::Pop(2), BREAD));
         market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
-        near(pops[0].deal.ask[&BREAD], -0.04);
+        // Sold out raises the most, `deal.step_max`; a refusal with no gap on
+        // record lowers one step.
+        near(pops[0].deal.ask[&BREAD], -0.05 + factuals.config.deal.step_max);
         near(pops[1].deal.ask[&BREAD], -0.06);
+    }
+
+    #[test]
+    fn raise_a_sold_out_ask_by_the_most_a_failed_meeting_moves() {
+        // Pop 1 sold all five loaves. The rise is `deal.step_max`, 7.5%, the
+        // same size as the largest fall of a turned-down ask.
+        let mut factuals = dealing();
+        let mut market = Market::new(1);
+        market.set_amv(BREAD, 1.0);
+        market.deal_asks.insert((Actor::Pop(1), BREAD), 0.95);
+        let mut pops = vec![Pop::new(1)];
+        pops[0].deal.ask.insert(BREAD, -0.05);
+        let posted = HashMap::from([((Actor::Pop(1), BREAD), 5.0)]);
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &[], &DealDay::default());
+        near(pops[0].deal.ask[&BREAD], -0.05 + 0.075);
+        // The most is config.
+        factuals.config.deal.step_max = 0.10;
+        pops[0].deal.ask.insert(BREAD, 0.0);
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &[], &DealDay::default());
+        near(pops[0].deal.ask[&BREAD], 0.10);
+        // Past the band the outward rise shrinks like any outward step.
+        pops[0].deal.ask.insert(BREAD, 0.6);
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &[], &DealDay::default());
+        near(pops[0].deal.ask[&BREAD], 0.6 + 0.10 * (-10.0f64 * 0.1 / 0.5).exp());
+        // A seller that sold part of its offer and was never turned down holds.
+        let offers = vec![SellOffer { seller: Actor::Pop(1), good: BREAD, amount: 3.0 }];
+        pops[0].deal.ask.insert(BREAD, 0.0);
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        near(pops[0].deal.ask[&BREAD], 0.0);
     }
 
     #[test]
@@ -4274,7 +4308,7 @@ mod settle_deals_should {
         day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome::default());
         market.settle_deals(&factuals, &mut pops, &mut [], &posted, &[], &day);
         near(pops[0].deal.bid[&BREAD], 0.05);
-        near(pops[1].deal.ask[&BREAD] + 0.05, factuals.config.deal.step);
+        near(pops[1].deal.ask[&BREAD] + 0.05, factuals.config.deal.step_max);
     }
 
     #[test]
@@ -4388,7 +4422,7 @@ mod settle_deals_should {
             SellOffer { seller: Actor::Pop(2), good: BREAD, amount: 0.5 },
         ];
         market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
-        near(pops[0].deal.ask[&BREAD], 0.01);
+        near(pops[0].deal.ask[&BREAD], 0.075);
         near(pops[1].deal.ask[&BREAD], 0.0);
     }
 }
