@@ -161,7 +161,14 @@ impl Good {
     /// [`GoodTag::Auctioned`] trades only by auction, so the open market
     /// posts no bid or offer for it. Returns false for either tag.
     pub fn is_buyable(&self) -> bool {
-        !self.tags.contains(&GoodTag::Untradeable) && !self.is_auctioned()
+        !self.is_untradeable() && !self.is_auctioned()
+    }
+
+    /// # Is Untradeable
+    ///
+    /// True when this good is tagged [`GoodTag::Untradeable`], such as a skill.
+    pub fn is_untradeable(&self) -> bool {
+        self.tags.contains(&GoodTag::Untradeable)
     }
 
     /// # Is Auctioned

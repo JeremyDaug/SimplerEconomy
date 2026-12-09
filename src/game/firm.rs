@@ -4733,7 +4733,9 @@ mod plan_should {
         market.set_amv(INPUT, 1.0);
         market.set_amv(OUTPUT, price);
         market.goods.insert(OUTPUT, MarketGood::new());
-        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        // The push is off by default, so these tests turn it on.
+        factuals.config.firm.margin_push_max = 0.15;
         firm.property.insert(
             OUTPUT,
             FirmPRow { sold_trend: Some(4.0), made_trend: Some(8.0), ..FirmPRow::new() },
@@ -4768,6 +4770,19 @@ mod plan_should {
         near(firm.strategy.lines[0].target_runs, 4.0);
         assert!(!firm.strategy.pushed);
         assert_eq!((firm.strategy.reviews, firm.strategy.pushes), (1, 0));
+    }
+
+    #[test]
+    fn leave_the_push_off_until_it_is_switched_on() {
+        // The default `firm.margin_push_max` is 0: a line that would be pushed
+        // with the push on gets nothing.
+        let (firm, mut factuals, market) = pushing(10.0, 100.0);
+        let process = factuals.get_process(1).unwrap().clone();
+        near(firm.margin_push(&process, Some(&market), &factuals), 0.15);
+        factuals.config.firm.margin_push_max = crate::game::config::FIRM_MARGIN_PUSH_MAX;
+        near(crate::game::config::FIRM_MARGIN_PUSH_MAX, 0.0);
+        near(firm.margin_push(&process, Some(&market), &factuals), 0.0);
+        near(crate::game::config::FirmConfig::default().margin_push_max, 0.0);
     }
 
     #[test]

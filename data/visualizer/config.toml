@@ -80,7 +80,8 @@ growth_sell_share = 0.9
 growth_runway_days = 10.0
 margin_push_margin = 2.0
 margin_push_weight = 0.05
-margin_push_max = 0.15
+# 0 turns the margin push off, and it is off by default after the fi_0 run. 0.15 is the value that run used.
+margin_push_max = 0.0
 found_capital = 500.0
 found_short_days = 10
 found_served_short_days = 30

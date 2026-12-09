@@ -216,6 +216,8 @@ pub struct MarketGood {
     // Market Records
     /// Units offered in trade today, whole buy steps only: each seller's
     /// offer is cut to the buy steps it holds, see [`Market::whole_offers`].
+    /// An untradeable good, such as a skill, is not cut and keeps its listed
+    /// amount.
     pub offered: f64,
     /// Units the sellers listed before [`Market::whole_offers`] cut each
     /// offer to whole buy steps. At least `offered`.
@@ -954,7 +956,8 @@ impl Market {
         }
         // An auctioned good never reaches the open market.
         offers.retain(|offer| !factuals.is_auctioned(offer.good));
-        // Only whole buy steps exist to the market: a fraction stays with its holder.
+        // Only whole buy steps exist to the market: a fraction stays with its
+        // holder. An untradeable good, such as a skill, keeps its raw offer.
         let raw_offered = posted_offers(&offers);
         self.whole_offers(factuals, &mut offers);
         // Each seller's ask for the day, from its own differential.
@@ -978,10 +981,14 @@ impl Market {
         // Firms shop in an order drawn from the day's rng, so no id goes first every day.
         let mut book = ShopBook::default();
         // A good has buyable supply when some seller posted it. Every posted
-        // offer holds a whole buy step. Price damping on a no-trade day reads this.
+        // offer of a tradeable good holds a whole buy step. An untradeable
+        // good keeps its raw offers, so it counts only when a seller posted a
+        // whole step of it. Price damping on a no-trade day reads this.
         if factuals.config.deal.enabled {
             for (&(_, good), &amount) in &posted {
-                if amount > 0.0 {
+                let kept_raw = factuals.get_good(good).is_some_and(|spec| spec.is_untradeable());
+                let step = buy_step(self, factuals, good).max(1e-9);
+                if amount > 0.0 && (!kept_raw || grid_down(amount, step) + 1e-12 >= step) {
                     book.deal.buyable.insert(good);
                 }
             }
@@ -1100,8 +1107,16 @@ impl Market {
     /// buy, so it does not exist to the market: it is not offered, not
     /// counted as supply, and gets no ask. It stays in its holder's stock.
     /// The market counts its supply from these offers alone.
+    ///
+    /// A good tagged [`crate::game::good::GoodTag::Untradeable`], such as a
+    /// skill, is left as listed: nobody can buy it, so a fraction of it is
+    /// no less a unit than a whole one, and it keeps its raw offer and its
+    /// row in the book. An auctioned good is cut like any other.
     pub fn whole_offers(&self, factuals: &Factuals, offers: &mut Vec<SellOffer>) {
         for offer in offers.iter_mut() {
+            if factuals.get_good(offer.good).is_some_and(|good| good.is_untradeable()) {
+                continue;
+            }
             offer.amount = grid_down(offer.amount, buy_step(self, factuals, offer.good));
         }
         offers.retain(|offer| offer.amount > 0.0);
@@ -2726,6 +2741,54 @@ mod orders_should {
         assert_eq!(offers.len(), 2);
         near(offers[0].amount, 2.0);
         near(offers[1].amount, 10.38);
+    }
+
+    #[test]
+    fn leave_an_untradeable_good_as_listed_and_cut_an_auctioned_one() {
+        // A skill is tagged untradeable: its 0.4 and 2.7 stay as listed. An
+        // auctioned good is cut like any other, and 0.6 of it is dropped.
+        let (mut factuals, market, _) = bread_market(&[]);
+        let skill = 20;
+        let land = 21;
+        factuals.goods.insert(skill, plain(skill));
+        factuals.goods.insert(land, plain(land));
+        factuals.goods.get_mut(&skill).unwrap().tags.insert(crate::game::good::GoodTag::Untradeable);
+        factuals.goods.get_mut(&land).unwrap().tags.insert(crate::game::good::GoodTag::Auctioned);
+        let seller = crate::game::actor::Actor::Pop(2);
+        let mut offers = vec![
+            crate::game::pop::SellOffer { seller, good: skill, amount: 0.4 },
+            crate::game::pop::SellOffer { seller, good: skill, amount: 2.7 },
+            crate::game::pop::SellOffer { seller, good: land, amount: 2.7 },
+            crate::game::pop::SellOffer { seller, good: land, amount: 0.6 },
+            crate::game::pop::SellOffer { seller, good: BREAD, amount: 2.7 },
+        ];
+        market.whole_offers(&factuals, &mut offers);
+        assert_eq!(offers.len(), 4);
+        near(offers[0].amount, 0.4);
+        near(offers[1].amount, 2.7);
+        assert_eq!((offers[2].good, offers[2].amount), (land, 2.0));
+        assert_eq!((offers[3].good, offers[3].amount), (BREAD, 2.0));
+    }
+
+    #[test]
+    fn keep_the_raw_offer_of_an_untradeable_good_in_its_market_row() {
+        // A pop holds 0.4 of a skill and 0.6 of bread. The skill row shows the
+        // 0.4 offered and listed, with no buyable supply since it holds no
+        // whole step. The bread, which is tradeable, has no row.
+        let (mut factuals, mut market, mut pops) = bread_market(&[0.6]);
+        let skill = 20;
+        factuals.goods.insert(skill, plain(skill));
+        factuals.goods.get_mut(&skill).unwrap().tags.insert(crate::game::good::GoodTag::Untradeable);
+        pops[0].property.insert(skill, PopPRow::new(0.4));
+        factuals.config.deal.enabled = true;
+        market.set_amv(skill, 1.0);
+        let mut rng = StdRng::seed_from_u64(1);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        near(market.goods[&skill].offered, 0.4);
+        near(market.goods[&skill].raw_offered, 0.4);
+        assert!(!market.goods[&skill].deal.buyable);
+        assert!(market.goods.get(&BREAD).map_or(true, |row| row.offered == 0.0));
+        near(pops[0].property[&skill].quantity, 0.4);
     }
 
     #[test]

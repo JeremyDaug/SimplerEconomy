@@ -372,7 +372,11 @@ pub const FIRM_MARGIN_PUSH_MARGIN: f64 = 2.0;
 pub const FIRM_MARGIN_PUSH_WEIGHT: f64 = 0.05;
 
 /// Most the margin push adds to a line's target in one review, as a share of that target. 0 turns the push off.
-pub const FIRM_MARGIN_PUSH_MAX: f64 = 0.15;
+///
+/// The push is off by default. In the 4,500-day fi_0 run, with the push at 0.15 on top of whole-unit supply,
+/// live firms fell from 30 at day 1000 to 2 at day 4500, and with the push off they held at 36 to 54. 0.15 is
+/// the value that run used, and it is a sensible one to set when trying the push.
+pub const FIRM_MARGIN_PUSH_MAX: f64 = 0.0;
 
 /// Multiplier a firm applies to its current target when Strategy sets Grow.
 /// Softened from 1.5 so a strong day does not jump the line far enough to
@@ -1761,7 +1765,8 @@ pub struct FirmConfig {
     ///
     /// The push lets a line with a big margin and lasting unmet demand grow
     /// even when its own sales trail its output. The default is
-    /// [`FIRM_MARGIN_PUSH_MAX`].
+    /// [`FIRM_MARGIN_PUSH_MAX`], 0: the push is off. It was switched off by
+    /// default after the fi_0 run, where 0.15 left 2 live firms at day 4500.
     pub margin_push_max: f64,
     /// Coin a pop puts into a firm it founds. Must be `>= 0`.
     ///
@@ -1990,7 +1995,7 @@ impl Default for FirmConfig {
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_GROWTH_WINDOW_DAYS`] is 7,
     /// [`FIRM_GROWTH_SELL_SHARE`] is 0.9, [`FIRM_GROWTH_RUNWAY_DAYS`] is 10,
     /// [`FIRM_MARGIN_PUSH_MARGIN`] is 2, [`FIRM_MARGIN_PUSH_WEIGHT`] is 0.05,
-    /// [`FIRM_MARGIN_PUSH_MAX`] is 0.15,
+    /// [`FIRM_MARGIN_PUSH_MAX`] is 0 (off),
     /// [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
