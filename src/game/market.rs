@@ -3996,9 +3996,11 @@ mod settle_deals_should {
     use crate::game::actor::Actor;
     use crate::game::deal::{BuyerOutcome, DealDay};
     use crate::game::factuals::Factuals;
+    use crate::game::firm::Firm;
     use crate::game::pop::{Pop, SellOffer};
 
     const BREAD: usize = 5;
+    const WHEAT: usize = 6;
 
     fn near(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
