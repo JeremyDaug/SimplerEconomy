@@ -1297,7 +1297,7 @@ impl Firm {
                 amount
             };
             // A whole unit is the smallest sale, so a firm with a unit on
-            // hand lists it rather than a fraction no buyer can take.
+            // hand lists it rather than a fraction the market would cut away.
             let amount = if amount > 0.0 && amount < 1.0 && available >= 1.0 { 1.0 } else { amount };
             if amount > 0.0 {
                 self.day_offered.insert(good, amount);

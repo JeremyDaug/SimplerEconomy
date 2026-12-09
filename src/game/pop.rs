@@ -5120,8 +5120,8 @@ fn take_pop_meetings(
 ///
 /// One seller of `good`, weighted by the units still offered.
 ///
-/// An offer of another good, the buyer's own offer, and an offer below one
-/// `step` are left out. The weight is the remaining amount. `rng` draws
+/// An offer of another good, the buyer's own offer, and an offer with no whole
+/// `step` left are left out. The weight is the remaining amount. `rng` draws
 /// the roll. Returns the seller and the units of that offer on the grid,
 /// or nothing when no offer qualifies.
 fn pick_seller(
@@ -5247,7 +5247,7 @@ fn firm_terms(firm: &mut Firm, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> 
 /// unmet and shopping goes on to the next good. A buyer whose purse
 /// cannot pay one `step` at the market price is given a meeting at the
 /// market price, so the purse stop is the one it always was. The buyer's
-/// own offer and an offer under one `step` are left out. Each meeting and
+/// own offer and an offer with no whole `step` left are left out. Each meeting and
 /// miss is counted on the book, and a miss on price notes its gap over the
 /// bid for [`crate::game::deal::fail_step`]. A meeting struck with an ask
 /// far under the bid notes the buyer overbid. Returns the pick.
@@ -5346,7 +5346,7 @@ fn pick_deal(
         }
         terms.rejected.push(seller);
         ctx.book.deal.refused.insert((seller, good));
-        // The seller had a buy step in stock, since a crumb is never a choice.
+        // The seller had a whole step left, since only those are choices.
         // Its gap over the bid is what a small-gap refusal closes by halves.
         if price > 0.0 && ask > terms.bid {
             ctx.book.deal.note_refusal(buyer, seller, good, (ask - terms.bid) / price);
@@ -5397,8 +5397,8 @@ fn settle_terms(
         let row = deal.stand_in.entry(good).or_insert((0.0, 0));
         row.0 += terms.bid;
         row.1 += 1;
-        // The take met no seller, or only offers under one step. If the buyer
-        // bought nothing all day it raises its bid by the most.
+        // The take met no seller. If the buyer bought nothing all day it
+        // raises its bid by the most.
         deal.outcomes.entry((actor, good)).or_default().no_seller = true;
     }
     if take.units > 1e-9 {
@@ -11008,26 +11008,21 @@ mod buy_should {
     #[test]
     fn note_the_gap_of_a_refusal_for_the_buyer_and_the_seller() {
         // Bread is at 1. A bid of 1.00 meets no ask of 1.03: a 3% gap, noted
-        // for the buyer and for the seller. A seller with less than a step
-        // of stock is never a choice, so it is never refused and notes
-        // nothing. An ask under the bid notes no gap.
+        // for the buyer and for the seller. An ask under the bid notes no
+        // gap.
         let factuals = dealing(0);
         let mut first = market();
-        let (dear, crumb) = (crate::game::actor::Actor::Pop(2), crate::game::actor::Actor::Pop(3));
+        let dear = crate::game::actor::Actor::Pop(2);
         first.deal_asks.insert((dear, BREAD), 1.03);
-        first.deal_asks.insert((crumb, BREAD), 1.20);
         let mut buyer = with_grain(1, 10.0);
         buyer.deal.bid.insert(BREAD, 0.0);
         buyer.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
         let mut big = Pop::new(2);
         big.property.insert(BREAD, PopPRow::new(5.0));
-        let mut small = Pop::new(3);
-        small.property.insert(BREAD, PopPRow::new(0.5));
-        let mut pops = [buyer, big, small];
-        let mut offers = vec![offer(2, BREAD, 5.0), offer(3, BREAD, 0.5)];
+        let mut pops = [buyer, big];
+        let mut offers = vec![offer(2, BREAD, 5.0)];
         let book = shop_book(&mut pops, &first, &factuals, &mut offers);
         near(book.deal.seller_gaps[&(dear, BREAD)], 0.03);
-        assert!(!book.deal.seller_gaps.contains_key(&(crumb, BREAD)));
         near(book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)].gap.unwrap(), 0.03);
         assert!(book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)].raise);
         // A buyer that meets an ask it covers notes no gap.
@@ -11078,7 +11073,7 @@ mod buy_should {
     }
 
     #[test]
-    fn raise_by_the_most_a_buyer_that_found_no_seller_or_only_crumbs() {
+    fn raise_by_the_most_a_buyer_that_found_no_seller() {
         // Nobody offers bread: the take is empty and the buyer, whose purse
         // pays its bid, notes a raise with no gap to size it by.
         let factuals = dealing(2);
@@ -11094,19 +11089,6 @@ mod buy_should {
         assert!(outcome.gap.is_none());
         assert!(book.deal.stand_in.contains_key(&BREAD));
         assert_eq!(book.deal.priced_out_takes, 0);
-        // An offer under one buy step is no choice: the same.
-        let mut crumb_market = market();
-        crumb_market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 1.0);
-        let mut buyer = with_grain(1, 10.0);
-        buyer.deal.bid.insert(BREAD, 0.0);
-        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
-        let mut crumb = Pop::new(2);
-        crumb.property.insert(BREAD, PopPRow::new(0.5));
-        let mut pops = [buyer, crumb];
-        let mut offers = vec![offer(2, BREAD, 0.5)];
-        let book = shop_book(&mut pops, &crumb_market, &factuals, &mut offers);
-        let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
-        assert!(outcome.raises() && outcome.finds_no_seller());
     }
 
     #[test]

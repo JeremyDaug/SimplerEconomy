@@ -1074,7 +1074,7 @@ pub struct MarketConfig {
     /// Share of the core price move kept on a day a good had buyable supply
     /// posted and traded nothing. Must be from 0 to 1.
     ///
-    /// Buyable supply is a posted offer of at least one buy step. The move is
+    /// Buyable supply is a posted offer, which holds a whole buy step. The move is
     /// the day's whole core step, a rise or a fall, and it is scaled before
     /// the cost cap. At 1 nothing is damped and at 0 the price holds. A day
     /// with nothing buyable posted keeps the whole move. It applies to every
@@ -1452,9 +1452,8 @@ pub struct DealConfig {
     /// A buyer refused by a seller raises its bid, and the seller lowers its
     /// ask, by `min(step_max, gap + step)`, `gap` being the ask less the bid as
     /// a share of the market price, so one raise is enough to clear a
-    /// small gap with a step to spare. A buyer that found no seller, or only
-    /// offers under one buy step, raises its bid by `step_max` while its purse
-    /// can pay the bid. A seller that lost a sale without a refusal, a
+    /// small gap with a step to spare. A buyer that found no seller raises its
+    /// bid by `step_max` while its purse can pay the bid. A seller that lost a sale without a refusal, a
     /// sold-out seller and a buyer with no purse move one `step`. The default
     /// is [`DEAL_STEP_MAX`].
     pub step_max: f64,

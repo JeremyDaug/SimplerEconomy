@@ -66,8 +66,9 @@ pub struct DealGood {
     pub pull_move: f64,
     /// Whether today's pull used [`Self::stand_in_bid`] because nothing traded.
     pub stand_in_used: bool,
-    /// Whether the good had buyable supply posted this morning: an offer of
-    /// at least one buy step.
+    /// Whether the good had buyable supply posted this morning: some seller's
+    /// offer, which always holds a whole buy step, see
+    /// [`crate::game::market::Market::whole_offers`].
     pub buyable: bool,
     /// Whether today's core move was damped by `market.no_trade_damp`: it
     /// had buyable supply posted and traded nothing.
@@ -92,8 +93,7 @@ pub struct DealStats {
 pub struct BuyerOutcome {
     /// A take ended priced out while the purse could pay the bid.
     pub raise: bool,
-    /// A take found no seller, or only offers under one buy step, while the
-    /// purse could pay the bid. With nothing bought all day it raises the bid
+    /// A take found no seller while the purse could pay the bid. With nothing bought all day it raises the bid
     /// by `deal.step_max`, see [`Self::raises`].
     pub no_seller: bool,
     /// A take bought some units today.
@@ -101,16 +101,16 @@ pub struct BuyerOutcome {
     /// A take struck a meeting whose ask was under the bid by more than
     /// `deal.overbid_margin`.
     pub overbid: bool,
-    /// The smallest gap, as a share of the market price, to a seller with a
-    /// buy step in stock that turned the buyer down on price today.
+    /// The smallest gap, as a share of the market price, to a seller that
+    /// turned the buyer down on price today.
     pub gap: Option<f64>,
 }
 
 impl BuyerOutcome {
     /// # Finds No Seller
     ///
-    /// Whether the buyer found no seller all day: a take met none, or only
-    /// offers under one buy step, and no take bought anything. A buyer that
+    /// Whether the buyer found no seller all day: a take met none, and no
+    /// take bought anything. A buyer that
     /// bought some found a seller, and running out of sellers after that is
     /// not a reason to raise its bid. Returns that.
     pub fn finds_no_seller(&self) -> bool {
@@ -149,8 +149,7 @@ pub struct DealDay {
     /// ask, by seller and good.
     pub refused: HashSet<(Actor, usize)>,
     /// The smallest gap, as a share of the market price, between a seller's ask
-    /// and the bid of a buyer it turned down on price, by seller and good. Only
-    /// sellers with a buy step in stock are noted.
+    /// and the bid of a buyer it turned down on price, by seller and good.
     pub seller_gaps: HashMap<(Actor, usize), f64>,
     /// Goods that had buyable supply posted this morning.
     pub buyable: HashSet<usize>,
@@ -429,8 +428,7 @@ pub fn fail_step(gap: Option<f64>, config: &DealConfig) -> f64 {
 ///
 /// The size of the raise a buyer's bid takes, as a share of the market price.
 ///
-/// A buyer that found no seller all day, or only offers under one buy step,
-/// has no gap to size the raise by, so it raises `deal.step_max`. Otherwise it is
+/// A buyer that found no seller all day has no gap to size the raise by, so it raises `deal.step_max`. Otherwise it is
 /// [`fail_step`] of its smallest gap. Returns that raise.
 pub fn raise_step(outcome: &BuyerOutcome, config: &DealConfig) -> f64 {
     if outcome.finds_no_seller() {
@@ -445,10 +443,8 @@ pub fn raise_step(outcome: &BuyerOutcome, config: &DealConfig) -> f64 {
 /// Whether a seller's day left it sold out.
 ///
 /// `posted` is the offer it posted, `remaining` what is left of it and `step`
-/// the good's buy step. A seller sold out when it sold some and what is left
-/// is under one step, since no buyer can take a crumb under a step. An
-/// offer posted under one step that sold none is not sold out: it never
-/// had a step to sell, and counting it sent asks up without end. Returns that
+/// the good's buy step. A seller sold out when it sold some and no whole
+/// step is left. An offer that sold none is not sold out. Returns that
 /// check.
 pub fn sold_out(posted: f64, remaining: f64, step: f64) -> bool {
     posted - remaining > 1e-9 && remaining + 1e-9 < step
@@ -644,16 +640,14 @@ mod deal_should {
     }
 
     #[test]
-    fn count_a_seller_sold_out_only_after_a_sale_that_leaves_a_crumb() {
-        // Five posted, all sold, and three posted with half a step left of a
-        // step of one: both sold out.
+    fn count_a_seller_sold_out_only_after_a_sale_that_leaves_no_step() {
+        // Five posted and all sold: sold out.
         assert!(sold_out(5.0, 0.0, 1.0));
-        assert!(sold_out(3.0, 0.5, 1.0));
-        // A step or more left is not a crumb.
+        // A step or more left is not sold out.
         assert!(!sold_out(5.0, 1.0, 1.0));
         assert!(!sold_out(5.0, 3.0, 1.0));
-        // An offer posted under a step that sold nothing was never on sale.
-        assert!(!sold_out(0.5, 0.5, 1.0));
+        // An offer that sold nothing is not sold out.
+        assert!(!sold_out(5.0, 5.0, 1.0));
     }
 
     #[test]
