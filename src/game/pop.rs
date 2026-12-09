@@ -4412,9 +4412,11 @@ fn shop_inputs(
 ///
 /// Buys the gap between `need` and stock already claimed.
 ///
-/// The gap is truncated to [`buy_step`], so a purchase does not pass the
-/// plan. A gap below that step buys nothing. A good that cannot be bought
-/// is skipped. Bought units are claimed. Returns [`Walk::Broke`] when the
+/// The gap is rounded up to [`buy_step`] with [`grid_up`], which holds a
+/// float tolerance, so a fraction of a step is still sought and bought as a
+/// whole one, as [`buy_firm_input`] does. The fraction left over stays in
+/// the buyer's stock. A gap that is 0 buys nothing. A good that cannot be
+/// bought is skipped. Bought units are claimed. Returns [`Walk::Broke`] when the
 /// purse or the haul cannot pay the next step. `want` is bid through
 /// [`note_bid`] before the take.
 fn buy_input(
@@ -4422,7 +4424,7 @@ fn buy_input(
     good: usize, need: f64,
 ) -> Walk {
     let covered = claimed.get(&good).copied().unwrap_or(0.0);
-    let want = grid_down((need - covered).max(0.0), buy_step(ctx.market, ctx.factuals, good));
+    let want = grid_up((need - covered).max(0.0), buy_step(ctx.market, ctx.factuals, good));
     if want <= 0.0 || !ctx.factuals.is_for_sale(good) {
         return Walk::Done;
     }
@@ -11949,8 +11951,8 @@ mod buy_should {
     }
 
     #[test]
-    fn an_input_below_one_whole_unit_does_not_stop_the_desire() {
-        // 0.4 wood truncates to no purchase. The bread desire still buys.
+    fn an_input_below_one_whole_unit_is_rounded_up_and_the_desire_still_buys() {
+        // 0.4 wood rounds up to one whole unit. The bread desire still buys.
         let mut factuals = world(&[]);
         factuals.processes.insert(1, bake(vec![destroyed(WOOD, 0.4, false)]));
         let market = market();
@@ -11963,16 +11965,17 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, WOOD, 5.0), offer(2, BREAD, 5.0)];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[0], WOOD), 0.0);
+        near(qty(&pops[0], WOOD), 1.0);
         near(qty(&pops[0], BREAD), 2.0);
-        // One day costs one coin. The three-day total parks three.
-        near(qty(&pops[0], GRAIN), 5.0);
+        // One day costs one coin. The three-day total parks three. The
+        // wood costs one coin.
+        near(qty(&pops[0], GRAIN), 4.0);
         near(saved(&pops[0], GRAIN), 3.0);
     }
 
     #[test]
-    fn an_input_is_truncated_to_the_plan() {
-        // 1.2 wood truncates to one unit. The leftover fraction is not rounded up.
+    fn an_input_is_rounded_up_to_a_whole_unit() {
+        // 1.2 wood rounds up to two units. The 0.8 left over stays in stock.
         let mut factuals = world(&[]);
         factuals.processes.insert(1, bake(vec![destroyed(WOOD, 1.2, false)]));
         let market = market();
@@ -11983,9 +11986,9 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, WOOD, 5.0)];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[0], WOOD), 1.0);
-        near(qty(&pops[0], GRAIN), 9.0);
-        near(offers[0].amount, 4.0);
+        near(qty(&pops[0], WOOD), 2.0);
+        near(qty(&pops[0], GRAIN), 8.0);
+        near(offers[0].amount, 3.0);
     }
 
     #[test]
