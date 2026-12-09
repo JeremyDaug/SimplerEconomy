@@ -48,8 +48,7 @@
 # cost_margin = 0.10
 # unsold_fall = 0.005
 # Share of the core move kept on a day a good had buyable supply (an offer
-# of a buy step or more), buyers who sought it, and no trade. Needs [deal]
-# enabled.
+# of a buy step or more) and traded nothing. Needs [deal] enabled.
 # no_trade_damp = 0.25
 # Weight of the core sought-and-offered move in the daily price move. 1 is
 # the whole move; 0 turns the core move off, leaving recentering and the pull.
@@ -121,14 +120,9 @@ enabled = true
 # Share of every differential that falls back toward 0 a day. 0 turns it off.
 # reversion_rate = 0.0
 # A buyer that struck an ask more than overbid_margin under its bid lowers
-# its bid by min(step_max, that gap).
+# its bid by overbid_step.
 # overbid_margin = 0.05
-# A firm raising its bid for an input of a line with a margin share of at
-# least margin_min raises up to step_max * (1 + margin_boost * share), and
-# stops where the line would keep margin_keep of its margin.
-# margin_boost = 0.5
-# margin_keep = 0.5
-# margin_min = 0.05
+# overbid_step = 0.01
 # Hard cap on every bid and ask differential: held within -band to +band
 # after every move, the daily reversion and the daily recentering.
 # band = 0.50
