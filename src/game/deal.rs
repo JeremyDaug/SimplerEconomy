@@ -41,6 +41,15 @@ pub struct DealGood {
     /// Coin value of today's trades: each trade's units times its price.
     /// Over the volume it is the day's effective trade price.
     pub traded_value: f64,
+    /// Units of today's trades that carried a trade price. Over this and the
+    /// morning price, `traded_value` gives the day's average premium.
+    pub traded_units: f64,
+    /// The day's average premium: the value the trades cleared at over their
+    /// units times the morning price, less 1. 0 with no trade.
+    pub premium: f64,
+    /// The share the core price moved by recentering on the premium, after
+    /// `deal.recenter_rate` and the price grid. 0 when it did not.
+    pub recentered: f64,
     /// Mean bid of today's buyers that could pay their bid and went
     /// unmet, priced out or with no seller at all, when there were any.
     /// On a day with no trade the price pulls toward the middle of it and
@@ -125,6 +134,8 @@ impl BuyerOutcome {
 pub struct DealDay {
     /// Coin value of the trades, by good.
     pub traded_value: HashMap<usize, f64>,
+    /// Units of the trades, by good.
+    pub traded_units: HashMap<usize, f64>,
     /// Meetings tried, by try.
     pub tries: Vec<u64>,
     /// Meetings missed, by try.
@@ -206,11 +217,12 @@ impl DealDay {
 
     /// # Note Trade
     ///
-    /// Adds `units` of `good` traded at `price` to the trade value. A
-    /// non-positive amount is left out.
+    /// Adds `units` of `good` traded at `price` to the trade value and the
+    /// traded units. A non-positive amount is left out.
     pub fn note_trade(&mut self, good: usize, units: f64, price: f64) {
         if units > 0.0 && price.is_finite() && price > 0.0 {
             *self.traded_value.entry(good).or_insert(0.0) += units * price;
+            *self.traded_units.entry(good).or_insert(0.0) += units;
         }
     }
 
@@ -241,6 +253,9 @@ impl DealDay {
         }
         for (good, value) in other.traded_value {
             *self.traded_value.entry(good).or_insert(0.0) += value;
+        }
+        for (good, units) in other.traded_units {
+            *self.traded_units.entry(good).or_insert(0.0) += units;
         }
         for (at, count) in other.tries.into_iter().enumerate() {
             if self.tries.len() <= at {
@@ -405,22 +420,22 @@ pub fn step_diff(diff: f64, up: bool, config: &DealConfig) -> f64 {
 
 /// # Step By
 ///
-/// Moves differential `diff` by `amount` up or down.
-///
-/// A move that takes the differential farther from 0 while it is past
-/// `deal.band` shrinks by `exp(-band_firmness * (|diff| - band) / band)`, so
-/// it slows fast but never stops. A move toward 0 is whole. Returns the new
-/// differential.
+/// Moves differential `diff` by `amount` up or down, then holds it within the
+/// hard band, see [`clamp_diff`]. Returns the new differential.
 pub fn step_by(diff: f64, up: bool, amount: f64, config: &DealConfig) -> f64 {
     let sign = if up { 1.0 } else { -1.0 };
-    let outward = diff * sign >= 0.0;
-    let past = diff.abs() - config.band;
-    let step = if outward && past > 0.0 {
-        amount * (-config.band_firmness * past / config.band).exp()
-    } else {
-        amount
-    };
-    diff + sign * step
+    clamp_diff(diff + sign * amount, config.band)
+}
+
+/// # Clamp Diff
+///
+/// Holds differential `diff` within `-band` to `+band`: the hard cap on every
+/// bid and ask differential. It is applied after every move of one, the steps
+/// of [`step_by`], the daily [`revert`], and the recentering of
+/// `Market::recenter`. There is no soft shrink inside the cap. A value that is
+/// not finite is returned as 0. Returns that differential.
+pub fn clamp_diff(diff: f64, band: f64) -> f64 {
+    if diff.is_finite() { diff.clamp(-band, band) } else { 0.0 }
 }
 
 /// # Fail Step
@@ -616,27 +631,27 @@ mod deal_should {
     }
 
     #[test]
-    fn shrink_a_step_outward_past_the_band_and_never_stop_it() {
+    fn stop_a_step_at_the_hard_band() {
         let config = DealConfig::default();
         near(step_diff(0.0, true, &config), 0.01);
         near(step_diff(-0.2, false, &config), -0.21);
-        // Past the band an outward step shrinks, and an inward one is whole.
-        let past = step_diff(-0.7, false, &config);
-        near(past, -0.7 - 0.01 * (-10.0f64 * 0.2 / 0.5).exp());
-        // A firmness of 0 is no shrink, and a higher one shrinks more.
-        let mut soft = config.clone();
-        soft.band_firmness = 0.0;
-        near(step_diff(-0.7, false, &soft), -0.71);
-        let mut firm = config.clone();
-        firm.band_firmness = 20.0;
-        assert!(step_diff(-0.7, false, &firm) > past);
-        near(step_diff(-0.7, true, &config), -0.69);
+        // The edge holds: a step past it lands on it, and one at it stays.
+        near(step_diff(0.495, true, &config), 0.5);
+        near(step_diff(0.5, true, &config), 0.5);
+        near(step_diff(-0.5, false, &config), -0.5);
+        near(step_by(0.4, true, 0.075 * 1.5, &config), 0.5);
+        // A step back toward 0 is whole, and one from past the band lands on it.
+        near(step_diff(0.5, false, &config), 0.49);
+        near(step_diff(-0.7, true, &config), -0.5);
         let mut diff = 0.0;
         for _ in 0..5000 {
             diff = step_diff(diff, true, &config);
         }
-        // Never a hard stop, but 5,000 steps get only a third past the band.
-        assert!(diff > 0.5 && diff < 0.9, "{diff}");
+        near(diff, 0.5);
+        // A wider band is config.
+        let wide = DealConfig { band: 0.8, ..DealConfig::default() };
+        near(step_by(0.78, true, 0.075, &wide), 0.8);
+        near(clamp_diff(f64::NAN, 0.5), 0.0);
     }
 
     #[test]
@@ -670,9 +685,8 @@ mod deal_should {
         let mut flat = config.clone();
         flat.step_max = flat.step;
         near(fail_step(Some(0.04), &flat), 0.01);
-        // Moving by it past the band still shrinks the outward move.
-        let shrunk = step_by(0.6, true, 0.02, &config);
-        near(shrunk, 0.6 + 0.02 * (-2.0f64).exp());
+        // Moving by it past the band is held at the band.
+        near(step_by(0.49, true, 0.02, &config), 0.5);
     }
 
     #[test]
@@ -875,6 +889,7 @@ mod deal_should {
         day.buyable.insert(8);
         day.absorb(other);
         near(day.traded_value[&1], 2.0);
+        near(day.traded_units[&1], 3.0);
         assert_eq!(day.tries, vec![1, 0, 1]);
         assert_eq!(day.misses, vec![1, 0, 0]);
         assert_eq!(
