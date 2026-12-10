@@ -231,6 +231,12 @@ pub struct Firm {
     /// [`Self::planning`] writes it. A dead firm does not plan, shop,
     /// produce, or pay its owners.
     pub dead: bool,
+    /// Days in a row this firm could not fund one run of its first line.
+    ///
+    /// [`Self::planning`] increments it on a failed funding check and
+    /// resets it on success. The firm is marked dead only after it reaches
+    /// [`STARVE_DAYS`]. A dead firm stays dead.
+    pub starve_days: u32,
     /// Coin this firm keeps back before an excess dividend.
     ///
     /// [`Market::pay_owners`] writes it each morning: the larger of the
@@ -571,6 +577,9 @@ pub struct FirmPRow {
     pub made_trend: Option<f64>,
 }
 
+/// Days a firm may fail to fund a run before it is marked dead.
+const STARVE_DAYS: u32 = 5;
+
 impl Firm {
     /// # New
     ///
@@ -586,6 +595,7 @@ impl Firm {
             production_line: vec![],
             budget: FirmBudget::default(),
             dead: false,
+            starve_days: 0,
             reserve_target: 0.0,
             day_offered: HashMap::new(),
             day_sought: HashMap::new(),
@@ -2280,10 +2290,14 @@ impl Firm {
         // A line planning under one run need only fund that fraction of a run.
         let funded = self.production_line[0].target.map_or(1.0, |target| target.clamp(FIRM_MIN_TARGET, 1.0));
         if !can_fund_one(self, process, market, factuals, funded) {
-            self.dead = true;
-            self.death = Some(self.death_record(process, market, factuals));
+            self.starve_days = self.starve_days.saturating_add(1);
+            if self.starve_days >= STARVE_DAYS {
+                self.dead = true;
+                self.death = Some(self.death_record(process, market, factuals));
+            }
             return;
         }
+        self.starve_days = 0;
         if let Some(market) = market {
             self.note_unmet(process, market, factuals.config.firm.growth_window_days);
         }

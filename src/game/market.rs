@@ -1169,11 +1169,15 @@ impl Market {
             let Some(book) = book else {
                 continue;
             };
-            let diff = *book
-                .ask
-                .entry(offer.good)
-                .or_insert_with(|| -deal::start_draw(offer.seller, offer.good, false, config.ask_start_max));
-            self.deal_asks.insert((offer.seller, offer.good), deal::ask_price(self.price(offer.good), diff, tick));
+            let price = self.price(offer.good);
+            let abs = *book.ask_abs.entry(offer.good).or_insert_with(|| {
+                let diff = *book
+                    .ask
+                    .entry(offer.good)
+                    .or_insert_with(|| -deal::start_draw(offer.seller, offer.good, false, config.ask_start_max));
+                deal::ask_price(price, diff, tick)
+            });
+            self.deal_asks.insert((offer.seller, offer.good), deal::on_grid(abs, tick, false));
         }
     }
 
@@ -1249,30 +1253,26 @@ impl Market {
             let sold = amount - remaining > 1e-9;
             let sold_out = deal::sold_out(amount, remaining, step);
             let ask = self.deal_asks[&(seller, good)];
-            let Some(diff) = book.ask.get_mut(&good) else {
+            let Some(abs) = book.ask_abs.get_mut(&good) else {
                 continue;
             };
+            let step = |abs: f64, up: bool, amount: f64| -> f64 {
+                let next = if up { abs * (1.0 + amount) } else { abs * (1.0 - amount) };
+                next.max(1e-9)
+            };
             if sold_out {
-                *diff = deal::step_diff(*diff, true, config);
+                *abs = step(*abs, true, config.step);
                 continue;
             }
-            // Unsold. A recipe cost over the market price resists the fall:
-            // the ask rises while it is under that cost and holds once it is
-            // there. That is no floor, since a meeting can still clear under
-            // the cost at the midpoint.
             match seller_unit_cost(&processes, good, self, factuals) {
-                Some(cost) if cost > price && ask < cost => *diff = deal::step_diff(*diff, true, config),
+                Some(cost) if cost > price && ask < cost => *abs = step(*abs, true, config.step),
                 Some(cost) if cost > price => {}
                 _ => {
-                    // The surplus is the ask's fault only when a buyer turned
-                    // it down, or when others sold the good and it sold none.
                     let lost = day.refused.contains(&(seller, good))
                         || (!sold && day.traded_value.get(&good).is_some_and(|value| *value > 0.0));
                     if lost {
-                        // A small gap to a buyer that turned it down closes by
-                        // half, at least a step.
                         let gap = day.seller_gaps.get(&(seller, good)).copied();
-                        *diff = deal::step_by(*diff, false, deal::fail_step(gap, config), config);
+                        *abs = step(*abs, false, deal::fail_step(gap, config));
                     }
                 }
             }
@@ -1283,13 +1283,18 @@ impl Market {
                 Actor::Firm(id) => firm_at.get(&id).map(|&at| &mut firms[at].deal),
                 _ => None,
             };
-            let Some(diff) = book.and_then(|book| book.bid.get_mut(&good)) else {
+            let Some(abs) = book.and_then(|book| book.bid_abs.get_mut(&good)) else {
                 continue;
             };
+            let price = self.price(good);
+            let step = |abs: f64, up: bool, amount: f64| -> f64 {
+                let next = if up { abs * (1.0 + amount) } else { abs * (1.0 - amount) };
+                next.max(1e-9)
+            };
             if outcome.raises() {
-                *diff = deal::step_by(*diff, true, deal::raise_step(outcome, config), config);
+                *abs = step(*abs, true, deal::raise_step(outcome, config));
             } else if outcome.overbid {
-                *diff = deal::step_by(*diff, false, config.overbid_step, config);
+                *abs = step(*abs, false, config.overbid_step);
             }
         }
         // Every differential falls back toward 0 by the reversion rate, and
@@ -1754,8 +1759,8 @@ impl Market {
         let stab_weight = factuals.config.market.price_stab_weight;
         let tick = factuals.config.market.price_tick;
         let deal_on = factuals.config.deal.enabled;
-        let (pull_rate, pull_cap) = (factuals.config.deal.pull_rate, factuals.config.deal.pull_cap);
-        let damp = factuals.config.market.no_trade_damp;
+        let (pull_rate, _pull_cap) = (factuals.config.deal.pull_rate, factuals.config.deal.pull_cap);
+        let _damp = factuals.config.market.no_trade_damp;
         let core_weight = factuals.config.market.core_weight;
         let mut moves: Vec<(usize, f64, f64, bool)> = Vec::new();
         let mut damped: Vec<usize> = Vec::new();
@@ -1798,63 +1803,34 @@ impl Market {
                 let morning = self.price(good);
                 let hard = (row.offered - row.soft_offered).max(0.0);
                 let floor = hard + soft_fall_share * (row.offered - hard).max(0.0);
-                let next = if row.volume > 0.0 || row.sought > row.offered {
-                    let stab = stability(row.sought, row.offered, row.volume, stab_weight);
-                    banded_price(morning, row.sought, row.offered, hard, gain * stab, cap, soft_fall_share)
-                } else if row.sought < floor {
-                    unsold_price(morning, row.sought, floor, fall)
+                // Independent pricing. The market price is the average of
+                // the prices that cleared today, or the book midpoint when
+                // nothing cleared. The core step is set aside; the book
+                // leads.
+                let traded = (row.volume > 0.0 && row.deal.traded_value > 0.0)
+                    .then(|| row.deal.traded_value / row.volume);
+                let bid = row.deal.stand_in_bid.filter(|b| *b > 0.0);
+                let ask = lowest_ask.get(&good).copied();
+                let next = if let Some(avg) = traded {
+                    avg
                 } else {
-                    morning
+                    match (bid, ask) {
+                        (Some(bid), Some(ask)) => (bid + ask) / 2.0,
+                        (Some(bid), None) => bid,
+                        (None, Some(ask)) => ask,
+                        (None, None) => morning,
+                    }
                 };
-                // The core step is weighted: 0 turns the core move off.
-                let next = morning + (next - morning) * core_weight;
-                // A day with buyable supply posted and no trade keeps a share
-                // of the core move, so bids and asks that did not meet have
-                // time to overlap. A day with nothing buyable keeps it whole.
-                let next = if deal_on && row.deal.buyable && row.volume <= 0.0 && next != morning {
+                let core = 0.0;
+                let eff_term = 0.0;
+                moves.push((good, core, eff_term, traded.is_none() && bid.is_some()));
+                if deal_on && row.deal.buyable && row.volume <= 0.0 && next != morning {
                     damped.push(good);
-                    morning + (next - morning) * damp
-                } else {
-                    next
-                };
-                // The cost cap only holds a price that is not trading. Once
-                // something sold, the traded step is free to go where the
-                // ledger says, including below cost. It may be safe to drop
-                // the cap entirely once trade is in.
-                if row.volume > 0.0 {
-                    Some(next)
-                } else {
-                    Some(capped_rise(morning, next, cost, margin + row.cap_lift))
                 }
+                Some(next)
             };
             if let Some(amv) = next {
                 let morning = if opening { amv } else { self.price(good) };
-                // The day's trades pull the price toward what they paid.
-                let amv = if deal_on && !opening && morning > 0.0 {
-                    let traded = (row.volume > 0.0 && row.deal.traded_value > 0.0)
-                        .then(|| row.deal.traded_value / row.volume);
-                    // With no trade, the price a buyer would pay and the
-                    // lowest ask standing, or the market price when none
-                    // stands, meet in the middle.
-                    let stand_in = row.deal.stand_in_bid.map(|bid| {
-                        let ask = lowest_ask.get(&good).copied().unwrap_or(morning);
-                        (bid + ask) / 2.0
-                    });
-                    let eff = traded.or(stand_in);
-                    let pulled = eff.map_or(0.0, |eff| deal::pull(morning, eff, pull_rate, pull_cap));
-                    moves.push((good, (amv - morning) / morning, pulled / morning, traded.is_none() && eff.is_some()));
-                    if traded.is_some() {
-                        amv + pulled
-                    } else if pulled.abs() > (amv - morning).abs() {
-                        // No trade: the larger of the core move and the
-                        // pull moves the price, never both.
-                        morning + pulled
-                    } else {
-                        amv
-                    }
-                } else {
-                    amv
-                };
                 priced.push((good, on_tick(morning, amv, tick)));
             }
         }
@@ -2284,6 +2260,23 @@ fn unsold_price(price: f64, sought: f64, offered: f64, fall: f64) -> f64 {
 /// that cost times `1 + margin`, or at `morning` when `morning` is already
 /// above it, so a cap never lowers a price. A fall and a good with no cost
 /// are left as they are. Returns that value.
+/// Soft cap from the highest affordable unmet bid.
+///
+/// When `next` is above `bid` and nothing traded, the rise is limited to
+/// `soft` of the morning price (default 1%). A fall or a price already under
+/// the bid is left alone. Returns the limited value.
+fn soft_bid_cap(morning: f64, next: f64, bid: f64, soft: f64) -> f64 {
+    debug_assert!(morning.is_finite() && morning > 0.0);
+    debug_assert!(next.is_finite());
+    debug_assert!(bid.is_finite() && bid > 0.0);
+    debug_assert!(soft.is_finite() && soft >= 0.0);
+    if next <= morning || next <= bid {
+        return next;
+    }
+    let limited = morning * (1.0 + soft);
+    next.min(limited).max(bid)
+}
+
 fn capped_rise(morning: f64, next: f64, cost: Option<f64>, margin: f64) -> f64 {
     debug_assert!(morning.is_finite() && morning > 0.0);
     debug_assert!(next.is_finite() && next > 0.0);

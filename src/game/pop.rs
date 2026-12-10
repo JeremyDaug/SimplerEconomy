@@ -688,9 +688,19 @@ impl Pop {
         for row in self.property.values_mut() {
             row.reserved = 0.0;
         }
-        // Production: job inputs, up to each line's plan.
+        // Basic desires first, then production inputs, then the rest.
+        // A crafter can keep yesterday's stock (including subsistence)
+        // for its line after the household has eaten.
+        self.fill_tier(factuals, DesireFill::Reserve, 0, 1.0, market);
         self.reserve_production(factuals);
-        self.fill_tiers(factuals, DesireFill::Reserve, market);
+        self.fill_tier(factuals, DesireFill::Reserve, 1, 1.0, market);
+        let mut level = 1.0;
+        while self.tier_len(2) > 0 {
+            if !self.fill_tier(factuals, DesireFill::Reserve, 2, level, market) {
+                break;
+            }
+            level += 1.0;
+        }
         let mut offers = self.sell_offers();
         if let Some(market) = market {
             self.hold_back_leisure(&mut offers, factuals, market);
@@ -5237,11 +5247,19 @@ fn deal_terms(
     if !config.enabled || ctx.market.is_currency(ctx.factuals, good) {
         return None;
     }
-    let diff = *book
-        .bid
-        .entry(good)
-        .or_insert_with(|| crate::game::deal::start_draw(actor, good, true, config.bid_start_max));
-    let bid = crate::game::deal::bid_price(ctx.market.price(good), diff, bonus, ctx.factuals.config.market.price_tick);
+    let tick = ctx.factuals.config.market.price_tick;
+    let price = ctx.market.price(good);
+    // Seed the absolute bid from the market price on first use, then
+    // step it on outcomes. The differential is kept only as the step
+    // source; the posted price is the absolute.
+    let abs = *book.bid_abs.entry(good).or_insert_with(|| {
+        let diff = *book
+            .bid
+            .entry(good)
+            .or_insert_with(|| crate::game::deal::start_draw(actor, good, true, config.bid_start_max));
+        crate::game::deal::bid_price(price, diff, 0.0, tick)
+    });
+    let bid = crate::game::deal::on_grid(abs * (1.0 + bonus), tick, true);
     Some(Terms { bid, strikes: 0, rejected: Vec::new(), priced_out: false, empty: false })
 }
 
@@ -5428,14 +5446,26 @@ fn settle_terms(
             row.0 += terms.bid;
             row.1 += 1;
             deal.outcomes.entry((actor, good)).or_default().raise = true;
+        } else if purse > 0.0 && take.units + 1e-9 < want {
+            // Cannot pay the bid, but has coin. Post what one unit of
+            // that coin would buy at, so the book still sees a buyer.
+            let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+            row.0 += purse;
+            row.1 += 1;
         }
-    } else if terms.empty && take.units + 1e-9 < want && affordable {
-        let row = deal.stand_in.entry(good).or_insert((0.0, 0));
-        row.0 += terms.bid;
-        row.1 += 1;
-        // The take met no seller. If the buyer bought nothing all day it
-        // raises its bid by the most.
-        deal.outcomes.entry((actor, good)).or_default().no_seller = true;
+    } else if terms.empty && take.units + 1e-9 < want {
+        if affordable {
+            let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+            row.0 += terms.bid;
+            row.1 += 1;
+            // The take met no seller. If the buyer bought nothing all day it
+            // raises its bid by the most.
+            deal.outcomes.entry((actor, good)).or_default().no_seller = true;
+        } else if purse > 0.0 {
+            let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+            row.0 += purse;
+            row.1 += 1;
+        }
     }
     if take.units > 1e-9 {
         deal.outcomes.entry((actor, good)).or_default().bought = true;

@@ -26,10 +26,18 @@ use crate::game::config::DealConfig;
 /// drawn by [`start_draw`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DealBook {
-    /// Bid differential, by good.
+    /// Bid differential, by good. Kept for the step logic; the posted
+    /// price is [`Self::bid_abs`].
     pub bid: HashMap<usize, f64>,
-    /// Ask differential, by good.
+    /// Ask differential, by good. Kept for the step logic; the posted
+    /// price is [`Self::ask_abs`].
     pub ask: HashMap<usize, f64>,
+    /// Absolute bid price last posted, by good. Stepped on outcomes and
+    /// seeded from the market price on first use.
+    pub bid_abs: HashMap<usize, f64>,
+    /// Absolute ask price last posted, by good. Stepped on outcomes and
+    /// seeded from the market price on first use.
+    pub ask_abs: HashMap<usize, f64>,
 }
 
 /// One market good's deal record for the day.
@@ -319,7 +327,7 @@ pub fn wealth_bonus(coin: f64, mean: f64, rate: f64, max: f64) -> f64 {
 /// `value` rounded to a multiple of `tick`, up when `up` and down otherwise,
 /// and at least one tick. A tick of 0 leaves the value, at least a
 /// billionth. Returns that price.
-fn on_grid(value: f64, tick: f64, up: bool) -> f64 {
+pub fn on_grid(value: f64, tick: f64, up: bool) -> f64 {
     if tick <= 0.0 {
         return value.max(1e-9);
     }
