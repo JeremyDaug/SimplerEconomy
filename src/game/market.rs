@@ -1012,6 +1012,8 @@ impl Market {
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Each buyer and seller moves its differential on how the day went.
         self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
+        // Auctioned goods clear once at the end of the day.
+        crate::game::market_day::run_day_phase(self, factuals, pops, firms, rng);
         // Write the offers, the bids, and the completed exchanges.
         self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
         for (good, row) in self.goods.iter_mut() {
