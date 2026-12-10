@@ -15,6 +15,7 @@ pub mod job;
 pub mod ledger;
 pub mod market;
 pub mod market_ownership;
+pub mod market_prices;
 pub mod market_day;
 pub mod pop;
 pub mod pop_property;
