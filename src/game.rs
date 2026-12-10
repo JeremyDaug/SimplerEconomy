@@ -1,5 +1,6 @@
 pub mod actor;
 pub mod actors;
+pub mod auction;
 pub mod config;
 pub mod culture;
 pub mod deal;
