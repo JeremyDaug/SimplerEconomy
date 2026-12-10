@@ -483,3 +483,86 @@ fn transfer(
     give(seller, pops, firms, principal, price);
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::good::{Good, GoodTag};
+    use crate::game::factuals::Factuals;
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    fn land_factuals() -> Factuals {
+        let mut f = Factuals::new();
+        let land = Good {
+            id: 47,
+            name: "land".into(),
+            class: None,
+            decay_rate: 0.0,
+            wear_rate: 0.0,
+            decay_result: Default::default(),
+            mass: 0.0,
+            volume: 0.0,
+            tags: [GoodTag::Auctioned].into_iter().collect(),
+            categories: Default::default(),
+        };
+        f.goods.insert(47, land);
+        f
+    }
+
+    fn pop_with(id: usize, good: usize, qty: f64, coin: f64) -> Pop {
+        let mut pop = Pop::new(id);
+        if qty > 0.0 {
+            pop.property.entry(good).or_default().quantity = qty;
+        }
+        if coin > 0.0 {
+            pop.property.entry(1).or_default().quantity = coin; // treat 1 as principal stand-in
+        }
+        pop
+    }
+
+    #[test]
+    fn quiet_day_follows_bids_when_nothing_trades() {
+        let factuals = land_factuals();
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(47, 3.0);
+        let mut pops = vec![pop_with(1, 47, 0.0, 100.0)];
+        let mut firms = vec![];
+        let mut rng = StdRng::seed_from_u64(1);
+        let before = market.price(47);
+        run_auctions(&mut market, &factuals, &mut pops, &mut firms, &mut rng);
+        let after = market.price(47);
+        // Bid is above the seed; quiet follow should move the price up.
+        assert!(after > before, "quiet follow should raise price toward bids, {before} -> {after}");
+    }
+
+    #[test]
+    fn thin_coin_holder_posts_reasonable_ask() {
+        let factuals = land_factuals();
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(47, 3.0);
+        // Holder with almost no coin.
+        let pops = vec![pop_with(1, 47, 1.0, 0.1)];
+        let firms = vec![];
+        let intents = default_intents(&market, &factuals, &pops, &firms);
+        let ask = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");
+        assert!(ask.reasonable_ask.is_some(), "thin coin should post reasonable ask");
+        assert!(ask.unreasonable_ask.is_some(), "unreasonable ask always present");
+    }
+
+    #[test]
+    fn flush_holder_skips_reasonable_ask() {
+        let factuals = land_factuals();
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(47, 3.0);
+        let pops = vec![pop_with(1, 47, 1.0, 1000.0)];
+        let firms = vec![];
+        let intents = default_intents(&market, &factuals, &pops, &firms);
+        let ask = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");
+        assert!(ask.reasonable_ask.is_none(), "flush holder should not post reasonable ask");
+        assert!(ask.unreasonable_ask.is_some());
+    }
+}
