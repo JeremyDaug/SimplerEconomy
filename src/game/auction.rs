@@ -7,14 +7,10 @@
 //! core price still follows unmet bids at a reduced rate. Differentials are
 //! not reverted for these goods.
 //!
-//! First pass (land is the test-bed, good id 47):
-//! - Dual asks and long-term valuation are stubbed with simple multiples of
-//!   the current market price (or a seed multiple of a notional daily rent
-//!   when no price exists).
-//! - Stock and coin transfer is recorded as an event only; the actual move
-//!   of property and purse is the next concrete TODO.
-//! - Real capitalized-stream valuation and actor-specific "want to sell"
-//!   decisions replace the stubs once we can observe a price path.
+//! Land is the test-bed (good id 47).
+//! Planning can supply [`AuctionIntent`]s via [`run_auctions_with`]; absent
+//! intents fall back to the synthesized rules (capitalized value, thin-coin
+//! reasonable ask, always-on unreasonable ask).
 
 use rand::RngCore;
 use rand::seq::SliceRandom;
@@ -50,6 +46,22 @@ pub struct AuctionAsk {
     pub unreasonable: bool,
 }
 
+
+/// Intent an actor recorded during planning for an auctioned good.
+///
+/// Planning pushes these; the end-of-day walk prefers them over the
+/// synthesized defaults. Absent intents fall back to the current rules.
+#[derive(Debug, Clone)]
+pub struct AuctionIntent {
+    pub actor: Actor,
+    pub good: usize,
+    /// Bid price if the actor wants to buy. None means no bid.
+    pub bid: Option<f64>,
+    /// Reasonable ask price if the actor wants to sell. None means no reasonable ask.
+    pub reasonable_ask: Option<f64>,
+    /// Unreasonable ask price. None means no unreasonable ask.
+    pub unreasonable_ask: Option<f64>,
+}
 /// Quiet-day follow rate: fraction of the way the core price moves toward
 /// the mean unmet bid when nothing traded. 1/4 for the first pass.
 const QUIET_FOLLOW: f64 = 0.25;
@@ -101,6 +113,19 @@ pub fn run_auctions(
     firms: &mut [Firm],
     rng: &mut dyn RngCore,
 ) {
+    run_auctions_with(market, factuals, pops, firms, rng, &[]);
+}
+
+/// Same as [`run_auctions`], but planning-supplied intents override the
+/// synthesized bids and asks for the goods they name.
+pub fn run_auctions_with(
+    market: &mut Market,
+    factuals: &Factuals,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    rng: &mut dyn RngCore,
+    intents: &[AuctionIntent],
+) {
     let auctioned: Vec<usize> = factuals
         .each_good()
         .filter(|g| g.is_auctioned())
@@ -117,8 +142,8 @@ pub fn run_auctions(
             let seed = NOTIONAL_DAILY_RENT * SEED_DAYS;
             market.amv.insert(good, seed.max(factuals.config.market.price_tick));
         }
-        let bids = collect_bids(market, factuals, pops, firms, good);
-        let mut asks = collect_asks(market, factuals, pops, firms, good);
+        let bids = collect_bids(market, factuals, pops, firms, good, intents);
+        let mut asks = collect_asks(market, factuals, pops, firms, good, intents);
         if bids.is_empty() || asks.is_empty() {
             quiet_follow(market, good, &bids);
             continue;
@@ -133,11 +158,24 @@ fn collect_bids(
     pops: &[Pop],
     firms: &[Firm],
     good: usize,
+    intents: &[AuctionIntent],
 ) -> Vec<AuctionBid> {
     let value = capitalized_value(market, factuals, good);
     let bid_price = value * 1.05; // slight overbid so a match can clear
     let principal = market.principal();
     let mut bids = Vec::new();
+    let from_intent: Vec<_> = intents.iter().filter(|i| i.good == good && i.bid.is_some()).collect();
+    if !from_intent.is_empty() {
+        for intent in from_intent {
+            bids.push(AuctionBid {
+                actor: intent.actor,
+                good,
+                amount: 1.0,
+                price: intent.bid.unwrap(),
+            });
+        }
+        return bids;
+    }
     for pop in pops {
         let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
         if can_pay {
@@ -169,11 +207,36 @@ fn collect_asks(
     pops: &[Pop],
     firms: &[Firm],
     good: usize,
+    intents: &[AuctionIntent],
 ) -> Vec<AuctionAsk> {
     let value = capitalized_value(market, factuals, good);
     let reasonable = value;
     let unreasonable = value * UNREASONABLE_MULT;
     let mut asks = Vec::new();
+    let from_intent: Vec<_> = intents.iter().filter(|i| i.good == good).collect();
+    if !from_intent.is_empty() {
+        for intent in from_intent {
+            if let Some(price) = intent.unreasonable_ask {
+                asks.push(AuctionAsk {
+                    actor: intent.actor,
+                    good,
+                    amount: 1.0,
+                    price,
+                    unreasonable: true,
+                });
+            }
+            if let Some(price) = intent.reasonable_ask {
+                asks.push(AuctionAsk {
+                    actor: intent.actor,
+                    good,
+                    amount: 1.0,
+                    price,
+                    unreasonable: false,
+                });
+            }
+        }
+        return asks;
+    }
     let principal = market.principal();
     // Unreasonable ask always (aggressive buyers can still hit it).
     // Reasonable ask only when the holder wants to liquidate.
