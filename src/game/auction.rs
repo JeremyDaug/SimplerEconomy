@@ -84,7 +84,13 @@ const NOTIONAL_DAILY_RENT: f64 = 0.1;
 /// Shaded a little toward the current market price so bids and asks don't
 /// leap away from what others are seeing.
 fn capitalized_value(market: &Market, factuals: &Factuals, good: usize) -> f64 {
-    let daily = NOTIONAL_DAILY_RENT;
+    // Daily stream: price of the land-use good if one exists (owning land
+    // avoids renting it), otherwise the notional rent.
+    let daily = factuals
+        .land_use()
+        .map(|use_good| market.price(use_good))
+        .filter(|p| *p > 0.0)
+        .unwrap_or(NOTIONAL_DAILY_RENT);
     let horizon = SEED_DAYS;
     let private = (daily * horizon).max(factuals.config.market.price_tick);
     let market_price = market.price(good);
