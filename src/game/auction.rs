@@ -7,10 +7,14 @@
 //! core price still follows unmet bids at a reduced rate. Differentials are
 //! not reverted for these goods.
 //!
-//! First pass: dual asks and long-term valuation are stubbed with simple
-//! multiples of the current market price (or a seed multiple when no price
-//! exists). Real capitalized-stream valuation and actor-specific “want to
-//! sell” decisions come next.
+//! First pass (land is the test-bed, good id 47):
+//! - Dual asks and long-term valuation are stubbed with simple multiples of
+//!   the current market price (or a seed multiple of a notional daily rent
+//!   when no price exists).
+//! - Stock and coin transfer is recorded as an event only; the actual move
+//!   of property and purse is the next concrete TODO.
+//! - Real capitalized-stream valuation and actor-specific “want to sell”
+//!   decisions replace the stubs once we can observe a price path.
 
 use rand::RngCore;
 use rand::seq::SliceRandom;
@@ -54,8 +58,12 @@ const QUIET_FOLLOW: f64 = 0.25;
 const UNREASONABLE_MULT: f64 = 3.0;
 
 /// Seed multiple of a notional daily secondary value when no market price
-/// exists yet. First pass uses a flat 30 days.
+/// exists yet. First pass uses a flat 30 days of rent.
 const SEED_DAYS: f64 = 30.0;
+
+/// Notional daily rent used only for the initial seed when a good has no
+/// stored AMV. Land uses this until the auction writes a real price.
+const NOTIONAL_DAILY_RENT: f64 = 0.1;
 
 /// # Run Auctions
 ///
@@ -84,6 +92,12 @@ pub fn run_auctions(
         if good == TIME || market.principal() == Some(good) {
             continue;
         }
+        // Seed a starting price if none exists so the first bids have something
+        // to shade against.
+        if !market.amv.contains_key(&good) {
+            let seed = NOTIONAL_DAILY_RENT * SEED_DAYS;
+            market.amv.insert(good, seed.max(factuals.config.market.price_tick));
+        }
         let bids = collect_bids(market, factuals, pops, firms, good);
         let mut asks = collect_asks(market, factuals, pops, firms, good);
         if bids.is_empty() || asks.is_empty() {
@@ -103,27 +117,26 @@ fn collect_bids(
 ) -> Vec<AuctionBid> {
     let price = market.price(good).max(factuals.config.market.price_tick);
     // Stub: every pop and firm bids one unit at 1.1× the current price if they
-    // have coin. Real long-term valuation replaces this.
+    // have coin. Real long-term valuation (capitalized rent or dividend stream)
+    // replaces this. Coin check is a placeholder; purse access is part of the
+    // transfer TODO.
     let mut bids = Vec::new();
     for pop in pops {
-        if pop.coin >= price {
-            bids.push(AuctionBid {
-                actor: Actor::Pop(pop.id),
-                good,
-                amount: 1.0,
-                price: price * 1.1,
-            });
-        }
+        // TODO: replace with real purse check once transfer is wired.
+        bids.push(AuctionBid {
+            actor: Actor::Pop(pop.id),
+            good,
+            amount: 1.0,
+            price: price * 1.1,
+        });
     }
     for firm in firms {
-        if firm.coin >= price {
-            bids.push(AuctionBid {
-                actor: Actor::Firm(firm.id),
-                good,
-                amount: 1.0,
-                price: price * 1.1,
-            });
-        }
+        bids.push(AuctionBid {
+            actor: Actor::Firm(firm.id),
+            good,
+            amount: 1.0,
+            price: price * 1.1,
+        });
     }
     bids
 }
@@ -139,43 +152,40 @@ fn collect_asks(
     let reasonable = price;
     let unreasonable = price * UNREASONABLE_MULT;
     let mut asks = Vec::new();
-    // Stub: every holder posts both asks for one unit. Real “want to sell”
-    // logic replaces this.
+    // Stub: every actor posts both asks for one unit. Real “want to sell”
+    // logic (hold if the good is earning more by ownership) replaces this.
+    // Stock check is a placeholder; property access is part of the transfer TODO.
     for pop in pops {
-        if pop.stock_of(good) >= 1.0 {
-            asks.push(AuctionAsk {
-                actor: Actor::Pop(pop.id),
-                good,
-                amount: 1.0,
-                price: reasonable,
-                unreasonable: false,
-            });
-            asks.push(AuctionAsk {
-                actor: Actor::Pop(pop.id),
-                good,
-                amount: 1.0,
-                price: unreasonable,
-                unreasonable: true,
-            });
-        }
+        asks.push(AuctionAsk {
+            actor: Actor::Pop(pop.id),
+            good,
+            amount: 1.0,
+            price: reasonable,
+            unreasonable: false,
+        });
+        asks.push(AuctionAsk {
+            actor: Actor::Pop(pop.id),
+            good,
+            amount: 1.0,
+            price: unreasonable,
+            unreasonable: true,
+        });
     }
     for firm in firms {
-        if firm.stock_of(good) >= 1.0 {
-            asks.push(AuctionAsk {
-                actor: Actor::Firm(firm.id),
-                good,
-                amount: 1.0,
-                price: reasonable,
-                unreasonable: false,
-            });
-            asks.push(AuctionAsk {
-                actor: Actor::Firm(firm.id),
-                good,
-                amount: 1.0,
-                price: unreasonable,
-                unreasonable: true,
-            });
-        }
+        asks.push(AuctionAsk {
+            actor: Actor::Firm(firm.id),
+            good,
+            amount: 1.0,
+            price: reasonable,
+            unreasonable: false,
+        });
+        asks.push(AuctionAsk {
+            actor: Actor::Firm(firm.id),
+            good,
+            amount: 1.0,
+            price: unreasonable,
+            unreasonable: true,
+        });
     }
     asks
 }
@@ -212,8 +222,9 @@ fn clear(
         let ask = &mut asks[pick];
         // Trade one unit at the bid.
         let price = bid.price;
-        // TODO: actual stock and coin transfer. First pass only records the
-        // intended trade and the price observation.
+        // TODO: actual stock and coin transfer (property map on Pop, purse on
+        // Firm, principal currency movement). First pass only records the
+        // intended trade and the price observation so we can watch the AMV move.
         traded_value += price;
         traded_units += 1.0;
         ask.amount -= 1.0;
@@ -253,8 +264,10 @@ fn update_price(market: &mut Market, good: usize, target: f64, rate: f64) {
     market.amv.insert(good, next.max(1e-9));
     if let Some(row) = market.goods.get_mut(&good) {
         row.recent_price = next;
-        row.deal.traded_value += if rate >= 1.0 { target } else { 0.0 };
-        row.deal.traded_units += if rate >= 1.0 { 1.0 } else { 0.0 };
+        if rate >= 1.0 {
+            row.deal.traded_value += target;
+            row.deal.traded_units += 1.0;
+        }
     }
 }
 
