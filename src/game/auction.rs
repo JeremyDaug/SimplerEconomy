@@ -174,8 +174,10 @@ fn collect_asks(
     let reasonable = value;
     let unreasonable = value * UNREASONABLE_MULT;
     let mut asks = Vec::new();
-    // Stub: holders post both asks for one unit. Real "want to sell" logic
-    // (hold if the good is earning more by ownership) replaces this.
+    let principal = market.principal();
+    // Unreasonable ask always (aggressive buyers can still hit it).
+    // Reasonable ask only when the holder wants to liquidate.
+    // First rule: liquidate when coin is thin relative to the capitalized value.
     for pop in pops {
         let held = pop.property.get(&good).map_or(0.0, |row| row.quantity);
         if held < 1.0 {
@@ -185,16 +187,19 @@ fn collect_asks(
             actor: Actor::Pop(pop.id),
             good,
             amount: 1.0,
-            price: reasonable,
-            unreasonable: false,
-        });
-        asks.push(AuctionAsk {
-            actor: Actor::Pop(pop.id),
-            good,
-            amount: 1.0,
             price: unreasonable,
             unreasonable: true,
         });
+        let coin = principal.map(|c| pop.holding(c)).unwrap_or(0.0);
+        if coin + 1e-9 < reasonable * 0.5 {
+            asks.push(AuctionAsk {
+                actor: Actor::Pop(pop.id),
+                good,
+                amount: 1.0,
+                price: reasonable,
+                unreasonable: false,
+            });
+        }
     }
     for firm in firms {
         let held = firm.property.get(&good).map_or(0.0, |row| row.quantity);
@@ -205,16 +210,19 @@ fn collect_asks(
             actor: Actor::Firm(firm.id),
             good,
             amount: 1.0,
-            price: reasonable,
-            unreasonable: false,
-        });
-        asks.push(AuctionAsk {
-            actor: Actor::Firm(firm.id),
-            good,
-            amount: 1.0,
             price: unreasonable,
             unreasonable: true,
         });
+        let coin = principal.map(|c| firm.holding(c)).unwrap_or(0.0);
+        if coin + 1e-9 < reasonable * 0.5 {
+            asks.push(AuctionAsk {
+                actor: Actor::Firm(firm.id),
+                good,
+                amount: 1.0,
+                price: reasonable,
+                unreasonable: false,
+            });
+        }
     }
     asks
 }
