@@ -106,6 +106,62 @@ fn capitalized_value(market: &Market, factuals: &Factuals, good: usize) -> f64 {
 /// bid, and updates the core price (full weight on trades, quiet-day follow
 /// on unmet bids). Returns nothing; side effects are on the market, pops,
 /// and firms.
+/// Build the default auction intents from current holdings and coin.
+///
+/// Planning can replace or extend these. The synthesized rules are:
+/// bid at 5% over capitalized value if the actor can pay, unreasonable ask
+/// always if holding, reasonable ask only when coin is thin.
+pub fn default_intents(
+    market: &Market,
+    factuals: &Factuals,
+    pops: &[Pop],
+    firms: &[Firm],
+) -> Vec<AuctionIntent> {
+    let mut intents = Vec::new();
+    let auctioned: Vec<usize> = factuals
+        .each_good()
+        .filter(|g| g.is_auctioned())
+        .map(|g| g.id)
+        .collect();
+    for good in auctioned {
+        if good == TIME || market.principal() == Some(good) {
+            continue;
+        }
+        let value = capitalized_value(market, factuals, good);
+        let bid_price = value * 1.05;
+        let principal = market.principal();
+        for pop in pops {
+            let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
+            let held = pop.holding(good);
+            let coin = principal.map(|c| pop.holding(c)).unwrap_or(0.0);
+            if can_pay || held >= 1.0 {
+                intents.push(AuctionIntent {
+                    actor: Actor::Pop(pop.id),
+                    good,
+                    bid: can_pay.then_some(bid_price),
+                    reasonable_ask: (held >= 1.0 && coin + 1e-9 < value * 0.5).then_some(value),
+                    unreasonable_ask: (held >= 1.0).then_some(value * UNREASONABLE_MULT),
+                });
+            }
+        }
+        for firm in firms {
+            let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
+            let held = firm.holding(good);
+            let coin = principal.map(|c| firm.holding(c)).unwrap_or(0.0);
+            if can_pay || held >= 1.0 {
+                intents.push(AuctionIntent {
+                    actor: Actor::Firm(firm.id),
+                    good,
+                    bid: can_pay.then_some(bid_price),
+                    reasonable_ask: (held >= 1.0 && coin + 1e-9 < value * 0.5).then_some(value),
+                    unreasonable_ask: (held >= 1.0).then_some(value * UNREASONABLE_MULT),
+                });
+            }
+        }
+    }
+    intents
+}
+
 pub fn run_auctions(
     market: &mut Market,
     factuals: &Factuals,

@@ -26,5 +26,6 @@ pub fn run_day_phase(
     firms: &mut [Firm],
     rng: &mut dyn RngCore,
 ) {
-    crate::game::auction::run_auctions(market, factuals, pops, firms, rng);
+    let intents = crate::game::auction::default_intents(market, factuals, pops, firms);
+    crate::game::auction::run_auctions_with(market, factuals, pops, firms, rng, &intents);
 }
