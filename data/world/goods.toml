@@ -2,9 +2,10 @@
 # Human-editable. Starting prices, pops, and firms are initialization data, not here.
 #
 # Tags (optional): "restricted", "immobile", "exposure", "untradeable", "skill",
-# "industrial", "money", or { transport = 1.0 }.
+# "industrial", "money", "auctioned", or { transport = 1.0 }.
 # Restricted stays in its market. A trade on that tile can still move it.
 # Immobile keeps bulk and leaves that bulk out of a transaction's haul.
+# Auctioned clears only on the end-of-day highest-bid walk, not the open market.
 #
 # Time is id 0 on purpose: it is foundational. Other goods start at 1.
 # 0 still means none for pops, owners, and most other ids.
@@ -382,3 +383,15 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = [{ transport = 4.0 }]
+
+# Land. The first auctioned good. One unit is one plot of usable land.
+# Restricted and immobile so it stays in its market. Auctioned so it clears
+# only on the end-of-day highest-bid walk. Seed price is a capitalized
+# multiple of a notional daily rent; the auction updates it from there.
+[[goods]]
+id = 47
+name = "land"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["auctioned", "restricted", "immobile"]
