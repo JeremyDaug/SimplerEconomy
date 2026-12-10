@@ -13,7 +13,7 @@
 //!   when no price exists).
 //! - Stock and coin transfer is recorded as an event only; the actual move
 //!   of property and purse is the next concrete TODO.
-//! - Real capitalized-stream valuation and actor-specific “want to sell”
+//! - Real capitalized-stream valuation and actor-specific "want to sell"
 //!   decisions replace the stubs once we can observe a price path.
 
 use rand::RngCore;
@@ -46,7 +46,7 @@ pub struct AuctionAsk {
     pub amount: f64,
     /// Minimum price per unit the seller will accept.
     pub price: f64,
-    /// True when this is the deliberately inflated “unreasonable” ask.
+    /// True when this is the deliberately inflated "unreasonable" ask.
     pub unreasonable: bool,
 }
 
@@ -116,7 +116,7 @@ fn collect_bids(
     good: usize,
 ) -> Vec<AuctionBid> {
     let price = market.price(good).max(factuals.config.market.price_tick);
-    // Stub: every pop and firm bids one unit at 1.1× the current price if they
+    // Stub: every pop and firm bids one unit at 1.1x the current price if they
     // have coin. Real long-term valuation (capitalized rent or dividend stream)
     // replaces this. Coin check is a placeholder; purse access is part of the
     // transfer TODO.
@@ -152,10 +152,13 @@ fn collect_asks(
     let reasonable = price;
     let unreasonable = price * UNREASONABLE_MULT;
     let mut asks = Vec::new();
-    // Stub: every actor posts both asks for one unit. Real “want to sell”
-    // logic (hold if the good is earning more by ownership) replaces this.
-    // Stock check is a placeholder; property access is part of the transfer TODO.
+    // Stub: holders post both asks for one unit. Real "want to sell" logic
+    // (hold if the good is earning more by ownership) replaces this.
     for pop in pops {
+        let held = pop.property.get(&good).map_or(0.0, |row| row.quantity);
+        if held < 1.0 {
+            continue;
+        }
         asks.push(AuctionAsk {
             actor: Actor::Pop(pop.id),
             good,
@@ -172,6 +175,10 @@ fn collect_asks(
         });
     }
     for firm in firms {
+        let held = firm.property.get(&good).map_or(0.0, |row| row.quantity);
+        if held < 1.0 {
+            continue;
+        }
         asks.push(AuctionAsk {
             actor: Actor::Firm(firm.id),
             good,
@@ -240,6 +247,8 @@ fn clear(
             });
         }
     }
+
+    let _ = (pops, firms); // transfer still TODO
 
     if traded_units > 0.0 {
         let eff = traded_value / traded_units;
