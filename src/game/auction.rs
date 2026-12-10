@@ -1,0 +1,265 @@
+//! Auctioned goods.
+//!
+//! Goods tagged [`crate::game::good::GoodTag::Auctioned`] do not clear on the
+//! open bid/ask market. They clear once at the end of the market day by a
+//! highest-bid walk. Trade price is the bid (bidders pay what they offer).
+//! Overvalued clears count toward the rolling average. On a quiet day the
+//! core price still follows unmet bids at a reduced rate. Differentials are
+//! not reverted for these goods.
+//!
+//! First pass: dual asks and long-term valuation are stubbed with simple
+//! multiples of the current market price (or a seed multiple when no price
+//! exists). Real capitalized-stream valuation and actor-specific “want to
+//! sell” decisions come next.
+
+use rand::RngCore;
+use rand::seq::SliceRandom;
+
+use crate::game::actor::Actor;
+use crate::game::factuals::Factuals;
+use crate::game::firm::Firm;
+use crate::game::good::TIME;
+use crate::game::market::{Market, SimEvent};
+use crate::game::pop::Pop;
+
+/// One bid for an auctioned good.
+#[derive(Debug, Clone)]
+pub struct AuctionBid {
+    pub actor: Actor,
+    pub good: usize,
+    /// Units wanted (whole units).
+    pub amount: f64,
+    /// Price per unit the bidder is willing to pay.
+    pub price: f64,
+}
+
+/// One ask for an auctioned good.
+#[derive(Debug, Clone)]
+pub struct AuctionAsk {
+    pub actor: Actor,
+    pub good: usize,
+    /// Units offered (whole units).
+    pub amount: f64,
+    /// Minimum price per unit the seller will accept.
+    pub price: f64,
+    /// True when this is the deliberately inflated “unreasonable” ask.
+    pub unreasonable: bool,
+}
+
+/// Quiet-day follow rate: fraction of the way the core price moves toward
+/// the mean unmet bid when nothing traded. 1/4 for the first pass.
+const QUIET_FOLLOW: f64 = 0.25;
+
+/// Multiple used for the unreasonable ask relative to the reasonable ask.
+const UNREASONABLE_MULT: f64 = 3.0;
+
+/// Seed multiple of a notional daily secondary value when no market price
+/// exists yet. First pass uses a flat 30 days.
+const SEED_DAYS: f64 = 30.0;
+
+/// # Run Auctions
+///
+/// Highest-bid clearing for every auctioned good, called at the end of
+/// [`Market::market_day`].
+///
+/// Collects stub bids and dual asks, walks bids from highest to lowest,
+/// matches a random counterparty among asks the bid covers, trades at the
+/// bid, and updates the core price (full weight on trades, quiet-day follow
+/// on unmet bids). Returns nothing; side effects are on the market, pops,
+/// and firms.
+pub fn run_auctions(
+    market: &mut Market,
+    factuals: &Factuals,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    rng: &mut dyn RngCore,
+) {
+    let auctioned: Vec<usize> = factuals
+        .each_good()
+        .filter(|g| g.is_auctioned())
+        .map(|g| g.id)
+        .collect();
+
+    for good in auctioned {
+        if good == TIME || market.principal() == Some(good) {
+            continue;
+        }
+        let bids = collect_bids(market, factuals, pops, firms, good);
+        let mut asks = collect_asks(market, factuals, pops, firms, good);
+        if bids.is_empty() || asks.is_empty() {
+            quiet_follow(market, good, &bids);
+            continue;
+        }
+        clear(market, factuals, pops, firms, good, bids, &mut asks, rng);
+    }
+}
+
+fn collect_bids(
+    market: &Market,
+    factuals: &Factuals,
+    pops: &[Pop],
+    firms: &[Firm],
+    good: usize,
+) -> Vec<AuctionBid> {
+    let price = market.price(good).max(factuals.config.market.price_tick);
+    // Stub: every pop and firm bids one unit at 1.1× the current price if they
+    // have coin. Real long-term valuation replaces this.
+    let mut bids = Vec::new();
+    for pop in pops {
+        if pop.coin >= price {
+            bids.push(AuctionBid {
+                actor: Actor::Pop(pop.id),
+                good,
+                amount: 1.0,
+                price: price * 1.1,
+            });
+        }
+    }
+    for firm in firms {
+        if firm.coin >= price {
+            bids.push(AuctionBid {
+                actor: Actor::Firm(firm.id),
+                good,
+                amount: 1.0,
+                price: price * 1.1,
+            });
+        }
+    }
+    bids
+}
+
+fn collect_asks(
+    market: &Market,
+    factuals: &Factuals,
+    pops: &[Pop],
+    firms: &[Firm],
+    good: usize,
+) -> Vec<AuctionAsk> {
+    let price = market.price(good).max(factuals.config.market.price_tick);
+    let reasonable = price;
+    let unreasonable = price * UNREASONABLE_MULT;
+    let mut asks = Vec::new();
+    // Stub: every holder posts both asks for one unit. Real “want to sell”
+    // logic replaces this.
+    for pop in pops {
+        if pop.stock_of(good) >= 1.0 {
+            asks.push(AuctionAsk {
+                actor: Actor::Pop(pop.id),
+                good,
+                amount: 1.0,
+                price: reasonable,
+                unreasonable: false,
+            });
+            asks.push(AuctionAsk {
+                actor: Actor::Pop(pop.id),
+                good,
+                amount: 1.0,
+                price: unreasonable,
+                unreasonable: true,
+            });
+        }
+    }
+    for firm in firms {
+        if firm.stock_of(good) >= 1.0 {
+            asks.push(AuctionAsk {
+                actor: Actor::Firm(firm.id),
+                good,
+                amount: 1.0,
+                price: reasonable,
+                unreasonable: false,
+            });
+            asks.push(AuctionAsk {
+                actor: Actor::Firm(firm.id),
+                good,
+                amount: 1.0,
+                price: unreasonable,
+                unreasonable: true,
+            });
+        }
+    }
+    asks
+}
+
+fn clear(
+    market: &mut Market,
+    _factuals: &Factuals,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    good: usize,
+    mut bids: Vec<AuctionBid>,
+    asks: &mut Vec<AuctionAsk>,
+    rng: &mut dyn RngCore,
+) {
+    bids.sort_by(|a, b| b.price.partial_cmp(&a.price).unwrap_or(std::cmp::Ordering::Equal));
+    let mut traded_value = 0.0;
+    let mut traded_units = 0.0;
+
+    for bid in &bids {
+        if bid.amount < 1.0 {
+            continue;
+        }
+        let mut candidates: Vec<usize> = asks
+            .iter()
+            .enumerate()
+            .filter(|(_, ask)| ask.amount >= 1.0 && bid.price + 1e-9 >= ask.price)
+            .map(|(i, _)| i)
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        candidates.shuffle(rng);
+        let pick = candidates[0];
+        let ask = &mut asks[pick];
+        // Trade one unit at the bid.
+        let price = bid.price;
+        // TODO: actual stock and coin transfer. First pass only records the
+        // intended trade and the price observation.
+        traded_value += price;
+        traded_units += 1.0;
+        ask.amount -= 1.0;
+
+        if let Ok(mut events) = market.events.lock() {
+            events.push(SimEvent::Trade {
+                buyer: actor_id(bid.actor),
+                buyer_firm: matches!(bid.actor, Actor::Firm(_)),
+                seller: actor_id(ask.actor),
+                seller_firm: matches!(ask.actor, Actor::Firm(_)),
+                good,
+                money: price,
+            });
+        }
+        let _ = (pops, firms); // silence until transfer is wired
+    }
+
+    if traded_units > 0.0 {
+        let eff = traded_value / traded_units;
+        update_price(market, good, eff, 1.0);
+    } else {
+        quiet_follow(market, good, &bids);
+    }
+}
+
+fn quiet_follow(market: &mut Market, good: usize, bids: &[AuctionBid]) {
+    if bids.is_empty() {
+        return;
+    }
+    let mean = bids.iter().map(|b| b.price).sum::<f64>() / bids.len() as f64;
+    update_price(market, good, mean, QUIET_FOLLOW);
+}
+
+fn update_price(market: &mut Market, good: usize, target: f64, rate: f64) {
+    let current = market.amv.get(&good).copied().unwrap_or(target);
+    let next = current + rate * (target - current);
+    market.amv.insert(good, next.max(1e-9));
+    if let Some(row) = market.goods.get_mut(&good) {
+        row.recent_price = next;
+        row.deal.traded_value += if rate >= 1.0 { target } else { 0.0 };
+        row.deal.traded_units += if rate >= 1.0 { 1.0 } else { 0.0 };
+    }
+}
+
+fn actor_id(actor: Actor) -> usize {
+    match actor {
+        Actor::Pop(id) | Actor::Firm(id) | Actor::Institution(id) | Actor::Nation(id) => id,
+    }
+}
