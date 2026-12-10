@@ -15,6 +15,7 @@ use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
 };
 use crate::game::factuals::Factuals;
+pub use crate::game::market_ownership::{OwnershipSubject, OwnershipRight};
 
 /// # Posted Offers
 ///
