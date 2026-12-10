@@ -65,6 +65,25 @@ const SEED_DAYS: f64 = 30.0;
 /// stored AMV. Land uses this until the auction writes a real price.
 const NOTIONAL_DAILY_RENT: f64 = 0.1;
 
+/// Capitalized value of one unit of an auctioned good.
+///
+/// First real version: notional daily secondary income × horizon.
+/// Later this reads the actual rent/dividend/use stream the good produces.
+/// Shaded a little toward the current market price so bids and asks don't
+/// leap away from what others are seeing.
+fn capitalized_value(market: &Market, factuals: &Factuals, good: usize) -> f64 {
+    let daily = NOTIONAL_DAILY_RENT;
+    let horizon = SEED_DAYS;
+    let private = (daily * horizon).max(factuals.config.market.price_tick);
+    let market_price = market.price(good);
+    if market_price <= 0.0 {
+        private
+    } else {
+        // 70% private long-term, 30% current market so the book stays anchored.
+        0.7 * private + 0.3 * market_price
+    }
+}
+
 /// # Run Auctions
 ///
 /// Highest-bid clearing for every auctioned good, called at the end of
@@ -115,29 +134,29 @@ fn collect_bids(
     firms: &[Firm],
     good: usize,
 ) -> Vec<AuctionBid> {
-    let price = market.price(good).max(factuals.config.market.price_tick);
+    let value = capitalized_value(market, factuals, good);
+    let bid_price = value * 1.05; // slight overbid so a match can clear
     let principal = market.principal();
     let mut bids = Vec::new();
-    // Only actors who can pay. Valuation still 1.1× market; capitalized stream later.
     for pop in pops {
-        let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= price * 1.1).unwrap_or(false);
+        let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
         if can_pay {
             bids.push(AuctionBid {
                 actor: Actor::Pop(pop.id),
                 good,
                 amount: 1.0,
-                price: price * 1.1,
+                price: bid_price,
             });
         }
     }
     for firm in firms {
-        let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= price * 1.1).unwrap_or(false);
+        let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
         if can_pay {
             bids.push(AuctionBid {
                 actor: Actor::Firm(firm.id),
                 good,
                 amount: 1.0,
-                price: price * 1.1,
+                price: bid_price,
             });
         }
     }
@@ -151,9 +170,9 @@ fn collect_asks(
     firms: &[Firm],
     good: usize,
 ) -> Vec<AuctionAsk> {
-    let price = market.price(good).max(factuals.config.market.price_tick);
-    let reasonable = price;
-    let unreasonable = price * UNREASONABLE_MULT;
+    let value = capitalized_value(market, factuals, good);
+    let reasonable = value;
+    let unreasonable = value * UNREASONABLE_MULT;
     let mut asks = Vec::new();
     // Stub: holders post both asks for one unit. Real "want to sell" logic
     // (hold if the good is earning more by ownership) replaces this.
