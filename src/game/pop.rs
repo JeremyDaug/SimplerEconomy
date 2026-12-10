@@ -624,6 +624,37 @@ impl Pop {
         new
     }
 
+    /// # Split Half
+    ///
+    /// Splits this pop in two even halves and returns the new half as pop `id`.
+    ///
+    /// The pop needs at least 2 households, so each half keeps at least
+    /// one. The households go through [`Self::split_off`] at half the
+    /// count, with no goods named there. Then each good this pop holds,
+    /// coin, skills, and stock alike, moves half of its stock plus savings
+    /// to the new pop through [`Self::pay_out`] and
+    /// [`Self::receive_payment`], so each good's total is kept. Capital in
+    /// use on a job line, [`PopPRow::used`], stays with the old pop, which
+    /// keeps its job. The new pop has no job. Returns the new pop.
+    pub fn split_half(&mut self, id: usize) -> Pop {
+        let count = self.demographics.household.count;
+        debug_assert!(count >= 2.0);
+        let mut goods: Vec<usize> = self.property.keys().chain(self.savings.keys()).copied().collect();
+        goods.sort_unstable();
+        goods.dedup();
+        let mut new = self.split_off(id, 0.5 * count, &[], &[]);
+        for good in goods {
+            let stock = self.property.get(&good).map_or(0.0, |row| row.quantity)
+                + self.savings.get(&good).copied().unwrap_or(0.0);
+            let moved = 0.5 * stock;
+            if moved > 0.0 {
+                self.pay_out(good, moved);
+                new.receive_payment(good, moved);
+            }
+        }
+        new
+    }
+
     /// # Split Goods Sale Reserve
     ///
     /// Splits this pop's property into reserves and sell offers.
@@ -657,9 +688,19 @@ impl Pop {
         for row in self.property.values_mut() {
             row.reserved = 0.0;
         }
-        // Production: job inputs, up to each line's plan.
+        // Basic desires first, then production inputs, then the rest.
+        // A crafter can keep yesterday's stock (including subsistence)
+        // for its line after the household has eaten.
+        self.fill_tier(factuals, DesireFill::Reserve, 0, 1.0, market);
         self.reserve_production(factuals);
-        self.fill_tiers(factuals, DesireFill::Reserve, market);
+        self.fill_tier(factuals, DesireFill::Reserve, 1, 1.0, market);
+        let mut level = 1.0;
+        while self.tier_len(2) > 0 {
+            if !self.fill_tier(factuals, DesireFill::Reserve, 2, level, market) {
+                break;
+            }
+            level += 1.0;
+        }
         let mut offers = self.sell_offers();
         if let Some(market) = market {
             self.hold_back_leisure(&mut offers, factuals, market);
@@ -1958,6 +1999,8 @@ impl Pop {
     /// Moves this pop's mood from today's satisfaction, wealth, and living.
     ///
     /// `market` prices wealth. A missing market prices every good at 1.
+    /// `untradeable` lists the goods wealth leaves out, see
+    /// [`Self::wealth_per_household`].
     /// Desire sentiment arms are read from each desire. Stored sentiment
     /// arms are applied and removed. Other stored effects stay.
     /// [`Self::push_living_mods`] then adds the tier, wealth, and living
@@ -1965,7 +2008,7 @@ impl Pop {
     /// toward contentment. The list is applied together through
     /// [`Sentiment::apply_mods_simultaniously`]. An empty list leaves the
     /// sentiment. Today's living is recorded after that.
-    pub fn update_sentiments(&mut self, market: Option<&Market>) {
+    pub fn update_sentiments(&mut self, market: Option<&Market>, untradeable: &[usize]) {
         let mut mods = Vec::new();
         // Desire arms, from the satisfaction consume wrote.
         for tier in &self.desires {
@@ -2005,7 +2048,7 @@ impl Pop {
             }
             _ => true,
         });
-        self.push_living_mods(market, &mut mods);
+        self.push_living_mods(market, untradeable, &mut mods);
         self.push_contentment_pull(&mut mods);
         if !mods.is_empty() {
             self.sentiment.apply_mods_simultaniously(mods);
@@ -2081,23 +2124,24 @@ impl Pop {
     /// Holding value of what this pop still has, divided by its household count.
     ///
     /// `market` prices each unit through [`market_price`]. Time is the day's
-    /// labor and is left out. Property quantity and [`Self::savings`] both
-    /// count. A household count at or below 0, or a non-finite result,
+    /// labor and is left out, and so is every good in `untradeable`, such as
+    /// a skill: it cannot be sold, so it is not wealth the pop can spend.
+    /// Property quantity and [`Self::savings`] both count. A household count at or below 0, or a non-finite result,
     /// returns 0.
-    pub(crate) fn wealth_per_household(&self, market: Option<&Market>) -> f64 {
+    pub(crate) fn wealth_per_household(&self, market: Option<&Market>, untradeable: &[usize]) -> f64 {
         let households = self.demographics.household.count;
         if households <= 0.0 {
             return 0.0;
         }
         let mut value = 0.0;
         for (&good, row) in &self.property {
-            if good == TIME || row.quantity == 0.0 {
+            if good == TIME || row.quantity == 0.0 || untradeable.contains(&good) {
                 continue;
             }
             value += row.quantity * market_price(market, good);
         }
         for (&good, &qty) in &self.savings {
-            if good == TIME || qty == 0.0 {
+            if good == TIME || qty == 0.0 || untradeable.contains(&good) {
                 continue;
             }
             value += qty * market_price(market, good);
@@ -2188,7 +2232,7 @@ impl Pop {
     /// since its recent average moves [`SOL_CHANGE_SENTIMENT`] per point
     /// into hope and the same share into happiness. A fall moves that share
     /// into anger and the same share into fear. A zero level adds nothing.
-    fn push_living_mods(&self, market: Option<&Market>, mods: &mut Vec<SentimentMod>) {
+    fn push_living_mods(&self, market: Option<&Market>, untradeable: &[usize], mods: &mut Vec<SentimentMod>) {
         let basic = self.basic_unmet();
         if basic > 0.0 {
             let delta = basic * BASIC_UNMET_SENTIMENT;
@@ -2220,7 +2264,7 @@ impl Pop {
                 delta,
             });
         }
-        let wealth = self.wealth_per_household(market);
+        let wealth = self.wealth_per_household(market, untradeable);
         if wealth != 0.0 {
             let delta = wealth * WEALTH_SENTIMENT;
             if delta > 0.0 {
@@ -4409,9 +4453,11 @@ fn shop_inputs(
 ///
 /// Buys the gap between `need` and stock already claimed.
 ///
-/// The gap is truncated to [`buy_step`], so a purchase does not pass the
-/// plan. A gap below that step buys nothing. A good that cannot be bought
-/// is skipped. Bought units are claimed. Returns [`Walk::Broke`] when the
+/// The gap is rounded up to [`buy_step`] with [`grid_up`], which holds a
+/// float tolerance, so a fraction of a step is still sought and bought as a
+/// whole one, as [`buy_firm_input`] does. The fraction left over stays in
+/// the buyer's stock. A gap that is 0 buys nothing. A good that cannot be
+/// bought is skipped. Bought units are claimed. Returns [`Walk::Broke`] when the
 /// purse or the haul cannot pay the next step. `want` is bid through
 /// [`note_bid`] before the take.
 fn buy_input(
@@ -4419,7 +4465,7 @@ fn buy_input(
     good: usize, need: f64,
 ) -> Walk {
     let covered = claimed.get(&good).copied().unwrap_or(0.0);
-    let want = grid_down((need - covered).max(0.0), buy_step(ctx.market, ctx.factuals, good));
+    let want = grid_up((need - covered).max(0.0), buy_step(ctx.market, ctx.factuals, good));
     if want <= 0.0 || !ctx.factuals.is_for_sale(good) {
         return Walk::Done;
     }
@@ -5120,8 +5166,8 @@ fn take_pop_meetings(
 ///
 /// One seller of `good`, weighted by the units still offered.
 ///
-/// An offer of another good, the buyer's own offer, and an offer below one
-/// `step` are left out. The weight is the remaining amount. `rng` draws
+/// An offer of another good, the buyer's own offer, and an offer with no whole
+/// `step` left are left out. The weight is the remaining amount. `rng` draws
 /// the roll. Returns the seller and the units of that offer on the grid,
 /// or nothing when no offer qualifies.
 fn pick_seller(
@@ -5201,11 +5247,19 @@ fn deal_terms(
     if !config.enabled || ctx.market.is_currency(ctx.factuals, good) {
         return None;
     }
-    let diff = *book
-        .bid
-        .entry(good)
-        .or_insert_with(|| crate::game::deal::start_draw(actor, good, true, config.bid_start_max));
-    let bid = crate::game::deal::bid_price(ctx.market.price(good), diff, bonus, ctx.factuals.config.market.price_tick);
+    let tick = ctx.factuals.config.market.price_tick;
+    let price = ctx.market.price(good);
+    // Seed the absolute bid from the market price on first use, then
+    // step it on outcomes. The differential is kept only as the step
+    // source; the posted price is the absolute.
+    let abs = *book.bid_abs.entry(good).or_insert_with(|| {
+        let diff = *book
+            .bid
+            .entry(good)
+            .or_insert_with(|| crate::game::deal::start_draw(actor, good, true, config.bid_start_max));
+        crate::game::deal::bid_price(price, diff, 0.0, tick)
+    });
+    let bid = crate::game::deal::on_grid(abs * (1.0 + bonus), tick, true);
     Some(Terms { bid, strikes: 0, rejected: Vec::new(), priced_out: false, empty: false })
 }
 
@@ -5247,7 +5301,7 @@ fn firm_terms(firm: &mut Firm, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> 
 /// unmet and shopping goes on to the next good. A buyer whose purse
 /// cannot pay one `step` at the market price is given a meeting at the
 /// market price, so the purse stop is the one it always was. The buyer's
-/// own offer and an offer under one `step` are left out. Each meeting and
+/// own offer and an offer with no whole `step` left are left out. Each meeting and
 /// miss is counted on the book, and a miss on price notes its gap over the
 /// bid for [`crate::game::deal::fail_step`]. A meeting struck with an ask
 /// far under the bid notes the buyer overbid. Returns the pick.
@@ -5346,7 +5400,7 @@ fn pick_deal(
         }
         terms.rejected.push(seller);
         ctx.book.deal.refused.insert((seller, good));
-        // The seller had a buy step in stock, since a crumb is never a choice.
+        // The seller had a whole step left, since only those are choices.
         // Its gap over the bid is what a small-gap refusal closes by halves.
         if price > 0.0 && ask > terms.bid {
             ctx.book.deal.note_refusal(buyer, seller, good, (ask - terms.bid) / price);
@@ -5392,14 +5446,26 @@ fn settle_terms(
             row.0 += terms.bid;
             row.1 += 1;
             deal.outcomes.entry((actor, good)).or_default().raise = true;
+        } else if purse > 0.0 && take.units + 1e-9 < want {
+            // Cannot pay the bid, but has coin. Post what one unit of
+            // that coin would buy at, so the book still sees a buyer.
+            let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+            row.0 += purse;
+            row.1 += 1;
         }
-    } else if terms.empty && take.units + 1e-9 < want && affordable {
-        let row = deal.stand_in.entry(good).or_insert((0.0, 0));
-        row.0 += terms.bid;
-        row.1 += 1;
-        // The take met no seller, or only offers under one step. If the buyer
-        // bought nothing all day it raises its bid by the most.
-        deal.outcomes.entry((actor, good)).or_default().no_seller = true;
+    } else if terms.empty && take.units + 1e-9 < want {
+        if affordable {
+            let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+            row.0 += terms.bid;
+            row.1 += 1;
+            // The take met no seller. If the buyer bought nothing all day it
+            // raises its bid by the most.
+            deal.outcomes.entry((actor, good)).or_default().no_seller = true;
+        } else if purse > 0.0 {
+            let row = deal.stand_in.entry(good).or_insert((0.0, 0));
+            row.0 += purse;
+            row.1 += 1;
+        }
     }
     if take.units > 1e-9 {
         deal.outcomes.entry((actor, good)).or_default().bought = true;
@@ -10501,6 +10567,35 @@ mod planning_should {
     }
 
     #[test]
+    fn split_half_keeps_every_total() {
+        // Ten and a half households, coin in stock and savings, a skill and
+        // a stock good: each half takes half of each, and the totals stay.
+        let mut pop = worker();
+        pop.demographics.household.count = 10.5;
+        pop.property.insert(5, PopPRow::new(101.0));
+        pop.savings.insert(5, 7.0);
+        pop.property.insert(9, PopPRow::new(0.03));
+        pop.property.insert(1, PopPRow::new(3.0));
+        let new = pop.split_half(2);
+        near(new.demographics.household.count, 5.25);
+        near(pop.demographics.household.count, 5.25);
+        for (good, total) in [(5, 108.0), (9, 0.03), (1, 3.0)] {
+            near(new.holding(good), 0.5 * total);
+            near(pop.holding(good) + new.holding(good), total);
+        }
+        assert_eq!(new.id, 2);
+    }
+
+    #[test]
+    fn split_half_leaves_one_household_of_two() {
+        let mut pop = worker();
+        pop.demographics.household.count = 2.0;
+        let new = pop.split_half(2);
+        near(pop.demographics.household.count, 1.0);
+        near(new.demographics.household.count, 1.0);
+    }
+
+    #[test]
     fn an_even_tally_holds_both_lines() {
         let mut pop = worker();
         pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
@@ -11008,26 +11103,21 @@ mod buy_should {
     #[test]
     fn note_the_gap_of_a_refusal_for_the_buyer_and_the_seller() {
         // Bread is at 1. A bid of 1.00 meets no ask of 1.03: a 3% gap, noted
-        // for the buyer and for the seller. A seller with less than a step
-        // of stock is never a choice, so it is never refused and notes
-        // nothing. An ask under the bid notes no gap.
+        // for the buyer and for the seller. An ask under the bid notes no
+        // gap.
         let factuals = dealing(0);
         let mut first = market();
-        let (dear, crumb) = (crate::game::actor::Actor::Pop(2), crate::game::actor::Actor::Pop(3));
+        let dear = crate::game::actor::Actor::Pop(2);
         first.deal_asks.insert((dear, BREAD), 1.03);
-        first.deal_asks.insert((crumb, BREAD), 1.20);
         let mut buyer = with_grain(1, 10.0);
         buyer.deal.bid.insert(BREAD, 0.0);
         buyer.desires[0].push(desire(1.0, vec![(BREAD, 1.0)]));
         let mut big = Pop::new(2);
         big.property.insert(BREAD, PopPRow::new(5.0));
-        let mut small = Pop::new(3);
-        small.property.insert(BREAD, PopPRow::new(0.5));
-        let mut pops = [buyer, big, small];
-        let mut offers = vec![offer(2, BREAD, 5.0), offer(3, BREAD, 0.5)];
+        let mut pops = [buyer, big];
+        let mut offers = vec![offer(2, BREAD, 5.0)];
         let book = shop_book(&mut pops, &first, &factuals, &mut offers);
         near(book.deal.seller_gaps[&(dear, BREAD)], 0.03);
-        assert!(!book.deal.seller_gaps.contains_key(&(crumb, BREAD)));
         near(book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)].gap.unwrap(), 0.03);
         assert!(book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)].raise);
         // A buyer that meets an ask it covers notes no gap.
@@ -11078,7 +11168,7 @@ mod buy_should {
     }
 
     #[test]
-    fn raise_by_the_most_a_buyer_that_found_no_seller_or_only_crumbs() {
+    fn raise_by_the_most_a_buyer_that_found_no_seller() {
         // Nobody offers bread: the take is empty and the buyer, whose purse
         // pays its bid, notes a raise with no gap to size it by.
         let factuals = dealing(2);
@@ -11094,19 +11184,6 @@ mod buy_should {
         assert!(outcome.gap.is_none());
         assert!(book.deal.stand_in.contains_key(&BREAD));
         assert_eq!(book.deal.priced_out_takes, 0);
-        // An offer under one buy step is no choice: the same.
-        let mut crumb_market = market();
-        crumb_market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 1.0);
-        let mut buyer = with_grain(1, 10.0);
-        buyer.deal.bid.insert(BREAD, 0.0);
-        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
-        let mut crumb = Pop::new(2);
-        crumb.property.insert(BREAD, PopPRow::new(0.5));
-        let mut pops = [buyer, crumb];
-        let mut offers = vec![offer(2, BREAD, 0.5)];
-        let book = shop_book(&mut pops, &crumb_market, &factuals, &mut offers);
-        let outcome = book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)];
-        assert!(outcome.raises() && outcome.finds_no_seller());
     }
 
     #[test]
@@ -11964,8 +12041,8 @@ mod buy_should {
     }
 
     #[test]
-    fn an_input_below_one_whole_unit_does_not_stop_the_desire() {
-        // 0.4 wood truncates to no purchase. The bread desire still buys.
+    fn an_input_below_one_whole_unit_is_rounded_up_and_the_desire_still_buys() {
+        // 0.4 wood rounds up to one whole unit. The bread desire still buys.
         let mut factuals = world(&[]);
         factuals.processes.insert(1, bake(vec![destroyed(WOOD, 0.4, false)]));
         let market = market();
@@ -11978,16 +12055,17 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, WOOD, 5.0), offer(2, BREAD, 5.0)];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[0], WOOD), 0.0);
+        near(qty(&pops[0], WOOD), 1.0);
         near(qty(&pops[0], BREAD), 2.0);
-        // One day costs one coin. The three-day total parks three.
-        near(qty(&pops[0], GRAIN), 5.0);
+        // One day costs one coin. The three-day total parks three. The
+        // wood costs one coin.
+        near(qty(&pops[0], GRAIN), 4.0);
         near(saved(&pops[0], GRAIN), 3.0);
     }
 
     #[test]
-    fn an_input_is_truncated_to_the_plan() {
-        // 1.2 wood truncates to one unit. The leftover fraction is not rounded up.
+    fn an_input_is_rounded_up_to_a_whole_unit() {
+        // 1.2 wood rounds up to two units. The 0.8 left over stays in stock.
         let mut factuals = world(&[]);
         factuals.processes.insert(1, bake(vec![destroyed(WOOD, 1.2, false)]));
         let market = market();
@@ -11998,9 +12076,9 @@ mod buy_should {
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, WOOD, 5.0)];
         shop(&mut pops, &market, &factuals, &mut offers);
-        near(qty(&pops[0], WOOD), 1.0);
-        near(qty(&pops[0], GRAIN), 9.0);
-        near(offers[0].amount, 4.0);
+        near(qty(&pops[0], WOOD), 2.0);
+        near(qty(&pops[0], GRAIN), 8.0);
+        near(offers[0].amount, 3.0);
     }
 
     #[test]
@@ -12766,7 +12844,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::SentimentFlat(SentimentKind::Happiness, 0.2, true));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.happiness(), 0.2 / 1.2);
         near(pop.sentiment.contentment(), 1.0 / 1.2);
@@ -12787,7 +12865,7 @@ mod sentiments_should {
         });
         pop.stored_effects.push(PopEffect::Birthrate(0.01));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.24 / 1.48);
         near(pop.sentiment.fear(), 0.04 / 1.48);
@@ -12805,7 +12883,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::SentimentRelative(SentimentKind::Hope, 0.5, true));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.27 / 1.1);
         near(pop.sentiment.happiness(), 0.17 / 1.1);
@@ -12817,7 +12895,7 @@ mod sentiments_should {
         let mut pop = make_pop();
         pop.property.insert(1, PopPRow::new(10.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.10 / 1.10);
         near(pop.sentiment.contentment(), 1.0 / 1.10);
@@ -12833,7 +12911,7 @@ mod sentiments_should {
         market.currencies = vec![9];
         market.set_amv(1, 0.5);
 
-        pop.update_sentiments(Some(&market));
+        pop.update_sentiments(Some(&market), &[]);
 
         near(pop.sentiment.hope(), 0.05 / 1.05);
         near(pop.sentiment.contentment(), 1.0 / 1.05);
@@ -12848,7 +12926,7 @@ mod sentiments_should {
         pop.desires[0].push(met);
         pop.desires[0].push(unmet);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.02 / 1.04);
         near(pop.sentiment.fear(), 0.02 / 1.04);
@@ -12863,7 +12941,7 @@ mod sentiments_should {
         common.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[1].push(common);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 1.03 / 1.03);
         assert_eq!(pop.sentiment.anger(), 0.0);
@@ -12879,7 +12957,7 @@ mod sentiments_should {
             pop.desires[2].push(luxury);
         }
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.02 / 1.04);
         near(pop.sentiment.happiness(), 0.02 / 1.04);
@@ -12893,7 +12971,7 @@ mod sentiments_should {
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 1, amount: 1.5 });
         pop.stored_effects.push(PopEffect::Birthrate(0.01));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 1.03 / 1.03);
         assert_eq!(
@@ -12912,7 +12990,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sol_samples.len(), 1);
@@ -12928,7 +13006,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.25 / 1.50);
         near(pop.sentiment.happiness(), 0.25 / 1.50);
@@ -12945,7 +13023,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.25 / 1.50);
         near(pop.sentiment.fear(), 0.25 / 1.50);
@@ -12963,7 +13041,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.35 / 1.60);
         near(pop.sentiment.happiness(), 0.25 / 1.60);
@@ -12978,7 +13056,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.05 / 1.10);
         near(pop.sentiment.happiness(), 0.05 / 1.10);
@@ -12992,7 +13070,7 @@ mod sentiments_should {
         let mut pop = make_pop();
         pop.sol_samples.push_back(1.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sol_samples, VecDeque::from([1.0]));
@@ -13005,7 +13083,7 @@ mod sentiments_should {
         pop.property.insert(TIME, PopPRow::new(100.0));
         pop.property.insert(1, PopPRow::new(10.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.02 / 1.02);
         near(pop.sentiment.contentment(), 1.0 / 1.02);
@@ -13013,11 +13091,25 @@ mod sentiments_should {
     }
 
     #[test]
+    fn update_sentiments_leaves_an_untradeable_good_out_of_wealth() {
+        // Ten of good 1 is wealth. Ten of good 2, listed untradeable, is not.
+        let mut pop = make_pop();
+        pop.demographics.household.count = 5.0;
+        pop.property.insert(1, PopPRow::new(10.0));
+        pop.property.insert(2, PopPRow::new(1000.0));
+        pop.savings.insert(2, 1000.0);
+        near(pop.wealth_per_household(None, &[2]), 2.0);
+        near(pop.wealth_per_household(None, &[]), 2.0 + 400.0);
+        pop.update_sentiments(None, &[2]);
+        near(pop.sentiment.hope(), 0.02 / 1.02);
+    }
+
+    #[test]
     fn update_sentiments_moves_fear_from_negative_wealth() {
         let mut pop = make_pop();
         pop.savings.insert(1, -10.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.fear(), 0.10 / 1.10);
         near(pop.sentiment.contentment(), 1.0 / 1.10);
@@ -13031,7 +13123,7 @@ mod sentiments_should {
         pop.demographics.household.count = 0.0;
         pop.property.insert(1, PopPRow::new(10.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sentiment.hope(), 0.0);
@@ -13043,7 +13135,7 @@ mod sentiments_should {
         pop.desires[0].push(desire(1, vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)], 4.0));
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 0, amount: 0.5 });
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.02 / 1.04);
         near(pop.sentiment.fear(), 0.02 / 1.04);
@@ -13060,7 +13152,7 @@ mod sentiments_should {
         pop.desires[0].push(desire(1, vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)], 4.0));
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 0, amount: 1.5 });
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sentiment.anger(), 0.0);
@@ -13078,7 +13170,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::Satisfaction(0.5, false));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.06 / 1.12);
         near(pop.sentiment.fear(), 0.06 / 1.12);
@@ -13093,7 +13185,7 @@ mod sentiments_should {
         basic.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sentiment.hope(), 0.0);
@@ -13110,7 +13202,7 @@ mod sentiments_should {
         common.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[1].push(common);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 0.35 / 1.03);
         near(pop.sentiment.happiness(), 0.17 / 1.03);
@@ -13127,7 +13219,7 @@ mod sentiments_should {
         luxury.effect.push(DesireEffect::Satisfaction(0.5, true));
         pop.desires[2].push(luxury);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.hope(), 0.03 / 1.06);
         near(pop.sentiment.happiness(), 0.03 / 1.06);
@@ -13142,7 +13234,7 @@ mod sentiments_should {
         common.effect.push(DesireEffect::Satisfaction(0.5, false));
         pop.desires[1].push(common);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 0.32);
         near(pop.sentiment.happiness(), 0.17);
@@ -13157,7 +13249,7 @@ mod sentiments_should {
         pop.sentiment = Sentiment::even();
         pop.stored_effects.push(PopEffect::Satisfaction { tier: 1, amount: 1.5 });
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.contentment(), 0.35 / 1.03);
         near(pop.sentiment.happiness(), 0.17 / 1.03);
@@ -13177,7 +13269,7 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         assert_eq!(pop.sentiment.contentment(), 1.0);
         assert_eq!(pop.sol_samples, VecDeque::from([1.0, 1.0]));
@@ -13191,8 +13283,8 @@ mod sentiments_should {
         basic.satisfaction = 4.0;
         pop.desires[0].push(basic);
 
-        pop.update_sentiments(None);
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
+        pop.update_sentiments(None, &[]);
 
         let carried_hope = 0.25 / 1.50;
         let carried_contentment = 1.0 / 1.50;
@@ -13212,7 +13304,7 @@ mod sentiments_should {
         pop.sol_samples.push_back(1.0);
         pop.desires[0].push(desire(1, vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)], 4.0));
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.29 / 1.58);
         near(pop.sentiment.fear(), 0.29 / 1.58);
@@ -13228,8 +13320,8 @@ mod sentiments_should {
         let mut near_pop = make_pop();
         near_pop.sentiment = Sentiment::from_parts(0.0, 0.8, 0.2, 0.0, 0.0);
 
-        far.update_sentiments(None);
-        near_pop.update_sentiments(None);
+        far.update_sentiments(None, &[]);
+        near_pop.update_sentiments(None, &[]);
 
         near(far.sentiment.anger(), 0.68);
         near(far.sentiment.contentment(), 0.32);
@@ -13242,7 +13334,7 @@ mod sentiments_should {
         let mut pop = make_pop();
         pop.sentiment = Sentiment::from_parts(0.0, 0.0, 1.0, 0.0, 0.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.85);
         near(pop.sentiment.contentment(), 0.15);
@@ -13250,7 +13342,7 @@ mod sentiments_should {
         assert_eq!(pop.sentiment.happiness(), 0.0);
         assert_eq!(pop.sentiment.fear(), 0.0);
 
-        pop.update_sentiments(None);
+        pop.update_sentiments(None, &[]);
 
         near(pop.sentiment.anger(), 0.7225);
         near(pop.sentiment.contentment(), 0.2775);

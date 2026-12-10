@@ -364,6 +364,20 @@ pub const FIRM_GROWTH_SELL_SHARE: f64 = 0.9;
 /// Days of running costs at one more run a firm's purse must cover before it adds that run. 0 skips the check.
 pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
 
+/// Margin a line's run must clear before the margin push can fire: a run's output at market prices
+/// over its input cost, less 1. 2 is a run worth three times its inputs.
+pub const FIRM_MARGIN_PUSH_MARGIN: f64 = 2.0;
+
+/// Share of its target a line's margin push adds for each run's output of lasting unmet demand.
+pub const FIRM_MARGIN_PUSH_WEIGHT: f64 = 0.05;
+
+/// Most the margin push adds to a line's target in one review, as a share of that target. 0 turns the push off.
+///
+/// The push is off by default. In the 4,500-day fi_0 run, with the push at 0.15 on top of whole-unit supply,
+/// live firms fell from 30 at day 1000 to 2 at day 4500, and with the push off they held at 36 to 54. 0.15 is
+/// the value that run used, and it is a sensible one to set when trying the push.
+pub const FIRM_MARGIN_PUSH_MAX: f64 = 0.0;
+
 /// Multiplier a firm applies to its current target when Strategy sets Grow.
 /// Softened from 1.5 so a strong day does not jump the line far enough to
 /// overshoot and reverse the next window.
@@ -413,6 +427,13 @@ pub const FIRM_FOUND_SHARE: f64 = 0.1;
 /// household behind, and the actual split is the smaller of this and
 /// what [`crate::playstate::split_households`] would take.
 pub const FIRM_FOUND_OWNER_HOUSEHOLDS: f64 = 2.0;
+
+/// Whether a pop that holds a firm share may split in half to found a
+/// firm when no other founder is found. The default is on.
+pub const FIRM_OWNER_SPLIT_FOUND: bool = true;
+/// Days of its basic needs the new half of an owner split keeps out of the
+/// starting capital it pays in. The default is 3.
+pub const FIRM_OWNER_SPLIT_CUSHION_DAYS: f64 = 3.0;
 
 /// Days over which a new firm releases its starting capital to the excess
 /// dividend.
@@ -1074,7 +1095,7 @@ pub struct MarketConfig {
     /// Share of the core price move kept on a day a good had buyable supply
     /// posted and traded nothing. Must be from 0 to 1.
     ///
-    /// Buyable supply is a posted offer of at least one buy step. The move is
+    /// Buyable supply is a posted offer, which holds a whole buy step. The move is
     /// the day's whole core step, a rise or a fall, and it is scaled before
     /// the cost cap. At 1 nothing is damped and at 0 the price holds. A day
     /// with nothing buyable posted keeps the whole move. It applies to every
@@ -1452,9 +1473,8 @@ pub struct DealConfig {
     /// A buyer refused by a seller raises its bid, and the seller lowers its
     /// ask, by `min(step_max, gap + step)`, `gap` being the ask less the bid as
     /// a share of the market price, so one raise is enough to clear a
-    /// small gap with a step to spare. A buyer that found no seller, or only
-    /// offers under one buy step, raises its bid by `step_max` while its purse
-    /// can pay the bid. A seller that lost a sale without a refusal, a
+    /// small gap with a step to spare. A buyer that found no seller raises its
+    /// bid by `step_max` while its purse can pay the bid. A seller that lost a sale without a refusal, a
     /// sold-out seller and a buyer with no purse move one `step`. The default
     /// is [`DEAL_STEP_MAX`].
     pub step_max: f64,
@@ -1735,6 +1755,26 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_GROWTH_RUNWAY_DAYS`].
     pub growth_runway_days: f64,
+    /// Margin a firm's first line must clear for the margin push: one run's
+    /// output at market prices over its input cost, less 1. Must be `>= 0`.
+    ///
+    /// 2 is a run worth three times its inputs. [`crate::game::firm::Firm::margin_push`]
+    /// reads it. The default is [`FIRM_MARGIN_PUSH_MARGIN`].
+    pub margin_push_margin: f64,
+    /// Share of its target the margin push adds per run's output of lasting
+    /// unmet demand, see [`crate::game::firm::Firm::margin_push`]. Must be
+    /// `>= 0`. 0 turns the push off.
+    ///
+    /// The default is [`FIRM_MARGIN_PUSH_WEIGHT`].
+    pub margin_push_weight: f64,
+    /// Most the margin push adds to a first line's target in one review, as
+    /// a share of that target. Must be `>= 0`. 0 turns the push off.
+    ///
+    /// The push lets a line with a big margin and lasting unmet demand grow
+    /// even when its own sales trail its output. The default is
+    /// [`FIRM_MARGIN_PUSH_MAX`], 0: the push is off. It was switched off by
+    /// default after the fi_0 run, where 0.15 left 2 live firms at day 4500.
+    pub margin_push_max: f64,
     /// Coin a pop puts into a firm it founds. Must be `>= 0`.
     ///
     /// [`crate::playstate::PlayState::advance_turn`] founds firms. The
@@ -1811,6 +1851,17 @@ pub struct FirmConfig {
     /// [`crate::playstate::split_households`] would take from
     /// [`Self::found_share`]. The default is [`FIRM_FOUND_OWNER_HOUSEHOLDS`].
     pub found_owner_households: f64,
+    /// Whether a pop that holds a firm share may split in half so the new
+    /// half founds a firm, on a day no other founder is found. See
+    /// [`crate::playstate::PlayState::found_by_owner_split`].
+    ///
+    /// The default is [`FIRM_OWNER_SPLIT_FOUND`].
+    pub owner_split_found: bool,
+    /// Days of its basic needs the new half of an owner split keeps; the
+    /// rest of the coin it took goes in as starting capital. At least 0.
+    ///
+    /// The default is [`FIRM_OWNER_SPLIT_CUSHION_DAYS`].
+    pub owner_split_cushion_days: f64,
     /// Days over which a new firm releases its starting capital to the
     /// coin the excess dividend pays from. It holds all of it on its first
     /// day and an even share less each day after, so none is held once the
@@ -1961,11 +2012,14 @@ impl Default for FirmConfig {
     /// [`FIRM_UNSOLD_STOCK_DAYS`] is 1,
     /// [`FIRM_WAGE_RESERVE_DAYS`] is 1, [`FIRM_GROWTH_WINDOW_DAYS`] is 7,
     /// [`FIRM_GROWTH_SELL_SHARE`] is 0.9, [`FIRM_GROWTH_RUNWAY_DAYS`] is 10,
+    /// [`FIRM_MARGIN_PUSH_MARGIN`] is 2, [`FIRM_MARGIN_PUSH_WEIGHT`] is 0.05,
+    /// [`FIRM_MARGIN_PUSH_MAX`] is 0 (off),
     /// [`FIRM_FOUND_CAPITAL`] is 500,
     /// [`FIRM_FOUND_SHORT_DAYS`] is 10, [`FIRM_FOUND_SERVED_SHORT_DAYS`] is
     /// 30, [`FIRM_FOUND_VIABLE_DAYS`] is 5, [`FIRM_FOUND_MIN_MARGIN`] is 0,
     /// [`FIRM_FOUND_COOLDOWN_DAYS`] is 30, [`FIRM_FOUND_SHARE`] is 0.1,
-    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
+    /// [`FIRM_FOUND_OWNER_HOUSEHOLDS`] is 2, [`FIRM_OWNER_SPLIT_FOUND`] is on,
+    /// [`FIRM_OWNER_SPLIT_CUSHION_DAYS`] is 3, [`FIRM_FOUND_HOLD_DAYS`] is 30, [`FIRM_OWNER_GRACE_DAYS`] is 30, [`FIRM_RENT_OFFER_SHARE`] is 1,
     /// [`FIRM_ADD_LINE_CHANCE`] is 0.10, [`FIRM_ADD_LINE_FACTOR`] is 0.5,
     /// [`FIRM_RELATED_INPUT_WEIGHT`] is 6, [`FIRM_RELATED_OUTPUT_WEIGHT`] is
     /// 6, [`FIRM_RELATED_TAG_WEIGHT`] is 2, [`FIRM_RELATED_SHARED_WEIGHT`] is
@@ -1995,6 +2049,9 @@ impl Default for FirmConfig {
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             growth_window_days: FIRM_GROWTH_WINDOW_DAYS,
             growth_sell_share: FIRM_GROWTH_SELL_SHARE,
+            margin_push_margin: FIRM_MARGIN_PUSH_MARGIN,
+            margin_push_weight: FIRM_MARGIN_PUSH_WEIGHT,
+            margin_push_max: FIRM_MARGIN_PUSH_MAX,
             growth_runway_days: FIRM_GROWTH_RUNWAY_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             found_short_days: FIRM_FOUND_SHORT_DAYS,
@@ -2007,6 +2064,8 @@ impl Default for FirmConfig {
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_share: FIRM_FOUND_SHARE,
             found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
+            owner_split_found: FIRM_OWNER_SPLIT_FOUND,
+            owner_split_cushion_days: FIRM_OWNER_SPLIT_CUSHION_DAYS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
             owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
@@ -2056,7 +2115,9 @@ impl FirmConfig {
     /// `line_demand_share`, `security_weight` or `line_chase_sales` is not
     /// finite or below 0, or when `line_chase_share` is outside 0 to 1,
     /// when `last_supplier_burn_share` is outside 0 to 1, or when
-    /// `below_cost_offer_days` is not finite or below 0.
+    /// `below_cost_offer_days` is not finite or below 0, or when
+    /// `margin_push_margin`, `margin_push_weight` or `margin_push_max` is not
+    /// finite or below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
@@ -2080,6 +2141,9 @@ impl FirmConfig {
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.growth_window_days", self.growth_window_days, 1.0);
         unit_share(problems, "firm.growth_sell_share", self.growth_sell_share);
+        at_least(problems, "firm.margin_push_margin", self.margin_push_margin, 0.0);
+        at_least(problems, "firm.margin_push_weight", self.margin_push_weight, 0.0);
+        at_least(problems, "firm.margin_push_max", self.margin_push_max, 0.0);
         at_least(problems, "firm.growth_runway_days", self.growth_runway_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
@@ -2093,6 +2157,7 @@ impl FirmConfig {
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
         at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
+        at_least(problems, "firm.owner_split_cushion_days", self.owner_split_cushion_days, 0.0);
         unit_share(problems, "firm.add_line_chance", self.add_line_chance);
         unit_share(problems, "firm.add_line_factor", self.add_line_factor);
         at_least(problems, "firm.related_input_weight", self.related_input_weight, 0.0);
@@ -2402,6 +2467,9 @@ mod config_should {
             ("firm.growth_window_days", |cfg| cfg.firm.growth_window_days = 0.5),
             ("firm.growth_sell_share", |cfg| cfg.firm.growth_sell_share = 1.5),
             ("firm.growth_runway_days", |cfg| cfg.firm.growth_runway_days = -1.0),
+            ("firm.margin_push_margin", |cfg| cfg.firm.margin_push_margin = -1.0),
+            ("firm.margin_push_weight", |cfg| cfg.firm.margin_push_weight = -0.1),
+            ("firm.margin_push_max", |cfg| cfg.firm.margin_push_max = -0.1),
         ] {
             let mut cfg = GameConfig::default();
             change(&mut cfg);
