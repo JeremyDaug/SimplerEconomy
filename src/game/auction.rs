@@ -116,27 +116,30 @@ fn collect_bids(
     good: usize,
 ) -> Vec<AuctionBid> {
     let price = market.price(good).max(factuals.config.market.price_tick);
-    // Stub: every pop and firm bids one unit at 1.1x the current price if they
-    // have coin. Real long-term valuation (capitalized rent or dividend stream)
-    // replaces this. Coin check is a placeholder; purse access is part of the
-    // transfer TODO.
+    let principal = market.principal();
     let mut bids = Vec::new();
+    // Only actors who can pay. Valuation still 1.1× market; capitalized stream later.
     for pop in pops {
-        // TODO: replace with real purse check once transfer is wired.
-        bids.push(AuctionBid {
-            actor: Actor::Pop(pop.id),
-            good,
-            amount: 1.0,
-            price: price * 1.1,
-        });
+        let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= price * 1.1).unwrap_or(false);
+        if can_pay {
+            bids.push(AuctionBid {
+                actor: Actor::Pop(pop.id),
+                good,
+                amount: 1.0,
+                price: price * 1.1,
+            });
+        }
     }
     for firm in firms {
-        bids.push(AuctionBid {
-            actor: Actor::Firm(firm.id),
-            good,
-            amount: 1.0,
-            price: price * 1.1,
-        });
+        let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= price * 1.1).unwrap_or(false);
+        if can_pay {
+            bids.push(AuctionBid {
+                actor: Actor::Firm(firm.id),
+                good,
+                amount: 1.0,
+                price: price * 1.1,
+            });
+        }
     }
     bids
 }
@@ -229,26 +232,22 @@ fn clear(
         let ask = &mut asks[pick];
         // Trade one unit at the bid.
         let price = bid.price;
-        // TODO: actual stock and coin transfer (property map on Pop, purse on
-        // Firm, principal currency movement). First pass only records the
-        // intended trade and the price observation so we can watch the AMV move.
-        traded_value += price;
-        traded_units += 1.0;
-        ask.amount -= 1.0;
-
-        if let Ok(mut events) = market.events.lock() {
-            events.push(SimEvent::Trade {
-                buyer: actor_id(bid.actor),
-                buyer_firm: matches!(bid.actor, Actor::Firm(_)),
-                seller: actor_id(ask.actor),
-                seller_firm: matches!(ask.actor, Actor::Firm(_)),
-                good,
-                money: price,
-            });
+        if transfer(pops, firms, market.principal(), bid.actor, ask.actor, good, price) {
+            traded_value += price;
+            traded_units += 1.0;
+            ask.amount -= 1.0;
+            if let Ok(mut events) = market.events.lock() {
+                events.push(SimEvent::Trade {
+                    buyer: actor_id(bid.actor),
+                    buyer_firm: matches!(bid.actor, Actor::Firm(_)),
+                    seller: actor_id(ask.actor),
+                    seller_firm: matches!(ask.actor, Actor::Firm(_)),
+                    good,
+                    money: price,
+                });
+            }
         }
     }
-
-    let _ = (pops, firms); // transfer still TODO
 
     if traded_units > 0.0 {
         let eff = traded_value / traded_units;
@@ -283,4 +282,58 @@ fn actor_id(actor: Actor) -> usize {
     match actor {
         Actor::Pop(id) | Actor::Firm(id) | Actor::Institution(id) | Actor::Nation(id) => id,
     }
+}
+
+fn transfer(
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    principal: Option<usize>,
+    buyer: Actor,
+    seller: Actor,
+    good: usize,
+    price: f64,
+) -> bool {
+    let Some(principal) = principal else { return false; };
+    let take = |actor: Actor, pops: &mut [Pop], firms: &mut [Firm], g: usize, amt: f64| -> bool {
+        match actor {
+            Actor::Pop(id) => pops.iter_mut().find(|p| p.id == id).is_some_and(|pop| {
+                if pop.holding(g) + 1e-9 < amt { return false; }
+                if let Some(row) = pop.property.get_mut(&g) {
+                    row.quantity = (row.quantity - amt).max(0.0);
+                }
+                true
+            }),
+            Actor::Firm(id) => firms.iter_mut().find(|f| f.id == id).is_some_and(|firm| {
+                if firm.holding(g) + 1e-9 < amt { return false; }
+                if let Some(row) = firm.property.get_mut(&g) {
+                    row.quantity = (row.quantity - amt).max(0.0);
+                }
+                true
+            }),
+            _ => false,
+        }
+    };
+    let give = |actor: Actor, pops: &mut [Pop], firms: &mut [Firm], g: usize, amt: f64| {
+        match actor {
+            Actor::Pop(id) => {
+                if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                    pop.property.entry(g).or_default().quantity += amt;
+                }
+            }
+            Actor::Firm(id) => {
+                if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
+                    firm.property.entry(g).or_default().quantity += amt;
+                }
+            }
+            _ => {}
+        }
+    };
+    if !take(seller, pops, firms, good, 1.0) { return false; }
+    if !take(buyer, pops, firms, principal, price) {
+        give(seller, pops, firms, good, 1.0);
+        return false;
+    }
+    give(buyer, pops, firms, good, 1.0);
+    give(seller, pops, firms, principal, price);
+    true
 }
