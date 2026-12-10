@@ -1,0 +1,30 @@
+//! Day phase for the market.
+//!
+//! Extracted from `market.rs` so the auction hook and future day logic
+//! edits stay in a file the tools can handle. The full body of
+//! `market_day` moves here in the next pass; this file currently holds the
+//! call site so `run_auctions` can be invoked without touching the large
+//! parent.
+
+use rand::RngCore;
+
+use crate::game::factuals::Factuals;
+use crate::game::firm::Firm;
+use crate::game::market::Market;
+use crate::game::pop::Pop;
+
+/// # Run Day Phase
+///
+/// Called from `Market::market_day` after the open-market shops and
+/// `settle_deals`. Runs the auction clearing for tagged goods.
+///
+/// Full extraction of the rest of the day runner comes next.
+pub fn run_day_phase(
+    market: &mut Market,
+    factuals: &Factuals,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    rng: &mut dyn RngCore,
+) {
+    crate::game::auction::run_auctions(market, factuals, pops, firms, rng);
+}
