@@ -2,7 +2,7 @@
 mod growth_should {
     use std::collections::HashMap;
 
-    use super::{Market, PopExit};
+    use crate::game::market::{Market, PopExit};
     use crate::game::household::Household;
     use crate::game::pop::Pop;
 
@@ -67,7 +67,7 @@ mod orders_should {
     use rand::rngs::StdRng;
     use rand::SeedableRng;
 
-    use super::{Market, MarketGood};
+    use crate::game::market::{Market, MarketGood};
     use crate::game::demographic_source::DemographicSource;
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
     use crate::game::factuals::Factuals;
@@ -637,7 +637,7 @@ mod orders_should {
 mod record_keeping_should {
     use std::collections::HashMap;
 
-    use super::Market;
+    use crate::game::market::Market;
     use crate::game::factuals::Factuals;
     use crate::game::firm::{Firm, FirmPRow};
     use crate::game::pop::Pop;
@@ -657,7 +657,7 @@ mod record_keeping_should {
         market.firms.insert(3);
         market.goods.insert(
             1,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 salability: 0.25,
                 availability: 0.0,
                 offered: 6.0,
@@ -668,13 +668,13 @@ mod record_keeping_should {
                 volume: 2.0,
                 decayed: 99.0,
                 paid: 0.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
-        market.goods.insert(9, super::MarketGood {
+        market.goods.insert(9, crate::game::market::MarketGood {
             production: 3.0,
             stock: 2.0,
-            ..super::MarketGood::new()
+            ..crate::game::market::MarketGood::new()
         });
 
 
@@ -739,7 +739,7 @@ mod record_keeping_should {
 
 #[cfg(test)]
 mod move_prices_should {
-    use super::Market;
+    use crate::game::market::Market;
     use crate::game::factuals::Factuals;
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
 
@@ -786,7 +786,7 @@ mod move_prices_should {
         market.set_amv(5, 1.0);
         market.goods.insert(
             5,
-            super::MarketGood { sought: 100.0, offered: 101.0, volume: 100.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 100.0, offered: 101.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
         );
         market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 0.999);
@@ -795,7 +795,7 @@ mod move_prices_should {
         market.set_amv(5, 1.0);
         market.goods.insert(
             5,
-            super::MarketGood { sought: 101.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 101.0, offered: 100.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
         );
         market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 1.001);
@@ -804,7 +804,7 @@ mod move_prices_should {
         market.set_amv(5, 1.0);
         market.goods.insert(
             5,
-            super::MarketGood { sought: 100.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 100.0, offered: 100.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
         );
         market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 1.0);
@@ -824,7 +824,7 @@ mod move_prices_should {
         let short = |buyable: bool| {
             let mut market = Market::new(1);
             market.set_amv(5, 1.0);
-            let mut row = super::MarketGood { sought: 10.0, offered: 5.0, ..super::MarketGood::new() };
+            let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
             row.deal.buyable = buyable;
             market.goods.insert(5, row);
             market
@@ -856,7 +856,7 @@ mod move_prices_should {
         let unsold = |buyable: bool, volume: f64| {
             let mut market = Market::new(1);
             market.set_amv(5, 1.0);
-            let mut row = super::MarketGood { sought: 0.0, offered: 100.0, volume, ..super::MarketGood::new() };
+            let mut row = crate::game::market::MarketGood { sought: 0.0, offered: 100.0, volume, ..crate::game::market::MarketGood::new() };
             row.deal.buyable = buyable;
             market.goods.insert(5, row);
             market
@@ -876,7 +876,7 @@ mod move_prices_should {
         // A good that did not move was not damped.
         let mut still = Market::new(1);
         still.set_amv(5, 1.0);
-        let mut row = super::MarketGood { sought: 5.0, offered: 5.0, ..super::MarketGood::new() };
+        let mut row = crate::game::market::MarketGood { sought: 5.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
         row.deal.buyable = true;
         still.goods.insert(5, row);
         still.move_prices(&dealing());
@@ -888,7 +888,7 @@ mod move_prices_should {
     fn leave_the_move_whole_with_the_deal_layer_off() {
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        let mut row = super::MarketGood { sought: 10.0, offered: 5.0, ..super::MarketGood::new() };
+        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
         row.deal.buyable = true;
         market.goods.insert(5, row);
         market.move_prices(&flat());
@@ -918,7 +918,7 @@ mod move_prices_should {
         // the pull is 0.4 of the 20% gap: 1.08.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        let mut row = super::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
         row.deal.traded_value = 12.0;
         market.goods.insert(5, row);
         market.move_prices(&dealing());
@@ -929,7 +929,7 @@ mod move_prices_should {
         // A wide gap is capped at a tenth of the price.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        let mut row = super::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
         row.deal.traded_value = 30.0;
         market.goods.insert(5, row);
         market.move_prices(&dealing());
@@ -943,7 +943,7 @@ mod move_prices_should {
         // stands in for it: 1.05, a pull of 0.4 of the 5%, which is 1.02.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        let mut row = super::MarketGood::new();
+        let mut row = crate::game::market::MarketGood::new();
         row.deal.stand_in_bid = Some(1.1);
         market.goods.insert(5, row);
         market.move_prices(&dealing());
@@ -953,7 +953,7 @@ mod move_prices_should {
         // The lowest standing ask, 0.80 of two, makes it 0.95: the price falls.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        let mut row = super::MarketGood::new();
+        let mut row = crate::game::market::MarketGood::new();
         row.deal.stand_in_bid = Some(1.1);
         market.goods.insert(5, row);
         market.deal_asks.insert((crate::game::actor::Actor::Pop(1), 5), 0.8);
@@ -963,7 +963,7 @@ mod move_prices_should {
         // With no stand-in the pull is 0.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        market.goods.insert(5, super::MarketGood::new());
+        market.goods.insert(5, crate::game::market::MarketGood::new());
         market.move_prices(&dealing());
         near(market.stored_amv(5).unwrap(), 1.0);
         assert_eq!(market.deal_stats.stand_in_goods, 0);
@@ -977,7 +977,7 @@ mod move_prices_should {
         let short = || {
             let mut market = Market::new(1);
             market.set_amv(5, 1.0);
-            let mut row = super::MarketGood { sought: 10.0, offered: 5.0, ..super::MarketGood::new() };
+            let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
             row.deal.stand_in_bid = Some(1.5);
             market.goods.insert(5, row);
             market
@@ -995,13 +995,13 @@ mod move_prices_should {
         // A day that traded still stacks the pull on the core.
         let mut traded = Market::new(1);
         traded.set_amv(5, 1.0);
-        let mut row = super::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        let mut row = crate::game::market::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
         row.deal.traded_value = 12.0;
         traded.goods.insert(5, row);
         traded.move_prices(&dealing());
         let mut plain = Market::new(1);
         plain.set_amv(5, 1.0);
-        plain.goods.insert(5, super::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() });
+        plain.goods.insert(5, crate::game::market::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() });
         plain.move_prices(&flat());
         near(traded.stored_amv(5).unwrap(), plain.stored_amv(5).unwrap() + 0.08);
     }
@@ -1010,7 +1010,7 @@ mod move_prices_should {
     fn not_pull_with_deals_off() {
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        let mut row = super::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..super::MarketGood::new() };
+        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
         row.deal.traded_value = 12.0;
         market.goods.insert(5, row);
         market.move_prices(&flat());
@@ -1020,25 +1020,25 @@ mod move_prices_should {
     #[test]
     fn a_good_that_did_not_trade_moves_at_full_speed() {
         // Nothing traded, or no weight on trade: the whole step.
-        near(super::stability(8.0, 4.0, 0.0, 1.0), 1.0);
-        near(super::stability(0.0, 5.0, 0.0, 1.0), 1.0);
-        near(super::stability(0.0, 0.0, 0.0, 1.0), 1.0);
-        near(super::stability(100.0, 120.0, 100.0, 0.0), 1.0);
+        near(crate::game::market::stability(8.0, 4.0, 0.0, 1.0), 1.0);
+        near(crate::game::market::stability(0.0, 5.0, 0.0, 1.0), 1.0);
+        near(crate::game::market::stability(0.0, 0.0, 0.0, 1.0), 1.0);
+        near(crate::game::market::stability(100.0, 120.0, 100.0, 0.0), 1.0);
         // Left over beyond the weighted trade is capped at the whole step.
-        near(super::stability(100.0, 300.0, 10.0, 1.0), 1.0);
+        near(crate::game::market::stability(100.0, 300.0, 10.0, 1.0), 1.0);
     }
 
     #[test]
     fn weigh_what_is_left_over_against_what_traded() {
         // 100 sought, 120 offered, 100 traded: 20 unsold, none unmet, so
         // 20 / (1 * 100) = 0.2.
-        near(super::stability(100.0, 120.0, 100.0, 1.0), 0.2);
+        near(crate::game::market::stability(100.0, 120.0, 100.0, 1.0), 0.2);
         // 100 sought, 80 offered, 80 traded: 20 unmet over 80.
-        near(super::stability(100.0, 80.0, 80.0, 1.0), 0.25);
+        near(crate::game::market::stability(100.0, 80.0, 80.0, 1.0), 0.25);
         // Both sides add: 30 unmet and 10 unsold over 70.
-        near(super::stability(100.0, 80.0, 70.0, 1.0), 40.0 / 70.0);
+        near(crate::game::market::stability(100.0, 80.0, 70.0, 1.0), 40.0 / 70.0);
         // A weight of 2 halves it.
-        near(super::stability(100.0, 120.0, 100.0, 2.0), 0.1);
+        near(crate::game::market::stability(100.0, 120.0, 100.0, 2.0), 0.1);
     }
 
     #[test]
@@ -1049,7 +1049,7 @@ mod move_prices_should {
         market.set_amv(5, 1.0);
         market.goods.insert(
             5,
-            super::MarketGood { sought: 100.0, offered: 120.0, volume: 100.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 100.0, offered: 120.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
         );
         market.move_prices(&cent_tick());
         let fell: f64 = 1.0 - 0.10 * (20.0 / 120.0) * 0.2;
@@ -1060,7 +1060,7 @@ mod move_prices_should {
         market.set_amv(5, 1.0);
         market.goods.insert(
             5,
-            super::MarketGood { sought: 120.0, offered: 100.0, volume: 100.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 120.0, offered: 100.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
         );
         market.move_prices(&cent_tick());
         let rose: f64 = 1.0 + 0.10 * (20.0 / 120.0) * 0.2;
@@ -1071,26 +1071,26 @@ mod move_prices_should {
     #[test]
     fn keep_every_price_on_the_tick_grid_and_never_below_one_tick() {
         // Rounding is up for a rise and down for a fall.
-        near(super::on_tick(1.0, 1.0004, 0.001), 1.001);
-        near(super::on_tick(1.0, 0.9996, 0.001), 0.999);
+        near(crate::game::market::on_tick(1.0, 1.0004, 0.001), 1.001);
+        near(crate::game::market::on_tick(1.0, 0.9996, 0.001), 0.999);
         // On the grid already it stays, up or down.
-        near(super::on_tick(1.0, 1.002, 0.001), 1.002);
-        near(super::on_tick(1.0, 0.998, 0.001), 0.998);
+        near(crate::game::market::on_tick(1.0, 1.002, 0.001), 1.002);
+        near(crate::game::market::on_tick(1.0, 0.998, 0.001), 0.998);
         // A price that did not move goes to the nearest multiple.
-        near(super::on_tick(1.00049, 1.00049, 0.001), 1.0);
-        near(super::on_tick(1.00051, 1.00051, 0.001), 1.001);
+        near(crate::game::market::on_tick(1.00049, 1.00049, 0.001), 1.0);
+        near(crate::game::market::on_tick(1.00051, 1.00051, 0.001), 1.001);
         // Never under one tick, even for a fall or a tiny start.
-        near(super::on_tick(0.0011, 0.0002, 0.001), 0.001);
-        near(super::on_tick(0.0001, 0.0001, 0.001), 0.001);
+        near(crate::game::market::on_tick(0.0011, 0.0002, 0.001), 0.001);
+        near(crate::game::market::on_tick(0.0001, 0.0001, 0.001), 0.001);
         // No tick leaves the price alone.
-        near(super::on_tick(1.0, 1.0004, 0.0), 1.0004);
+        near(crate::game::market::on_tick(1.0, 1.0004, 0.0), 1.0004);
         // A good that has not been priced opens on the grid, and a small
         // step off a low price is a whole tick, half of 0.002.
         let mut market = Market::new(1);
         market.set_amv(5, 0.002);
         market.goods.insert(
             5,
-            super::MarketGood { sought: 10.0, offered: 20.0, volume: 10.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 10.0, offered: 20.0, volume: 10.0, ..crate::game::market::MarketGood::new() },
         );
         market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 0.001);
@@ -1102,12 +1102,12 @@ mod move_prices_should {
         market.set_amv(5, 0.5);
         market.goods.insert(
             5,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 stock: 3.0,
                 sought: 8.0,
                 offered: 4.0,
                 volume: 1.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         market.move_prices(&flat());
@@ -1123,11 +1123,11 @@ mod move_prices_should {
         let mut fresh = Market::new(2);
         fresh.goods.insert(
             6,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 8.0,
                 offered: 4.0,
                 volume: 1.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         fresh.move_prices(&flat());
@@ -1143,11 +1143,11 @@ mod move_prices_should {
         market.set_amv(5, 0.5);
         market.goods.insert(
             5,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 10.0,
                 offered: 9.0,
                 volume: 1.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         let mut factuals = flat();
@@ -1163,8 +1163,8 @@ mod move_prices_should {
         // cost counts good 6 at one unit of time: 4 units of 6 per 1 of 8,
         // and it opens at 4.4 whatever good 6 was bid.
         let mut market = Market::new(1);
-        market.goods.insert(6, super::MarketGood { sought: 1.0, ..super::MarketGood::new() });
-        market.goods.insert(8, super::MarketGood { sought: 5.0, offered: 1.0, ..super::MarketGood::new() });
+        market.goods.insert(6, crate::game::market::MarketGood { sought: 1.0, ..crate::game::market::MarketGood::new() });
+        market.goods.insert(8, crate::game::market::MarketGood { sought: 5.0, offered: 1.0, ..crate::game::market::MarketGood::new() });
         let mut factuals = flat();
         factuals.goods.insert(
             6,
@@ -1205,7 +1205,7 @@ mod move_prices_should {
         // after moves it a thirtieth of the way toward the new value.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
-        market.goods.insert(5, super::MarketGood { offered: 6.0, ..super::MarketGood::new() });
+        market.goods.insert(5, crate::game::market::MarketGood { offered: 6.0, ..crate::game::market::MarketGood::new() });
         let factuals = flat();
         market.move_prices(&factuals);
         let first = market.stored_amv(5).unwrap();
@@ -1223,15 +1223,15 @@ mod move_prices_should {
         market.set_amv(8, 1.0 / 3.0);
         market.goods.insert(
             2,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 5.0,
                 offered: 1.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
-        market.goods.insert(7, super::MarketGood::new());
-        market.goods.insert(8, super::MarketGood::new());
-        market.goods.insert(9, super::MarketGood::new());
+        market.goods.insert(7, crate::game::market::MarketGood::new());
+        market.goods.insert(8, crate::game::market::MarketGood::new());
+        market.goods.insert(9, crate::game::market::MarketGood::new());
         let mut factuals = flat();
         // 4 inputs at 0.5 is a unit cost of 2. The optional pile is not in the cost.
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
@@ -1267,7 +1267,7 @@ mod move_prices_should {
         for good in 2..=7 {
             market.set_amv(good, 1.0);
         }
-        let row = |sought, volume| super::MarketGood { sought, offered: 10.0, soft_offered: 6.0, volume, ..super::MarketGood::new() };
+        let row = |sought, volume| crate::game::market::MarketGood { sought, offered: 10.0, soft_offered: 6.0, volume, ..crate::game::market::MarketGood::new() };
         market.goods.insert(2, row(8.0, 8.0));
         market.goods.insert(3, row(6.0, 6.0));
         market.goods.insert(4, row(2.0, 2.0));
@@ -1288,7 +1288,7 @@ mod move_prices_should {
         // Offered 10, soft 6, hard 4. With soft_fall_share 0 the floor is
         // the hard units, so a sale of 6 holds. With the default share the
         // floor is 7 and the same sale falls against 7.
-        let row = || super::MarketGood { sought: 6.0, offered: 10.0, soft_offered: 6.0, volume: 6.0, ..super::MarketGood::new() };
+        let row = || crate::game::market::MarketGood { sought: 6.0, offered: 10.0, soft_offered: 6.0, volume: 6.0, ..crate::game::market::MarketGood::new() };
         let mut closed = Market::new(1);
         closed.set_amv(2, 1.0);
         closed.goods.insert(2, row());
@@ -1311,7 +1311,7 @@ mod move_prices_should {
         for good in 2..=6 {
             market.set_amv(good, 1.0);
         }
-        let row = |sought, offered| super::MarketGood { sought, offered, volume: 1.0, ..super::MarketGood::new() };
+        let row = |sought, offered| crate::game::market::MarketGood { sought, offered, volume: 1.0, ..crate::game::market::MarketGood::new() };
         market.goods.insert(2, row(10.0, 9.0));
         market.goods.insert(3, row(10.0, 8.0));
         market.goods.insert(4, row(10.0, 5.0));
@@ -1337,11 +1337,11 @@ mod move_prices_should {
         market.set_amv(4, 2.19);
         market.set_amv(6, 3.0);
         market.set_amv(8, 1.0);
-        let short = super::MarketGood { sought: 5.0, offered: 0.0, ..super::MarketGood::new() };
+        let short = crate::game::market::MarketGood { sought: 5.0, offered: 0.0, ..crate::game::market::MarketGood::new() };
         market.goods.insert(2, short.clone());
         market.goods.insert(4, short.clone());
         market.goods.insert(6, short);
-        market.goods.insert(8, super::MarketGood::new());
+        market.goods.insert(8, crate::game::market::MarketGood::new());
         let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.0;
         for (id, good) in [(1, 2), (2, 4), (3, 6)] {
@@ -1365,7 +1365,7 @@ mod move_prices_should {
         for good in [2, 3, 4, 5] {
             market.set_amv(good, 1.0);
         }
-        let row = |sought, offered| super::MarketGood { sought, offered, ..super::MarketGood::new() };
+        let row = |sought, offered| crate::game::market::MarketGood { sought, offered, ..crate::game::market::MarketGood::new() };
         market.goods.insert(2, row(0.0, 8.0));
         market.goods.insert(3, row(2.0, 8.0));
         market.goods.insert(4, row(8.0, 2.0));
@@ -1390,10 +1390,10 @@ mod move_prices_should {
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
         market.set_amv(4, 2.99);
-        market.goods.insert(2, super::MarketGood { sought: 5.0, ..super::MarketGood::new() });
+        market.goods.insert(2, crate::game::market::MarketGood { sought: 5.0, ..crate::game::market::MarketGood::new() });
         market.goods.insert(
             4,
-            super::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..crate::game::market::MarketGood::new() },
         );
         let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.0;
@@ -1417,14 +1417,14 @@ mod move_prices_should {
         market.set_amv(2, 2.29);
         market.set_amv(4, 2.0);
         market.set_amv(7, 2.0);
-        market.goods.insert(2, super::MarketGood { sought: 10.0, ..super::MarketGood::new() });
+        market.goods.insert(2, crate::game::market::MarketGood { sought: 10.0, ..crate::game::market::MarketGood::new() });
         market.goods.insert(
             4,
-            super::MarketGood { sought: 10.0, offered: 5.0, volume: 5.0, cap_lift: 1.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 10.0, offered: 5.0, volume: 5.0, cap_lift: 1.0, ..crate::game::market::MarketGood::new() },
         );
         market.goods.insert(
             7,
-            super::MarketGood { sought: 5.0, offered: 5.0, volume: 5.0, cap_lift: 0.3, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 5.0, offered: 5.0, volume: 5.0, cap_lift: 0.3, ..crate::game::market::MarketGood::new() },
         );
         let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.05;
@@ -1445,7 +1445,7 @@ mod move_prices_should {
     fn the_lift_stops_at_its_most() {
         let mut market = Market::new(1);
         market.set_amv(2, 1.0);
-        market.goods.insert(2, super::MarketGood { sought: 10.0, cap_lift: 0.99, ..super::MarketGood::new() });
+        market.goods.insert(2, crate::game::market::MarketGood { sought: 10.0, cap_lift: 0.99, ..crate::game::market::MarketGood::new() });
         let mut factuals = flat();
         factuals.config.market.cap_lift_max = 1.0;
         market.move_prices(&factuals);
@@ -1463,13 +1463,13 @@ mod move_prices_should {
         market.set_amv(4, 3.0);
         market.set_amv(6, 5.0);
         market.set_amv(7, 2.0);
-        let short = super::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..super::MarketGood::new() };
+        let short = crate::game::market::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..crate::game::market::MarketGood::new() };
         market.goods.insert(2, short.clone());
         market.goods.insert(4, short.clone());
         market.goods.insert(6, short);
         market.goods.insert(
             7,
-            super::MarketGood { sought: 1.0, offered: 10.0, volume: 1.0, ..super::MarketGood::new() },
+            crate::game::market::MarketGood { sought: 1.0, offered: 10.0, volume: 1.0, ..crate::game::market::MarketGood::new() },
         );
         let mut factuals = flat();
         factuals.config.market.cap_lift_step = 0.0;
@@ -1492,17 +1492,17 @@ mod move_prices_should {
         market.set_amv(2, 0.0001);
         market.set_amv(3, 0.001);
         market.set_amv(5, 0.0004);
-        market.goods.insert(2, super::MarketGood::new());
+        market.goods.insert(2, crate::game::market::MarketGood::new());
         market.goods.insert(
             3,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 0.0,
                 offered: 10.0,
                 volume: 1.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
-        market.goods.insert(5, super::MarketGood::new());
+        market.goods.insert(5, crate::game::market::MarketGood::new());
         let mut factuals = flat();
         // 0.0002 of an unpriced input makes one unit. With the margin that is 0.00022.
         factuals.processes.insert(1, method(1, vec![input(9, 0.0002, false)], 2, 1.0));
@@ -1522,38 +1522,38 @@ mod move_prices_should {
         market.set_amv(8, 10.0);
         market.goods.insert(
             2,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 3.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         market.goods.insert(
             6,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 offered: 2.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         market.goods.insert(
             7,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 1.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
-        market.goods.insert(4, super::MarketGood::new());
+        market.goods.insert(4, crate::game::market::MarketGood::new());
         market.goods.insert(
             0,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 5.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         market.goods.insert(
             8,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 4.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         let mut factuals = flat();
@@ -1615,7 +1615,7 @@ mod move_prices_should {
     #[test]
     fn weight_the_core_move_and_turn_it_off_at_zero() {
         let mut market = Market::new(1);
-        let row = super::MarketGood { sought: 8.0, offered: 4.0, volume: 1.0, ..super::MarketGood::new() };
+        let row = crate::game::market::MarketGood { sought: 8.0, offered: 4.0, volume: 1.0, ..crate::game::market::MarketGood::new() };
         market.set_amv(5, 1.0);
         market.goods.insert(5, row.clone());
         market.move_prices(&flat());
@@ -1633,7 +1633,7 @@ mod move_prices_should {
         market.move_prices(&off);
         near(market.price(5), 1.0);
         // The same on the way down.
-        market.goods.insert(5, super::MarketGood { sought: 2.0, offered: 8.0, volume: 1.0, ..super::MarketGood::new() });
+        market.goods.insert(5, crate::game::market::MarketGood { sought: 2.0, offered: 8.0, volume: 1.0, ..crate::game::market::MarketGood::new() });
         market.set_amv(5, 1.0);
         market.move_prices(&off);
         near(market.price(5), 1.0);
@@ -1646,11 +1646,11 @@ mod move_prices_should {
         market.set_amv(45, 1.0);
         market.goods.insert(
             45,
-            super::MarketGood {
+            crate::game::market::MarketGood {
                 sought: 8.0,
                 offered: 4.0,
                 volume: 1.0,
-                ..super::MarketGood::new()
+                ..crate::game::market::MarketGood::new()
             },
         );
         market.move_prices(&flat());
@@ -1663,7 +1663,7 @@ mod move_prices_should {
 mod settle_deals_should {
     use std::collections::HashMap;
 
-    use super::Market;
+    use crate::game::market::Market;
     use crate::game::actor::Actor;
     use crate::game::deal::{BuyerOutcome, DealDay};
     use crate::game::factuals::Factuals;
@@ -2070,7 +2070,7 @@ mod settle_deals_should {
 
 #[cfg(test)]
 mod ownership_should {
-    use super::{Market, OwnershipSubject};
+    use crate::game::market::{Market, OwnershipSubject};
     use crate::game::actor::Actor;
 
     fn near(actual: f64, expected: f64) {
@@ -2121,7 +2121,7 @@ mod ownership_should {
 mod pay_should {
     use std::collections::{HashMap, HashSet};
 
-    use super::{Market, OwnershipSubject};
+    use crate::game::market::{Market, OwnershipSubject};
     use crate::game::actor::Actor;
     use crate::game::demographic_source::DemographicSource;
     use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
@@ -2453,7 +2453,7 @@ mod pay_should {
         };
         let close = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 0.002, "{actual} != {expected}");
         close(paid(&market, &factuals, 0.0), 100.0);
-        market.goods.insert(GRAIN, super::MarketGood { recent_price: 4.0, ..super::MarketGood::new() });
+        market.goods.insert(GRAIN, crate::game::market::MarketGood { recent_price: 4.0, ..crate::game::market::MarketGood::new() });
         close(paid(&market, &factuals, 0.0), 0.0);
         close(paid(&market, &factuals, 50.0), 50.0);
     }
@@ -2462,12 +2462,12 @@ mod pay_should {
     fn budget_at_the_higher_of_the_price_and_its_recent_value() {
         let mut market = priced();
         near(market.reference_price(GRAIN), 1.0);
-        market.goods.insert(GRAIN, super::MarketGood { recent_price: 4.0, ..super::MarketGood::new() });
+        market.goods.insert(GRAIN, crate::game::market::MarketGood { recent_price: 4.0, ..crate::game::market::MarketGood::new() });
         near(market.reference_price(GRAIN), 4.0);
-        market.goods.insert(GRAIN, super::MarketGood { recent_price: 0.5, ..super::MarketGood::new() });
+        market.goods.insert(GRAIN, crate::game::market::MarketGood { recent_price: 0.5, ..crate::game::market::MarketGood::new() });
         near(market.reference_price(GRAIN), 1.0);
         // The principal currency is always worth 1.
-        market.goods.insert(COIN, super::MarketGood { recent_price: 9.0, ..super::MarketGood::new() });
+        market.goods.insert(COIN, crate::game::market::MarketGood { recent_price: 9.0, ..crate::game::market::MarketGood::new() });
         near(market.reference_price(COIN), 1.0);
     }
 
@@ -2805,7 +2805,7 @@ mod pay_should {
 
 #[cfg(test)]
 mod own_use_should {
-    use super::firm_profit;
+    use crate::game::market::firm_profit;
     use crate::game::actor::Actor;
     use crate::game::firm::lines_should::mill_and_bakery;
 

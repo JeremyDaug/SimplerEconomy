@@ -3,8 +3,10 @@
 //! Extracted so the main market file stays smaller. Methods live in a
 //! separate `impl Market`.
 
+use crate::game::config::MIN_PRICE;
 use crate::game::factuals::Factuals;
-use crate::game::market::Market;
+use crate::game::good::TIME;
+use crate::game::market::{opening_price, time_cost, Market};
 
 impl Market {
     pub fn stored_amv(&self, good: usize) -> Option<f64> {

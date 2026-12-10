@@ -207,7 +207,4 @@ impl Market {
         );
     }
 
-    /// # With Friction
-    ///
-    /// Sets the market friction factor. Must be `>= 0.0`.
 }

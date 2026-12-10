@@ -239,7 +239,6 @@ fn clear(
                 money: price,
             });
         }
-        let _ = (pops, firms); // silence until transfer is wired
     }
 
     if traded_units > 0.0 {

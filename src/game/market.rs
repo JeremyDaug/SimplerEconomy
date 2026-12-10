@@ -198,7 +198,6 @@ pub struct Market {
 ///
 /// `Firm` is the share of that firm. A holder is a pop. These rights are
 /// not bought or sold here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// Stored price and quantity for one good in a market.
 #[derive(Debug, Clone)]
 pub struct MarketGood {
@@ -1736,7 +1735,7 @@ fn tender_value(firm: &Firm, tender: &[(usize, f64)]) -> f64 {
 ///
 /// Sold value less input cost, rot, depreciation, and the owner wage, from
 /// [`Firm::budget`]. A loss is 0. Returns that profit.
-fn firm_profit(firm: &Firm) -> f64 {
+pub(crate) fn firm_profit(firm: &Firm) -> f64 {
     let budget = &firm.budget;
     (budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage)
         .max(0.0)
@@ -1814,7 +1813,7 @@ fn pay_tender(
 /// good. `margin` is `market.cost_margin`. A method opens at that cost times
 /// `1 + margin`, and not under [`MIN_PRICE`]. No method opens at `unit`, the
 /// value of one unit of time. Returns that price.
-fn opening_price(cost: Option<f64>, unit: f64, margin: f64) -> f64 {
+pub(crate) fn opening_price(cost: Option<f64>, unit: f64, margin: f64) -> f64 {
     match cost {
         Some(cost) => {
             debug_assert!(cost.is_finite() && cost > 0.0);
@@ -1836,7 +1835,7 @@ fn opening_price(cost: Option<f64>, unit: f64, margin: f64) -> f64 {
 /// goods already being costed, and one of those is worth 1, so a loop ends.
 /// A method with no cost is left out. Returns that cost, or `None` when no
 /// method charges for the good.
-fn time_cost(
+pub(crate) fn time_cost(
     market: &Market, factuals: &Factuals, good: usize, visiting: &mut Vec<usize>,
 ) -> Option<f64> {
     visiting.push(good);
@@ -1949,7 +1948,7 @@ fn capped_rise(morning: f64, next: f64, cost: Option<f64>, margin: f64) -> f64 {
 /// weight of 0, keeps the whole step. A good that cleared leaves little
 /// over, so its price barely moves, and thin trade never moves a price
 /// faster than the whole step. Returns that share.
-fn stability(sought: f64, offered: f64, traded: f64, weight: f64) -> f64 {
+pub(crate) fn stability(sought: f64, offered: f64, traded: f64, weight: f64) -> f64 {
     debug_assert!(sought.is_finite() && offered.is_finite() && traded.is_finite());
     let scale = weight * traded;
     if scale <= 0.0 {
@@ -1969,7 +1968,7 @@ fn stability(sought: f64, offered: f64, traded: f64, weight: f64) -> f64 {
 /// set to the nearest multiple, which leaves one already on the grid where
 /// it is. No result is under `tick`, and a `tick` of 0 or less leaves
 /// `next` as it is. Returns that price.
-fn on_tick(morning: f64, next: f64, tick: f64) -> f64 {
+pub(crate) fn on_tick(morning: f64, next: f64, tick: f64) -> f64 {
     if tick <= 0.0 || !next.is_finite() {
         return next;
     }
