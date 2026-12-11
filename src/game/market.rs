@@ -681,7 +681,7 @@ impl Market {
         // Write the offers, the bids, and the completed exchanges.
         self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
         for (good, vol) in auction_volume {
-            self.goods.entry(good).or_default().volume += vol;
+            self.goods.entry(good).or_default().volume = vol;
         }
         for (good, row) in self.goods.iter_mut() {
             row.soft_offered = soft_offered.get(good).copied().unwrap_or(0.0).min(row.offered);

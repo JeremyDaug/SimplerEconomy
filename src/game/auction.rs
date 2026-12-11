@@ -565,7 +565,7 @@ fn clear(
         // Rolling average of actual sales. Quiet days do not move the price.
         update_price(market, good, eff, 0.5);
         if let Some(row) = market.goods.get_mut(&good) {
-            row.volume += traded_units;
+            row.volume = traded_units;
         }
     }
 }
