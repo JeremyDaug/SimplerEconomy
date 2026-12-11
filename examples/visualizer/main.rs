@@ -1343,7 +1343,7 @@ impl Visualizer {
     /// left out. The subsistence wage is a series like any other.
     fn good_series(&self, value: impl Fn(&GoodDay) -> f64) -> Vec<Series> {
         let mut ids: Vec<usize> = self.history.keys().copied()
-            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id))
+            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id) && *id != simpler_economy::game::good::SHARE_BASE)
             .collect();
         ids.sort_unstable();
         ids.into_iter().filter_map(|id| {
@@ -2579,6 +2579,17 @@ impl Visualizer {
     /// The detail charts of the selected pop or firm.
     fn actor_detail_section(&mut self, ui: &mut egui::Ui) {
         let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+        if let Some((id, firm)) = self.selected_actor {
+            ui.horizontal(|ui| {
+                let label = if firm { format!("Firm {id}") } else { format!("Pop {id}") };
+                ui.label(label);
+                if ui.button("Details").on_hover_text("Open the full detail window for this actor.").clicked() {
+                    if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == id && *f == firm)) {
+                        self.popups.push(Popup::Actor(id, firm));
+                    }
+                }
+            });
+        }
         match self.selected_actor {
             Some((id, true)) if self.firm_history.contains_key(&id) => self.firm_detail_charts(ui, id, size),
             Some((id, false)) if self.pop_history.contains_key(&id) => self.pop_detail_charts(ui, id, size),
@@ -2641,7 +2652,7 @@ impl Visualizer {
         let query = self.goods_search.to_lowercase();
         let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
         for id in self.history.keys().copied() {
-            if self.hidden_goods.contains(&id) || self.tag_hidden(id) {
+            if self.hidden_goods.contains(&id) || self.tag_hidden(id) || id == simpler_economy::game::good::SHARE_BASE {
                 continue;
             }
             let name = good_name(&self.state, id);
