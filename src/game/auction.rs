@@ -615,14 +615,13 @@ fn clear(
         }
     }
 
+    // Always write volume, so a quiet day shows 0 instead of yesterday.
+    if let Some(row) = market.goods.get_mut(&good) {
+        row.volume = traded_units;
+    }
     if traded_units > 0.0 {
         let eff = traded_value / traded_units;
-// Rolling average of actual sales. Quiet days do not move the price.
         update_price(market, good, eff, 0.5);
-
-        if let Some(row) = market.goods.get_mut(&good) {
-            row.volume = traded_units;
-        }
     }
 }
 
