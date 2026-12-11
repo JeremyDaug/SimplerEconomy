@@ -1603,11 +1603,21 @@ impl Market {
             }
             let mut cost = 0.0;
             for input in &process.inputs {
-                if input.is_optional() || matches!(input.input_type, InputType::Factor | InputType::Capital) {
+                if input.is_optional() || matches!(input.input_type, InputType::Factor) {
                     continue;
                 }
                 debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-                cost += input.amount * self.price(input.good);
+                let price = self.price(input.good);
+                // Capital is not consumed. Charge its use decay, floored at
+                // 0.01, so even free capital repays over 100 days.
+                let charge = if matches!(input.input_type, InputType::Capital) {
+                    let good = factuals.get_good(input.good);
+                    let wear = good.map(|g| g.decay_rate + g.wear_rate).unwrap_or(0.0);
+                    price * wear.max(0.01)
+                } else {
+                    price
+                };
+                cost += input.amount * charge;
             }
             if cost <= 0.0 {
                 continue;
