@@ -566,13 +566,11 @@ fn clear(
 
     if traded_units > 0.0 {
         let eff = traded_value / traded_units;
-        update_price(market, good, eff, 1.0);
-        // Record volume so history and charts see the trades.
+        // Rolling average of actual sales. Quiet days do not move the price.
+        update_price(market, good, eff, 0.5);
         if let Some(row) = market.goods.get_mut(&good) {
             row.volume += traded_units;
         }
-    } else {
-        quiet_follow(market, good, &bids);
     }
 }
 

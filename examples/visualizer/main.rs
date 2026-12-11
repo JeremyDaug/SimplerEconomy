@@ -2692,50 +2692,55 @@ impl Visualizer {
                     ui.label(format!("revenue {:.1}", self.auction_revenue(id)));
                 });
                 // Owners
-                ui.label("Owners:");
-                egui::Grid::new(format!("owners_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
-                    ui.label("actor"); ui.label("held"); ui.end_row();
-                    for (pid, pop) in &self.state.actors.pops {
-                        let held = pop.holding(id);
-                        if held >= 1.0 {
-                            ui.label(format!("pop {pid}"));
-                            ui.label(format!("{held:.0}"));
-                            ui.end_row();
-                        }
-                    }
-                    for (fid, firm) in &self.state.actors.firms {
-                        let held = firm.holding(id);
-                        if held >= 1.0 {
-                            ui.label(format!("firm {fid}"));
-                            ui.label(format!("{held:.0}"));
-                            ui.end_row();
-                        }
-                    }
-                });
-                // Bids and asks as a table
-                ui.label("Bids and asks:");
-                egui::Grid::new(format!("ba_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
-                    ui.label("actor"); ui.label("bid"); ui.label("ask"); ui.end_row();
-                    for (pid, pop) in &self.state.actors.pops {
-                        if let Some(note) = pop.auction_notes.get(&id) {
-                            if note.bid > 0.0 || note.ask > 0.0 {
-                                ui.label(format!("pop {pid}"));
-                                ui.label(format!("{:.2}", note.bid));
-                                ui.label(format!("{:.2}", note.ask));
-                                ui.end_row();
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label("Owners:");
+                        egui::Grid::new(format!("owners_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
+                            ui.label("actor"); ui.label("held"); ui.end_row();
+                            for (pid, pop) in &self.state.actors.pops {
+                                let held = pop.holding(id);
+                                if held >= 1.0 {
+                                    ui.label(format!("pop {pid}"));
+                                    ui.label(format!("{held:.0}"));
+                                    ui.end_row();
+                                }
                             }
-                        }
-                    }
-                    for (fid, firm) in &self.state.actors.firms {
-                        if let Some(note) = firm.auction_notes.get(&id) {
-                            if note.bid > 0.0 || note.ask > 0.0 {
-                                ui.label(format!("firm {fid}"));
-                                ui.label(format!("{:.2}", note.bid));
-                                ui.label(format!("{:.2}", note.ask));
-                                ui.end_row();
+                            for (fid, firm) in &self.state.actors.firms {
+                                let held = firm.holding(id);
+                                if held >= 1.0 {
+                                    ui.label(format!("firm {fid}"));
+                                    ui.label(format!("{held:.0}"));
+                                    ui.end_row();
+                                }
                             }
-                        }
-                    }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.label("Bids and asks:");
+                        egui::Grid::new(format!("ba_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
+                            ui.label("actor"); ui.label("bid"); ui.label("ask"); ui.end_row();
+                            for (pid, pop) in &self.state.actors.pops {
+                                if let Some(note) = pop.auction_notes.get(&id) {
+                                    if note.bid > 0.0 || note.ask > 0.0 {
+                                        ui.label(format!("pop {pid}"));
+                                        ui.label(format!("{:.2}", note.bid));
+                                        ui.label(format!("{:.2}", note.ask));
+                                        ui.end_row();
+                                    }
+                                }
+                            }
+                            for (fid, firm) in &self.state.actors.firms {
+                                if let Some(note) = firm.auction_notes.get(&id) {
+                                    if note.bid > 0.0 || note.ask > 0.0 {
+                                        ui.label(format!("firm {fid}"));
+                                        ui.label(format!("{:.2}", note.bid));
+                                        ui.label(format!("{:.2}", note.ask));
+                                        ui.end_row();
+                                    }
+                                }
+                            }
+                        });
+                    });
                 });
             }
         }
