@@ -264,6 +264,8 @@ struct PopDay {
     income: f64,
     expenses: f64,
     savings: f64,
+    coin: f64,
+    assets: f64,
     size: f64,
     growth: f64,
     migration: f64,
@@ -296,6 +298,8 @@ struct FirmDay {
     income: f64,
     expenses: f64,
     savings: f64,
+    coin: f64,
+    assets: f64,
     reserve_rate: f64,
     profits: f64,
 }
@@ -745,7 +749,7 @@ impl Visualizer {
                     day,
                     income: 0.0,
                     expenses: 0.0,
-                    savings: savings_value(&self.state, pop),
+                    savings: savings_value(&self.state, pop), coin: pop_coin(&self.state, pop), assets: pop_assets(&self.state, pop),
                     size: pop.demographics.household.count,
                     growth: 0.0,
                     migration: 0.0,
@@ -766,7 +770,7 @@ impl Visualizer {
                     day,
                     income: 0.0,
                     expenses: 0.0,
-                    savings: firm_wealth(&self.state, firm),
+                    savings: firm_wealth(&self.state, firm), coin: firm_coin(&self.state, firm), assets: firm_assets(&self.state, firm),
                     reserve_rate: firm.last_reserve_rate,
                     profits: 0.0,
                 });
@@ -956,7 +960,7 @@ impl Visualizer {
                 day,
                 income,
                 expenses,
-                savings: savings_value(&self.state, pop),
+                savings: savings_value(&self.state, pop), coin: pop_coin(&self.state, pop), assets: pop_assets(&self.state, pop),
                 size,
                 growth,
                 migration,
@@ -1001,7 +1005,7 @@ impl Visualizer {
                 day,
                 income,
                 expenses,
-                savings: firm_wealth(&self.state, firm),
+                savings: firm_wealth(&self.state, firm), coin: firm_coin(&self.state, firm), assets: firm_assets(&self.state, firm),
                 reserve_rate: firm.last_reserve_rate,
                 profits: income - expenses,
             };
@@ -2143,7 +2147,8 @@ impl Visualizer {
             hist.iter().map(|d| d.day).collect(),
             vec![
                 Layer::new("income", charts::INCOME, Side::Up, hist.iter().map(|d| d.income)),
-                Layer::new("wealth", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.savings)),
+                Layer::new("coin", charts::INCOME, Side::Up, hist.iter().map(|d| d.coin)),
+                Layer::new("assets", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.assets)),
                 Layer::new("expenses", charts::EXPENSES, Side::Down, hist.iter().map(|d| d.expenses)),
             ],
         ).size(egui::vec2(size.x * 2.0 + 20.0, size.y * 1.1)).symmetric();
@@ -2183,7 +2188,8 @@ impl Visualizer {
         let budget = ChartSpec::stack("actors/pop-detail/budget", "Budget", days, vec![
             Layer::new("income", charts::INCOME, Side::Up, hist.iter().map(|d| d.income)),
             Layer::new("subsistence", charts::SUBSISTENCE, Side::Up, hist.iter().map(|d| d.subsistence_income)),
-            Layer::new("savings", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.savings)),
+            Layer::new("coin", charts::INCOME, Side::Up, hist.iter().map(|d| d.coin)),
+            Layer::new("assets", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.assets)),
             Layer::new("expenses", charts::EXPENSES, Side::Down, hist.iter().map(|d| d.expenses)),
         ]).size(size).symmetric();
         ui.horizontal(|ui| {
@@ -2618,7 +2624,8 @@ impl Visualizer {
         ui.horizontal(|ui| {
             self.pop_chart(ui, "income", "Income", size, |d| d.income);
             self.pop_chart(ui, "expenses", "Expenses", size, |d| d.expenses);
-            self.pop_chart(ui, "savings", "Savings", size, |d| d.savings);
+            self.pop_chart(ui, "coin", "Coin savings", size, |d| d.coin);
+            self.pop_chart(ui, "assets", "Asset savings", size, |d| d.assets);
         });
         ui.horizontal(|ui| {
             self.pop_chart(ui, "sol", "SOL", size, |d| d.sol);
@@ -2638,7 +2645,8 @@ impl Visualizer {
             self.firm_chart(ui, "pnl", "P&L", size, |d| d.profits);
         });
         ui.horizontal(|ui| {
-            self.firm_chart(ui, "wealth", "Wealth", size, |d| d.savings);
+            self.firm_chart(ui, "coin", "Coin", size, |d| d.coin);
+            self.firm_chart(ui, "assets", "Assets", size, |d| d.assets);
             self.firm_chart(ui, "reserve", "Reserve", size, |d| d.reserve_rate);
         });
     }
@@ -3975,6 +3983,19 @@ fn firm_label(state: &PlayState, id: usize) -> String {
     format!("wealth={:.0}\np/l={:.0}", wealth, pnl)
 }
 
+fn pop_coin(state: &PlayState, pop: &Pop) -> f64 {
+    state.market.currencies.iter().map(|&c| pop.holding(c) * market_price(Some(&state.market), c)).sum()
+}
+fn pop_assets(state: &PlayState, pop: &Pop) -> f64 {
+    pop.savings().iter().map(|(&g, &a)| a * market_price(Some(&state.market), g)).sum()
+}
+fn firm_coin(state: &PlayState, firm: &Firm) -> f64 {
+    state.market.currencies.iter().map(|&c| firm.holding(c) * market_price(Some(&state.market), c)).sum()
+}
+fn firm_assets(state: &PlayState, firm: &Firm) -> f64 {
+    firm.property.iter().filter(|(g, _)| **g != simpler_economy::game::good::TIME && !state.market.currencies.contains(g))
+        .map(|(&g, r)| r.quantity * market_price(Some(&state.market), g)).sum()
+}
 fn savings_value(state: &PlayState, pop: &Pop) -> f64 {
     let mut total = 0.0;
     for (&good, &amount) in pop.savings() {
