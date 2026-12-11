@@ -3014,15 +3014,15 @@ impl eframe::App for Visualizer {
             });
         });
 
-        // Main canvas
+        // Main canvas. When viz is off, show a placeholder but keep going
+        // so the data windows still draw.
         if !self.viz_on {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Visualization off. Data is still tracked. Turn Viz on to see the canvas.");
+                    ui.label("Visualization off. Data windows still work. Turn Viz on for the canvas.");
                 });
             });
-            return;
-        }
+        } else {
         egui::CentralPanel::default().show(ui, |ui| {
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
             let rect = response.rect;
@@ -3472,6 +3472,8 @@ impl eframe::App for Visualizer {
                 }
             }
         });
+
+        } // end viz_on else
 
         if self.actors_detached {
             let exit = self.show_native(&ctx, "actor_records", "Actor Records", [1100.0, 760.0], |this, ui| {
