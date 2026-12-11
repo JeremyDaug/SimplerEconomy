@@ -791,7 +791,7 @@ impl PlayState {
     fn liquidate_dead_firms(&mut self) {
         let Some(principal) = self.market.principal() else { return; };
         let dead: Vec<usize> = self.actors.firms.iter()
-            .filter(|(_, f)| f.is_dead() && f.shares_outstanding >= 1.0)
+            .filter(|(_, f)| f.is_dead())
             .map(|(id, _)| *id)
             .collect();
         for id in dead {
@@ -802,6 +802,13 @@ impl PlayState {
             for pop in pops {
                 if let Some(slot) = self.actors.pops.get_mut(&pop.id) { *slot = pop; }
             }
+            // Destroy the share good and the firm.
+            let share_good = crate::game::share::share_id(id);
+            self.factuals.goods.remove(&share_good);
+            self.market.goods.remove(&share_good);
+            self.market.amv.remove(&share_good);
+            self.market.auction_records.remove(&share_good);
+            self.actors.firms.remove(&id);
         }
     }
     fn found_firm(&mut self) {

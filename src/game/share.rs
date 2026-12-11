@@ -146,40 +146,41 @@ pub fn shares_outstanding(firm_id: usize, pops: &[Pop]) -> f64 {
 pub fn liquidate(firm: &mut Firm, _market: &Market, pops: &mut [Pop], _principal: usize) {
     let holders = share_holders(firm.id, pops);
     let outstanding: f64 = holders.iter().map(|(_, n)| n).sum();
-    if outstanding < 1.0 || holders.is_empty() {
-        return;
-    }
-    let goods: Vec<(usize, f64)> = firm.property.iter().map(|(&g, r)| (g, r.quantity)).collect();
-    for (good, qty) in goods {
-        if qty <= 0.0 || good == share_id(firm.id) {
-            continue;
-        }
-        let mut left = qty;
-        for (i, (pop_id, shares)) in holders.iter().enumerate() {
-            let share = if i + 1 == holders.len() {
-                left
-            } else {
-                (qty * shares / outstanding * 1000.0).floor() / 1000.0
-            };
-            let give = share.min(left);
-            if give > 0.0 {
-                if let Some(pop) = pops.iter_mut().find(|p| p.id == *pop_id) {
-                    pop.property.entry(good).or_default().quantity += give;
+    let share_good = share_id(firm.id);
+    if outstanding >= 1.0 && !holders.is_empty() {
+        let goods: Vec<(usize, f64)> = firm.property.iter().map(|(&g, r)| (g, r.quantity)).collect();
+        for (good, qty) in goods {
+            if qty <= 0.0 || good == share_good {
+                continue;
+            }
+            let mut left = qty;
+            for (i, (pop_id, shares)) in holders.iter().enumerate() {
+                // Last holder takes the remainder so nothing is lost to rounding.
+                let share = if i + 1 == holders.len() {
+                    left
+                } else {
+                    (qty * shares / outstanding * 1000.0).ceil() / 1000.0
+                };
+                let give = share.min(left);
+                if give > 0.0 {
+                    if let Some(pop) = pops.iter_mut().find(|p| p.id == *pop_id) {
+                        pop.property.entry(good).or_default().quantity += give;
+                    }
+                    left -= give;
                 }
-                left -= give;
             }
         }
     }
-    for (pop_id, _) in &holders {
-        if let Some(pop) = pops.iter_mut().find(|p| p.id == *pop_id) {
-            if let Some(row) = pop.property.get_mut(&share_id(firm.id)) {
-                row.quantity = 0.0;
-                row.fresh = 0.0;
-            }
+    // Zero every holding of this firm's shares, holder or not.
+    for pop in pops.iter_mut() {
+        if let Some(row) = pop.property.get_mut(&share_good) {
+            row.quantity = 0.0;
+            row.fresh = 0.0;
         }
     }
     firm.property.clear();
     firm.shares_outstanding = 0.0;
+    firm.dead = true;
 }
 
 /// # Reissue
