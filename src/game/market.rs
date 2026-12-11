@@ -1603,7 +1603,7 @@ impl Market {
             }
             let mut cost = 0.0;
             for input in &process.inputs {
-                if input.is_optional() || matches!(input.input_type, InputType::Factor) {
+                if input.is_optional() || matches!(input.input_type, InputType::Factor | InputType::Capital) {
                     continue;
                 }
                 debug_assert!(input.amount.is_finite() && input.amount > 0.0);
