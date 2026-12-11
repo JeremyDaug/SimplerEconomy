@@ -802,9 +802,9 @@ impl PlayState {
             for pop in pops {
                 if let Some(slot) = self.actors.pops.get_mut(&pop.id) { *slot = pop; }
             }
-            // Destroy the share good and the firm.
+            // Retire the share in place. The good stays in the book so a
+            // later firm can reuse this id without a missing-good crash.
             let share_good = crate::game::share::share_id(id);
-            self.factuals.goods.remove(&share_good);
             self.market.goods.remove(&share_good);
             self.market.amv.remove(&share_good);
             self.market.auction_records.remove(&share_good);
