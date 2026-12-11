@@ -2833,7 +2833,7 @@ impl Visualizer {
         ui.separator();
         // Summary table
         egui::Grid::new("auction_summary").striped(true).min_col_width(80.0).show(ui, |ui| {
-            for h in ["Good", "Price", "Volume", "Revenue", "Bids", "Asks"] {
+            for h in ["Good", "Price", "Volume", "Revenue", "Liquidation", "Trend", "Bids", "Asks"] {
                 ui.label(h);
             }
             ui.end_row();
@@ -2842,6 +2842,9 @@ impl Visualizer {
                 let price = self.state.market.price(good);
                 let volume = self.history.get(&good).and_then(|h| h.back()).map(|d| d.trade).unwrap_or(0.0);
                 let revenue = self.auction_revenue(good);
+                let rec = self.state.market.auction_records.get(&good);
+                let liq = rec.map(|r| r.liquidation).unwrap_or(0.0);
+                let trend = rec.map(|r| r.trend).unwrap_or(0.0);
                 let mut bids = 0;
                 let mut asks = 0;
                 for pop in self.state.actors.pops.values() {
@@ -2862,6 +2865,8 @@ impl Visualizer {
                 ui.label(format!("{price:.2}"));
                 ui.label(format!("{volume:.0}"));
                 ui.label(format!("{revenue:.1}"));
+                ui.label(format!("{liq:.1}"));
+                ui.label(format!("{trend:.3}"));
                 ui.label(format!("{bids}"));
                 ui.label(format!("{asks}"));
                 ui.end_row();
