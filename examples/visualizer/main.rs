@@ -382,6 +382,7 @@ struct Visualizer {
     actors_detached: bool,
     /// 0 = pops, 1 = firms.
     actor_tab: usize,
+    goods_tab: usize,
     /// Hide dead actors in the tables.
     hide_dead: bool,
     /// Selected actor for the detail charts. (id, is_firm)
@@ -524,6 +525,7 @@ impl Visualizer {
             show_actors: false,
             actors_detached: false,
             actor_tab: 0,
+            goods_tab: 0,
             actor_sort: 0,
             actor_sort_asc: true,
             hide_dead: false,
@@ -590,6 +592,7 @@ impl Visualizer {
         fresh.actors_detached = self.actors_detached;
         fresh.goods_detached = self.goods_detached;
         fresh.actor_tab = self.actor_tab;
+        fresh.goods_tab = self.goods_tab;
         fresh.actor_sort = self.actor_sort;
         fresh.actor_sort_asc = self.actor_sort_asc;
         fresh.hide_dead = self.hide_dead;
@@ -2639,6 +2642,102 @@ impl Visualizer {
     ///
     /// The search box is here so it comes along when the table is popped.
     /// Left-click a name to select it. Right-click hides it.
+    /// Auction goods tab: price, revenue, volume, bids, asks, and history.
+    fn auction_tab(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(280.0 * self.chart_scale, 140.0 * self.chart_scale);
+        let auctioned: Vec<usize> = self.state.factuals.each_good()
+            .filter(|g| (g.is_auctioned() || g.is_share()) && g.id != simpler_economy::game::good::SHARE_BASE)
+            .map(|g| g.id)
+            .collect();
+        if auctioned.is_empty() {
+            ui.label("No auction goods.");
+            return;
+        }
+        // Summary table
+        egui::Grid::new("auction_summary").striped(true).min_col_width(80.0).show(ui, |ui| {
+            for h in ["Good", "Price", "Volume", "Revenue", "Bids", "Asks"] {
+                ui.label(h);
+            }
+            ui.end_row();
+            for &good in &auctioned {
+                let name = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("{good}"));
+                let price = self.state.market.price(good);
+                let hist = self.history.get(&good);
+                let volume = hist.and_then(|h| h.back()).map(|d| d.trade).unwrap_or(0.0);
+                let revenue = price * volume;
+                // Count current bids and asks from notes
+                let mut bids = 0;
+                let mut asks = 0;
+                for pop in self.state.actors.pops.values() {
+                    if let Some(note) = pop.auction_notes.get(&good) {
+                        if note.bid > 0.0 { bids += 1; }
+                        if note.ask > 0.0 { asks += 1; }
+                    }
+                }
+                for firm in self.state.actors.firms.values() {
+                    if let Some(note) = firm.auction_notes.get(&good) {
+                        if note.bid > 0.0 { bids += 1; }
+                        if note.ask > 0.0 { asks += 1; }
+                    }
+                }
+                if ui.small_button(&name).clicked() {
+                    self.selected_good = Some(good);
+                }
+                ui.label(format!("{price:.2}"));
+                ui.label(format!("{volume:.0}"));
+                ui.label(format!("{revenue:.0}"));
+                ui.label(format!("{bids}"));
+                ui.label(format!("{asks}"));
+                ui.end_row();
+            }
+        });
+        ui.separator();
+        // Charts for selected or all
+        let show: Vec<usize> = if let Some(id) = self.selected_good {
+            if auctioned.contains(&id) { vec![id] } else { auctioned.clone() }
+        } else {
+            auctioned.clone()
+        };
+        for &good in &show {
+            let name = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("{good}"));
+            let hist: Vec<_> = self.history.get(&good).map(|h| h.iter().cloned().collect()).unwrap_or_default();
+            if hist.is_empty() { continue; }
+            let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+            ui.label(format!("{name}"));
+            ui.horizontal(|ui| {
+                let price = ChartSpec::lines(format!("auction/{good}/price"), "Price", vec![
+                    Series::new(good, "price", hist.iter().map(|d| (d.day, d.price)).collect()),
+                ]).size(size);
+                let vol = ChartSpec::lines(format!("auction/{good}/volume"), "Volume", vec![
+                    Series::new(good, "traded", hist.iter().map(|d| (d.day, d.trade)).collect()),
+                ]).size(size);
+                let rev = ChartSpec::lines(format!("auction/{good}/revenue"), "Revenue", vec![
+                    Series::new(good, "revenue", hist.iter().map(|d| (d.day, d.price * d.trade)).collect()),
+                ]).size(size);
+                self.chart(ui, price);
+                self.chart(ui, vol);
+                self.chart(ui, rev);
+            });
+            // Current bids and asks
+            ui.collapsing(format!("{name} bids and asks"), |ui| {
+                for (pid, pop) in &self.state.actors.pops {
+                    if let Some(note) = pop.auction_notes.get(&good) {
+                        if note.bid > 0.0 || note.ask > 0.0 {
+                            ui.label(format!("  pop {pid}: bid {:.2}  ask {:.2}", note.bid, note.ask));
+                        }
+                    }
+                }
+                for (fid, firm) in &self.state.actors.firms {
+                    if let Some(note) = firm.auction_notes.get(&good) {
+                        if note.bid > 0.0 || note.ask > 0.0 {
+                            ui.label(format!("  firm {fid}: bid {:.2}  ask {:.2}", note.bid, note.ask));
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     fn goods_table_section(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Search");
@@ -2809,6 +2908,22 @@ impl Visualizer {
 
     fn goods_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
         egui::ScrollArea::vertical().id_salt("goods_body").auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(self.goods_tab == 0, "Market").clicked() {
+                        self.goods_tab = 0;
+                    }
+                    if ui.selectable_label(self.goods_tab == 1, "Auction").clicked() {
+                        self.goods_tab = 1;
+                    }
+                    if allow_popout && ui.button("Pop out").clicked() {
+                        self.goods_detached = true;
+                    }
+                });
+                ui.separator();
+                if self.goods_tab == 1 {
+                    self.auction_tab(ui);
+                    return;
+                }
 
                 ui.horizontal(|ui| {
                     ui.label("Search");
