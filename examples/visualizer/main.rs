@@ -2728,6 +2728,8 @@ impl Visualizer {
                     });
                     ui.vertical(|ui| {
                         ui.label("Bids and asks:");
+                        let h = size.y * 2.0;
+                        egui::ScrollArea::vertical().id_salt(format!("ba_scroll_{id}")).max_height(h).show(ui, |ui| {
                         egui::Grid::new(format!("ba_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
                             ui.label("actor"); ui.label("bid"); ui.label("ask"); ui.end_row();
                             for (pid, pop) in &self.state.actors.pops {
@@ -2751,6 +2753,7 @@ impl Visualizer {
                                 }
                             }
                         });
+                        }); // scroll
                     });
                 });
             }

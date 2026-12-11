@@ -366,7 +366,6 @@ pub fn run_auctions_with(
         let bids = collect_bids(market, factuals, pops, firms, good, intents);
         let mut asks = collect_asks(market, factuals, pops, firms, good, intents);
         if bids.is_empty() || asks.is_empty() {
-            quiet_follow(market, good, &bids);
             continue;
         }
         clear(market, factuals, pops, firms, good, bids, &mut asks, rng);
