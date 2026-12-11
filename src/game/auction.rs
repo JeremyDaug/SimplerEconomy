@@ -247,7 +247,7 @@ pub fn intent_for(
     let neutral = pressure.abs() < 0.05;
     // Bid: step up on buy pressure, down on sell pressure. Clamp to band.
     let bid = if can_pay {
-        let start = if last_bid > 0.0 { last_bid } else { low };
+        let start = if last_bid > 0.0 { last_bid } else { center };
         let next = if neutral { start } else { start * (1.0 + STEP * pressure) };
         Some(next.clamp(low, center).max(tick))
     } else {
@@ -255,7 +255,7 @@ pub fn intent_for(
     };
     // Ask: step down on sell pressure, up on buy pressure. Clamp to band.
     let ask = if held >= 1.0 {
-        let start = if last_ask > 0.0 { last_ask } else { high };
+        let start = if last_ask > 0.0 { last_ask } else { center };
         let next = if neutral { start } else { start * (1.0 - STEP * pressure) };
         Some(next.clamp(center, high).max(tick))
     } else {
@@ -266,6 +266,25 @@ pub fn intent_for(
         return None;
     }
     Some(AuctionIntent { actor, good, bid, reasonable_ask: ask, unreasonable_ask: unreasonable })
+}
+
+/// Daily stream for one auction good.
+///
+/// Shares use the firm's dividend per share. Other goods use the note's
+/// daily, or the market price over the horizon when the note is empty, so
+/// the center is at least the market price and bids have room to move.
+pub fn daily_for(market: &Market, factuals: &Factuals, good: usize, note_daily: f64, horizon: f64) -> f64 {
+    if factuals.get_good(good).is_some_and(|g| g.is_share()) {
+        let firm_id = good.saturating_sub(crate::game::good::SHARE_BASE);
+        // Dividend per share, from the firm's last payout.
+        // Falls back to price/horizon when no dividend has been paid.
+        let per = market.price(good) / horizon.max(1.0);
+        return per.max(note_daily);
+    }
+    if note_daily > 0.0 {
+        return note_daily;
+    }
+    market.price(good) / horizon.max(1.0)
 }
 
 pub fn default_intents(

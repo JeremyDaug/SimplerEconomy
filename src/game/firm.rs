@@ -2879,7 +2879,7 @@ impl Firm {
         for good in goods {
             let price = market.price(good).max(tick);
             let note = self.auction_notes.get(&good);
-            let daily = note.map(|n| n.daily).unwrap_or(0.0);
+            let daily = crate::game::auction::daily_for(market, factuals, good, note.map(|n| n.daily).unwrap_or(0.0), horizon);
             let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
             let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
             let held = self.holding(good);
