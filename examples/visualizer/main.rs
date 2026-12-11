@@ -1346,7 +1346,7 @@ impl Visualizer {
     /// left out. The subsistence wage is a series like any other.
     fn good_series(&self, value: impl Fn(&GoodDay) -> f64) -> Vec<Series> {
         let mut ids: Vec<usize> = self.history.keys().copied()
-            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id) && *id != simpler_economy::game::good::SHARE_BASE && !self.state.factuals.get_good(*id).is_some_and(|g| g.is_auctioned() || g.is_share()))
+            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id) && *id != simpler_economy::game::good::SHARE_BASE && !self.state.factuals.get_good(*id).is_some_and(|g| g.is_auctioned() || g.is_share()) && !self.state.market.is_currency(&self.state.factuals, *id))
             .collect();
         ids.sort_unstable();
         ids.into_iter().filter_map(|id| {
@@ -2642,6 +2642,56 @@ impl Visualizer {
     ///
     /// The search box is here so it comes along when the table is popped.
     /// Left-click a name to select it. Right-click hides it.
+    /// Currency tab: coin charts and the active currencies.
+    fn currency_tab(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+        self.coin_section(ui, size);
+        ui.separator();
+        let currencies: Vec<usize> = self.state.market.currencies().to_vec();
+        if currencies.is_empty() {
+            ui.label("No currencies.");
+            return;
+        }
+        ui.label("Active currencies");
+        egui::Grid::new("currency_table").striped(true).min_col_width(80.0).show(ui, |ui| {
+            for h in ["Currency", "Price", "Held (pops)", "Held (firms)", "Offered"] {
+                ui.label(h);
+            }
+            ui.end_row();
+            for &id in &currencies {
+                let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+                let price = self.state.market.price(id);
+                let mut pops = 0.0;
+                let mut firms = 0.0;
+                for pop in self.state.actors.pops.values() { pops += pop.holding(id); }
+                for firm in self.state.actors.firms.values() { firms += firm.holding(id); }
+                let offered = self.state.market.goods.get(&id).map(|r| r.offered).unwrap_or(0.0);
+                if ui.small_button(&name).clicked() { self.selected_good = Some(id); }
+                ui.label(format!("{price:.3}"));
+                ui.label(format!("{pops:.0}"));
+                ui.label(format!("{firms:.0}"));
+                ui.label(format!("{offered:.0}"));
+                ui.end_row();
+            }
+        });
+        if let Some(id) = self.selected_good {
+            if currencies.contains(&id) {
+                if let Some(hist) = self.history.get(&id) {
+                    let hist: Vec<_> = hist.iter().cloned().collect();
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        self.chart(ui, ChartSpec::lines(format!("cur/{id}/price"), "Price", vec![
+                            Series::new(id, "price", hist.iter().map(|d| (d.day, d.price)).collect()),
+                        ]).size(size));
+                        self.chart(ui, ChartSpec::lines(format!("cur/{id}/volume"), "Volume", vec![
+                            Series::new(id, "traded", hist.iter().map(|d| (d.day, d.trade)).collect()),
+                        ]).size(size));
+                    });
+                }
+            }
+        }
+    }
+
     /// Auction goods tab: combined charts, detail above the table.
     fn auction_tab(&mut self, ui: &mut egui::Ui) {
         let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
@@ -2841,7 +2891,7 @@ impl Visualizer {
         let query = self.goods_search.to_lowercase();
         let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
         for id in self.history.keys().copied() {
-            if self.hidden_goods.contains(&id) || self.tag_hidden(id) || id == simpler_economy::game::good::SHARE_BASE || self.state.factuals.get_good(id).is_some_and(|g| g.is_auctioned() || g.is_share()) {
+            if self.hidden_goods.contains(&id) || self.tag_hidden(id) || id == simpler_economy::game::good::SHARE_BASE || self.state.factuals.get_good(id).is_some_and(|g| g.is_auctioned() || g.is_share()) || self.state.market.is_currency(&self.state.factuals, id) {
                 continue;
             }
             let name = good_name(&self.state, id);
@@ -3005,6 +3055,9 @@ impl Visualizer {
                     if ui.selectable_label(self.goods_tab == 1, "Auction").clicked() {
                         self.goods_tab = 1;
                     }
+                    if ui.selectable_label(self.goods_tab == 2, "Currency").clicked() {
+                        self.goods_tab = 2;
+                    }
                     if allow_popout && ui.button("Pop out").clicked() {
                         self.goods_detached = true;
                     }
@@ -3012,6 +3065,10 @@ impl Visualizer {
                 ui.separator();
                 if self.goods_tab == 1 {
                     self.auction_tab(ui);
+                    return;
+                }
+                if self.goods_tab == 2 {
+                    self.currency_tab(ui);
                     return;
                 }
 
@@ -3075,7 +3132,6 @@ impl Visualizer {
                 });
                 self.show_section(ui, "goods/compare", "All visible goods");
                 self.show_section(ui, "goods/totals", "Market totals (AMV)");
-                self.show_section(ui, "goods/coin", "Coin held");
 
                 // Individual graphs and actor tables for the selected good
                 if let Some(id) = self.selected_good {
