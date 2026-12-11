@@ -395,12 +395,12 @@ outputs = [
 id = 68
 name = "rent land"
 inputs = [
-    { good = 60, amount = 1.0, type = "capital" },
+    { good = 68, amount = 1.0, type = "capital" },
     { good = 47, amount = 0.5, optional = true, optional_effects = [{ output = 3.0 }] },
     { good = 51, amount = 2.0, optional = true, optional_effects = [{ output = 4.0 }] },
 ]
 outputs = [
-    { good = 61, amount = 0.25 },
+    { good = 69, amount = 0.25 },
 ]
 
 [[processes]]

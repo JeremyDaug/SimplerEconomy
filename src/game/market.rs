@@ -454,11 +454,19 @@ impl Market {
                 if wage > 0.0 {
                     self.events.lock().unwrap().push(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
                 }
+                // Dividend follows shares, not the ownership fraction.
+                let share_holders = crate::game::share::share_holders(firm_id, pops);
+                let outstanding: f64 = share_holders.iter().map(|(_, n)| n).sum();
+                let share_frac = if outstanding > 0.0 {
+                    share_holders.iter().find(|(id, _)| *id == pop).map(|(_, n)| n / outstanding).unwrap_or(fraction)
+                } else {
+                    fraction
+                };
                 let dividend = pay_tender(
                     &mut firms[firm_at],
                     &mut pops[pop_at],
                     &tender,
-                    fraction * profit * profit_share,
+                    crate::game::share::round_coin(share_frac * profit * profit_share),
                     &mut paid,
                 );
                 firms[firm_at].budget.dividend += dividend;
@@ -495,11 +503,18 @@ impl Market {
                 let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
                     continue;
                 };
+                let share_holders = crate::game::share::share_holders(firm_id, pops);
+                let outstanding: f64 = share_holders.iter().map(|(_, n)| n).sum();
+                let share_frac = if outstanding > 0.0 {
+                    share_holders.iter().find(|(id, _)| *id == pop).map(|(_, n)| n / outstanding).unwrap_or(fraction)
+                } else {
+                    fraction
+                };
                 let dividend = pay_tender(
                     &mut firms[firm_at],
                     &mut pops[pop_at],
                     &tender,
-                    fraction * excess,
+                    crate::game::share::round_coin(share_frac * excess),
                     &mut paid,
                 );
                 firms[firm_at].budget.dividend += dividend;
@@ -580,7 +595,6 @@ impl Market {
         for pop in pops.iter_mut() {
             pop.review_offers(&factuals.config.pop);
             pop.clear_sold();
-            pop.run_subsistence(factuals);
         }
         // Each pop sorts its property into reserves and sell offers, then
         // scales back goods that have not been selling. Coin, time, and any

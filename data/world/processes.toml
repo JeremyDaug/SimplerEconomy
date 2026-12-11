@@ -562,3 +562,19 @@ outputs = [
     { good = 46, amount = 2.0 },
     { good = 28, amount = 0.01, fixed = true },
 ]
+
+# Open land-use process. Anyone holding auctioned land can run it.
+# Baseline is free (capital only). Optional time boosts the yield.
+# Tagged Internal so it is available without a firm line or tech gate.
+[[processes]]
+id = 95
+name = "land use"
+complexity = 0.5
+tags = ["internal"]
+inputs = [
+    { good = 68, amount = 1.0, type = "capital" },
+    { good = 0, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [
+    { good = 69, amount = 1.0 },
+]

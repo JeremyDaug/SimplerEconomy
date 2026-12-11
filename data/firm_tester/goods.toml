@@ -114,22 +114,6 @@ decay_rate = 0.02
 tags = ["industrial"]
 
 [[goods]]
-id = 60
-name = "land"
-mass = 0.0
-volume = 0.0
-decay_rate = 0.0
-tags = ["restricted", "immobile", "auctioned"]
-
-[[goods]]
-id = 61
-name = "land_use"
-mass = 0.0
-volume = 0.0
-decay_rate = 1.0
-tags = ["land_use"]
-
-[[goods]]
 id = 62
 name = "miner_labor"
 mass = 0.0

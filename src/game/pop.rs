@@ -222,11 +222,17 @@ pub struct Pop {
     /// most `pop.craft_loss_days` of them, and reads them to tell when the
     /// craft is dying.
     pub craft_books: Vec<(f64, f64)>,
-    /// Units of land use rented for the next subsistence.
+    // land_rented removed: subsistence now spends held land-use directly.
+    /// Private stream notes for auctioned goods this pop holds.
     ///
-    /// [`Self::consume`] moves the land use the pop holds here, and
-    /// [`Self::run_subsistence`] spends it.
-    pub land_rented: f64,
+    /// Keyed by the auctioned good. Updated after the day from sold +
+    /// personal use of the derived good, capital cost 0.
+    pub auction_notes: std::collections::HashMap<usize, crate::game::auction_note::AuctionNote>,
+    /// Intent this pop recorded for the next auction. Planning writes it.
+    pub auction_intent: Option<crate::game::auction::AuctionIntent>,
+    /// Time preference. 1.0 is neutral. Below 1 is impatient (shorter
+    /// horizon), above 1 is patient. Defaults to the market config.
+    pub time_preference: f64,
     /// This pop's bid and ask differentials, see [`crate::game::deal`].
     pub deal: crate::game::deal::DealBook,
 }
@@ -365,7 +371,9 @@ impl Pop {
             labor_split_wait: 0,
             craft_idle_days: 0,
             craft_books: Vec::new(),
-            land_rented: 0.0,
+            auction_notes: std::collections::HashMap::new(),
+            auction_intent: None,
+            time_preference: 1.0,
             deal: crate::game::deal::DealBook::default(),
         }
     }
@@ -439,17 +447,29 @@ impl Pop {
     /// also counted in [`PopPRow::subsisted`]. When
     /// [`Factuals::land_use`] names a good and `pop.subsistence_land` is
     /// above 0, the rate needs that much land per household, and
-    /// [`Self::land_rented`] covering only part of it cuts the rate to
+    /// Held land-use covering only part of the need cuts the rate to
     /// that part. The rent is spent either way. A rate of 0 adds nothing and
     /// spends no time. Desire satisfaction is left unchanged.
     pub fn run_subsistence(&mut self, factuals: &Factuals) {
         let mut rate = self.subsistence_rate;
         debug_assert!(rate.is_finite() && rate >= 0.0);
-        let rented = std::mem::take(&mut self.land_rented);
         let need = self.land_need(factuals, rate);
-        // Without the land it needs, subsistence covers only the land rented.
+        // Without enough land-use on hand, subsistence covers only what is held.
+        // The units used are spent from property (aged first).
         if need > 0.0 {
-            rate *= (rented / need).min(1.0);
+            if let Some(use_good) = factuals.land_use() {
+                let held = self.holding(use_good);
+                let cover = (held / need).min(1.0);
+                rate *= cover;
+                let spend = (need * cover).min(held);
+                if spend > 0.0 {
+                    if let Some(row) = self.property.get_mut(&use_good) {
+                        row.spend_aged_first(spend);
+                        row.quantity = (row.quantity - spend).max(0.0);
+                        row.consumed += spend;
+                    }
+                }
+            }
         }
         if rate == 0.0 {
             return;
@@ -602,7 +622,6 @@ impl Pop {
         new.job = Job::none();
         new.craft_idle_days = 0;
         new.craft_books = Vec::new();
-        new.land_rented = 0.0;
         new.subsistence_rate = 0.0;
         new.line_votes = [PlanVotes::default(); 2];
         new.craft_window = [Vec::new(), Vec::new()];
@@ -1135,7 +1154,7 @@ impl Pop {
     ///
     /// Each of `other`'s rows is added onto this pop's row for that good
     /// with [`PopPRow::absorb`]. Its currency savings and their value add
-    /// to this pop's, and so does its [`Self::land_rented`]. `other` is left
+    /// to this pop's. `other` is left
     /// holding nothing.
     pub fn absorb_property(&mut self, other: &mut Pop) {
         debug_assert!(self.id != other.id);
@@ -1147,7 +1166,6 @@ impl Pop {
         }
         self.effective_savings += other.effective_savings;
         other.effective_savings = 0.0;
-        self.land_rented += std::mem::take(&mut other.land_rented);
     }
 
     /// # Store Desire Hold
@@ -1496,8 +1514,7 @@ impl Pop {
     /// [`Self::take_for_desire`]. Effects other steps spend are then stored
     /// by [`Self::record_desire_effects`]. Then the
     /// [`Factuals::land_use`] good the pop holds is consumed and added to
-    /// [`Self::land_rented`], so it covers the next subsistence before it
-    /// rots.
+    /// Land-use is left in property; [`Self::run_subsistence`] spends it directly.
     pub fn consume(&mut self, factuals: &Factuals) {
         self.consume_at(factuals, None);
     }
@@ -1516,16 +1533,7 @@ impl Pop {
         self.desire_hold.clear();
         self.desire_cover.clear();
         self.record_desire_effects();
-        if let Some(row) = factuals.land_use().and_then(|land| self.property.get_mut(&land)) {
-            let rented = row.quantity;
-            if rented > 0.0 {
-                row.spend_aged_first(rented);
-                row.quantity = 0.0;
-                row.consumed += rented;
-                row.reserved = 0.0;
-                self.land_rented += rented;
-            }
-        }
+        // Land-use is spent directly by run_subsistence; no special rental counter.
     }
 
     /// # Record Desire Effects
@@ -2454,6 +2462,7 @@ impl Pop {
         }
         debug_assert!(self.time_consumed.is_finite() && self.time_consumed >= 0.0);
         debug_assert!(self.transport_spent.is_finite() && self.transport_spent >= 0.0);
+        self.write_auction_intent(factuals, market);
         debug_assert!(self.transport_purchased.is_finite() && self.transport_purchased >= 0.0);
         let step_share = factuals.config.pop.plan_step_share;
         let max_steps = factuals.config.pop.plan_max_steps as i32;
@@ -2721,6 +2730,33 @@ impl Pop {
             spare = room;
         }
         (craft_time, spare)
+    }
+
+    fn write_auction_intent(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        let Some(market) = market else { self.auction_intent = None; return; };
+        let principal = market.principal();
+        let Some(good) = factuals.each_good().find(|g| g.is_auctioned()).map(|g| g.id) else {
+            self.auction_intent = None;
+            return;
+        };
+        let price = market.price(good).max(factuals.config.market.price_tick);
+        let tick = factuals.config.market.price_tick;
+        let note = self.auction_notes.get(&good);
+        let daily = note.map(|n| n.daily).unwrap_or(0.0);
+        let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
+        let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
+        let horizon = factuals.config.market.auction_horizon * self.time_preference;
+        let held = self.holding(good);
+        let coin = principal.map(|c| self.holding(c)).unwrap_or(0.0);
+        let can_pay = principal.map(|c| self.holding(c) + 1e-9 >= price).unwrap_or(false);
+        self.auction_intent = crate::game::auction::intent_for(
+            crate::game::actor::Actor::Pop(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick,
+        );
+        if let Some(intent) = &self.auction_intent {
+            let note = self.auction_notes.entry(good).or_default();
+            if let Some(b) = intent.bid { note.bid = b; }
+            if let Some(a) = intent.reasonable_ask { note.ask = a; }
+        }
     }
 
     /// # Craft And Labor
@@ -4917,7 +4953,8 @@ fn save_days(
     debug_assert!(days.is_finite() && days > 0.0);
     let target = days * pops[buyer_at].day_savings(market);
     pops[buyer_at].records.save_target = target;
-    if target <= 0.0 || savings_primary(&pops[buyer_at], market) + 1e-9 >= target {
+    let auction = auction_savings(&pops[buyer_at], market, ctx.factuals);
+    if target <= 0.0 || savings_primary(&pops[buyer_at], market) + auction + 1e-9 >= target {
         set_effective(pops, buyer_at, market);
         return Walk::Done;
     }
@@ -4927,7 +4964,7 @@ fn save_days(
     if walk.is_broke() {
         return walk;
     }
-    if savings_primary(&pops[buyer_at], market) + 1e-9 >= target {
+    if savings_primary(&pops[buyer_at], market) + auction_savings(&pops[buyer_at], market, ctx.factuals) + 1e-9 >= target {
         Walk::Done
     } else {
         Walk::Short
@@ -5030,6 +5067,37 @@ fn savings_primary(pop: &Pop, market: &Market) -> f64 {
         })
         .sum()
 }
+
+/// Auction goods held, valued at market, scaled by time preference.
+///
+/// Counts as savings so a holder can spend coin without falling below
+/// their reserve. `factuals` says which goods are auctioned.
+/// Max share of the savings reserve that may sit in auction goods.
+///
+/// Hard ceiling is 0.85. Time preference scales it. A net horizon around
+/// 50 days (preference 50/75) drives the share to 0. Longer horizons
+/// raise it toward the ceiling.
+pub fn asset_reserve_share(time_preference: f64, base_horizon: f64) -> f64 {
+    let net = base_horizon * time_preference;
+    if net <= 50.0 {
+        return 0.0;
+    }
+    let t = ((net - 50.0) / 50.0).clamp(0.0, 1.0);
+    0.85 * t
+}
+
+pub fn auction_savings(pop: &Pop, market: &Market, factuals: &crate::game::factuals::Factuals) -> f64 {
+    let share = asset_reserve_share(pop.time_preference, 75.0);
+    if share <= 0.0 {
+        return 0.0;
+    }
+    let value: f64 = pop.property.iter()
+        .filter(|(good, _)| factuals.get_good(**good).is_some_and(|g| g.is_auctioned()))
+        .map(|(&good, row)| row.quantity * market.price(good))
+        .sum();
+    value * share
+}
+
 
 /// Tender the buyer hands over in one meeting.
 struct Coin {
@@ -7481,9 +7549,9 @@ mod run_subsistence_should {
         let mut pop = stocked();
         pop.demographics.household.count = 2.0;
         near(pop.land_need(&factuals, SUBSISTENCE_ANCHOR), 1.5);
-        pop.land_rented = 0.75;
+        pop.property.insert(5, crate::game::pop_property::PopPRow::new(0.75));
         pop.run_subsistence(&factuals);
-        near(pop.land_rented, 0.0);
+        near(quantity(&pop, 5), 0.0);
         near(quantity(&pop, TIME), 10.0 * (1.0 - SUBSISTENCE_ANCHOR * 0.5));
         near(quantity(&pop, 1), 3.0);
         near(quantity(&pop, 4), 2.0);
@@ -7493,7 +7561,7 @@ mod run_subsistence_should {
     }
 
     #[test]
-    fn consume_rents_the_land_use_it_holds_for_the_next_subsistence() {
+    fn consume_leaves_land_use_for_subsistence_to_spend() {
         let mut factuals = world();
         let mut land = plain_good(5, false);
         land.tags.insert(GoodTag::LandUse);
@@ -7501,9 +7569,9 @@ mod run_subsistence_should {
         let mut pop = stocked();
         pop.property.insert(5, PopPRow::new(3.0));
         pop.consume(&factuals);
-        near(pop.land_rented, 3.0);
-        near(quantity(&pop, 5), 0.0);
-        near(pop.property[&5].consumed, 3.0);
+        // Consume no longer moves land-use; subsistence spends it.
+        near(quantity(&pop, 5), 3.0);
+        near(pop.property[&5].consumed, 0.0);
     }
 
     #[test]

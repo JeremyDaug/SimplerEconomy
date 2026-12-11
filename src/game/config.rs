@@ -1087,6 +1087,14 @@ pub struct MarketConfig {
     ///
     /// The default is [`CAP_LIFT_MAX`].
     pub cap_lift_max: f64,
+    /// Days of rent or dividend an auction good must pay back to be worth buying.
+    ///
+    /// Long on purpose so ownership is a commitment. Default 75. Time
+    /// preference scales it later; 1.0 is neutral.
+    pub auction_horizon: f64,
+    /// Central time preference. 1.0 is neutral. Below 1 shortens the
+    /// horizon (impatient), above 1 lengthens it. Placeholder for later.
+    pub time_preference: f64,
     /// Largest daily fall of a good that was offered and did not trade. Must be from 0 to 1.
     ///
     /// The default is 0.005, a quarter of the largest daily rise. A larger
@@ -1216,6 +1224,8 @@ impl Default for MarketConfig {
             soft_fall_share: SOFT_FALL_SHARE,
             price_stab_weight: PRICE_STAB_WEIGHT,
             price_tick: PRICE_TICK,
+            auction_horizon: 75.0,
+            time_preference: 1.0,
         }
     }
 }

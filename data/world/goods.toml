@@ -389,9 +389,29 @@ tags = [{ transport = 4.0 }]
 # only on the end-of-day highest-bid walk. Seed price is a capitalized
 # multiple of a notional daily rent; the auction updates it from there.
 [[goods]]
-id = 47
+id = 68
 name = "land"
 mass = 0.0
 volume = 0.0
 decay_rate = 0.0
 tags = ["auctioned", "restricted", "immobile"]
+
+# A day's use of one plot of land. Subsistence rents it. Produced from held
+# auctioned land by the Internal land-use process. Buyable on the open market.
+[[goods]]
+id = 69
+name = "land use"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["land_use"]
+
+# Abstract share template. Firm shares are firm_id + 10000.
+# Always auctioned and bulkless. Created dynamically per firm.
+[[goods]]
+id = 10000
+name = "share"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["share", "auctioned"]

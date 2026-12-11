@@ -1296,6 +1296,7 @@ impl Visualizer {
             "goods/detail" => format!("{good} — detail"),
             "goods/actors" => format!("Producers and buyers — {good}"),
             "goods/table" => "Goods table".to_string(),
+            "auction/owners" => "Auction goods — who owns what".to_string(),
             "actors/detail" => match self.selected_actor {
                 Some((id, true)) => format!("Firm {id} detail"),
                 Some((id, false)) => format!("Pop {id} detail"),
@@ -2135,6 +2136,7 @@ impl Visualizer {
             self.chart(ui, reserve);
         });
         self.chart(ui, budget);
+        self.shareholder_panel(ui, id);
     }
 
     /// # Pop Detail Charts
@@ -2176,6 +2178,103 @@ impl Visualizer {
             self.chart(ui, time);
             self.chart(ui, sol);
             self.chart(ui, budget);
+        });
+        self.pop_ownership_panel(ui, id);
+    }
+
+    /// Shareholders of firm `id`: who holds its share good and how many.
+    fn shareholder_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
+        use simpler_economy::game::share::share_id;
+        let sid = share_id(firm_id);
+        let outstanding = self.state.actors.firms.get(&firm_id).map(|f| f.shares_outstanding).unwrap_or(0.0);
+        let treasury = self.state.actors.firms.get(&firm_id).map(|f| f.holding(sid)).unwrap_or(0.0);
+        ui.separator();
+        ui.label(format!("Shares: {outstanding:.0} outstanding, {treasury:.0} treasury"));
+        let mut holders: Vec<(usize, f64)> = self.state.actors.pops.iter()
+            .filter_map(|(&pid, pop)| {
+                let held = pop.holding(sid);
+                (held >= 1.0).then_some((pid, held))
+            })
+            .collect();
+        holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        if holders.is_empty() {
+            ui.label("No shareholders.");
+            return;
+        }
+        for (pid, held) in holders {
+            let pct = if outstanding > 0.0 { held / outstanding * 100.0 } else { 0.0 };
+            ui.horizontal(|ui| {
+                if ui.small_button(format!("pop {pid}")).clicked() {
+                    if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && !*f)) {
+                        self.popups.push(Popup::Actor(pid, false));
+                    }
+                    self.selected_actor = Some((pid, false));
+                }
+                ui.label(format!("{held:.0} shares ({pct:.0}%)"));
+            });
+        }
+    }
+
+    /// Auction goods and shares this pop holds.
+    fn pop_ownership_panel(&self, ui: &mut egui::Ui, pop_id: usize) {
+        let Some(pop) = self.state.actors.pops.get(&pop_id) else { return };
+        ui.separator();
+        ui.label("Owns:");
+        let mut rows: Vec<(usize, f64, String)> = pop.property.iter()
+            .filter(|(good, row)| row.quantity >= 1.0 && self.state.factuals.get_good(**good).is_some_and(|g| g.is_auctioned() || g.is_share()))
+            .map(|(&good, row)| {
+                let name = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}"));
+                (good, row.quantity, name)
+            })
+            .collect();
+        rows.sort_by(|a, b| a.2.cmp(&b.2));
+        if rows.is_empty() {
+            ui.label("  nothing auctioned");
+            return;
+        }
+        for (_good, qty, name) in rows {
+            ui.label(format!("  {name}: {qty:.0}"));
+        }
+    }
+
+    /// Auction goods and who holds them.
+    fn auction_owners_section(&self, ui: &mut egui::Ui) {
+        let auctioned: Vec<usize> = self.state.factuals.each_good()
+            .filter(|g| g.is_auctioned() || g.is_share())
+            .map(|g| g.id)
+            .collect();
+        if auctioned.is_empty() {
+            ui.label("No auction goods.");
+            return;
+        }
+        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+            for &good in &auctioned {
+                let name = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}"));
+                let price = self.state.market.price(good);
+                ui.separator();
+                ui.label(format!("{name} (id {good}) — price {price:.2}"));
+                let mut holders: Vec<(String, f64)> = Vec::new();
+                for (&pid, pop) in &self.state.actors.pops {
+                    let held = pop.holding(good);
+                    if held >= 1.0 {
+                        holders.push((format!("pop {pid}"), held));
+                    }
+                }
+                for (&fid, firm) in &self.state.actors.firms {
+                    let held = firm.holding(good);
+                    if held >= 1.0 {
+                        holders.push((format!("firm {fid} (treasury)"), held));
+                    }
+                }
+                holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                if holders.is_empty() {
+                    ui.label("  nobody holds it");
+                } else {
+                    for (who, qty) in holders {
+                        ui.label(format!("  {who}: {qty:.0}"));
+                    }
+                }
+            }
         });
     }
 
@@ -2452,6 +2551,7 @@ impl Visualizer {
                 }
             },
             "goods/table" => self.goods_table_section(ui),
+            "auction/owners" => self.auction_owners_section(ui),
             "actors/detail" => self.actor_detail_section(ui),
             "actors/pop-charts" => self.pop_charts_section(ui),
             "actors/firm-charts" => self.firm_charts_section(ui),
@@ -2762,6 +2862,7 @@ impl Visualizer {
                 }
 
                 self.show_section(ui, "goods/table", "Goods table");
+                self.show_section(ui, "auction/owners", "Auction goods — who owns what");
         });
     }
 }
@@ -3808,6 +3909,7 @@ fn tag_name(tag: &GoodTag) -> String {
         GoodTag::Skill => "Skill".into(),
         GoodTag::Industrial => "Industrial".into(),
         GoodTag::LandUse => "LandUse".into(),
+        GoodTag::Share => "Share".into(),
         GoodTag::Money => "Money".into(),
         GoodTag::Token(_) => "Token".into(),
         GoodTag::Credit(_) => "Credit".into(),

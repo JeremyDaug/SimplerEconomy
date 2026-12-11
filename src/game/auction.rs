@@ -84,13 +84,29 @@ const NOTIONAL_DAILY_RENT: f64 = 0.1;
 /// Shaded a little toward the current market price so bids and asks don't
 /// leap away from what others are seeing.
 fn capitalized_value(market: &Market, factuals: &Factuals, good: usize) -> f64 {
-    // Daily stream: price of the land-use good if one exists (owning land
-    // avoids renting it), otherwise the notional rent.
-    let daily = factuals
-        .land_use()
-        .map(|use_good| market.price(use_good))
-        .filter(|p| *p > 0.0)
-        .unwrap_or(NOTIONAL_DAILY_RENT);
+    capitalized_value_with(market, factuals, good, None)
+}
+
+/// Like [`capitalized_value`], but prefers a private daily stream when the
+/// actor has recorded one. Capital cost of the auctioned good is 0.
+pub(crate) fn capitalized_value_with(
+    market: &Market,
+    factuals: &Factuals,
+    good: usize,
+    private_daily: Option<f64>,
+) -> f64 {
+    // Shares use the three-part blend, not the land stream.
+    if factuals.get_good(good).is_some_and(|g| g.is_share()) {
+        // No firm lookup here; the caller passes a private daily when it has one.
+        // Fall through to the market price shaded blend below when no private.
+        if let Some(daily) = private_daily {
+            let market_price = market.price(good);
+            return if market_price <= 0.0 { daily } else { 0.7 * daily + 0.3 * market_price };
+        }
+    }
+    // Private note wins when present; otherwise the process estimate.
+    // Baseline is free (capital only), so unsold units are not a cost.
+    let daily = private_daily.unwrap_or_else(|| daily_land_stream(market, factuals, good));
     let horizon = SEED_DAYS;
     let private = (daily * horizon).max(factuals.config.market.price_tick);
     let market_price = market.price(good);
@@ -100,6 +116,37 @@ fn capitalized_value(market: &Market, factuals: &Factuals, good: usize) -> f64 {
         // 70% private long-term, 30% current market so the book stays anchored.
         0.7 * private + 0.3 * market_price
     }
+}
+
+/// Expected daily land-use stream from one unit of auctioned land.
+///
+/// Uses the Internal process yield times the current land-use price when
+/// both exist. Falls back to the notional rent. The free baseline means
+/// decay of unsold land-use does not reduce this estimate.
+
+/// Private daily stream an actor has recorded for `good`, if any.
+fn private_daily(actor: crate::game::actor::Actor, pops: &[Pop], firms: &[Firm], good: usize) -> Option<f64> {
+    match actor {
+        crate::game::actor::Actor::Pop(id) => pops.iter().find(|p| p.id == id).and_then(|p| p.auction_notes.get(&good)).map(|n| n.daily),
+        crate::game::actor::Actor::Firm(id) => firms.iter().find(|f| f.id == id).and_then(|f| f.auction_notes.get(&good)).map(|n| n.daily),
+        _ => None,
+    }
+}
+fn daily_land_stream(market: &Market, factuals: &Factuals, good: usize) -> f64 {
+    let Some(use_good) = factuals.land_use() else {
+        return NOTIONAL_DAILY_RENT;
+    };
+    let price = market.price(use_good);
+    if price <= 0.0 {
+        return NOTIONAL_DAILY_RENT;
+    }
+    // Prefer the process yield when the land-use process is loaded.
+    let yield_per = factuals
+        .get_process(crate::game::land_use::LAND_USE_PROCESS)
+        .and_then(|p| p.outputs.iter().find(|o| o.good == use_good))
+        .map(|o| o.amount)
+        .unwrap_or(1.0);
+    (price * yield_per).max(NOTIONAL_DAILY_RENT)
 }
 
 /// # Run Auctions
@@ -117,6 +164,110 @@ fn capitalized_value(market: &Market, factuals: &Factuals, good: usize) -> f64 {
 /// Planning can replace or extend these. The synthesized rules are:
 /// bid at 5% over capitalized value if the actor can pay, unreasonable ask
 /// always if holding, reasonable ask only when coin is thin.
+
+/// Build one intent from an actor's private note and holdings.
+///
+/// Bid when the actor can pay. Reasonable ask when holding and coin is thin.
+/// Unreasonable ask whenever holding. Uses the private daily when present.
+/// Build one intent. Prices follow the market. The valuation is a trigger.
+///
+/// `price` is the current auction price. `daily` is the private stream
+/// (rent or dividend). `horizon` is days of that stream ownership must
+/// cover to be worth buying. A buyer posts near the market only when
+/// `daily * horizon` beats `price`. A holder posts a reasonable ask only
+/// when coin is thin or ownership does not pay back inside the horizon.
+/// The unreasonable ask is always posted when holding, at a multiple of
+/// the market price.
+/// Step a remembered price toward a target.
+///
+/// Moves 15% of the gap, at least one price tick. Stops at the target.
+fn step_price(current: f64, target: f64, tick: f64) -> f64 {
+    if current <= 0.0 {
+        return target;
+    }
+    let gap = target - current;
+    if gap.abs() < tick {
+        return target;
+    }
+    let step = (gap.abs() * 0.15).max(tick);
+    if gap > 0.0 { current + step } else { current - step }
+}
+
+/// Build one intent. Prices drift. The valuation is a ceiling and a trigger.
+///
+/// `last_bid` and `last_ask` are what the actor posted last time. A buyer
+/// steps their bid up toward the market while ownership pays back inside
+/// the horizon, and stops at that ceiling. A seller steps their ask down
+/// toward the market when they want out, and up when they do not. The
+/// unreasonable ask stays at 3x the drifted ask.
+/// Band half-width around the private center. 50% so uninterested
+/// sellers can overprice and poor buyers can underbid.
+const BAND: f64 = 0.50;
+
+/// Weak pull of the market price on the private center, per day.
+const CENTER_PULL: f64 = 0.05;
+
+/// Daily step size as a fraction of the current price. Small so prices
+/// wander rather than jump. Matches the freeform style of regular bids.
+const STEP: f64 = 0.02;
+
+/// Build one intent. Bids and asks are absolute remembered prices.
+///
+/// They step up or down by a small fraction based on pressure. Neutral
+/// pressure means no step. The band is a hard edge only: a bid cannot
+/// pass the center, an ask cannot fall below it, and neither can leave
+/// the ±50% band. There is no target to walk toward.
+///
+/// Center is `daily * horizon`, nudged slightly toward the market.
+pub fn intent_for(
+    actor: Actor,
+    good: usize,
+    price: f64,
+    daily: f64,
+    horizon: f64,
+    held: f64,
+    coin: f64,
+    can_pay: bool,
+    last_bid: f64,
+    last_ask: f64,
+    tick: f64,
+) -> Option<AuctionIntent> {
+    if !can_pay && held < 1.0 {
+        return None;
+    }
+    let raw = (daily * horizon).max(tick);
+    let center = raw + CENTER_PULL * (price - raw);
+    let low = center * (1.0 - BAND);
+    let high = center * (1.0 + BAND);
+    // Pressure from the savings gap. Positive is buy pressure, negative
+    // is sell pressure. Near zero is neutral and steps nothing.
+    let reserve = center * 0.5;
+    let gap = if reserve > 0.0 { (coin - reserve) / reserve } else { 0.0 };
+    let pressure = gap.clamp(-1.0, 1.0);
+    let neutral = pressure.abs() < 0.05;
+    // Bid: step up on buy pressure, down on sell pressure. Clamp to band.
+    let bid = if can_pay {
+        let start = if last_bid > 0.0 { last_bid } else { low };
+        let next = if neutral { start } else { start * (1.0 + STEP * pressure) };
+        Some(next.clamp(low, center).max(tick))
+    } else {
+        None
+    };
+    // Ask: step down on sell pressure, up on buy pressure. Clamp to band.
+    let ask = if held >= 1.0 {
+        let start = if last_ask > 0.0 { last_ask } else { high };
+        let next = if neutral { start } else { start * (1.0 - STEP * pressure) };
+        Some(next.clamp(center, high).max(tick))
+    } else {
+        None
+    };
+    let unreasonable = ask.map(|a| a * UNREASONABLE_MULT);
+    if bid.is_none() && ask.is_none() {
+        return None;
+    }
+    Some(AuctionIntent { actor, good, bid, reasonable_ask: ask, unreasonable_ask: unreasonable })
+}
+
 pub fn default_intents(
     market: &Market,
     factuals: &Factuals,
@@ -133,35 +284,32 @@ pub fn default_intents(
         if good == TIME || market.principal() == Some(good) {
             continue;
         }
-        let value = capitalized_value(market, factuals, good);
-        let bid_price = value * 1.05;
         let principal = market.principal();
+        let price = market.price(good).max(factuals.config.market.price_tick);
+        let horizon = factuals.config.market.auction_horizon * factuals.config.market.time_preference;
+        let tick = factuals.config.market.price_tick;
         for pop in pops {
-            let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
+            let note = pop.auction_notes.get(&good);
+            let daily = note.map(|n| n.daily).unwrap_or_else(|| daily_land_stream(market, factuals, good));
+            let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
+            let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
+            let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= price).unwrap_or(false);
             let held = pop.holding(good);
             let coin = principal.map(|c| pop.holding(c)).unwrap_or(0.0);
-            if can_pay || held >= 1.0 {
-                intents.push(AuctionIntent {
-                    actor: Actor::Pop(pop.id),
-                    good,
-                    bid: can_pay.then_some(bid_price),
-                    reasonable_ask: (held >= 1.0 && coin + 1e-9 < value * 0.5).then_some(value),
-                    unreasonable_ask: (held >= 1.0).then_some(value * UNREASONABLE_MULT),
-                });
+            if let Some(intent) = intent_for(Actor::Pop(pop.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick) {
+                intents.push(intent);
             }
         }
         for firm in firms {
-            let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
+            let note = firm.auction_notes.get(&good);
+            let daily = note.map(|n| n.daily).unwrap_or_else(|| daily_land_stream(market, factuals, good));
+            let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
+            let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
+            let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= price).unwrap_or(false);
             let held = firm.holding(good);
             let coin = principal.map(|c| firm.holding(c)).unwrap_or(0.0);
-            if can_pay || held >= 1.0 {
-                intents.push(AuctionIntent {
-                    actor: Actor::Firm(firm.id),
-                    good,
-                    bid: can_pay.then_some(bid_price),
-                    reasonable_ask: (held >= 1.0 && coin + 1e-9 < value * 0.5).then_some(value),
-                    unreasonable_ask: (held >= 1.0).then_some(value * UNREASONABLE_MULT),
-                });
+            if let Some(intent) = intent_for(Actor::Firm(firm.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick) {
+                intents.push(intent);
             }
         }
     }
@@ -175,7 +323,22 @@ pub fn run_auctions(
     firms: &mut [Firm],
     rng: &mut dyn RngCore,
 ) {
-    run_auctions_with(market, factuals, pops, firms, rng, &[]);
+    // Prefer intents planning stored. Fall back to defaults for the rest.
+    let mut intents: Vec<AuctionIntent> = Vec::new();
+    for pop in pops.iter() {
+        if let Some(intent) = &pop.auction_intent {
+            intents.push(intent.clone());
+        }
+    }
+    for firm in firms.iter() {
+        if let Some(intent) = &firm.auction_intent {
+            intents.push(intent.clone());
+        }
+    }
+    if intents.is_empty() {
+        intents = default_intents(market, factuals, pops, firms);
+    }
+    run_auctions_with(market, factuals, pops, firms, rng, &intents);
 }
 
 /// Same as [`run_auctions`], but planning-supplied intents override the
@@ -485,7 +648,27 @@ fn transfer(
         give(seller, pops, firms, good, 1.0);
         return false;
     }
-    give(buyer, pops, firms, good, 1.0);
+    // A firm buying its own share stores it as treasury and drops it from
+    // outstanding. Never leave zero outstanding (at least one shareholder).
+    let buyback = match buyer {
+        Actor::Firm(id) if good == crate::game::share::share_id(id) => Some(id),
+        _ => None,
+    };
+    if let Some(id) = buyback {
+        let ok = firms.iter().find(|f| f.id == id).is_some_and(|f| f.shares_outstanding > 1.0);
+        if !ok {
+            give(seller, pops, firms, good, 1.0);
+            give(buyer, pops, firms, principal, price);
+            return false;
+        }
+        if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
+            firm.shares_outstanding -= 1.0;
+            // Store as treasury. Not outstanding, so no dividend.
+            firm.property.entry(good).or_default().quantity += 1.0;
+        }
+    } else {
+        give(buyer, pops, firms, good, 1.0);
+    }
     give(seller, pops, firms, principal, price);
     true
 }
@@ -501,7 +684,7 @@ mod tests {
     fn land_factuals() -> Factuals {
         let mut f = Factuals::new();
         let land = Good {
-            id: 47,
+            id: 68,
             name: "land".into(),
             class: None,
             decay_rate: 0.0,
@@ -512,7 +695,7 @@ mod tests {
             tags: [GoodTag::Auctioned].into_iter().collect(),
             categories: Default::default(),
         };
-        f.goods.insert(47, land);
+        f.goods.insert(68, land);
         f
     }
 
@@ -532,13 +715,13 @@ mod tests {
         let factuals = land_factuals();
         let mut market = Market::new(1);
         market.currencies.push(1);
-        market.set_amv(47, 3.0);
-        let mut pops = vec![pop_with(1, 47, 0.0, 100.0)];
+        market.set_amv(68, 3.0);
+        let mut pops = vec![pop_with(1, 68, 0.0, 100.0)];
         let mut firms = vec![];
         let mut rng = StdRng::seed_from_u64(1);
-        let before = market.price(47);
+        let before = market.price(68);
         run_auctions(&mut market, &factuals, &mut pops, &mut firms, &mut rng);
-        let after = market.price(47);
+        let after = market.price(68);
         // Bid is above the seed; quiet follow should move the price up.
         assert!(after > before, "quiet follow should raise price toward bids, {before} -> {after}");
     }
@@ -548,9 +731,9 @@ mod tests {
         let factuals = land_factuals();
         let mut market = Market::new(1);
         market.currencies.push(1);
-        market.set_amv(47, 3.0);
+        market.set_amv(68, 3.0);
         // Holder with almost no coin.
-        let pops = vec![pop_with(1, 47, 1.0, 0.1)];
+        let pops = vec![pop_with(1, 68, 1.0, 0.1)];
         let firms = vec![];
         let intents = default_intents(&market, &factuals, &pops, &firms);
         let ask = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");
@@ -563,8 +746,8 @@ mod tests {
         let factuals = land_factuals();
         let mut market = Market::new(1);
         market.currencies.push(1);
-        market.set_amv(47, 3.0);
-        let pops = vec![pop_with(1, 47, 1.0, 1000.0)];
+        market.set_amv(68, 3.0);
+        let pops = vec![pop_with(1, 68, 1.0, 1000.0)];
         let firms = vec![];
         let intents = default_intents(&market, &factuals, &pops, &firms);
         let ask = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");

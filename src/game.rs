@@ -1,6 +1,8 @@
 pub mod actor;
 pub mod actors;
 pub mod auction;
+pub mod auction_note;
+pub mod share;
 pub mod config;
 pub mod culture;
 pub mod deal;
@@ -17,6 +19,7 @@ pub mod market;
 pub mod market_ownership;
 pub mod market_prices;
 pub mod market_day;
+pub mod land_use;
 pub mod pop;
 pub mod pop_property;
 pub mod process;
