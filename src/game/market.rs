@@ -674,8 +674,10 @@ impl Market {
         // Auctioned goods clear once at the end of the day.
         crate::game::market_day::run_day_phase(self, factuals, pops, firms, rng);
         // Keep auction volume across consolidate, which resets the row.
+        // Only auctioned goods. A regular good still holds yesterday's
+        // volume here, and saving that would overwrite today's trades.
         let auction_volume: std::collections::HashMap<usize, f64> = self.goods.iter()
-            .filter(|(_, row)| row.volume > 0.0)
+            .filter(|(id, row)| row.volume > 0.0 && factuals.is_auctioned(**id))
             .map(|(&id, row)| (id, row.volume))
             .collect();
         // Write the offers, the bids, and the completed exchanges.
