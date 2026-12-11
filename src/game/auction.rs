@@ -326,14 +326,10 @@ pub fn run_auctions(
     // Prefer intents planning stored. Fall back to defaults for the rest.
     let mut intents: Vec<AuctionIntent> = Vec::new();
     for pop in pops.iter() {
-        if let Some(intent) = &pop.auction_intent {
-            intents.push(intent.clone());
-        }
+        intents.extend(pop.auction_intent.iter().cloned());
     }
     for firm in firms.iter() {
-        if let Some(intent) = &firm.auction_intent {
-            intents.push(intent.clone());
-        }
+        intents.extend(firm.auction_intent.iter().cloned());
     }
     if intents.is_empty() {
         intents = default_intents(market, factuals, pops, firms);

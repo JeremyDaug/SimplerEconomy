@@ -2691,6 +2691,17 @@ impl Visualizer {
                     ui.label(format!("price {:.2}", self.state.market.price(id)));
                     ui.label(format!("revenue {:.1}", self.auction_revenue(id)));
                 });
+                if let Some(hist) = self.history.get(&id) {
+                    let hist: Vec<_> = hist.iter().cloned().collect();
+                    ui.horizontal(|ui| {
+                        self.chart(ui, ChartSpec::lines(format!("auction/{id}/price"), "Price", vec![
+                            Series::new(id, "price", hist.iter().map(|d| (d.day, d.price)).collect()),
+                        ]).size(size));
+                        self.chart(ui, ChartSpec::lines(format!("auction/{id}/volume"), "Volume", vec![
+                            Series::new(id, "traded", hist.iter().map(|d| (d.day, d.trade)).collect()),
+                        ]).size(size));
+                    });
+                }
                 // Owners
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {

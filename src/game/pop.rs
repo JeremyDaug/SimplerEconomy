@@ -229,7 +229,7 @@ pub struct Pop {
     /// personal use of the derived good, capital cost 0.
     pub auction_notes: std::collections::HashMap<usize, crate::game::auction_note::AuctionNote>,
     /// Intent this pop recorded for the next auction. Planning writes it.
-    pub auction_intent: Option<crate::game::auction::AuctionIntent>,
+    pub auction_intent: Vec<crate::game::auction::AuctionIntent>,
     /// Time preference. 1.0 is neutral. Below 1 is impatient (shorter
     /// horizon), above 1 is patient. Defaults to the market config.
     pub time_preference: f64,
@@ -372,7 +372,7 @@ impl Pop {
             craft_idle_days: 0,
             craft_books: Vec::new(),
             auction_notes: std::collections::HashMap::new(),
-            auction_intent: None,
+            auction_intent: Vec::new(),
             time_preference: 1.0,
             deal: crate::game::deal::DealBook::default(),
         }
@@ -2733,29 +2733,33 @@ impl Pop {
     }
 
     fn write_auction_intent(&mut self, factuals: &Factuals, market: Option<&Market>) {
-        let Some(market) = market else { self.auction_intent = None; return; };
+        let Some(market) = market else { self.auction_intent.clear(); return; };
         let principal = market.principal();
-        let Some(good) = factuals.each_good().find(|g| g.is_auctioned()).map(|g| g.id) else {
-            self.auction_intent = None;
-            return;
-        };
-        let price = market.price(good).max(factuals.config.market.price_tick);
+        let goods: Vec<usize> = factuals.each_good()
+            .filter(|g| g.is_auctioned() || g.is_share())
+            .filter(|g| g.id != crate::game::good::SHARE_BASE)
+            .map(|g| g.id)
+            .collect();
+        if goods.is_empty() { self.auction_intent.clear(); return; }
         let tick = factuals.config.market.price_tick;
-        let note = self.auction_notes.get(&good);
-        let daily = note.map(|n| n.daily).unwrap_or(0.0);
-        let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
-        let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
         let horizon = factuals.config.market.auction_horizon * self.time_preference;
-        let held = self.holding(good);
         let coin = principal.map(|c| self.holding(c)).unwrap_or(0.0);
-        let can_pay = principal.map(|c| self.holding(c) + 1e-9 >= price).unwrap_or(false);
-        self.auction_intent = crate::game::auction::intent_for(
-            crate::game::actor::Actor::Pop(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick,
-        );
-        if let Some(intent) = &self.auction_intent {
-            let note = self.auction_notes.entry(good).or_default();
-            if let Some(b) = intent.bid { note.bid = b; }
-            if let Some(a) = intent.reasonable_ask { note.ask = a; }
+        self.auction_intent.clear();
+        for good in goods {
+            let price = market.price(good).max(tick);
+            let note = self.auction_notes.get(&good);
+            let daily = note.map(|n| n.daily).unwrap_or(0.0);
+            let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
+            let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
+            let held = self.holding(good);
+            let can_pay = principal.map(|c| self.holding(c) + 1e-9 >= price).unwrap_or(false);
+            if let Some(intent) = crate::game::auction::intent_for(
+                crate::game::actor::Actor::Pop(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick,
+            ) {
+                if let Some(b) = intent.bid { self.auction_notes.entry(good).or_default().bid = b; }
+                if let Some(a) = intent.reasonable_ask { self.auction_notes.entry(good).or_default().ask = a; }
+                self.auction_intent.push(intent);
+            }
         }
     }
 
