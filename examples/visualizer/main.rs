@@ -2760,6 +2760,20 @@ impl Visualizer {
                         ]).size(size));
                     });
                 }
+                if let Some(rec) = self.state.market.auction_records.get(&id) {
+                    let hist: Vec<_> = rec.history.iter().cloned().collect();
+                    ui.label(format!("revenue {:.2}  liquidation {:.1}  trend {:.3}", rec.revenue, rec.liquidation, rec.trend));
+                    if !hist.is_empty() {
+                        ui.horizontal(|ui| {
+                            self.chart(ui, ChartSpec::lines(format!("auction/{id}/revenue"), "Revenue", vec![
+                                Series::new(id, "revenue", hist.iter().map(|d| (d.day, d.revenue)).collect()),
+                            ]).size(size));
+                            self.chart(ui, ChartSpec::lines(format!("auction/{id}/liq"), "Liquidation", vec![
+                                Series::new(id, "liquidation", hist.iter().map(|d| (d.day, d.liquidation)).collect()),
+                            ]).size(size));
+                        });
+                    }
+                }
                 // Owners
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
