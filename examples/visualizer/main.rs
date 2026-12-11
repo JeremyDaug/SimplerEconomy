@@ -2642,11 +2642,7 @@ impl Visualizer {
     ///
     /// The search box is here so it comes along when the table is popped.
     /// Left-click a name to select it. Right-click hides it.
-    /// Auction goods tab: combined charts and a summary table.
-    ///
-    /// Revenue is the land-use stream for land, and the dividend paid for
-    /// shares. Volume is units traded. Detail charts appear only for the
-    /// selected good.
+    /// Auction goods tab: combined charts, detail above the table.
     fn auction_tab(&mut self, ui: &mut egui::Ui) {
         let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
         let auctioned: Vec<usize> = self.state.factuals.each_good()
@@ -2657,29 +2653,94 @@ impl Visualizer {
             ui.label("No auction goods.");
             return;
         }
-        // Combined price chart
+        // Combined charts
         let price_series: Vec<Series> = auctioned.iter().filter_map(|&id| {
             let hist = self.history.get(&id)?;
             let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
             Some(Series::new(id, &name, hist.iter().map(|d| (d.day, d.price)).collect()))
         }).collect();
-        if !price_series.is_empty() {
-            let spec = ChartSpec::lines("auction/prices", "Auction prices", price_series).size(size).clickable();
-            let action = self.chart(ui, spec);
-            self.handle_chart(action);
-        }
-        // Combined volume chart
         let vol_series: Vec<Series> = auctioned.iter().filter_map(|&id| {
             let hist = self.history.get(&id)?;
             let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
             Some(Series::new(id, &name, hist.iter().map(|d| (d.day, d.trade)).collect()))
         }).collect();
-        if !vol_series.is_empty() {
-            let spec = ChartSpec::lines("auction/volume", "Volume traded", vol_series).size(size);
-            self.chart(ui, spec);
+        let rev_series: Vec<Series> = auctioned.iter().map(|&id| {
+            let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+            let points: Vec<(u64, f64)> = self.history.get(&id)
+                .map(|h| h.iter().map(|d| (d.day, d.price)).collect())
+                .unwrap_or_default();
+            Series::new(id, &name, points)
+        }).collect();
+        ui.horizontal(|ui| {
+            if !price_series.is_empty() {
+                let spec = ChartSpec::lines("auction/prices", "Prices", price_series).size(size).clickable();
+                let action = self.chart(ui, spec);
+                self.handle_chart(action);
+            }
+            if !vol_series.is_empty() {
+                self.chart(ui, ChartSpec::lines("auction/volume", "Volume traded", vol_series).size(size));
+            }
+        });
+        // Detail for selected, above the table
+        if let Some(id) = self.selected_good {
+            if auctioned.contains(&id) {
+                ui.separator();
+                let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+                ui.horizontal(|ui| {
+                    ui.label(format!("{name}"));
+                    ui.label(format!("price {:.2}", self.state.market.price(id)));
+                    ui.label(format!("revenue {:.1}", self.auction_revenue(id)));
+                });
+                // Owners
+                ui.label("Owners:");
+                egui::Grid::new(format!("owners_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
+                    ui.label("actor"); ui.label("held"); ui.end_row();
+                    for (pid, pop) in &self.state.actors.pops {
+                        let held = pop.holding(id);
+                        if held >= 1.0 {
+                            ui.label(format!("pop {pid}"));
+                            ui.label(format!("{held:.0}"));
+                            ui.end_row();
+                        }
+                    }
+                    for (fid, firm) in &self.state.actors.firms {
+                        let held = firm.holding(id);
+                        if held >= 1.0 {
+                            ui.label(format!("firm {fid}"));
+                            ui.label(format!("{held:.0}"));
+                            ui.end_row();
+                        }
+                    }
+                });
+                // Bids and asks as a table
+                ui.label("Bids and asks:");
+                egui::Grid::new(format!("ba_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
+                    ui.label("actor"); ui.label("bid"); ui.label("ask"); ui.end_row();
+                    for (pid, pop) in &self.state.actors.pops {
+                        if let Some(note) = pop.auction_notes.get(&id) {
+                            if note.bid > 0.0 || note.ask > 0.0 {
+                                ui.label(format!("pop {pid}"));
+                                ui.label(format!("{:.2}", note.bid));
+                                ui.label(format!("{:.2}", note.ask));
+                                ui.end_row();
+                            }
+                        }
+                    }
+                    for (fid, firm) in &self.state.actors.firms {
+                        if let Some(note) = firm.auction_notes.get(&id) {
+                            if note.bid > 0.0 || note.ask > 0.0 {
+                                ui.label(format!("firm {fid}"));
+                                ui.label(format!("{:.2}", note.bid));
+                                ui.label(format!("{:.2}", note.ask));
+                                ui.end_row();
+                            }
+                        }
+                    }
+                });
+            }
         }
         ui.separator();
-        // Summary table with current revenue
+        // Summary table
         egui::Grid::new("auction_summary").striped(true).min_col_width(80.0).show(ui, |ui| {
             for h in ["Good", "Price", "Volume", "Revenue", "Bids", "Asks"] {
                 ui.label(h);
@@ -2715,46 +2776,9 @@ impl Visualizer {
                 ui.end_row();
             }
         });
-        // Detail only for the selected auction good
-        if let Some(id) = self.selected_good {
-            if auctioned.contains(&id) {
-                ui.separator();
-                let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
-                ui.label(format!("{name} detail"));
-                if let Some(hist) = self.history.get(&id) {
-                    let hist: Vec<_> = hist.iter().cloned().collect();
-                    ui.horizontal(|ui| {
-                        let price = ChartSpec::lines(format!("auction/{id}/price"), "Price", vec![
-                            Series::new(id, "price", hist.iter().map(|d| (d.day, d.price)).collect()),
-                        ]).size(size);
-                        let vol = ChartSpec::lines(format!("auction/{id}/volume"), "Volume", vec![
-                            Series::new(id, "traded", hist.iter().map(|d| (d.day, d.trade)).collect()),
-                        ]).size(size);
-                        self.chart(ui, price);
-                        self.chart(ui, vol);
-                    });
-                }
-                ui.collapsing("Bids and asks", |ui| {
-                    for (pid, pop) in &self.state.actors.pops {
-                        if let Some(note) = pop.auction_notes.get(&id) {
-                            if note.bid > 0.0 || note.ask > 0.0 {
-                                ui.label(format!("  pop {pid}: bid {:.2}  ask {:.2}", note.bid, note.ask));
-                            }
-                        }
-                    }
-                    for (fid, firm) in &self.state.actors.firms {
-                        if let Some(note) = firm.auction_notes.get(&id) {
-                            if note.bid > 0.0 || note.ask > 0.0 {
-                                ui.label(format!("  firm {fid}: bid {:.2}  ask {:.2}", note.bid, note.ask));
-                            }
-                        }
-                    }
-                });
-            }
-        }
     }
 
-    /// Revenue for one auction good today.
+        /// Revenue for one auction good today.
     ///
     /// Land: sum of each holder's daily land-use stream times units held.
     /// Shares: the dividend the firm paid today.
