@@ -324,6 +324,8 @@ struct Visualizer {
     state: PlayState,
     entities: HashMap<ActorKey, Entity>,
     playing: bool,
+    viz_on: bool,
+    /// When false, skip canvas animation and entity tracking so data updates faster.
     speed: Speed,
     last_tick: Instant,
     popups: Vec<Popup>,
@@ -490,6 +492,7 @@ impl Visualizer {
             state,
             entities,
             playing: false,
+            viz_on: true,
             speed: Speed::Normal,
             last_tick: Instant::now(),
             popups: Vec::new(),
@@ -607,7 +610,9 @@ impl Visualizer {
         self.refresh_ownership();
         self.record_history();
         self.record_actors(&events);
-        self.consume_events(events);
+        if self.viz_on {
+            self.consume_events(events);
+        }
     }
 
     /// # Consume Events
@@ -2186,18 +2191,19 @@ impl Visualizer {
     fn shareholder_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
         use simpler_economy::game::share::share_id;
         let sid = share_id(firm_id);
-        let outstanding = self.state.actors.firms.get(&firm_id).map(|f| f.shares_outstanding).unwrap_or(0.0);
         let treasury = self.state.actors.firms.get(&firm_id).map(|f| f.holding(sid)).unwrap_or(0.0);
-        ui.separator();
-        ui.label(format!("Shares: {outstanding:.0} outstanding, {treasury:.0} treasury"));
         let mut holders: Vec<(usize, f64)> = self.state.actors.pops.iter()
             .filter_map(|(&pid, pop)| {
                 let held = pop.holding(sid);
                 (held >= 1.0).then_some((pid, held))
             })
             .collect();
+        let pop_held: f64 = holders.iter().map(|(_, n)| n).sum();
+        let outstanding = pop_held + treasury;
+        ui.separator();
+        ui.label(format!("Shares: {outstanding:.0} outstanding, {treasury:.0} treasury"));
         holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-        if holders.is_empty() {
+        if holders.is_empty() && treasury < 1.0 {
             ui.label("No shareholders.");
             return;
         }
@@ -2212,6 +2218,10 @@ impl Visualizer {
                 }
                 ui.label(format!("{held:.0} shares ({pct:.0}%)"));
             });
+        }
+        if treasury >= 1.0 {
+            let pct = if outstanding > 0.0 { treasury / outstanding * 100.0 } else { 0.0 };
+            ui.label(format!("  firm {firm_id} (treasury): {treasury:.0} ({pct:.0}%)"));
         }
     }
 
@@ -2924,7 +2934,9 @@ impl eframe::App for Visualizer {
             ctx.request_repaint();
         }
         // Keep the canvas alive so wander and animations run without mouse input
-        ctx.request_repaint();
+        if self.viz_on {
+            ctx.request_repaint();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2978,6 +2990,12 @@ impl eframe::App for Visualizer {
                 if ui.button("Goods").on_hover_text("Open or close the goods table and charts.").clicked() {
                     self.show_goods = !self.show_goods;
                 }
+                if ui.selectable_label(self.viz_on, "Viz")
+                    .on_hover_text("Turn the canvas animation on or off. Off skips entity tracking and animation so data updates faster.")
+                    .clicked()
+                {
+                    self.viz_on = !self.viz_on;
+                }
                 if ui.selectable_label(self.action_mode, "Action step")
                     .on_hover_text("Replay each trade, dividend and migration as an animation. While on, Play steps one action at a time instead of whole turns, so the animations can play out.")
                     .clicked()
@@ -2997,6 +3015,14 @@ impl eframe::App for Visualizer {
         });
 
         // Main canvas
+        if !self.viz_on {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Visualization off. Data is still tracked. Turn Viz on to see the canvas.");
+                });
+            });
+            return;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
             let rect = response.rect;
@@ -3704,9 +3730,8 @@ fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     ui.label(format!("Dividend: {:.2}", firm.budget.dividend));
     ui.label(format!("Dead: {}", firm.dead));
     ui.separator();
-    let outstanding = firm.shares_outstanding;
-    ui.label(format!("Shares outstanding: {outstanding:.0}"));
     let sid = simpler_economy::game::share::share_id(id);
+    let treasury = firm.holding(sid);
     let mut holders: Vec<(usize, f64)> = state.actors.pops.iter()
         .filter_map(|(&pid, pop)| {
             let held = pop.holding(sid);
@@ -3714,13 +3739,20 @@ fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
         })
         .collect();
     holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    if holders.is_empty() {
+    let pop_held: f64 = holders.iter().map(|(_, n)| n).sum();
+    let outstanding = pop_held + treasury;
+    ui.label(format!("Shares outstanding: {outstanding:.0} (treasury {treasury:.0})"));
+    if holders.is_empty() && treasury < 1.0 {
         ui.label("No shareholders.");
     } else {
         ui.label("Shareholders:");
-        for (pid, held) in holders {
+        for (pid, held) in &holders {
             let pct = if outstanding > 0.0 { held / outstanding * 100.0 } else { 0.0 };
             ui.label(format!("  pop {pid}: {held:.0} ({pct:.0}%)"));
+        }
+        if treasury >= 1.0 {
+            let pct = if outstanding > 0.0 { treasury / outstanding * 100.0 } else { 0.0 };
+            ui.label(format!("  firm {id} (treasury): {treasury:.0} ({pct:.0}%)"));
         }
     }
 }
