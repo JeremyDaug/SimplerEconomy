@@ -1372,9 +1372,7 @@ impl Market {
             }
         }
         for id in firm_ids {
-            let firm = firms
-                .get(&id)
-                .unwrap_or_else(|| panic!("firm {id} is not in the record set"));
+            let Some(firm) = firms.get(&id) else { continue; };
             for (&good_id, row) in &firm.property {
                 debug_assert!(row.produced.is_finite() && row.produced >= 0.0);
                 debug_assert!(row.consumed.is_finite() && row.consumed >= 0.0);

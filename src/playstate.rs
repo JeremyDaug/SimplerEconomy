@@ -809,6 +809,7 @@ impl PlayState {
             self.market.amv.remove(&share_good);
             self.market.auction_records.remove(&share_good);
             self.actors.firms.remove(&id);
+            self.market.firms.remove(&id);
         }
     }
     fn found_firm(&mut self) {
