@@ -2744,6 +2744,10 @@ impl Pop {
         let tick = factuals.config.market.price_tick;
         let horizon = factuals.config.market.auction_horizon * self.time_preference;
         let coin = principal.map(|c| self.holding(c)).unwrap_or(0.0);
+        let holdings: Vec<(usize, f64)> = goods.iter().map(|&g| (g, self.holding(g))).collect();
+        let prices: Vec<(usize, f64)> = goods.iter().map(|&g| (g, market.price(g))).collect();
+        let target = factuals.config.market.auction_horizon * self.time_preference;
+        let selling = crate::game::auction::sell_target(&holdings, &prices, target);
         self.auction_intent.clear();
         for good in goods {
             let price = market.price(good).max(tick);
@@ -2754,7 +2758,7 @@ impl Pop {
             let held = self.holding(good);
             let can_pay = principal.map(|c| self.holding(c) + 1e-9 >= price).unwrap_or(false);
             if let Some(intent) = crate::game::auction::intent_for(
-                crate::game::actor::Actor::Pop(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick,
+                crate::game::actor::Actor::Pop(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, selling == Some(good),
             ) {
                 if let Some(b) = intent.bid { self.auction_notes.entry(good).or_default().bid = b; }
                 if let Some(a) = intent.reasonable_ask { self.auction_notes.entry(good).or_default().ask = a; }

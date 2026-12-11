@@ -219,6 +219,34 @@ const STEP: f64 = 0.02;
 /// the ±50% band. There is no target to walk toward.
 ///
 /// Center is `daily * horizon`, nudged slightly toward the market.
+/// The one auction good to sell today, if the actor is over its savings target.
+///
+/// Holdings are valued at the market price. The actor sells from the
+/// smallest up, but only a good whose removal leaves the rest above the
+/// target. The last good that would drop the total under is kept. One good
+/// a day. Returns that good, or None when nothing qualifies.
+pub fn sell_target(holdings: &[(usize, f64)], prices: &[(usize, f64)], target: f64) -> Option<usize> {
+    let mut valued: Vec<(usize, f64)> = holdings.iter()
+        .filter(|(_, qty)| *qty >= 1.0)
+        .map(|(id, qty)| {
+            let price = prices.iter().find(|(g, _)| g == id).map(|(_, p)| *p).unwrap_or(0.0);
+            (*id, price * qty)
+        })
+        .filter(|(_, v)| *v > 0.0)
+        .collect();
+    let total: f64 = valued.iter().map(|(_, v)| v).sum();
+    if total <= target { return None; }
+    valued.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut rest = total;
+    for (id, value) in &valued {
+        if rest - value >= target {
+            return Some(*id);
+        }
+        rest -= 0.0;
+    }
+    None
+}
+
 pub fn intent_for(
     actor: Actor,
     good: usize,
@@ -231,6 +259,7 @@ pub fn intent_for(
     last_bid: f64,
     last_ask: f64,
     tick: f64,
+    selling: bool,
 ) -> Option<AuctionIntent> {
     if !can_pay && held < 1.0 {
         return None;
@@ -256,7 +285,14 @@ pub fn intent_for(
     // Ask: step down on sell pressure, up on buy pressure. Clamp to band.
     let ask = if held >= 1.0 {
         let start = if last_ask > 0.0 { last_ask } else { center };
-        let next = if neutral { start } else { start * (1.0 - STEP * pressure) };
+        // A chosen sale steps the ask down even when pressure is neutral.
+        let next = if selling {
+            start * (1.0 - STEP)
+        } else if neutral {
+            start
+        } else {
+            start * (1.0 - STEP * pressure)
+        };
         Some(next.clamp(center, high).max(tick))
     } else {
         None
@@ -317,7 +353,7 @@ pub fn default_intents(
             let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= price).unwrap_or(false);
             let held = pop.holding(good);
             let coin = principal.map(|c| pop.holding(c)).unwrap_or(0.0);
-            if let Some(intent) = intent_for(Actor::Pop(pop.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick) {
+            if let Some(intent) = intent_for(Actor::Pop(pop.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, false) {
                 intents.push(intent);
             }
         }
@@ -329,7 +365,7 @@ pub fn default_intents(
             let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= price).unwrap_or(false);
             let held = firm.holding(good);
             let coin = principal.map(|c| firm.holding(c)).unwrap_or(0.0);
-            if let Some(intent) = intent_for(Actor::Firm(firm.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick) {
+            if let Some(intent) = intent_for(Actor::Firm(firm.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, false) {
                 intents.push(intent);
             }
         }
@@ -772,5 +808,15 @@ mod tests {
         let ask = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");
         assert!(ask.reasonable_ask.is_none(), "flush holder should not post reasonable ask");
         assert!(ask.unreasonable_ask.is_some());
+    }
+
+    #[test]
+    fn sell_target_keeps_the_one_that_would_drop_below() {
+        let holdings = vec![(1, 1.0), (2, 1.0), (3, 1.0)];
+        let prices = vec![(1, 100.0), (2, 50.0), (3, 25.0)];
+        // Target 99. Smallest that keeps the rest above is the 25.
+        assert_eq!(sell_target(&holdings, &prices, 99.0), Some(3));
+        // Target 200. Total is 175, under. Sell nothing.
+        assert_eq!(sell_target(&holdings, &prices, 200.0), None);
     }
 }
