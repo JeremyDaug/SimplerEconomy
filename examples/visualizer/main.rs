@@ -1346,7 +1346,7 @@ impl Visualizer {
     /// left out. The subsistence wage is a series like any other.
     fn good_series(&self, value: impl Fn(&GoodDay) -> f64) -> Vec<Series> {
         let mut ids: Vec<usize> = self.history.keys().copied()
-            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id) && *id != simpler_economy::game::good::SHARE_BASE)
+            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id) && *id != simpler_economy::game::good::SHARE_BASE && !self.state.factuals.get_good(*id).is_some_and(|g| g.is_auctioned() || g.is_share()))
             .collect();
         ids.sort_unstable();
         ids.into_iter().filter_map(|id| {
@@ -2841,7 +2841,7 @@ impl Visualizer {
         let query = self.goods_search.to_lowercase();
         let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
         for id in self.history.keys().copied() {
-            if self.hidden_goods.contains(&id) || self.tag_hidden(id) || id == simpler_economy::game::good::SHARE_BASE {
+            if self.hidden_goods.contains(&id) || self.tag_hidden(id) || id == simpler_economy::game::good::SHARE_BASE || self.state.factuals.get_good(id).is_some_and(|g| g.is_auctioned() || g.is_share()) {
                 continue;
             }
             let name = good_name(&self.state, id);
