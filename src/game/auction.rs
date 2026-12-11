@@ -236,13 +236,12 @@ pub fn sell_target(holdings: &[(usize, f64)], prices: &[(usize, f64)], target: f
         .collect();
     let total: f64 = valued.iter().map(|(_, v)| v).sum();
     if total <= target { return None; }
-    valued.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    let mut rest = total;
+    // Largest first. Sell the biggest one whose removal stays above target.
+    valued.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     for (id, value) in &valued {
-        if rest - value >= target {
+        if total - value >= target {
             return Some(*id);
         }
-        rest -= 0.0;
     }
     None
 }
@@ -814,8 +813,10 @@ mod tests {
     fn sell_target_keeps_the_one_that_would_drop_below() {
         let holdings = vec![(1, 1.0), (2, 1.0), (3, 1.0)];
         let prices = vec![(1, 100.0), (2, 50.0), (3, 25.0)];
-        // Target 99. Smallest that keeps the rest above is the 25.
-        assert_eq!(sell_target(&holdings, &prices, 99.0), Some(3));
+        // Target 99. Largest that keeps the rest above is the 50.
+        assert_eq!(sell_target(&holdings, &prices, 99.0), Some(2));
+        // Target 101. The 50 leaves 125, above. The 100 leaves 75, under.
+        assert_eq!(sell_target(&holdings, &prices, 101.0), Some(2));
         // Target 200. Total is 175, under. Sell nothing.
         assert_eq!(sell_target(&holdings, &prices, 200.0), None);
     }
