@@ -94,3 +94,7 @@ owner_split_cushion_days = 3.0
 found_hold_days = 30
 owner_grace_days = 30
 rent_offer_share = 1.0
+
+[deal]
+# Bids and asks on, matching the firm tester. The world default is off.
+enabled = true
