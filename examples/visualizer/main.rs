@@ -875,9 +875,15 @@ impl Visualizer {
         for list in [&mut gone_pops, &mut new_pops, &mut gone_firms, &mut new_firms] {
             list.sort_unstable();
         }
-        for id in gone_pops {
-            self.life_events.push(LifeEvent { day, id, kind: "died", actor: "pop" });
+        for id in &gone_pops {
+            self.life_events.push(LifeEvent { day, id: *id, kind: "died", actor: "pop" });
         }
+        // Drop history for pops dead longer than the chart window.
+        let window = day.saturating_sub(HISTORY_DAYS as u64);
+        self.pop_history.retain(|id, hist| {
+            self.state.actors.pops.contains_key(id)
+                || hist.back().is_some_and(|d| d.day >= window)
+        });
         for id in gone_firms {
             self.life_events.push(LifeEvent { day, id, kind: "died", actor: "firm" });
         }
@@ -1363,6 +1369,7 @@ impl Visualizer {
     /// One line per shown pop, by `value`. Hidden pops, and dead pops when
     /// hide dead is on, are left out.
     fn pop_series(&self, value: impl Fn(&PopDay) -> f64) -> Vec<Series> {
+        let window = self.state.turn.saturating_sub(HISTORY_DAYS as u64);
         let mut ids: Vec<usize> = self.pop_history.keys().copied()
             .filter(|id| !self.hidden_pops.contains(id))
             .filter(|id| !(self.hide_dead && !self.state.actors.pops.contains_key(id)))
@@ -1373,7 +1380,7 @@ impl Visualizer {
             if hist.is_empty() {
                 return None;
             }
-            Some(Series::new(id, format!("Pop {id}"), hist.iter().map(|d| (d.day, value(d))).collect()))
+            Some(Series::new(id, format!("Pop {id}"), hist.iter().filter(|d| d.day >= window).map(|d| (d.day, value(d))).collect()))
         }).collect()
     }
 
@@ -1382,6 +1389,7 @@ impl Visualizer {
     /// One line per shown firm, by `value`, with the same hiding as
     /// [`Self::pop_series`].
     fn firm_series(&self, value: impl Fn(&FirmDay) -> f64) -> Vec<Series> {
+        let window = self.state.turn.saturating_sub(HISTORY_DAYS as u64);
         let mut ids: Vec<usize> = self.firm_history.keys().copied()
             .filter(|id| !self.hidden_firms.contains(id))
             .filter(|id| !(self.hide_dead && self.state.actors.firms.get(id).is_some_and(|f| f.dead)))
@@ -1392,7 +1400,7 @@ impl Visualizer {
             if hist.is_empty() {
                 return None;
             }
-            Some(Series::new(id, format!("Firm {id}"), hist.iter().map(|d| (d.day, value(d))).collect()))
+            Some(Series::new(id, format!("Firm {id}"), hist.iter().filter(|d| d.day >= window).map(|d| (d.day, value(d))).collect()))
         }).collect()
     }
 
