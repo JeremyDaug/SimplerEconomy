@@ -939,8 +939,11 @@ impl Market {
                 Some(cost) if cost > price && ask < cost => *abs = step(*abs, true, config.step),
                 Some(cost) if cost > price => {}
                 _ => {
+                    // A seller who posted and sold nothing lowers the ask,
+                    // whether or not anyone else traded. Otherwise an ask
+                    // above every bid holds the price forever.
                     let lost = day.refused.contains(&(seller, good))
-                        || (!sold && day.traded_value.get(&good).is_some_and(|value| *value > 0.0));
+                        || !sold;
                     if lost {
                         let gap = day.seller_gaps.get(&(seller, good)).copied();
                         *abs = step(*abs, false, deal::fail_step(gap, config));
@@ -1489,6 +1492,14 @@ impl Market {
                         (Some(bid), Some(ask)) => (bid + ask) / 2.0,
                         (Some(bid), None) => bid,
                         (None, Some(ask)) => ask,
+                        // Offered and unsought with no book: fall, so a
+                        // price above every buyer does not hold forever.
+                        (None, None) if row.offered > 0.0 && row.sought <= 0.0 => {
+                            // No bid at all: fall by the deal step max so a
+                            // price above every buyer reaches them in weeks,
+                            // not a year.
+                            morning * (1.0 - factuals.config.deal.step_max.max(fall))
+                        }
                         (None, None) => morning,
                     }
                 };
