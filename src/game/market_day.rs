@@ -28,4 +28,6 @@ pub fn run_day_phase(
 ) {
     let intents = crate::game::auction::default_intents(market, factuals, pops, firms);
     crate::game::auction::run_auctions_with(market, factuals, pops, firms, rng, &intents);
+    let day = market.auction_records.values().next().map(|r| r.history.len() as u64).unwrap_or(0) + 1;
+    crate::game::auction_record::update_records(market, factuals, pops, firms, day);
 }

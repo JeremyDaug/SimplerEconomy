@@ -75,7 +75,7 @@ const SEED_DAYS: f64 = 30.0;
 
 /// Notional daily rent used only for the initial seed when a good has no
 /// stored AMV. Land uses this until the auction writes a real price.
-const NOTIONAL_DAILY_RENT: f64 = 0.1;
+pub const NOTIONAL_DAILY_RENT: f64 = 0.1;
 
 /// Capitalized value of one unit of an auctioned good.
 ///
@@ -274,17 +274,19 @@ pub fn intent_for(
 /// daily, or the market price over the horizon when the note is empty, so
 /// the center is at least the market price and bids have room to move.
 pub fn daily_for(market: &Market, factuals: &Factuals, good: usize, note_daily: f64, horizon: f64) -> f64 {
-    if factuals.get_good(good).is_some_and(|g| g.is_share()) {
-        let firm_id = good.saturating_sub(crate::game::good::SHARE_BASE);
-        // Dividend per share, from the firm's last payout.
-        // Falls back to price/horizon when no dividend has been paid.
-        let per = market.price(good) / horizon.max(1.0);
-        return per.max(note_daily);
+    // Prefer the central record's revenue. It is the dividend for a share
+    // and the land-use stream for land. Fall back to the note, then a
+    // fixed notional, never the price, so the center cannot circle.
+    if let Some(rec) = market.auction_records.get(&good) {
+        if rec.revenue > 0.0 {
+            return rec.revenue;
+        }
     }
     if note_daily > 0.0 {
         return note_daily;
     }
-    market.price(good) / horizon.max(1.0)
+    let _ = (factuals, horizon);
+    crate::game::auction::NOTIONAL_DAILY_RENT
 }
 
 pub fn default_intents(
@@ -580,8 +582,9 @@ fn clear(
 
     if traded_units > 0.0 {
         let eff = traded_value / traded_units;
-        // Rolling average of actual sales. Quiet days do not move the price.
+// Rolling average of actual sales. Quiet days do not move the price.
         update_price(market, good, eff, 0.5);
+
         if let Some(row) = market.goods.get_mut(&good) {
             row.volume = traded_units;
         }

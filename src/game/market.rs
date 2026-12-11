@@ -167,6 +167,8 @@ pub struct Market {
     pub(crate) ownership: Vec<crate::game::market_ownership::OwnershipRight>,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
+    /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
+    pub auction_records: std::collections::HashMap<usize, crate::game::auction_record::AuctionRecord>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
     /// Coin owners paid into their own firms for new lines, oldest first.
@@ -330,6 +332,7 @@ impl Market {
             pop_removals: Vec::new(),
             ownership: Vec::new(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
             reinvestments: Vec::new(),
             labor_splits: Vec::new(),
