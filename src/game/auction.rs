@@ -613,9 +613,9 @@ fn transfer(
         match actor {
             Actor::Pop(id) => pops.iter_mut().find(|p| p.id == id).is_some_and(|pop| {
                 if pop.holding(g) + 1e-9 < amt { return false; }
-                if let Some(row) = pop.property.get_mut(&g) {
-                    row.quantity = (row.quantity - amt).max(0.0);
-                }
+                // pay_out takes from property first, then savings, so coin
+                // parked as savings is actually spent.
+                pop.pay_out(g, amt);
                 true
             }),
             Actor::Firm(id) => firms.iter_mut().find(|f| f.id == id).is_some_and(|firm| {

@@ -3607,7 +3607,16 @@ fn stand_up(scenario: &str, config: &PathBuf) -> PlayState {
     for pop in loaded.pops {
         actors.pops.insert(pop.id, pop);
     }
-    for firm in loaded.firms {
+    for mut firm in loaded.firms {
+        // Mint shares for loaded firms so the visualizer can show holders.
+        if firm.shares_outstanding < 1.0 {
+            if let Some(owner_id) = loaded.market.owners_of(simpler_economy::game::market::OwnershipSubject::Firm(firm.id)).first().copied() {
+                if let Some(owner) = actors.pops.get_mut(&owner_id) {
+                    simpler_economy::game::share::mint_for_firm(&mut factuals, firm.id, owner);
+                    firm.shares_outstanding = simpler_economy::game::good::SHARES_PER_FIRM;
+                }
+            }
+        }
         actors.firms.insert(firm.id, firm);
     }
     PlayState {
@@ -3694,6 +3703,26 @@ fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     ui.label(format!("Wage paid: {:.2}", firm.budget.wage));
     ui.label(format!("Dividend: {:.2}", firm.budget.dividend));
     ui.label(format!("Dead: {}", firm.dead));
+    ui.separator();
+    let outstanding = firm.shares_outstanding;
+    ui.label(format!("Shares outstanding: {outstanding:.0}"));
+    let sid = simpler_economy::game::share::share_id(id);
+    let mut holders: Vec<(usize, f64)> = state.actors.pops.iter()
+        .filter_map(|(&pid, pop)| {
+            let held = pop.holding(sid);
+            (held >= 1.0).then_some((pid, held))
+        })
+        .collect();
+    holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    if holders.is_empty() {
+        ui.label("No shareholders.");
+    } else {
+        ui.label("Shareholders:");
+        for (pid, held) in holders {
+            let pct = if outstanding > 0.0 { held / outstanding * 100.0 } else { 0.0 };
+            ui.label(format!("  pop {pid}: {held:.0} ({pct:.0}%)"));
+        }
+    }
 }
 
 fn show_inventory(ui: &mut egui::Ui, state: &PlayState, id: usize, is_firm: bool) {
@@ -3953,6 +3982,49 @@ fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
 }
 
 fn main() -> eframe::Result {
+    // --check N runs N days and prints coin imbalances, then exits.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|a| a == "--check") {
+        let days: u64 = args.get(at + 1).and_then(|s| s.parse().ok()).unwrap_or(30);
+        let mut state = stand_up(SCENARIO_DIR, &config_path());
+        for day in 1..=days {
+            // Snapshot holdings before
+            let before: std::collections::HashMap<(bool, usize), f64> = state.actors.pops.iter()
+                .map(|(&id, p)| ((false, id), p.holding(45)))
+                .chain(state.actors.firms.iter().map(|(&id, f)| ((true, id), f.holding(45))))
+                .collect();
+            state.advance_turn();
+            if let Some(last) = state.ledger.days.last() {
+                for (good, flows) in &last.coins {
+                    if !flows.balances() {
+                        eprintln!("turn {day} coin {good} off by {} (open {} close {} minted {} destroyed {} decayed {})",
+                            flows.imbalance(), flows.opening, flows.closing, flows.minted, flows.destroyed, flows.decayed);
+                        if *good == 45 {
+                            let mut gains: Vec<(String, f64)> = Vec::new();
+                            for (&id, pop) in &state.actors.pops {
+                                let now = pop.holding(45);
+                                let was = before.get(&(false, id)).copied().unwrap_or(0.0);
+                                if (now - was).abs() > 1.0 { gains.push((format!("pop {id}"), now - was)); }
+                            }
+                            for (&id, firm) in &state.actors.firms {
+                                let now = firm.holding(45);
+                                let was = before.get(&(true, id)).copied().unwrap_or(0.0);
+                                if (now - was).abs() > 1.0 { gains.push((format!("firm {id}"), now - was)); }
+                            }
+                            gains.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap_or(std::cmp::Ordering::Equal));
+                            for (who, delta) in gains.iter().take(10) {
+                                eprintln!("  {who}: {delta:+.1}");
+                            }
+                        }
+                        std::process::exit(1);
+                    }
+                }
+            }
+            if day % 5 == 0 { eprintln!("day {day} ok"); }
+        }
+        eprintln!("all {days} days balanced");
+        std::process::exit(0);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0]),
         renderer: eframe::Renderer::Glow,
