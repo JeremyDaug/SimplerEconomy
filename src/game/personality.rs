@@ -65,6 +65,8 @@ pub enum FirmStep {
     Gather { good: usize, target: f64 },
     PriceTarget { good: usize, target: f64 },
     SalesTarget { good: usize, per_day: f64 },
+    /// Add a process that makes this line's most expensive input.
+    ReduceCost { process: usize, input: usize },
 }
 
 /// A firm's plan: a short sequence, walked in order.
@@ -74,6 +76,14 @@ pub struct FirmPlan {
     pub current: usize,
     /// Coin set aside for the active step.
     pub fund: f64,
+    /// Day the active step must finish by.
+    pub deadline: u64,
+    /// Day the active step started.
+    pub started: u64,
+    /// Kind of the last finished step, so a repeat is penalized.
+    pub last_kind: Option<u8>,
+    /// Days until the next behind-pace check.
+    pub check_in: u32,
 }
 
 impl FirmPlan {
@@ -86,6 +96,72 @@ impl FirmPlan {
             self.current += 1;
             self.fund = 0.0;
         }
+    }
+}
+
+/// Base planning horizon in days. Ambition scales it from 20 to 60.
+pub const PLAN_HORIZON: f64 = 40.0;
+/// Flat reserve kept before funding a goal, in days of cost.
+pub const RESERVE_DAYS: f64 = 5.0;
+/// Daily fund target is pace times this.
+pub const PACE_BOOST: f64 = 1.5;
+/// Behind-pace fail: this far through the window and this far under pace.
+pub const FAIL_PROGRESS: f64 = 0.5;
+pub const FAIL_BEHIND: f64 = 0.5;
+/// Repeat of the same goal kind is divided by this.
+pub const REPEAT_DIVISOR: f64 = 5.0;
+
+/// Days the active step is allowed, from the personality.
+pub fn plan_days(p: &Personality) -> u64 {
+    ambition(p, PLAN_HORIZON).round().max(1.0) as u64
+}
+
+/// Expected fund by `elapsed` days toward `target` over `span`.
+pub fn pace_at(target: f64, span: u64, elapsed: u64) -> f64 {
+    if span == 0 { return target; }
+    target * (elapsed as f64 / span as f64)
+}
+
+/// True when halfway through and at least 50% behind pace.
+pub fn falling_behind(target: f64, span: u64, elapsed: u64, have: f64) -> bool {
+    if span == 0 || elapsed * 2 < span { return false; }
+    let expected = pace_at(target, span, elapsed);
+    if expected <= 0.0 { return false; }
+    have + 1e-9 < expected * (1.0 - FAIL_BEHIND)
+}
+
+/// Days between behind-pace checks. Far from the deadline checks less often.
+pub fn check_interval(span: u64, elapsed: u64) -> u32 {
+    let left = span.saturating_sub(elapsed) as f64;
+    let days = if left > span as f64 * 0.5 { 7.0 } else if left > span as f64 * 0.25 { 5.0 } else { 3.0 };
+    days as u32
+}
+
+/// Split today's surplus. Five days of cost stay as reserve, then 1.5x pace
+/// goes to the fund, the rest stays reserve, and anything past the reserve
+/// target is excess to distribute.
+pub fn split_surplus(surplus: f64, day_cost: f64, pace: f64, reserve_target: f64, reserve_now: f64) -> (f64, f64, f64) {
+    let floor = day_cost * RESERVE_DAYS;
+    let to_reserve = (floor - reserve_now).max(0.0).min(surplus);
+    let left = surplus - to_reserve;
+    let to_fund = (pace * PACE_BOOST).min(left);
+    let left = left - to_fund;
+    let reserve_room = (reserve_target - reserve_now - to_reserve).max(0.0);
+    let to_reserve = to_reserve + left.min(reserve_room);
+    let excess = surplus - to_reserve - to_fund;
+    (to_reserve, to_fund, excess.max(0.0))
+}
+
+/// Kind tag for the repeat penalty.
+pub fn step_kind(step: &FirmStep) -> u8 {
+    match step {
+        FirmStep::SaveFor { .. } => 0,
+        FirmStep::AddLine { .. } => 1,
+        FirmStep::DropLine { .. } => 2,
+        FirmStep::Gather { .. } => 3,
+        FirmStep::PriceTarget { .. } => 4,
+        FirmStep::SalesTarget { .. } => 5,
+        FirmStep::ReduceCost { .. } => 6,
     }
 }
 
@@ -127,7 +203,7 @@ pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan 
     } else {
         FirmStep::SalesTarget { good, per_day: 10.0 }
     };
-    FirmPlan { steps: vec![step], current: 0, fund: 0.0 }
+    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0 }
 }
 
 /// How likely a pop is to pick each goal, from its axes.
@@ -157,7 +233,7 @@ pub fn pop_goal_weights(p: &Personality) -> [f64; 5] {
 /// How likely a firm is to pick each step kind.
 ///
 /// Order: save, add line, drop line, gather, price, sales.
-pub fn firm_step_weights(p: &Personality) -> [f64; 6] {
+pub fn firm_step_weights(p: &Personality) -> [f64; 7] {
     let agg = p.aggression;
     let nov = p.novelty;
     let floor = 1.0;
@@ -175,7 +251,34 @@ pub fn firm_step_weights(p: &Personality) -> [f64; 6] {
         floor + lean * (1.0 - agg.abs()),
         // Sales target: leans aggressive.
         floor + lean * agg.max(0.0),
+        // Reduce cost: leans hidebound (fix what you have).
+        floor + lean * (-nov).max(0.0),
     ]
+}
+
+/// Lean the base weights by the firm's state.
+///
+/// `all_profitable` raises add-line and sales. `any_weak` raises drop,
+/// price, sales, and reduce-cost. `repeat` is the kind just finished; its
+/// weight is divided by [`REPEAT_DIVISOR`].
+pub fn leaned_weights(base: [f64; 7], all_profitable: bool, any_weak: bool, repeat: Option<u8>) -> [f64; 7] {
+    let mut w = base;
+    if all_profitable {
+        w[1] += 1.0; // add line
+        w[5] += 1.0; // sales
+    }
+    if any_weak {
+        w[2] += 1.0; // drop
+        w[4] += 1.0; // price
+        w[5] += 1.0; // sales
+        w[6] += 1.0; // reduce cost
+    }
+    if let Some(k) = repeat {
+        if (k as usize) < w.len() {
+            w[k as usize] /= REPEAT_DIVISOR;
+        }
+    }
+    w
 }
 
 /// Scale a base target by aggression. Passive actors aim smaller.
@@ -222,6 +325,21 @@ mod tests {
         let hot = Personality { aggression: 1.0, novelty: 0.0 };
         let cold = Personality { aggression: -1.0, novelty: 0.0 };
         assert!(ambition(&hot, 10.0) > ambition(&cold, 10.0));
+    }
+
+    #[test]
+    fn behind_only_after_halfway() {
+        assert!(!falling_behind(100.0, 40, 10, 0.0));
+        assert!(falling_behind(100.0, 40, 20, 20.0));
+        assert!(!falling_behind(100.0, 40, 20, 60.0));
+    }
+
+    #[test]
+    fn surplus_funds_after_reserve_floor() {
+        let (reserve, fund, excess) = split_surplus(100.0, 2.0, 10.0, 50.0, 0.0);
+        assert!((reserve - 50.0).abs() < 1e-9, "fills to the reserve target");
+        assert!((fund - 15.0).abs() < 1e-9, "1.5x pace");
+        assert!((excess - 35.0).abs() < 1e-9);
     }
 
     #[test]
