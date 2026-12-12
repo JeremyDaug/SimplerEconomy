@@ -264,6 +264,8 @@ struct PopDay {
     income: f64,
     expenses: f64,
     savings: f64,
+    coin: f64,
+    assets: f64,
     size: f64,
     growth: f64,
     migration: f64,
@@ -296,6 +298,8 @@ struct FirmDay {
     income: f64,
     expenses: f64,
     savings: f64,
+    coin: f64,
+    assets: f64,
     reserve_rate: f64,
     profits: f64,
 }
@@ -324,6 +328,8 @@ struct Visualizer {
     state: PlayState,
     entities: HashMap<ActorKey, Entity>,
     playing: bool,
+    viz_on: bool,
+    /// When false, skip canvas animation and entity tracking so data updates faster.
     speed: Speed,
     last_tick: Instant,
     popups: Vec<Popup>,
@@ -380,6 +386,7 @@ struct Visualizer {
     actors_detached: bool,
     /// 0 = pops, 1 = firms.
     actor_tab: usize,
+    goods_tab: usize,
     /// Hide dead actors in the tables.
     hide_dead: bool,
     /// Selected actor for the detail charts. (id, is_firm)
@@ -490,6 +497,7 @@ impl Visualizer {
             state,
             entities,
             playing: false,
+            viz_on: true,
             speed: Speed::Normal,
             last_tick: Instant::now(),
             popups: Vec::new(),
@@ -521,6 +529,7 @@ impl Visualizer {
             show_actors: false,
             actors_detached: false,
             actor_tab: 0,
+            goods_tab: 0,
             actor_sort: 0,
             actor_sort_asc: true,
             hide_dead: false,
@@ -587,6 +596,7 @@ impl Visualizer {
         fresh.actors_detached = self.actors_detached;
         fresh.goods_detached = self.goods_detached;
         fresh.actor_tab = self.actor_tab;
+        fresh.goods_tab = self.goods_tab;
         fresh.actor_sort = self.actor_sort;
         fresh.actor_sort_asc = self.actor_sort_asc;
         fresh.hide_dead = self.hide_dead;
@@ -607,7 +617,9 @@ impl Visualizer {
         self.refresh_ownership();
         self.record_history();
         self.record_actors(&events);
-        self.consume_events(events);
+        if self.viz_on {
+            self.consume_events(events);
+        }
     }
 
     /// # Consume Events
@@ -737,7 +749,7 @@ impl Visualizer {
                     day,
                     income: 0.0,
                     expenses: 0.0,
-                    savings: savings_value(&self.state, pop),
+                    savings: savings_value(&self.state, pop), coin: pop_coin(&self.state, pop), assets: pop_assets(&self.state, pop),
                     size: pop.demographics.household.count,
                     growth: 0.0,
                     migration: 0.0,
@@ -758,7 +770,7 @@ impl Visualizer {
                     day,
                     income: 0.0,
                     expenses: 0.0,
-                    savings: firm_wealth(&self.state, firm),
+                    savings: firm_wealth(&self.state, firm), coin: firm_coin(&self.state, firm), assets: firm_assets(&self.state, firm),
                     reserve_rate: firm.last_reserve_rate,
                     profits: 0.0,
                 });
@@ -867,9 +879,15 @@ impl Visualizer {
         for list in [&mut gone_pops, &mut new_pops, &mut gone_firms, &mut new_firms] {
             list.sort_unstable();
         }
-        for id in gone_pops {
-            self.life_events.push(LifeEvent { day, id, kind: "died", actor: "pop" });
+        for id in &gone_pops {
+            self.life_events.push(LifeEvent { day, id: *id, kind: "died", actor: "pop" });
         }
+        // Drop history for pops dead longer than the chart window.
+        let window = day.saturating_sub(HISTORY_DAYS as u64);
+        self.pop_history.retain(|id, hist| {
+            self.state.actors.pops.contains_key(id)
+                || hist.back().is_some_and(|d| d.day >= window)
+        });
         for id in gone_firms {
             self.life_events.push(LifeEvent { day, id, kind: "died", actor: "firm" });
         }
@@ -942,7 +960,7 @@ impl Visualizer {
                 day,
                 income,
                 expenses,
-                savings: savings_value(&self.state, pop),
+                savings: savings_value(&self.state, pop), coin: pop_coin(&self.state, pop), assets: pop_assets(&self.state, pop),
                 size,
                 growth,
                 migration,
@@ -987,7 +1005,7 @@ impl Visualizer {
                 day,
                 income,
                 expenses,
-                savings: firm_wealth(&self.state, firm),
+                savings: firm_wealth(&self.state, firm), coin: firm_coin(&self.state, firm), assets: firm_assets(&self.state, firm),
                 reserve_rate: firm.last_reserve_rate,
                 profits: income - expenses,
             };
@@ -1296,6 +1314,7 @@ impl Visualizer {
             "goods/detail" => format!("{good} — detail"),
             "goods/actors" => format!("Producers and buyers — {good}"),
             "goods/table" => "Goods table".to_string(),
+            "auction/owners" => "Auction goods — who owns what".to_string(),
             "actors/detail" => match self.selected_actor {
                 Some((id, true)) => format!("Firm {id} detail"),
                 Some((id, false)) => format!("Pop {id} detail"),
@@ -1337,7 +1356,7 @@ impl Visualizer {
     /// left out. The subsistence wage is a series like any other.
     fn good_series(&self, value: impl Fn(&GoodDay) -> f64) -> Vec<Series> {
         let mut ids: Vec<usize> = self.history.keys().copied()
-            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id))
+            .filter(|id| !self.hidden_goods.contains(id) && !self.tag_hidden(*id) && *id != simpler_economy::game::good::SHARE_BASE && !self.state.factuals.get_good(*id).is_some_and(|g| g.is_auctioned() || g.is_share()) && !self.state.market.is_currency(&self.state.factuals, *id))
             .collect();
         ids.sort_unstable();
         ids.into_iter().filter_map(|id| {
@@ -1354,6 +1373,7 @@ impl Visualizer {
     /// One line per shown pop, by `value`. Hidden pops, and dead pops when
     /// hide dead is on, are left out.
     fn pop_series(&self, value: impl Fn(&PopDay) -> f64) -> Vec<Series> {
+        let window = self.state.turn.saturating_sub(HISTORY_DAYS as u64);
         let mut ids: Vec<usize> = self.pop_history.keys().copied()
             .filter(|id| !self.hidden_pops.contains(id))
             .filter(|id| !(self.hide_dead && !self.state.actors.pops.contains_key(id)))
@@ -1364,7 +1384,7 @@ impl Visualizer {
             if hist.is_empty() {
                 return None;
             }
-            Some(Series::new(id, format!("Pop {id}"), hist.iter().map(|d| (d.day, value(d))).collect()))
+            Some(Series::new(id, format!("Pop {id}"), hist.iter().filter(|d| d.day >= window).map(|d| (d.day, value(d))).collect()))
         }).collect()
     }
 
@@ -1373,6 +1393,7 @@ impl Visualizer {
     /// One line per shown firm, by `value`, with the same hiding as
     /// [`Self::pop_series`].
     fn firm_series(&self, value: impl Fn(&FirmDay) -> f64) -> Vec<Series> {
+        let window = self.state.turn.saturating_sub(HISTORY_DAYS as u64);
         let mut ids: Vec<usize> = self.firm_history.keys().copied()
             .filter(|id| !self.hidden_firms.contains(id))
             .filter(|id| !(self.hide_dead && self.state.actors.firms.get(id).is_some_and(|f| f.dead)))
@@ -1383,7 +1404,7 @@ impl Visualizer {
             if hist.is_empty() {
                 return None;
             }
-            Some(Series::new(id, format!("Firm {id}"), hist.iter().map(|d| (d.day, value(d))).collect()))
+            Some(Series::new(id, format!("Firm {id}"), hist.iter().filter(|d| d.day >= window).map(|d| (d.day, value(d))).collect()))
         }).collect()
     }
 
@@ -2126,7 +2147,8 @@ impl Visualizer {
             hist.iter().map(|d| d.day).collect(),
             vec![
                 Layer::new("income", charts::INCOME, Side::Up, hist.iter().map(|d| d.income)),
-                Layer::new("wealth", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.savings)),
+                Layer::new("coin", charts::INCOME, Side::Up, hist.iter().map(|d| d.coin)),
+                Layer::new("assets", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.assets)),
                 Layer::new("expenses", charts::EXPENSES, Side::Down, hist.iter().map(|d| d.expenses)),
             ],
         ).size(egui::vec2(size.x * 2.0 + 20.0, size.y * 1.1)).symmetric();
@@ -2135,6 +2157,7 @@ impl Visualizer {
             self.chart(ui, reserve);
         });
         self.chart(ui, budget);
+        self.shareholder_panel(ui, id);
     }
 
     /// # Pop Detail Charts
@@ -2165,7 +2188,8 @@ impl Visualizer {
         let budget = ChartSpec::stack("actors/pop-detail/budget", "Budget", days, vec![
             Layer::new("income", charts::INCOME, Side::Up, hist.iter().map(|d| d.income)),
             Layer::new("subsistence", charts::SUBSISTENCE, Side::Up, hist.iter().map(|d| d.subsistence_income)),
-            Layer::new("savings", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.savings)),
+            Layer::new("coin", charts::INCOME, Side::Up, hist.iter().map(|d| d.coin)),
+            Layer::new("assets", charts::SAVINGS, Side::Up, hist.iter().map(|d| d.assets)),
             Layer::new("expenses", charts::EXPENSES, Side::Down, hist.iter().map(|d| d.expenses)),
         ]).size(size).symmetric();
         ui.horizontal(|ui| {
@@ -2176,6 +2200,108 @@ impl Visualizer {
             self.chart(ui, time);
             self.chart(ui, sol);
             self.chart(ui, budget);
+        });
+        self.pop_ownership_panel(ui, id);
+    }
+
+    /// Shareholders of firm `id`: who holds its share good and how many.
+    fn shareholder_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
+        use simpler_economy::game::share::share_id;
+        let sid = share_id(firm_id);
+        let treasury = self.state.actors.firms.get(&firm_id).map(|f| f.holding(sid)).unwrap_or(0.0);
+        let mut holders: Vec<(usize, f64)> = self.state.actors.pops.iter()
+            .filter_map(|(&pid, pop)| {
+                let held = pop.holding(sid);
+                (held >= 1.0).then_some((pid, held))
+            })
+            .collect();
+        let pop_held: f64 = holders.iter().map(|(_, n)| n).sum();
+        let outstanding = pop_held + treasury;
+        ui.separator();
+        ui.label(format!("Shares: {outstanding:.0} outstanding, {treasury:.0} treasury"));
+        holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        if holders.is_empty() && treasury < 1.0 {
+            ui.label("No shareholders.");
+            return;
+        }
+        for (pid, held) in holders {
+            let pct = if outstanding > 0.0 { held / outstanding * 100.0 } else { 0.0 };
+            ui.horizontal(|ui| {
+                if ui.small_button(format!("pop {pid}")).clicked() {
+                    if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == pid && !*f)) {
+                        self.popups.push(Popup::Actor(pid, false));
+                    }
+                    self.selected_actor = Some((pid, false));
+                }
+                ui.label(format!("{held:.0} shares ({pct:.0}%)"));
+            });
+        }
+        if treasury >= 1.0 {
+            let pct = if outstanding > 0.0 { treasury / outstanding * 100.0 } else { 0.0 };
+            ui.label(format!("  firm {firm_id} (treasury): {treasury:.0} ({pct:.0}%)"));
+        }
+    }
+
+    /// Auction goods and shares this pop holds.
+    fn pop_ownership_panel(&self, ui: &mut egui::Ui, pop_id: usize) {
+        let Some(pop) = self.state.actors.pops.get(&pop_id) else { return };
+        ui.separator();
+        ui.label("Owns:");
+        let mut rows: Vec<(usize, f64, String)> = pop.property.iter()
+            .filter(|(good, row)| row.quantity >= 1.0 && self.state.factuals.get_good(**good).is_some_and(|g| g.is_auctioned() || g.is_share()))
+            .map(|(&good, row)| {
+                let name = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}"));
+                (good, row.quantity, name)
+            })
+            .collect();
+        rows.sort_by(|a, b| a.2.cmp(&b.2));
+        if rows.is_empty() {
+            ui.label("  nothing auctioned");
+            return;
+        }
+        for (_good, qty, name) in rows {
+            ui.label(format!("  {name}: {qty:.0}"));
+        }
+    }
+
+    /// Auction goods and who holds them.
+    fn auction_owners_section(&self, ui: &mut egui::Ui) {
+        let auctioned: Vec<usize> = self.state.factuals.each_good()
+            .filter(|g| g.is_auctioned() || g.is_share())
+            .map(|g| g.id)
+            .collect();
+        if auctioned.is_empty() {
+            ui.label("No auction goods.");
+            return;
+        }
+        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+            for &good in &auctioned {
+                let name = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}"));
+                let price = self.state.market.price(good);
+                ui.separator();
+                ui.label(format!("{name} (id {good}) — price {price:.2}"));
+                let mut holders: Vec<(String, f64)> = Vec::new();
+                for (&pid, pop) in &self.state.actors.pops {
+                    let held = pop.holding(good);
+                    if held >= 1.0 {
+                        holders.push((format!("pop {pid}"), held));
+                    }
+                }
+                for (&fid, firm) in &self.state.actors.firms {
+                    let held = firm.holding(good);
+                    if held >= 1.0 {
+                        holders.push((format!("firm {fid} (treasury)"), held));
+                    }
+                }
+                holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                if holders.is_empty() {
+                    ui.label("  nobody holds it");
+                } else {
+                    for (who, qty) in holders {
+                        ui.label(format!("  {who}: {qty:.0}"));
+                    }
+                }
+            }
         });
     }
 
@@ -2452,6 +2578,7 @@ impl Visualizer {
                 }
             },
             "goods/table" => self.goods_table_section(ui),
+            "auction/owners" => self.auction_owners_section(ui),
             "actors/detail" => self.actor_detail_section(ui),
             "actors/pop-charts" => self.pop_charts_section(ui),
             "actors/firm-charts" => self.firm_charts_section(ui),
@@ -2469,6 +2596,17 @@ impl Visualizer {
     /// The detail charts of the selected pop or firm.
     fn actor_detail_section(&mut self, ui: &mut egui::Ui) {
         let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+        if let Some((id, firm)) = self.selected_actor {
+            ui.horizontal(|ui| {
+                let label = if firm { format!("Firm {id}") } else { format!("Pop {id}") };
+                ui.label(label);
+                if ui.button("Details").on_hover_text("Open the full detail window for this actor.").clicked() {
+                    if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == id && *f == firm)) {
+                        self.popups.push(Popup::Actor(id, firm));
+                    }
+                }
+            });
+        }
         match self.selected_actor {
             Some((id, true)) if self.firm_history.contains_key(&id) => self.firm_detail_charts(ui, id, size),
             Some((id, false)) if self.pop_history.contains_key(&id) => self.pop_detail_charts(ui, id, size),
@@ -2486,7 +2624,8 @@ impl Visualizer {
         ui.horizontal(|ui| {
             self.pop_chart(ui, "income", "Income", size, |d| d.income);
             self.pop_chart(ui, "expenses", "Expenses", size, |d| d.expenses);
-            self.pop_chart(ui, "savings", "Savings", size, |d| d.savings);
+            self.pop_chart(ui, "coin", "Coin savings", size, |d| d.coin);
+            self.pop_chart(ui, "assets", "Asset savings", size, |d| d.assets);
         });
         ui.horizontal(|ui| {
             self.pop_chart(ui, "sol", "SOL", size, |d| d.sol);
@@ -2506,7 +2645,8 @@ impl Visualizer {
             self.firm_chart(ui, "pnl", "P&L", size, |d| d.profits);
         });
         ui.horizontal(|ui| {
-            self.firm_chart(ui, "wealth", "Wealth", size, |d| d.savings);
+            self.firm_chart(ui, "coin", "Coin", size, |d| d.coin);
+            self.firm_chart(ui, "assets", "Assets", size, |d| d.assets);
             self.firm_chart(ui, "reserve", "Reserve", size, |d| d.reserve_rate);
         });
     }
@@ -2518,6 +2658,261 @@ impl Visualizer {
     ///
     /// The search box is here so it comes along when the table is popped.
     /// Left-click a name to select it. Right-click hides it.
+    /// Currency tab: coin charts and the active currencies.
+    fn currency_tab(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+        self.coin_section(ui, size);
+        ui.separator();
+        let currencies: Vec<usize> = self.state.market.currencies().to_vec();
+        if currencies.is_empty() {
+            ui.label("No currencies.");
+            return;
+        }
+        ui.label("Active currencies");
+        egui::Grid::new("currency_table").striped(true).min_col_width(80.0).show(ui, |ui| {
+            for h in ["Currency", "Price", "Held (pops)", "Held (firms)", "Offered"] {
+                ui.label(h);
+            }
+            ui.end_row();
+            for &id in &currencies {
+                let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+                let price = self.state.market.price(id);
+                let mut pops = 0.0;
+                let mut firms = 0.0;
+                for pop in self.state.actors.pops.values() { pops += pop.holding(id); }
+                for firm in self.state.actors.firms.values() { firms += firm.holding(id); }
+                let offered = self.state.market.goods.get(&id).map(|r| r.offered).unwrap_or(0.0);
+                if ui.small_button(&name).clicked() { self.selected_good = Some(id); }
+                ui.label(format!("{price:.3}"));
+                ui.label(format!("{pops:.0}"));
+                ui.label(format!("{firms:.0}"));
+                ui.label(format!("{offered:.0}"));
+                ui.end_row();
+            }
+        });
+        if let Some(id) = self.selected_good {
+            if currencies.contains(&id) {
+                if let Some(hist) = self.history.get(&id) {
+                    let hist: Vec<_> = hist.iter().cloned().collect();
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        self.chart(ui, ChartSpec::lines(format!("cur/{id}/price"), "Price", vec![
+                            Series::new(id, "price", hist.iter().map(|d| (d.day, d.price)).collect()),
+                        ]).size(size));
+                        self.chart(ui, ChartSpec::lines(format!("cur/{id}/volume"), "Volume", vec![
+                            Series::new(id, "traded", hist.iter().map(|d| (d.day, d.trade)).collect()),
+                        ]).size(size));
+                    });
+                }
+            }
+        }
+    }
+
+    /// Auction goods tab: combined charts, detail above the table.
+    fn auction_tab(&mut self, ui: &mut egui::Ui) {
+        let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+        let auctioned: Vec<usize> = self.state.factuals.each_good()
+            .filter(|g| (g.is_auctioned() || g.is_share()) && g.id != simpler_economy::game::good::SHARE_BASE)
+            .map(|g| g.id)
+            .collect();
+        if auctioned.is_empty() {
+            ui.label("No auction goods.");
+            return;
+        }
+        // Combined charts
+        let price_series: Vec<Series> = auctioned.iter().filter_map(|&id| {
+            let hist = self.history.get(&id)?;
+            let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+            Some(Series::new(id, &name, hist.iter().map(|d| (d.day, d.price)).collect()))
+        }).collect();
+        let vol_series: Vec<Series> = auctioned.iter().filter_map(|&id| {
+            let hist = self.history.get(&id)?;
+            let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+            Some(Series::new(id, &name, hist.iter().map(|d| (d.day, d.trade)).collect()))
+        }).collect();
+        let rev_series: Vec<Series> = auctioned.iter().map(|&id| {
+            let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+            let points: Vec<(u64, f64)> = self.history.get(&id)
+                .map(|h| h.iter().map(|d| (d.day, d.price)).collect())
+                .unwrap_or_default();
+            Series::new(id, &name, points)
+        }).collect();
+        ui.horizontal(|ui| {
+            if !price_series.is_empty() {
+                let spec = ChartSpec::lines("auction/prices", "Prices", price_series).size(size).clickable();
+                let action = self.chart(ui, spec);
+                self.handle_chart(action);
+            }
+            if !vol_series.is_empty() {
+                self.chart(ui, ChartSpec::lines("auction/volume", "Volume traded", vol_series).size(size));
+            }
+        });
+        // Detail for selected, above the table
+        if let Some(id) = self.selected_good {
+            if auctioned.contains(&id) {
+                ui.separator();
+                let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
+                ui.horizontal(|ui| {
+                    ui.label(format!("{name}"));
+                    ui.label(format!("price {:.2}", self.state.market.price(id)));
+                    ui.label(format!("revenue {:.1}", self.auction_revenue(id)));
+                });
+                if let Some(hist) = self.history.get(&id) {
+                    let hist: Vec<_> = hist.iter().cloned().collect();
+                    ui.horizontal(|ui| {
+                        self.chart(ui, ChartSpec::lines(format!("auction/{id}/price"), "Price", vec![
+                            Series::new(id, "price", hist.iter().map(|d| (d.day, d.price)).collect()),
+                        ]).size(size));
+                        self.chart(ui, ChartSpec::lines(format!("auction/{id}/volume"), "Volume", vec![
+                            Series::new(id, "traded", hist.iter().map(|d| (d.day, d.trade)).collect()),
+                        ]).size(size));
+                    });
+                }
+                if let Some(rec) = self.state.market.auction_records.get(&id) {
+                    let hist: Vec<_> = rec.history.iter().cloned().collect();
+                    ui.label(format!("revenue {:.2}  liquidation {:.1}  trend {:.3}", rec.revenue, rec.liquidation, rec.trend));
+                    if !hist.is_empty() {
+                        ui.horizontal(|ui| {
+                            self.chart(ui, ChartSpec::lines(format!("auction/{id}/revenue"), "Revenue", vec![
+                                Series::new(id, "revenue", hist.iter().map(|d| (d.day, d.revenue)).collect()),
+                            ]).size(size));
+                            self.chart(ui, ChartSpec::lines(format!("auction/{id}/liq"), "Liquidation", vec![
+                                Series::new(id, "liquidation", hist.iter().map(|d| (d.day, d.liquidation)).collect()),
+                            ]).size(size));
+                        });
+                    }
+                }
+                // Owners
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label("Owners:");
+                        egui::Grid::new(format!("owners_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
+                            ui.label("actor"); ui.label("held"); ui.end_row();
+                            for (pid, pop) in &self.state.actors.pops {
+                                let held = pop.holding(id);
+                                if held >= 1.0 {
+                                    ui.label(format!("pop {pid}"));
+                                    ui.label(format!("{held:.0}"));
+                                    ui.end_row();
+                                }
+                            }
+                            for (fid, firm) in &self.state.actors.firms {
+                                let held = firm.holding(id);
+                                if held >= 1.0 {
+                                    ui.label(format!("firm {fid}"));
+                                    ui.label(format!("{held:.0}"));
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.label("Bids and asks:");
+                        let h = size.y * 2.0;
+                        egui::ScrollArea::vertical().id_salt(format!("ba_scroll_{id}")).max_height(h).show(ui, |ui| {
+                        egui::Grid::new(format!("ba_{id}")).striped(true).min_col_width(60.0).show(ui, |ui| {
+                            ui.label("actor"); ui.label("bid"); ui.label("ask"); ui.end_row();
+                            for (pid, pop) in &self.state.actors.pops {
+                                if let Some(note) = pop.auction_notes.get(&id) {
+                                    if note.bid > 0.0 || note.ask > 0.0 {
+                                        ui.label(format!("pop {pid}"));
+                                        ui.label(format!("{:.2}", note.bid));
+                                        ui.label(format!("{:.2}", note.ask));
+                                        ui.end_row();
+                                    }
+                                }
+                            }
+                            for (fid, firm) in &self.state.actors.firms {
+                                if let Some(note) = firm.auction_notes.get(&id) {
+                                    if note.bid > 0.0 || note.ask > 0.0 {
+                                        ui.label(format!("firm {fid}"));
+                                        ui.label(format!("{:.2}", note.bid));
+                                        ui.label(format!("{:.2}", note.ask));
+                                        ui.end_row();
+                                    }
+                                }
+                            }
+                        });
+                        }); // scroll
+                    });
+                });
+            }
+        }
+        ui.separator();
+        // Summary table
+        egui::Grid::new("auction_summary").striped(true).min_col_width(80.0).show(ui, |ui| {
+            for h in ["Good", "Price", "Volume", "Revenue", "Liquidation", "Trend", "Bids", "Asks"] {
+                ui.label(h);
+            }
+            ui.end_row();
+            for &good in &auctioned {
+                let name = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("{good}"));
+                let price = self.state.market.price(good);
+                let volume = self.history.get(&good).and_then(|h| h.back()).map(|d| d.trade).unwrap_or(0.0);
+                let revenue = self.auction_revenue(good);
+                let rec = self.state.market.auction_records.get(&good);
+                let liq = rec.map(|r| r.liquidation).unwrap_or(0.0);
+                let trend = rec.map(|r| r.trend).unwrap_or(0.0);
+                let mut bids = 0;
+                let mut asks = 0;
+                for pop in self.state.actors.pops.values() {
+                    if let Some(note) = pop.auction_notes.get(&good) {
+                        if note.bid > 0.0 { bids += 1; }
+                        if note.ask > 0.0 { asks += 1; }
+                    }
+                }
+                for firm in self.state.actors.firms.values() {
+                    if let Some(note) = firm.auction_notes.get(&good) {
+                        if note.bid > 0.0 { bids += 1; }
+                        if note.ask > 0.0 { asks += 1; }
+                    }
+                }
+                if ui.small_button(&name).clicked() {
+                    self.selected_good = Some(good);
+                }
+                ui.label(format!("{price:.2}"));
+                ui.label(format!("{volume:.0}"));
+                ui.label(format!("{revenue:.1}"));
+                ui.label(format!("{liq:.1}"));
+                ui.label(format!("{trend:.3}"));
+                ui.label(format!("{bids}"));
+                ui.label(format!("{asks}"));
+                ui.end_row();
+            }
+        });
+    }
+
+        /// Revenue for one auction good today.
+    ///
+    /// Land: sum of each holder's daily land-use stream times units held.
+    /// Shares: the dividend the firm paid today.
+    fn auction_revenue(&self, good: usize) -> f64 {
+        let is_share = self.state.factuals.get_good(good).is_some_and(|g| g.is_share());
+        if is_share {
+            let firm_id = good.saturating_sub(simpler_economy::game::good::SHARE_BASE);
+            return self.state.actors.firms.get(&firm_id).map(|f| f.budget.dividend).unwrap_or(0.0);
+        }
+        // Land and other auctioned goods: daily stream from notes times held.
+        let mut total = 0.0;
+        for pop in self.state.actors.pops.values() {
+            let held = pop.holding(good);
+            if held > 0.0 {
+                if let Some(note) = pop.auction_notes.get(&good) {
+                    total += note.daily * held;
+                }
+            }
+        }
+        for firm in self.state.actors.firms.values() {
+            let held = firm.holding(good);
+            if held > 0.0 {
+                if let Some(note) = firm.auction_notes.get(&good) {
+                    total += note.daily * held;
+                }
+            }
+        }
+        total
+    }
+
     fn goods_table_section(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Search");
@@ -2531,7 +2926,7 @@ impl Visualizer {
         let query = self.goods_search.to_lowercase();
         let mut rows: Vec<(usize, String, f64, f64, f64, f64)> = Vec::new();
         for id in self.history.keys().copied() {
-            if self.hidden_goods.contains(&id) || self.tag_hidden(id) {
+            if self.hidden_goods.contains(&id) || self.tag_hidden(id) || id == simpler_economy::game::good::SHARE_BASE || self.state.factuals.get_good(id).is_some_and(|g| g.is_auctioned() || g.is_share()) || self.state.market.is_currency(&self.state.factuals, id) {
                 continue;
             }
             let name = good_name(&self.state, id);
@@ -2688,6 +3083,29 @@ impl Visualizer {
 
     fn goods_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
         egui::ScrollArea::vertical().id_salt("goods_body").auto_shrink([false, false]).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(self.goods_tab == 0, "Market").clicked() {
+                        self.goods_tab = 0;
+                    }
+                    if ui.selectable_label(self.goods_tab == 1, "Auction").clicked() {
+                        self.goods_tab = 1;
+                    }
+                    if ui.selectable_label(self.goods_tab == 2, "Currency").clicked() {
+                        self.goods_tab = 2;
+                    }
+                    if allow_popout && ui.button("Pop out").clicked() {
+                        self.goods_detached = true;
+                    }
+                });
+                ui.separator();
+                if self.goods_tab == 1 {
+                    self.auction_tab(ui);
+                    return;
+                }
+                if self.goods_tab == 2 {
+                    self.currency_tab(ui);
+                    return;
+                }
 
                 ui.horizontal(|ui| {
                     ui.label("Search");
@@ -2749,7 +3167,6 @@ impl Visualizer {
                 });
                 self.show_section(ui, "goods/compare", "All visible goods");
                 self.show_section(ui, "goods/totals", "Market totals (AMV)");
-                self.show_section(ui, "goods/coin", "Coin held");
 
                 // Individual graphs and actor tables for the selected good
                 if let Some(id) = self.selected_good {
@@ -2762,6 +3179,7 @@ impl Visualizer {
                 }
 
                 self.show_section(ui, "goods/table", "Goods table");
+                self.show_section(ui, "auction/owners", "Auction goods — who owns what");
         });
     }
 }
@@ -2823,7 +3241,9 @@ impl eframe::App for Visualizer {
             ctx.request_repaint();
         }
         // Keep the canvas alive so wander and animations run without mouse input
-        ctx.request_repaint();
+        if self.viz_on {
+            ctx.request_repaint();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2877,6 +3297,12 @@ impl eframe::App for Visualizer {
                 if ui.button("Goods").on_hover_text("Open or close the goods table and charts.").clicked() {
                     self.show_goods = !self.show_goods;
                 }
+                if ui.selectable_label(self.viz_on, "Viz")
+                    .on_hover_text("Turn the canvas animation on or off. Off skips entity tracking and animation so data updates faster.")
+                    .clicked()
+                {
+                    self.viz_on = !self.viz_on;
+                }
                 if ui.selectable_label(self.action_mode, "Action step")
                     .on_hover_text("Replay each trade, dividend and migration as an animation. While on, Play steps one action at a time instead of whole turns, so the animations can play out.")
                     .clicked()
@@ -2895,7 +3321,15 @@ impl eframe::App for Visualizer {
             });
         });
 
-        // Main canvas
+        // Main canvas. When viz is off, show a placeholder but keep going
+        // so the data windows still draw.
+        if !self.viz_on {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label("Visualization off. Data windows still work. Turn Viz on for the canvas.");
+                });
+            });
+        } else {
         egui::CentralPanel::default().show(ui, |ui| {
             let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
             let rect = response.rect;
@@ -3346,6 +3780,8 @@ impl eframe::App for Visualizer {
             }
         });
 
+        } // end viz_on else
+
         if self.actors_detached {
             let exit = self.show_native(&ctx, "actor_records", "Actor Records", [1100.0, 760.0], |this, ui| {
                 this.actors_body(ui, false);
@@ -3506,7 +3942,16 @@ fn stand_up(scenario: &str, config: &PathBuf) -> PlayState {
     for pop in loaded.pops {
         actors.pops.insert(pop.id, pop);
     }
-    for firm in loaded.firms {
+    for mut firm in loaded.firms {
+        // Mint shares for loaded firms so the visualizer can show holders.
+        if firm.shares_outstanding < 1.0 {
+            if let Some(owner_id) = loaded.market.owners_of(simpler_economy::game::market::OwnershipSubject::Firm(firm.id)).first().copied() {
+                if let Some(owner) = actors.pops.get_mut(&owner_id) {
+                    simpler_economy::game::share::mint_for_firm(&mut factuals, firm.id, owner);
+                    firm.shares_outstanding = simpler_economy::game::good::SHARES_PER_FIRM;
+                }
+            }
+        }
         actors.firms.insert(firm.id, firm);
     }
     PlayState {
@@ -3538,6 +3983,19 @@ fn firm_label(state: &PlayState, id: usize) -> String {
     format!("wealth={:.0}\np/l={:.0}", wealth, pnl)
 }
 
+fn pop_coin(state: &PlayState, pop: &Pop) -> f64 {
+    state.market.currencies.iter().map(|&c| pop.holding(c) * market_price(Some(&state.market), c)).sum()
+}
+fn pop_assets(state: &PlayState, pop: &Pop) -> f64 {
+    pop.savings().iter().map(|(&g, &a)| a * market_price(Some(&state.market), g)).sum()
+}
+fn firm_coin(state: &PlayState, firm: &Firm) -> f64 {
+    state.market.currencies.iter().map(|&c| firm.holding(c) * market_price(Some(&state.market), c)).sum()
+}
+fn firm_assets(state: &PlayState, firm: &Firm) -> f64 {
+    firm.property.iter().filter(|(g, _)| **g != simpler_economy::game::good::TIME && !state.market.currencies.contains(g))
+        .map(|(&g, r)| r.quantity * market_price(Some(&state.market), g)).sum()
+}
 fn savings_value(state: &PlayState, pop: &Pop) -> f64 {
     let mut total = 0.0;
     for (&good, &amount) in pop.savings() {
@@ -3593,6 +4051,32 @@ fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     ui.label(format!("Wage paid: {:.2}", firm.budget.wage));
     ui.label(format!("Dividend: {:.2}", firm.budget.dividend));
     ui.label(format!("Dead: {}", firm.dead));
+    ui.separator();
+    let sid = simpler_economy::game::share::share_id(id);
+    let treasury = firm.holding(sid);
+    let mut holders: Vec<(usize, f64)> = state.actors.pops.iter()
+        .filter_map(|(&pid, pop)| {
+            let held = pop.holding(sid);
+            (held >= 1.0).then_some((pid, held))
+        })
+        .collect();
+    holders.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let pop_held: f64 = holders.iter().map(|(_, n)| n).sum();
+    let outstanding = pop_held + treasury;
+    ui.label(format!("Shares outstanding: {outstanding:.0} (treasury {treasury:.0})"));
+    if holders.is_empty() && treasury < 1.0 {
+        ui.label("No shareholders.");
+    } else {
+        ui.label("Shareholders:");
+        for (pid, held) in &holders {
+            let pct = if outstanding > 0.0 { held / outstanding * 100.0 } else { 0.0 };
+            ui.label(format!("  pop {pid}: {held:.0} ({pct:.0}%)"));
+        }
+        if treasury >= 1.0 {
+            let pct = if outstanding > 0.0 { treasury / outstanding * 100.0 } else { 0.0 };
+            ui.label(format!("  firm {id} (treasury): {treasury:.0} ({pct:.0}%)"));
+        }
+    }
 }
 
 fn show_inventory(ui: &mut egui::Ui, state: &PlayState, id: usize, is_firm: bool) {
@@ -3808,6 +4292,7 @@ fn tag_name(tag: &GoodTag) -> String {
         GoodTag::Skill => "Skill".into(),
         GoodTag::Industrial => "Industrial".into(),
         GoodTag::LandUse => "LandUse".into(),
+        GoodTag::Share => "Share".into(),
         GoodTag::Money => "Money".into(),
         GoodTag::Token(_) => "Token".into(),
         GoodTag::Credit(_) => "Credit".into(),
@@ -3851,6 +4336,49 @@ fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
 }
 
 fn main() -> eframe::Result {
+    // --check N runs N days and prints coin imbalances, then exits.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|a| a == "--check") {
+        let days: u64 = args.get(at + 1).and_then(|s| s.parse().ok()).unwrap_or(30);
+        let mut state = stand_up(SCENARIO_DIR, &config_path());
+        for day in 1..=days {
+            // Snapshot holdings before
+            let before: std::collections::HashMap<(bool, usize), f64> = state.actors.pops.iter()
+                .map(|(&id, p)| ((false, id), p.holding(45)))
+                .chain(state.actors.firms.iter().map(|(&id, f)| ((true, id), f.holding(45))))
+                .collect();
+            state.advance_turn();
+            if let Some(last) = state.ledger.days.last() {
+                for (good, flows) in &last.coins {
+                    if !flows.balances() {
+                        eprintln!("turn {day} coin {good} off by {} (open {} close {} minted {} destroyed {} decayed {})",
+                            flows.imbalance(), flows.opening, flows.closing, flows.minted, flows.destroyed, flows.decayed);
+                        if *good == 45 {
+                            let mut gains: Vec<(String, f64)> = Vec::new();
+                            for (&id, pop) in &state.actors.pops {
+                                let now = pop.holding(45);
+                                let was = before.get(&(false, id)).copied().unwrap_or(0.0);
+                                if (now - was).abs() > 1.0 { gains.push((format!("pop {id}"), now - was)); }
+                            }
+                            for (&id, firm) in &state.actors.firms {
+                                let now = firm.holding(45);
+                                let was = before.get(&(true, id)).copied().unwrap_or(0.0);
+                                if (now - was).abs() > 1.0 { gains.push((format!("firm {id}"), now - was)); }
+                            }
+                            gains.sort_by(|a, b| b.1.abs().partial_cmp(&a.1.abs()).unwrap_or(std::cmp::Ordering::Equal));
+                            for (who, delta) in gains.iter().take(10) {
+                                eprintln!("  {who}: {delta:+.1}");
+                            }
+                        }
+                        std::process::exit(1);
+                    }
+                }
+            }
+            if day % 5 == 0 { eprintln!("day {day} ok"); }
+        }
+        eprintln!("all {days} days balanced");
+        std::process::exit(0);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0]),
         renderer: eframe::Renderer::Glow,

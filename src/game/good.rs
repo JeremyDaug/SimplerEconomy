@@ -11,6 +11,13 @@ use crate::game::actor::Actor;
 /// Exception to "0 means none" for good ids.
 pub const TIME: usize = 0;
 
+/// Base id for share goods. The abstract template is this id.
+/// A firm's shares are `firm_id + SHARE_BASE`.
+pub const SHARE_BASE: usize = 10_000;
+
+/// Shares issued per firm for now. Later this depends on size, tech, and law.
+pub const SHARES_PER_FIRM: f64 = 10.0;
+
 fn default_decay_rate() -> f64 {
     1.0
 }
@@ -178,6 +185,11 @@ impl Good {
         self.tags.contains(&GoodTag::Auctioned)
     }
 
+    /// True when this good is tagged [`GoodTag::Share`].
+    pub fn is_share(&self) -> bool {
+        self.tags.contains(&GoodTag::Share)
+    }
+
     /// # Is Skill
     ///
     /// True when this good is tagged [`GoodTag::Skill`].
@@ -318,6 +330,9 @@ pub enum GoodTag {
     /// A day's use of land, rented from the land's owner. Subsistence needs
     /// it, see [`crate::game::config::PopConfig::subsistence_land`].
     LandUse,
+    /// A share in a firm. Always auctioned and bulkless. The abstract
+    /// template is [`SHARE_BASE`]; a firm's shares are `firm_id + SHARE_BASE`.
+    Share,
     /// A good capable of being used as a money. Allows trade and division down to
     /// 1 / 1000th of a unit.
     Money,
@@ -390,6 +405,7 @@ impl PartialEq for GoodTag {
             | (Self::Skill, Self::Skill)
             | (Self::Industrial, Self::Industrial)
             | (Self::LandUse, Self::LandUse)
+            | (Self::Share, Self::Share)
             | (Self::Money, Self::Money) => true,
             (Self::Token(a), Self::Token(b)) => a == b,
             (Self::Credit(a), Self::Credit(b)) => a == b,

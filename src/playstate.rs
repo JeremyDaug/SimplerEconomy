@@ -68,6 +68,7 @@ impl PlayState {
         self.market.anchor_prices(&self.factuals);
         if self.turn == 1 {
             self.seed_starting_coin();
+            self.seed_starting_land_use();
         }
         let mut day = self.open_ledger_day();
         self.start_of_day();
@@ -123,6 +124,33 @@ impl PlayState {
             let short = purse - pop.holding(principal);
             if short > 0.0 {
                 pop.receive_payment(principal, short);
+            }
+        }
+    }
+
+    /// # Seed Starting Land Use
+    ///
+    /// Gives every listed pop enough land-use to cover its first
+    /// subsistence at the anchor rate.
+    ///
+    /// The need is [`Pop::land_need`] at `pop.subsistence_anchor`. Units
+    /// are marked fresh so they survive the first night if unused. A pop
+    /// already holding that much is left as it is. No land-use good does
+    /// nothing.
+    fn seed_starting_land_use(&mut self) {
+        let Some(use_good) = self.factuals.land_use() else { return; };
+        let anchor = self.factuals.config.pop.subsistence_anchor;
+        let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let Some(pop) = self.actors.pops.get_mut(&id) else { continue; };
+            let need = pop.land_need(&self.factuals, anchor);
+            let short = need - pop.holding(use_good);
+            if short > 0.0 {
+                let row = pop.property.entry(use_good).or_default();
+                row.quantity += short;
+                row.produced += short;
+                row.fresh += short;
             }
         }
     }
@@ -275,6 +303,22 @@ impl PlayState {
                 scope.spawn(|| firm.produce(factuals, Some(market)));
             }
         });
+        // Subsistence after the market so it can spend non-fresh land-use
+        // bought today, before decay. Fresh production from the baseline
+        // comes after, so it survives for the next day.
+        for pop in pops.values_mut() {
+            pop.run_subsistence(factuals);
+        }
+        // Free baseline land-use from held auctioned land. Marked fresh so it
+        // survives decay and is available next day.
+        let mut pop_list: Vec<&mut Pop> = pops.values_mut().collect();
+        let mut firm_list: Vec<&mut Firm> = firms.values_mut().collect();
+        crate::game::land_use::run_baseline(factuals, market, &mut pop_list, &mut firm_list);
+        drop(pop_list);
+        drop(firm_list);
+        // Private auction streams from today's sold + used. Capital cost 0.
+        crate::game::auction_note::note_streams(market, factuals, pops, firms);
+        crate::game::share::note_share_values(market, factuals, pops, firms);
     }
 
     /// # Consumption
@@ -448,6 +492,7 @@ impl PlayState {
     fn planning(&mut self) {
         self.count_makers();
         self.actors.planning(&self.factuals, &self.market);
+        self.liquidate_dead_firms();
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();
         self.split_for_labor();
@@ -738,6 +783,35 @@ impl PlayState {
         self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Migration { from: src, to: dest, households });
     }
 
+
+    /// # Liquidate Dead Firms
+    ///
+    /// Divides each dead firm's remaining wealth among its shareholders
+    /// and destroys the shares. A firm already at zero outstanding is skipped.
+    fn liquidate_dead_firms(&mut self) {
+        let Some(principal) = self.market.principal() else { return; };
+        let dead: Vec<usize> = self.actors.firms.iter()
+            .filter(|(_, f)| f.is_dead())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in dead {
+            let mut pops: Vec<crate::game::pop::Pop> = self.actors.pops.values().cloned().collect();
+            if let Some(firm) = self.actors.firms.get_mut(&id) {
+                crate::game::share::liquidate(firm, &self.market, &mut pops, principal);
+            }
+            for pop in pops {
+                if let Some(slot) = self.actors.pops.get_mut(&pop.id) { *slot = pop; }
+            }
+            // Retire the share in place. The good stays in the book so a
+            // later firm can reuse this id without a missing-good crash.
+            let share_good = crate::game::share::share_id(id);
+            self.market.goods.remove(&share_good);
+            self.market.amv.remove(&share_good);
+            self.market.auction_records.remove(&share_good);
+            self.actors.firms.remove(&id);
+            self.market.firms.remove(&id);
+        }
+    }
     fn found_firm(&mut self) {
         let config = &self.factuals.config;
         let short_days = config.firm.found_short_days;
@@ -1058,6 +1132,13 @@ impl PlayState {
             owner_split,
         });
         self.actors.firms.insert(firm_id, firm);
+        // Mint the firm's shares and give them to the owner.
+        if let Some(owner_pop) = self.actors.pops.get_mut(&owner) {
+            crate::game::share::mint_for_firm(&mut self.factuals, firm_id, owner_pop);
+        }
+        if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+            firm.shares_outstanding = crate::game::good::SHARES_PER_FIRM.floor();
+        }
         firm_id
     }
 

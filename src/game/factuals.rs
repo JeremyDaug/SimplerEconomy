@@ -84,6 +84,24 @@ pub struct Factuals {
     pub cultures: HashMap<usize, Culture>,
     /// Gameplay tunables. Loaded from `config.toml` when reading a world folder.
     pub config: GameConfig,
+    /// Auctioned good -> processes that can use it as capital, with their outputs.
+    ///
+    /// Built on load from process definitions. One auctioned good can have
+    /// several uses (land-use, farmland, etc.). Opportunity cost and share
+    /// dividend valuation are left for later.
+    pub auction_uses: HashMap<usize, Vec<AuctionUse>>,
+}
+
+
+/// One way an auctioned good can be used, derived from a process.
+#[derive(Debug, Clone)]
+pub struct AuctionUse {
+    /// Process that takes the auctioned good as required capital.
+    pub process: usize,
+    /// Output good this use produces.
+    pub output: usize,
+    /// Units of `output` per unit of the auctioned capital.
+    pub yield_per: f64,
 }
 
 impl Factuals {
@@ -97,6 +115,7 @@ impl Factuals {
             cultures: HashMap::new(),
             species: HashMap::new(),
             config: GameConfig::default(),
+            auction_uses: HashMap::new(),
         }
     }
 
@@ -137,6 +156,7 @@ impl Factuals {
             factuals.config =
                 GameConfig::load_from_path(&config_path).map_err(FactualsLoadError::Config)?;
         }
+        factuals.rebuild_auction_uses();
         Ok(factuals)
     }
 
@@ -178,6 +198,7 @@ impl Factuals {
         }
         self.goods.extend(goods);
         self.processes.extend(processes);
+        self.rebuild_auction_uses();
         Ok(())
     }
 
@@ -298,6 +319,49 @@ impl Factuals {
     pub fn land_use(&self) -> Option<usize> {
         self.goods.iter().filter(|(_, good)| good.is_land_use()).map(|(&id, _)| id).min()
     }
+
+    /// # Rebuild Auction Uses
+    ///
+    /// Scans loaded processes and maps each auctioned capital good to the
+    /// outputs a process can produce from it.
+    ///
+    /// A process contributes when it has a required [`InputType::Capital`]
+    /// input whose good is tagged auctioned, and at least one non-time
+    /// buyable output. Multiple processes (or outputs) for the same good
+    /// are all kept. Called after goods and processes are loaded.
+    pub fn rebuild_auction_uses(&mut self) {
+        use crate::game::process::InputType;
+        use crate::game::good::TIME;
+        self.auction_uses.clear();
+        for process in self.processes.values() {
+            let capitals: Vec<usize> = process
+                .inputs
+                .iter()
+                .filter(|i| !i.is_optional() && matches!(i.input_type, InputType::Capital))
+                .filter(|i| self.is_auctioned(i.good))
+                .map(|i| i.good)
+                .collect();
+            if capitals.is_empty() {
+                continue;
+            }
+            for output in &process.outputs {
+                if output.good == TIME {
+                    continue;
+                }
+                if self.get_good(output.good).is_some_and(|g| !g.is_buyable()) {
+                    continue;
+                }
+                for &capital in &capitals {
+                    self.auction_uses.entry(capital).or_default().push(AuctionUse {
+                        process: process.id,
+                        output: output.good,
+                        yield_per: output.amount,
+                    });
+                }
+            }
+        }
+    }
+
 
     /// # Is Money
     ///

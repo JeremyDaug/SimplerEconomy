@@ -33,7 +33,7 @@ plan_step_share = 0.01
 plan_max_steps = 5
 swap_price_share = 0.8
 subsistence_stock_days = 5.0
-subsistence_land = 0.0
+subsistence_land = 1.0
 switch_share = 0.5
 luxury_save_step_days = 2.0
 owner_luxury_save_step_days = 1.0
@@ -94,3 +94,7 @@ owner_split_cushion_days = 3.0
 found_hold_days = 30
 owner_grace_days = 30
 rent_offer_share = 1.0
+
+[deal]
+# Bids and asks on, matching the firm tester. The world default is off.
+enabled = true

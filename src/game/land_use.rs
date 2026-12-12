@@ -1,0 +1,194 @@
+//! Baseline land-use from held auctioned land.
+//!
+//! The Internal process (id 95) turns one unit of auctioned land into one
+//! unit of land-use per day at no material cost. Optional inputs can raise
+//! the yield later through normal firm planning. This module runs the free
+//! baseline for every holder. The output is marked fresh so it survives
+//! decay and is available the next day. Next morning subsistence spends held land-use directly.
+//! into `land_rented` for the next morning's subsistence. Unsold free
+//! land-use is not treated as a cost in the auction valuation.
+
+use crate::game::factuals::Factuals;
+use crate::game::firm::Firm;
+use crate::game::pop::Pop;
+
+/// Process id of the open land-use recipe. Matches the world data.
+pub const LAND_USE_PROCESS: usize = 95;
+
+/// Land good the process takes as capital.
+pub const LAND: usize = 68;
+
+/// # Run Baseline Land Use
+///
+/// Every pop and firm that holds at least one unit of auctioned land
+/// receives one unit of land-use per held unit, from the free baseline of
+/// the Internal process. No inputs are spent. The units are marked fresh
+/// (quantity, produced, and fresh all gain). Called after normal production
+/// so the stream is next-day stock.
+pub fn run_baseline(
+    factuals: &Factuals,
+    market: &crate::game::market::Market,
+    pops: &mut [&mut Pop],
+    firms: &mut [&mut Firm],
+) {
+    let Some(use_good) = factuals.land_use() else { return; };
+    let Some(process) = factuals.get_process(LAND_USE_PROCESS) else { return; };
+    if !process
+        .process_tags
+        .iter()
+        .any(|t| matches!(t, crate::game::process::ProcessTag::Internal))
+    {
+        return;
+    }
+    let yield_per = process
+        .outputs
+        .iter()
+        .find(|o| o.good == use_good)
+        .map(|o| o.amount)
+        .unwrap_or(1.0);
+    for pop in pops.iter_mut() {
+        let held = pop.holding(LAND);
+        if held >= 1.0 {
+            let made = held.floor() * yield_per;
+            let row = pop.property.entry(use_good).or_default();
+            row.quantity += made;
+            row.produced += made;
+            row.fresh += made;
+        }
+    }
+    for firm in firms.iter_mut() {
+        let held = firm.holding(LAND);
+        if held < 1.0 {
+            continue;
+        }
+        let mut mult = 1.0;
+        let mut used_optional = false;
+        // Stick-or-drop: if the last realized day with an optional lost
+        // money relative to the baseline, skip the booster this time.
+        let skip = firm.auction_notes.get(&LAND).is_some_and(|n| n.using_optional && n.daily < 0.0);
+        if !skip {
+            let out_price = market.price(use_good);
+            for input in process.optional_inputs() {
+                if input.good == crate::game::good::TIME || input.good == LAND {
+                    continue;
+                }
+                let have = firm.holding(input.good);
+                if have + 1e-9 < input.amount {
+                    continue;
+                }
+                // Ex-ante: extra output must beat the optional cost.
+                // Capital is priced at 0. We use a unit price of 1 here as a
+                // stand-in; the note carries the real check after the day.
+                let extra = input.optional_effects().map(|effects| {
+                    effects.iter().filter_map(|e| match e {
+                        crate::game::process::InputEffect::Output(s) => Some(*s),
+                        _ => None,
+                    }).sum::<f64>()
+                }).unwrap_or(0.0);
+                if extra <= 0.0 {
+                    continue;
+                }
+                // Ex-ante: extra output value must beat the optional cost.
+                let opt_cost = if matches!(input.input_type, crate::game::process::InputType::Destroyed | crate::game::process::InputType::Consumed) {
+                    input.amount * market.price(input.good)
+                } else { 0.0 };
+                if extra * yield_per * out_price <= opt_cost + 1e-9 {
+                    continue;
+                }
+                // Spend the optional and take the boost.
+                if let Some(row) = firm.property.get_mut(&input.good) {
+                    let take = input.amount.min(row.quantity);
+                    row.quantity -= take;
+                    row.consumed += take;
+                }
+                mult += extra;
+                used_optional = true;
+            }
+        }
+        let made = held.floor() * yield_per * mult;
+        let row = firm.property.entry(use_good).or_default();
+        row.quantity += made;
+        row.produced += made;
+        row.fresh += made;
+        if used_optional {
+            firm.auction_notes.entry(LAND).or_default().using_optional = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::good::{Good, GoodTag};
+    use crate::game::factuals::Factuals;
+    use crate::game::pop::Pop;
+    use crate::game::pop_property::PopPRow;
+
+    fn world_with_land_use() -> Factuals {
+        let mut f = Factuals::new();
+        let land = Good {
+            id: LAND,
+            name: "land".into(),
+            class: None,
+            decay_rate: 0.0,
+            wear_rate: 0.0,
+            decay_result: Default::default(),
+            mass: 0.0,
+            volume: 0.0,
+            tags: [GoodTag::Auctioned].into_iter().collect(),
+            categories: Default::default(),
+        };
+        f.goods.insert(LAND, land);
+        let use_good = Good {
+            id: 69,
+            name: "land use".into(),
+            class: None,
+            decay_rate: 1.0,
+            wear_rate: 0.0,
+            decay_result: Default::default(),
+            mass: 0.0,
+            volume: 0.0,
+            tags: [GoodTag::LandUse].into_iter().collect(),
+            categories: Default::default(),
+        };
+        f.goods.insert(69, use_good);
+        use crate::game::process::{Process, ProcessTag, ProcessInput, ProcessOutput, InputType};
+        let process = Process::new(LAND_USE_PROCESS, "land use", 0)
+            .with_input(ProcessInput::new(LAND, 1.0, true, InputType::Capital, false))
+            .with_output(ProcessOutput::new(69, 1.0, false));
+        let mut process = process;
+        process.process_tags.push(ProcessTag::Internal);
+        f.processes.insert(LAND_USE_PROCESS, process);
+        f
+    }
+
+    #[test]
+    fn non_fresh_bought_land_use_is_spent_by_subsistence_before_decay() {
+        let mut factuals = world_with_land_use();
+        factuals.config.pop.subsistence_land = 1.0;
+        let mut pop = Pop::new(1);
+        pop.demographics.household.count = 1.0;
+        pop.subsistence_rate = 1.0;
+        // Bought, not fresh.
+        pop.property.insert(69, PopPRow::new(2.0));
+        let need = pop.land_need(&factuals, 1.0);
+        assert!(need > 0.0);
+        pop.run_subsistence(&factuals);
+        // Spent down to whatever was left after the need.
+        let left = pop.holding(69);
+        assert!(left < 2.0, "subsistence should have spent non-fresh land-use, left {left}");
+    }
+
+    #[test]
+    fn baseline_marks_fresh_so_it_survives_for_next_subsistence() {
+        let factuals = world_with_land_use();
+        let mut pop = Pop::new(1);
+        pop.property.insert(LAND, PopPRow::new(3.0)); // holds land
+        let mut pops = vec![&mut pop];
+        let mut firms: Vec<&mut Firm> = vec![];
+        run_baseline(&factuals, &crate::game::market::Market::new(1), &mut pops, &mut firms);
+        let row = pop.property.get(&69).expect("land-use made");
+        assert!(row.quantity >= 3.0);
+        assert!(row.fresh >= 3.0, "baseline must mark fresh");
+    }
+}

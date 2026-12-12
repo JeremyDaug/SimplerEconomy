@@ -2,9 +2,10 @@
 # Human-editable. Starting prices, pops, and firms are initialization data, not here.
 #
 # Tags (optional): "restricted", "immobile", "exposure", "untradeable", "skill",
-# "industrial", "money", or { transport = 1.0 }.
+# "industrial", "money", "auctioned", or { transport = 1.0 }.
 # Restricted stays in its market. A trade on that tile can still move it.
 # Immobile keeps bulk and leaves that bulk out of a transaction's haul.
+# Auctioned clears only on the end-of-day highest-bid walk, not the open market.
 #
 # Time is id 0 on purpose: it is foundational. Other goods start at 1.
 # 0 still means none for pops, owners, and most other ids.
@@ -382,3 +383,35 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = [{ transport = 4.0 }]
+
+# Land. The first auctioned good. One unit is one plot of usable land.
+# Restricted and immobile so it stays in its market. Auctioned so it clears
+# only on the end-of-day highest-bid walk. Seed price is a capitalized
+# multiple of a notional daily rent; the auction updates it from there.
+[[goods]]
+id = 68
+name = "land"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["auctioned", "restricted", "immobile"]
+
+# A day's use of one plot of land. Subsistence rents it. Produced from held
+# auctioned land by the Internal land-use process. Buyable on the open market.
+[[goods]]
+id = 69
+name = "land use"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["land_use"]
+
+# Abstract share template. Firm shares are firm_id + 10000.
+# Always auctioned and bulkless. Created dynamically per firm.
+[[goods]]
+id = 10000
+name = "share"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["share", "auctioned"]
