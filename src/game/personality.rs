@@ -135,19 +135,22 @@ pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan 
 /// Returns weights in the order gather, reserve, savings, reduce, party.
 /// A weight of 0 means the personality will not pick it.
 pub fn pop_goal_weights(p: &Personality) -> [f64; 5] {
+    // Every goal keeps a floor of 1. The axes add a lean, never a cutoff.
     let agg = p.aggression;
     let nov = p.novelty;
+    let floor = 1.0;
+    let lean = 1.0;
     [
-        // Gather: aggressive and open to new things.
-        (0.5 + 0.5 * agg).max(0.0) * (0.5 + 0.5 * nov).max(0.0),
-        // Raise reserve: the middle. Fades at both extremes.
-        1.0 - agg.abs(),
-        // Build savings: passive.
-        (0.5 - 0.5 * agg).max(0.0),
-        // Reduce consumption: hidebound and not aggressive.
-        (0.5 - 0.5 * nov).max(0.0) * (0.5 - 0.5 * agg).max(0.0),
-        // Party: aggressive.
-        (0.5 + 0.5 * agg).max(0.0),
+        // Gather: leans aggressive and cutting-edge.
+        floor + lean * agg.max(0.0) + lean * nov.max(0.0),
+        // Raise reserve: leans to the middle.
+        floor + lean * (1.0 - agg.abs()),
+        // Build savings: leans passive.
+        floor + lean * (-agg).max(0.0),
+        // Reduce consumption: leans hidebound and passive.
+        floor + lean * (-nov).max(0.0) + lean * (-agg).max(0.0),
+        // Party: leans aggressive.
+        floor + lean * agg.max(0.0),
     ]
 }
 
@@ -157,19 +160,21 @@ pub fn pop_goal_weights(p: &Personality) -> [f64; 5] {
 pub fn firm_step_weights(p: &Personality) -> [f64; 6] {
     let agg = p.aggression;
     let nov = p.novelty;
+    let floor = 1.0;
+    let lean = 1.0;
     [
-        // Save: passive.
-        (0.5 - 0.5 * agg).max(0.0),
-        // Add a line: aggressive and cutting-edge.
-        (0.5 + 0.5 * agg).max(0.0) * (0.5 + 0.5 * nov).max(0.0),
-        // Drop a line: passive or hidebound consolidating.
-        (0.5 - 0.5 * agg).max(0.0) * (0.5 - 0.5 * nov).max(0.0),
-        // Gather: aggressive but hidebound.
-        (0.5 + 0.5 * agg).max(0.0) * (0.5 - 0.5 * nov).max(0.0),
-        // Price target: a middle strategic move.
-        1.0 - agg.abs() * 0.5,
-        // Sales target: aggressive.
-        (0.5 + 0.5 * agg).max(0.0),
+        // Save: leans passive.
+        floor + lean * (-agg).max(0.0),
+        // Add a line: leans aggressive and cutting-edge.
+        floor + lean * agg.max(0.0) + lean * nov.max(0.0),
+        // Drop a line: leans passive and hidebound.
+        floor + lean * (-agg).max(0.0) + lean * (-nov).max(0.0),
+        // Gather: leans aggressive and hidebound.
+        floor + lean * agg.max(0.0) + lean * (-nov).max(0.0),
+        // Price target: leans to the middle.
+        floor + lean * (1.0 - agg.abs()),
+        // Sales target: leans aggressive.
+        floor + lean * agg.max(0.0),
     ]
 }
 
