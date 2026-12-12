@@ -3,6 +3,7 @@ pub mod actors;
 pub mod auction;
 pub mod auction_note;
 pub mod auction_record;
+pub mod personality;
 pub mod share;
 pub mod config;
 pub mod culture;

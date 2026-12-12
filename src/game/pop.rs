@@ -233,6 +233,10 @@ pub struct Pop {
     /// Time preference. 1.0 is neutral. Below 1 is impatient (shorter
     /// horizon), above 1 is patient. Defaults to the market config.
     pub time_preference: f64,
+    /// Weights that bias this pop's goal selection.
+    pub personality: crate::game::personality::Personality,
+    /// The one goal this pop is working on.
+    pub goal: crate::game::personality::PopGoal,
     /// This pop's bid and ask differentials, see [`crate::game::deal`].
     pub deal: crate::game::deal::DealBook,
 }
@@ -374,6 +378,8 @@ impl Pop {
             auction_notes: std::collections::HashMap::new(),
             auction_intent: Vec::new(),
             time_preference: 1.0,
+            personality: crate::game::personality::Personality::default(),
+            goal: crate::game::personality::PopGoal::Idle,
             deal: crate::game::deal::DealBook::default(),
         }
     }

@@ -384,6 +384,10 @@ pub struct Firm {
     pub shares_outstanding: f64,
     /// Time preference. 1.0 is neutral. Defaults to the market config.
     pub time_preference: f64,
+    /// Weights that bias this firm's plan selection.
+    pub personality: crate::game::personality::Personality,
+    /// The short sequence of steps this firm is working through.
+    pub plan: crate::game::personality::FirmPlan,
     /// Every line this firm added or dropped, in order. A record only.
     pub line_log: Vec<LineEvent>,
     /// Smoothed units a day this firm sought and bought of each good, as
@@ -639,6 +643,8 @@ impl Firm {
             auction_intent: Vec::new(),
             shares_outstanding: 0.0,
             time_preference: 1.0,
+            personality: crate::game::personality::Personality::default(),
+            plan: crate::game::personality::FirmPlan::default(),
             line_log: Vec::new(),
             input_gap: HashMap::new(),
             death: None,
