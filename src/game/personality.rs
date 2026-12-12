@@ -96,6 +96,8 @@ pub struct FirmPlan {
     pub last_kind: Option<u8>,
     /// Days until the next behind-pace check.
     pub check_in: u32,
+    /// Days spent on the active step.
+    pub elapsed: u64,
 }
 
 impl FirmPlan {
@@ -218,7 +220,7 @@ pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan 
     } else {
         FirmStep::SalesTarget { good, per_day: 10.0 }
     };
-    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0 }
+    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0 }
 }
 
 /// How likely a pop is to pick each goal, from its axes.

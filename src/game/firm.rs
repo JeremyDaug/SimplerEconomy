@@ -2298,6 +2298,61 @@ impl Firm {
     /// is held to the profit surplus instead. When no line is left at
     /// `firm.min_line_target`, the first open line is set to it. Last, idle
     /// or money-losing later lines are dropped, see [`Self::drop_weak_lines`].
+    /// Review the active plan step. Abandon on deadline or behind-pace,
+    /// pick a new one, and put today's surplus into the fund.
+    pub fn review_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        use crate::game::personality::{
+            check_interval, falling_behind, firm_step_weights, leaned_weights, plan_days, split_surplus, step_kind, FirmStep,
+        };
+        self.plan.elapsed = self.plan.elapsed.saturating_add(1);
+        let span = plan_days(&self.personality);
+        let due = self.plan.steps.is_empty()
+            || self.plan.elapsed >= span
+            || {
+                self.plan.check_in = self.plan.check_in.saturating_sub(1);
+                self.plan.check_in == 0 && falling_behind(self.plan.fund.max(1.0), span, self.plan.elapsed, self.plan.fund)
+            };
+        if due {
+            let all_ok = self.production_line.iter().all(|l| l.target.unwrap_or(0.0) > 0.0);
+            let any_weak = self.starve_days > 0;
+            let base = firm_step_weights(&self.personality);
+            let w = leaned_weights(base, all_ok, any_weak, self.plan.last_kind);
+            let total: f64 = w.iter().sum();
+            let process = self.production_line.first().map(|l| l.process).unwrap_or(0);
+            let good = factuals.get_process(process).and_then(|p| p.outputs.first()).map(|o| o.good).unwrap_or(0);
+            let pick = if total <= 0.0 { 0 } else {
+                let mut roll = (self.id as f64 * 0.17 + self.plan.elapsed as f64).fract() * total;
+                let mut chosen = 0;
+                for (i, weight) in w.iter().enumerate() {
+                    roll -= weight;
+                    if roll <= 0.0 { chosen = i; break; }
+                }
+                chosen
+            };
+            let step = match pick {
+                0 => FirmStep::SaveFor { days: span as f64 },
+                1 => FirmStep::AddLine { process },
+                2 => FirmStep::DropLine { process },
+                3 => FirmStep::Gather { good, target: 10.0 },
+                4 => FirmStep::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
+                5 => FirmStep::SalesTarget { good, per_day: 5.0 },
+                _ => FirmStep::ReduceCost { process, input: good },
+            };
+            self.plan.last_kind = Some(step_kind(&step));
+            self.plan.steps = vec![step];
+            self.plan.current = 0;
+            self.plan.fund = 0.0;
+            self.plan.elapsed = 0;
+            self.plan.check_in = check_interval(span, 0);
+        }
+        let day_cost = self.day_cost().unwrap_or(1.0);
+        let coin = market.and_then(|m| m.principal()).map(|c| self.holding(c)).unwrap_or(0.0);
+        let pace = day_cost;
+        let ( _reserve, to_fund, _excess) = split_surplus(coin, day_cost, pace, day_cost * 20.0, day_cost * 5.0);
+        self.plan.fund += to_fund;
+        let _ = factuals;
+    }
+
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             return;
@@ -2344,6 +2399,7 @@ impl Firm {
         if !resting {
             self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process, market, factuals);
         }
+        self.review_plan(factuals, market);
         // A line of capital alone steps toward its own aim below, so the
         // marks do not step it here too.
         let next = if self.capital_runs(process).is_some() || resting {
