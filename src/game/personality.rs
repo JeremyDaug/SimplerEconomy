@@ -52,6 +52,12 @@ pub enum PopGoal {
     BuildSavings { days: f64 },
     ReduceConsumption { good: usize, share: f64 },
     Party { spend_share: f64 },
+    /// Buy shares, preferring higher revenue.
+    BuyShares { target_revenue: f64 },
+    /// Sell low-revenue shares and buy higher ones.
+    CycleShares,
+    /// Sell shares in firms whose revenue is falling.
+    OffloadFailing,
     Idle,
 }
 
@@ -67,6 +73,12 @@ pub enum FirmStep {
     SalesTarget { good: usize, per_day: f64 },
     /// Add a process that makes this line's most expensive input.
     ReduceCost { process: usize, input: usize },
+    /// Buy back outstanding shares into treasury.
+    Buyback,
+    /// Reissue treasury shares.
+    Reissue,
+    /// Buy shares of a firm in the same industry.
+    Acquire { firm: usize },
 }
 
 /// A firm's plan: a short sequence, walked in order.
@@ -162,6 +174,9 @@ pub fn step_kind(step: &FirmStep) -> u8 {
         FirmStep::PriceTarget { .. } => 4,
         FirmStep::SalesTarget { .. } => 5,
         FirmStep::ReduceCost { .. } => 6,
+        FirmStep::Buyback => 7,
+        FirmStep::Reissue => 8,
+        FirmStep::Acquire { .. } => 9,
     }
 }
 
@@ -279,6 +294,34 @@ pub fn leaned_weights(base: [f64; 7], all_profitable: bool, any_weak: bool, repe
         }
     }
     w
+}
+
+/// Pop share-goal weights: buy, cycle, offload.
+///
+/// Buy leans aggressive. Cycle leans cutting-edge. Offload leans passive.
+/// All keep a floor.
+pub fn pop_share_weights(p: &Personality) -> [f64; 3] {
+    let floor = 1.0;
+    let lean = 1.0;
+    [
+        floor + lean * p.aggression.max(0.0),
+        floor + lean * p.novelty.max(0.0),
+        floor + lean * (-p.aggression).max(0.0),
+    ]
+}
+
+/// Firm share-goal weights: buyback, reissue, acquire.
+///
+/// Buyback and acquire lean aggressive. Reissue leans passive. Investor
+/// firms are the only ones that should draw these; that gate is not wired.
+pub fn firm_share_weights(p: &Personality) -> [f64; 3] {
+    let floor = 1.0;
+    let lean = 1.0;
+    [
+        floor + lean * p.aggression.max(0.0),
+        floor + lean * (-p.aggression).max(0.0),
+        floor + lean * p.aggression.max(0.0) + lean * p.novelty.max(0.0),
+    ]
 }
 
 /// Scale a base target by aggression. Passive actors aim smaller.
