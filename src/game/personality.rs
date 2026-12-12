@@ -1,83 +1,77 @@
 //! Personality and goals.
 //!
-//! A personality is a set of weights that bias an actor toward certain
-//! goals. Goals are specific targets, not general rules. Pops hold one
-//! goal. Firms hold a short sequence. Selection is weighted random from
-//! the personality. A default personality is used until real ones exist.
+//! A personality is two axes, each from -1 to 1.
+//!
+//! Aggressive (1) seeks to expand. Passive (-1) sits and accumulates.
+//! Cutting-edge (1) wants variety and research. Hidebound (-1) sticks to
+//! what it already does.
+//!
+//! A firm inherits a share of its owner's personality. A pop uses the same
+//! axes, though some goals only make sense for a firm.
 
-use rand::RngCore;
-use rand::Rng;
-
-/// Weights that bias goal selection. Each is 0 to 1. Higher means more
-/// likely to pick a goal of that kind.
-#[derive(Debug, Clone)]
+/// Two axes, each in [-1, 1].
+#[derive(Debug, Clone, Copy)]
 pub struct Personality {
-    pub save: f64,
-    pub spend: f64,
-    pub gather: f64,
-    pub expand: f64,
-    pub secure: f64,
+    /// 1 is aggressive, -1 is passive.
+    pub aggression: f64,
+    /// 1 is cutting-edge, -1 is hidebound.
+    pub novelty: f64,
 }
 
 impl Default for Personality {
     fn default() -> Self {
-        Self { save: 0.4, spend: 0.2, gather: 0.3, expand: 0.3, secure: 0.2 }
+        Self { aggression: 0.0, novelty: 0.0 }
     }
 }
 
 impl Personality {
-    /// Pick an index by weight. Returns None when every weight is 0.
-    pub fn pick(&self, weights: &[f64], rng: &mut impl RngCore) -> Option<usize> {
-        let total: f64 = weights.iter().sum();
-        if total <= 0.0 { return None; }
-        let mut roll = (rng.next_u64() as f64) / (u64::MAX as f64) * total;
-        for (i, w) in weights.iter().enumerate() {
-            roll -= w;
-            if roll <= 0.0 { return Some(i); }
+    pub fn clamp(self) -> Self {
+        Self {
+            aggression: self.aggression.clamp(-1.0, 1.0),
+            novelty: self.novelty.clamp(-1.0, 1.0),
         }
-        Some(weights.len() - 1)
+    }
+
+    /// Blend `share` of `other` into this. Used when a firm inherits from
+    /// its owner.
+    pub fn inherit(&self, other: &Personality, share: f64) -> Self {
+        Self {
+            aggression: self.aggression + share * (other.aggression - self.aggression),
+            novelty: self.novelty + share * (other.novelty - self.novelty),
+        }.clamp()
     }
 }
 
 /// A pop's single goal.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PopGoal {
-    /// Hold this much of a good.
     Gather { good: usize, target: f64 },
-    /// Raise the reserve ratio to this.
     RaiseReserve { target: f64 },
-    /// Build coin savings to this many days.
     BuildSavings { days: f64 },
-    /// Cut consumption of this good by this share.
     ReduceConsumption { good: usize, share: f64 },
-    /// Spend down extra savings. Clears when savings fall under the target.
     Party { spend_share: f64 },
-    /// No goal.
     Idle,
 }
 
 /// One step in a firm's plan.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FirmStep {
-    /// Set aside coin until this many days of cost are covered.
+    /// Set aside coin in a fund until this many days of cost are covered.
     SaveFor { days: f64 },
-    /// Open or raise this process.
     AddLine { process: usize },
-    /// Close this process.
     DropLine { process: usize },
-    /// Hold this much of a good.
     Gather { good: usize, target: f64 },
-    /// Push the price of this good toward a target.
     PriceTarget { good: usize, target: f64 },
-    /// Reach this many sales of a good per day.
     SalesTarget { good: usize, per_day: f64 },
 }
 
-/// A firm's plan: up to a few steps, in order.
+/// A firm's plan: a short sequence, walked in order.
 #[derive(Debug, Clone, Default)]
 pub struct FirmPlan {
     pub steps: Vec<FirmStep>,
     pub current: usize,
+    /// Coin set aside for the active step.
+    pub fund: f64,
 }
 
 impl FirmPlan {
@@ -88,31 +82,45 @@ impl FirmPlan {
     pub fn advance(&mut self) {
         if self.current + 1 < self.steps.len() {
             self.current += 1;
+            self.fund = 0.0;
         }
     }
 }
 
-/// Pick a pop goal from the personality. The good and numbers are
-/// placeholders until planning fills them from the actor's state.
-pub fn pick_pop_goal(personality: &Personality, rng: &mut impl RngCore) -> PopGoal {
-    let weights = [personality.save, personality.spend, personality.gather, personality.save];
-    match personality.pick(&weights, rng) {
-        Some(0) => PopGoal::BuildSavings { days: 30.0 },
-        Some(1) => PopGoal::Party { spend_share: 0.5 },
-        Some(2) => PopGoal::Gather { good: 0, target: 10.0 },
-        Some(3) => PopGoal::RaiseReserve { target: 0.5 },
-        _ => PopGoal::Idle,
+/// How many days of savings a pop aims for, scaled by how passive it is.
+fn savings_days(p: &Personality) -> f64 {
+    15.0 + 30.0 * (1.0 - p.aggression)
+}
+
+/// Pick a pop goal. Aggressive pops gather or party. Passive pops save.
+/// Hidebound pops do not chase new goods.
+pub fn pick_pop_goal(p: &Personality, good: usize) -> PopGoal {
+    if p.aggression > 0.3 {
+        if p.novelty > 0.0 {
+            PopGoal::Gather { good, target: 10.0 }
+        } else {
+            PopGoal::Party { spend_share: 0.3 + 0.4 * p.aggression }
+        }
+    } else if p.aggression < -0.3 {
+        PopGoal::BuildSavings { days: savings_days(p) }
+    } else {
+        PopGoal::RaiseReserve { target: 0.3 + 0.2 * (1.0 - p.aggression) }
     }
 }
 
-/// Pick a short firm plan from the personality.
-pub fn pick_firm_plan(personality: &Personality, rng: &mut impl RngCore) -> FirmPlan {
-    let weights = [personality.save, personality.expand, personality.secure];
-    let step = match personality.pick(&weights, rng) {
-        Some(0) => FirmStep::SaveFor { days: 60.0 },
-        Some(1) => FirmStep::AddLine { process: 0 },
-        Some(2) => FirmStep::Gather { good: 0, target: 10.0 },
-        _ => return FirmPlan::default(),
+/// Pick a firm plan. Aggressive firms expand. Passive firms save. Cutting-
+/// edge firms add a line. Hidebound firms secure what they already use.
+pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan {
+    let step = if p.aggression > 0.3 {
+        if p.novelty > 0.0 {
+            FirmStep::AddLine { process }
+        } else {
+            FirmStep::Gather { good, target: 20.0 }
+        }
+    } else if p.aggression < -0.3 {
+        FirmStep::SaveFor { days: 60.0 + 40.0 * -p.aggression }
+    } else {
+        FirmStep::SalesTarget { good, per_day: 10.0 }
     };
-    FirmPlan { steps: vec![step], current: 0 }
+    FirmPlan { steps: vec![step], current: 0, fund: 0.0 }
 }
