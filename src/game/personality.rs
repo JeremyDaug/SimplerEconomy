@@ -9,6 +9,8 @@
 //! A firm inherits a share of its owner's personality. A pop uses the same
 //! axes, though some goals only make sense for a firm.
 
+use rand::RngCore;
+
 /// Two axes, each in [-1, 1].
 #[derive(Debug, Clone, Copy)]
 pub struct Personality {
@@ -88,24 +90,27 @@ impl FirmPlan {
 }
 
 /// How many days of savings a pop aims for, scaled by how passive it is.
-fn savings_days(p: &Personality) -> f64 {
-    15.0 + 30.0 * (1.0 - p.aggression)
-}
-
 /// Pick a pop goal. Aggressive pops gather or party. Passive pops save.
 /// Hidebound pops do not chase new goods.
-pub fn pick_pop_goal(p: &Personality, good: usize) -> PopGoal {
-    if p.aggression > 0.3 {
-        if p.novelty > 0.0 {
-            PopGoal::Gather { good, target: 10.0 }
-        } else {
-            PopGoal::Party { spend_share: 0.3 + 0.4 * p.aggression }
+pub fn pick_pop_goal(p: &Personality, good: usize, rng: &mut impl RngCore) -> PopGoal {
+    let w = pop_goal_weights(p);
+    let total: f64 = w.iter().sum();
+    if total <= 0.0 { return PopGoal::Idle; }
+    let mut roll = (rng.next_u64() as f64) / (u64::MAX as f64) * total;
+    for (i, weight) in w.iter().enumerate() {
+        roll -= weight;
+        if roll <= 0.0 {
+            return match i {
+                0 => PopGoal::Gather { good, target: ambition(p, 10.0) },
+                1 => PopGoal::RaiseReserve { target: ambition(p, 0.4) },
+                2 => PopGoal::BuildSavings { days: pop_savings_days(p) },
+                3 => PopGoal::ReduceConsumption { good, share: ambition(p, 0.2) },
+                4 => PopGoal::Party { spend_share: party_spend(p) },
+                _ => PopGoal::Idle,
+            };
         }
-    } else if p.aggression < -0.3 {
-        PopGoal::BuildSavings { days: savings_days(p) }
-    } else {
-        PopGoal::RaiseReserve { target: 0.3 + 0.2 * (1.0 - p.aggression) }
     }
+    PopGoal::Idle
 }
 
 /// Pick a firm plan. Aggressive firms expand. Passive firms save. Cutting-
@@ -123,4 +128,103 @@ pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan 
         FirmStep::SalesTarget { good, per_day: 10.0 }
     };
     FirmPlan { steps: vec![step], current: 0, fund: 0.0 }
+}
+
+/// How likely a pop is to pick each goal, from its axes.
+///
+/// Returns weights in the order gather, reserve, savings, reduce, party.
+/// A weight of 0 means the personality will not pick it.
+pub fn pop_goal_weights(p: &Personality) -> [f64; 5] {
+    let agg = p.aggression;
+    let nov = p.novelty;
+    [
+        // Gather: aggressive and open to new things.
+        (0.5 + 0.5 * agg).max(0.0) * (0.5 + 0.5 * nov).max(0.0),
+        // Raise reserve: the middle. Fades at both extremes.
+        1.0 - agg.abs(),
+        // Build savings: passive.
+        (0.5 - 0.5 * agg).max(0.0),
+        // Reduce consumption: hidebound and not aggressive.
+        (0.5 - 0.5 * nov).max(0.0) * (0.5 - 0.5 * agg).max(0.0),
+        // Party: aggressive.
+        (0.5 + 0.5 * agg).max(0.0),
+    ]
+}
+
+/// How likely a firm is to pick each step kind.
+///
+/// Order: save, add line, drop line, gather, price, sales.
+pub fn firm_step_weights(p: &Personality) -> [f64; 6] {
+    let agg = p.aggression;
+    let nov = p.novelty;
+    [
+        // Save: passive.
+        (0.5 - 0.5 * agg).max(0.0),
+        // Add a line: aggressive and cutting-edge.
+        (0.5 + 0.5 * agg).max(0.0) * (0.5 + 0.5 * nov).max(0.0),
+        // Drop a line: passive or hidebound consolidating.
+        (0.5 - 0.5 * agg).max(0.0) * (0.5 - 0.5 * nov).max(0.0),
+        // Gather: aggressive but hidebound.
+        (0.5 + 0.5 * agg).max(0.0) * (0.5 - 0.5 * nov).max(0.0),
+        // Price target: a middle strategic move.
+        1.0 - agg.abs() * 0.5,
+        // Sales target: aggressive.
+        (0.5 + 0.5 * agg).max(0.0),
+    ]
+}
+
+/// Scale a base target by aggression. Passive actors aim smaller.
+pub fn ambition(p: &Personality, base: f64) -> f64 {
+    base * (1.0 + 0.5 * p.aggression)
+}
+
+/// Days of savings a pop aims for. Passive aims longer.
+pub fn pop_savings_days(p: &Personality) -> f64 {
+    ambition(p, 20.0 + 20.0 * (1.0 - p.aggression))
+}
+
+/// Days of cost a firm saves toward. Passive saves longer.
+pub fn firm_save_days(p: &Personality) -> f64 {
+    ambition(p, 40.0 + 40.0 * (1.0 - p.aggression))
+}
+
+/// Share of extra savings a party spends. Aggressive spends more.
+pub fn party_spend(p: &Personality) -> f64 {
+    (0.2 + 0.5 * p.aggression.max(0.0)).min(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passive_favors_saving() {
+        let p = Personality { aggression: -0.8, novelty: 0.0 };
+        let w = pop_goal_weights(&p);
+        assert!(w[2] > w[0], "passive should save more than gather");
+        assert!(w[4] < w[2], "passive should not party");
+    }
+
+    #[test]
+    fn aggressive_cutting_edge_gathers() {
+        let p = Personality { aggression: 0.8, novelty: 0.8 };
+        let w = pop_goal_weights(&p);
+        assert!(w[0] > w[2], "aggressive should gather more than save");
+    }
+
+    #[test]
+    fn ambition_scales_with_aggression() {
+        let hot = Personality { aggression: 1.0, novelty: 0.0 };
+        let cold = Personality { aggression: -1.0, novelty: 0.0 };
+        assert!(ambition(&hot, 10.0) > ambition(&cold, 10.0));
+    }
+
+    #[test]
+    fn inherit_blends_toward_owner() {
+        let firm = Personality { aggression: 0.0, novelty: 0.0 };
+        let owner = Personality { aggression: 1.0, novelty: -1.0 };
+        let got = firm.inherit(&owner, 0.5);
+        assert!((got.aggression - 0.5).abs() < 1e-9);
+        assert!((got.novelty - -0.5).abs() < 1e-9);
+    }
 }
