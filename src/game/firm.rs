@@ -2390,13 +2390,30 @@ impl Firm {
                     }
                 }
             }
-            FirmGoal::SalesTarget { good, .. } => {
+            FirmGoal::SalesTarget { good, per_day } => {
+                // Short on output: raise the line that makes it, by the daily pace.
+                let made = self.property.get(&good).map(|r| r.produced).unwrap_or(0.0);
+                if made + 1e-9 < per_day {
+                    if let Some(line) = self.production_line.iter_mut().find(|l| {
+                        factuals.get_process(l.process).is_some_and(|p| p.outputs.first().is_some_and(|o| o.good == good))
+                    }) {
+                        let ended = if line.completed > 0.0 { line.completed } else { line.attempted };
+                        let step_size = ((per_day - made).max(0.0) / span * PACE_BOOST).ceil().max(1.0);
+                        if let Some(target) = line.target.as_mut() {
+                            *target = (ended + step_size).ceil();
+                        }
+                    }
+                }
+                // Sell down the stockpile: offer it and ease the ask.
                 if let Some(market) = market {
                     let price = market.price(good);
-                    // Push the ask down by a day's pace toward a lower clearing price.
                     let aim = price * 0.8;
                     let step_size = (price - aim) / span * PACE_BOOST;
                     self.deal.ask_abs.insert(good, (price - step_size).max(aim));
+                    if let Some(row) = self.property.get_mut(&good) {
+                        let offer = (row.quantity - row.reserved).max(0.0);
+                        row.reserved = (row.reserved - offer * 0.5).max(0.0);
+                    }
                 }
             }
             FirmGoal::Buyback => {
