@@ -2343,10 +2343,9 @@ if self.plan.aim <= 0.0 {
                         let mark = if self.personality.aggression > 0.3 { 0.9 } else { 1.05 };
                         self.plan.aim = price * mark;
                     }
-                    let aim = self.plan.aim;
-                    let step_size = ((price - aim).abs() / span * PACE_BOOST).max(price * 0.01);
-                    let next = if price > aim { price - step_size } else { price + step_size };
-                    self.deal.ask_abs.insert(good, next);
+                    // Set the ask to the aim. Settle moves it each day on
+                    // whether it sold, so a step would lose the fight.
+                    self.deal.ask_abs.insert(good, self.plan.aim);
                 }
             }
             FirmGoal::ReduceCost { .. } => {
