@@ -2565,7 +2565,7 @@ impl Firm {
                 3 => FirmGoal::Gather { good, target: 10.0 },
                 4 => FirmGoal::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
                 5 => {
-                    let base = market.and_then(|m| m.goods.get(&good)).map(|r| r.volume).unwrap_or(1.0);
+                    let base = self.property.get(&good).and_then(|r| r.sold_trend).unwrap_or(1.0);
                     let lift = 0.05 + 0.45 * self.personality.aggression.max(0.0);
                     FirmGoal::SalesTarget { good, per_day: (base * (1.0 + lift)).max(1.0) }
                 }
@@ -2573,14 +2573,17 @@ impl Firm {
                 7 => FirmGoal::Buyback,
                 8 => FirmGoal::Reissue,
                 _ => {
+                    let own = crate::game::share::share_id(self.id);
                     let target = market.and_then(|m| {
-                        m.goods.keys().find(|g| {
-                            **g > crate::game::good::SHARE_BASE && **g != crate::game::share::share_id(self.id)
-                                && self.holding(**g) < 5.0
-                        }).copied()
-                    }).unwrap_or(0);
-                    let firm = target.saturating_sub(crate::game::good::SHARE_BASE);
-                    FirmGoal::Acquire { firm }
+                        m.deal_asks.iter().find(|((_, g), _)| {
+                            *g > crate::game::good::SHARE_BASE && *g != own && self.holding(*g) < 5.0
+                        }).map(|((_, g), _)| *g)
+                    });
+                    if let Some(good) = target {
+                        FirmGoal::Acquire { firm: good.saturating_sub(crate::game::good::SHARE_BASE) }
+                    } else {
+                        FirmGoal::ReduceCost { process, input: good }
+                    }
                 },
             };
             self.plan.last_kind = Some(step_kind(&step));
