@@ -2334,20 +2334,164 @@ impl Firm {
     ///
     /// The line a new goal works on. With `best` it is the line whose recipe
     /// has the highest margin at `market` prices, see [`line_value`], so a
-    /// growth goal builds on what already succeeds; without, the lowest.
-    /// Lines whose process `factuals` lacks, or whose margin cannot be read,
-    /// are passed over. Returns its index, or 0 when none is read.
+    /// growth goal builds on what already succeeds. Without, it is the least
+    /// efficient line: the lowest return on cost, see [`Self::line_return`].
+    /// Lines whose process `factuals` lacks, or whose measure cannot be
+    /// read, are passed over. Returns its index, or 0 when none is read.
     fn goal_line(&self, factuals: &Factuals, market: Option<&Market>, best: bool) -> usize {
         let mut pick: Option<(usize, f64)> = None;
         for (at, line) in self.production_line.iter().enumerate() {
             let Some(process) = factuals.get_process(line.process) else { continue; };
-            let Some(margin) = line_value(process, market, factuals).margin_percent() else { continue; };
+            let measure = if best {
+                line_value(process, market, factuals).margin_percent()
+            } else {
+                self.line_return(at, factuals, market)
+            };
+            let Some(margin) = measure else { continue; };
             let better = pick.is_none_or(|(_, kept)| if best { margin > kept + 1e-9 } else { margin + 1e-9 < kept });
             if better {
                 pick = Some((at, margin));
             }
         }
         pick.map_or(0, |(at, _)| at)
+    }
+
+    /// # Line Take
+    ///
+    /// What line `at` took in and cost today, as `(revenue, cost)`.
+    ///
+    /// Revenue is the units of its outputs the firm sold today at `market`
+    /// prices (shared evenly by the lines that put out the same good), plus
+    /// the value of its output that a later line spent the same day,
+    /// [`LineBook::internal`]. Cost is the inputs it bought, `wage_share` of
+    /// the day's owner wage, and `firm.unrelated_line_cost` when the line
+    /// ties to none of the firm's other lines, see
+    /// [`crate::playstate::line_relation`]. A line with no book for the day
+    /// bought nothing and used nothing. `factuals` supplies the processes;
+    /// a missing process takes in nothing and has no relation cost.
+    fn line_take(&self, at: usize, wage_share: f64, factuals: &Factuals, market: Option<&Market>) -> (f64, f64) {
+        let process_id = self.production_line[at].process;
+        let process = factuals.get_process(process_id);
+        let managed = process.map_or(0.0, |process| {
+            let others: Vec<&Process> = self
+                .production_line
+                .iter()
+                .enumerate()
+                .filter(|&(other, _)| other != at)
+                .filter_map(|(_, line)| factuals.get_process(line.process))
+                .collect();
+            match crate::playstate::line_relation(process, &others, factuals) {
+                Some(_) => 0.0,
+                None => factuals.config.firm.unrelated_line_cost,
+            }
+        });
+        let book = self.line_books.get(&process_id).copied().unwrap_or_default();
+        let sold: f64 = process.map_or(0.0, |process| self.line_sold_value(factuals, market, process));
+        (sold + book.internal, book.bought + wage_share + managed)
+    }
+
+    /// # Line Return
+    ///
+    /// Line `at`'s return on cost: what it takes in for each coin it costs.
+    ///
+    /// On a day the line bought inputs it is today's revenue over cost, see
+    /// [`Self::line_take`], with an even share of the owner wage. Otherwise
+    /// it is its recipe's output value over its input cost at `market`
+    /// prices, see [`line_value`]. `factuals` supplies the processes.
+    /// Returns that, or `None` when neither can be read.
+    fn line_return(&self, at: usize, factuals: &Factuals, market: Option<&Market>) -> Option<f64> {
+        let process_id = self.production_line.get(at)?.process;
+        let bought = self.line_books.get(&process_id).is_some_and(|book| book.bought > 1e-9);
+        if bought {
+            let wage_share = self.budget.wage / self.production_line.len().max(1) as f64;
+            let (revenue, cost) = self.line_take(at, wage_share, factuals, market);
+            if cost > 1e-9 {
+                return Some(revenue / cost);
+            }
+        }
+        let value = line_value(factuals.get_process(process_id)?, market, factuals);
+        (value.cost > 1e-9).then(|| value.output / value.cost)
+    }
+
+    /// # Should Close Line
+    ///
+    /// Whether a drop goal closes line `at` outright instead of trimming it.
+    ///
+    /// Only a line after the first closes; the first is trimmed, and left to
+    /// the firm's own death check. It closes when it is really unprofitable,
+    /// a return on cost, see [`Self::line_return`], under
+    /// [`DROP_CLOSE_RETURN`], or inconsistent: its idle or losing streak, see
+    /// [`Self::line_idle_days`] and [`Self::line_loss_days`], is at least
+    /// [`DROP_CLOSE_STREAK`] of `firm.line_drop_days`. `factuals` supplies
+    /// the processes and the key, and `market` the prices. Returns that.
+    ///
+    /// [`DROP_CLOSE_RETURN`]: crate::game::personality::DROP_CLOSE_RETURN
+    /// [`DROP_CLOSE_STREAK`]: crate::game::personality::DROP_CLOSE_STREAK
+    fn should_close_line(&self, at: usize, factuals: &Factuals, market: Option<&Market>) -> bool {
+        use crate::game::personality::{DROP_CLOSE_RETURN, DROP_CLOSE_STREAK};
+        if at == 0 || at >= self.production_line.len() {
+            return false;
+        }
+        let poor = self.line_return(at, factuals, market).is_some_and(|ret| ret + 1e-9 < DROP_CLOSE_RETURN);
+        let process_id = self.production_line[at].process;
+        let limit = factuals.config.firm.line_drop_days as f64;
+        let streak = self.line_idle_days.get(&process_id).copied().unwrap_or(0)
+            .max(self.line_loss_days.get(&process_id).copied().unwrap_or(0)) as f64;
+        let inconsistent = limit > 0.0 && streak + 1e-9 >= DROP_CLOSE_STREAK * limit;
+        poor || inconsistent
+    }
+
+    /// # Remove Line
+    ///
+    /// Removes line `at` and everything kept for it by index or process.
+    ///
+    /// `idle_reason` picks the count it adds to, [`Self::lines_dropped_idle`]
+    /// or [`Self::lines_dropped_loss`], and the kind it writes to
+    /// [`Self::line_log`] with `idle_days` and `loss_days`. Its idle and
+    /// loss counts, book and age go. [`Self::yields`] moves down to the new
+    /// line indexes, and the batch orders and tallies, see
+    /// [`Self::plan_batches`], start over.
+    fn remove_line(&mut self, at: usize, idle_reason: bool, idle_days: u32, loss_days: u32) {
+        let process_id = self.production_line[at].process;
+        if idle_reason {
+            self.lines_dropped_idle += 1;
+        } else {
+            self.lines_dropped_loss += 1;
+        }
+        self.line_log.push(LineEvent {
+            turn: 0,
+            process: process_id,
+            kind: if idle_reason { LineEventKind::DroppedIdle } else { LineEventKind::DroppedLoss },
+            relation: None,
+            share: 0.0,
+            top_share: 0.0,
+            pool: 0,
+            all_pool: 0,
+            all_top_share: 0.0,
+            reason: LineReason::Market,
+            roi: 0.0,
+            profit_weight: 0.0,
+            relation_factor: 1.0,
+            security_factor: 1.0,
+            demand_market: 0.0,
+            demand_own: 0.0,
+            demand_security: 0.0,
+            idle_days,
+            loss_days,
+        });
+        self.line_idle_days.remove(&process_id);
+        self.line_loss_days.remove(&process_id);
+        self.line_books.remove(&process_id);
+        self.line_age.remove(&process_id);
+        self.production_line.remove(at);
+        // Later lines move down an index, and the orders and tallies go by index.
+        self.batch_runs.clear();
+        self.batch_tally.clear();
+        self.yields = std::mem::take(&mut self.yields)
+            .into_iter()
+            .filter(|&(line, _)| line != at)
+            .map(|(line, made)| (if line > at { line - 1 } else { line }, made))
+            .collect();
     }
 
     /// # Goal Line At
@@ -2471,8 +2615,10 @@ impl Firm {
     /// Sets the active goal's start and aim, and makes its one market move.
     ///
     /// An add aims its line 25% over its target, up to 50% for the most
-    /// aggressive, at least one run more; a drop aims it 25% under, down to
-    /// 40% for the most passive, never under `FIRM_MIN_TARGET`. Above one run
+    /// aggressive, at least one run more. A drop closes its line outright
+    /// when [`Self::should_close_line`] says so; otherwise it aims the line
+    /// 25% under, down to 40% for the most passive, never under
+    /// `FIRM_MIN_TARGET`. Each is counted in [`FirmPlan::stats`]. Above one run
     /// an aim is whole runs. A price goal aims 5% over its `target`, or 10%
     /// under it for an aggressive firm that made a profit, and sets the ask
     /// there. A sales goal eases the ask on its good 5%, up to 10% for the
@@ -2481,8 +2627,10 @@ impl Firm {
     /// A reissue aims to keep the treasury less the larger of half of it or
     /// a tenth of all shares. After this the deal layer moves the asks and
     /// bids; the goal does not override them each day. `market` prices the
-    /// moves; with none, they are skipped.
-    fn start_goal(&mut self, market: Option<&Market>) {
+    /// moves; with none, they are skipped. `factuals` supplies the processes.
+    ///
+    /// [`FirmPlan::stats`]: crate::game::personality::FirmPlan::stats
+    fn start_goal(&mut self, factuals: &Factuals, market: Option<&Market>) {
         use crate::game::personality::FirmGoal;
         let Some(step) = self.plan.active().cloned() else { return; };
         let aggressive = self.personality.aggression.max(0.0);
@@ -2502,7 +2650,16 @@ impl Firm {
                 }
             }
             FirmGoal::DropLine { process } => {
-                if let Some(target) = target_of(self, process) {
+                let at = self.production_line.iter().position(|line| line.process == process);
+                if let Some(at) = at.filter(|&at| self.should_close_line(at, factuals, market)) {
+                    // Really unprofitable or inconsistent: close the line.
+                    let idle = self.line_idle_days.get(&process).copied().unwrap_or(0);
+                    let loss = self.line_loss_days.get(&process).copied().unwrap_or(0);
+                    self.held_lines.remove(&process);
+                    self.remove_line(at, idle > loss, idle, loss);
+                    self.plan.stats.closes += 1;
+                } else if let Some(target) = target_of(self, process) {
+                    self.plan.stats.trims += 1;
                     let mut aim = target * (0.75 - 0.15 * passive);
                     if target >= 1.0 {
                         aim = aim.floor();
@@ -2636,7 +2793,9 @@ impl Firm {
     ///
     /// Reviews the active goal, picks a new one when it is due, and funds it.
     ///
-    /// A goal met five days running finishes. A goal is due when there is
+    /// A goal met five days running finishes, and one still on the plan when
+    /// it falls due is abandoned; both are counted in `FirmPlan::stats`. A
+    /// goal is due when there is
     /// none, when its days run out, see [`crate::game::personality::plan_days`],
     /// or at a check-in when it is at least half way through and 50% behind
     /// pace on [`Self::goal_progress`], see
@@ -2660,6 +2819,9 @@ impl Firm {
         }
         if self.plan.held >= 5 {
             let saved = matches!(self.plan.active(), Some(FirmGoal::SaveFor { .. }));
+            if let Some(kind) = self.plan.active().map(step_kind) {
+                self.plan.stats.finished[kind as usize] += 1;
+            }
             self.plan.steps.clear();
             self.plan.held = 0;
             if saved { self.plan.last_kind = Some(255); }
@@ -2674,6 +2836,10 @@ impl Firm {
         }
         let due = self.plan.steps.is_empty() || self.plan.elapsed >= span || behind;
         if due {
+            // A goal still on the plan when it falls due is abandoned.
+            if let Some(kind) = self.plan.active().map(step_kind) {
+                self.plan.stats.abandoned[kind as usize] += 1;
+            }
             let all_ok = self.production_line.iter().all(|l| l.target.unwrap_or(0.0) > 0.0);
             let any_weak = self.starve_days > 0;
             let base = firm_step_weights(&self.personality);
@@ -2747,7 +2913,7 @@ impl Firm {
             self.plan.base = 0.0;
             self.plan.held = 0;
             self.plan.check_in = check_interval(span, 0);
-            self.start_goal(market);
+            self.start_goal(factuals, market);
         }
         self.fund_goal(market);
     }
@@ -2763,8 +2929,9 @@ impl Firm {
     /// reviewed and worked first, see [`Self::review_plan`] and
     /// [`Self::execute_plan`]. The first line steps by its strategy and day
     /// marks. Growth outside a goal is
-    /// reserved and general: it steps up only on three marks, see
-    /// [`Self::step_toward`]. A capital-only line steps toward
+    /// reserved and general, on any line: the first steps up only on three
+    /// marks, see [`Self::step_toward`], and a later line steps up at most
+    /// one run a day, only while [`Self::may_grow_at`] passes. A capital-only line steps toward
     /// the capital it holds, held to `firm.rent_offer_share` of what buyers
     /// sought. Any other line is held to its demand, see
     /// [`Self::demand_target`], which counts what the firm's later lines
@@ -2960,6 +3127,10 @@ impl Firm {
                 .and_then(|output| self.property.get(&output.good))
                 .map_or(0.0, |row| row.quantity);
             let sells = self.sells_through(process, factuals) || (short && held <= per_run.max(1.0) + 1e-9);
+            // Organic growth on a later line is reserved as on the first: at
+            // most one run a day, and only while [`Self::may_grow_at`] passes.
+            let now = self.production_line[at].target.unwrap_or(self.production_line[at].attempted);
+            let may_grow = at > 0 && self.may_grow_at(at, process, now, market, factuals);
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
             if !profitable && !short && !pushed && market.is_some() && !rested {
@@ -2982,7 +3153,13 @@ impl Firm {
                         None if pulled && sells => target + run_step(target, true),
                         None => target,
                     };
-                    Some(gap_toward(target, aim, FIRM_GAP_STEP).max(FIRM_MIN_TARGET))
+                    let next = gap_toward(target, aim, FIRM_GAP_STEP).max(FIRM_MIN_TARGET);
+                    let next = match next > target + 1e-9 {
+                        true if may_grow => next.min(target.max(now) + run_step(now, true)),
+                        true => target,
+                        false => next,
+                    };
+                    Some(next)
                 }
                 (Some(target), Some(_)) if stalled => Some(target),
                 (Some(target), Some(demand)) => Some(target.min(demand)),
@@ -3195,23 +3372,8 @@ impl Firm {
             }
             let process = factuals.get_process(process_id);
             let at_least = target.is_some_and(|target| target <= FIRM_MIN_TARGET + 1e-9);
-            let managed = process.map_or(0.0, |process| {
-                let others: Vec<&Process> = self
-                    .production_line
-                    .iter()
-                    .enumerate()
-                    .filter(|&(other, _)| other != at)
-                    .filter_map(|(_, line)| factuals.get_process(line.process))
-                    .collect();
-                match crate::playstate::line_relation(process, &others, factuals) {
-                    Some(_) => 0.0,
-                    None => factuals.config.firm.unrelated_line_cost,
-                }
-            });
-            let book = self.line_books.get(&process_id).copied().unwrap_or_default();
-            let sold: f64 = process.map_or(0.0, |process| self.line_sold_value(factuals, market, process));
-            let revenue = sold + book.internal;
-            let loses = revenue + 1e-9 < book.bought + wage_share + managed;
+            let (revenue, cost) = self.line_take(at, wage_share, factuals, market);
+            let loses = revenue + 1e-9 < cost;
             // A line held at the least target is idle only when it earned
             // nothing; one that sells, or feeds a later line, is doing its
             // work at that size.
@@ -3254,7 +3416,7 @@ impl Firm {
             // The last supplier of a good steps down to the least target and
             // holds, while the firm can fund it, for a limited time and coin.
             // A held line the firm can no longer fund is dropped on any day.
-            let lost = (book.bought + wage_share + managed - revenue).max(0.0);
+            let lost = (cost - revenue).max(0.0);
             if !unfunded && process.is_some_and(|process| self.may_hold(process, market, factuals, lost)) {
                 let held = self.held_lines.entry(process_id).or_default();
                 held.days += 1;
@@ -3266,45 +3428,7 @@ impl Firm {
                 continue;
             }
             self.held_lines.remove(&process_id);
-            if idle_reason {
-                self.lines_dropped_idle += 1;
-            } else {
-                self.lines_dropped_loss += 1;
-            }
-            self.line_log.push(LineEvent {
-                turn: 0,
-                process: process_id,
-                kind: if idle_reason { LineEventKind::DroppedIdle } else { LineEventKind::DroppedLoss },
-                relation: None,
-                share: 0.0,
-                top_share: 0.0,
-                pool: 0,
-                all_pool: 0,
-                all_top_share: 0.0,
-                reason: LineReason::Market,
-                roi: 0.0,
-                profit_weight: 0.0,
-                relation_factor: 1.0,
-                security_factor: 1.0,
-                demand_market: 0.0,
-                demand_own: 0.0,
-                demand_security: 0.0,
-                idle_days,
-                loss_days,
-            });
-            self.line_idle_days.remove(&process_id);
-            self.line_loss_days.remove(&process_id);
-            self.line_books.remove(&process_id);
-            self.line_age.remove(&process_id);
-            self.production_line.remove(at);
-            // Later lines move down an index, and the orders and tallies go by index.
-            self.batch_runs.clear();
-            self.batch_tally.clear();
-            self.yields = std::mem::take(&mut self.yields)
-                .into_iter()
-                .filter(|&(line, _)| line != at)
-                .map(|(line, made)| (if line > at { line - 1 } else { line }, made))
-                .collect();
+            self.remove_line(at, idle_reason, idle_days, loss_days);
         }
     }
 
@@ -3523,12 +3647,27 @@ impl Firm {
     ///
     /// `factuals` supplies the `firm.*` keys. Returns whether all pass.
     fn may_grow(&self, process: &Process, current: f64, market: Option<&Market>, factuals: &Factuals) -> bool {
+        self.may_grow_at(0, process, current, market, factuals)
+    }
+
+    /// # May Grow At
+    ///
+    /// Whether line `at`, at `current` runs of `process`, may add a run.
+    ///
+    /// The checks of [`Self::may_grow`], read for line `at`: its own
+    /// realized runs, see [`Self::realized_per_run`], and for a line after
+    /// the first, a lasting shortage of its `unmet` demand as what it chases
+    /// of the market gap, see [`Self::chase_gap`], plus what the firm's own
+    /// lines spend of its output, see [`Self::own_want`]. The margin push
+    /// skips the sales check on the first line only. Returns whether all
+    /// pass.
+    fn may_grow_at(&self, at: usize, process: &Process, current: f64, market: Option<&Market>, factuals: &Factuals) -> bool {
         let config = &factuals.config.firm;
         let Some(output) = process.outputs.first() else {
             return true;
         };
         // A margin push does not wait on the firm's own sales.
-        if let Some(row) = self.property.get(&output.good).filter(|_| !self.strategy.pushed) {
+        if let Some(row) = self.property.get(&output.good).filter(|_| at > 0 || !self.strategy.pushed) {
             if let (Some(sold), Some(made)) = (row.sold_trend, row.made_trend) {
                 if made > 1e-9 && sold + 1e-9 < config.growth_sell_share * made {
                     return false;
@@ -3540,8 +3679,13 @@ impl Firm {
         };
         let short = market.goods.get(&output.good).is_some_and(|row| row.short_days > 0);
         if short {
-            if let Some(unmet) = self.unmet_trend {
-                if unmet + 1e-9 < self.realized_per_run(0, process, Some(market)) {
+            let unmet = if at == 0 {
+                self.unmet_trend
+            } else {
+                Some(self.chase_gap(at, process, Some(market), factuals) + self.own_want(factuals, at))
+            };
+            if let Some(unmet) = unmet {
+                if unmet + 1e-9 < self.realized_per_run(at, process, Some(market)) {
                     return false;
                 }
             }
@@ -4915,6 +5059,92 @@ mod plan_should {
         (firm, factuals, market)
     }
 
+    /// The goal workshop with a second line: 2 runs of a recipe that turns 1
+    /// input into 2 of another good, priced at `other_price`.
+    fn two_line_workshop(goal: crate::game::personality::FirmGoal, other_price: f64) -> (Firm, Factuals, Market) {
+        let (mut firm, mut factuals, mut market) = goal_workshop(goal);
+        factuals.processes.insert(
+            2,
+            Process::new(2, "loom", 0)
+                .with_input(ProcessInput::new(INPUT, 1.0, true, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(OTHER, 2.0, true)),
+        );
+        market.set_amv(OTHER, other_price);
+        market.goods.insert(OTHER, MarketGood::new());
+        firm.production_line.push(ProductionLine { process: 2, target: Some(2.0), inputs: vec![], attempted: 2.0, completed: 2.0 });
+        (firm, factuals, market)
+    }
+
+    #[test]
+    fn a_drop_goal_picks_the_least_efficient_line() {
+        // The first line returns 2 per coin of input; the second 0.8.
+        let (firm, factuals, market) = two_line_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate, 0.4);
+        assert_eq!(firm.goal_line(&factuals, Some(&market), false), 1);
+        assert_eq!(firm.goal_line(&factuals, Some(&market), true), 0);
+        // The second returns 6 per coin, so the first is now the weaker.
+        let (firm, factuals, market) = two_line_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate, 3.0);
+        assert_eq!(firm.goal_line(&factuals, Some(&market), false), 0);
+        assert_eq!(firm.goal_line(&factuals, Some(&market), true), 1);
+    }
+
+    #[test]
+    fn a_drop_goal_closes_a_really_unprofitable_or_inconsistent_line_and_trims_a_weak_one() {
+        use crate::game::personality::FirmGoal;
+        // A return of 0.4 is under half its cost: the line closes.
+        let (mut firm, mut factuals, market) = two_line_workshop(FirmGoal::DropLine { process: 2 }, 0.2);
+        factuals.config.firm.line_drop_days = 10;
+        firm.start_goal(&factuals, Some(&market));
+        assert_eq!(firm.production_line.len(), 1);
+        assert_eq!(firm.production_line[0].process, 1);
+        assert_eq!((firm.plan.stats.closes, firm.plan.stats.trims), (1, 0));
+        assert!(firm.goal_met());
+        // A return of 0.8 is weak but not that: the line is trimmed to 1 run.
+        let (mut firm, mut factuals, market) = two_line_workshop(FirmGoal::DropLine { process: 2 }, 0.4);
+        factuals.config.firm.line_drop_days = 10;
+        firm.start_goal(&factuals, Some(&market));
+        assert_eq!(firm.production_line.len(), 2);
+        near(firm.plan.aim, 1.0);
+        assert_eq!((firm.plan.stats.closes, firm.plan.stats.trims), (0, 1));
+        // The same weak line, losing 5 of the 10 days that drop it, is
+        // inconsistent and closes.
+        let (mut firm, mut factuals, market) = two_line_workshop(FirmGoal::DropLine { process: 2 }, 0.4);
+        factuals.config.firm.line_drop_days = 10;
+        firm.line_loss_days.insert(2, 5);
+        firm.start_goal(&factuals, Some(&market));
+        assert_eq!(firm.production_line.len(), 1);
+        assert_eq!(firm.lines_dropped_loss, 1);
+        // The first line is never closed, however poor: it is trimmed.
+        let (mut firm, mut factuals, mut market) = two_line_workshop(FirmGoal::DropLine { process: 1 }, 3.0);
+        factuals.config.firm.line_drop_days = 10;
+        market.set_amv(OUTPUT, 0.1);
+        firm.start_goal(&factuals, Some(&market));
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.plan.stats.trims, 1);
+    }
+
+    #[test]
+    fn organic_growth_steps_a_later_line_one_run_only_while_it_may_grow() {
+        // A short, paying second line steps up one run outside any goal.
+        let (mut firm, factuals, mut market) = two_line_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate, 3.0);
+        let row = market.goods.get_mut(&OTHER).expect("row");
+        row.short_days = 1;
+        row.unmet = 20.0;
+        row.sought = 20.0;
+        ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[1].target.unwrap(), 3.0);
+        // Without the cash to keep a bigger line running, it holds.
+        let (mut firm, mut factuals, mut market) = two_line_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate, 3.0);
+        factuals.config.firm.growth_runway_days = 10_000.0;
+        let row = market.goods.get_mut(&OTHER).expect("row");
+        row.short_days = 1;
+        row.unmet = 20.0;
+        row.sought = 20.0;
+        ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[1].target.unwrap(), 2.0);
+    }
+
     #[test]
     fn an_add_goal_grows_its_line_and_the_day_s_steps_do_not_undo_it() {
         // Two marks hold an organic line at 4. The add goal aims at 6 and
@@ -5009,7 +5239,7 @@ mod plan_should {
         market.set_amv(INPUT, 2.0);
         firm.costs = vec![10.0];
         firm.budget.sold_value = 10.0;
-        firm.start_goal(Some(&market));
+        firm.start_goal(&Factuals::new(), Some(&market));
         near(firm.plan.base, 1.0);
         near(firm.deal.bid_abs[&INPUT], 1.94);
         assert!(!firm.goal_met());
@@ -5025,7 +5255,7 @@ mod plan_should {
     #[test]
     fn a_price_goal_is_met_only_on_a_sale_near_its_aim() {
         let (mut firm, _, market) = goal_workshop(crate::game::personality::FirmGoal::PriceTarget { good: OUTPUT, target: 2.0 });
-        firm.start_goal(Some(&market));
+        firm.start_goal(&Factuals::new(), Some(&market));
         near(firm.plan.aim, 2.1);
         near(firm.deal.ask_abs[&OUTPUT], 2.1);
         // The ask is at the aim, but nothing sold.
@@ -5041,7 +5271,7 @@ mod plan_should {
     fn a_sales_goal_keeps_the_stock_reserve_and_eases_the_ask_once() {
         let (mut firm, _, market) = goal_workshop(crate::game::personality::FirmGoal::SalesTarget { good: OUTPUT, per_day: 10.0 });
         firm.property.insert(OUTPUT, FirmPRow { quantity: 8.0, reserve: 5.0, ..FirmPRow::new() });
-        firm.start_goal(Some(&market));
+        firm.start_goal(&Factuals::new(), Some(&market));
         near(firm.deal.ask_abs[&OUTPUT], 0.95);
         firm.deal.ask_abs.insert(OUTPUT, 1.2);
         for _ in 0..3 {
@@ -6590,6 +6820,15 @@ pub(crate) mod lines_should {
     /// was offered, `sold` bread a day sold on average, and `makers` live
     /// firms making bread. Returns the bakery's planned target.
     fn chase_bread(sold: Option<f64>, makers: u32) -> f64 {
+        let (mut firm, factuals, market) = bread_chaser(sold, makers);
+        firm.planning(&factuals, Some(&market));
+        firm.production_line[1].target.unwrap()
+    }
+
+    /// The bakery line of [`chase_bread`]: a mill and a bakery at 1 run
+    /// with plenty of coin and grain, selling `sold` bread a day into a
+    /// 20 bread gap shared by `makers` makers.
+    fn bread_chaser(sold: Option<f64>, makers: u32) -> (Firm, Factuals, Market) {
         let (mut firm, mut factuals, mut market) = mill_and_bakery();
         factuals.config.firm.line_chase_share = 0.5;
         firm.production_line = vec![line(MILL, 2.0), line(BAKE, 1.0)];
@@ -6608,8 +6847,7 @@ pub(crate) mod lines_should {
         bread.makers = makers;
         market.goods.insert(BREAD, bread);
         market.currencies.push(COIN);
-        firm.planning(&factuals, Some(&market));
-        firm.production_line[1].target.unwrap()
+        (firm, factuals, market)
     }
 
     #[test]
@@ -6625,10 +6863,14 @@ pub(crate) mod lines_should {
 
     #[test]
     fn split_the_chased_gap_with_the_other_makers_of_the_good() {
-        // Selling 8 a day, alone it may chase all 10 of its share. With
-        // three other bakers it chases 10 / 4 = 2.5, so it plans less.
-        let alone = chase_bread(Some(8.0), 1);
-        let crowded = chase_bread(Some(8.0), 4);
+        // Selling 8 a day, alone it may chase 8 of its 10 share. With three
+        // other bakers it chases 10 / 4 = 2.5. A day's step is at most one
+        // run either way, so this reads the chase itself.
+        let chased = |makers| {
+            let (firm, factuals, market) = bread_chaser(Some(8.0), makers);
+            firm.chase_gap(1, &factuals.processes[&BAKE], Some(&market), &factuals)
+        };
+        let (alone, crowded) = (chased(1), chased(4));
         assert!(crowded < alone, "{crowded} {alone}");
     }
 

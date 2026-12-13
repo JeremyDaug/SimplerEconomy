@@ -155,6 +155,21 @@ pub struct FirmPlan {
     pub base: f64,
     /// Draws so far. Each pick uses a new one so the roll moves.
     pub picks: u32,
+    /// How the firm's goals have gone, a record only.
+    pub stats: GoalStats,
+}
+
+/// # Goal Stats
+///
+/// A firm's record of its goals. `finished` and `abandoned` count each goal
+/// kind by [`step_kind`]. `closes` and `trims` count what drop goals did to
+/// their lines.
+#[derive(Debug, Clone, Default)]
+pub struct GoalStats {
+    pub finished: [u32; 11],
+    pub abandoned: [u32; 11],
+    pub closes: u32,
+    pub trims: u32,
 }
 
 impl FirmPlan {
@@ -174,6 +189,12 @@ impl FirmPlan {
 pub const PLAN_HORIZON: f64 = 40.0;
 /// Share of its owner's personality a firm takes at founding.
 pub const OWNER_SHARE: f64 = 0.5;
+/// A drop goal closes a later line whose return on cost is under this:
+/// it takes in less than half of what it costs.
+pub const DROP_CLOSE_RETURN: f64 = 0.5;
+/// A drop goal closes a later line whose idle or losing streak is at least
+/// this share of `firm.line_drop_days`.
+pub const DROP_CLOSE_STREAK: f64 = 0.5;
 /// Daily fund target is pace times this.
 pub const PACE_BOOST: f64 = 1.5;
 /// Behind-pace fail: this far through the window and this far under pace.
@@ -272,7 +293,7 @@ pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan 
     } else {
         FirmGoal::SalesTarget { good, per_day: 10.0 }
     };
-    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0, aim: 0.0, held: 0, base: 0.0, picks: 0 }
+    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0, aim: 0.0, held: 0, base: 0.0, picks: 0, stats: GoalStats::default() }
 }
 
 /// How likely a pop is to pick each goal, from its axes.
