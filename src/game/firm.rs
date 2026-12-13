@@ -2404,7 +2404,8 @@ impl Firm {
             let process = self.production_line.first().map(|l| l.process).unwrap_or(0);
             let good = factuals.get_process(process).and_then(|p| p.outputs.first()).map(|o| o.good).unwrap_or(0);
             let pick = if total <= 0.0 { 0 } else {
-                let mut roll = (self.id as f64 * 0.17 + self.plan.elapsed as f64).fract() * total;
+                self.plan.picks = self.plan.picks.saturating_add(1);
+                let mut roll = ((self.id as u64).wrapping_mul(2654435761) ^ self.plan.picks as u64).wrapping_mul(11400714819323198485) as f64 / u64::MAX as f64 * total;
                 let mut chosen = 0;
                 for (i, weight) in w.iter().enumerate() {
                     roll -= weight;
