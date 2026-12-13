@@ -4173,9 +4173,30 @@ fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let span = simpler_economy::game::personality::plan_days(&firm.personality);
     if let Some(step) = firm.plan.active() {
         ui.label(format!("Goal: {:?}", step));
-        let pct = if span > 0 { firm.plan.elapsed as f64 / span as f64 * 100.0 } else { 0.0 };
-        ui.label(format!("Progress: day {}/{} ({:.0}%)", firm.plan.elapsed, span, pct));
-        ui.label(format!("Fund: {:.0}    Aim: {:.1}", firm.plan.fund, firm.plan.aim));
+        let (have, need, unit) = match step {
+            simpler_economy::game::personality::FirmStep::SaveFor { days } => {
+                let cost = firm.day_cost().unwrap_or(1.0);
+                (firm.plan.fund, days * cost, "coin")
+            }
+            simpler_economy::game::personality::FirmStep::AddLine { process } | simpler_economy::game::personality::FirmStep::DropLine { process } => {
+                let ended = firm.production_line.iter().find(|l| l.process == *process).map(|l| if l.completed > 0.0 { l.completed } else { l.attempted }).unwrap_or(0.0);
+                (ended, firm.plan.aim, "runs")
+            }
+            simpler_economy::game::personality::FirmStep::Gather { good, target } => {
+                (firm.holding(*good), *target, "units")
+            }
+            simpler_economy::game::personality::FirmStep::PriceTarget { good, target } => {
+                (state.market.price(*good), *target, "price")
+            }
+            simpler_economy::game::personality::FirmStep::SalesTarget { good, per_day } => {
+                let sold = state.market.goods.get(good).map(|r| r.volume).unwrap_or(0.0);
+                (sold, *per_day, "sold/day")
+            }
+            _ => (firm.plan.fund, firm.plan.aim.max(1.0), "fund"),
+        };
+        let pct = if need.abs() > 1e-9 { (have / need * 100.0).clamp(0.0, 999.0) } else { 0.0 };
+        ui.label(format!("Toward goal: {have:.1} / {need:.1} {unit} ({pct:.0}%)"));
+        ui.label(format!("Day {}/{}    Fund {:.0}", firm.plan.elapsed, span, firm.plan.fund));
     } else {
         ui.label("No active goal.");
     }
