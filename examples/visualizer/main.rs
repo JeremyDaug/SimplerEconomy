@@ -4169,23 +4169,27 @@ fn desire_name(state: &PlayState, desire: &simpler_economy::game::desire::Desire
 
 fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let Some(firm) = state.actors.firms.get(&id) else { return; };
-    ui.label(format!("Strategy mode: {:?}", firm.strategy.mode));
-    ui.label(format!("Intent: {:?}", firm.strategy.intent));
+    ui.heading("Plan");
+    let span = simpler_economy::game::personality::plan_days(&firm.personality);
     if let Some(step) = firm.plan.active() {
-        let span = simpler_economy::game::personality::plan_days(&firm.personality);
-        ui.label(format!("Step: {:?}", step));
-        ui.label(format!("Fund {:.0}  aim {:.1}  day {}/{}", firm.plan.fund, firm.plan.aim, firm.plan.elapsed, span));
+        ui.label(format!("Goal: {:?}", step));
+        let pct = if span > 0 { firm.plan.elapsed as f64 / span as f64 * 100.0 } else { 0.0 };
+        ui.label(format!("Progress: day {}/{} ({:.0}%)", firm.plan.elapsed, span, pct));
+        ui.label(format!("Fund: {:.0}    Aim: {:.1}", firm.plan.fund, firm.plan.aim));
     } else {
-        ui.label("Plan: none");
+        ui.label("No active goal.");
     }
-    ui.label(format!("Aggression {:.2}  novelty {:.2}", firm.personality.aggression, firm.personality.novelty));
+    ui.label(format!("Aggression {:.2}    Novelty {:.2}", firm.personality.aggression, firm.personality.novelty));
+    ui.separator();
+    ui.label("Next draw weights:");
     let base = simpler_economy::game::personality::firm_step_weights(&firm.personality);
     let w = simpler_economy::game::personality::leaned_weights(base, true, firm.starve_days > 0, firm.plan.last_kind);
-    let names = ["save", "add", "drop", "gather", "price", "sales", "cut-cost"];
-    ui.label("Next draw:");
+    let names = ["save", "add line", "drop line", "gather", "price", "sales", "cut cost"];
     for (name, weight) in names.iter().zip(w.iter()) {
         ui.label(format!("  {name}: {weight:.2}"));
     }
+    ui.separator();
+    ui.label(format!("Strategy mode: {:?}    Intent: {:?}", firm.strategy.mode, firm.strategy.intent));
     ui.separator();
     ui.label("Production lines:");
     for line in &firm.production_line {
