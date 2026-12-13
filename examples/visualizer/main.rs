@@ -3428,23 +3428,7 @@ impl eframe::App for Visualizer {
                 if key.is_firm() || ent.dragging || frozen.contains(key) {
                     continue;
                 }
-                // Owners still orbit their firm; everyone else just meanders
-                let home = if let Some(fid) = ent.owns {
-                    firm_pos.get(&fid).copied()
-                } else {
-                    None
-                };
                 ent.angle += dt as f64 * 0.6;
-                // skip the orbit spring while a throw is still carrying them
-                if let Some(home) = home {
-                    if ent.vel.length() < 40.0 {
-                        let target = home + egui::vec2(
-                            ent.radius * (ent.angle.cos() as f32),
-                            ent.radius * (ent.angle.sin() as f32),
-                        );
-                        ent.vel += (target - ent.pos) * (dt * 1.2);
-                    }
-                }
                 // Per-pop force that changes periodically
                 ent.force_timer -= dt;
                 if ent.force_timer <= 0.0 {
@@ -3625,25 +3609,28 @@ impl eframe::App for Visualizer {
                     let _ = parent;
                 }
             }
-            for (key, ent) in &self.entities {
-                if let ActorKey::Pop(pop_id) = *key {
-                    if let Some(fid) = ent.owns {
-                        if let Some(firm_ent) = self.entities.get(&ActorKey::Firm(fid)) {
-                            let a = ent.pos * self.zoom + self.camera;
+            // Share lines only for the selected actor.
+            if let Some((sel, is_firm)) = self.selected_actor {
+                let from = if is_firm { ActorKey::Firm(sel) } else { ActorKey::Pop(sel) };
+                if let Some(ent) = self.entities.get(&from) {
+                    let a = ent.pos * self.zoom + self.camera;
+                    let holdings: Vec<(usize, f64)> = if is_firm {
+                        self.state.actors.firms.get(&sel).map(|f| {
+                            f.property.iter().filter(|(g, r)| r.quantity >= 1.0 && self.state.factuals.get_good(**g).is_some_and(|good| good.is_share()))
+                                .map(|(g, r)| (*g, r.quantity)).collect()
+                        }).unwrap_or_default()
+                    } else {
+                        self.state.actors.pops.get(&sel).map(|p| {
+                            p.property.iter().filter(|(g, r)| r.quantity >= 1.0 && self.state.factuals.get_good(**g).is_some_and(|good| good.is_share()))
+                                .map(|(g, r)| (*g, r.quantity)).collect()
+                        }).unwrap_or_default()
+                    };
+                    for (good, qty) in holdings {
+                        let firm_id = good.saturating_sub(simpler_economy::game::good::SHARE_BASE);
+                        if let Some(firm_ent) = self.entities.get(&ActorKey::Firm(firm_id)) {
                             let b = firm_ent.pos * self.zoom + self.camera;
-                            painter.line_segment([a, b], egui::Stroke::new(2.0, egui::Color32::from_gray(70)));
-                            if response.clicked() && !self.panning {
-                                if let Some(pointer) = response.interact_pointer_pos() {
-                                    if point_to_segment(pointer, a, b) < 8.0 {
-                                        let already = self.popups.iter().any(|p| {
-                                            matches!(p, Popup::OwnerLink(a, b) if *a == pop_id && *b == fid)
-                                        });
-                                        if !already {
-                                            self.popups.push(Popup::OwnerLink(pop_id, fid));
-                                        }
-                                    }
-                                }
-                            }
+                            let width = ((1.0 + qty.ln().max(0.0)).min(4.0)) as f32;
+                            painter.line_segment([a, b], egui::Stroke::new(width, egui::Color32::from_gray(120)));
                         }
                     }
                 }

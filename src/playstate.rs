@@ -263,6 +263,7 @@ impl PlayState {
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
         self.market.day_seed = self.turn ^ (self.market.id as u64);
+        *self.market.day_rng.lock().unwrap() = StdRng::seed_from_u64(self.market.day_seed);
         let mut rng = StdRng::seed_from_u64(self.market.day_seed);
         self.market
             .market_day(&self.factuals, &mut pops, &mut firms, &mut rng);

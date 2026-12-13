@@ -2406,11 +2406,12 @@ impl Firm {
             let good = factuals.get_process(process).and_then(|p| p.outputs.first()).map(|o| o.good).unwrap_or(0);
             let pick = if total <= 0.0 { 0 } else {
                 self.plan.picks = self.plan.picks.saturating_add(1);
-                // Market seed is the base. Firm id splits the stream so firms that
-                // pick on the same day do not all draw the same number.
-                let seed = market.map(|m| m.day_seed).unwrap_or(0) ^ (self.id as u64) ^ ((self.plan.picks as u64) << 32);
-                let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-                let mut roll = (rng.next_u64() as f64) / (u64::MAX as f64) * total;
+                let mut roll = if let Some(market) = market {
+                    let mut rng = market.day_rng.lock().unwrap();
+                    (rng.next_u64() as f64) / (u64::MAX as f64) * total
+                } else {
+                    0.0
+                };
                 let mut chosen = 0;
                 for (i, weight) in w.iter().enumerate() {
                     roll -= weight;
