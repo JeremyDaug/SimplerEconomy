@@ -2337,15 +2337,15 @@ impl Firm {
             FirmGoal::PriceTarget { good, .. } => {
                 if let Some(market) = market {
                     let price = market.price(good);
-                    let cost = self.day_cost().unwrap_or(price * 0.8);
-                    // Direct support: price covers cost. Aggressive firms may
-                    // go lower to take share, but only while the firm is net
-                    // profitable at that price.
-                    let floor = if self.personality.aggression > 0.3 { cost * 0.9 } else { cost * 1.05 };
-                    let aim = floor.max(price * 0.5);
+                    if self.plan.aim <= 0.0 {
+                        let cost = self.day_cost().unwrap_or(price * 0.8);
+                        let floor = if self.personality.aggression > 0.3 { cost * 0.9 } else { cost * 1.05 };
+                        self.plan.aim = floor.max(price * 0.5);
+                    }
+                    let aim = self.plan.aim;
                     let step_size = ((price - aim).abs() / span * PACE_BOOST).max(price * 0.01);
                     let next = if price > aim { price - step_size } else { price + step_size };
-                    self.deal.ask_abs.insert(good, next.max(floor));
+                    self.deal.ask_abs.insert(good, next);
                 }
             }
             FirmGoal::ReduceCost { .. } => {
@@ -2366,8 +2366,12 @@ impl Firm {
                         }
                     }
                     if let Some((good, price)) = dearest {
+                        if self.plan.aim <= 0.0 {
+                            let cut = 0.03 + 0.07 * self.personality.aggression.max(0.0);
+                            self.plan.aim = price * (1.0 - cut);
+                        }
                         let bid = self.deal.bid_abs.get(&good).copied().unwrap_or(price);
-                        let floor = price * 0.5;
+                        let floor = self.plan.aim;
                         if bid > floor + price * 0.02 {
                             let step_size = (bid / span * PACE_BOOST).max(price * 0.01);
                             self.deal.bid_abs.insert(good, (bid - step_size).max(floor));
@@ -2433,12 +2437,15 @@ impl Firm {
                 }
             }
             FirmGoal::Reissue => {
-                // Sell half (rounded up) of treasury. Lower the ask each day.
+                // Sell the larger of half the treasury or 10% of total.
                 let id = crate::game::share::share_id(self.id);
                 let treasury = self.holding(id);
                 let total = crate::game::good::SHARES_PER_FIRM;
-                let to_sell = (treasury / 2.0).ceil().max((total * 0.1).ceil());
-                if treasury < 1.0 { return; }
+                if self.plan.aim <= 0.0 {
+                    let sell = (treasury / 2.0).ceil().max((total * 0.1).ceil()).min(treasury);
+                    self.plan.aim = (treasury - sell).max(0.0);
+                }
+                if treasury <= self.plan.aim { return; }
                 if let Some(market) = market {
                     // Sold today: hold the ask. Do not undersell a price that cleared.
                     if market.goods.get(&id).is_some_and(|r| r.volume > 0.0) { return; }
@@ -2476,8 +2483,8 @@ impl Firm {
                     .is_some_and(|l| l.completed + 1e-9 >= self.plan.aim)
             }
             Some(FirmGoal::SaveFor { days }) => self.plan.fund + 1e-9 >= days * self.day_cost().unwrap_or(1.0),
-            Some(FirmGoal::PriceTarget { good, target }) => {
-                self.deal.ask_abs.get(good).is_some_and(|ask| (ask - target).abs() < target * 0.05)
+            Some(FirmGoal::PriceTarget { good, .. }) => {
+                self.deal.ask_abs.get(good).is_some_and(|ask| (ask - self.plan.aim).abs() < self.plan.aim * 0.05)
             }
             Some(FirmGoal::SalesTarget { good, per_day }) => {
                 self.property.get(good).is_some_and(|r| r.sold >= *per_day)
@@ -2499,6 +2506,9 @@ impl Firm {
                 self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= 5.0
             }
             Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
+            Some(FirmGoal::ReduceCost { .. }) => {
+                self.plan.aim > 0.0 && self.deal.bid_abs.values().any(|b| *b <= self.plan.aim * 1.02)
+            }
             _ => false,
         }
     }
