@@ -2306,20 +2306,28 @@ impl Firm {
         match step {
             FirmStep::AddLine { process } => {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
+                    let ended = if line.completed > 0.0 { line.completed } else { line.attempted };
+                    if self.plan.aim <= 0.0 {
+                        self.plan.aim = ended * 2.0;
+                    }
+                    let aim = self.plan.aim;
+                    // 1.5x the daily pace, from what the line actually finished.
+                    let step_size = ((aim - ended).max(0.0) / span * PACE_BOOST).max(0.05);
                     if let Some(target) = line.target.as_mut() {
-                        // One day's pace toward a doubled line, not the whole gap.
-                        let aim = *target * 2.0;
-                        let step_size = ((aim - *target) / span * PACE_BOOST).max(0.05);
-                        *target = (*target + step_size).min(aim);
+                        *target = (ended + step_size).min(aim);
                     }
                 }
             }
             FirmStep::DropLine { process } => {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
+                    let ended = if line.completed > 0.0 { line.completed } else { line.attempted };
+                    if self.plan.aim <= 0.0 {
+                        self.plan.aim = (ended * 0.5).max(crate::game::firm::FIRM_MIN_TARGET);
+                    }
+                    let aim = self.plan.aim;
+                    let step_size = ((ended - aim).max(0.0) / span * PACE_BOOST).max(0.05);
                     if let Some(target) = line.target.as_mut() {
-                        let aim = (*target * 0.5).max(crate::game::firm::FIRM_MIN_TARGET);
-                        let step_size = ((*target - aim) / span * PACE_BOOST).max(0.05);
-                        *target = (*target - step_size).max(aim);
+                        *target = (ended - step_size).max(aim);
                     }
                 }
             }
@@ -2392,6 +2400,7 @@ impl Firm {
             self.plan.current = 0;
             self.plan.fund = 0.0;
             self.plan.elapsed = 0;
+            self.plan.aim = 0.0;
             self.plan.check_in = check_interval(span, 0);
         }
         let day_cost = self.day_cost().unwrap_or(1.0);
