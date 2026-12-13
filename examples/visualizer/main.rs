@@ -3953,8 +3953,7 @@ fn stand_up(scenario: &str, config: &PathBuf) -> PlayState {
         if firm.shares_outstanding < 1.0 {
             if let Some(owner_id) = loaded.market.owners_of(simpler_economy::game::market::OwnershipSubject::Firm(firm.id)).first().copied() {
                 if let Some(owner) = actors.pops.get_mut(&owner_id) {
-                    simpler_economy::game::share::mint_for_firm(&mut factuals, firm.id, owner);
-                    firm.shares_outstanding = simpler_economy::game::good::SHARES_PER_FIRM;
+                    simpler_economy::game::share::mint_for_firm(&mut factuals, &mut firm, owner);
                 }
             }
         }

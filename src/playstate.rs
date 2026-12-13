@@ -1115,6 +1115,10 @@ impl PlayState {
         // `add_firm_lines`.
         firm.starting_capital = Some(capital);
         firm.held_days = hold_days;
+        // A firm draws its own personality and takes half its owner's.
+        let owner_personality = self.actors.pops.get(&owner).map(|pop| pop.personality).unwrap_or_default();
+        firm.personality = crate::game::personality::Personality::drawn(self.turn.rotate_left(32) ^ firm_id as u64)
+            .inherit(&owner_personality, crate::game::personality::OWNER_SHARE);
         firm.production_line.push(ProductionLine {
             process,
             target: Some(target),
@@ -2554,6 +2558,21 @@ mod coin_ledger_should {
             ]);
         }
         state
+    }
+
+    #[test]
+    fn a_new_firm_draws_a_personality_and_takes_half_its_owner_s() {
+        use crate::game::personality::Personality;
+        let mut state = closed_market();
+        let owner = Personality { aggression: 1.0, novelty: -1.0 };
+        state.actors.pop_mut(2).personality = owner;
+        state.turn = 7;
+        let id = state.open_firm(2, 2, BREAD, 99, 10.0, false);
+        let got = state.actors.firms[&id].personality;
+        let want = Personality::drawn(7u64.rotate_left(32) ^ id as u64).inherit(&owner, 0.5);
+        assert!((got.aggression - want.aggression).abs() < 1e-12);
+        assert!((got.novelty - want.novelty).abs() < 1e-12);
+        assert!(got.aggression > 0.0 && got.novelty < 0.0, "{got:?}");
     }
 
     #[test]

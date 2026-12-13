@@ -2409,6 +2409,31 @@ impl Pop {
         sum
     }
 
+    /// # Review Goal
+    ///
+    /// Picks this pop's goal when it is idle, from its personality, see
+    /// [`crate::game::personality::pick_pop_goal`]. `factuals` supplies the
+    /// first good that is neither auctioned nor a share. Pops hold one goal,
+    /// show it, and do not run or abandon it yet. Counts the days on it in
+    /// [`Self::goal_elapsed`].
+    pub fn review_goal(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        use crate::game::personality::{pick_pop_goal, PopGoal};
+        self.goal_elapsed = self.goal_elapsed.saturating_add(1);
+        if !matches!(self.goal, PopGoal::Idle) { return; }
+        let good = factuals.each_good().find(|g| !g.is_auctioned() && !g.is_share()).map(|g| g.id).unwrap_or(0);
+        struct Seed(u64);
+        impl rand::RngCore for Seed {
+            fn next_u32(&mut self) -> u32 { self.next_u64() as u32 }
+            fn next_u64(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1); self.0 }
+            fn fill_bytes(&mut self, dest: &mut [u8]) { for b in dest { *b = self.next_u64() as u8; } }
+            fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> { self.fill_bytes(dest); Ok(()) }
+        }
+        self.goal = pick_pop_goal(&self.personality, good, &mut Seed(self.id as u64));
+        self.goal_elapsed = 0;
+        self.goal_span = crate::game::personality::plan_days(&self.personality);
+        let _ = market;
+    }
+
     /// # Planning
     ///
     /// Sets this pop's next subsistence rate, job targets, and [`Self::line_votes`].
@@ -2460,25 +2485,6 @@ impl Pop {
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
     /// `Some(0)`. A grant of 0 clears the plan.
-    /// Pick a goal when idle. Pops hold one goal and do not abandon yet.
-    pub fn review_goal(&mut self, factuals: &Factuals, market: Option<&Market>) {
-        use crate::game::personality::{pick_pop_goal, PopGoal};
-        self.goal_elapsed = self.goal_elapsed.saturating_add(1);
-        if !matches!(self.goal, PopGoal::Idle) { return; }
-        let good = factuals.each_good().find(|g| !g.is_auctioned() && !g.is_share()).map(|g| g.id).unwrap_or(0);
-        struct Seed(u64);
-        impl rand::RngCore for Seed {
-            fn next_u32(&mut self) -> u32 { self.next_u64() as u32 }
-            fn next_u64(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1); self.0 }
-            fn fill_bytes(&mut self, dest: &mut [u8]) { for b in dest { *b = self.next_u64() as u8; } }
-            fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> { self.fill_bytes(dest); Ok(()) }
-        }
-        self.goal = pick_pop_goal(&self.personality, good, &mut Seed(self.id as u64));
-        self.goal_elapsed = 0;
-        self.goal_span = crate::game::personality::plan_days(&self.personality);
-        let _ = market;
-    }
-
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let budget = self.time_grant(factuals);
         self.line_votes = [PlanVotes::default(); 2];

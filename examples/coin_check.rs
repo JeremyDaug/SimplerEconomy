@@ -26,8 +26,7 @@ fn main() {
     let mut firm = simpler_economy::game::firm::Firm::new(1, "test".into());
     firm.property.insert(1, simpler_economy::game::firm::FirmPRow::new().with_quantity(50.0));
     firm.budget.sold_value = 10.0;
-    simpler_economy::game::share::mint_for_firm(&mut state.factuals, 1, &mut pop);
-    firm.shares_outstanding = 10.0;
+    simpler_economy::game::share::mint_for_firm(&mut state.factuals, &mut firm, &mut pop);
     state.market.issue_ownership(simpler_economy::game::market::OwnershipSubject::Firm(1), 1, 1.0);
     state.actors.pops.insert(1, pop);
     state.actors.firms.insert(1, firm);

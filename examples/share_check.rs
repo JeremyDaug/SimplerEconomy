@@ -18,8 +18,7 @@ fn main() {
     owner.property.insert(1, PopPRow::new(100.0));
     let mut firm = Firm::new(1, "mill".into());
     firm.property.insert(1, simpler_economy::game::firm::FirmPRow::new().with_quantity(50.0));
-    share::mint_for_firm(&mut factuals, 1, &mut owner);
-    firm.shares_outstanding = 10.0;
+    share::mint_for_firm(&mut factuals, &mut firm, &mut owner);
     actors.pops.insert(1, owner);
     actors.firms.insert(1, firm);
     market.pops.insert(1);
