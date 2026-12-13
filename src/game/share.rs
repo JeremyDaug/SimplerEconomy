@@ -234,7 +234,6 @@ mod tests {
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
         mint_for_firm(&mut factuals, &mut firm, &mut owner);
-        firm.shares_outstanding = 10.0;
         market.issue_ownership(OwnershipSubject::Firm(1), 1, 1.0);
         (factuals, market, owner, firm)
     }
