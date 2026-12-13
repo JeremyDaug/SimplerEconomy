@@ -1140,9 +1140,6 @@ impl PlayState {
                 crate::game::share::mint_for_firm(&mut self.factuals, firm, owner_pop);
             }
         }
-        if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
-            firm.shares_outstanding = crate::game::good::SHARES_PER_FIRM.floor();
-        }
         firm_id
     }
 
