@@ -2411,8 +2411,7 @@ impl Firm {
                     let step_size = (price - aim) / span * PACE_BOOST;
                     self.deal.ask_abs.insert(good, (price - step_size).max(aim));
                     if let Some(row) = self.property.get_mut(&good) {
-                        let offer = (row.quantity - row.reserved).max(0.0);
-                        row.reserved = (row.reserved - offer * 0.5).max(0.0);
+                        row.reserve = (row.reserve * 0.5).min(row.quantity);
                     }
                 }
             }
