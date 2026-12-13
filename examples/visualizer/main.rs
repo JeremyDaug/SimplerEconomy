@@ -4108,8 +4108,14 @@ fn show_inventory(ui: &mut egui::Ui, state: &PlayState, id: usize, is_firm: bool
 fn show_pop_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let Some(pop) = state.actors.pops.get(&id) else { return; };
     ui.label(format!("SOL (recorded): {:.2}", pop.recorded_living().unwrap_or(0.0)));
-    ui.label(format!("Plan: {:?}", pop.goal));
-    ui.label(format!("Aggression {:.2}  novelty {:.2}", pop.personality.aggression, pop.personality.novelty));
+    ui.label(format!("Goal: {:?}", pop.goal));
+    ui.label(format!("Day {}/{}   aggression {:.2}  novelty {:.2}", pop.goal_elapsed, pop.goal_span, pop.personality.aggression, pop.personality.novelty));
+    let w = simpler_economy::game::personality::pop_goal_weights(&pop.personality);
+    let names = ["gather", "reserve", "savings", "reduce", "party"];
+    ui.label("Next draw:");
+    for (name, weight) in names.iter().zip(w.iter()) {
+        ui.label(format!("  {name}: {weight:.2}"));
+    }
     ui.separator();
     ui.label("Desires:");
     for (tier, tier_desires) in pop.desires.iter().enumerate() {
@@ -4148,10 +4154,18 @@ fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     ui.label(format!("Intent: {:?}", firm.strategy.intent));
     if let Some(step) = firm.plan.active() {
         let span = simpler_economy::game::personality::plan_days(&firm.personality);
-        ui.label(format!("Plan: {:?}  fund {:.0}  day {}/{}", step, firm.plan.fund, firm.plan.elapsed, span));
-        ui.label(format!("Aggression {:.2}  novelty {:.2}", firm.personality.aggression, firm.personality.novelty));
+        ui.label(format!("Step: {:?}", step));
+        ui.label(format!("Fund {:.0}  aim {:.1}  day {}/{}", firm.plan.fund, firm.plan.aim, firm.plan.elapsed, span));
     } else {
         ui.label("Plan: none");
+    }
+    ui.label(format!("Aggression {:.2}  novelty {:.2}", firm.personality.aggression, firm.personality.novelty));
+    let base = simpler_economy::game::personality::firm_step_weights(&firm.personality);
+    let w = simpler_economy::game::personality::leaned_weights(base, true, firm.starve_days > 0, firm.plan.last_kind);
+    let names = ["save", "add", "drop", "gather", "price", "sales", "cut-cost"];
+    ui.label("Next draw:");
+    for (name, weight) in names.iter().zip(w.iter()) {
+        ui.label(format!("  {name}: {weight:.2}"));
     }
     ui.separator();
     ui.label("Production lines:");

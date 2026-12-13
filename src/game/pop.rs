@@ -237,6 +237,10 @@ pub struct Pop {
     pub personality: crate::game::personality::Personality,
     /// The one goal this pop is working on.
     pub goal: crate::game::personality::PopGoal,
+    /// Days spent on the current goal.
+    pub goal_elapsed: u64,
+    /// Days the goal is allowed.
+    pub goal_span: u64,
     /// This pop's bid and ask differentials, see [`crate::game::deal`].
     pub deal: crate::game::deal::DealBook,
 }
@@ -380,6 +384,8 @@ impl Pop {
             time_preference: 1.0,
             personality: crate::game::personality::Personality::default(),
             goal: crate::game::personality::PopGoal::Idle,
+            goal_elapsed: 0,
+            goal_span: 0,
             deal: crate::game::deal::DealBook::default(),
         }
     }
@@ -2457,6 +2463,7 @@ impl Pop {
     /// Pick a goal when idle. Pops hold one goal and do not abandon yet.
     pub fn review_goal(&mut self, factuals: &Factuals, market: Option<&Market>) {
         use crate::game::personality::{pick_pop_goal, PopGoal};
+        self.goal_elapsed = self.goal_elapsed.saturating_add(1);
         if !matches!(self.goal, PopGoal::Idle) { return; }
         let good = factuals.each_good().find(|g| !g.is_auctioned() && !g.is_share()).map(|g| g.id).unwrap_or(0);
         struct Seed(u64);
@@ -2467,6 +2474,8 @@ impl Pop {
             fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> { self.fill_bytes(dest); Ok(()) }
         }
         self.goal = pick_pop_goal(&self.personality, good, &mut Seed(self.id as u64));
+        self.goal_elapsed = 0;
+        self.goal_span = crate::game::personality::plan_days(&self.personality);
         let _ = market;
     }
 
