@@ -2510,12 +2510,10 @@ impl Firm {
             }
             Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
             Some(FirmGoal::ReduceCost { .. }) => {
-                let bid_cut = self.plan.aim > 0.0 && self.deal.bid_abs.values().any(|b| *b <= self.plan.aim * 1.02);
                 let cost = self.day_cost().unwrap_or(1.0);
                 let roc = self.budget.sold_value / cost.max(1.0);
                 let lift = 0.05 + 0.10 * self.personality.aggression.max(0.0);
-                let roc_up = self.plan.fund > 0.0 && roc >= self.plan.fund * (1.0 + lift);
-                bid_cut || roc_up
+                self.plan.fund > 0.0 && roc >= self.plan.fund * (1.0 + lift)
             }
             _ => false,
         }
