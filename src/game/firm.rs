@@ -2312,9 +2312,9 @@ impl Firm {
                     }
                     let aim = self.plan.aim;
                     // 1.5x the daily pace, from what the line actually finished.
-                    let step_size = ((aim - ended).max(0.0) / span * PACE_BOOST).max(0.05);
+                    let step_size = ((aim - ended).max(0.0) / span * PACE_BOOST).ceil().max(1.0);
                     if let Some(target) = line.target.as_mut() {
-                        *target = (ended + step_size).min(aim);
+                        *target = (ended + step_size).min(aim).ceil();
                     }
                 }
             }
@@ -2325,9 +2325,9 @@ impl Firm {
                         self.plan.aim = (ended * 0.5).max(crate::game::firm::FIRM_MIN_TARGET);
                     }
                     let aim = self.plan.aim;
-                    let step_size = ((ended - aim).max(0.0) / span * PACE_BOOST).max(0.05);
+                    let step_size = ((ended - aim).max(0.0) / span * PACE_BOOST).ceil().max(1.0);
                     if let Some(target) = line.target.as_mut() {
-                        *target = (ended - step_size).max(aim);
+                        *target = (ended - step_size).max(aim).floor().max(crate::game::firm::FIRM_MIN_TARGET);
                     }
                 }
             }
@@ -2355,6 +2355,23 @@ impl Firm {
         let _ = factuals;
     }
 
+    fn goal_is_add(&self) -> bool {
+        matches!(self.plan.active(), Some(crate::game::personality::FirmStep::AddLine { .. }))
+    }
+
+    fn goal_met(&self) -> bool {
+        use crate::game::personality::FirmStep;
+        match self.plan.active() {
+            Some(FirmStep::AddLine { process }) | Some(FirmStep::DropLine { process }) => {
+                self.production_line.iter().find(|l| l.process == *process)
+                    .is_some_and(|l| (l.completed - self.plan.aim).abs() < 1.0 || l.completed + 1e-9 >= self.plan.aim)
+            }
+            Some(FirmStep::SaveFor { days }) => self.plan.fund + 1e-9 >= days * self.day_cost().unwrap_or(1.0),
+            Some(FirmStep::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
+            _ => false,
+        }
+    }
+
     /// Review the active plan step. Abandon on deadline or behind-pace,
     /// pick a new one, and put today's surplus into the fund.
     pub fn review_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
@@ -2362,6 +2379,15 @@ impl Firm {
             check_interval, falling_behind, firm_step_weights, leaned_weights, plan_days, split_surplus, step_kind, FirmStep,
         };
         self.plan.elapsed = self.plan.elapsed.saturating_add(1);
+        if self.goal_met() {
+            self.plan.held = self.plan.held.saturating_add(1);
+        } else {
+            self.plan.held = 0;
+        }
+        if self.plan.held >= 5 {
+            self.plan.steps.clear();
+            self.plan.held = 0;
+        }
         let span = plan_days(&self.personality);
         let due = self.plan.steps.is_empty()
             || self.plan.elapsed >= span
@@ -2401,6 +2427,7 @@ impl Firm {
             self.plan.fund = 0.0;
             self.plan.elapsed = 0;
             self.plan.aim = 0.0;
+            self.plan.held = 0;
             self.plan.check_in = check_interval(span, 0);
         }
         let day_cost = self.day_cost().unwrap_or(1.0);
@@ -2463,9 +2490,13 @@ impl Firm {
         // marks do not step it here too.
         let next = if self.capital_runs(process).is_some() || resting {
             current
-        } else if let Some(aim) = self.strategy_aim(process_id) {
-            self.step_toward(aim, current, marks, process, market, factuals)
-        } else if marks == 3 && self.may_grow(process, current, market, factuals) {
+        } else if self.goal_is_add() {
+            if let Some(aim) = self.strategy_aim(process_id) {
+                self.step_toward(aim, current, marks, process, market, factuals)
+            } else {
+                current
+            }
+        } else if marks == 3 && self.goal_is_add() && self.may_grow(process, current, market, factuals) {
             current + run_step(current, true)
         } else if marks == 0 {
             (current - run_step(current, false)).max(FIRM_MIN_TARGET)

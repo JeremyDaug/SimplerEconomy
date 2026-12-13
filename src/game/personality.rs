@@ -100,6 +100,8 @@ pub struct FirmPlan {
     pub elapsed: u64,
     /// Fixed aim for the active step. Set when the step is picked.
     pub aim: f64,
+    /// Consecutive days the goal has been met.
+    pub held: u32,
 }
 
 impl FirmPlan {
@@ -222,7 +224,7 @@ pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan 
     } else {
         FirmStep::SalesTarget { good, per_day: 10.0 }
     };
-    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0, aim: 0.0 }
+    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0, aim: 0.0, held: 0 }
 }
 
 /// How likely a pop is to pick each goal, from its axes.
