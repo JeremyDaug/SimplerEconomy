@@ -11,7 +11,6 @@ use rand::SeedableRng;
 use crate::game::actor::Actor;
 use crate::game::config::{
     BASIC_UNMET_SENTIMENT, BUY_OVERSHOOT, COMMON_SENTIMENT, CONTENTMENT_PULL, CURRENCY_STEP,
-    FIRM_BUY_PAD,
     LUXURY_SENTIMENT, PLAN_OFFER_DWARF, PLAN_SALABILITY_NAY, PLAN_SALABILITY_YAY, PLAN_SELL_NAY,
     PLAN_RUN_NEAR, PLAN_SELL_YAY, PLAN_SOL_NAY_CAP, PLAN_SOL_VOTE,
     PLAN_STOCK_COVER,
@@ -3656,16 +3655,21 @@ pub(crate) fn buy_from_offers(
 /// `factuals` supplies the processes. `offers` are already posted. `rng`
 /// draws the seller. Each input's need is summed over the firm's lines, so
 /// lines that spend the same good bid for all of it together, and each good
-/// is bought once. Required inputs are bought before any optional. Time is
-/// not bought. A listed optional is bought only when
-/// [`optional_keeps_value`] keeps it. An open line's ask is
-/// [`funded_iterations`]. A set target is that many iterations. Each
-/// uncovered need rounds up onto the buy step. A good the purse or the
+/// is bought once. An open line's ask is [`funded_iterations`]. A set
+/// target is that many iterations. The durable inputs, capital and factors,
+/// are bought first, most durable first, see [`sort_durable_first`]. Then
+/// each line's runs are cut to the durable inputs it holds, see
+/// [`durable_runs`], and only those runs buy the inputs they destroy or
+/// consume, most durable first, then any optional. Time is not bought. A
+/// listed optional is bought only when [`optional_keeps_value`] keeps it.
+/// Each uncovered need rounds up onto the buy step. A good the purse or the
 /// market cannot cover is left short and the other goods are still bought.
-/// After those needs are bought, the shop asks for [`FIRM_BUY_PAD`] more of
-/// each required input that was covered, except a good two or more lines
-/// spend that was short on `market`. A
-/// short purse on that extra does not stop the walk. No tender buys
+/// After those needs are bought, the shop asks for a buffer of each
+/// required input that was covered, [`input_buffer_share`] of its need up
+/// to [`buffer_target`], except a good two or more lines spend that was
+/// short on `market`. Stock of an input the firm does not sell counts
+/// toward that target, so a firm that holds it seeks no more. A short purse
+/// on that extra does not stop the walk. No tender buys
 /// nothing. The firm does not buy its own offer. Returns the bids and the
 /// completed exchanges.
 pub(crate) fn shop_firm(
@@ -3702,19 +3706,50 @@ pub(crate) fn shop_firm(
         .enumerate()
         .map(|(at, line)| (line.process, firm.run_target(at), line.inputs.clone()))
         .collect();
-    // Lines that spend the same good bid for the sum of their needs, so two
-    // lines of 50 labor each ask for 100. Goods go in the order the lines
-    // first name them.
-    let mut required: Vec<(usize, f64)> = Vec::new();
-    let mut optional: Vec<(usize, f64)> = Vec::new();
-    // Lines that need each required good.
-    let mut users: HashMap<usize, u32> = HashMap::new();
-    for (process_id, target, listed) in &lines {
-        let Some(process) = factuals.get_process(*process_id) else {
+    let mut plans: Vec<(&Process, f64, Vec<usize>)> = Vec::new();
+    for (process_id, target, listed) in lines {
+        let Some(process) = factuals.get_process(process_id) else {
             continue;
         };
-        let iterations = shop_iterations(firm, process, *target, market, factuals);
-        if iterations <= 0.0 {
+        let iterations = shop_iterations(firm, process, target, market, factuals);
+        if iterations > 0.0 {
+            plans.push((process, iterations, listed));
+        }
+    }
+    // Lines that spend the same good bid for the sum of their needs, so two
+    // lines of 50 labor each ask for 100. Lines that need each required good
+    // are counted for the buffer.
+    let mut users: HashMap<usize, u32> = HashMap::new();
+    // The durable inputs go first, capital and factors, most durable first,
+    // so a run has its tools before it buys what it spends.
+    let mut durable: Vec<(usize, f64)> = Vec::new();
+    for (process, iterations, _) in &plans {
+        for input in &process.inputs {
+            if input.good == TIME || input.is_optional() {
+                continue;
+            }
+            match input.input_type {
+                InputType::Capital => add_need(&mut durable, input.good, iterations * input.amount),
+                InputType::Factor => add_need(&mut durable, input.good, input.amount),
+                _ => continue,
+            }
+            *users.entry(input.good).or_insert(0) += 1;
+        }
+    }
+    sort_durable_first(&mut durable, factuals);
+    // A good the purse or the haul cannot cover is left short. The other
+    // goods are still bought, so a later line is not dropped for it.
+    for &(good, need) in &durable {
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
+    }
+    // Each line's runs are cut to the durable inputs it now holds, and only
+    // those runs buy what they spend.
+    let mut held: HashMap<usize, f64> = durable.iter().map(|&(good, _)| (good, firm.holding(good))).collect();
+    let mut required: Vec<(usize, f64)> = Vec::new();
+    let mut optional: Vec<(usize, f64)> = Vec::new();
+    for (process, iterations, listed) in &plans {
+        let runs = durable_runs(process, *iterations, &mut held);
+        if runs <= 0.0 {
             continue;
         }
         for input in &process.inputs {
@@ -3724,41 +3759,135 @@ pub(crate) fn shop_firm(
             let need = if matches!(input.input_type, InputType::Factor) {
                 input.amount
             } else {
-                iterations * input.amount
+                runs * input.amount
             };
             if !input.is_optional() {
-                add_need(&mut required, input.good, need);
-                *users.entry(input.good).or_insert(0) += 1;
+                if matches!(input.input_type, InputType::Destroyed | InputType::Consumed) {
+                    add_need(&mut required, input.good, need);
+                    *users.entry(input.good).or_insert(0) += 1;
+                }
             } else if listed.contains(&input.good) && optional_keeps_value(process, input, Some(market)) {
                 add_need(&mut optional, input.good, need);
             }
         }
     }
-    // A good the purse or the haul cannot cover is left short. The other
-    // goods are still bought, so a later line is not dropped for it.
+    sort_durable_first(&mut required, factuals);
     for &(good, need) in &required {
         let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
     }
     for &(good, need) in &optional {
         let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
     }
-    // The extra share is spare. A short purse leaves it and shops the next
+    // The buffer is spare. A short purse leaves it and shops the next
     // input. A good two or more lines share that was short on the market
-    // gets no extra, so the pad does not stack on a summed need that others
-    // also want.
-    for &(good, recipe) in &required {
+    // gets no buffer, so it does not stack on a summed need that others
+    // also want. Once the firm holds the need and its buffer it seeks no
+    // more of the good: stock of an input it does not sell counts, reserved
+    // or not.
+    let outputs = firm.produced_goods(factuals);
+    for &(good, recipe) in durable.iter().chain(required.iter()) {
         let shared = users.get(&good).is_some_and(|&count| count >= 2);
         if shared && market.goods.get(&good).is_some_and(|row| row.short_days > 0) {
             continue;
         }
-        // An uncovered recipe was already sought. The pad is only the extra.
+        // An uncovered recipe was already sought. The buffer is only the extra.
         let covered = claimed.get(&good).copied().unwrap_or(0.0);
         if covered + 1e-9 < recipe {
             continue;
         }
-        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, recipe * (1.0 + FIRM_BUY_PAD));
+        let share = input_buffer_share(factuals, good, firm.deal.bid_fill.get(&good).copied());
+        if share <= 0.0 {
+            continue;
+        }
+        if !outputs.contains(&good) {
+            claimed.insert(good, covered.max(firm.holding(good)));
+        }
+        let lasting = durable.iter().any(|&(row, _)| row == good);
+        let target = buffer_target(recipe, share, buy_step(market, factuals, good), lasting);
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, target);
     }
     ctx.book
+}
+
+/// # Buffer Target
+///
+/// The units of a good a firm holds with its buffer.
+///
+/// `recipe` is the planned need, `share` the buffer share, see
+/// [`input_buffer_share`], and `step` the good's buy step. A `lasting`
+/// input, capital or a factor, bought in whole units, a step of 1 or more,
+/// rounds the target down to a whole unit, so a buffer share under one unit
+/// buys no extra tool. Any other input keeps the target as it is, and the
+/// buy rounds it up. The target is never under `recipe`. Returns that
+/// target.
+fn buffer_target(recipe: f64, share: f64, step: f64, lasting: bool) -> f64 {
+    let target = recipe * (1.0 + share.max(0.0));
+    if lasting && step >= 1.0 { recipe.max(target.floor()) } else { target }
+}
+
+/// # Sort Durable First
+///
+/// Orders `needs` most durable good first.
+///
+/// `factuals` supplies each good's durability, see [`Factuals::durability`],
+/// and a missing good is the least durable. Equal durability keeps the
+/// order the lines first named the goods.
+fn sort_durable_first(needs: &mut [(usize, f64)], factuals: &Factuals) {
+    needs.sort_by(|a, b| factuals.durability(b.0).total_cmp(&factuals.durability(a.0)));
+}
+
+/// # Durable Runs
+///
+/// The runs of `process`, up to `iterations`, that the durable inputs in
+/// `held` cover.
+///
+/// Each required capital input covers its held units over its amount a
+/// run, the way a run uses it. A required factor covers every run when any
+/// of it is held, and none when none is. A process with neither keeps all
+/// `iterations`. The capital the runs use comes off `held`, so the next
+/// line counts only what is left, and a factor stays for every line.
+/// Returns those runs.
+fn durable_runs(process: &Process, iterations: f64, held: &mut HashMap<usize, f64>) -> f64 {
+    let mut runs = iterations.max(0.0);
+    for input in &process.inputs {
+        if input.good == TIME || input.is_optional() {
+            continue;
+        }
+        let have = held.get(&input.good).copied().unwrap_or(0.0).max(0.0);
+        match input.input_type {
+            InputType::Capital if input.amount > 0.0 => runs = runs.min(have / input.amount),
+            InputType::Factor if have <= 1e-9 => runs = 0.0,
+            _ => {}
+        }
+    }
+    for input in &process.inputs {
+        if input.good != TIME && !input.is_optional() && matches!(input.input_type, InputType::Capital) {
+            if let Some(left) = held.get_mut(&input.good) {
+                *left = (*left - runs * input.amount).max(0.0);
+            }
+        }
+    }
+    runs
+}
+
+/// # Input Buffer Share
+///
+/// The share of its planned need of `good` a firm buys on top as a buffer.
+///
+/// `fill` is the firm's recent buy fill of the good, see
+/// [`crate::game::deal::DealBook::bid_fill`]; none reads as full. The share
+/// is `firm.input_buffer_base`, a small pad every good keeps, plus
+/// `firm.input_buffer_short * (1 - fill)` times the share of a unit that
+/// survives `firm.input_buffer_hold_days` of rot, the good's durability to
+/// that power, see [`Factuals::durability`]. So a good that is often short
+/// keeps more, a lasting one keeps more, and one that rots in a day keeps
+/// only the pad. `factuals` supplies the keys and the good. Returns that
+/// share, at least 0.
+pub(crate) fn input_buffer_share(factuals: &Factuals, good: usize, fill: Option<f64>) -> f64 {
+    let config = &factuals.config.firm;
+    let fill = fill.filter(|fill| fill.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+    let keep = factuals.durability(good).clamp(0.0, 1.0).powf(config.input_buffer_hold_days.max(0.0));
+    (config.input_buffer_base + config.input_buffer_short * (1.0 - fill) * keep).max(0.0)
 }
 
 /// # Add Need
@@ -13897,5 +14026,99 @@ mod luxury_save_days_should {
         assert_eq!(luxury_save_days(&market, &config, 1, 1.0), 5.0);
         assert_eq!(luxury_save_days(&market, &config, 1, 3.0), 7.0);
         assert_eq!(luxury_save_days(&market, &config, 2, 3.0), 9.0);
+    }
+}
+
+#[cfg(test)]
+mod durable_inputs_should {
+    use super::*;
+    use crate::game::good::Good;
+    use crate::game::process::ProcessOutput;
+
+    const LABOR: usize = 4;
+    const TOOL: usize = 6;
+    const LAND: usize = 7;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    fn good(id: usize, decay_rate: f64) -> Good {
+        Good {
+            id,
+            name: format!("g{id}"),
+            class: None,
+            decay_rate,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 0.0,
+            tags: HashSet::new(),
+            categories: vec![],
+        }
+    }
+
+    /// A recipe that spends one labor and uses `tools` tools a run, with a
+    /// land factor when `land` is set.
+    fn recipe(id: usize, tools: f64, land: bool) -> Process {
+        let mut process = Process::new(id, "work", 0)
+            .with_input(ProcessInput::new(LABOR, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(9, 1.0, false));
+        if tools > 0.0 {
+            process = process.with_input(ProcessInput::new(TOOL, tools, false, InputType::Capital, false));
+        }
+        if land {
+            process = process.with_input(ProcessInput::new(LAND, 1.0, false, InputType::Factor, false));
+        }
+        process
+    }
+
+    #[test]
+    fn cut_runs_to_the_held_capital_and_leave_the_rest_for_the_next_line() {
+        // Four tools at two a run cover two of three runs and are all used,
+        // so a second line on the same tool runs none.
+        let mut held = HashMap::from([(TOOL, 4.0)]);
+        near(durable_runs(&recipe(1, 2.0, false), 3.0, &mut held), 2.0);
+        near(held[&TOOL], 0.0);
+        near(durable_runs(&recipe(2, 1.0, false), 1.0, &mut held), 0.0);
+        // A worn tool covers the share of a run it holds.
+        let mut held = HashMap::from([(TOOL, 0.5)]);
+        near(durable_runs(&recipe(1, 1.0, false), 1.0, &mut held), 0.5);
+        // A recipe with no durable input keeps all its runs.
+        near(durable_runs(&recipe(3, 0.0, false), 2.5, &mut HashMap::new()), 2.5);
+    }
+
+    #[test]
+    fn need_any_of_a_factor_for_every_run_and_keep_it() {
+        let mut held = HashMap::from([(LAND, 0.0)]);
+        near(durable_runs(&recipe(1, 0.0, true), 3.0, &mut held), 0.0);
+        let mut held = HashMap::from([(LAND, 0.5)]);
+        near(durable_runs(&recipe(1, 0.0, true), 3.0, &mut held), 3.0);
+        near(held[&LAND], 0.5);
+    }
+
+    #[test]
+    fn order_needs_most_durable_first_and_keep_ties_in_order() {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(LABOR, good(LABOR, 1.0));
+        factuals.goods.insert(TOOL, good(TOOL, 0.0));
+        factuals.goods.insert(LAND, good(LAND, 0.0));
+        factuals.goods.insert(8, good(8, 0.2));
+        let mut needs = vec![(LABOR, 1.0), (99, 1.0), (8, 1.0), (LAND, 1.0), (TOOL, 1.0)];
+        sort_durable_first(&mut needs, &factuals);
+        let order: Vec<usize> = needs.iter().map(|&(good, _)| good).collect();
+        assert_eq!(order, vec![LAND, TOOL, 8, LABOR, 99]);
+    }
+
+    #[test]
+    fn round_a_lasting_buffer_down_to_whole_units_and_never_under_the_need() {
+        // A lasting good bought whole adds only whole units.
+        near(buffer_target(1.0, 0.51, 1.0, true), 1.0);
+        near(buffer_target(4.0, 0.51, 1.0, true), 6.0);
+        // Other goods keep the share and the buy rounds it up.
+        near(buffer_target(4.0, 0.01, 1.0, false), 4.04);
+        // A currency step does not round.
+        near(buffer_target(1.0, 0.51, 0.001, true), 1.51);
+        near(buffer_target(2.0, -1.0, 1.0, true), 2.0);
     }
 }

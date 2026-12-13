@@ -69,7 +69,15 @@
 # owner_wage_basic_days = 3.0
 # owner_wage_margin_days = 30
 # owner_profit_share = 0.10
-# dividend_buffer_days = 20.0
+# dividend_buffer_days = 10.0
+# Each firm's buffer is held to reserve_coin_share of all coin over the live firms.
+# reserve_coin_share = 0.5
+# Input buffer: input_buffer_base of the planned need, plus input_buffer_short
+# times (1 - recent buy fill) times the share of a unit that lasts
+# input_buffer_hold_days.
+# input_buffer_base = 0.01
+# input_buffer_short = 0.5
+# input_buffer_hold_days = 20.0
 # dividend_excess_share = 0.5
 # dividend_cost_days = 30
 # stock_offer_share = 0.10
@@ -160,7 +168,13 @@ enabled = true
 # quote_pull_scale = 0.693
 # Fill-scaled steps: a quote's recent fill share (weight fill_rate a day)
 # under fill_balance pushes it toward a trade, up to step_max at no fill;
-# over it the quote pulls back in, up to fill_pull_max at a full fill.
+# over it the quote moves away to test the market, an ask up and a bid down,
+# up to fill_pull_max at a full fill.
 # fill_balance = 0.85
 # fill_rate = 0.3
-# fill_pull_max = 0.075
+# fill_pull_max = 0.025
+# A firm short of an input with coin over its reserve raises that bid by
+# 1 + min(reserve_bid_rate * (coin / reserve - 1), reserve_bid_max) times
+# the raise, and its ceiling for the input lifts by the same factor.
+# reserve_bid_rate = 0.5
+# reserve_bid_max = 1.0

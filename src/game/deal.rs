@@ -519,7 +519,8 @@ pub fn fill_push(fill: f64, balance: f64, most: f64) -> f64 {
 
 /// # Fill Pull
 ///
-/// How far a quote pulls back in on a full fill.
+/// How far a well filled quote moves away from a trade, to test the market:
+/// an ask up and a bid down.
 ///
 /// `fill` is the recent fill share, `balance` is `deal.fill_balance` and
 /// `most` is `deal.fill_pull_max`. Over the balance the pull rises in a line
@@ -530,6 +531,28 @@ pub fn fill_pull(fill: f64, balance: f64, most: f64) -> f64 {
         return 0.0;
     }
     most * ((fill.min(1.0) - balance) / (1.0 - balance))
+}
+
+/// # Reserve Boost
+///
+/// How much harder a firm with coin over its reserve raises a short input
+/// bid.
+///
+/// `purse` is the firm's coin, `reserve` its
+/// [`crate::game::firm::Firm::reserve_target`], `rate` is
+/// `deal.reserve_bid_rate` and `most` is `deal.reserve_bid_max`. The
+/// boost is `1 + min(rate * (purse / reserve - 1), most)`, so it grows with
+/// each multiple of the reserve held over it. A purse at or under the
+/// reserve, a reserve that is not above 0, or a value that is not finite
+/// gives 1. Returns that factor, at least 1.
+pub fn reserve_boost(purse: f64, reserve: f64, rate: f64, most: f64) -> f64 {
+    if !(purse.is_finite() && reserve.is_finite() && rate.is_finite() && most.is_finite()) {
+        return 1.0;
+    }
+    if reserve <= 0.0 || purse <= reserve {
+        return 1.0;
+    }
+    1.0 + (rate.max(0.0) * (purse / reserve - 1.0)).min(most.max(0.0))
 }
 
 /// # Combine Steps
@@ -842,6 +865,18 @@ mod deal_should {
         near(fill_pull(0.925, 0.85, 0.075), 0.0375);
         near(fill_pull(1.0, 0.85, 0.075), 0.075);
         near(fill_pull(0.5, 0.85, 0.075), 0.0);
+    }
+
+    #[test]
+    fn boost_a_short_bid_with_each_reserve_held_over_and_cap_it() {
+        // Twice the reserve is one reserve over: half again at rate 0.5.
+        near(reserve_boost(200.0, 100.0, 0.5, 1.0), 1.5);
+        near(reserve_boost(1000.0, 100.0, 0.5, 1.0), 2.0);
+        near(reserve_boost(100.0, 100.0, 0.5, 1.0), 1.0);
+        near(reserve_boost(50.0, 100.0, 0.5, 1.0), 1.0);
+        near(reserve_boost(500.0, 0.0, 0.5, 1.0), 1.0);
+        near(reserve_boost(f64::NAN, 100.0, 0.5, 1.0), 1.0);
+        near(reserve_boost(1000.0, 100.0, 0.5, 0.0), 1.0);
     }
 
     #[test]

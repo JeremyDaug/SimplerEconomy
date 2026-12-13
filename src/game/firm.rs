@@ -239,9 +239,11 @@ pub struct Firm {
     pub starve_days: u32,
     /// Coin this firm keeps back before an excess dividend.
     ///
-    /// [`Market::pay_owners`] writes it each morning: the larger of the
-    /// coin buffer and the input reserve, plus the starting capital still
-    /// held.
+    /// [`Market::pay_owners`] writes it each morning:
+    /// `firm.dividend_buffer_days` of [`Self::buffer_cost`] plus the coin to
+    /// buy the capital its planned runs lack, held to its share of the coin
+    /// on the market, `firm.reserve_coin_share` over the live firms, plus
+    /// the starting capital still held.
     pub reserve_target: f64,
     /// Units of each good posted for sale this morning.
     ///
@@ -290,7 +292,9 @@ pub struct Firm {
     /// Days of [`Market::pay_owners`] left before all of
     /// [`Self::starting_capital`] is released.
     pub held_days: u32,
-    /// Running cost the excess buffer is held against.
+    /// Running cost the excess buffer is held against: the higher of
+    /// [`Self::day_cost`] and a day of the firm's planned runs at its own
+    /// paid prices and bids plus its owner wage.
     ///
     /// It rises to today's cost at once and falls a tenth of the way toward it, so a
     /// cut in iterations barely releases the reserve.

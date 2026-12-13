@@ -301,6 +301,26 @@ pub const FIRM_SELL_SHARE: f64 = 0.80;
 /// Share added to a firm's uncovered input need before that buy rounds up.
 pub const FIRM_BUY_PAD: f64 = 0.01;
 
+/// Default for `firm.input_buffer_base`: the input buffer, as a share of the
+/// planned need, that a firm keeps of every good, a pad for the buy step
+/// whether or not the good runs short or rots. It equals [`FIRM_BUY_PAD`].
+pub const FIRM_INPUT_BUFFER_BASE: f64 = FIRM_BUY_PAD;
+
+/// Default for `firm.input_buffer_short`: the input buffer share a firm adds
+/// for a lasting good it never gets any of. Half the planned need.
+pub const FIRM_INPUT_BUFFER_SHORT: f64 = 0.5;
+
+/// Default for `firm.input_buffer_hold_days`: the days a buffered input is
+/// expected to wait. The share of a unit that survives this many days of rot
+/// scales the buffer for shortness, so a good that rots in a day keeps none
+/// of it.
+pub const FIRM_INPUT_BUFFER_HOLD_DAYS: f64 = 20.0;
+
+/// Default for `firm.reserve_coin_share`: the most of all the coin on the
+/// market that the firms' coin reserves may hold together. Each firm's
+/// reserve is held to this share of the coin over the live firms.
+pub const FIRM_RESERVE_COIN_SHARE: f64 = 0.5;
+
 /// Days of the owner pop's basic desires that one firm pays its owners as a wage.
 pub const OWNER_WAGE_BASIC_DAYS: f64 = 3.0;
 
@@ -310,8 +330,8 @@ pub const OWNER_WAGE_MARGIN_DAYS: u32 = 30;
 /// Share of a firm's daily profit paid to its owners as a dividend.
 pub const OWNER_PROFIT_SHARE: f64 = 0.10;
 
-/// Days of a firm's recent running cost, inputs and owner wage, it keeps back before paying out its excess coin.
-pub const DIVIDEND_BUFFER_DAYS: f64 = 20.0;
+/// Days of a firm's running cost, the higher of its recent cost and its planned runs at its own paid prices with its owner wage, it keeps back before paying out its excess coin.
+pub const DIVIDEND_BUFFER_DAYS: f64 = 10.0;
 
 /// Share of a firm's coin above its buffer paid to its owners as a dividend each day.
 pub const DIVIDEND_EXCESS_SHARE: f64 = 0.5;
@@ -1470,10 +1490,18 @@ pub const DEAL_FILL_BALANCE: f64 = 0.85;
 /// whole lots that fills now and then reads as part filled.
 pub const DEAL_FILL_RATE: f64 = 0.3;
 
-/// Default for `deal.fill_pull_max`: the most a fully filled quote pulls back
-/// toward the market price or its producer aim in a day. It equals
-/// [`DEAL_STEP_MAX`].
-pub const DEAL_FILL_PULL_MAX: f64 = 0.075;
+/// Default for `deal.fill_pull_max`: the most a fully filled quote moves away
+/// from a trade in a day, an ask up and a bid down, to test the market. A
+/// third of [`DEAL_STEP_MAX`].
+pub const DEAL_FILL_PULL_MAX: f64 = 0.025;
+
+/// Default for `deal.reserve_bid_rate`: the share a short input bid's raise
+/// grows by per multiple of its firm's coin reserve the firm holds over it.
+pub const DEAL_RESERVE_BID_RATE: f64 = 0.5;
+
+/// Default for `deal.reserve_bid_max`: the most a short input bid's raise
+/// grows by from coin over the reserve, as a share. 1 at most doubles it.
+pub const DEAL_RESERVE_BID_MAX: f64 = 1.0;
 
 /// Default for `deal.quote_pull_strength`: the most of its log distance a
 /// quote far from the market price moves back toward it in a day.
@@ -1625,10 +1653,17 @@ pub struct DealConfig {
     /// [`crate::game::deal::fold_share`]. Must be above 0 and at most 1. The
     /// default is [`DEAL_FILL_RATE`].
     pub fill_rate: f64,
-    /// Most a fully filled quote pulls back in a day, see
+    /// Most a fully filled quote moves away from a trade in a day, see
     /// [`crate::game::deal::fill_pull`]. Must be `>= 0`. The default is
     /// [`DEAL_FILL_PULL_MAX`].
     pub fill_pull_max: f64,
+    /// Share a firm's short input bid raise grows by per multiple of its coin
+    /// reserve it holds over it, see [`crate::game::deal::reserve_boost`].
+    /// Must be `>= 0`. The default is [`DEAL_RESERVE_BID_RATE`].
+    pub reserve_bid_rate: f64,
+    /// Most that raise grows by, as a share. Must be `>= 0`. 0 turns it off.
+    /// The default is [`DEAL_RESERVE_BID_MAX`].
+    pub reserve_bid_max: f64,
     /// Most of its log distance a quote far from the market price moves
     /// back in a day, see [`crate::game::deal::market_pull`]. Must be from 0
     /// to 1. 0 turns the pull off. The default is
@@ -1672,6 +1707,8 @@ impl Default for DealConfig {
             fill_balance: DEAL_FILL_BALANCE,
             fill_rate: DEAL_FILL_RATE,
             fill_pull_max: DEAL_FILL_PULL_MAX,
+            reserve_bid_rate: DEAL_RESERVE_BID_RATE,
+            reserve_bid_max: DEAL_RESERVE_BID_MAX,
             quote_pull_strength: DEAL_QUOTE_PULL_STRENGTH,
             quote_pull_scale: DEAL_QUOTE_PULL_SCALE,
         }
@@ -1694,8 +1731,9 @@ impl DealConfig {
     /// `min_wear` is not above 0 or is over 1, or when `margin_window_days`
     /// is 0. The pull and fill keys fail when `fill_balance` is not above 0
     /// and under 1, when `fill_rate` is not above 0 or is over 1, when
-    /// `fill_pull_max` is below 0, when `quote_pull_strength` is not from 0
-    /// to 1, or when `quote_pull_scale` is not above 0.
+    /// `fill_pull_max`, `reserve_bid_rate` or `reserve_bid_max` is below 0,
+    /// when `quote_pull_strength` is not from 0 to 1, or when
+    /// `quote_pull_scale` is not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);
@@ -1743,6 +1781,8 @@ impl DealConfig {
             problems.push(format!("deal.fill_rate must be <= 1, got {}", self.fill_rate));
         }
         at_least(problems, "deal.fill_pull_max", self.fill_pull_max, 0.0);
+        at_least(problems, "deal.reserve_bid_rate", self.reserve_bid_rate, 0.0);
+        at_least(problems, "deal.reserve_bid_max", self.reserve_bid_max, 0.0);
         unit_share(problems, "deal.quote_pull_strength", self.quote_pull_strength);
         above(problems, "deal.quote_pull_scale", self.quote_pull_scale, 0.0);
     }
@@ -1812,12 +1852,37 @@ pub struct FirmConfig {
     /// The default is [`OWNER_PROFIT_SHARE`].
     pub owner_profit_share: f64,
     /// Days of running cost a firm keeps back as a buffer before it pays
-    /// out excess coin. The running cost is the average of its last
-    /// `dividend_cost_days` days of input cost and owner wage. Must be
-    /// `>= 0`.
+    /// out excess coin, see
+    /// [`crate::game::market::Market::pay_owners`]. The running cost is the
+    /// higher of the average of its last `dividend_cost_days` days of input
+    /// cost and owner wage, and a day of its planned runs at its own paid
+    /// prices plus its owner wage. Must be `>= 0`.
     ///
     /// The default is [`DIVIDEND_BUFFER_DAYS`].
     pub dividend_buffer_days: f64,
+    /// Most of all the coin on the market the firms' buffers hold together.
+    /// Each firm's buffer is at most this share of the coin over the live
+    /// firms. Must be from 0 to 1.
+    ///
+    /// The default is [`FIRM_RESERVE_COIN_SHARE`].
+    pub reserve_coin_share: f64,
+    /// Input buffer share of the planned need a firm keeps of every good,
+    /// short or not, see [`crate::game::pop::input_buffer_share`]. Must be
+    /// `>= 0`.
+    ///
+    /// The default is [`FIRM_INPUT_BUFFER_BASE`].
+    pub input_buffer_base: f64,
+    /// Input buffer share added at a recent buy fill of 0, in a line from
+    /// none at a full fill, before rot scales it. Must be `>= 0`.
+    ///
+    /// The default is [`FIRM_INPUT_BUFFER_SHORT`].
+    pub input_buffer_short: f64,
+    /// Days a buffered input is expected to wait. The share of a unit that
+    /// survives that many days of rot scales the buffer for shortness. Must
+    /// be `>= 0`.
+    ///
+    /// The default is [`FIRM_INPUT_BUFFER_HOLD_DAYS`].
+    pub input_buffer_hold_days: f64,
     /// Share of the coin above the buffer a firm pays its owners as a
     /// dividend each day, after the wage and the profit dividend. Must be
     /// from 0 to 1. 0 pays no excess.
@@ -2160,7 +2225,9 @@ impl Default for FirmConfig {
     /// # Default
     ///
     /// [`OWNER_WAGE_BASIC_DAYS`] is 3, [`OWNER_WAGE_MARGIN_DAYS`] is 30,
-    /// [`OWNER_PROFIT_SHARE`] is 0.10, [`DIVIDEND_BUFFER_DAYS`] is 20,
+    /// [`OWNER_PROFIT_SHARE`] is 0.10, [`DIVIDEND_BUFFER_DAYS`] is 10,
+    /// [`FIRM_RESERVE_COIN_SHARE`] is 0.5, [`FIRM_INPUT_BUFFER_BASE`] is 0.01,
+    /// [`FIRM_INPUT_BUFFER_SHORT`] is 0.5, [`FIRM_INPUT_BUFFER_HOLD_DAYS`] is 20,
     /// [`DIVIDEND_EXCESS_SHARE`] is 0.5, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_STOCK_KEEP_SHARE`] is 0.9, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 0.05,
@@ -2191,6 +2258,10 @@ impl Default for FirmConfig {
             owner_wage_margin_days: OWNER_WAGE_MARGIN_DAYS,
             owner_profit_share: OWNER_PROFIT_SHARE,
             dividend_buffer_days: DIVIDEND_BUFFER_DAYS,
+            reserve_coin_share: FIRM_RESERVE_COIN_SHARE,
+            input_buffer_base: FIRM_INPUT_BUFFER_BASE,
+            input_buffer_short: FIRM_INPUT_BUFFER_SHORT,
+            input_buffer_hold_days: FIRM_INPUT_BUFFER_HOLD_DAYS,
             dividend_excess_share: DIVIDEND_EXCESS_SHARE,
             dividend_cost_days: DIVIDEND_COST_DAYS,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
@@ -2249,8 +2320,9 @@ impl FirmConfig {
     /// # Validate
     ///
     /// Appends a problem when `owner_wage_basic_days` or
-    /// `dividend_buffer_days` is not finite or is below 0, when
-    /// `owner_profit_share`, `dividend_excess_share` or `stock_offer_share`
+    /// `dividend_buffer_days`, `input_buffer_base`, `input_buffer_short` or
+    /// `input_buffer_hold_days` is not finite or is below 0, when
+    /// `owner_profit_share`, `dividend_excess_share`, `reserve_coin_share` or `stock_offer_share`
     /// or `growth_sell_share` is outside 0 to 1, when `stock_keep_share`
     /// is not above 0 or is above 1,
     /// when `demand_window_days`, `unsold_stock_days` or
@@ -2283,6 +2355,10 @@ impl FirmConfig {
         );
         unit_share(problems, "firm.owner_profit_share", self.owner_profit_share);
         at_least(problems, "firm.dividend_buffer_days", self.dividend_buffer_days, 0.0);
+        unit_share(problems, "firm.reserve_coin_share", self.reserve_coin_share);
+        at_least(problems, "firm.input_buffer_base", self.input_buffer_base, 0.0);
+        at_least(problems, "firm.input_buffer_short", self.input_buffer_short, 0.0);
+        at_least(problems, "firm.input_buffer_hold_days", self.input_buffer_hold_days, 0.0);
         unit_share(problems, "firm.dividend_excess_share", self.dividend_excess_share);
         unit_share(problems, "firm.stock_offer_share", self.stock_offer_share);
         unit_share(problems, "firm.stock_keep_share", self.stock_keep_share);
@@ -2887,7 +2963,8 @@ mod config_should {
     fn load_and_check_the_quote_pull_and_fill_keys() {
         let cfg = GameConfig::default();
         assert_eq!(cfg.deal.fill_balance, DEAL_FILL_BALANCE);
-        assert_eq!(cfg.deal.fill_pull_max, DEAL_STEP_MAX);
+        assert_eq!(cfg.deal.fill_pull_max, DEAL_FILL_PULL_MAX);
+        assert!(cfg.deal.fill_pull_max < cfg.deal.step_max);
         let cfg = GameConfig::load_from_toml("[deal]\nfill_balance = 0.8\nquote_pull_strength = 0.25\n").unwrap();
         assert_eq!(cfg.deal.fill_balance, 0.8);
         assert_eq!(cfg.deal.quote_pull_strength, 0.25);
@@ -2904,6 +2981,48 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.deal.quote_pull_strength = 0.0;
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn load_and_check_the_reserve_bid_keys() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.deal.reserve_bid_rate, DEAL_RESERVE_BID_RATE);
+        assert_eq!(cfg.deal.reserve_bid_max, DEAL_RESERVE_BID_MAX);
+        let cfg = GameConfig::load_from_toml("[deal]\nreserve_bid_rate = 0.25\nreserve_bid_max = 0.5\n").unwrap();
+        assert_eq!(cfg.deal.reserve_bid_rate, 0.25);
+        assert_eq!(cfg.deal.reserve_bid_max, 0.5);
+        let mut cfg = GameConfig::default();
+        cfg.deal.reserve_bid_rate = -0.1;
+        cfg.deal.reserve_bid_max = f64::NAN;
+        let msg = message(cfg);
+        for key in ["deal.reserve_bid_rate", "deal.reserve_bid_max"] {
+            assert!(msg.contains(key), "{msg}");
+        }
+        let mut cfg = GameConfig::default();
+        cfg.deal.reserve_bid_max = 0.0;
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn load_and_check_the_input_buffer_and_reserve_keys() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.firm.input_buffer_base, FIRM_BUY_PAD);
+        assert_eq!(cfg.firm.input_buffer_short, FIRM_INPUT_BUFFER_SHORT);
+        assert_eq!(cfg.firm.input_buffer_hold_days, FIRM_INPUT_BUFFER_HOLD_DAYS);
+        assert_eq!(cfg.firm.reserve_coin_share, FIRM_RESERVE_COIN_SHARE);
+        assert_eq!(cfg.firm.dividend_buffer_days, 10.0);
+        let cfg = GameConfig::load_from_toml("[firm]\ninput_buffer_short = 0.25\nreserve_coin_share = 0.3\n").unwrap();
+        assert_eq!(cfg.firm.input_buffer_short, 0.25);
+        assert_eq!(cfg.firm.reserve_coin_share, 0.3);
+        let mut cfg = GameConfig::default();
+        cfg.firm.input_buffer_base = -0.1;
+        cfg.firm.input_buffer_short = f64::INFINITY;
+        cfg.firm.input_buffer_hold_days = -1.0;
+        cfg.firm.reserve_coin_share = 1.5;
+        let msg = message(cfg);
+        for key in ["firm.input_buffer_base", "firm.input_buffer_short", "firm.input_buffer_hold_days", "firm.reserve_coin_share"] {
+            assert!(msg.contains(key), "{msg}");
+        }
     }
 
     #[test]
