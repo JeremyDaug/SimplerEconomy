@@ -960,7 +960,7 @@ impl Market {
             let remaining = left.get(&(seller, good)).copied().unwrap_or(0.0);
             let step = buy_step(self, factuals, good).max(1e-9);
             let price = self.price(good);
-            let producer = producers.entry(seller).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, seller));
+            let producer = producers.entry(seller).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, seller, self, factuals));
             let Some(producer) = producer.as_ref() else {
                 continue;
             };
@@ -1034,7 +1034,7 @@ impl Market {
         }
         for (&(buyer, good), outcome) in &day.outcomes {
             let price = self.price(good);
-            let producer = producers.entry(buyer).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, buyer));
+            let producer = producers.entry(buyer).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, buyer, self, factuals));
             let Some(producer) = producer.as_ref() else {
                 continue;
             };
@@ -1530,7 +1530,7 @@ impl Market {
     /// traded that is the volume-weighted trade price, and the pull adds to
     /// the move above. On a day with no trade it is the middle of the mean
     /// bid of affordable unmet buyers, see [`DealGood::stand_in_bid`], and
-    /// the lowest ask standing, or the market price when none stands, and
+    /// the highest ask standing, or the market price when none stands, and
     /// the larger of the core move and the pull moves the price, never
     /// both. With no such bid the pull is 0.
     fn move_prices(&mut self, factuals: &Factuals) {
@@ -1547,11 +1547,13 @@ impl Market {
         let core_weight = factuals.config.market.core_weight;
         let mut moves: Vec<(usize, f64, f64, bool)> = Vec::new();
         let mut damped: Vec<usize> = Vec::new();
-        // The lowest ask standing for each good this morning.
-        let mut lowest_ask: HashMap<usize, f64> = HashMap::new();
+        // The highest ask standing for each good this morning. A price that
+        // moves to an unmet ask goes to the highest, so the cheapest seller
+        // alone does not drag it down.
+        let mut highest_ask: HashMap<usize, f64> = HashMap::new();
         for (&(_, good), &ask) in &self.deal_asks {
-            let row = lowest_ask.entry(good).or_insert(ask);
-            *row = row.min(ask);
+            let row = highest_ask.entry(good).or_insert(ask);
+            *row = row.max(ask);
         }
         debug_assert!(gain.is_finite() && gain > 0.0);
         debug_assert!(cap.is_finite() && cap > 0.0 && cap <= 1.0);
@@ -1593,7 +1595,7 @@ impl Market {
                 let traded = (row.volume > 0.0 && row.deal.traded_value > 0.0)
                     .then(|| row.deal.traded_value / row.volume);
                 let bid = row.deal.stand_in_bid.filter(|b| *b > 0.0);
-                let ask = lowest_ask.get(&good).copied();
+                let ask = highest_ask.get(&good).copied();
                 let next = if let Some(avg) = traded {
                     avg
                 } else {
@@ -1849,6 +1851,10 @@ struct Producer {
     /// Whether it could not fund a run today and sells its stock off with
     /// whole cuts.
     fire_sale: bool,
+    /// The internal price of one unit of time for each of its processes, see
+    /// [`Pop::time_price`], priced without that process's own line. A firm
+    /// holds no time and has none, so its time costs nothing.
+    time_price: HashMap<usize, f64>,
 }
 
 impl Producer {
@@ -1863,20 +1869,31 @@ impl Producer {
             _ => 0.0,
         }
     }
+
+    /// # Time Price For
+    ///
+    /// The internal price of one unit of time on process `process`. Returns
+    /// it from [`Self::time_price`], or 0 for a process it has none for.
+    fn time_price_for(&self, process: usize) -> f64 {
+        self.time_price.get(&process).copied().unwrap_or(0.0)
+    }
 }
 
 /// # Producer Of
 ///
 /// What deal settling reads of `actor` beside its book.
 ///
-/// A pop gives the processes of its job's lines, no wage and its
-/// aggression. A firm gives its lines' processes, its owner wage,
+/// A pop gives the processes of its job's lines, no wage, its aggression
+/// and, for each line, the internal price of its time without that line, see
+/// [`Pop::time_price`] on `market` with `factuals`. A firm gives its lines' processes, its owner wage,
 /// [`FirmBudget::wage`], split evenly over its lines, each good's smoothed
 /// made units, falling back to today's, its aggression, and whether it is
-/// starving, see [`Firm::starve_days`]. `pop_at` and `firm_at` find the actor
-/// in `pops` and `firms`. Returns that, or `None` for an actor in neither.
+/// starving, see [`Firm::starve_days`], and no time price. `pop_at` and
+/// `firm_at` find the actor in `pops` and `firms`. Returns that, or `None`
+/// for an actor in neither.
 fn producer_of(
     pops: &[Pop], firms: &[Firm], pop_at: &HashMap<usize, usize>, firm_at: &HashMap<usize, usize>, actor: Actor,
+    market: &Market, factuals: &Factuals,
 ) -> Option<Producer> {
     match actor {
         Actor::Pop(id) => pop_at.get(&id).map(|&at| {
@@ -1887,6 +1904,14 @@ fn producer_of(
                 made: HashMap::new(),
                 aggression: pop.personality.aggression,
                 fire_sale: false,
+                time_price: pop
+                    .job
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .map(|(at, line)| (line.process, pop.time_price(Some(at), factuals, Some(market))))
+                    .collect(),
             }
         }),
         Actor::Firm(id) => firm_at.get(&id).map(|&at| {
@@ -1897,6 +1922,7 @@ fn producer_of(
                 made: firm.property.iter().map(|(&good, row)| (good, row.made_trend.unwrap_or(row.made))).collect(),
                 aggression: firm.personality.aggression,
                 fire_sale: firm.starve_days > 0,
+                time_price: HashMap::new(),
             }
         }),
         _ => None,
@@ -1927,15 +1953,22 @@ fn deal_book<'a>(
 /// the recent price `book` paid for it, [`deal::DealBook::paid_price`], or
 /// the `market` price for a good it has not bought. Capital costs its
 /// amount at that price times its wear a run, see [`deal::wear_rate`], at
-/// least `deal.min_wear`. Time, factors, optional inputs and `skip` are
-/// left out. `factuals` supplies the goods. Returns that cost.
-fn run_cost(process: &Process, skip: Option<usize>, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> f64 {
+/// least `deal.min_wear`. Required time costs its amount at `time_price`,
+/// the producer's internal price of time, see [`Producer::time_price_for`],
+/// which is 0 for a firm. Factors, optional inputs and `skip` are left out.
+/// `factuals` supplies the goods. Returns that cost.
+fn run_cost(
+    process: &Process, skip: Option<usize>, book: &deal::DealBook, market: &Market, factuals: &Factuals, time_price: f64,
+) -> f64 {
     let min_wear = factuals.config.deal.min_wear;
     process
         .inputs
         .iter()
-        .filter(|input| input.good != TIME && !input.is_optional() && Some(input.good) != skip)
+        .filter(|input| !input.is_optional() && Some(input.good) != skip)
         .map(|input| {
+            if input.good == TIME {
+                return input.amount * time_price.max(0.0);
+            }
             let price = book.paid_price.get(&input.good).copied().unwrap_or_else(|| market.price(input.good));
             match input.input_type {
                 InputType::Destroyed | InputType::Consumed => input.amount * price,
@@ -1955,11 +1988,14 @@ fn run_cost(process: &Process, skip: Option<usize>, book: &deal::DealBook, marke
 /// its own realized prices.
 ///
 /// For each of its processes that puts out `good`, the cost is
-/// [`run_cost`] over the units of `good` a run makes, plus the owner wage a
+/// [`run_cost`] over the units of `good` a run makes, with the time the run
+/// takes at the producer's time price for that process, plus the owner wage a
 /// unit carries, see [`Producer::wage_per_unit`]. `book` holds its recent
-/// paid prices and `market` prices the goods it has not bought. Returns the
-/// lowest such cost, or `None` when no line makes the good or the cost is
-/// not above 0, as for a labor line that spends only time.
+/// paid prices and `market` prices the goods it has not bought. A pop's
+/// labor line that spends only time costs that time, so its break-even is
+/// the time a unit takes times the pop's time price. Returns the lowest such
+/// cost, or `None` when no line makes the good or the cost is not above 0,
+/// as for a labor line of a pop whose time has no other use.
 fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
     let mut best: Option<f64> = None;
     for &id in &producer.processes {
@@ -1970,7 +2006,8 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
         if made <= 0.0 {
             continue;
         }
-        let unit = run_cost(process, None, book, market, factuals) / made + producer.wage_per_unit(good);
+        let time_price = producer.time_price_for(id);
+        let unit = run_cost(process, None, book, market, factuals, time_price) / made + producer.wage_per_unit(good);
         best = Some(best.map_or(unit, |low: f64| low.min(unit)));
     }
     best.filter(|cost| cost.is_finite() && *cost > 1e-12)
@@ -1984,8 +2021,9 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
 /// For each of its processes that needs `good` as a required input, a run's
 /// revenue is each output's amount at the recent price `book` sold it at,
 /// [`deal::DealBook::sale_price`], or the `market` price for one it has not
-/// sold. Off that come the other inputs, [`run_cost`] without `good`, and
-/// the owner wage of the first output's units. What is left is split over
+/// sold. Off that come the other inputs, [`run_cost`] without `good` and
+/// with the run's time at the producer's time price, and the owner wage of
+/// the first output's units. What is left is split over
 /// the input's amount, or for capital over its amount times its wear a run,
 /// see [`deal::wear_rate`]. Time and factors have no ceiling. `factuals`
 /// supplies the processes and goods. Returns the highest such ceiling, which
@@ -2011,7 +2049,8 @@ fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market
             .map(|row| row.amount * book.sale_price.get(&row.good).copied().unwrap_or_else(|| market.price(row.good)))
             .sum();
         let wage = process.outputs.first().map_or(0.0, |row| row.amount * producer.wage_per_unit(row.good));
-        let left = revenue - run_cost(process, Some(good), book, market, factuals) - wage;
+        let time_price = producer.time_price_for(id);
+        let left = revenue - run_cost(process, Some(good), book, market, factuals, time_price) - wage;
         let units = match input.input_type {
             InputType::Capital => {
                 let decay = factuals.get_good(good).map_or(0.0, |spec| spec.working_decay());

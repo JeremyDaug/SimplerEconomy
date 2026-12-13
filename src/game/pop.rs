@@ -1366,6 +1366,93 @@ impl Pop {
         }
     }
 
+    /// # Time Price
+    ///
+    /// The internal price of one unit of this pop's time: what its time earns
+    /// in its other uses.
+    ///
+    /// Time is never traded, so the price is the best of this pop's
+    /// alternatives, each per unit of time and at least 0:
+    ///
+    /// 1. Each job line other than `skip`, at [`Self::line_per_time`], what
+    ///    the line earns at what it sells.
+    /// 2. The next step of subsistence, [`Self::marginal_subsistence_per_time`],
+    ///    unless the pop holds a firm share on `market`, since such a pop runs
+    ///    no subsistence.
+    /// 3. The next step of leisure, see [`Self::leisure_step_value`].
+    ///
+    /// `skip` is the line being priced, left out so a line does not set its
+    /// own floor from its own falling price. `factuals` supplies the
+    /// processes and the grant, and `market` prices the goods. Returns the
+    /// highest of those values, 0 with none.
+    pub fn time_price(&self, skip: Option<usize>, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        let mut best = self.leisure_step_value(factuals);
+        for (index, line) in self.job.lines.iter().enumerate() {
+            if Some(index) == skip {
+                continue;
+            }
+            if let Some(process) = factuals.get_process(line.process) {
+                best = best.max(self.line_per_time(index, process, factuals, market));
+            }
+        }
+        let owner = market.is_some_and(|market| market.holds_shares(self.id));
+        if !owner {
+            best = best.max(self.marginal_subsistence_per_time(factuals, market));
+        }
+        if best.is_finite() { best.max(0.0) } else { 0.0 }
+    }
+
+    /// # Leisure Time
+    ///
+    /// The time this pop puts to doing nothing.
+    ///
+    /// It is the grant, see [`Self::time_grant`], less the time its job
+    /// lines plan, its desire and haul holds, and its subsistence rate's
+    /// share of the grant. It is at least one plan step,
+    /// `pop.plan_step_share` of the grant, the step whose value
+    /// [`Self::leisure_step_value`] prices. Returns that time, 0 with no
+    /// grant.
+    pub fn leisure_time(&self, factuals: &Factuals) -> f64 {
+        let budget = self.time_grant(factuals);
+        if budget <= 0.0 {
+            return 0.0;
+        }
+        let work: f64 = self
+            .job
+            .lines
+            .iter()
+            .filter_map(|line| factuals.get_process(line.process).map(|process| line_time(line.target, process.required_time())))
+            .sum();
+        let used = work + self.held_desire_time + self.held_transport_time + self.subsistence_rate * budget;
+        let step = factuals.config.pop.plan_step_share * budget;
+        (budget - used).max(step).max(1e-9)
+    }
+
+    /// # Leisure Step Value
+    ///
+    /// What the next step of this pop's leisure is worth per unit of time.
+    ///
+    /// A pop with passive revenue, the owner pay it smooths into
+    /// [`PopRecords::leisure_rate`], counts its leisure as worth that
+    /// revenue. The day's revenue is that rate times the grant, the same
+    /// smoothing [`Self::hold_back_leisure`] reads, and the next step of
+    /// leisure is priced at the revenue over the time already put to
+    /// leisure, [`Self::leisure_time`]. So more leisure makes the next step
+    /// worth less. A pop with no passive revenue values leisure at 0.
+    /// `factuals` supplies the grant. Returns that value.
+    pub fn leisure_step_value(&self, factuals: &Factuals) -> f64 {
+        let rate = self.records.leisure_rate;
+        if !(rate.is_finite() && rate > 0.0) {
+            return 0.0;
+        }
+        let revenue = rate * self.time_grant(factuals).max(1.0);
+        let leisure = self.leisure_time(factuals);
+        if leisure <= 0.0 {
+            return 0.0;
+        }
+        revenue / leisure
+    }
+
     /// # Produce
     ///
     /// Runs this pop's job.
@@ -10347,6 +10434,59 @@ mod planning_should {
             market.goods.insert(good, MarketGood::new().with_salability(0.5));
         }
         market
+    }
+
+    /// A worker on two time-only lines: process 10 makes one of good 2 a
+    /// unit of time and process 11 one of good 3. Good 3 sells for more.
+    fn two_lines() -> (Pop, Factuals, Market) {
+        let mut factuals = world(&[(TIME, 1.0), (2, 1.0), (3, 1.0)]);
+        for (id, output) in [(10, 2), (11, 3)] {
+            factuals.processes.insert(id, process(id, vec![ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false)], output, 1.0));
+        }
+        let mut market = band(&[2, 3]);
+        market.set_amv(2, 0.2);
+        market.set_amv(3, 0.5);
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(10, Some(1.0), vec![]);
+        pop.job.lines[1] = JobLine::new(11, Some(1.0), vec![]);
+        (pop, factuals, market)
+    }
+
+    #[test]
+    fn price_time_at_the_best_other_use_leaving_out_the_priced_line() {
+        let (pop, factuals, market) = two_lines();
+        let first = pop.line_per_time(0, factuals.get_process(10).unwrap(), &factuals, Some(&market));
+        let second = pop.line_per_time(1, factuals.get_process(11).unwrap(), &factuals, Some(&market));
+        assert!(second > first && first > 0.0, "{first} {second}");
+        let floor = pop.marginal_subsistence_per_time(&factuals, Some(&market)).max(0.0);
+        // Pricing line 0 reads line 1, and pricing line 1 reads line 0.
+        near(pop.time_price(Some(0), &factuals, Some(&market)), second.max(floor));
+        near(pop.time_price(Some(1), &factuals, Some(&market)), first.max(floor));
+        // With no line left out the best line sets it.
+        near(pop.time_price(None, &factuals, Some(&market)), second.max(floor));
+    }
+
+    #[test]
+    fn value_the_next_leisure_step_lower_the_more_leisure_there_is() {
+        let factuals = world(&[]);
+        let mut pop = worker();
+        // No passive revenue: leisure is worth nothing.
+        assert_eq!(pop.leisure_step_value(&factuals), 0.0);
+        // 0.05 an hour of a grant of 10 is 0.5 a day of revenue.
+        pop.records.leisure_rate = 0.05;
+        pop.subsistence_rate = 0.5;
+        near(pop.leisure_time(&factuals), 5.0);
+        near(pop.leisure_step_value(&factuals), 0.5 / 5.0);
+        let busy = pop.leisure_step_value(&factuals);
+        pop.subsistence_rate = 0.2;
+        near(pop.leisure_step_value(&factuals), 0.5 / 8.0);
+        assert!(pop.leisure_step_value(&factuals) < busy);
+        // No leisure left prices the next step against one plan step, 0.25.
+        pop.subsistence_rate = 1.0;
+        near(pop.leisure_time(&factuals), 0.25);
+        near(pop.leisure_step_value(&factuals), 0.5 / 0.25);
+        // The leisure value is a floor on the time price.
+        assert!(pop.time_price(None, &factuals, None) >= 0.5 / 0.25 - 1e-9);
     }
 
     #[test]
