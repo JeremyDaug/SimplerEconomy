@@ -2397,8 +2397,45 @@ impl Firm {
                     self.deal.ask_abs.insert(good, (price - step_size).max(aim));
                 }
             }
-            FirmGoal::SaveFor { .. } | FirmGoal::Gather { .. }
-            | FirmGoal::Buyback | FirmGoal::Reissue | FirmGoal::Acquire { .. } | FirmGoal::HorizontalIntegrate => {}
+            FirmGoal::Buyback => {
+                // Bid up on our own shares until half (rounded up) are back,
+                // or only one remains outstanding.
+                let id = crate::game::share::share_id(self.id);
+                let outstanding = self.shares_outstanding;
+                let target = (outstanding / 2.0).ceil().max(1.0);
+                let have = self.holding(id);
+                if outstanding <= 1.0 || have + 1e-9 >= target { return; }
+                if let Some(market) = market {
+                    let price = market.price(id).max(1.0);
+                    let bid = self.deal.bid_abs.get(&id).copied().unwrap_or(price);
+                    self.deal.bid_abs.insert(id, bid * 1.1 + 1.0);
+                }
+            }
+            FirmGoal::Reissue => {
+                // Sell half (rounded up) of treasury. Lower the ask each day.
+                let id = crate::game::share::share_id(self.id);
+                let treasury = self.holding(id);
+                let to_sell = (treasury / 2.0).ceil();
+                if to_sell < 1.0 { return; }
+                if let Some(market) = market {
+                    let price = market.price(id).max(1.0);
+                    let ask = self.deal.ask_abs.get(&id).copied().unwrap_or(price);
+                    self.deal.ask_abs.insert(id, (ask * 0.95).max(1.0));
+                }
+            }
+            FirmGoal::Acquire { firm } => {
+                // Bid on one peer's shares. Stop at 50%. Do not chase a firm
+                // already owned. Industry filter is not wired; all firms are
+                // producers for now.
+                let id = crate::game::share::share_id(firm);
+                if self.holding(id) + 1e-9 >= 5.0 { return; }
+                if let Some(market) = market {
+                    let price = market.price(id).max(1.0);
+                    let bid = self.deal.bid_abs.get(&id).copied().unwrap_or(price);
+                    self.deal.bid_abs.insert(id, bid * 1.05 + 1.0);
+                }
+            }
+            FirmGoal::SaveFor { .. } | FirmGoal::Gather { .. } | FirmGoal::HorizontalIntegrate => {}
         }
         let _ = factuals;
     }
@@ -2473,7 +2510,19 @@ impl Firm {
                 3 => FirmGoal::Gather { good, target: 10.0 },
                 4 => FirmGoal::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
                 5 => FirmGoal::SalesTarget { good, per_day: 5.0 },
-                _ => FirmGoal::ReduceCost { process, input: good },
+                6 => FirmGoal::ReduceCost { process, input: good },
+                7 => FirmGoal::Buyback,
+                8 => FirmGoal::Reissue,
+                _ => {
+                    let target = market.and_then(|m| {
+                        m.goods.keys().find(|g| {
+                            **g > crate::game::good::SHARE_BASE && **g != crate::game::share::share_id(self.id)
+                                && self.holding(**g) < 5.0
+                        }).copied()
+                    }).unwrap_or(0);
+                    let firm = target.saturating_sub(crate::game::good::SHARE_BASE);
+                    FirmGoal::Acquire { firm }
+                },
             };
             self.plan.last_kind = Some(step_kind(&step));
             self.plan.steps = vec![step];

@@ -277,7 +277,7 @@ pub fn pop_goal_weights(p: &Personality) -> [f64; 5] {
 /// How likely a firm is to pick each step kind.
 ///
 /// Order: save, add line, drop line, gather, price, sales.
-pub fn firm_step_weights(p: &Personality) -> [f64; 7] {
+pub fn firm_step_weights(p: &Personality) -> [f64; 10] {
     let agg = p.aggression;
     let nov = p.novelty;
     let floor = 1.0;
@@ -297,6 +297,12 @@ pub fn firm_step_weights(p: &Personality) -> [f64; 7] {
         floor + lean * agg.max(0.0),
         // Reduce cost: leans hidebound (fix what you have).
         floor + lean * (-nov).max(0.0),
+        // Buyback: leans aggressive.
+        floor + lean * agg.max(0.0),
+        // Reissue: accumulating, leans passive.
+        floor + lean * (-agg).max(0.0),
+        // Acquire: leans aggressive.
+        floor + lean * agg.max(0.0),
     ]
 }
 
@@ -305,7 +311,7 @@ pub fn firm_step_weights(p: &Personality) -> [f64; 7] {
 /// `all_profitable` raises add-line and sales. `any_weak` raises drop,
 /// price, sales, and reduce-cost. `repeat` is the kind just finished; its
 /// weight is divided by [`REPEAT_DIVISOR`].
-pub fn leaned_weights(base: [f64; 7], all_profitable: bool, any_weak: bool, repeat: Option<u8>) -> [f64; 7] {
+pub fn leaned_weights(base: [f64; 10], all_profitable: bool, any_weak: bool, repeat: Option<u8>) -> [f64; 10] {
     let mut w = base;
     if all_profitable {
         w[1] += 1.0; // add line
