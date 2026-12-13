@@ -2099,10 +2099,20 @@ impl Visualizer {
         }
         let excess = (coin - held_back).max(0.0);
         let stop = parts.join(", ");
+        let span = simpler_economy::game::personality::plan_days(&f.personality);
+        let plan = if let Some(step) = f.plan.active() {
+            format!("Step: {:?}\nFund {:.0}  aim {:.1}  day {}/{}\n", step, f.plan.fund, f.plan.aim, f.plan.elapsed, span)
+        } else {
+            "Plan: none\n".to_string()
+        };
+        let base = simpler_economy::game::personality::firm_step_weights(&f.personality);
+        let w = simpler_economy::game::personality::leaned_weights(base, true, f.starve_days > 0, f.plan.last_kind);
+        let names = ["save", "add", "drop", "gather", "price", "sales", "cut-cost"];
+        let weights: String = names.iter().zip(w.iter()).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>().join(", ");
         let detail = format!(
-            "{}Strategy mode {mode}; intent {:?}.\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out {:.0}% a day as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
+            "{}Strategy mode {mode}; intent {:?}.\n{plan}Aggression {:.2}  novelty {:.2}\nNext: {weights}\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out {:.0}% a day as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
             if f.dead { "Dead: it could not fund one run of its first line, so it neither shops nor pays. Its coin sits.\n" } else { "" },
-            f.strategy.intent, f.purse_cut, buffer, config.dividend_buffer_days, f.buffer_cost, start, config.dividend_excess_share * 100.0
+            f.strategy.intent, f.personality.aggression, f.personality.novelty, f.purse_cut, buffer, config.dividend_buffer_days, f.buffer_cost, start, config.dividend_excess_share * 100.0
         );
         (role, held_back, flow.other_net, stop, detail)
     }
@@ -2600,6 +2610,15 @@ impl Visualizer {
             ui.horizontal(|ui| {
                 let label = if firm { format!("Firm {id}") } else { format!("Pop {id}") };
                 ui.label(label);
+                if firm {
+                    if let Some(f) = self.state.actors.firms.get(&id) {
+                        if let Some(step) = f.plan.active() {
+                            ui.label(format!("{:?}  day {}/{}", step, f.plan.elapsed, simpler_economy::game::personality::plan_days(&f.personality)));
+                        }
+                    }
+                } else if let Some(pop) = self.state.actors.pops.get(&id) {
+                    ui.label(format!("{:?}  day {}/{}", pop.goal, pop.goal_elapsed, pop.goal_span));
+                }
                 if ui.button("Details").on_hover_text("Open the full detail window for this actor.").clicked() {
                     if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == id && *f == firm)) {
                         self.popups.push(Popup::Actor(id, firm));
