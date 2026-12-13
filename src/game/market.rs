@@ -877,34 +877,48 @@ impl Market {
     /// break-even at those prices, see [`break_even`], and aims its ask at
     /// break-even times one plus its margin, see
     /// [`crate::game::deal::quote_margin`]. A day its recent sale price sits
-    /// under break-even counts toward [`Firm::margin_cut`]. A seller whose
-    /// `posted` offer is left with less than one buy step in `offers` after
-    /// selling some of it sold out, and raises its ask one step, or the
-    /// pressure step toward its aim when that is more, see
-    /// [`crate::game::deal::pressure_step`]. A seller that sold some under
-    /// break-even raises its ask the pressure step toward its aim. Neither
-    /// pressure raises a fire sale, a firm that could not fund a run today.
-    /// Otherwise the ask falls when the surplus is the ask's doing: a buyer
-    /// in `day` turned it down, or it sold none. A seller that sold part of
-    /// its offer and was never turned down holds its ask. A falling ask
-    /// moves by [`crate::game::deal::fail_step`] of the smallest gap a
-    /// buyer's bid was under it: the gap and a step, at most `deal.step_max`,
-    /// times [`crate::game::deal::ask_taper`] of its break-even. A fire sale
-    /// and a seller with no break-even take the whole cut. A buyer that needs
-    /// the good for a recipe has a soft ceiling, see [`input_ceiling`]. A bid
-    /// over it falls the pressure step toward it, whatever the day was.
-    /// Otherwise each buyer in `day`'s outcomes whose take failed raises its
-    /// bid, when it could pay its bid: by the same step for a refusal, by
-    /// `deal.step_max` when it found no seller, see
-    /// [`crate::game::deal::raise_step`], times
-    /// [`crate::game::deal::bid_taper`] under its ceiling. A buyer that did
-    /// not raise and struck a meeting far under its bid lowers its bid
-    /// `deal.overbid_step`. A producer that bought all it wanted of an input
-    /// lowers its bid `deal.probe_step`, and any other filled buyer takes
-    /// nothing off its bid. Last, every differential in the
-    /// books falls `deal.reversion_rate` of the way to 0 and is held within
-    /// `deal.band`, see [`crate::game::deal::revert`]. By default that is
-    /// off: nothing falls back. The hard band still caps every differential.
+    /// under break-even counts toward [`Firm::margin_cut`].
+    ///
+    /// Each quote takes two terms a day, an outcome term and a producer
+    /// term, as shares of the quote. They are summed and the sum is held
+    /// within `deal.step_max` either way, see
+    /// [`crate::game::deal::combine_steps`].
+    ///
+    /// A seller's fill is the share of its `posted` offer sold, read from
+    /// what `offers` has left, and a sell-out, less than one buy step left
+    /// after a sale, counts as full. It folds into a recent fill, see
+    /// [`crate::game::deal::fold_share`], so a seller of whole lots reads
+    /// how often it fills. Under `deal.fill_balance`, on a day it did not
+    /// sell out, its ask falls by [`crate::game::deal::fill_push`], at most
+    /// [`crate::game::deal::fail_step`] of the smallest gap a buyer's bid
+    /// was under it, times [`crate::game::deal::ask_taper`] of its
+    /// break-even. A fire sale, a firm that could not fund a run today, and a
+    /// seller with no break-even take the whole cut. Over the balance, on a
+    /// day it sold and was not turned down, an ask under its anchor, its aim
+    /// or else the market price, rises by
+    /// [`crate::game::deal::fill_pull`], never past the anchor. A sell-out
+    /// rises at least `deal.step`. The producer term raises an ask under
+    /// break-even that sold some by the pressure step toward its aim, see
+    /// [`crate::game::deal::pressure_step`], but never a fire sale.
+    ///
+    /// A buyer's fill is the share of the units its takes in `day` sought
+    /// that it bought, folded the same way. A buyer whose take failed, when
+    /// it could pay its bid, raises its bid by the fill push, at least
+    /// `deal.step`, at most the same gap cap for a refusal or
+    /// `deal.step_max` when it found no seller, times
+    /// [`crate::game::deal::bid_taper`] under its ceiling. Any other buyer
+    /// over the balance lowers a bid over the market price by the fill pull,
+    /// never under the market price, and one that struck a meeting far under
+    /// its bid lowers it `deal.overbid_step` more. A buyer that needs the
+    /// good for a recipe has a soft ceiling, see [`input_ceiling`]. The
+    /// producer term lowers a bid over it by the pressure step toward it,
+    /// whatever the day was, and otherwise lowers the bid of a producer that
+    /// bought and did not raise by `deal.probe_step`.
+    ///
+    /// Last, every bid and ask in every book, whether or not it traded today,
+    /// is pulled toward its market price by its distance, see
+    /// [`crate::game::deal::market_pull`]. Auctioned goods and the principal
+    /// currency are left alone.
     /// `factuals` supplies the keys, `pops` and `firms` the agents.
     fn settle_deals(
         &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm], posted: &HashMap<(Actor, usize), f64>,
@@ -945,6 +959,7 @@ impl Market {
             }
             let remaining = left.get(&(seller, good)).copied().unwrap_or(0.0);
             let step = buy_step(self, factuals, good).max(1e-9);
+            let price = self.price(good);
             let producer = producers.entry(seller).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, seller));
             let Some(producer) = producer.as_ref() else {
                 continue;
@@ -958,7 +973,7 @@ impl Market {
             let sold_out = deal::sold_out(amount, remaining, step);
             let break_even = break_even(producer, good, book, self, factuals);
             // A recent sale price under break-even counts a day toward the
-            // firm's line cut, see [`Firm::margin_cut`].
+            // firm's line cut, see [§Firm::margin_cut§].
             match (break_even, book.sale_price.get(&good)) {
                 (Some(cost), Some(&sale)) if sale < cost => {
                     *book.under_cost_days.entry(good).or_insert(0) += 1;
@@ -967,36 +982,58 @@ impl Market {
                     book.under_cost_days.remove(&good);
                 }
             }
+            // The day's fill folds into the recent fill. Sold out counts as
+            // full, since less than a whole lot was left.
+            let today = if sold_out { 1.0 } else { (amount - remaining).max(0.0) / amount };
+            let fill = deal::fold_share(book.ask_fill.get(&good).copied(), today, config.fill_rate);
+            book.ask_fill.insert(good, fill);
             let Some(abs) = book.ask_abs.get_mut(&good) else {
                 continue;
             };
             let aim = break_even.map(|cost| cost * (1.0 + deal::quote_margin(config.quote_margin, producer.aggression)));
-            // An ask under the producer's aim that sells climbs back toward
-            // it. A fire sale does not climb.
-            let bounce = aim.filter(|&aim| *abs < aim && !producer.fire_sale).map(|aim| deal::pressure_step(*abs, aim, config.producer_pull, config));
-            if sold_out {
-                *abs = step_abs(*abs, true, bounce.unwrap_or(config.step).max(config.step));
-                continue;
-            }
-            if let (Some(bounce), true) = (bounce.filter(|_| break_even.is_some_and(|cost| *abs < cost)), sold) {
-                *abs = step_abs(*abs, true, bounce);
-                continue;
-            }
-            // A seller who posted and sold nothing lowers the ask, whether
-            // or not anyone else traded. Otherwise an ask above every bid
-            // holds the price forever. The cut tapers near break-even, and
-            // a fire sale takes it whole.
-            let lost = day.refused.contains(&(seller, good)) || !sold;
-            if lost {
+            let refused = day.refused.contains(&(seller, good));
+            let push = deal::fill_push(fill, config.fill_balance, config.step_max);
+            // The outcome term: a short fill pushes the ask down, sized by the
+            // fill and capped by the gap a buyer was under it, tapered near
+            // break-even unless a fire sale. A full fill pulls an ask under
+            // its anchor, the aim or else the market price, back up toward
+            // it. A sell-out at or over the anchor rises a step.
+            let outcome = if !sold_out && push > 0.0 {
                 let gap = day.seller_gaps.get(&(seller, good)).copied();
+                let cap = if gap.is_some() { deal::fail_step(gap, config) } else { config.step_max };
                 let taper = match break_even {
                     Some(cost) if !producer.fire_sale => deal::ask_taper(*abs, cost, config.taper_span, config.taper_floor),
                     _ => 1.0,
                 };
-                *abs = step_abs(*abs, false, deal::fail_step(gap, config) * taper);
+                -push.min(cap) * taper
+            } else if sold && !refused {
+                let anchor = aim.unwrap_or(price);
+                let pull = deal::fill_pull(fill, config.fill_balance, config.fill_pull_max);
+                if anchor > *abs && pull > 0.0 {
+                    pull.min(anchor / *abs - 1.0).max(if sold_out { config.step } else { 0.0 })
+                } else if sold_out {
+                    config.step
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            // The producer term: an ask under break-even that sold some climbs
+            // toward the aim. A fire sale does not climb.
+            let bounce = match (aim, break_even) {
+                (Some(aim), Some(cost)) if sold && *abs < cost && !producer.fire_sale => {
+                    deal::pressure_step(*abs, aim, config.producer_pull, config)
+                }
+                _ => 0.0,
+            };
+            let total = deal::combine_steps(outcome, bounce, config.step_max);
+            if total != 0.0 {
+                *abs = step_abs(*abs, total > 0.0, total.abs());
             }
         }
         for (&(buyer, good), outcome) in &day.outcomes {
+            let price = self.price(good);
             let producer = producers.entry(buyer).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, buyer));
             let Some(producer) = producer.as_ref() else {
                 continue;
@@ -1005,39 +1042,60 @@ impl Market {
                 continue;
             };
             let ceiling = input_ceiling(producer, good, book, self, factuals);
+            // A day the buyer sought units folds its fill into the recent fill.
+            let fill = if outcome.wanted > 1e-12 {
+                let fill = deal::fold_share(book.bid_fill.get(&good).copied(), outcome.got / outcome.wanted, config.fill_rate);
+                book.bid_fill.insert(good, fill);
+                fill
+            } else {
+                book.bid_fill.get(&good).copied().unwrap_or(if outcome.bought { 1.0 } else { 0.0 })
+            };
             let Some(abs) = book.bid_abs.get_mut(&good) else {
                 continue;
             };
-            // An input bid over what the output leaves for it steps down,
-            // whatever the day was.
-            if let Some(ceiling) = ceiling.filter(|&ceiling| *abs > ceiling) {
-                *abs = step_abs(*abs, false, deal::pressure_step(*abs, ceiling, config.producer_pull, config));
-                continue;
-            }
-            if outcome.raises() {
+            // The outcome term: a failed take under the balance raises the bid
+            // by the fill push, capped by the gap when it was refused, tapered
+            // under the ceiling. A full fill pulls a bid over the market price
+            // back down toward it. A far overbid lowers it.
+            let push = deal::fill_push(fill, config.fill_balance, config.step_max);
+            let outcome_step = if outcome.raises() {
+                let cap = if outcome.finds_no_seller() { config.step_max } else { deal::fail_step(outcome.gap, config) };
                 let taper = ceiling.map_or(1.0, |ceiling| deal::bid_taper(*abs, ceiling, config.taper_span));
-                *abs = step_abs(*abs, true, deal::raise_step(outcome, config) * taper);
-            } else if outcome.overbid {
-                *abs = step_abs(*abs, false, config.overbid_step);
-            } else if ceiling.is_some() && outcome.bought {
-                // A producer that bought all it wanted probes its input bid down.
-                *abs = step_abs(*abs, false, config.probe_step);
+                push.max(config.step).min(cap) * taper
+            } else {
+                let pull = deal::fill_pull(fill, config.fill_balance, config.fill_pull_max);
+                let pull = if price > 0.0 && *abs > price { pull.min(1.0 - price / *abs) } else { 0.0 };
+                -pull - if outcome.overbid { config.overbid_step } else { 0.0 }
+            };
+            // The producer term: an input bid over its ceiling steps down
+            // toward it, whatever the day was. A producer that bought all it
+            // wanted probes its input bid down.
+            let producer_step = match ceiling {
+                Some(ceiling) if *abs > ceiling => -deal::pressure_step(*abs, ceiling, config.producer_pull, config),
+                Some(_) if outcome.bought && !outcome.raises() => -config.probe_step,
+                _ => 0.0,
+            };
+            let total = deal::combine_steps(outcome_step, producer_step, config.step_max);
+            if total != 0.0 {
+                *abs = step_abs(*abs, total > 0.0, total.abs());
             }
         }
-        // Every differential falls back toward 0 by the reversion rate, and
-        // none is left past the band. At 0, the default, nothing falls back
-        // and the band stays soft.
-        if config.reversion_rate > 0.0 {
-            let revert = |book: &mut deal::DealBook| {
-                for diff in book.bid.values_mut().chain(book.ask.values_mut()) {
-                    *diff = deal::revert(*diff, config.reversion_rate, config.band);
+        // Last, every bid and ask, traded today or not, is pulled toward its
+        // market price by its distance, see [§deal::market_pull§].
+        if config.quote_pull_strength > 0.0 {
+            let pull = |book: &mut deal::DealBook| {
+                for (good, abs) in book.bid_abs.iter_mut().chain(book.ask_abs.iter_mut()) {
+                    if factuals.is_auctioned(*good) || self.principal() == Some(*good) {
+                        continue;
+                    }
+                    *abs = deal::market_pull(*abs, self.price(*good), config.quote_pull_strength, config.quote_pull_scale).max(1e-9);
                 }
             };
             for pop in pops.iter_mut() {
-                revert(&mut pop.deal);
+                pull(&mut pop.deal);
             }
             for firm in firms.iter_mut() {
-                revert(&mut firm.deal);
+                pull(&mut firm.deal);
             }
         }
     }

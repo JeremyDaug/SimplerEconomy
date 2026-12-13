@@ -38,6 +38,12 @@ pub struct DealBook {
     /// Absolute ask price last posted, by good. Stepped on outcomes and
     /// seeded from the market price on first use.
     pub ask_abs: HashMap<usize, f64>,
+    /// Recent share of what this agent sought of each good that it bought,
+    /// by good, see [`fold_share`].
+    pub bid_fill: HashMap<usize, f64>,
+    /// Recent share of what this agent offered of each good that it sold,
+    /// by good, see [`fold_share`].
+    pub ask_fill: HashMap<usize, f64>,
     /// Recent price this agent paid in its deals, by good, see
     /// [`fold_price`]. A good it has not bought has no entry.
     pub paid_price: HashMap<usize, f64>,
@@ -123,6 +129,11 @@ pub struct BuyerOutcome {
     /// The smallest gap, as a share of the market price, to a seller that
     /// turned the buyer down on price today.
     pub gap: Option<f64>,
+    /// Units the buyer's takes sought today, counted on takes whose purse
+    /// could pay its bid or that bought some.
+    pub wanted: f64,
+    /// Units those takes bought.
+    pub got: f64,
 }
 
 impl BuyerOutcome {
@@ -309,6 +320,8 @@ impl DealDay {
             row.no_seller |= outcome.no_seller;
             row.bought |= outcome.bought;
             row.overbid |= outcome.overbid;
+            row.wanted += outcome.wanted;
+            row.got += outcome.got;
             if let Some(gap) = outcome.gap {
                 row.gap = smaller(row.gap, gap);
             }
@@ -472,18 +485,88 @@ pub fn fail_step(gap: Option<f64>, config: &DealConfig) -> f64 {
     }
 }
 
-/// # Raise Step
+/// # Fold Share
 ///
-/// The size of the raise a buyer's bid takes, as a share of the market price.
+/// Moves a recent fill share toward a day's.
 ///
-/// A buyer that found no seller all day has no gap to size the raise by, so it raises `deal.step_max`. Otherwise it is
-/// [`fail_step`] of its smallest gap. Returns that raise.
-pub fn raise_step(outcome: &BuyerOutcome, config: &DealConfig) -> f64 {
-    if outcome.finds_no_seller() {
-        config.step_max
-    } else {
-        fail_step(outcome.gap, config)
+/// `held` is the recent share, `None` before the first day, and `today` the
+/// day's share, held within 0 to 1. The first day sets it; after that it
+/// moves `rate` of the way to the day's share. A trader whose lots are whole
+/// units fills all or nothing on a day, so the recent share is how often it
+/// fills, not one day's luck. Returns the new share.
+pub fn fold_share(held: Option<f64>, today: f64, rate: f64) -> f64 {
+    let today = if today.is_finite() { today.clamp(0.0, 1.0) } else { 0.0 };
+    match held {
+        Some(held) => held + rate * (today - held),
+        None => today,
     }
+}
+
+/// # Fill Push
+///
+/// How far a quote pushes out, toward a trade, on a short fill.
+///
+/// `fill` is the recent share of what was wanted or offered that filled,
+/// `balance` is `deal.fill_balance` and `most` is `deal.step_max`. Under the
+/// balance the push rises in a line from 0 at the balance to `most` at a fill
+/// of 0. At or over it there is no push. Returns that share of the price.
+pub fn fill_push(fill: f64, balance: f64, most: f64) -> f64 {
+    if !(balance > 0.0) || fill >= balance {
+        return 0.0;
+    }
+    most * ((balance - fill.max(0.0)) / balance)
+}
+
+/// # Fill Pull
+///
+/// How far a quote pulls back in on a full fill.
+///
+/// `fill` is the recent fill share, `balance` is `deal.fill_balance` and
+/// `most` is `deal.fill_pull_max`. Over the balance the pull rises in a line
+/// from 0 at the balance to `most` at a fill of 1. At or under it there is
+/// no pull. Returns that share of the price.
+pub fn fill_pull(fill: f64, balance: f64, most: f64) -> f64 {
+    if fill <= balance || balance >= 1.0 {
+        return 0.0;
+    }
+    most * ((fill.min(1.0) - balance) / (1.0 - balance))
+}
+
+/// # Combine Steps
+///
+/// Sums a quote's outcome term and producer term into the day's move.
+///
+/// Both are shares of the quote, positive to raise it. Their sum is held
+/// within `most`, `deal.step_max`, either way, so the producer pressure can
+/// outweigh or cancel the day's outcome but the two never move a quote more
+/// than the largest single step. Returns that share.
+pub fn combine_steps(outcome: f64, producer: f64, most: f64) -> f64 {
+    (outcome + producer).clamp(-most, most)
+}
+
+/// # Market Pull
+///
+/// Pulls a quote toward the market price by a share that grows with its
+/// distance from it.
+///
+/// The distance is `d = ln(quote / market)` and `x = d / scale`. The quote
+/// moves `strength * x² / (1 + x²)` of the way to the market price in log
+/// terms, so a quote near the market barely moves and one far out moves up
+/// to `strength` of its distance. `strength` is at most 1, so the quote never
+/// crosses the market price. With the defaults a quote at twice the market
+/// price moves a quarter of its log distance, and one at 1.1 times about a
+/// hundredth. A steady push of `deal.step_max` a day still holds a quote
+/// about 1.6 times off the market price, so selling under cost and bidding
+/// over the market stay possible. A quote or market price that is not a
+/// positive finite number is left as it is. Returns the new quote.
+pub fn market_pull(quote: f64, market: f64, strength: f64, scale: f64) -> f64 {
+    if !(quote.is_finite() && quote > 0.0 && market.is_finite() && market > 0.0 && scale > 0.0) {
+        return quote;
+    }
+    let d = (quote / market).ln();
+    let x = d / scale;
+    let share = strength.clamp(0.0, 1.0) * x * x / (1.0 + x * x);
+    market * (d * (1.0 - share)).exp()
 }
 
 /// # Sold Out
@@ -496,14 +579,6 @@ pub fn raise_step(outcome: &BuyerOutcome, config: &DealConfig) -> f64 {
 /// check.
 pub fn sold_out(posted: f64, remaining: f64, step: f64) -> bool {
     posted - remaining > 1e-9 && remaining + 1e-9 < step
-}
-
-/// # Revert
-///
-/// Pulls differential `diff` a `rate` share of the way back to 0, then holds it
-/// within `band` of 0. Returns the new differential.
-pub fn revert(diff: f64, rate: f64, band: f64) -> f64 {
-    (diff * (1.0 - rate)).clamp(-band, band)
 }
 
 /// # Pull
@@ -721,58 +796,66 @@ mod deal_should {
     }
 
     #[test]
-    fn raise_a_bid_that_found_no_seller_by_the_most() {
-        let config = DealConfig::default();
+    fn raise_only_a_bid_that_was_priced_out_or_found_no_seller_all_day() {
         let refused = BuyerOutcome { raise: true, gap: Some(0.02), ..Default::default() };
-        near(raise_step(&refused, &config), 0.03);
         let none = BuyerOutcome { raise: true, no_seller: true, ..Default::default() };
-        near(raise_step(&none, &config), 0.075);
-        // Both on one day: the most.
-        let both = BuyerOutcome { raise: true, no_seller: true, gap: Some(0.01), ..Default::default() };
-        near(raise_step(&both, &config), 0.075);
         // A buyer that bought some found a seller, so it does not raise.
         let ran_out = BuyerOutcome { no_seller: true, bought: true, ..Default::default() };
         assert!(!ran_out.raises());
         assert!(!ran_out.finds_no_seller());
         assert!(none.raises() && refused.raises());
-        // Priced out with no gap, a purse miss at a covering bid, is a step.
-        let purse = BuyerOutcome { raise: true, ..Default::default() };
-        near(raise_step(&purse, &config), 0.01);
     }
 
     #[test]
-    fn a_raise_stays_without_a_fall_back() {
-        let config = DealConfig::default();
-        assert_eq!(config.reversion_rate, 0.0);
-        let mut diff = 0.0;
-        for _ in 0..4 {
-            diff = revert(step_by(diff, true, config.step_max, &config), config.reversion_rate, config.band);
-        }
-        // Four most raises hold: nothing takes any of it back.
-        near(diff, 0.30);
+    fn pull_a_quote_weakly_near_the_market_and_strongly_far_out_never_past_it() {
+        let (strength, scale) = (0.5, std::f64::consts::LN_2);
+        // Near the market the move is a tiny share of the gap.
+        let near_move = (1.1 - market_pull(1.1, 1.0, strength, scale)) / 0.1;
+        assert!(near_move > 0.0 && near_move < 0.02, "{near_move}");
+        // At twice the market it moves a quarter of its log distance.
+        near(market_pull(2.0, 1.0, strength, scale), 2f64.powf(0.75));
+        // Far out it moves close to half of its log distance, and never past
+        // the market price, from above or below.
+        let far = market_pull(100.0, 1.0, strength, scale);
+        assert!(far > 1.0 && far < 100f64.powf(0.55), "{far}");
+        let low = market_pull(0.01, 1.0, strength, scale);
+        assert!(low < 1.0 && low > 0.01f64.powf(0.55), "{low}");
+        // Even the full strength stops at the market price.
+        assert!(market_pull(50.0, 1.0, 1.0, scale) >= 1.0);
+        assert!(market_pull(0.02, 1.0, 1.0, scale) <= 1.0);
+        // A share far out is larger than one near.
+        let share = |q: f64| (q.ln() - market_pull(q, 1.0, strength, scale).ln()) / q.ln();
+        assert!(share(10.0) > share(2.0) && share(2.0) > share(1.1));
+        // Nothing to pull against leaves the quote.
+        near(market_pull(2.0, 0.0, strength, scale), 2.0);
+        near(market_pull(1.0, 1.0, strength, scale), 1.0);
     }
 
     #[test]
-    fn revert_toward_zero_and_hold_within_the_band() {
-        near(revert(0.10, 0.02, 0.5), 0.098);
-        near(revert(-0.10, 0.02, 0.5), -0.098);
-        near(revert(0.0, 0.02, 0.5), 0.0);
-        // A differential past the band is held at its edge.
-        near(revert(0.9, 0.02, 0.5), 0.5);
-        near(revert(-3.0, 0.02, 0.5), -0.5);
-        near(revert(0.5, 0.02, 0.5), 0.49);
-        // A rate of 0 only clamps.
-        near(revert(0.3, 0.0, 0.5), 0.3);
-        near(revert(0.7, 0.0, 0.5), 0.5);
-        // Under steady one-way pressure of a step a day and a 2% fall-back it
-        // settles near the band: the step in equals the share out.
-        let mut config = DealConfig::default();
-        config.reversion_rate = 0.02;
-        let mut diff = 0.0;
-        for _ in 0..2000 {
-            diff = revert(step_diff(diff, true, &config), config.reversion_rate, config.band);
+    fn push_out_under_the_fill_balance_and_pull_in_over_it() {
+        // At 0 fill the most; at the balance nothing; between, in a line.
+        near(fill_push(0.0, 0.85, 0.075), 0.075);
+        near(fill_push(0.425, 0.85, 0.075), 0.0375);
+        near(fill_push(0.85, 0.85, 0.075), 0.0);
+        near(fill_push(1.0, 0.85, 0.075), 0.0);
+        near(fill_pull(0.85, 0.85, 0.075), 0.0);
+        near(fill_pull(0.925, 0.85, 0.075), 0.0375);
+        near(fill_pull(1.0, 0.85, 0.075), 0.075);
+        near(fill_pull(0.5, 0.85, 0.075), 0.0);
+    }
+
+    #[test]
+    fn smooth_an_all_or_nothing_fill_into_how_often_it_fills() {
+        near(fold_share(None, 1.0, 0.3), 1.0);
+        near(fold_share(Some(1.0), 0.0, 0.3), 0.7);
+        near(fold_share(Some(0.5), 3.0, 0.3), 0.65);
+        // A whole-lot seller that fills one day in three settles near a third.
+        let mut held = None;
+        for day in 0..300 {
+            held = Some(fold_share(held, if day % 3 == 0 { 1.0 } else { 0.0 }, 0.3));
         }
-        assert!(diff > 0.45 && diff <= config.band, "{diff}");
+        let held = held.unwrap();
+        assert!(held > 0.15 && held < 0.6, "{held}");
     }
 
     #[test]
@@ -837,7 +920,7 @@ mod deal_should {
         assert_eq!(day.misses, vec![1, 0, 0]);
         assert_eq!(
             day.outcomes[&(Actor::Pop(1), 1)],
-            BuyerOutcome { raise: true, no_seller: true, overbid: true, bought: false, gap: None }
+            BuyerOutcome { raise: true, no_seller: true, overbid: true, bought: false, gap: None, wanted: 0.0, got: 0.0 }
         );
         assert_eq!(day.buyable.len(), 2);
     }
