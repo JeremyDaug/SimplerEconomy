@@ -1392,10 +1392,6 @@ pub const DEAL_STEP: f64 = 0.01;
 /// a bid or ask can outrun the market price it hangs on.
 pub const DEAL_STEP_MAX: f64 = 0.075;
 
-/// Default for `deal.reversion_rate`: the share of every differential that
-/// falls back toward 0 each day. 0, so a raise stays until a reason lowers it.
-pub const DEAL_REVERSION_RATE: f64 = 0.0;
-
 /// Default for `deal.overbid_margin`: how far under its bid, as a share of
 /// the market price, the ask of a meeting a buyer struck must be for the
 /// buyer to count it overbid.
@@ -1464,6 +1460,30 @@ pub const DEAL_PROBE_STEP: f64 = 0.01;
 /// `deal.step_max`.
 pub const DEAL_PRODUCER_PULL: f64 = 0.25;
 
+/// Default for `deal.fill_balance`: the recent fill share where a quote
+/// neither pushes out nor pulls in. Under 85% filled it pushes toward a
+/// trade; over it, it pulls back.
+pub const DEAL_FILL_BALANCE: f64 = 0.85;
+
+/// Default for `deal.fill_rate`: the weight a day's fill takes in the recent
+/// fill share. 0.3 counts about the last three to five days, so a trader of
+/// whole lots that fills now and then reads as part filled.
+pub const DEAL_FILL_RATE: f64 = 0.3;
+
+/// Default for `deal.fill_pull_max`: the most a fully filled quote pulls back
+/// toward the market price or its producer aim in a day. It equals
+/// [`DEAL_STEP_MAX`].
+pub const DEAL_FILL_PULL_MAX: f64 = 0.075;
+
+/// Default for `deal.quote_pull_strength`: the most of its log distance a
+/// quote far from the market price moves back toward it in a day.
+pub const DEAL_QUOTE_PULL_STRENGTH: f64 = 0.5;
+
+/// Default for `deal.quote_pull_scale`: the log distance at which the quote
+/// pull reaches half its strength, `ln 2`, a quote twice or half the market
+/// price.
+pub const DEAL_QUOTE_PULL_SCALE: f64 = std::f64::consts::LN_2;
+
 /// Deal acceptance: each agent's own bid and ask, and how they meet.
 ///
 /// With `enabled` off every trade is at the market price, see
@@ -1527,13 +1547,6 @@ pub struct DealConfig {
     /// sold-out seller and a buyer with no purse move one `step`. The default
     /// is [`DEAL_STEP_MAX`].
     pub step_max: f64,
-    /// Share of every bid and ask differential that falls back toward 0 each
-    /// day, whatever happened to it. Must be from 0 to 1.
-    ///
-    /// It runs after the day's steps, and the differential is then held
-    /// within `band` of 0. 0, the default, turns the fallback off, and `band`
-    /// still caps every differential. The default is [`DEAL_REVERSION_RATE`].
-    pub reversion_rate: f64,
     /// How far under its bid, as a share of the market price, the ask of a
     /// meeting a buyer struck must be for the buyer to lower its bid. Must
     /// be `>= 0`.
@@ -1604,6 +1617,26 @@ pub struct DealConfig {
     /// a quote, see [`crate::game::deal::pressure_step`]. Must be `>= 0`. The
     /// default is [`DEAL_PRODUCER_PULL`].
     pub producer_pull: f64,
+    /// Recent fill share where a quote neither pushes out nor pulls in, see
+    /// [`crate::game::deal::fill_push`]. Must be above 0 and under 1. The
+    /// default is [`DEAL_FILL_BALANCE`].
+    pub fill_balance: f64,
+    /// Weight a day's fill takes in the recent fill share, see
+    /// [`crate::game::deal::fold_share`]. Must be above 0 and at most 1. The
+    /// default is [`DEAL_FILL_RATE`].
+    pub fill_rate: f64,
+    /// Most a fully filled quote pulls back in a day, see
+    /// [`crate::game::deal::fill_pull`]. Must be `>= 0`. The default is
+    /// [`DEAL_FILL_PULL_MAX`].
+    pub fill_pull_max: f64,
+    /// Most of its log distance a quote far from the market price moves
+    /// back in a day, see [`crate::game::deal::market_pull`]. Must be from 0
+    /// to 1. 0 turns the pull off. The default is
+    /// [`DEAL_QUOTE_PULL_STRENGTH`].
+    pub quote_pull_strength: f64,
+    /// Log distance at which the quote pull reaches half its strength. Must
+    /// be above 0. The default is [`DEAL_QUOTE_PULL_SCALE`].
+    pub quote_pull_scale: f64,
 }
 
 impl Default for DealConfig {
@@ -1622,7 +1655,6 @@ impl Default for DealConfig {
             pick_price_floor: DEAL_PICK_PRICE_FLOOR,
             step: DEAL_STEP,
             step_max: DEAL_STEP_MAX,
-            reversion_rate: DEAL_REVERSION_RATE,
             overbid_margin: DEAL_OVERBID_MARGIN,
             overbid_step: DEAL_OVERBID_STEP,
             recenter_rate: DEAL_RECENTER_RATE,
@@ -1637,6 +1669,11 @@ impl Default for DealConfig {
             margin_window_days: DEAL_MARGIN_WINDOW_DAYS,
             probe_step: DEAL_PROBE_STEP,
             producer_pull: DEAL_PRODUCER_PULL,
+            fill_balance: DEAL_FILL_BALANCE,
+            fill_rate: DEAL_FILL_RATE,
+            fill_pull_max: DEAL_FILL_PULL_MAX,
+            quote_pull_strength: DEAL_QUOTE_PULL_STRENGTH,
+            quote_pull_scale: DEAL_QUOTE_PULL_SCALE,
         }
     }
 }
@@ -1649,13 +1686,16 @@ impl DealConfig {
     /// `overbid_margin`, `overbid_step`, `pull_rate` or
     /// `pull_cap` is not finite or is below 0, when `pick_price_floor` is
     /// not above 0 or is over 1, when `step_max` is not finite or is under
-    /// `step`, when `reversion_rate` or `recenter_rate` is not from 0 to 1,
+    /// `step`, when `recenter_rate` is not from 0 to 1,
     /// when `band` is not above 0, or when `bid_start_max` or
     /// `ask_start_max` is over `band`. The producer keys fail when
     /// `quote_margin`, `probe_step` or `producer_pull` is below 0, when
     /// `taper_span` is not above 0, when `realized_rate`, `taper_floor` or
     /// `min_wear` is not above 0 or is over 1, or when `margin_window_days`
-    /// is 0.
+    /// is 0. The pull and fill keys fail when `fill_balance` is not above 0
+    /// and under 1, when `fill_rate` is not above 0 or is over 1, when
+    /// `fill_pull_max` is below 0, when `quote_pull_strength` is not from 0
+    /// to 1, or when `quote_pull_scale` is not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);
@@ -1668,7 +1708,6 @@ impl DealConfig {
         }
         at_least(problems, "deal.step", self.step, 0.0);
         at_least(problems, "deal.step_max", self.step_max, self.step.max(0.0));
-        unit_share(problems, "deal.reversion_rate", self.reversion_rate);
         at_least(problems, "deal.overbid_margin", self.overbid_margin, 0.0);
         at_least(problems, "deal.overbid_step", self.overbid_step, 0.0);
         unit_share(problems, "deal.recenter_rate", self.recenter_rate);
@@ -1695,6 +1734,17 @@ impl DealConfig {
         }
         at_least(problems, "deal.probe_step", self.probe_step, 0.0);
         at_least(problems, "deal.producer_pull", self.producer_pull, 0.0);
+        above(problems, "deal.fill_balance", self.fill_balance, 0.0);
+        if self.fill_balance.is_finite() && self.fill_balance >= 1.0 {
+            problems.push(format!("deal.fill_balance must be < 1, got {}", self.fill_balance));
+        }
+        above(problems, "deal.fill_rate", self.fill_rate, 0.0);
+        if self.fill_rate.is_finite() && self.fill_rate > 1.0 {
+            problems.push(format!("deal.fill_rate must be <= 1, got {}", self.fill_rate));
+        }
+        at_least(problems, "deal.fill_pull_max", self.fill_pull_max, 0.0);
+        unit_share(problems, "deal.quote_pull_strength", self.quote_pull_strength);
+        above(problems, "deal.quote_pull_scale", self.quote_pull_scale, 0.0);
     }
 }
 
@@ -2745,7 +2795,6 @@ mod config_should {
         cfg.deal.bid_start_max = 0.9;
         cfg.deal.recenter_rate = 1.5;
         cfg.market.core_weight = -1.0;
-        cfg.deal.reversion_rate = 1.5;
         cfg.deal.step_max = -0.1;
         cfg.deal.overbid_margin = -0.05;
         cfg.deal.overbid_step = f64::NAN;
@@ -2758,7 +2807,6 @@ mod config_should {
             "deal.bid_start_max",
             "deal.recenter_rate",
             "market.core_weight",
-            "deal.reversion_rate",
             "deal.step_max",
             "deal.overbid_margin",
             "deal.overbid_step",
@@ -2781,15 +2829,13 @@ mod config_should {
         assert!(cfg.deal.enabled);
         assert_eq!(cfg.deal.step, 0.02);
         assert_eq!(cfg.deal.pull_rate, DEAL_PULL_RATE);
-        // Nothing drifts back by default, and a failed meeting moves a bid more than a step.
-        assert_eq!(DEAL_REVERSION_RATE, 0.0);
+        // A failed meeting moves a bid more than a step.
         assert!(DEAL_STEP_MAX > DEAL_STEP);
         assert_eq!(DEAL_OVERBID_STEP, DEAL_STEP);
         let cfg = GameConfig::load_from_toml(
-            "[deal]\nreversion_rate = 0.05\nstep_max = 0.1\noverbid_margin = 0.08\noverbid_step = 0.02\n",
+            "[deal]\nstep_max = 0.1\noverbid_margin = 0.08\noverbid_step = 0.02\n",
         )
         .unwrap();
-        assert_eq!(cfg.deal.reversion_rate, 0.05);
         assert_eq!(cfg.deal.step_max, 0.1);
         assert_eq!(cfg.deal.overbid_margin, 0.08);
         assert_eq!(cfg.deal.overbid_step, 0.02);
@@ -2835,6 +2881,29 @@ mod config_should {
         for key in ["deal.min_wear", "deal.taper_floor", "deal.margin_window_days", "deal.producer_pull"] {
             assert!(msg.contains(key), "{msg}");
         }
+    }
+
+    #[test]
+    fn load_and_check_the_quote_pull_and_fill_keys() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.deal.fill_balance, DEAL_FILL_BALANCE);
+        assert_eq!(cfg.deal.fill_pull_max, DEAL_STEP_MAX);
+        let cfg = GameConfig::load_from_toml("[deal]\nfill_balance = 0.8\nquote_pull_strength = 0.25\n").unwrap();
+        assert_eq!(cfg.deal.fill_balance, 0.8);
+        assert_eq!(cfg.deal.quote_pull_strength, 0.25);
+        let mut cfg = GameConfig::default();
+        cfg.deal.fill_balance = 1.0;
+        cfg.deal.fill_rate = 0.0;
+        cfg.deal.quote_pull_strength = 1.5;
+        cfg.deal.quote_pull_scale = 0.0;
+        cfg.deal.fill_pull_max = -0.1;
+        let msg = message(cfg);
+        for key in ["deal.fill_balance", "deal.fill_rate", "deal.quote_pull_strength", "deal.quote_pull_scale", "deal.fill_pull_max"] {
+            assert!(msg.contains(key), "{msg}");
+        }
+        let mut cfg = GameConfig::default();
+        cfg.deal.quote_pull_strength = 0.0;
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

@@ -5541,8 +5541,9 @@ fn pick_deal(
 /// pay the bid, a stand-in bid and a raise. A take that found no seller at
 /// all records a stand-in bid when the purse can pay it, and notes that no
 /// seller was found, which raises the bid by the most if the buyer bought
-/// nothing all day, see [`crate::game::deal::raise_step`]. Any take that
-/// bought units notes it.
+/// nothing all day. Any take that bought units notes it. A take whose purse
+/// could pay its bid, or that bought units, adds `want` and the units it
+/// bought to the buyer's fill for the day.
 #[allow(clippy::too_many_arguments)]
 fn settle_terms(
     ctx: &mut ShopCtx<'_>, stock: &dyn Stock, actor: Actor, good: usize, want: f64, take: &Take, terms: &Terms,
@@ -5585,6 +5586,11 @@ fn settle_terms(
     }
     if take.units > 1e-9 {
         deal.outcomes.entry((actor, good)).or_default().bought = true;
+    }
+    if affordable || take.units > 1e-9 {
+        let row = deal.outcomes.entry((actor, good)).or_default();
+        row.wanted += want.max(0.0);
+        row.got += take.units.max(0.0);
     }
 }
 

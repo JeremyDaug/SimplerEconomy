@@ -122,14 +122,12 @@ enabled = true
 # A failed meeting moves a bid up and an ask down by min(step_max, gap + step).
 # A buyer that found no seller all day raises by step_max.
 # step_max = 0.075
-# Share of every differential that falls back toward 0 a day. 0 turns it off.
-# reversion_rate = 0.0
 # A buyer that struck an ask more than overbid_margin under its bid lowers
 # its bid by overbid_step.
 # overbid_margin = 0.05
 # overbid_step = 0.01
 # Hard cap on every bid and ask differential: held within -band to +band
-# after every move, the daily reversion and the daily recentering.
+# after every move and the daily recentering.
 # band = 0.50
 # Share of each day's average trade premium (trade price over the morning
 # price, less 1, value-weighted) moved into the core price, with every
@@ -154,3 +152,15 @@ enabled = true
 # margin_window_days = 10
 # probe_step = 0.01
 # producer_pull = 0.25
+# Soft bands: each day every bid and ask moves toward the market price by
+# quote_pull_strength * x^2 / (1 + x^2) of its log distance, x being that
+# distance over quote_pull_scale (ln 2). Near the market it barely moves; far
+# out it moves up to quote_pull_strength. 0 turns it off.
+# quote_pull_strength = 0.5
+# quote_pull_scale = 0.693
+# Fill-scaled steps: a quote's recent fill share (weight fill_rate a day)
+# under fill_balance pushes it toward a trade, up to step_max at no fill;
+# over it the quote pulls back in, up to fill_pull_max at a full fill.
+# fill_balance = 0.85
+# fill_rate = 0.3
+# fill_pull_max = 0.075
