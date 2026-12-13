@@ -393,7 +393,8 @@ impl Market {
         let margin_days = factuals.config.firm.owner_wage_margin_days as usize;
         let profit_share = factuals.config.firm.owner_profit_share;
         let buffer_days = factuals.config.firm.dividend_buffer_days;
-        let excess_share = factuals.config.firm.excess_daily_share;
+        let profit_multiple = factuals.config.firm.excess_profit_multiple;
+        let drain_share = factuals.config.firm.excess_drain_share;
         let floor_days = factuals.config.firm.reserve_floor_days;
         let cost_days = factuals.config.firm.dividend_cost_days as usize;
         let min_line = factuals.config.firm.found_target;
@@ -514,7 +515,8 @@ impl Market {
             // coin the firm set aside for its goal, see
             // [`crate::game::firm::Firm::fund_goal`].
             let kept = firms[firm_at].line_fund + firms[firm_at].plan.fund;
-            let excess = excess_payout(purse, held + reserve + kept, excess_share);
+            let margin = firms[firm_at].average_margin();
+            let excess = excess_payout(purse, held + reserve + kept, margin, profit_multiple, drain_share);
             if excess <= 0.0 {
                 continue;
             }
@@ -2321,12 +2323,20 @@ pub(crate) fn buffer_reserve(want: f64, cap: f64, floor: f64) -> f64 {
 /// The excess dividend a firm pays its owners today.
 ///
 /// `purse` is its tender, `kept` the coin it keeps back, its held starting
-/// capital, buffer and kept funds, and `share` is
-/// `firm.excess_daily_share`. The excess is the purse over what is kept, at
-/// least 0, and today pays that share of it, so a steady excess drains by
-/// the same share each day. Returns that payout.
-pub(crate) fn excess_payout(purse: f64, kept: f64, share: f64) -> f64 {
-    (purse - kept).max(0.0) * share.clamp(0.0, 1.0)
+/// capital, buffer and kept funds. `margin` is its recent realized margin a
+/// day, sales less inputs, rot and wear, see
+/// [`crate::game::firm::Firm::average_margin`], and `None` when it keeps
+/// none. `multiple` is `firm.excess_profit_multiple` and `drain` is
+/// `firm.excess_drain_share`.
+///
+/// The excess is the purse over what is kept, at least 0. Today pays
+/// `multiple` times the margin, a margin of 0 or less or none paying
+/// nothing this way, but never less than `drain` of the excess, so a hoard
+/// still drains, and never more than the excess. Returns that payout.
+pub(crate) fn excess_payout(purse: f64, kept: f64, margin: Option<f64>, multiple: f64, drain: f64) -> f64 {
+    let excess = (purse - kept).max(0.0);
+    let profit_cap = multiple.max(0.0) * margin.unwrap_or(0.0).max(0.0);
+    excess.min(profit_cap.max(drain.clamp(0.0, 1.0) * excess))
 }
 
 /// # Lag Buffer

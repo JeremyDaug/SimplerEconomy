@@ -333,11 +333,16 @@ pub const OWNER_PROFIT_SHARE: f64 = 0.10;
 /// Days of a firm's running cost, the higher of its recent cost and its planned runs at its own paid prices with its owner wage, it keeps back before paying out its excess coin.
 pub const DIVIDEND_BUFFER_DAYS: f64 = 10.0;
 
-/// Default for `firm.excess_daily_share`: the share of a firm's excess coin,
-/// its purse over the held starting capital, its buffer and its kept funds,
-/// paid to its owners each day. A tenth a day lets the excess leave over
-/// weeks instead of days.
-pub const EXCESS_DAILY_SHARE: f64 = 0.1;
+/// Default for `firm.excess_profit_multiple`: the most a firm pays its owners
+/// out of its excess coin each day, as a multiple of its recent daily
+/// margin. 1 pays at most one day's margin a day.
+pub const EXCESS_PROFIT_MULTIPLE: f64 = 1.0;
+
+/// Default for `firm.excess_drain_share`: the share of a firm's excess coin it
+/// may always pay out in a day, whatever its margin, so a hoard drains even
+/// when the firm makes no profit. A hundredth a day halves it in about 69
+/// days.
+pub const EXCESS_DRAIN_SHARE: f64 = 0.01;
 
 /// Default for `firm.reserve_floor_days`: the days of a firm's realized
 /// running cost its buffer never falls under, whatever the coin cap.
@@ -1897,16 +1902,23 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_INPUT_BUFFER_HOLD_DAYS`].
     pub input_buffer_hold_days: f64,
-    /// Share of its excess coin a firm pays its owners as a dividend each
-    /// day, after the wage and the profit dividend. The excess is the purse
-    /// less the held starting capital, the buffer and the kept funds, so
-    /// each day pays this share of what is left and the excess drains
-    /// geometrically. Must be from 0 to 1. 0 pays no excess. The old key
-    /// name `dividend_excess_share` still loads into it.
+    /// The most of its excess coin a firm pays its owners as a dividend each
+    /// day, after the wage and the profit dividend, as a multiple of its
+    /// recent positive margin a day, see
+    /// [`crate::game::firm::Firm::average_margin`]. The excess is the purse
+    /// less the held starting capital, the buffer and the kept funds. A
+    /// margin of 0 or less pays only [`Self::excess_drain_share`]. Must be
+    /// finite and `>= 0`. 0 pays only the drain share.
     ///
-    /// The default is [`EXCESS_DAILY_SHARE`].
-    #[serde(alias = "dividend_excess_share")]
-    pub excess_daily_share: f64,
+    /// The default is [`EXCESS_PROFIT_MULTIPLE`].
+    pub excess_profit_multiple: f64,
+    /// Share of its excess coin a firm may always pay out in a day, whatever
+    /// its margin, so a hoard drains even with no profit. The day pays the
+    /// larger of this and the profit cap, never more than the excess. Must
+    /// be from 0 to 1.
+    ///
+    /// The default is [`EXCESS_DRAIN_SHARE`].
+    pub excess_drain_share: f64,
     /// Days of input cost and owner wage a firm averages for its running
     /// cost. 0 pays no excess.
     ///
@@ -2246,7 +2258,7 @@ impl Default for FirmConfig {
     /// [`OWNER_PROFIT_SHARE`] is 0.10, [`DIVIDEND_BUFFER_DAYS`] is 10,
     /// [`FIRM_RESERVE_COIN_SHARE`] is 0.5, [`FIRM_INPUT_BUFFER_BASE`] is 0.01,
     /// [`FIRM_INPUT_BUFFER_SHORT`] is 0.5, [`FIRM_INPUT_BUFFER_HOLD_DAYS`] is 20,
-    /// [`EXCESS_DAILY_SHARE`] is 0.1, [`FIRM_RESERVE_FLOOR_DAYS`] is 10, [`DIVIDEND_COST_DAYS`] is 30,
+    /// [`EXCESS_PROFIT_MULTIPLE`] is 1, [`EXCESS_DRAIN_SHARE`] is 0.01, [`FIRM_RESERVE_FLOOR_DAYS`] is 10, [`DIVIDEND_COST_DAYS`] is 30,
     /// [`FIRM_STOCK_OFFER_SHARE`] is 0.10, [`FIRM_STOCK_KEEP_SHARE`] is 0.9, [`FIRM_DEMAND_WINDOW_DAYS`] is
     /// 3, [`FIRM_DEMAND_HEADROOM`] is 0.10, [`FIRM_MIN_LINE_TARGET`] is 0.05,
     /// [`FIRM_FOUND_TARGET`] is 1, [`FIRM_STOCK_BUFFER_DAYS`] is 4, [`FIRM_BATCH_DAYS`] is 4,
@@ -2281,7 +2293,8 @@ impl Default for FirmConfig {
             input_buffer_base: FIRM_INPUT_BUFFER_BASE,
             input_buffer_short: FIRM_INPUT_BUFFER_SHORT,
             input_buffer_hold_days: FIRM_INPUT_BUFFER_HOLD_DAYS,
-            excess_daily_share: EXCESS_DAILY_SHARE,
+            excess_profit_multiple: EXCESS_PROFIT_MULTIPLE,
+            excess_drain_share: EXCESS_DRAIN_SHARE,
             dividend_cost_days: DIVIDEND_COST_DAYS,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
             stock_keep_share: FIRM_STOCK_KEEP_SHARE,
@@ -2339,10 +2352,10 @@ impl FirmConfig {
     /// # Validate
     ///
     /// Appends a problem when `owner_wage_basic_days` or
-    /// `dividend_buffer_days`, `reserve_floor_days`, `input_buffer_base`,
+    /// `dividend_buffer_days`, `reserve_floor_days`, `excess_profit_multiple`, `input_buffer_base`,
     /// `input_buffer_short` or
     /// `input_buffer_hold_days` is not finite or is below 0, when
-    /// `owner_profit_share`, `excess_daily_share`, `reserve_coin_share` or `stock_offer_share`
+    /// `owner_profit_share`, `excess_drain_share`, `reserve_coin_share` or `stock_offer_share`
     /// or `growth_sell_share` is outside 0 to 1, when `stock_keep_share`
     /// is not above 0 or is above 1,
     /// when `demand_window_days`, `unsold_stock_days` or
@@ -2380,7 +2393,8 @@ impl FirmConfig {
         at_least(problems, "firm.input_buffer_base", self.input_buffer_base, 0.0);
         at_least(problems, "firm.input_buffer_short", self.input_buffer_short, 0.0);
         at_least(problems, "firm.input_buffer_hold_days", self.input_buffer_hold_days, 0.0);
-        unit_share(problems, "firm.excess_daily_share", self.excess_daily_share);
+        at_least(problems, "firm.excess_profit_multiple", self.excess_profit_multiple, 0.0);
+        unit_share(problems, "firm.excess_drain_share", self.excess_drain_share);
         unit_share(problems, "firm.stock_offer_share", self.stock_offer_share);
         unit_share(problems, "firm.stock_keep_share", self.stock_keep_share);
         above(problems, "firm.stock_keep_share", self.stock_keep_share, 0.0);
@@ -2692,9 +2706,9 @@ mod config_should {
         assert!(msg.contains("firm.dividend_buffer_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
-        cfg.firm.excess_daily_share = 1.5;
+        cfg.firm.excess_drain_share = 1.5;
         let msg = message(cfg);
-        assert!(msg.contains("firm.excess_daily_share"), "{msg}");
+        assert!(msg.contains("firm.excess_drain_share"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.firm.owner_profit_share = 1.5;
@@ -3027,19 +3041,22 @@ mod config_should {
     #[test]
     fn load_and_check_the_excess_payout_and_reserve_floor_keys() {
         let cfg = GameConfig::default();
-        assert_eq!(cfg.firm.excess_daily_share, EXCESS_DAILY_SHARE);
+        assert_eq!(cfg.firm.excess_profit_multiple, EXCESS_PROFIT_MULTIPLE);
+        assert_eq!(cfg.firm.excess_drain_share, EXCESS_DRAIN_SHARE);
         assert_eq!(cfg.firm.reserve_floor_days, FIRM_RESERVE_FLOOR_DAYS);
-        let cfg = GameConfig::load_from_toml("[firm]\nexcess_daily_share = 0.2\nreserve_floor_days = 4.0\n").unwrap();
-        assert_eq!(cfg.firm.excess_daily_share, 0.2);
+        let cfg = GameConfig::load_from_toml(
+            "[firm]\nexcess_profit_multiple = 2.0\nexcess_drain_share = 0.2\nreserve_floor_days = 4.0\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.firm.excess_profit_multiple, 2.0);
+        assert_eq!(cfg.firm.excess_drain_share, 0.2);
         assert_eq!(cfg.firm.reserve_floor_days, 4.0);
-        // The old key name still loads into the daily share.
-        let cfg = GameConfig::load_from_toml("[firm]\ndividend_excess_share = 0.3\n").unwrap();
-        assert_eq!(cfg.firm.excess_daily_share, 0.3);
         let mut cfg = GameConfig::default();
-        cfg.firm.excess_daily_share = -0.1;
+        cfg.firm.excess_profit_multiple = -1.0;
+        cfg.firm.excess_drain_share = -0.1;
         cfg.firm.reserve_floor_days = f64::NAN;
         let msg = cfg.validate().unwrap_err().to_string();
-        for key in ["firm.excess_daily_share", "firm.reserve_floor_days"] {
+        for key in ["firm.excess_profit_multiple", "firm.excess_drain_share", "firm.reserve_floor_days"] {
             assert!(msg.contains(key), "{key}: {msg}");
         }
         let mut cfg = GameConfig::default();

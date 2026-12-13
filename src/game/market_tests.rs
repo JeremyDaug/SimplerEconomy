@@ -2354,14 +2354,16 @@ mod pay_should {
     fn uncapped() -> Factuals {
         let mut factuals = Factuals::new();
         factuals.config.firm.owner_wage_margin_days = 0;
-        factuals.config.firm.excess_daily_share = 0.0;
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.0;
         factuals
     }
 
     /// Factuals with no excess dividend.
     fn no_excess() -> Factuals {
         let mut factuals = Factuals::new();
-        factuals.config.firm.excess_daily_share = 0.0;
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.0;
         factuals
     }
 
@@ -2580,8 +2582,9 @@ mod pay_should {
     /// capital each, holding 300 coins and `held` tools, owned by pop 30.
     fn mill(runs: f64, tools: f64, held: f64) -> (Firm, Factuals) {
         let mut factuals = Factuals::new();
-        // These buffers are checked at half the excess a day with no cost floor.
-        factuals.config.firm.excess_daily_share = 0.5;
+        // These buffers are checked draining half the excess a day, with no profit cap and no cost floor.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.5;
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         factuals.goods.insert(TOOL, good(TOOL, 0.0));
@@ -2665,22 +2668,25 @@ mod pay_should {
     }
 
     #[test]
-    fn pay_a_tenth_of_the_excess_a_day_by_default() {
+    fn pay_the_excess_up_to_a_day_of_recent_margin_by_default() {
         // Yesterday's input cost of 2 makes a buffer of 20, the floor the
-        // same. Of the 80 coins above it a tenth, 8, is paid, and the next
-        // day a tenth of the 72 left.
-        let mut market = priced();
-        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
-        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
-        let mut pops = [owner(30, GRAIN, 3.0)];
-        let mut factuals = Factuals::new();
-        factuals.config.firm.owner_wage_basic_days = 0.0;
-        market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].reserve_target, 20.0);
-        near(firms[0].budget.dividend, 8.0);
-        firms[0].budget.input_cost = 2.0;
-        market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.dividend, 7.2);
+        // same, so 80 coins are excess. Sales of 7 leave a margin of 5, and
+        // one day of it, 5, is paid. With no sales the margin is under 0, so
+        // only a hundredth of the excess, 0.8, drains.
+        let paid = |sold: f64| {
+            let mut market = priced();
+            market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+            let mut firms = [stocked(100.0, 0.0, sold, 2.0, 0.0)];
+            let mut pops = [owner(30, GRAIN, 3.0)];
+            let mut factuals = Factuals::new();
+            factuals.config.firm.owner_wage_basic_days = 0.0;
+            factuals.config.firm.owner_profit_share = 0.0;
+            market.pay_owners(&factuals, &mut pops, &mut firms);
+            near(firms[0].reserve_target, 20.0);
+            firms[0].budget.dividend
+        };
+        near(paid(7.0), 5.0);
+        near(paid(0.0), 0.8);
     }
 
     #[test]
@@ -2690,9 +2696,19 @@ mod pay_should {
         near(buffer_reserve(1000.0, 150.0, 20.0), 150.0);
         near(buffer_reserve(1000.0, 150.0, 200.0), 200.0);
         near(buffer_reserve(-5.0, 150.0, 0.0), 0.0);
-        near(excess_payout(100.0, 20.0, 0.1), 8.0);
-        near(excess_payout(10.0, 20.0, 0.1), 0.0);
-        near(excess_payout(100.0, 20.0, 2.0), 80.0);
+        // A margin of 5 at 1x caps 80 of excess at 5, and 2x at 10.
+        near(excess_payout(100.0, 20.0, Some(5.0), 1.0, 0.01), 5.0);
+        near(excess_payout(100.0, 20.0, Some(5.0), 2.0, 0.01), 10.0);
+        // The cap never pays more than the excess.
+        near(excess_payout(30.0, 20.0, Some(50.0), 1.0, 0.01), 10.0);
+        near(excess_payout(10.0, 20.0, Some(5.0), 1.0, 0.01), 0.0);
+        // No margin, or one under 0, drains only the share, and a hoard
+        // drains faster than a small margin pays.
+        near(excess_payout(100.0, 20.0, Some(-3.0), 1.0, 0.01), 0.8);
+        near(excess_payout(100.0, 20.0, None, 1.0, 0.01), 0.8);
+        near(excess_payout(10_020.0, 20.0, Some(5.0), 1.0, 0.01), 100.0);
+        // A share over 1 is held to the whole excess.
+        near(excess_payout(100.0, 20.0, None, 0.0, 2.0), 80.0);
     }
 
     #[test]
@@ -2740,8 +2756,9 @@ mod pay_should {
         let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
         let mut pops = [owner(30, GRAIN, 3.0)];
         let mut factuals = Factuals::new();
-        // The pay this test checks takes half the excess a day with no cost floor.
-        factuals.config.firm.excess_daily_share = 0.5;
+        // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.5;
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2762,8 +2779,9 @@ mod pay_should {
         firms[0].plan.fund = 20.0;
         let mut pops = [owner(30, GRAIN, 3.0)];
         let mut factuals = Factuals::new();
-        // The pay this test checks takes half the excess a day with no cost floor.
-        factuals.config.firm.excess_daily_share = 0.5;
+        // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.5;
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2782,8 +2800,9 @@ mod pay_should {
         let mut firms = [stocked(100.0, 0.0, 0.0, 4.0, 0.0)];
         let mut pops = [owner(30, GRAIN, 3.0), owner(31, GRAIN, 3.0)];
         let mut factuals = Factuals::new();
-        // The pay this test checks takes half the excess a day with no cost floor.
-        factuals.config.firm.excess_daily_share = 0.5;
+        // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.5;
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2793,7 +2812,8 @@ mod pay_should {
         close(pops[0].records.owner_pay, 0.7 * 30.0);
         close(pops[1].records.owner_pay, 0.3 * 30.0);
         let mut firms = [stocked(100.0, 0.0, 0.0, 4.0, 0.0)];
-        factuals.config.firm.excess_daily_share = 0.0;
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(firms[0].budget.dividend, 0.0);
     }
@@ -2807,7 +2827,8 @@ mod pay_should {
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut factuals = Factuals::new();
         factuals.config.firm.owner_wage_basic_days = 0.0;
-        factuals.config.firm.excess_daily_share = 0.0;
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.0;
         let mut firms = [stocked(100.0, 0.0, 30.0, 10.0, 6.0)];
         firms[0].margins = vec![-40.0, -10.0];
         let mut pops = [owner(30, GRAIN, 3.0)];
@@ -2819,7 +2840,8 @@ mod pay_should {
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(firms[0].budget.dividend, 1.4);
         // A losing margin still pays the excess.
-        factuals.config.firm.excess_daily_share = 0.5;
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.5;
         let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
         firms[0].margins = vec![-40.0];
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2836,8 +2858,9 @@ mod pay_should {
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut factuals = Factuals::new();
-        // The pay this test checks takes half the excess a day with no cost floor.
-        factuals.config.firm.excess_daily_share = 0.5;
+        // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.5;
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         factuals.config.firm.owner_profit_share = 0.0;
@@ -2886,8 +2909,9 @@ mod pay_should {
         let mut firms = [stocked(100.0, 0.0, 0.0, 0.0, 0.0)];
         let mut pops = [owner(30, GRAIN, 3.0)];
         let mut factuals = Factuals::new();
-        // The pay this test checks takes half the excess a day with no cost floor.
-        factuals.config.firm.excess_daily_share = 0.5;
+        // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.excess_drain_share = 0.5;
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_margin_days = 0;
         factuals.config.firm.dividend_cost_days = 0;
