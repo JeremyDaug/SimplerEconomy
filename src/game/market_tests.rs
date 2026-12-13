@@ -2843,3 +2843,254 @@ mod own_use_should {
         near(firm_profit(&firm), 5.0);
     }
 }
+
+mod producer_quotes_should {
+    use std::collections::{HashMap, HashSet};
+
+    use crate::game::actor::Actor;
+    use crate::game::deal::{self, BuyerOutcome, DealBook, DealDay};
+    use crate::game::factuals::Factuals;
+    use crate::game::firm::{Firm, ProductionLine};
+    use crate::game::good::Good;
+    use crate::game::market::{break_even, input_ceiling, Market, Producer};
+    use crate::game::pop::{Pop, SellOffer};
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+
+    const WHEAT: usize = 4;
+    const BREAD: usize = 5;
+    const OVEN: usize = 6;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    fn good(id: usize, decay_rate: f64) -> Good {
+        Good {
+            id,
+            name: format!("good {id}"),
+            class: None,
+            decay_rate,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 1.0,
+            tags: HashSet::new(),
+            categories: vec![],
+        }
+    }
+
+    /// A bakery recipe: two wheat used up and one oven of capital make four
+    /// bread. Wheat is 1, the oven 10 and bread 1 at market, on a fine grid.
+    /// An oven that does not rot wears the floor of 1% a run.
+    fn bakery(oven_decay: f64) -> (Factuals, Market) {
+        let mut factuals = Factuals::new();
+        factuals.config.deal.enabled = true;
+        factuals.config.market.price_tick = 0.0001;
+        factuals.goods.insert(WHEAT, good(WHEAT, 0.0));
+        factuals.goods.insert(BREAD, good(BREAD, 0.0));
+        factuals.goods.insert(OVEN, good(OVEN, oven_decay));
+        factuals.processes.insert(
+            1,
+            Process::new(1, "bake", 0)
+                .with_input(ProcessInput::new(WHEAT, 2.0, true, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(OVEN, 1.0, true, InputType::Capital, false))
+                .with_output(ProcessOutput::new(BREAD, 4.0, true)),
+        );
+        let mut market = Market::new(1);
+        market.set_amv(WHEAT, 1.0);
+        market.set_amv(BREAD, 1.0);
+        market.set_amv(OVEN, 10.0);
+        (factuals, market)
+    }
+
+    fn baker() -> Producer {
+        Producer { processes: vec![1], wage_share: 0.0, made: HashMap::new(), aggression: 0.0, fire_sale: false }
+    }
+
+    /// A firm running the bakery recipe that paid 1.5 for its wheat.
+    fn bakery_firm() -> Firm {
+        let mut firm = Firm::new(1, "bakery".to_string());
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(1.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.deal.paid_price.insert(WHEAT, 1.5);
+        firm
+    }
+
+    #[test]
+    fn cost_a_unit_at_paid_prices_with_wages_and_at_least_the_wear_floor() {
+        let (mut factuals, market) = bakery(0.0);
+        let mut book = DealBook::default();
+        // Nothing bought yet: wheat at market, 2, and the oven wears 1% of 10.
+        near(break_even(&baker(), BREAD, &book, &market, &factuals).unwrap(), 2.1 / 4.0);
+        // The wheat it paid 1.5 for counts, not the market's 1.
+        book.paid_price.insert(WHEAT, 1.5);
+        near(break_even(&baker(), BREAD, &book, &market, &factuals).unwrap(), 3.1 / 4.0);
+        // A wage of 2 a line over 8 loaves a day adds a quarter a loaf.
+        let mut paid = baker();
+        paid.wage_share = 2.0;
+        paid.made.insert(BREAD, 8.0);
+        near(break_even(&paid, BREAD, &book, &market, &factuals).unwrap(), 3.1 / 4.0 + 0.25);
+        // An oven that rots 5% a day wears that, past the floor.
+        let (rotting, market) = bakery(0.05);
+        near(break_even(&baker(), BREAD, &book, &market, &rotting).unwrap(), 3.5 / 4.0);
+        // A higher floor lifts the lasting oven's wear with it.
+        factuals.config.deal.min_wear = 0.1;
+        near(break_even(&baker(), BREAD, &book, &market, &factuals).unwrap(), 4.0 / 4.0);
+        // A good no line makes has no break-even.
+        assert!(break_even(&baker(), WHEAT, &book, &market, &factuals).is_none());
+    }
+
+    #[test]
+    fn fold_the_day_s_deal_prices_into_each_side_s_recent_prices() {
+        let (factuals, market) = bakery(0.0);
+        let mut firms = vec![bakery_firm()];
+        let mut pops = vec![Pop::new(2)];
+        let mut day = DealDay::default();
+        day.note_deal(Actor::Firm(1), Actor::Pop(2), WHEAT, 2.0, 2.0);
+        market.settle_deals(&factuals, &mut pops, &mut firms, &HashMap::new(), &[], &day);
+        near(firms[0].deal.paid_price[&WHEAT], 1.5 + 0.2 * 0.5);
+        near(pops[0].deal.sale_price[&WHEAT], 2.0);
+    }
+
+    /// Settles one day for the bakery firm with an ask of `ask` on bread:
+    /// five loaves posted and `left` still offered, refused or not.
+    fn settle_ask(firm: &mut Firm, ask: f64, left: f64, refused: bool) -> f64 {
+        let (factuals, mut market) = bakery(0.0);
+        firm.deal.ask_abs.insert(BREAD, ask);
+        market.deal_asks.insert((Actor::Firm(1), BREAD), ask);
+        let posted = HashMap::from([((Actor::Firm(1), BREAD), 5.0)]);
+        let offers = if left > 0.0 { vec![SellOffer { seller: Actor::Firm(1), good: BREAD, amount: left }] } else { vec![] };
+        let mut day = DealDay::default();
+        if refused {
+            day.refused.insert((Actor::Firm(1), BREAD));
+        }
+        market.settle_deals(&factuals, &mut [], std::slice::from_mut(firm), &posted, &offers, &day);
+        firm.deal.ask_abs[&BREAD]
+    }
+
+    #[test]
+    fn taper_an_unsold_ask_near_break_even_down_to_the_floor() {
+        // Break-even is 3.1 / 4 = 0.775 a loaf. An unsold day cuts a step.
+        let cost = 0.775;
+        let step = Factuals::new().config.deal.step;
+        let mut firm = bakery_firm();
+        // Far over break-even: the whole step.
+        near(settle_ask(&mut firm, 2.0, 5.0, false), 2.0 * (1.0 - step));
+        // Just over: a tapered step.
+        let taper = deal::ask_taper(0.8, cost, 0.25, 0.2);
+        assert!(taper > 0.2 && taper < 1.0);
+        near(settle_ask(&mut firm, 0.8, 5.0, false), 0.8 * (1.0 - step * taper));
+        // Under break-even: the floor, a fifth of a step, so it still falls.
+        near(settle_ask(&mut firm, 0.5, 5.0, true), 0.5 * (1.0 - step * 0.2));
+    }
+
+    #[test]
+    fn bounce_an_ask_that_sold_under_break_even_back_toward_its_aim() {
+        let config = Factuals::new().config.deal;
+        let aim = 0.775 * (1.0 + config.quote_margin);
+        let mut firm = bakery_firm();
+        // Sold two of five at 0.7, even turned down once: up toward the aim.
+        let up = deal::pressure_step(0.7, aim, config.producer_pull, &config);
+        near(settle_ask(&mut firm, 0.7, 3.0, true), 0.7 * (1.0 + up));
+        // Sold out at 0.5: the larger of a step and the pressure, here the most.
+        near(settle_ask(&mut firm, 0.5, 0.0, false), 0.5 * (1.0 + config.step_max));
+        // Sold out over the aim: one step.
+        near(settle_ask(&mut firm, 2.0, 0.0, false), 2.0 * (1.0 + config.step));
+        // Sold some over break-even and never turned down: it holds.
+        near(settle_ask(&mut firm, 0.8, 3.0, false), 0.8);
+    }
+
+    #[test]
+    fn fire_sell_a_starving_firm_s_stock_with_whole_cuts_and_no_bounce() {
+        let step = Factuals::new().config.deal.step;
+        let mut firm = bakery_firm();
+        firm.starve_days = 1;
+        // Unsold under break-even: the whole step, not the floor.
+        near(settle_ask(&mut firm, 0.5, 5.0, false), 0.5 * (1.0 - step));
+        // Sold some under break-even: no climb back.
+        near(settle_ask(&mut firm, 0.5, 3.0, false), 0.5);
+        // It lists all its unreserved stock instead of a share of it.
+        let (factuals, _) = bakery(0.0);
+        firm.property.insert(BREAD, crate::game::firm::FirmPRow::new().with_quantity(10.0));
+        let offers = firm.post_sale_offers(&factuals);
+        near(offers.iter().find(|offer| offer.good == BREAD).unwrap().amount, 10.0);
+        firm.starve_days = 0;
+        let offers = firm.post_sale_offers(&factuals);
+        assert!(offers.iter().find(|offer| offer.good == BREAD).unwrap().amount < 10.0);
+    }
+
+    #[test]
+    fn count_the_days_a_recent_sale_price_sits_under_break_even() {
+        let mut firm = bakery_firm();
+        firm.deal.sale_price.insert(BREAD, 0.6);
+        settle_ask(&mut firm, 1.0, 3.0, false);
+        settle_ask(&mut firm, 1.0, 3.0, false);
+        assert_eq!(firm.deal.under_cost_days[&BREAD], 2);
+        firm.deal.sale_price.insert(BREAD, 0.9);
+        settle_ask(&mut firm, 1.0, 3.0, false);
+        assert!(!firm.deal.under_cost_days.contains_key(&BREAD));
+    }
+
+    #[test]
+    fn hold_an_input_bid_under_what_the_output_leaves_for_it() {
+        let (factuals, market) = bakery(0.0);
+        let mut book = DealBook::default();
+        book.sale_price.insert(BREAD, 1.0);
+        // Four loaves at 1, less the oven's wear of 0.1, over two wheat.
+        near(input_ceiling(&baker(), WHEAT, &book, &market, &factuals).unwrap(), 3.9 / 2.0);
+        // The oven's ceiling is that run's value less the wheat, over its wear.
+        book.paid_price.insert(WHEAT, 1.5);
+        near(input_ceiling(&baker(), OVEN, &book, &market, &factuals).unwrap(), 1.0 / 0.01);
+        assert!(input_ceiling(&baker(), BREAD, &book, &market, &factuals).is_none());
+    }
+
+    /// Settles one buyer day for the bakery firm with a bid of `bid` on wheat.
+    fn settle_bid(bid: f64, outcome: BuyerOutcome) -> f64 {
+        let (factuals, market) = bakery(0.0);
+        let mut firm = bakery_firm();
+        firm.deal.paid_price.clear();
+        firm.deal.sale_price.insert(BREAD, 1.0);
+        firm.deal.bid_abs.insert(WHEAT, bid);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Firm(1), WHEAT), outcome);
+        let mut firms = vec![firm];
+        market.settle_deals(&factuals, &mut [], &mut firms, &HashMap::new(), &[], &day);
+        firms[0].deal.bid_abs[&WHEAT]
+    }
+
+    #[test]
+    fn taper_an_input_raise_to_its_ceiling_and_step_down_past_it() {
+        let config = Factuals::new().config.deal;
+        let ceiling = 1.95;
+        let priced_out = BuyerOutcome { raise: true, ..Default::default() };
+        // Far under the ceiling: the whole raise.
+        near(settle_bid(1.0, priced_out), 1.0 * (1.0 + config.step));
+        // Near it: a tapered raise.
+        let taper = deal::bid_taper(1.9, ceiling, config.taper_span);
+        assert!(taper > 0.0 && taper < 1.0);
+        near(settle_bid(1.9, priced_out), 1.9 * (1.0 + config.step * taper));
+        // Over it: down toward it, priced out or not.
+        let down = deal::pressure_step(2.5, ceiling, config.producer_pull, &config);
+        near(settle_bid(2.5, priced_out), 2.5 * (1.0 - down));
+    }
+
+    #[test]
+    fn probe_a_filled_input_bid_down_and_leave_a_filled_consumer_bid() {
+        let config = Factuals::new().config.deal;
+        let filled = BuyerOutcome { bought: true, ..Default::default() };
+        near(settle_bid(1.0, filled), 1.0 * (1.0 - config.probe_step));
+        // A pop with no recipe for bread keeps its filled bid.
+        let (factuals, market) = bakery(0.0);
+        let mut pops = vec![Pop::new(2)];
+        pops[0].deal.bid_abs.insert(BREAD, 1.0);
+        let mut day = DealDay::default();
+        day.outcomes.insert((Actor::Pop(2), BREAD), filled);
+        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
+        near(pops[0].deal.bid_abs[&BREAD], 1.0);
+    }
+}

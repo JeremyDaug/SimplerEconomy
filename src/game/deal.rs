@@ -38,6 +38,17 @@ pub struct DealBook {
     /// Absolute ask price last posted, by good. Stepped on outcomes and
     /// seeded from the market price on first use.
     pub ask_abs: HashMap<usize, f64>,
+    /// Recent price this agent paid in its deals, by good, see
+    /// [`fold_price`]. A good it has not bought has no entry.
+    pub paid_price: HashMap<usize, f64>,
+    /// Recent price this agent sold at in its deals, by good, see
+    /// [`fold_price`]. A good it has not sold has no entry.
+    pub sale_price: HashMap<usize, f64>,
+    /// Days in a row the recent sale price of each good sat under the
+    /// seller's break-even, by good. The market's deal settling writes it,
+    /// and a firm steps the line that makes the good down one run once it
+    /// reaches `deal.margin_window_days`.
+    pub under_cost_days: HashMap<usize, u32>,
 }
 
 /// One market good's deal record for the day.
@@ -161,6 +172,10 @@ pub struct DealDay {
     pub seller_gaps: HashMap<(Actor, usize), f64>,
     /// Goods that had buyable supply posted this morning.
     pub buyable: HashSet<usize>,
+    /// Units and coin value each buyer took in deals, by buyer and good.
+    pub paid: HashMap<(Actor, usize), (f64, f64)>,
+    /// Units and coin value each seller gave in deals, by seller and good.
+    pub sold: HashMap<(Actor, usize), (f64, f64)>,
 }
 
 /// Keeps the smaller of two optional gaps.
@@ -206,6 +221,21 @@ impl DealDay {
         }
     }
 
+    /// # Note Deal
+    ///
+    /// Adds `units` of `good` that `buyer` took from `seller` at `price` to
+    /// each side's units and value. A non-positive amount or price is left
+    /// out.
+    pub fn note_deal(&mut self, buyer: Actor, seller: Actor, good: usize, units: f64, price: f64) {
+        if !(units > 0.0 && price.is_finite() && price > 0.0) {
+            return;
+        }
+        for row in [self.paid.entry((buyer, good)).or_insert((0.0, 0.0)), self.sold.entry((seller, good)).or_insert((0.0, 0.0))] {
+            row.0 += units;
+            row.1 += units * price;
+        }
+    }
+
     /// # Note Try
     ///
     /// Counts one meeting at try `at`, and a miss when `missed`.
@@ -230,6 +260,16 @@ impl DealDay {
         for (key, gap) in other.seller_gaps {
             let row = self.seller_gaps.entry(key).or_insert(gap);
             *row = row.min(gap);
+        }
+        for (key, (units, value)) in other.paid {
+            let row = self.paid.entry(key).or_insert((0.0, 0.0));
+            row.0 += units;
+            row.1 += value;
+        }
+        for (key, (units, value)) in other.sold {
+            let row = self.sold.entry(key).or_insert((0.0, 0.0));
+            row.0 += units;
+            row.1 += value;
         }
         for (good, value) in other.traded_value {
             *self.traded_value.entry(good).or_insert(0.0) += value;
@@ -480,6 +520,94 @@ pub fn pull(price: f64, eff: f64, rate: f64, cap: f64) -> f64 {
     (rate * (eff - price) / price).clamp(-cap, cap) * price
 }
 
+/// # Fold Price
+///
+/// Moves a recent realized price toward a day's.
+///
+/// `held` is the recent price, `None` before the first deal, and `price` the
+/// day's average deal price. The first deal sets it; after that it moves
+/// `rate` of the way to the day's price. A day's price that is not a positive
+/// finite number leaves it. Returns the new recent price, or `None` while
+/// there is none.
+pub fn fold_price(held: Option<f64>, price: f64, rate: f64) -> Option<f64> {
+    if !(price.is_finite() && price > 0.0) {
+        return held;
+    }
+    Some(match held {
+        Some(held) => held + rate * (price - held),
+        None => price,
+    })
+}
+
+/// # Wear Rate
+///
+/// The share of a capital input's value one run wears away: the good's
+/// `working_decay`, at least `min_wear`. A good that does not rot still wears
+/// `min_wear`, so lasting capital is never free. Returns that share.
+pub fn wear_rate(working_decay: f64, min_wear: f64) -> f64 {
+    if working_decay.is_finite() { working_decay.max(min_wear) } else { min_wear }
+}
+
+/// # Quote Margin
+///
+/// The margin over break-even a producer aims its ask at.
+///
+/// `base` is `deal.quote_margin` and `aggression` the producer's, from -1 to
+/// 1. An aggressive producer takes a thinner margin to win sales and a
+/// passive one a fatter one: `base * (1 - aggression / 2)`, so the default
+/// 7.5% runs from 3.75% to 11.25%. Returns that margin, at least 0.
+pub fn quote_margin(base: f64, aggression: f64) -> f64 {
+    (base * (1.0 - aggression.clamp(-1.0, 1.0) / 2.0)).max(0.0)
+}
+
+/// # Ask Taper
+///
+/// The share of a whole cut an unsold ask takes.
+///
+/// `ask` is the ask and `break_even` the seller's. An ask `span` or more over
+/// break-even, as a share of it, takes a whole cut. Closer, the share falls
+/// in a line to `floor` at break-even, and an ask under break-even takes
+/// `floor`, so a sale under cost stays possible. A break-even that is not a
+/// positive finite number takes a whole cut. Returns that share.
+pub fn ask_taper(ask: f64, break_even: f64, span: f64, floor: f64) -> f64 {
+    if !(break_even.is_finite() && break_even > 0.0 && span > 0.0) {
+        return 1.0;
+    }
+    let over = (ask / break_even - 1.0) / span;
+    (floor + (1.0 - floor) * over).clamp(floor, 1.0)
+}
+
+/// # Bid Taper
+///
+/// The share of a whole raise an input bid takes under its soft ceiling.
+///
+/// `bid` is the bid and `ceiling` the most the output leaves for the input.
+/// A bid `span` or more under the ceiling, as a share of it, takes a whole
+/// raise, and the share falls in a line to 0 at the ceiling. A ceiling that
+/// is not finite takes a whole raise, and a bid at or over a ceiling of 0 or
+/// less takes none. Returns that share.
+pub fn bid_taper(bid: f64, ceiling: f64, span: f64) -> f64 {
+    if !ceiling.is_finite() {
+        return 1.0;
+    }
+    if ceiling <= 0.0 || span <= 0.0 {
+        return if bid < ceiling { 1.0 } else { 0.0 };
+    }
+    ((1.0 - bid / ceiling) / span).clamp(0.0, 1.0)
+}
+
+/// # Pressure Step
+///
+/// The size of a producer's move from `price` toward its own `aim`.
+///
+/// It is `pull` of the gap, as a share of `price`, held from `deal.step` to
+/// `deal.step_max`, so it is never smaller than a normal step or larger than
+/// a failed meeting's. Returns that move.
+pub fn pressure_step(price: f64, aim: f64, pull: f64, config: &DealConfig) -> f64 {
+    let gap = if price > 0.0 { ((aim - price) / price).abs() } else { 0.0 };
+    (gap * pull).clamp(config.step, config.step_max)
+}
+
 #[cfg(test)]
 mod deal_should {
     use super::*;
@@ -712,5 +840,74 @@ mod deal_should {
             BuyerOutcome { raise: true, no_seller: true, overbid: true, bought: false, gap: None }
         );
         assert_eq!(day.buyable.len(), 2);
+    }
+
+    #[test]
+    fn fold_a_realized_price_from_its_first_deal_by_the_rate() {
+        assert_eq!(fold_price(None, 2.0, 0.2), Some(2.0));
+        near(fold_price(Some(1.5), 2.0, 0.2).unwrap(), 1.6);
+        assert_eq!(fold_price(Some(1.5), 0.0, 0.2), Some(1.5));
+        assert_eq!(fold_price(None, f64::NAN, 0.2), None);
+    }
+
+    #[test]
+    fn wear_capital_at_least_the_floor_and_its_decay_past_it() {
+        near(wear_rate(0.0, 0.01), 0.01);
+        near(wear_rate(0.05, 0.01), 0.05);
+        near(wear_rate(f64::NAN, 0.01), 0.01);
+    }
+
+    #[test]
+    fn lean_the_margin_thinner_for_an_aggressive_producer() {
+        near(quote_margin(0.075, 0.0), 0.075);
+        near(quote_margin(0.075, 1.0), 0.0375);
+        near(quote_margin(0.075, -1.0), 0.1125);
+        near(quote_margin(0.075, 5.0), 0.0375);
+    }
+
+    #[test]
+    fn taper_an_ask_cut_to_the_floor_at_and_under_break_even() {
+        // A span or more over break-even cuts whole.
+        near(ask_taper(1.25, 1.0, 0.25, 0.2), 1.0);
+        near(ask_taper(3.0, 1.0, 0.25, 0.2), 1.0);
+        // Half the span over cuts at the middle of the floor and a whole cut.
+        near(ask_taper(1.125, 1.0, 0.25, 0.2), 0.6);
+        near(ask_taper(1.0, 1.0, 0.25, 0.2), 0.2);
+        near(ask_taper(0.5, 1.0, 0.25, 0.2), 0.2);
+        // No break-even cuts whole.
+        near(ask_taper(0.5, 0.0, 0.25, 0.2), 1.0);
+    }
+
+    #[test]
+    fn taper_a_bid_raise_to_nothing_at_its_ceiling() {
+        near(bid_taper(0.5, 1.0, 0.25), 1.0);
+        near(bid_taper(0.875, 1.0, 0.25), 0.5);
+        near(bid_taper(1.0, 1.0, 0.25), 0.0);
+        near(bid_taper(1.2, 1.0, 0.25), 0.0);
+        near(bid_taper(0.5, -1.0, 0.25), 0.0);
+        near(bid_taper(0.5, f64::INFINITY, 0.25), 1.0);
+    }
+
+    #[test]
+    fn size_a_pressure_step_by_the_gap_within_a_step_and_the_most() {
+        let config = DealConfig::default();
+        // A 20% gap at a quarter is 5%.
+        near(pressure_step(1.0, 1.2, 0.25, &config), 0.05);
+        near(pressure_step(1.0, 0.8, 0.25, &config), 0.05);
+        near(pressure_step(1.0, 1.01, 0.25, &config), config.step);
+        near(pressure_step(1.0, 3.0, 0.25, &config), config.step_max);
+    }
+
+    #[test]
+    fn note_a_deal_for_the_buyer_and_the_seller_and_merge_two_days() {
+        let (buyer, seller) = (Actor::Firm(1), Actor::Pop(2));
+        let mut day = DealDay::default();
+        day.note_deal(buyer, seller, 7, 2.0, 1.5);
+        day.note_deal(buyer, seller, 7, 0.0, 1.5);
+        let mut other = DealDay::default();
+        other.note_deal(buyer, seller, 7, 1.0, 3.0);
+        day.absorb(other);
+        assert_eq!(day.paid[&(buyer, 7)], (3.0, 6.0));
+        assert_eq!(day.sold[&(seller, 7)], (3.0, 6.0));
     }
 }

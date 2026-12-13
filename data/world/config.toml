@@ -138,3 +138,19 @@ enabled = true
 # recenter_rate = 0.25
 # pull_rate = 0.4
 # pull_cap = 0.10
+# Producer quote balancing: a seller with a recipe aims its ask at its
+# break-even (recent paid input prices, owner wage and capital wear per
+# unit) times 1 + quote_margin, leaned by aggression. Unsold cuts taper
+# from a whole step at taper_span over break-even to taper_floor of a step.
+# Capital wears at least min_wear of its value a run. An input bid tapers
+# its raises to 0 at the value the output leaves for it, and a producer that
+# bought all it wanted probes its bid down probe_step. A line whose realized
+# sale price sits under break-even for margin_window_days steps down a run.
+# realized_rate = 0.2
+# quote_margin = 0.075
+# taper_span = 0.25
+# taper_floor = 0.2
+# min_wear = 0.01
+# margin_window_days = 10
+# probe_step = 0.01
+# producer_pull = 0.25

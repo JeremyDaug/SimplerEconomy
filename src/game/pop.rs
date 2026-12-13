@@ -4091,6 +4091,7 @@ fn take_firm_meetings(
         pay_from_firm(firm, pops, ctx, seller, &priced.coins);
         pull_from_seller(pops, ctx, seller, good, priced.units, price);
         ctx.book.deal.note_trade(good, priced.units, price);
+        ctx.book.deal.note_deal(buyer, seller, good, priced.units, price);
         firm.note_capital(factuals, good, priced.units, priced.units * price);
         if transport.is_some() {
             let row = firm.property.entry(good).or_default();
@@ -5253,6 +5254,7 @@ fn take_pop_meetings(
         pay_coins(pops, buyer_at, seller, ctx, &priced.coins);
         pull_from_seller(pops, ctx, seller, good, priced.units, price);
         ctx.book.deal.note_trade(good, priced.units, price);
+        ctx.book.deal.note_deal(buyer, seller, good, priced.units, price);
         if let Some(spec) = transport {
             pops[buyer_at].transport_purchased += spec.transport_cover(priced.units);
             let row = pops[buyer_at].property.entry(good).or_default();
