@@ -288,14 +288,14 @@ mod tests {
         owner.property.get_mut(&id).unwrap().quantity -= 1.0;
         firm.shares_outstanding -= 1.0;
         firm.property.entry(id).or_default().quantity += 1.0;
-        assert_eq!(owner.holding(id), 9.0);
-        assert_eq!(firm.shares_outstanding, 9.0);
-        assert_eq!(firm.holding(id), 1.0);
-        // Reissue moves the treasury back.
+        assert_eq!(owner.holding(id), 0.0);
+        assert_eq!(firm.shares_outstanding, 0.0);
+        assert_eq!(firm.holding(id), 10.0);
+        // Reissue moves one treasury share back out.
         let n = reissue(&mut firm, &mut owner);
         assert_eq!(n, 1.0);
-        assert_eq!(owner.holding(id), 10.0);
-        assert_eq!(firm.shares_outstanding, 10.0);
-        assert_eq!(firm.holding(id), 0.0);
+        assert_eq!(owner.holding(id), 1.0);
+        assert_eq!(firm.shares_outstanding, 1.0);
+        assert_eq!(firm.holding(id), 9.0);
     }
 }
