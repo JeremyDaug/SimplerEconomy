@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rand::RngCore;
+use rand::SeedableRng;
 
 use crate::game::config::{FIRM_FINISH_GRACE, FIRM_MIN_MARGIN, FIRM_MIN_TARGET, FIRM_SELL_SHARE, FIRM_GROW_AIM, FIRM_SHRINK_AIM, FIRM_GAP_STEP};
 use crate::game::factuals::Factuals;
