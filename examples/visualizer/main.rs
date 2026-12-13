@@ -4144,6 +4144,13 @@ fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let Some(firm) = state.actors.firms.get(&id) else { return; };
     ui.label(format!("Strategy mode: {:?}", firm.strategy.mode));
     ui.label(format!("Intent: {:?}", firm.strategy.intent));
+    if let Some(step) = firm.plan.active() {
+        let span = crate::game::personality::plan_days(&firm.personality);
+        ui.label(format!("Plan: {:?}  fund {:.0}  day {}/{}", step, firm.plan.fund, firm.plan.elapsed, span));
+        ui.label(format!("Aggression {:.2}  novelty {:.2}", firm.personality.aggression, firm.personality.novelty));
+    } else {
+        ui.label("Plan: none");
+    }
     ui.separator();
     ui.label("Production lines:");
     for line in &firm.production_line {

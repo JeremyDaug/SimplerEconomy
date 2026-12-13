@@ -2298,6 +2298,45 @@ impl Firm {
     /// is held to the profit surplus instead. When no line is left at
     /// `firm.min_line_target`, the first open line is set to it. Last, idle
     /// or money-losing later lines are dropped, see [`Self::drop_weak_lines`].
+    /// Act on the active step. Small, direct moves. Bigger ones stay noted.
+    pub fn execute_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        use crate::game::personality::FirmStep;
+        let Some(step) = self.plan.active().cloned() else { return; };
+        match step {
+            FirmStep::AddLine { process } => {
+                if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
+                    if let Some(target) = line.target.as_mut() {
+                        *target = (*target * 1.02).max(*target + 0.1);
+                    }
+                }
+            }
+            FirmStep::DropLine { process } => {
+                if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
+                    if let Some(target) = line.target.as_mut() {
+                        *target = (*target * 0.98).max(crate::game::firm::FIRM_MIN_TARGET);
+                    }
+                }
+            }
+            FirmStep::PriceTarget { good, target } => {
+                if let Some(market) = market {
+                    let price = market.price(good);
+                    if price > target * 1.05 {
+                        self.deal.ask_abs.entry(good).and_modify(|a| *a *= 0.98).or_insert(price * 0.98);
+                    }
+                }
+            }
+            FirmStep::SalesTarget { good, .. } => {
+                if let Some(market) = market {
+                    let price = market.price(good);
+                    self.deal.ask_abs.entry(good).and_modify(|a| *a *= 0.99).or_insert(price * 0.99);
+                }
+            }
+            FirmStep::SaveFor { .. } | FirmStep::Gather { .. } | FirmStep::ReduceCost { .. }
+            | FirmStep::Buyback | FirmStep::Reissue | FirmStep::Acquire { .. } => {}
+        }
+        let _ = factuals;
+    }
+
     /// Review the active plan step. Abandon on deadline or behind-pace,
     /// pick a new one, and put today's surplus into the fund.
     pub fn review_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
@@ -2400,6 +2439,7 @@ impl Firm {
             self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process, market, factuals);
         }
         self.review_plan(factuals, market);
+        self.execute_plan(factuals, market);
         // A line of capital alone steps toward its own aim below, so the
         // marks do not step it here too.
         let next = if self.capital_runs(process).is_some() || resting {
