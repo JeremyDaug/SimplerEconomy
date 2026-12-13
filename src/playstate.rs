@@ -1136,7 +1136,9 @@ impl PlayState {
         self.actors.firms.insert(firm_id, firm);
         // Mint the firm's shares and give them to the owner.
         if let Some(owner_pop) = self.actors.pops.get_mut(&owner) {
-            crate::game::share::mint_for_firm(&mut self.factuals, firm_id, owner_pop);
+            if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+                crate::game::share::mint_for_firm(&mut self.factuals, firm, owner_pop);
+            }
         }
         if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
             firm.shares_outstanding = crate::game::good::SHARES_PER_FIRM.floor();
