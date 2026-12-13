@@ -27,6 +27,29 @@ impl Default for Personality {
 }
 
 impl Personality {
+    /// # Drawn
+    ///
+    /// A personality drawn from `seed`, each axis even across [-1, 1]. The
+    /// same seed gives the same personality. Returns it.
+    pub fn drawn(seed: u64) -> Self {
+        let mut state = seed;
+        let mut next = || {
+            // SplitMix64, mapped to [-1, 1].
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            (z >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let aggression = next();
+        let novelty = next();
+        Self { aggression, novelty }
+    }
+
+    /// # Clamp
+    ///
+    /// Holds each axis within [-1, 1]. Returns the result.
     pub fn clamp(self) -> Self {
         Self {
             aggression: self.aggression.clamp(-1.0, 1.0),
@@ -34,8 +57,10 @@ impl Personality {
         }
     }
 
-    /// Blend `share` of `other` into this. Used when a firm inherits from
-    /// its owner.
+    /// # Inherit
+    ///
+    /// Blends `share` of `other` into this, each axis, then clamps. A firm
+    /// takes its owner's personality this way at founding. Returns the blend.
     pub fn inherit(&self, other: &Personality, share: f64) -> Self {
         Self {
             aggression: self.aggression + share * (other.aggression - self.aggression),
@@ -75,17 +100,20 @@ pub enum FirmGoal {
     DropLine { process: usize },
     /// Hold `target` units of `good`. Bought or made, then kept.
     Gather { good: usize, target: f64 },
-    /// Set the ask on an output to a supportable price. The floor is cost
-    /// plus a margin, or under cost if the firm is aggressive and still
-    /// net profitable, to take or hold market share.
+    /// Sell an output near a price. `target` is the market price when the
+    /// goal was picked. The ask is set once to 5% over it, or 10% under it
+    /// for an aggressive firm that made a profit, to take market share; the
+    /// deal layer moves it from there. Met on a day the output sold with its
+    /// ask still within 5% of the aim or over it.
     PriceTarget { good: usize, target: f64 },
-    /// Correct the sales stockpile. Gently move the process target, and
-    /// more aggressively move the price, until sales per day hit `per_day`.
+    /// Sell `per_day` of `good` a day. The ask is eased once when picked,
+    /// and the line that makes the good grows while sales fall short and no
+    /// stock is piled up to sell first.
     SalesTarget { good: usize, per_day: f64 },
-    /// A net goal, not per line. Cut cost even if revenue is flat or down,
-    /// so long as return on cost does not fall. First push the bid on the
-    /// dearest input down. Once that bid is floored, add a line that makes
-    /// the input, internalizing it.
+    /// A net goal, not per line. Raise return on cost: today's sales over
+    /// the day's cost. The bid on `input`, the dearest input, is cut once
+    /// when picked, and the deal layer moves it from there. Making the
+    /// input in house is not wired.
     ReduceCost { process: usize, input: usize },
     /// Buy outstanding shares back into treasury. Instantly concentrates
     /// ownership. Only while shares are outstanding.
@@ -122,8 +150,26 @@ pub struct FirmPlan {
     pub aim: f64,
     /// Consecutive days the goal has been met.
     pub held: u32,
+    /// Where the active step started: a line's target for add and drop, the
+    /// return on cost for reduce-cost. Set when the step is picked.
+    pub base: f64,
     /// Draws so far. Each pick uses a new one so the roll moves.
     pub picks: u32,
+    /// How the firm's goals have gone, a record only.
+    pub stats: GoalStats,
+}
+
+/// # Goal Stats
+///
+/// A firm's record of its goals. `finished` and `abandoned` count each goal
+/// kind by [`step_kind`]. `closes` and `trims` count what drop goals did to
+/// their lines.
+#[derive(Debug, Clone, Default)]
+pub struct GoalStats {
+    pub finished: [u32; 11],
+    pub abandoned: [u32; 11],
+    pub closes: u32,
+    pub trims: u32,
 }
 
 impl FirmPlan {
@@ -141,8 +187,14 @@ impl FirmPlan {
 
 /// Base planning horizon in days. Ambition scales it from 20 to 60.
 pub const PLAN_HORIZON: f64 = 40.0;
-/// Flat reserve kept before funding a goal, in days of cost.
-pub const RESERVE_DAYS: f64 = 5.0;
+/// Share of its owner's personality a firm takes at founding.
+pub const OWNER_SHARE: f64 = 0.5;
+/// A drop goal closes a later line whose return on cost is under this:
+/// it takes in less than half of what it costs.
+pub const DROP_CLOSE_RETURN: f64 = 0.5;
+/// A drop goal closes a later line whose idle or losing streak is at least
+/// this share of `firm.line_drop_days`.
+pub const DROP_CLOSE_STREAK: f64 = 0.5;
 /// Daily fund target is pace times this.
 pub const PACE_BOOST: f64 = 1.5;
 /// Behind-pace fail: this far through the window and this far under pace.
@@ -177,19 +229,13 @@ pub fn check_interval(span: u64, elapsed: u64) -> u32 {
     days as u32
 }
 
-/// Split today's surplus. Five days of cost stay as reserve, then 1.5x pace
-/// goes to the fund, the rest stays reserve, and anything past the reserve
-/// target is excess to distribute.
-pub fn split_surplus(surplus: f64, day_cost: f64, pace: f64, reserve_target: f64, reserve_now: f64) -> (f64, f64, f64) {
-    let floor = day_cost * RESERVE_DAYS;
-    let to_reserve = (floor - reserve_now).max(0.0).min(surplus);
-    let left = surplus - to_reserve;
-    let to_fund = (pace * PACE_BOOST).min(left);
-    let left = left - to_fund;
-    let reserve_room = (reserve_target - reserve_now - to_reserve).max(0.0);
-    let to_reserve = to_reserve + left.min(reserve_room);
-    let excess = surplus - to_reserve - to_fund;
-    (to_reserve, to_fund, excess.max(0.0))
+/// # Fund Share
+///
+/// Coin a save goal sets aside today: [`PACE_BOOST`] times the daily
+/// `pace`, held to the `surplus` above the firm's reserve, and never below
+/// 0. Returns that.
+pub fn fund_share(surplus: f64, pace: f64) -> f64 {
+    (pace * PACE_BOOST).min(surplus).max(0.0)
 }
 
 /// Kind tag for the repeat penalty.
@@ -247,7 +293,7 @@ pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan 
     } else {
         FirmGoal::SalesTarget { good, per_day: 10.0 }
     };
-    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0, aim: 0.0, held: 0, picks: 0 }
+    FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0, aim: 0.0, held: 0, base: 0.0, picks: 0, stats: GoalStats::default() }
 }
 
 /// How likely a pop is to pick each goal, from its axes.
@@ -276,7 +322,8 @@ pub fn pop_goal_weights(p: &Personality) -> [f64; 5] {
 
 /// How likely a firm is to pick each step kind.
 ///
-/// Order: save, add line, drop line, gather, price, sales.
+/// Order: save, add line, drop line, gather, price, sales, reduce cost,
+/// buyback, reissue, acquire.
 pub fn firm_step_weights(p: &Personality) -> [f64; 10] {
     let agg = p.aggression;
     let nov = p.novelty;
@@ -413,11 +460,22 @@ mod tests {
     }
 
     #[test]
-    fn surplus_funds_after_reserve_floor() {
-        let (reserve, fund, excess) = split_surplus(100.0, 2.0, 10.0, 50.0, 0.0);
-        assert!((reserve - 50.0).abs() < 1e-9, "fills to the reserve target");
-        assert!((fund - 15.0).abs() < 1e-9, "1.5x pace");
-        assert!((excess - 35.0).abs() < 1e-9);
+    fn fund_only_from_surplus_at_one_and_a_half_pace() {
+        assert!((fund_share(100.0, 10.0) - 15.0).abs() < 1e-9, "1.5x pace");
+        assert!((fund_share(4.0, 10.0) - 4.0).abs() < 1e-9, "held to the surplus");
+        assert_eq!(fund_share(-20.0, 10.0), 0.0, "no surplus funds nothing");
+    }
+
+    #[test]
+    fn a_drawn_personality_is_in_range_and_repeats() {
+        let a = Personality::drawn(7);
+        let b = Personality::drawn(7);
+        assert_eq!((a.aggression, a.novelty), (b.aggression, b.novelty));
+        for seed in 0..200 {
+            let p = Personality::drawn(seed);
+            assert!((-1.0..=1.0).contains(&p.aggression) && (-1.0..=1.0).contains(&p.novelty));
+        }
+        assert!((0..200).any(|seed| Personality::drawn(seed).aggression > 0.3), "aggressive branch reachable");
     }
 
     #[test]

@@ -2491,6 +2491,22 @@ mod pay_should {
     }
 
     #[test]
+    fn keep_a_goal_fund_out_of_the_excess_dividend() {
+        // The buffer is 40 as above, and 20 is set aside for the firm's
+        // goal, so half of the 40 left above both, 20, is paid.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].plan.fund = 20.0;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        near(firms[0].budget.dividend, 20.0);
+        near(held(&firms[0], COIN), 80.0);
+    }
+
+    #[test]
     fn keep_coin_under_the_buffer_and_split_the_excess_by_share() {
         // Costs of 4 a day make a buffer of 80, so half of the 20 above it,
         // 10, goes out: 70% to pop 30, 30% to pop 31. A share of 0 pays no

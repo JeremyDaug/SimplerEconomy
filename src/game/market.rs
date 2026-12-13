@@ -504,8 +504,11 @@ impl Market {
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
             let reserve = (buffer_days * buffer_cost).max(input_reserve);
             firms[firm_at].reserve_target = reserve + held;
-            // Coin an owner paid in for new lines stays for them.
-            let excess = (purse - held - reserve - firms[firm_at].line_fund).max(0.0) * excess_share;
+            // Coin an owner paid in for new lines stays for them, and so does
+            // coin the firm set aside for its goal, see
+            // [`crate::game::firm::Firm::fund_goal`].
+            let kept = firms[firm_at].line_fund + firms[firm_at].plan.fund;
+            let excess = (purse - held - reserve - kept).max(0.0) * excess_share;
             if excess <= 0.0 {
                 continue;
             }
