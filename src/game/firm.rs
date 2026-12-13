@@ -2355,7 +2355,7 @@ impl Firm {
                     for line in &self.production_line {
                         if let Some(process) = factuals.get_process(line.process) {
                             for input in &process.inputs {
-                                if input.optional { continue; }
+                                if input.is_optional() { continue; }
                                 let price = market.price(input.good);
                                 if dearest.map(|(_, p)| price > p).unwrap_or(true) {
                                     dearest = Some((input.good, price));
