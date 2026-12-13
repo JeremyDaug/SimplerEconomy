@@ -2406,6 +2406,8 @@ impl Firm {
                 let have = self.holding(id);
                 if outstanding <= 1.0 || have + 1e-9 >= target { return; }
                 if let Some(market) = market {
+                    // Traded today: hold the bid. Do not chase a price that cleared.
+                    if market.goods.get(&id).is_some_and(|r| r.volume > 0.0) { return; }
                     let price = market.price(id).max(1.0);
                     let bid = self.deal.bid_abs.get(&id).copied().unwrap_or(price);
                     self.deal.bid_abs.insert(id, bid * 1.1 + 1.0);
@@ -2418,6 +2420,8 @@ impl Firm {
                 let to_sell = (treasury / 2.0).ceil();
                 if to_sell < 1.0 { return; }
                 if let Some(market) = market {
+                    // Sold today: hold the ask. Do not undersell a price that cleared.
+                    if market.goods.get(&id).is_some_and(|r| r.volume > 0.0) { return; }
                     let price = market.price(id).max(1.0);
                     let ask = self.deal.ask_abs.get(&id).copied().unwrap_or(price);
                     self.deal.ask_abs.insert(id, (ask * 0.95).max(1.0));
