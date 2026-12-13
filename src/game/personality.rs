@@ -79,6 +79,8 @@ pub enum FirmStep {
     Reissue,
     /// Buy shares of a firm in the same industry.
     Acquire { firm: usize },
+    /// Take share from peers. Placeholder, does nothing yet.
+    HorizontalIntegrate,
 }
 
 /// A firm's plan: a short sequence, walked in order.
@@ -185,6 +187,7 @@ pub fn step_kind(step: &FirmStep) -> u8 {
         FirmStep::Buyback => 7,
         FirmStep::Reissue => 8,
         FirmStep::Acquire { .. } => 9,
+        FirmStep::HorizontalIntegrate => 10,
     }
 }
 

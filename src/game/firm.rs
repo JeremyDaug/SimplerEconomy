@@ -2365,8 +2365,26 @@ impl Firm {
                     }
                     if let Some((good, price)) = dearest {
                         let bid = self.deal.bid_abs.get(&good).copied().unwrap_or(price);
-                        let step_size = (bid / span * PACE_BOOST).max(price * 0.01);
-                        self.deal.bid_abs.insert(good, (bid - step_size).max(price * 0.5));
+                        let floor = price * 0.5;
+                        if bid > floor + price * 0.02 {
+                            let step_size = (bid / span * PACE_BOOST).max(price * 0.01);
+                            self.deal.bid_abs.insert(good, (bid - step_size).max(floor));
+                        } else if !self.production_line.iter().any(|l| {
+                            factuals.get_process(l.process).is_some_and(|p| p.outputs.first().is_some_and(|o| o.good == good))
+                        }) {
+                            // Bid is floored. Internalize: add a line that makes the input.
+                            if let Some(proc) = factuals.each_process().find(|p| {
+                                p.outputs.first().is_some_and(|o| o.good == good)
+                            }) {
+                                self.production_line.push(crate::game::firm::ProductionLine {
+                                    process: proc.id,
+                                    target: Some(1.0),
+                                    inputs: Vec::new(),
+                                    attempted: 0.0,
+                                    completed: 0.0,
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -2380,7 +2398,7 @@ impl Firm {
                 }
             }
             FirmStep::SaveFor { .. } | FirmStep::Gather { .. }
-            | FirmStep::Buyback | FirmStep::Reissue | FirmStep::Acquire { .. } => {}
+            | FirmStep::Buyback | FirmStep::Reissue | FirmStep::Acquire { .. } | FirmStep::HorizontalIntegrate => {}
         }
         let _ = factuals;
     }
