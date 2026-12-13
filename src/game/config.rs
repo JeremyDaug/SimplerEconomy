@@ -1425,6 +1425,45 @@ pub const DEAL_PULL_RATE: f64 = 0.4;
 /// share of it.
 pub const DEAL_PULL_CAP: f64 = 0.10;
 
+/// Default for `deal.realized_rate`: the weight a day's realized deal price
+/// takes in a producer's recent paid and sale prices. A fifth makes it a
+/// moving average over about ten days of deals.
+pub const DEAL_REALIZED_RATE: f64 = 0.2;
+
+/// Default for `deal.quote_margin`: the margin over break-even a producer
+/// aims its ask at, before its personality leans it. 7.5% sits in the
+/// middle of the 5-10% a producer wants to clear.
+pub const DEAL_QUOTE_MARGIN: f64 = 0.075;
+
+/// Default for `deal.taper_span`: how far over break-even, as a share of
+/// it, an ask is still cut a whole step on an unsold day. Closer, the cut
+/// tapers down to `deal.taper_floor` of a step.
+pub const DEAL_TAPER_SPAN: f64 = 0.25;
+
+/// Default for `deal.taper_floor`: the least share of a normal cut an ask
+/// at or under break-even still takes, so a sale under cost stays possible.
+pub const DEAL_TAPER_FLOOR: f64 = 0.2;
+
+/// Default for `deal.min_wear`: the least share of a capital input's value
+/// a run wears away, 1% a run. A good that does not rot still wears, so
+/// lasting capital is never costed as free.
+pub const DEAL_MIN_WEAR: f64 = 0.01;
+
+/// Default for `deal.margin_window_days`: days in a row a line's realized
+/// sale price sits under its break-even before the firm steps the line
+/// down one run.
+pub const DEAL_MARGIN_WINDOW_DAYS: u32 = 10;
+
+/// Default for `deal.probe_step`: the share a producer's input bid falls on
+/// a day it bought all it wanted, the mirror of a sold-out seller's
+/// `deal.step` rise.
+pub const DEAL_PROBE_STEP: f64 = 0.01;
+
+/// Default for `deal.producer_pull`: the share of the gap to a producer's
+/// own price aim a day's pressure moves a quote, held from `deal.step` to
+/// `deal.step_max`.
+pub const DEAL_PRODUCER_PULL: f64 = 0.25;
+
 /// Deal acceptance: each agent's own bid and ask, and how they meet.
 ///
 /// With `enabled` off every trade is at the market price, see
@@ -1535,6 +1574,36 @@ pub struct DealConfig {
     /// Most the pull moves a price in a day, as a share of it. Must be
     /// `>= 0`. The default is [`DEAL_PULL_CAP`].
     pub pull_cap: f64,
+    /// Weight a day's realized deal price takes in a producer's recent paid
+    /// and sale prices, see [`crate::game::deal::fold_price`]. Must be above
+    /// 0 and at most 1. The default is [`DEAL_REALIZED_RATE`].
+    pub realized_rate: f64,
+    /// Margin over break-even a producer aims its ask at, before its
+    /// aggression leans it, see [`crate::game::deal::quote_margin`]. Must be
+    /// `>= 0`. The default is [`DEAL_QUOTE_MARGIN`].
+    pub quote_margin: f64,
+    /// How far over break-even, as a share of it, an unsold ask still takes
+    /// a whole cut, see [`crate::game::deal::ask_taper`]. Must be above 0. The
+    /// default is [`DEAL_TAPER_SPAN`].
+    pub taper_span: f64,
+    /// Least share of a whole cut an ask at or under break-even takes. Must
+    /// be above 0 and at most 1. The default is [`DEAL_TAPER_FLOOR`].
+    pub taper_floor: f64,
+    /// Least share of a capital input's value one run wears away, see
+    /// [`crate::game::deal::wear_rate`]. Must be above 0 and at most 1. The
+    /// default is [`DEAL_MIN_WEAR`].
+    pub min_wear: f64,
+    /// Days in a row a line's realized sale price sits under break-even
+    /// before its firm steps it down one run. Must be above 0. The default
+    /// is [`DEAL_MARGIN_WINDOW_DAYS`].
+    pub margin_window_days: u32,
+    /// Share a producer's input bid falls on a day it bought all it wanted.
+    /// Must be `>= 0`. The default is [`DEAL_PROBE_STEP`].
+    pub probe_step: f64,
+    /// Share of the gap to a producer's own price aim a day's pressure moves
+    /// a quote, see [`crate::game::deal::pressure_step`]. Must be `>= 0`. The
+    /// default is [`DEAL_PRODUCER_PULL`].
+    pub producer_pull: f64,
 }
 
 impl Default for DealConfig {
@@ -1560,6 +1629,14 @@ impl Default for DealConfig {
             band: DEAL_BAND,
             pull_rate: DEAL_PULL_RATE,
             pull_cap: DEAL_PULL_CAP,
+            realized_rate: DEAL_REALIZED_RATE,
+            quote_margin: DEAL_QUOTE_MARGIN,
+            taper_span: DEAL_TAPER_SPAN,
+            taper_floor: DEAL_TAPER_FLOOR,
+            min_wear: DEAL_MIN_WEAR,
+            margin_window_days: DEAL_MARGIN_WINDOW_DAYS,
+            probe_step: DEAL_PROBE_STEP,
+            producer_pull: DEAL_PRODUCER_PULL,
         }
     }
 }
@@ -1574,7 +1651,11 @@ impl DealConfig {
     /// not above 0 or is over 1, when `step_max` is not finite or is under
     /// `step`, when `reversion_rate` or `recenter_rate` is not from 0 to 1,
     /// when `band` is not above 0, or when `bid_start_max` or
-    /// `ask_start_max` is over `band`.
+    /// `ask_start_max` is over `band`. The producer keys fail when
+    /// `quote_margin`, `probe_step` or `producer_pull` is below 0, when
+    /// `taper_span` is not above 0, when `realized_rate`, `taper_floor` or
+    /// `min_wear` is not above 0 or is over 1, or when `margin_window_days`
+    /// is 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);
@@ -1599,6 +1680,21 @@ impl DealConfig {
         }
         at_least(problems, "deal.pull_rate", self.pull_rate, 0.0);
         at_least(problems, "deal.pull_cap", self.pull_cap, 0.0);
+        for (name, share) in
+            [("deal.realized_rate", self.realized_rate), ("deal.taper_floor", self.taper_floor), ("deal.min_wear", self.min_wear)]
+        {
+            above(problems, name, share, 0.0);
+            if share.is_finite() && share > 1.0 {
+                problems.push(format!("{name} must be <= 1, got {share}"));
+            }
+        }
+        at_least(problems, "deal.quote_margin", self.quote_margin, 0.0);
+        above(problems, "deal.taper_span", self.taper_span, 0.0);
+        if self.margin_window_days == 0 {
+            problems.push("deal.margin_window_days must be > 0, got 0".to_string());
+        }
+        at_least(problems, "deal.probe_step", self.probe_step, 0.0);
+        at_least(problems, "deal.producer_pull", self.producer_pull, 0.0);
     }
 }
 
@@ -2719,6 +2815,26 @@ mod config_should {
         cfg.deal.step = 0.02;
         cfg.deal.step_max = 0.02;
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn load_and_check_the_producer_quote_keys() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.deal.quote_margin, DEAL_QUOTE_MARGIN);
+        assert!(cfg.deal.min_wear > 0.0);
+        let cfg = GameConfig::load_from_toml("[deal]\nquote_margin = 0.05\nmin_wear = 0.005\nmargin_window_days = 20\n").unwrap();
+        assert_eq!(cfg.deal.quote_margin, 0.05);
+        assert_eq!(cfg.deal.min_wear, 0.005);
+        assert_eq!(cfg.deal.margin_window_days, 20);
+        let mut cfg = GameConfig::default();
+        cfg.deal.min_wear = 0.0;
+        cfg.deal.taper_floor = 1.5;
+        cfg.deal.margin_window_days = 0;
+        cfg.deal.producer_pull = -0.1;
+        let msg = message(cfg);
+        for key in ["deal.min_wear", "deal.taper_floor", "deal.margin_window_days", "deal.producer_pull"] {
+            assert!(msg.contains(key), "{msg}");
+        }
     }
 
     #[test]

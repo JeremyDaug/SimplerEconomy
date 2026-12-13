@@ -1350,7 +1350,9 @@ impl Firm {
     /// output that made nothing on the last day offers the larger
     /// of that share and its [`FirmPRow::sold_avg`], up to what is
     /// unreserved. A good in [`Self::below_cost`] offers no more than
-    /// `firm.below_cost_offer_days` of its average sales. Every output with
+    /// `firm.below_cost_offer_days` of its average sales. A firm that could
+    /// not fund a run today, see [`Self::starve_days`], offers all it has
+    /// unreserved instead, a fire sale before it starves. Every output with
     /// a whole unit unreserved lists at least that unit, so a good the firm
     /// holds stays on the market. The rest is held stock and stays off the
     /// book, as do other goods. A dead firm lists nothing. Returns those offers, in good-id
@@ -1381,8 +1383,11 @@ impl Firm {
             };
             // A good that sells below what its run costs is held back to a
             // few days of sales, so it stays listed without being dumped.
+            // A firm that could not fund a run sells off all it has.
             let hold_days = factuals.config.firm.below_cost_offer_days;
-            let amount = if hold_days > 0.0 && self.below_cost.contains(&good) {
+            let amount = if self.starve_days > 0 {
+                available
+            } else if hold_days > 0.0 && self.below_cost.contains(&good) {
                 let floor = if available >= 1.0 { 1.0 } else { available };
                 amount.min((hold_days * row.sold_avg.unwrap_or(0.0)).max(floor))
             } else {
@@ -3199,6 +3204,7 @@ impl Firm {
                 }
             }
         }
+        self.margin_cut(&open, factuals);
         if let Some(market) = market {
             // Suppliers are held first, so a later line's own supply is
             // what the purse left them.
@@ -3233,6 +3239,51 @@ impl Firm {
         }
         self.drop_weak_lines(factuals, market);
         self.plan_batches(factuals, market);
+    }
+
+    /// # Margin Cut
+    ///
+    /// Steps down each line whose good has sold under its break-even, at
+    /// the firm's own realized prices, for `deal.margin_window_days` days in
+    /// a row.
+    ///
+    /// `open` are the lines free to run. The count is
+    /// [`crate::game::deal::DealBook::under_cost_days`], which the market's
+    /// deal settling writes. A line at the window gives up one run step, see
+    /// [`run_step`], at least `FIRM_MIN_TARGET`, and its count starts over, so
+    /// a loss that lasts cuts once a window. A line of capital alone, a line
+    /// the below-cost check already stepped down today, and the line an add
+    /// or sales goal grows, see [`Self::goal_line_at`], are left for this day.
+    /// A drop goal only takes its line lower, so this does not fight it.
+    /// `factuals` supplies the processes and the window.
+    fn margin_cut(&mut self, open: &[usize], factuals: &Factuals) {
+        use crate::game::personality::FirmGoal;
+        let window = factuals.config.deal.margin_window_days;
+        let growing = match self.plan.active() {
+            Some(FirmGoal::AddLine { .. } | FirmGoal::SalesTarget { .. }) => self.goal_line_at(factuals),
+            _ => None,
+        };
+        for &at in open {
+            if growing == Some(at) {
+                continue;
+            }
+            let Some(process) = factuals.get_process(self.production_line[at].process) else {
+                continue;
+            };
+            let Some(good) = process.outputs.first().map(|output| output.good) else {
+                continue;
+            };
+            if self.capital_runs(process).is_some() || self.below_cost.contains(&good) {
+                continue;
+            }
+            if self.deal.under_cost_days.get(&good).is_none_or(|&days| days < window) {
+                continue;
+            }
+            self.deal.under_cost_days.insert(good, 0);
+            if let Some(target) = self.production_line[at].target {
+                self.production_line[at].target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
+            }
+        }
     }
 
     /// # Death Record
@@ -6995,3 +7046,71 @@ pub(crate) mod lines_should {
     }
 }
 
+#[cfg(test)]
+mod margin_cut_should {
+    use super::{Firm, ProductionLine};
+    use crate::game::factuals::Factuals;
+    use crate::game::personality::FirmGoal;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+
+    const INPUT: usize = 2;
+    const OUTPUT: usize = 3;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    /// A firm with one mill line at four runs, and the days its output has
+    /// sold under break-even.
+    fn mill(under: u32) -> (Firm, Factuals) {
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "mill", 0)
+                .with_input(ProcessInput::new(INPUT, 1.0, true, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
+        );
+        let mut firm = Firm::new(1, "mill".into());
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(4.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.deal.under_cost_days.insert(OUTPUT, under);
+        (firm, factuals)
+    }
+
+    #[test]
+    fn step_a_line_down_a_run_once_its_loss_fills_the_window() {
+        let window = Factuals::new().config.deal.margin_window_days;
+        let (mut firm, factuals) = mill(window - 1);
+        firm.margin_cut(&[0], &factuals);
+        near(firm.production_line[0].target.unwrap(), 4.0);
+        let (mut firm, factuals) = mill(window);
+        firm.margin_cut(&[0], &factuals);
+        near(firm.production_line[0].target.unwrap(), 3.0);
+        // The count starts over, so the next cut waits a whole window.
+        assert_eq!(firm.deal.under_cost_days[&OUTPUT], 0);
+        firm.margin_cut(&[0], &factuals);
+        near(firm.production_line[0].target.unwrap(), 3.0);
+    }
+
+    #[test]
+    fn leave_a_line_an_add_goal_grows_and_one_the_below_cost_check_cut() {
+        let window = Factuals::new().config.deal.margin_window_days;
+        let (mut firm, factuals) = mill(window);
+        firm.plan.steps = vec![FirmGoal::AddLine { process: 1 }];
+        firm.margin_cut(&[0], &factuals);
+        near(firm.production_line[0].target.unwrap(), 4.0);
+        // A drop goal only goes lower, so the cut still runs.
+        firm.plan.steps = vec![FirmGoal::DropLine { process: 1 }];
+        firm.margin_cut(&[0], &factuals);
+        near(firm.production_line[0].target.unwrap(), 3.0);
+        let (mut firm, factuals) = mill(window);
+        firm.below_cost.insert(OUTPUT);
+        firm.margin_cut(&[0], &factuals);
+        near(firm.production_line[0].target.unwrap(), 4.0);
+    }
+}

@@ -11,7 +11,7 @@ use crate::game::firm::{buffer_days, Firm, FirmBudget};
 use crate::game::good::TIME;
 use crate::game::deal::{self, DealDay, DealGood, DealStats};
 use crate::game::pop::{buy_from_offers, buy_step, grid_down, Pop, SellOffer, ShopBook};
-use crate::game::process::InputType;
+use crate::game::process::{InputType, Process};
 use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
 };
@@ -867,29 +867,41 @@ impl Market {
 
     /// # Settle Deals
     ///
-    /// Moves each seller's ask differential and each buyer's bid
-    /// differential on how the day went.
+    /// Moves each seller's ask and each buyer's bid on how the day went,
+    /// with the producer pressures on top.
     ///
-    /// Does nothing with `deal.enabled` off. A seller with an ask in
-    /// [`Self::deal_asks`] whose `posted` offer is left with less than one
-    /// buy step in `offers` after selling some of it sold out, and raises
-    /// its ask one step, see [`crate::game::deal::step_diff`]. Any other
-    /// seller has unsold surplus. When the unit cost of its own recipe for
-    /// the good, see [`seller_unit_cost`], is over the market price, the
-    /// ask rises one step while it is under that cost and holds once it
-    /// reaches it. That resists the price but is no floor, since a meeting
-    /// still clears under it. Otherwise the ask falls one step when the
-    /// surplus is the ask's doing: a buyer in `day` turned it down, or it
-    /// sold none while the good traded. A seller that sold part of its
-    /// offer and was never turned down, or whose good found no buyer at
-    /// all, holds its ask. A turned-down ask falls by [`crate::game::deal::fail_step`]
-    /// of the smallest gap a buyer's bid was under it: the gap and a step, at
-    /// most `deal.step_max`. Each buyer in `day`'s outcomes whose take failed
-    /// raises its bid, when it could pay its bid: by the same step for a
-    /// refusal, by `deal.step_max` when it found no seller, see
-    /// [`crate::game::deal::raise_step`]. A buyer that did not raise and
-    /// struck a meeting far under its bid lowers its bid `deal.overbid_step`.
-    /// A filled buyer takes nothing off its bid. Last, every differential in the
+    /// Does nothing with `deal.enabled` off. First each buyer's and seller's
+    /// average deal price of the day in `day` folds into its recent paid and
+    /// sale prices, see [`crate::game::deal::fold_price`]. A seller with an
+    /// ask in [`Self::deal_asks`] that makes the good by a recipe has a
+    /// break-even at those prices, see [`break_even`], and aims its ask at
+    /// break-even times one plus its margin, see
+    /// [`crate::game::deal::quote_margin`]. A day its recent sale price sits
+    /// under break-even counts toward [`Firm::margin_cut`]. A seller whose
+    /// `posted` offer is left with less than one buy step in `offers` after
+    /// selling some of it sold out, and raises its ask one step, or the
+    /// pressure step toward its aim when that is more, see
+    /// [`crate::game::deal::pressure_step`]. A seller that sold some under
+    /// break-even raises its ask the pressure step toward its aim. Neither
+    /// pressure raises a fire sale, a firm that could not fund a run today.
+    /// Otherwise the ask falls when the surplus is the ask's doing: a buyer
+    /// in `day` turned it down, or it sold none. A seller that sold part of
+    /// its offer and was never turned down holds its ask. A falling ask
+    /// moves by [`crate::game::deal::fail_step`] of the smallest gap a
+    /// buyer's bid was under it: the gap and a step, at most `deal.step_max`,
+    /// times [`crate::game::deal::ask_taper`] of its break-even. A fire sale
+    /// and a seller with no break-even take the whole cut. A buyer that needs
+    /// the good for a recipe has a soft ceiling, see [`input_ceiling`]. A bid
+    /// over it falls the pressure step toward it, whatever the day was.
+    /// Otherwise each buyer in `day`'s outcomes whose take failed raises its
+    /// bid, when it could pay its bid: by the same step for a refusal, by
+    /// `deal.step_max` when it found no seller, see
+    /// [`crate::game::deal::raise_step`], times
+    /// [`crate::game::deal::bid_taper`] under its ceiling. A buyer that did
+    /// not raise and struck a meeting far under its bid lowers its bid
+    /// `deal.overbid_step`. A producer that bought all it wanted of an input
+    /// lowers its bid `deal.probe_step`, and any other filled buyer takes
+    /// nothing off its bid. Last, every differential in the
     /// books falls `deal.reversion_rate` of the way to 0 and is held within
     /// `deal.band`, see [`crate::game::deal::revert`]. By default that is
     /// off: nothing falls back. The hard band still caps every differential.
@@ -904,6 +916,25 @@ impl Market {
         }
         let pop_at: HashMap<usize, usize> = pops.iter().enumerate().map(|(at, pop)| (pop.id, at)).collect();
         let firm_at: HashMap<usize, usize> = firms.iter().enumerate().map(|(at, firm)| (firm.id, at)).collect();
+        // Each side's realized deal prices fold into its recent prices first,
+        // so today's deals count toward break-even and the bid ceilings.
+        for (prices, sold) in [(&day.paid, false), (&day.sold, true)] {
+            for (&(actor, good), &(units, value)) in prices {
+                let Some(book) = deal_book(pops, firms, &pop_at, &firm_at, actor) else {
+                    continue;
+                };
+                let recent = if sold { &mut book.sale_price } else { &mut book.paid_price };
+                if let Some(price) = deal::fold_price(recent.get(&good).copied(), value / units.max(1e-12), config.realized_rate) {
+                    recent.insert(good, price);
+                }
+            }
+        }
+        // Each producer is read once, the first time it settles a quote.
+        let mut producers: HashMap<Actor, Option<Producer>> = HashMap::new();
+        let step_abs = |abs: f64, up: bool, amount: f64| -> f64 {
+            let next = if up { abs * (1.0 + amount) } else { abs * (1.0 - amount) };
+            next.max(1e-9)
+        };
         let mut left: HashMap<(Actor, usize), f64> = HashMap::new();
         for offer in offers {
             *left.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount.max(0.0);
@@ -914,74 +945,83 @@ impl Market {
             }
             let remaining = left.get(&(seller, good)).copied().unwrap_or(0.0);
             let step = buy_step(self, factuals, good).max(1e-9);
-            let price = self.price(good);
-            let (book, processes): (&mut deal::DealBook, Vec<usize>) = match seller {
-                Actor::Pop(id) => match pop_at.get(&id) {
-                    Some(&at) => {
-                        let processes = pops[at].job.lines.iter().map(|line| line.process).collect();
-                        (&mut pops[at].deal, processes)
-                    }
-                    None => continue,
-                },
-                Actor::Firm(id) => match firm_at.get(&id) {
-                    Some(&at) => {
-                        let processes = firms[at].production_line.iter().map(|line| line.process).collect();
-                        (&mut firms[at].deal, processes)
-                    }
-                    None => continue,
-                },
-                _ => continue,
+            let producer = producers.entry(seller).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, seller));
+            let Some(producer) = producer.as_ref() else {
+                continue;
+            };
+            let Some(book) = deal_book(pops, firms, &pop_at, &firm_at, seller) else {
+                continue;
             };
             // Sold out needs a sale and leaves no whole step. An offer that
             // sold nothing is unsold.
             let sold = amount - remaining > 1e-9;
             let sold_out = deal::sold_out(amount, remaining, step);
-            let ask = self.deal_asks[&(seller, good)];
+            let break_even = break_even(producer, good, book, self, factuals);
+            // A recent sale price under break-even counts a day toward the
+            // firm's line cut, see [`Firm::margin_cut`].
+            match (break_even, book.sale_price.get(&good)) {
+                (Some(cost), Some(&sale)) if sale < cost => {
+                    *book.under_cost_days.entry(good).or_insert(0) += 1;
+                }
+                _ => {
+                    book.under_cost_days.remove(&good);
+                }
+            }
             let Some(abs) = book.ask_abs.get_mut(&good) else {
                 continue;
             };
-            let step = |abs: f64, up: bool, amount: f64| -> f64 {
-                let next = if up { abs * (1.0 + amount) } else { abs * (1.0 - amount) };
-                next.max(1e-9)
-            };
+            let aim = break_even.map(|cost| cost * (1.0 + deal::quote_margin(config.quote_margin, producer.aggression)));
+            // An ask under the producer's aim that sells climbs back toward
+            // it. A fire sale does not climb.
+            let bounce = aim.filter(|&aim| *abs < aim && !producer.fire_sale).map(|aim| deal::pressure_step(*abs, aim, config.producer_pull, config));
             if sold_out {
-                *abs = step(*abs, true, config.step);
+                *abs = step_abs(*abs, true, bounce.unwrap_or(config.step).max(config.step));
                 continue;
             }
-            match seller_unit_cost(&processes, good, self, factuals) {
-                Some(cost) if cost > price && ask < cost => *abs = step(*abs, true, config.step),
-                Some(cost) if cost > price => {}
-                _ => {
-                    // A seller who posted and sold nothing lowers the ask,
-                    // whether or not anyone else traded. Otherwise an ask
-                    // above every bid holds the price forever.
-                    let lost = day.refused.contains(&(seller, good))
-                        || !sold;
-                    if lost {
-                        let gap = day.seller_gaps.get(&(seller, good)).copied();
-                        *abs = step(*abs, false, deal::fail_step(gap, config));
-                    }
-                }
+            if let (Some(bounce), true) = (bounce.filter(|_| break_even.is_some_and(|cost| *abs < cost)), sold) {
+                *abs = step_abs(*abs, true, bounce);
+                continue;
+            }
+            // A seller who posted and sold nothing lowers the ask, whether
+            // or not anyone else traded. Otherwise an ask above every bid
+            // holds the price forever. The cut tapers near break-even, and
+            // a fire sale takes it whole.
+            let lost = day.refused.contains(&(seller, good)) || !sold;
+            if lost {
+                let gap = day.seller_gaps.get(&(seller, good)).copied();
+                let taper = match break_even {
+                    Some(cost) if !producer.fire_sale => deal::ask_taper(*abs, cost, config.taper_span, config.taper_floor),
+                    _ => 1.0,
+                };
+                *abs = step_abs(*abs, false, deal::fail_step(gap, config) * taper);
             }
         }
         for (&(buyer, good), outcome) in &day.outcomes {
-            let book = match buyer {
-                Actor::Pop(id) => pop_at.get(&id).map(|&at| &mut pops[at].deal),
-                Actor::Firm(id) => firm_at.get(&id).map(|&at| &mut firms[at].deal),
-                _ => None,
-            };
-            let Some(abs) = book.and_then(|book| book.bid_abs.get_mut(&good)) else {
+            let producer = producers.entry(buyer).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, buyer));
+            let Some(producer) = producer.as_ref() else {
                 continue;
             };
-            let price = self.price(good);
-            let step = |abs: f64, up: bool, amount: f64| -> f64 {
-                let next = if up { abs * (1.0 + amount) } else { abs * (1.0 - amount) };
-                next.max(1e-9)
+            let Some(book) = deal_book(pops, firms, &pop_at, &firm_at, buyer) else {
+                continue;
             };
+            let ceiling = input_ceiling(producer, good, book, self, factuals);
+            let Some(abs) = book.bid_abs.get_mut(&good) else {
+                continue;
+            };
+            // An input bid over what the output leaves for it steps down,
+            // whatever the day was.
+            if let Some(ceiling) = ceiling.filter(|&ceiling| *abs > ceiling) {
+                *abs = step_abs(*abs, false, deal::pressure_step(*abs, ceiling, config.producer_pull, config));
+                continue;
+            }
             if outcome.raises() {
-                *abs = step(*abs, true, deal::raise_step(outcome, config));
+                let taper = ceiling.map_or(1.0, |ceiling| deal::bid_taper(*abs, ceiling, config.taper_span));
+                *abs = step_abs(*abs, true, deal::raise_step(outcome, config) * taper);
             } else if outcome.overbid {
-                *abs = step(*abs, false, config.overbid_step);
+                *abs = step_abs(*abs, false, config.overbid_step);
+            } else if ceiling.is_some() && outcome.bought {
+                // A producer that bought all it wanted probes its input bid down.
+                *abs = step_abs(*abs, false, config.probe_step);
             }
         }
         // Every differential falls back toward 0 by the reversion rate, and
@@ -1737,25 +1777,134 @@ impl Market {
     }
 }
 
-/// # Tender Value
+/// What deal settling reads of a producer beside its book.
+struct Producer {
+    /// The processes of its lines.
+    processes: Vec<usize>,
+    /// Owner wage a day for each line. A pop pays none.
+    wage_share: f64,
+    /// Units of each good it makes a day, smoothed. A pop has none, so
+    /// a pop's break-even carries no wage.
+    made: HashMap<usize, f64>,
+    /// Its aggression, from -1 to 1, which leans its margin.
+    aggression: f64,
+    /// Whether it could not fund a run today and sells its stock off with
+    /// whole cuts.
+    fire_sale: bool,
+}
+
+impl Producer {
+    /// # Wage Per Unit
+    ///
+    /// The owner wage one unit of `good` carries: a line's wage share over
+    /// the units of `good` made a day. Nothing made carries no wage. Returns
+    /// that wage.
+    fn wage_per_unit(&self, good: usize) -> f64 {
+        match self.made.get(&good) {
+            Some(&made) if made > 1e-9 && self.wage_share > 0.0 => self.wage_share / made,
+            _ => 0.0,
+        }
+    }
+}
+
+/// # Producer Of
 ///
-/// The value of the tender `firm` holds.
+/// What deal settling reads of `actor` beside its book.
 ///
-/// `tender` is each currency and its price, from
-/// [`Market::payment_tender`]. Each currency's quantity on the firm, 0 when
-/// it holds none, times its price. Returns the sum.
-/// # Seller Unit Cost
+/// A pop gives the processes of its job's lines, no wage and its
+/// aggression. A firm gives its lines' processes, its owner wage,
+/// [`FirmBudget::wage`], split evenly over its lines, each good's smoothed
+/// made units, falling back to today's, its aggression, and whether it is
+/// starving, see [`Firm::starve_days`]. `pop_at` and `firm_at` find the actor
+/// in `pops` and `firms`. Returns that, or `None` for an actor in neither.
+fn producer_of(
+    pops: &[Pop], firms: &[Firm], pop_at: &HashMap<usize, usize>, firm_at: &HashMap<usize, usize>, actor: Actor,
+) -> Option<Producer> {
+    match actor {
+        Actor::Pop(id) => pop_at.get(&id).map(|&at| {
+            let pop = &pops[at];
+            Producer {
+                processes: pop.job.lines.iter().map(|line| line.process).collect(),
+                wage_share: 0.0,
+                made: HashMap::new(),
+                aggression: pop.personality.aggression,
+                fire_sale: false,
+            }
+        }),
+        Actor::Firm(id) => firm_at.get(&id).map(|&at| {
+            let firm = &firms[at];
+            Producer {
+                processes: firm.production_line.iter().map(|line| line.process).collect(),
+                wage_share: firm.budget.wage.max(0.0) / firm.production_line.len().max(1) as f64,
+                made: firm.property.iter().map(|(&good, row)| (good, row.made_trend.unwrap_or(row.made))).collect(),
+                aggression: firm.personality.aggression,
+                fire_sale: firm.starve_days > 0,
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// # Deal Book
 ///
-/// What one unit of `good` costs a seller to make by its own recipes.
+/// The deal book of `actor`, found in `pops` or `firms` through `pop_at`
+/// and `firm_at`. Returns it, or `None` for an actor in neither.
+fn deal_book<'a>(
+    pops: &'a mut [Pop], firms: &'a mut [Firm], pop_at: &HashMap<usize, usize>, firm_at: &HashMap<usize, usize>,
+    actor: Actor,
+) -> Option<&'a mut deal::DealBook> {
+    match actor {
+        Actor::Pop(id) => pop_at.get(&id).map(|&at| &mut pops[at].deal),
+        Actor::Firm(id) => firm_at.get(&id).map(|&at| &mut firms[at].deal),
+        _ => None,
+    }
+}
+
+/// # Run Cost
 ///
-/// `processes` are the seller's lines. For each that puts out `good`, the
-/// cost is its required inputs that are used up, at `market` prices, over
-/// the units of `good` it makes. Time, capital, factors and optional inputs
-/// are left out. `factuals` supplies the processes. Returns the lowest such
-/// cost, or nothing when no line makes the good.
-fn seller_unit_cost(processes: &[usize], good: usize, market: &Market, factuals: &Factuals) -> Option<f64> {
+/// What one run of `process` costs a producer at its own realized prices,
+/// before wages.
+///
+/// Each required input used up, destroyed or consumed, costs its amount at
+/// the recent price `book` paid for it, [`deal::DealBook::paid_price`], or
+/// the `market` price for a good it has not bought. Capital costs its
+/// amount at that price times its wear a run, see [`deal::wear_rate`], at
+/// least `deal.min_wear`. Time, factors, optional inputs and `skip` are
+/// left out. `factuals` supplies the goods. Returns that cost.
+fn run_cost(process: &Process, skip: Option<usize>, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> f64 {
+    let min_wear = factuals.config.deal.min_wear;
+    process
+        .inputs
+        .iter()
+        .filter(|input| input.good != TIME && !input.is_optional() && Some(input.good) != skip)
+        .map(|input| {
+            let price = book.paid_price.get(&input.good).copied().unwrap_or_else(|| market.price(input.good));
+            match input.input_type {
+                InputType::Destroyed | InputType::Consumed => input.amount * price,
+                InputType::Capital => {
+                    let decay = factuals.get_good(input.good).map_or(0.0, |spec| spec.working_decay());
+                    input.amount * price * deal::wear_rate(decay, min_wear)
+                }
+                InputType::Factor => 0.0,
+            }
+        })
+        .sum()
+}
+
+/// # Break Even
+///
+/// What one unit of `good` costs `producer` to make by its own recipes, at
+/// its own realized prices.
+///
+/// For each of its processes that puts out `good`, the cost is
+/// [`run_cost`] over the units of `good` a run makes, plus the owner wage a
+/// unit carries, see [`Producer::wage_per_unit`]. `book` holds its recent
+/// paid prices and `market` prices the goods it has not bought. Returns the
+/// lowest such cost, or `None` when no line makes the good or the cost is
+/// not above 0, as for a labor line that spends only time.
+fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
     let mut best: Option<f64> = None;
-    for &id in processes {
+    for &id in &producer.processes {
         let Some(process) = factuals.get_process(id) else {
             continue;
         };
@@ -1763,22 +1912,68 @@ fn seller_unit_cost(processes: &[usize], good: usize, market: &Market, factuals:
         if made <= 0.0 {
             continue;
         }
-        let cost: f64 = process
-            .inputs
-            .iter()
-            .filter(|input| {
-                input.good != TIME
-                    && !input.is_optional()
-                    && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
-            })
-            .map(|input| input.amount * market.price(input.good))
-            .sum();
-        let unit = cost / made;
+        let unit = run_cost(process, None, book, market, factuals) / made + producer.wage_per_unit(good);
         best = Some(best.map_or(unit, |low: f64| low.min(unit)));
+    }
+    best.filter(|cost| cost.is_finite() && *cost > 1e-12)
+}
+
+/// # Input Ceiling
+///
+/// The most `producer`'s output leaves to pay for one unit of input `good`:
+/// the soft ceiling on its bid.
+///
+/// For each of its processes that needs `good` as a required input, a run's
+/// revenue is each output's amount at the recent price `book` sold it at,
+/// [`deal::DealBook::sale_price`], or the `market` price for one it has not
+/// sold. Off that come the other inputs, [`run_cost`] without `good`, and
+/// the owner wage of the first output's units. What is left is split over
+/// the input's amount, or for capital over its amount times its wear a run,
+/// see [`deal::wear_rate`]. Time and factors have no ceiling. `factuals`
+/// supplies the processes and goods. Returns the highest such ceiling, which
+/// can be 0 or less, or `None` when no line needs the good.
+fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for &id in &producer.processes {
+        let Some(process) = factuals.get_process(id) else {
+            continue;
+        };
+        let Some(input) = process.inputs.iter().find(|input| {
+            input.good == good
+                && good != TIME
+                && !input.is_optional()
+                && input.amount > 0.0
+                && !matches!(input.input_type, InputType::Factor)
+        }) else {
+            continue;
+        };
+        let revenue: f64 = process
+            .outputs
+            .iter()
+            .map(|row| row.amount * book.sale_price.get(&row.good).copied().unwrap_or_else(|| market.price(row.good)))
+            .sum();
+        let wage = process.outputs.first().map_or(0.0, |row| row.amount * producer.wage_per_unit(row.good));
+        let left = revenue - run_cost(process, Some(good), book, market, factuals) - wage;
+        let units = match input.input_type {
+            InputType::Capital => {
+                let decay = factuals.get_good(good).map_or(0.0, |spec| spec.working_decay());
+                input.amount * deal::wear_rate(decay, factuals.config.deal.min_wear)
+            }
+            _ => input.amount,
+        };
+        let ceiling = left / units;
+        best = Some(best.map_or(ceiling, |high: f64| high.max(ceiling)));
     }
     best
 }
 
+/// # Tender Value
+///
+/// The value of the tender `firm` holds.
+///
+/// `tender` is each currency and its price, from
+/// [`Market::payment_tender`]. Each currency's quantity on the firm, 0 when
+/// it holds none, times its price. Returns the sum.
 fn tender_value(firm: &Firm, tender: &[(usize, f64)]) -> f64 {
     tender
         .iter()
