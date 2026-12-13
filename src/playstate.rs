@@ -262,7 +262,9 @@ impl PlayState {
     fn market_day(&mut self) {
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
-        let mut rng = StdRng::seed_from_u64(self.turn ^ (self.market.id as u64));
+        self.market.day_seed = self.turn ^ (self.market.id as u64);
+        *self.market.day_rng.lock().unwrap() = StdRng::seed_from_u64(self.market.day_seed);
+        let mut rng = StdRng::seed_from_u64(self.market.day_seed);
         self.market
             .market_day(&self.factuals, &mut pops, &mut firms, &mut rng);
         for pop in pops {
@@ -1134,10 +1136,9 @@ impl PlayState {
         self.actors.firms.insert(firm_id, firm);
         // Mint the firm's shares and give them to the owner.
         if let Some(owner_pop) = self.actors.pops.get_mut(&owner) {
-            crate::game::share::mint_for_firm(&mut self.factuals, firm_id, owner_pop);
-        }
-        if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
-            firm.shares_outstanding = crate::game::good::SHARES_PER_FIRM.floor();
+            if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+                crate::game::share::mint_for_firm(&mut self.factuals, firm, owner_pop);
+            }
         }
         firm_id
     }

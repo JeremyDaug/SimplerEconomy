@@ -2099,10 +2099,20 @@ impl Visualizer {
         }
         let excess = (coin - held_back).max(0.0);
         let stop = parts.join(", ");
+        let span = simpler_economy::game::personality::plan_days(&f.personality);
+        let plan = if let Some(step) = f.plan.active() {
+            format!("Step: {:?}\nFund {:.0}  aim {:.1}  day {}/{}\n", step, f.plan.fund, f.plan.aim, f.plan.elapsed, span)
+        } else {
+            "Plan: none\n".to_string()
+        };
+        let base = simpler_economy::game::personality::firm_step_weights(&f.personality);
+        let w = simpler_economy::game::personality::leaned_weights(base, true, f.starve_days > 0, f.plan.last_kind);
+        let names = ["save", "add", "drop", "gather", "price", "sales", "cut-cost", "buyback", "reissue", "acquire"];
+        let weights: String = names.iter().zip(w.iter()).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>().join(", ");
         let detail = format!(
-            "{}Strategy mode {mode}; intent {:?}.\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out {:.0}% a day as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
+            "{}Strategy mode {mode}; intent {:?}.\n{plan}Aggression {:.2}  novelty {:.2}\nNext: {weights}\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out {:.0}% a day as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
             if f.dead { "Dead: it could not fund one run of its first line, so it neither shops nor pays. Its coin sits.\n" } else { "" },
-            f.strategy.intent, f.purse_cut, buffer, config.dividend_buffer_days, f.buffer_cost, start, config.dividend_excess_share * 100.0
+            f.strategy.intent, f.personality.aggression, f.personality.novelty, f.purse_cut, buffer, config.dividend_buffer_days, f.buffer_cost, start, config.dividend_excess_share * 100.0
         );
         (role, held_back, flow.other_net, stop, detail)
     }
@@ -2600,6 +2610,15 @@ impl Visualizer {
             ui.horizontal(|ui| {
                 let label = if firm { format!("Firm {id}") } else { format!("Pop {id}") };
                 ui.label(label);
+                if firm {
+                    if let Some(f) = self.state.actors.firms.get(&id) {
+                        if let Some(step) = f.plan.active() {
+                            ui.label(format!("{:?}  day {}/{}", step, f.plan.elapsed, simpler_economy::game::personality::plan_days(&f.personality)));
+                        }
+                    }
+                } else if let Some(pop) = self.state.actors.pops.get(&id) {
+                    ui.label(format!("{:?}  day {}/{}", pop.goal, pop.goal_elapsed, pop.goal_span));
+                }
                 if ui.button("Details").on_hover_text("Open the full detail window for this actor.").clicked() {
                     if !self.popups.iter().any(|p| matches!(p, Popup::Actor(a, f) if *a == id && *f == firm)) {
                         self.popups.push(Popup::Actor(id, firm));
@@ -3409,23 +3428,7 @@ impl eframe::App for Visualizer {
                 if key.is_firm() || ent.dragging || frozen.contains(key) {
                     continue;
                 }
-                // Owners still orbit their firm; everyone else just meanders
-                let home = if let Some(fid) = ent.owns {
-                    firm_pos.get(&fid).copied()
-                } else {
-                    None
-                };
                 ent.angle += dt as f64 * 0.6;
-                // skip the orbit spring while a throw is still carrying them
-                if let Some(home) = home {
-                    if ent.vel.length() < 40.0 {
-                        let target = home + egui::vec2(
-                            ent.radius * (ent.angle.cos() as f32),
-                            ent.radius * (ent.angle.sin() as f32),
-                        );
-                        ent.vel += (target - ent.pos) * (dt * 1.2);
-                    }
-                }
                 // Per-pop force that changes periodically
                 ent.force_timer -= dt;
                 if ent.force_timer <= 0.0 {
@@ -3606,25 +3609,28 @@ impl eframe::App for Visualizer {
                     let _ = parent;
                 }
             }
-            for (key, ent) in &self.entities {
-                if let ActorKey::Pop(pop_id) = *key {
-                    if let Some(fid) = ent.owns {
-                        if let Some(firm_ent) = self.entities.get(&ActorKey::Firm(fid)) {
-                            let a = ent.pos * self.zoom + self.camera;
+            // Share lines only for the selected actor.
+            if let Some((sel, is_firm)) = self.selected_actor {
+                let from = if is_firm { ActorKey::Firm(sel) } else { ActorKey::Pop(sel) };
+                if let Some(ent) = self.entities.get(&from) {
+                    let a = ent.pos * self.zoom + self.camera;
+                    let holdings: Vec<(usize, f64)> = if is_firm {
+                        self.state.actors.firms.get(&sel).map(|f| {
+                            f.property.iter().filter(|(g, r)| r.quantity >= 1.0 && self.state.factuals.get_good(**g).is_some_and(|good| good.is_share()))
+                                .map(|(g, r)| (*g, r.quantity)).collect()
+                        }).unwrap_or_default()
+                    } else {
+                        self.state.actors.pops.get(&sel).map(|p| {
+                            p.property.iter().filter(|(g, r)| r.quantity >= 1.0 && self.state.factuals.get_good(**g).is_some_and(|good| good.is_share()))
+                                .map(|(g, r)| (*g, r.quantity)).collect()
+                        }).unwrap_or_default()
+                    };
+                    for (good, qty) in holdings {
+                        let firm_id = good.saturating_sub(simpler_economy::game::good::SHARE_BASE);
+                        if let Some(firm_ent) = self.entities.get(&ActorKey::Firm(firm_id)) {
                             let b = firm_ent.pos * self.zoom + self.camera;
-                            painter.line_segment([a, b], egui::Stroke::new(2.0, egui::Color32::from_gray(70)));
-                            if response.clicked() && !self.panning {
-                                if let Some(pointer) = response.interact_pointer_pos() {
-                                    if point_to_segment(pointer, a, b) < 8.0 {
-                                        let already = self.popups.iter().any(|p| {
-                                            matches!(p, Popup::OwnerLink(a, b) if *a == pop_id && *b == fid)
-                                        });
-                                        if !already {
-                                            self.popups.push(Popup::OwnerLink(pop_id, fid));
-                                        }
-                                    }
-                                }
-                            }
+                            let width = ((1.0 + qty.ln().max(0.0)).min(4.0)) as f32;
+                            painter.line_segment([a, b], egui::Stroke::new(width, egui::Color32::from_gray(120)));
                         }
                     }
                 }
@@ -4108,6 +4114,14 @@ fn show_inventory(ui: &mut egui::Ui, state: &PlayState, id: usize, is_firm: bool
 fn show_pop_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let Some(pop) = state.actors.pops.get(&id) else { return; };
     ui.label(format!("SOL (recorded): {:.2}", pop.recorded_living().unwrap_or(0.0)));
+    ui.label(format!("Goal: {:?}", pop.goal));
+    ui.label(format!("Day {}/{}   aggression {:.2}  novelty {:.2}", pop.goal_elapsed, pop.goal_span, pop.personality.aggression, pop.personality.novelty));
+    let w = simpler_economy::game::personality::pop_goal_weights(&pop.personality);
+    let names = ["gather", "reserve", "savings", "reduce", "party"];
+    ui.label("Next draw:");
+    for (name, weight) in names.iter().zip(w.iter()) {
+        ui.label(format!("  {name}: {weight:.2}"));
+    }
     ui.separator();
     ui.label("Desires:");
     for (tier, tier_desires) in pop.desires.iter().enumerate() {
@@ -4142,8 +4156,48 @@ fn desire_name(state: &PlayState, desire: &simpler_economy::game::desire::Desire
 
 fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let Some(firm) = state.actors.firms.get(&id) else { return; };
-    ui.label(format!("Strategy mode: {:?}", firm.strategy.mode));
-    ui.label(format!("Intent: {:?}", firm.strategy.intent));
+    ui.heading("Plan");
+    let span = simpler_economy::game::personality::plan_days(&firm.personality);
+    if let Some(step) = firm.plan.active() {
+        ui.label(format!("Goal: {:?}", step));
+        let (have, need, unit) = match step {
+            simpler_economy::game::personality::FirmGoal::SaveFor { days } => {
+                let cost = firm.day_cost().unwrap_or(1.0);
+                (firm.plan.fund, days * cost, "coin")
+            }
+            simpler_economy::game::personality::FirmGoal::AddLine { process } | simpler_economy::game::personality::FirmGoal::DropLine { process } => {
+                let ended = firm.production_line.iter().find(|l| l.process == *process).map(|l| if l.completed > 0.0 { l.completed } else { l.attempted }).unwrap_or(0.0);
+                (ended, firm.plan.aim, "runs")
+            }
+            simpler_economy::game::personality::FirmGoal::Gather { good, target } => {
+                (firm.holding(*good), *target, "units")
+            }
+            simpler_economy::game::personality::FirmGoal::PriceTarget { good, target } => {
+                (state.market.price(*good), *target, "price")
+            }
+            simpler_economy::game::personality::FirmGoal::SalesTarget { good, per_day } => {
+                let sold = state.market.goods.get(good).map(|r| r.volume).unwrap_or(0.0);
+                (sold, *per_day, "sold/day")
+            }
+            _ => (firm.plan.fund, firm.plan.aim.max(1.0), "fund"),
+        };
+        let pct = if need.abs() > 1e-9 { (have / need * 100.0).clamp(0.0, 999.0) } else { 0.0 };
+        ui.label(format!("Toward goal: {have:.1} / {need:.1} {unit} ({pct:.0}%)"));
+        ui.label(format!("Day {}/{}    Fund {:.0}", firm.plan.elapsed, span, firm.plan.fund));
+    } else {
+        ui.label("No active goal.");
+    }
+    ui.label(format!("Aggression {:.2}    Novelty {:.2}", firm.personality.aggression, firm.personality.novelty));
+    ui.separator();
+    ui.label("Next draw weights:");
+    let base = simpler_economy::game::personality::firm_step_weights(&firm.personality);
+    let w = simpler_economy::game::personality::leaned_weights(base, true, firm.starve_days > 0, firm.plan.last_kind);
+    let names = ["save", "add line", "drop line", "gather", "price", "sales", "cut cost", "buyback", "reissue", "acquire"];
+    for (name, weight) in names.iter().zip(w.iter()) {
+        ui.label(format!("  {name}: {weight:.2}"));
+    }
+    ui.separator();
+    ui.label(format!("Strategy mode: {:?}    Intent: {:?}", firm.strategy.mode, firm.strategy.intent));
     ui.separator();
     ui.label("Production lines:");
     for line in &firm.production_line {

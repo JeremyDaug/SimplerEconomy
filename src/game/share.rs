@@ -47,21 +47,26 @@ pub fn share_id(firm_id: usize) -> usize {
 }
 
 /// # Mint Firm Shares
-pub fn mint_for_firm(factuals: &mut Factuals, firm_id: usize, owner: &mut Pop) -> usize {
+pub fn mint_for_firm(factuals: &mut Factuals, firm: &mut Firm, owner: &mut Pop) -> usize {
     ensure_abstract(factuals);
-    let id = share_id(firm_id);
+    let id = share_id(firm.id);
     if !factuals.goods.contains_key(&id) {
         let mut share = abstract_share();
         share.id = id;
-        share.name = format!("share of firm {firm_id}");
+        share.name = format!("share of firm {}", firm.id);
         share.class = Some(SHARE_BASE);
         factuals.goods.insert(id, share);
     }
     let whole = SHARES_PER_FIRM.floor();
+    // Owner starts with one share. The rest sit in treasury, so the firm
+    // is private until it chooses to sell.
     let row = owner.property.entry(id).or_default();
-    row.quantity += whole;
-    row.produced += whole;
-    row.fresh += whole;
+    row.quantity += 1.0;
+    row.produced += 1.0;
+    row.fresh += 1.0;
+    let treasury = (whole - 1.0).max(0.0);
+    firm.property.entry(id).or_default().quantity += treasury;
+    firm.shares_outstanding = 1.0;
     id
 }
 
@@ -228,8 +233,7 @@ mod tests {
         owner.property.insert(1, PopPRow::new(10.0));
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
-        mint_for_firm(&mut factuals, 1, &mut owner);
-        firm.shares_outstanding = 10.0;
+        mint_for_firm(&mut factuals, &mut firm, &mut owner);
         market.issue_ownership(OwnershipSubject::Firm(1), 1, 1.0);
         (factuals, market, owner, firm)
     }
@@ -283,12 +287,12 @@ mod tests {
         owner.property.get_mut(&id).unwrap().quantity -= 1.0;
         firm.shares_outstanding -= 1.0;
         firm.property.entry(id).or_default().quantity += 1.0;
-        assert_eq!(owner.holding(id), 9.0);
-        assert_eq!(firm.shares_outstanding, 9.0);
-        assert_eq!(firm.holding(id), 1.0);
-        // Reissue moves the treasury back.
+        assert_eq!(owner.holding(id), 0.0);
+        assert_eq!(firm.shares_outstanding, 0.0);
+        assert_eq!(firm.holding(id), 10.0);
+        // Reissue moves treasury back out up to the cap.
         let n = reissue(&mut firm, &mut owner);
-        assert_eq!(n, 1.0);
+        assert_eq!(n, 10.0);
         assert_eq!(owner.holding(id), 10.0);
         assert_eq!(firm.shares_outstanding, 10.0);
         assert_eq!(firm.holding(id), 0.0);

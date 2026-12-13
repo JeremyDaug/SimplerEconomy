@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use rand::RngCore;
 
@@ -142,6 +143,10 @@ pub enum SimEvent {
 pub struct Market {
     /// Unique id.
     pub id: usize,
+    /// Seed for the day's rng. Planning draws from the same one.
+    pub day_seed: u64,
+    /// Shared rng for the day. Planning locks it to draw.
+    pub day_rng: std::sync::Arc<std::sync::Mutex<rand::rngs::StdRng>>,
     /// Pop ids present here.
     pub pops: HashSet<usize>,
     /// Firm ids present here.
@@ -322,6 +327,8 @@ impl Market {
     pub fn new(id: usize) -> Self {
         Self {
             id,
+            day_seed: 0,
+            day_rng: std::sync::Arc::new(std::sync::Mutex::new(rand::rngs::StdRng::from_seed([0; 32]))),
             pops: HashSet::new(),
             firms: HashSet::new(),
             goods: HashMap::new(),
