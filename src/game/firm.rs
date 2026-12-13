@@ -2332,13 +2332,42 @@ impl Firm {
                     }
                 }
             }
-            FirmStep::PriceTarget { good, target } => {
+            FirmStep::PriceTarget { good, .. } => {
                 if let Some(market) = market {
                     let price = market.price(good);
-                    let gap = target - price;
-                    let step_size = (gap / span * PACE_BOOST).abs().max(price * 0.01);
-                    let next = if gap > 0.0 { price + step_size } else { price - step_size };
-                    self.deal.ask_abs.insert(good, next.clamp(target.min(price), target.max(price)));
+                    let cost = self.day_cost().unwrap_or(price * 0.8);
+                    // Direct support: price covers cost. Aggressive firms may
+                    // go lower to take share, but only while the firm is net
+                    // profitable at that price.
+                    let floor = if self.personality.aggression > 0.3 { cost * 0.9 } else { cost * 1.05 };
+                    let aim = floor.max(price * 0.5);
+                    let step_size = ((price - aim).abs() / span * PACE_BOOST).max(price * 0.01);
+                    let next = if price > aim { price - step_size } else { price + step_size };
+                    self.deal.ask_abs.insert(good, next.max(floor));
+                }
+            }
+            FirmStep::ReduceCost { .. } => {
+                // Net, not per line. Push the bid on the dearest input down.
+                // A lower input cost raises return on cost, which is the one
+                // decline this goal will not accept.
+                if let Some(market) = market {
+                    let mut dearest: Option<(usize, f64)> = None;
+                    for line in &self.production_line {
+                        if let Some(process) = factuals.get_process(line.process) {
+                            for input in &process.inputs {
+                                if input.optional { continue; }
+                                let price = market.price(input.good);
+                                if dearest.map(|(_, p)| price > p).unwrap_or(true) {
+                                    dearest = Some((input.good, price));
+                                }
+                            }
+                        }
+                    }
+                    if let Some((good, price)) = dearest {
+                        let bid = self.deal.bid_abs.get(&good).copied().unwrap_or(price);
+                        let step_size = (bid / span * PACE_BOOST).max(price * 0.01);
+                        self.deal.bid_abs.insert(good, (bid - step_size).max(price * 0.5));
+                    }
                 }
             }
             FirmStep::SalesTarget { good, .. } => {
@@ -2350,7 +2379,7 @@ impl Firm {
                     self.deal.ask_abs.insert(good, (price - step_size).max(aim));
                 }
             }
-            FirmStep::SaveFor { .. } | FirmStep::Gather { .. } | FirmStep::ReduceCost { .. }
+            FirmStep::SaveFor { .. } | FirmStep::Gather { .. }
             | FirmStep::Buyback | FirmStep::Reissue | FirmStep::Acquire { .. } => {}
         }
         let _ = factuals;
