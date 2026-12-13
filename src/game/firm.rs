@@ -2300,35 +2300,45 @@ impl Firm {
     /// or money-losing later lines are dropped, see [`Self::drop_weak_lines`].
     /// Act on the active step. Small, direct moves. Bigger ones stay noted.
     pub fn execute_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
-        use crate::game::personality::FirmStep;
+        use crate::game::personality::{plan_days, FirmStep, PACE_BOOST};
         let Some(step) = self.plan.active().cloned() else { return; };
+        let span = plan_days(&self.personality).max(1) as f64;
         match step {
             FirmStep::AddLine { process } => {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
                     if let Some(target) = line.target.as_mut() {
-                        *target = (*target * 1.02).max(*target + 0.1);
+                        // One day's pace toward a doubled line, not the whole gap.
+                        let aim = *target * 2.0;
+                        let step_size = ((aim - *target) / span * PACE_BOOST).max(0.05);
+                        *target = (*target + step_size).min(aim);
                     }
                 }
             }
             FirmStep::DropLine { process } => {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
                     if let Some(target) = line.target.as_mut() {
-                        *target = (*target * 0.98).max(crate::game::firm::FIRM_MIN_TARGET);
+                        let aim = (*target * 0.5).max(crate::game::firm::FIRM_MIN_TARGET);
+                        let step_size = ((*target - aim) / span * PACE_BOOST).max(0.05);
+                        *target = (*target - step_size).max(aim);
                     }
                 }
             }
             FirmStep::PriceTarget { good, target } => {
                 if let Some(market) = market {
                     let price = market.price(good);
-                    if price > target * 1.05 {
-                        self.deal.ask_abs.entry(good).and_modify(|a| *a *= 0.98).or_insert(price * 0.98);
-                    }
+                    let gap = target - price;
+                    let step_size = (gap / span * PACE_BOOST).abs().max(price * 0.01);
+                    let next = if gap > 0.0 { price + step_size } else { price - step_size };
+                    self.deal.ask_abs.insert(good, next.clamp(target.min(price), target.max(price)));
                 }
             }
             FirmStep::SalesTarget { good, .. } => {
                 if let Some(market) = market {
                     let price = market.price(good);
-                    self.deal.ask_abs.entry(good).and_modify(|a| *a *= 0.99).or_insert(price * 0.99);
+                    // Push the ask down by a day's pace toward a lower clearing price.
+                    let aim = price * 0.8;
+                    let step_size = (price - aim) / span * PACE_BOOST;
+                    self.deal.ask_abs.insert(good, (price - step_size).max(aim));
                 }
             }
             FirmStep::SaveFor { .. } | FirmStep::Gather { .. } | FirmStep::ReduceCost { .. }

@@ -2454,6 +2454,21 @@ impl Pop {
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
     /// `Some(0)`. A grant of 0 clears the plan.
+    /// Pick a goal when idle. Pops hold one goal and do not abandon yet.
+    pub fn review_goal(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        use crate::game::personality::{pick_pop_goal, PopGoal};
+        if !matches!(self.goal, PopGoal::Idle) { return; }
+        let good = factuals.each_good().find(|g| !g.is_auctioned() && !g.is_share()).map(|g| g.id).unwrap_or(0);
+        struct Seed(u64);
+        impl rand::RngCore for Seed {
+            fn next_u32(&mut self) -> u32 { self.next_u64() as u32 }
+            fn next_u64(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1); self.0 }
+            fn fill_bytes(&mut self, dest: &mut [u8]) { for b in dest { *b = self.next_u64() as u8; } }
+        }
+        self.goal = pick_pop_goal(&self.personality, good, &mut Seed(self.id as u64));
+        let _ = market;
+    }
+
     pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let budget = self.time_grant(factuals);
         self.line_votes = [PlanVotes::default(); 2];
@@ -2469,6 +2484,7 @@ impl Pop {
         debug_assert!(self.time_consumed.is_finite() && self.time_consumed >= 0.0);
         debug_assert!(self.transport_spent.is_finite() && self.transport_spent >= 0.0);
         self.write_auction_intent(factuals, market);
+        self.review_goal(factuals, market);
         debug_assert!(self.transport_purchased.is_finite() && self.transport_purchased >= 0.0);
         let step_share = factuals.config.pop.plan_step_share;
         let max_steps = factuals.config.pop.plan_max_steps as i32;

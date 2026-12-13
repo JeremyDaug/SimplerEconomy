@@ -4108,6 +4108,8 @@ fn show_inventory(ui: &mut egui::Ui, state: &PlayState, id: usize, is_firm: bool
 fn show_pop_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     let Some(pop) = state.actors.pops.get(&id) else { return; };
     ui.label(format!("SOL (recorded): {:.2}", pop.recorded_living().unwrap_or(0.0)));
+    ui.label(format!("Plan: {:?}", pop.goal));
+    ui.label(format!("Aggression {:.2}  novelty {:.2}", pop.personality.aggression, pop.personality.novelty));
     ui.separator();
     ui.label("Desires:");
     for (tier, tier_desires) in pop.desires.iter().enumerate() {
