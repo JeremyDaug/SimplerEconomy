@@ -2309,7 +2309,8 @@ impl Firm {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
                     let ended = if line.completed > 0.0 { line.completed } else { line.attempted };
                     if self.plan.aim <= 0.0 {
-                        self.plan.aim = ended * 2.0;
+                        let scale = 1.0 + 0.3 * self.personality.aggression.max(0.0);
+                        self.plan.aim = (ended * scale).ceil().max(ended + 1.0);
                     }
                     let aim = self.plan.aim;
                     // 1.5x the daily pace, from what the line actually finished.
@@ -2323,7 +2324,8 @@ impl Firm {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
                     let ended = if line.completed > 0.0 { line.completed } else { line.attempted };
                     if self.plan.aim <= 0.0 {
-                        self.plan.aim = (ended * 0.5).max(crate::game::firm::FIRM_MIN_TARGET);
+                        let scale = 1.0 - 0.3 * self.personality.aggression.max(0.0);
+                        self.plan.aim = (ended * scale).floor().max(crate::game::firm::FIRM_MIN_TARGET);
                     }
                     let aim = self.plan.aim;
                     let step_size = ((ended - aim).max(0.0) / span * PACE_BOOST).ceil().max(1.0);
@@ -2453,9 +2455,27 @@ impl Firm {
         match self.plan.active() {
             Some(FirmGoal::AddLine { process }) | Some(FirmGoal::DropLine { process }) => {
                 self.production_line.iter().find(|l| l.process == *process)
-                    .is_some_and(|l| (l.completed - self.plan.aim).abs() < 1.0 || l.completed + 1e-9 >= self.plan.aim)
+                    .is_some_and(|l| l.completed + 1e-9 >= self.plan.aim)
             }
             Some(FirmGoal::SaveFor { days }) => self.plan.fund + 1e-9 >= days * self.day_cost().unwrap_or(1.0),
+            Some(FirmGoal::PriceTarget { good, target }) => {
+                self.deal.ask_abs.get(good).is_some_and(|ask| (ask - target).abs() < target * 0.05)
+            }
+            Some(FirmGoal::SalesTarget { good, per_day }) => {
+                self.property.get(good).is_some_and(|r| r.sold >= *per_day)
+            }
+            Some(FirmGoal::Buyback) => {
+                let id = crate::game::share::share_id(self.id);
+                self.shares_outstanding <= 1.0 || self.holding(id) + 1e-9 >= (self.shares_outstanding / 2.0).ceil()
+            }
+            Some(FirmGoal::Reissue) => {
+                let id = crate::game::share::share_id(self.id);
+                let treasury = self.holding(id);
+                treasury < 1.0 || self.plan.fund > 0.0
+            }
+            Some(FirmGoal::Acquire { firm }) => {
+                self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= 5.0
+            }
             Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
             _ => false,
         }
@@ -2474,8 +2494,10 @@ impl Firm {
             self.plan.held = 0;
         }
         if self.plan.held >= 5 {
+            let saved = matches!(self.plan.active(), Some(crate::game::personality::FirmGoal::SaveFor { .. }));
             self.plan.steps.clear();
             self.plan.held = 0;
+            if saved { self.plan.last_kind = Some(255); }
         }
         let span = plan_days(&self.personality);
         let due = self.plan.steps.is_empty()
@@ -2488,7 +2510,14 @@ impl Firm {
             let all_ok = self.production_line.iter().all(|l| l.target.unwrap_or(0.0) > 0.0);
             let any_weak = self.starve_days > 0;
             let base = firm_step_weights(&self.personality);
-            let w = leaned_weights(base, all_ok, any_weak, self.plan.last_kind);
+            let mut w = leaned_weights(base, all_ok, any_weak, self.plan.last_kind);
+            if self.plan.last_kind == Some(255) {
+                // After a save, only expansion: add, reduce-cost, buyback, acquire.
+                for (i, weight) in w.iter_mut().enumerate() {
+                    if !matches!(i, 1 | 6 | 7 | 9) { *weight = 0.0; }
+                }
+                self.plan.last_kind = None;
+            }
             let total: f64 = w.iter().sum();
             let process = self.production_line.first().map(|l| l.process).unwrap_or(0);
             let good = factuals.get_process(process).and_then(|p| p.outputs.first()).map(|o| o.good).unwrap_or(0);
@@ -2508,12 +2537,16 @@ impl Firm {
                 chosen
             };
             let step = match pick {
-                0 => FirmGoal::SaveFor { days: span as f64 },
+                0 => FirmGoal::SaveFor { days: 15.0 },
                 1 => FirmGoal::AddLine { process },
                 2 => FirmGoal::DropLine { process },
                 3 => FirmGoal::Gather { good, target: 10.0 },
                 4 => FirmGoal::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
-                5 => FirmGoal::SalesTarget { good, per_day: 5.0 },
+                5 => {
+                    let base = market.and_then(|m| m.goods.get(&good)).map(|r| r.volume).unwrap_or(1.0);
+                    let lift = 0.1 + 0.4 * self.personality.aggression.max(0.0);
+                    FirmGoal::SalesTarget { good, per_day: (base * (1.0 + lift)).max(1.0) }
+                }
                 6 => FirmGoal::ReduceCost { process, input: good },
                 7 => FirmGoal::Buyback,
                 8 => FirmGoal::Reissue,
