@@ -2464,6 +2464,7 @@ impl Pop {
             fn next_u32(&mut self) -> u32 { self.next_u64() as u32 }
             fn next_u64(&mut self) -> u64 { self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1); self.0 }
             fn fill_bytes(&mut self, dest: &mut [u8]) { for b in dest { *b = self.next_u64() as u8; } }
+            fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> { self.fill_bytes(dest); Ok(()) }
         }
         self.goal = pick_pop_goal(&self.personality, good, &mut Seed(self.id as u64));
         let _ = market;
