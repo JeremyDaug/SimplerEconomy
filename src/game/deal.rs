@@ -78,7 +78,7 @@ pub struct DealGood {
     /// Mean bid of today's buyers that could pay their bid and went
     /// unmet, priced out or with no seller at all, when there were any.
     /// On a day with no trade the price pulls toward the middle of it and
-    /// the lowest ask standing, or the market price when none stands.
+    /// the highest ask standing, or the market price when none stands.
     pub stand_in_bid: Option<f64>,
     /// Mean bid of today's priced-out buyers, when there were any. It is a
     /// record for firms, not demand.

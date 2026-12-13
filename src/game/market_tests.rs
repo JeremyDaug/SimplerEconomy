@@ -937,7 +937,7 @@ mod move_prices_should {
     }
 
     #[test]
-    fn pull_toward_the_middle_of_the_stand_in_bid_and_the_lowest_ask() {
+    fn pull_toward_the_middle_of_the_stand_in_bid_and_the_highest_ask() {
         // Nothing traded or was asked for, so the core holds. Affordable
         // unmet buyers bid 1.10 and no ask stands, so the market price 1.00
         // stands in for it: 1.05, a pull of 0.4 of the 5%, which is 1.02.
@@ -950,7 +950,8 @@ mod move_prices_should {
         near(market.stored_amv(5).unwrap(), 1.02);
         assert!(market.goods[&5].deal.stand_in_used);
         assert_eq!(market.deal_stats.stand_in_goods, 1);
-        // The lowest standing ask, 0.80 of two, makes it 0.95: the price falls.
+        // The highest standing ask, 1.30 of two, makes the middle 1.20, a
+        // pull of 0.4 of the 20%: the price rises.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         let mut row = crate::game::market::MarketGood::new();
@@ -959,7 +960,7 @@ mod move_prices_should {
         market.deal_asks.insert((crate::game::actor::Actor::Pop(1), 5), 0.8);
         market.deal_asks.insert((crate::game::actor::Actor::Pop(2), 5), 1.3);
         market.move_prices(&dealing());
-        near(market.stored_amv(5).unwrap(), 0.98);
+        near(market.stored_amv(5).unwrap(), 1.08);
         // With no stand-in the pull is 0.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
@@ -967,6 +968,25 @@ mod move_prices_should {
         market.move_prices(&dealing());
         near(market.stored_amv(5).unwrap(), 1.0);
         assert_eq!(market.deal_stats.stand_in_goods, 0);
+    }
+
+    #[test]
+    fn move_an_unbid_untraded_price_to_the_highest_ask_standing() {
+        // Offered with no trade and no bid: the asks set the price, and the
+        // highest of them leads, not the cheapest.
+        let priced = |asks: &[f64]| {
+            let mut market = Market::new(1);
+            market.set_amv(5, 1.0);
+            market.goods.insert(5, crate::game::market::MarketGood { offered: 5.0, ..crate::game::market::MarketGood::new() });
+            for (at, &ask) in asks.iter().enumerate() {
+                market.deal_asks.insert((crate::game::actor::Actor::Pop(at + 1), 5), ask);
+            }
+            market.move_prices(&dealing());
+            market.stored_amv(5).unwrap()
+        };
+        let both = priced(&[0.5, 0.9]);
+        near(both, priced(&[0.9]));
+        assert!(both > priced(&[0.5]) + 1e-6, "{both}");
     }
 
     #[test]
@@ -2815,7 +2835,7 @@ mod producer_quotes_should {
     use crate::game::deal::{self, BuyerOutcome, DealBook, DealDay};
     use crate::game::factuals::Factuals;
     use crate::game::firm::{Firm, ProductionLine};
-    use crate::game::good::Good;
+    use crate::game::good::{Good, TIME};
     use crate::game::market::{break_even, input_ceiling, Market, Producer};
     use crate::game::pop::{Pop, SellOffer};
     use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
@@ -2870,7 +2890,122 @@ mod producer_quotes_should {
     }
 
     fn baker() -> Producer {
-        Producer { processes: vec![1], wage_share: 0.0, made: HashMap::new(), aggression: 0.0, fire_sale: false }
+        Producer {
+            processes: vec![1],
+            wage_share: 0.0,
+            made: HashMap::new(),
+            aggression: 0.0,
+            fire_sale: false,
+            time_price: HashMap::new(),
+        }
+    }
+
+    const LABOR: usize = 7;
+    const SKILL: usize = 8;
+
+    /// The bakery world with a labor recipe, process 2: one time and an
+    /// optional skill make 0.75 labor, and a timed bake, process 3: one time
+    /// and two wheat make four bread. Labor is 0.5 at market.
+    fn labor_world() -> (Factuals, Market) {
+        let (mut factuals, mut market) = bakery(0.0);
+        factuals.config.labor.time_per_labor = 10.0;
+        factuals.goods.insert(TIME, good(TIME, 1.0));
+        factuals.goods.insert(LABOR, good(LABOR, 1.0));
+        factuals.goods.insert(SKILL, good(SKILL, 0.0));
+        factuals.processes.insert(
+            2,
+            Process::new(2, "labor", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, true, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(SKILL, 1.0, true, InputType::Capital, true))
+                .with_output(ProcessOutput::new(LABOR, 0.75, true)),
+        );
+        factuals.processes.insert(
+            3,
+            Process::new(3, "timed bake", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, true, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(WHEAT, 2.0, true, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(BREAD, 4.0, true)),
+        );
+        market.set_amv(LABOR, 0.5);
+        (factuals, market)
+    }
+
+    /// A one-adult pop on the labor line with passive revenue, so its time
+    /// has a price: its leisure.
+    fn laborer() -> Pop {
+        let mut pop = Pop::new(2);
+        let home = &mut pop.demographics.household;
+        home.count = 1.0;
+        home.adult = 1.0;
+        home.elder = 0.0;
+        home.child = 0.0;
+        home.adult_labor = 1.0;
+        pop.job = crate::game::job::Job::new([
+            crate::game::job::JobLine::new(2, Some(1.0), vec![]),
+            crate::game::job::JobLine::new(0, None, vec![]),
+        ]);
+        pop.records.leisure_rate = 0.05;
+        pop
+    }
+
+    #[test]
+    fn cost_a_time_only_labor_unit_at_the_time_price() {
+        let (factuals, market) = labor_world();
+        let book = DealBook::default();
+        // With no time price a line that spends only time has no break-even.
+        let mut worker = baker();
+        worker.processes = vec![2];
+        assert!(break_even(&worker, LABOR, &book, &market, &factuals).is_none());
+        // At 0.3 a unit of time, one time over 0.75 labor is 0.4 a unit. The
+        // optional skill adds nothing.
+        worker.time_price.insert(2, 0.3);
+        near(break_even(&worker, LABOR, &book, &market, &factuals).unwrap(), 0.3 / 0.75);
+    }
+
+    #[test]
+    fn leave_a_firm_s_break_even_free_of_time() {
+        let (factuals, market) = labor_world();
+        let book = DealBook::default();
+        // A firm carries no time price, so a timed bake costs only its two
+        // wheat over four loaves, the same as with no time at all.
+        let mut firm = baker();
+        firm.processes = vec![3];
+        near(break_even(&firm, BREAD, &book, &market, &factuals).unwrap(), 2.0 / 4.0);
+        // Settling the firm, which paid 1.5 for wheat, tapers an unsold ask
+        // of 0.8 against a break-even of 3 / 4 = 0.75, its time not counted.
+        let mut firms = vec![bakery_firm()];
+        firms[0].production_line[0].process = 3;
+        firms[0].deal.ask_abs.insert(BREAD, 0.8);
+        let mut market = market;
+        market.deal_asks.insert((Actor::Firm(1), BREAD), 0.8);
+        let posted = HashMap::from([((Actor::Firm(1), BREAD), 5.0)]);
+        let offers = vec![SellOffer { seller: Actor::Firm(1), good: BREAD, amount: 5.0 }];
+        market.settle_deals(&factuals, &mut [], &mut firms, &posted, &offers, &DealDay::default());
+        let step = factuals.config.deal.step_max;
+        near(firms[0].deal.ask_abs[&BREAD], 0.8 * (1.0 - step * deal::ask_taper(0.8, 0.75, 0.25, 0.2)));
+    }
+
+    #[test]
+    fn taper_a_pop_s_unsold_labor_ask_near_its_time_price() {
+        let (factuals, mut market) = labor_world();
+        let pop = laborer();
+        // Its time price is its next step of leisure; the labor line is left out.
+        let time = pop.time_price(Some(0), &factuals, Some(&market));
+        near(time, pop.leisure_step_value(&factuals));
+        assert!(time > 0.0);
+        let cost = time / 0.75;
+        // An unsold ask just over break-even takes a tapered cut, not the whole step.
+        let ask = cost * 1.05;
+        let mut pops = vec![pop];
+        pops[0].deal.ask_abs.insert(LABOR, ask);
+        market.deal_asks.insert((Actor::Pop(2), LABOR), ask);
+        let posted = HashMap::from([((Actor::Pop(2), LABOR), 5.0)]);
+        let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 5.0 }];
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        let step = factuals.config.deal.step_max;
+        let taper = deal::ask_taper(ask, cost, 0.25, 0.2);
+        assert!(taper > 0.2 && taper < 1.0);
+        near(pops[0].deal.ask_abs[&LABOR], ask * (1.0 - step * taper));
     }
 
     /// A firm running the bakery recipe that paid 1.5 for its wheat.
