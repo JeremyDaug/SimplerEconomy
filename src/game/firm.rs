@@ -2404,7 +2404,8 @@ impl Firm {
                 // or only one remains outstanding.
                 let id = crate::game::share::share_id(self.id);
                 let outstanding = self.shares_outstanding;
-                let target = (outstanding / 2.0).ceil().max(1.0);
+                let total = crate::game::good::SHARES_PER_FIRM;
+                let target = (outstanding / 2.0).ceil().max((total * 0.1).ceil()).min(outstanding);
                 let have = self.holding(id);
                 if outstanding <= 1.0 || have + 1e-9 >= target { return; }
                 if let Some(market) = market {
@@ -2419,8 +2420,9 @@ impl Firm {
                 // Sell half (rounded up) of treasury. Lower the ask each day.
                 let id = crate::game::share::share_id(self.id);
                 let treasury = self.holding(id);
-                let to_sell = (treasury / 2.0).ceil();
-                if to_sell < 1.0 { return; }
+                let total = crate::game::good::SHARES_PER_FIRM;
+                let to_sell = (treasury / 2.0).ceil().max((total * 0.1).ceil());
+                if treasury < 1.0 { return; }
                 if let Some(market) = market {
                     // Sold today: hold the ask. Do not undersell a price that cleared.
                     if market.goods.get(&id).is_some_and(|r| r.volume > 0.0) { return; }
@@ -2466,12 +2468,16 @@ impl Firm {
             }
             Some(FirmGoal::Buyback) => {
                 let id = crate::game::share::share_id(self.id);
-                self.shares_outstanding <= 1.0 || self.holding(id) + 1e-9 >= (self.shares_outstanding / 2.0).ceil()
+                let outstanding = self.shares_outstanding;
+                let total = crate::game::good::SHARES_PER_FIRM;
+                let target = (outstanding / 2.0).ceil().max((total * 0.1).ceil()).min(outstanding.max(1.0));
+                outstanding <= 1.0 || self.holding(id) + 1e-9 >= target
             }
             Some(FirmGoal::Reissue) => {
                 let id = crate::game::share::share_id(self.id);
                 let treasury = self.holding(id);
-                treasury < 1.0 || self.plan.fund > 0.0
+                if self.plan.aim <= 0.0 { return false; }
+                treasury + 1e-9 <= self.plan.aim
             }
             Some(FirmGoal::Acquire { firm }) => {
                 self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= 5.0
@@ -2544,7 +2550,7 @@ impl Firm {
                 4 => FirmGoal::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
                 5 => {
                     let base = market.and_then(|m| m.goods.get(&good)).map(|r| r.volume).unwrap_or(1.0);
-                    let lift = 0.1 + 0.4 * self.personality.aggression.max(0.0);
+                    let lift = 0.05 + 0.45 * self.personality.aggression.max(0.0);
                     FirmGoal::SalesTarget { good, per_day: (base * (1.0 + lift)).max(1.0) }
                 }
                 6 => FirmGoal::ReduceCost { process, input: good },
