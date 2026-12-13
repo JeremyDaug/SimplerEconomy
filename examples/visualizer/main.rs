@@ -4161,21 +4161,21 @@ fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     if let Some(step) = firm.plan.active() {
         ui.label(format!("Goal: {:?}", step));
         let (have, need, unit) = match step {
-            simpler_economy::game::personality::FirmStep::SaveFor { days } => {
+            simpler_economy::game::personality::FirmGoal::SaveFor { days } => {
                 let cost = firm.day_cost().unwrap_or(1.0);
                 (firm.plan.fund, days * cost, "coin")
             }
-            simpler_economy::game::personality::FirmStep::AddLine { process } | simpler_economy::game::personality::FirmStep::DropLine { process } => {
+            simpler_economy::game::personality::FirmGoal::AddLine { process } | simpler_economy::game::personality::FirmGoal::DropLine { process } => {
                 let ended = firm.production_line.iter().find(|l| l.process == *process).map(|l| if l.completed > 0.0 { l.completed } else { l.attempted }).unwrap_or(0.0);
                 (ended, firm.plan.aim, "runs")
             }
-            simpler_economy::game::personality::FirmStep::Gather { good, target } => {
+            simpler_economy::game::personality::FirmGoal::Gather { good, target } => {
                 (firm.holding(*good), *target, "units")
             }
-            simpler_economy::game::personality::FirmStep::PriceTarget { good, target } => {
+            simpler_economy::game::personality::FirmGoal::PriceTarget { good, target } => {
                 (state.market.price(*good), *target, "price")
             }
-            simpler_economy::game::personality::FirmStep::SalesTarget { good, per_day } => {
+            simpler_economy::game::personality::FirmGoal::SalesTarget { good, per_day } => {
                 let sold = state.market.goods.get(good).map(|r| r.volume).unwrap_or(0.0);
                 (sold, *per_day, "sold/day")
             }

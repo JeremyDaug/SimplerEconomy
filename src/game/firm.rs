@@ -2301,11 +2301,11 @@ impl Firm {
     /// or money-losing later lines are dropped, see [`Self::drop_weak_lines`].
     /// Act on the active step. Small, direct moves. Bigger ones stay noted.
     pub fn execute_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
-        use crate::game::personality::{plan_days, FirmStep, PACE_BOOST};
+        use crate::game::personality::{plan_days, FirmGoal, PACE_BOOST};
         let Some(step) = self.plan.active().cloned() else { return; };
         let span = plan_days(&self.personality).max(1) as f64;
         match step {
-            FirmStep::AddLine { process } => {
+            FirmGoal::AddLine { process } => {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
                     let ended = if line.completed > 0.0 { line.completed } else { line.attempted };
                     if self.plan.aim <= 0.0 {
@@ -2319,7 +2319,7 @@ impl Firm {
                     }
                 }
             }
-            FirmStep::DropLine { process } => {
+            FirmGoal::DropLine { process } => {
                 if let Some(line) = self.production_line.iter_mut().find(|l| l.process == process) {
                     let ended = if line.completed > 0.0 { line.completed } else { line.attempted };
                     if self.plan.aim <= 0.0 {
@@ -2332,7 +2332,7 @@ impl Firm {
                     }
                 }
             }
-            FirmStep::PriceTarget { good, .. } => {
+            FirmGoal::PriceTarget { good, .. } => {
                 if let Some(market) = market {
                     let price = market.price(good);
                     let cost = self.day_cost().unwrap_or(price * 0.8);
@@ -2346,7 +2346,7 @@ impl Firm {
                     self.deal.ask_abs.insert(good, next.max(floor));
                 }
             }
-            FirmStep::ReduceCost { .. } => {
+            FirmGoal::ReduceCost { .. } => {
                 // Net, not per line. Push the bid on the dearest input down.
                 // A lower input cost raises return on cost, which is the one
                 // decline this goal will not accept.
@@ -2388,7 +2388,7 @@ impl Firm {
                     }
                 }
             }
-            FirmStep::SalesTarget { good, .. } => {
+            FirmGoal::SalesTarget { good, .. } => {
                 if let Some(market) = market {
                     let price = market.price(good);
                     // Push the ask down by a day's pace toward a lower clearing price.
@@ -2397,25 +2397,25 @@ impl Firm {
                     self.deal.ask_abs.insert(good, (price - step_size).max(aim));
                 }
             }
-            FirmStep::SaveFor { .. } | FirmStep::Gather { .. }
-            | FirmStep::Buyback | FirmStep::Reissue | FirmStep::Acquire { .. } | FirmStep::HorizontalIntegrate => {}
+            FirmGoal::SaveFor { .. } | FirmGoal::Gather { .. }
+            | FirmGoal::Buyback | FirmGoal::Reissue | FirmGoal::Acquire { .. } | FirmGoal::HorizontalIntegrate => {}
         }
         let _ = factuals;
     }
 
     fn goal_is_add(&self) -> bool {
-        matches!(self.plan.active(), Some(crate::game::personality::FirmStep::AddLine { .. }))
+        matches!(self.plan.active(), Some(crate::game::personality::FirmGoal::AddLine { .. }))
     }
 
     fn goal_met(&self) -> bool {
-        use crate::game::personality::FirmStep;
+        use crate::game::personality::FirmGoal;
         match self.plan.active() {
-            Some(FirmStep::AddLine { process }) | Some(FirmStep::DropLine { process }) => {
+            Some(FirmGoal::AddLine { process }) | Some(FirmGoal::DropLine { process }) => {
                 self.production_line.iter().find(|l| l.process == *process)
                     .is_some_and(|l| (l.completed - self.plan.aim).abs() < 1.0 || l.completed + 1e-9 >= self.plan.aim)
             }
-            Some(FirmStep::SaveFor { days }) => self.plan.fund + 1e-9 >= days * self.day_cost().unwrap_or(1.0),
-            Some(FirmStep::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
+            Some(FirmGoal::SaveFor { days }) => self.plan.fund + 1e-9 >= days * self.day_cost().unwrap_or(1.0),
+            Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
             _ => false,
         }
     }
@@ -2424,7 +2424,7 @@ impl Firm {
     /// pick a new one, and put today's surplus into the fund.
     pub fn review_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
         use crate::game::personality::{
-            check_interval, falling_behind, firm_step_weights, leaned_weights, plan_days, split_surplus, step_kind, FirmStep,
+            check_interval, falling_behind, firm_step_weights, leaned_weights, plan_days, split_surplus, step_kind, FirmGoal,
         };
         self.plan.elapsed = self.plan.elapsed.saturating_add(1);
         if self.goal_met() {
@@ -2467,13 +2467,13 @@ impl Firm {
                 chosen
             };
             let step = match pick {
-                0 => FirmStep::SaveFor { days: span as f64 },
-                1 => FirmStep::AddLine { process },
-                2 => FirmStep::DropLine { process },
-                3 => FirmStep::Gather { good, target: 10.0 },
-                4 => FirmStep::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
-                5 => FirmStep::SalesTarget { good, per_day: 5.0 },
-                _ => FirmStep::ReduceCost { process, input: good },
+                0 => FirmGoal::SaveFor { days: span as f64 },
+                1 => FirmGoal::AddLine { process },
+                2 => FirmGoal::DropLine { process },
+                3 => FirmGoal::Gather { good, target: 10.0 },
+                4 => FirmGoal::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
+                5 => FirmGoal::SalesTarget { good, per_day: 5.0 },
+                _ => FirmGoal::ReduceCost { process, input: good },
             };
             self.plan.last_kind = Some(step_kind(&step));
             self.plan.steps = vec![step];

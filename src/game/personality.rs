@@ -61,32 +61,50 @@ pub enum PopGoal {
     Idle,
 }
 
-/// One step in a firm's plan.
+/// A firm's goal. One is active at a time. It has a deadline, a pace, and
+/// it succeeds when it is met and held.
 #[derive(Debug, Clone, PartialEq)]
-pub enum FirmStep {
-    /// Set aside coin in a fund until this many days of cost are covered.
+pub enum FirmGoal {
+    /// Fill a fund with enough coin to cover `days` of running cost.
+    /// The fund is filled from surplus after a 5-day reserve floor.
     SaveFor { days: f64 },
+    /// Raise the target on `process` toward a fixed aim, in whole runs,
+    /// at 1.5x the daily pace from what the line actually completed.
     AddLine { process: usize },
+    /// Lower the target on `process` toward a fixed aim, in whole runs.
     DropLine { process: usize },
+    /// Hold `target` units of `good`. Bought or made, then kept.
     Gather { good: usize, target: f64 },
+    /// Set the ask on an output to a supportable price. The floor is cost
+    /// plus a margin, or under cost if the firm is aggressive and still
+    /// net profitable, to take or hold market share.
     PriceTarget { good: usize, target: f64 },
+    /// Correct the sales stockpile. Gently move the process target, and
+    /// more aggressively move the price, until sales per day hit `per_day`.
     SalesTarget { good: usize, per_day: f64 },
-    /// Add a process that makes this line's most expensive input.
+    /// A net goal, not per line. Cut cost even if revenue is flat or down,
+    /// so long as return on cost does not fall. First push the bid on the
+    /// dearest input down. Once that bid is floored, add a line that makes
+    /// the input, internalizing it.
     ReduceCost { process: usize, input: usize },
-    /// Buy back outstanding shares into treasury.
+    /// Buy outstanding shares back into treasury. Instantly concentrates
+    /// ownership. Only while shares are outstanding.
     Buyback,
-    /// Reissue treasury shares.
+    /// Reissue treasury shares. Instant cash with no new expense, so it
+    /// leans toward accumulating firms.
     Reissue,
-    /// Buy shares of a firm in the same industry.
+    /// Buy shares of `firm`, a peer in the same industry. Investor firms
+    /// only. The industry gate is not wired.
     Acquire { firm: usize },
-    /// Take share from peers. Placeholder, does nothing yet.
+    /// Take share from peers: expand into a better alternative, buy a
+    /// competitor, raise output, or undercut. Placeholder, does nothing yet.
     HorizontalIntegrate,
 }
 
 /// A firm's plan: a short sequence, walked in order.
 #[derive(Debug, Clone, Default)]
 pub struct FirmPlan {
-    pub steps: Vec<FirmStep>,
+    pub steps: Vec<FirmGoal>,
     pub current: usize,
     /// Coin set aside for the active step.
     pub fund: f64,
@@ -109,7 +127,7 @@ pub struct FirmPlan {
 }
 
 impl FirmPlan {
-    pub fn active(&self) -> Option<&FirmStep> {
+    pub fn active(&self) -> Option<&FirmGoal> {
         self.steps.get(self.current)
     }
 
@@ -175,19 +193,19 @@ pub fn split_surplus(surplus: f64, day_cost: f64, pace: f64, reserve_target: f64
 }
 
 /// Kind tag for the repeat penalty.
-pub fn step_kind(step: &FirmStep) -> u8 {
+pub fn step_kind(step: &FirmGoal) -> u8 {
     match step {
-        FirmStep::SaveFor { .. } => 0,
-        FirmStep::AddLine { .. } => 1,
-        FirmStep::DropLine { .. } => 2,
-        FirmStep::Gather { .. } => 3,
-        FirmStep::PriceTarget { .. } => 4,
-        FirmStep::SalesTarget { .. } => 5,
-        FirmStep::ReduceCost { .. } => 6,
-        FirmStep::Buyback => 7,
-        FirmStep::Reissue => 8,
-        FirmStep::Acquire { .. } => 9,
-        FirmStep::HorizontalIntegrate => 10,
+        FirmGoal::SaveFor { .. } => 0,
+        FirmGoal::AddLine { .. } => 1,
+        FirmGoal::DropLine { .. } => 2,
+        FirmGoal::Gather { .. } => 3,
+        FirmGoal::PriceTarget { .. } => 4,
+        FirmGoal::SalesTarget { .. } => 5,
+        FirmGoal::ReduceCost { .. } => 6,
+        FirmGoal::Buyback => 7,
+        FirmGoal::Reissue => 8,
+        FirmGoal::Acquire { .. } => 9,
+        FirmGoal::HorizontalIntegrate => 10,
     }
 }
 
@@ -220,14 +238,14 @@ pub fn pick_pop_goal(p: &Personality, good: usize, rng: &mut impl RngCore) -> Po
 pub fn pick_firm_plan(p: &Personality, process: usize, good: usize) -> FirmPlan {
     let step = if p.aggression > 0.3 {
         if p.novelty > 0.0 {
-            FirmStep::AddLine { process }
+            FirmGoal::AddLine { process }
         } else {
-            FirmStep::Gather { good, target: 20.0 }
+            FirmGoal::Gather { good, target: 20.0 }
         }
     } else if p.aggression < -0.3 {
-        FirmStep::SaveFor { days: 60.0 + 40.0 * -p.aggression }
+        FirmGoal::SaveFor { days: 60.0 + 40.0 * -p.aggression }
     } else {
-        FirmStep::SalesTarget { good, per_day: 10.0 }
+        FirmGoal::SalesTarget { good, per_day: 10.0 }
     };
     FirmPlan { steps: vec![step], current: 0, fund: 0.0, deadline: 0, started: 0, last_kind: None, check_in: 0, elapsed: 0, aim: 0.0, held: 0, picks: 0 }
 }
