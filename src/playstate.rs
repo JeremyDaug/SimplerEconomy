@@ -262,7 +262,8 @@ impl PlayState {
     fn market_day(&mut self) {
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
-        let mut rng = StdRng::seed_from_u64(self.turn ^ (self.market.id as u64));
+        self.market.day_seed = self.turn ^ (self.market.id as u64);
+        let mut rng = StdRng::seed_from_u64(self.market.day_seed);
         self.market
             .market_day(&self.factuals, &mut pops, &mut firms, &mut rng);
         for pop in pops {

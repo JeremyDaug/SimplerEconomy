@@ -142,6 +142,8 @@ pub enum SimEvent {
 pub struct Market {
     /// Unique id.
     pub id: usize,
+    /// Seed for the day's rng. Planning draws from the same one.
+    pub day_seed: u64,
     /// Pop ids present here.
     pub pops: HashSet<usize>,
     /// Firm ids present here.
@@ -322,6 +324,7 @@ impl Market {
     pub fn new(id: usize) -> Self {
         Self {
             id,
+            day_seed: 0,
             pops: HashSet::new(),
             firms: HashSet::new(),
             goods: HashMap::new(),
