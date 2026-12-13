@@ -532,6 +532,21 @@ pub struct LineEvent {
 }
 
 /// One process the firm can run, plus the day's quota.
+/// # Optional Goods
+///
+/// The optional inputs of `process` a new line lists, so the line may draw
+/// them: every optional input but time, in recipe order. A line still buys
+/// one only when it keeps its value, see
+/// [`crate::game::pop::optional_keeps_value`]. Returns those goods.
+pub fn optional_goods(process: &Process) -> Vec<usize> {
+    process
+        .inputs
+        .iter()
+        .filter(|input| input.is_optional() && input.good != crate::game::good::TIME)
+        .map(|input| input.good)
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct ProductionLine {
     pub process: usize,

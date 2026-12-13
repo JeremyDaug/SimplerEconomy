@@ -133,6 +133,7 @@ owners = [36]
 
 [[firms.lines]]
 process = "tool shop"
+inputs = ["wood_tools"]
 
 # Five wood tools, five craftsman labor, and 10 wood cover five tool runs.
 [[firms.stock]]

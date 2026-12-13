@@ -208,13 +208,16 @@ outputs = [
 id = 54
 name = "tool shop"
 tags = ["industrial"]
+# A wood tool is optional capital: a shop with none still makes two tools a
+# run by hand, and one in hand doubles that to four, so a shop that lost its
+# last tool can make the next.
 inputs = [
     { good = 51, amount = 50.0 },
     { good = 7, amount = 2.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
 ]
 outputs = [
-    { good = 9, amount = 4.0 },
+    { good = 9, amount = 2.0 },
 ]
 
 [[processes]]

@@ -1122,7 +1122,7 @@ impl PlayState {
         firm.production_line.push(ProductionLine {
             process,
             target: Some(target),
-            inputs: Vec::new(),
+            inputs: self.factuals.get_process(process).map(crate::game::firm::optional_goods).unwrap_or_default(),
             attempted: 0.0,
             completed: 0.0,
         });
@@ -1402,7 +1402,7 @@ impl PlayState {
             firm.production_line.push(ProductionLine {
                 process,
                 target: Some(target),
-                inputs: Vec::new(),
+                inputs: self.factuals.get_process(process).map(crate::game::firm::optional_goods).unwrap_or_default(),
                 attempted: 0.0,
                 completed: 0.0,
             });
@@ -2576,6 +2576,20 @@ mod coin_ledger_should {
     }
 
     #[test]
+    fn a_new_firm_line_lists_its_process_s_optional_inputs() {
+        use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessOutput};
+        let mut state = closed_market();
+        state.factuals.processes.insert(
+            99,
+            Process::new(99, "tooled bake", 0)
+                .with_input(ProcessInput::new(77, 1.0, false, InputType::Capital, true).with_optional(InputEffect::Output(1.0)))
+                .with_output(ProcessOutput::new(BREAD, 1.0, false)),
+        );
+        let id = state.open_firm(2, 2, BREAD, 99, 10.0, false);
+        assert_eq!(state.actors.firms[&id].production_line[0].inputs, vec![77]);
+    }
+
+    #[test]
     fn balance_every_day_for_a_thousand_days() {
         let mut state = closed_market();
         let start: f64 = state.coin_holdings().values().sum();
@@ -3646,7 +3660,7 @@ mod closed_market_should {
         state.factuals.config.pop.subsistence_anchor = 1e12;
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
-        state.factuals.config.firm.dividend_excess_share = 0.0;
+        state.factuals.config.firm.excess_daily_share = 0.0;
         for id in [2, 3] {
             state.actors.pop_mut(id).property.remove(&DUCKATS);
         }

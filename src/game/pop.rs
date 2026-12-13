@@ -3657,10 +3657,12 @@ pub(crate) fn buy_from_offers(
 /// lines that spend the same good bid for all of it together, and each good
 /// is bought once. An open line's ask is [`funded_iterations`]. A set
 /// target is that many iterations. The durable inputs, capital and factors,
-/// are bought first, most durable first, see [`sort_durable_first`]. Then
+/// are bought first, most durable first, see [`sort_durable_first`], then
+/// each listed optional capital or factor that keeps its value. Then
 /// each line's runs are cut to the durable inputs it holds, see
-/// [`durable_runs`], and only those runs buy the inputs they destroy or
-/// consume, most durable first, then any optional. Time is not bought. A
+/// [`durable_runs`], which reads only required durables, and only those
+/// runs buy the inputs they destroy or consume, most durable first, then any
+/// optional they spend. Time is not bought. A
 /// listed optional is bought only when [`optional_keeps_value`] keeps it.
 /// Each uncovered need rounds up onto the buy step. A good the purse or the
 /// market cannot cover is left short and the other goods are still bought.
@@ -3742,6 +3744,29 @@ pub(crate) fn shop_firm(
     for &(good, need) in &durable {
         let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
     }
+    // A listed optional capital or factor that keeps its value comes next,
+    // before what the runs spend, when the purse allows. It never cuts a
+    // run: a line without it runs at its rate without it.
+    let mut optional_durable: Vec<(usize, f64)> = Vec::new();
+    for (process, iterations, listed) in &plans {
+        for input in &process.inputs {
+            if input.good == TIME || !input.is_optional() || !listed.contains(&input.good) {
+                continue;
+            }
+            let need = match input.input_type {
+                InputType::Capital => iterations * input.amount,
+                InputType::Factor => input.amount,
+                _ => continue,
+            };
+            if optional_keeps_value(process, input, Some(market)) {
+                add_need(&mut optional_durable, input.good, need);
+            }
+        }
+    }
+    sort_durable_first(&mut optional_durable, factuals);
+    for &(good, need) in &optional_durable {
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
+    }
     // Each line's runs are cut to the durable inputs it now holds, and only
     // those runs buy what they spend.
     let mut held: HashMap<usize, f64> = durable.iter().map(|&(good, _)| (good, firm.holding(good))).collect();
@@ -3766,7 +3791,10 @@ pub(crate) fn shop_firm(
                     add_need(&mut required, input.good, need);
                     *users.entry(input.good).or_insert(0) += 1;
                 }
-            } else if listed.contains(&input.good) && optional_keeps_value(process, input, Some(market)) {
+            } else if listed.contains(&input.good)
+                && !matches!(input.input_type, InputType::Capital | InputType::Factor)
+                && optional_keeps_value(process, input, Some(market))
+            {
                 add_need(&mut optional, input.good, need);
             }
         }
@@ -7499,6 +7527,18 @@ pub(crate) fn optional_keeps_value(
     let without = iteration_margin(process, market, None);
     let with = iteration_margin(process, market, Some(input));
     with + 1e-9 >= without
+}
+
+/// # Optional Gain
+///
+/// What one use of `input` adds to one iteration of `process`: its
+/// [`iteration_margin`] with the optional less the margin without it.
+///
+/// `market` prices the goods. No market prices every good at 1. The gain of
+/// an optional capital input is the value its effects add to a run, before
+/// its own wear. Returns that gain, which can be 0 or less.
+pub(crate) fn optional_gain(process: &Process, input: &ProcessInput, market: Option<&Market>) -> f64 {
+    iteration_margin(process, market, Some(input)) - iteration_margin(process, market, None)
 }
 
 /// # Iteration Margin

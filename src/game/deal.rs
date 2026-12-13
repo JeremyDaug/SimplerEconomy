@@ -706,9 +706,37 @@ pub fn pressure_step(price: f64, aim: f64, pull: f64, config: &DealConfig) -> f6
     (gap * pull).clamp(config.step, config.step_max)
 }
 
+/// # Keeps Short Durable Bid
+///
+/// Whether a bid for a durable input is spared the day's market pull.
+///
+/// `bid` is the buyer's bid, `market` the good's market price, `ceiling`
+/// the soft ceiling the input's use leaves, `fill` the buyer's recent fill
+/// and `balance` `deal.fill_balance`. A buyer short of a capital or factor
+/// input, its fill under the balance, may hold its bid over the market
+/// price while the bid is under a finite ceiling above 0, so the raise
+/// works its way up toward what the input is worth to the buyer instead of
+/// being pulled back each night. The ceiling stays soft: the producer term
+/// still presses a bid over it down. Returns whether the bid is spared.
+pub fn keeps_short_durable_bid(bid: f64, market: f64, ceiling: f64, fill: f64, balance: f64) -> bool {
+    fill < balance && ceiling.is_finite() && ceiling > 0.0 && bid < ceiling && bid > market
+}
+
 #[cfg(test)]
 mod deal_should {
     use super::*;
+
+    #[test]
+    fn spare_a_short_durable_bid_over_the_market_and_under_its_ceiling() {
+        assert!(keeps_short_durable_bid(1.5, 1.0, 10.0, 0.5, 0.85));
+        // A full fill, a bid under the market, a bid at the ceiling, or no
+        // useful ceiling is pulled as usual.
+        assert!(!keeps_short_durable_bid(1.5, 1.0, 10.0, 0.9, 0.85));
+        assert!(!keeps_short_durable_bid(0.8, 1.0, 10.0, 0.5, 0.85));
+        assert!(!keeps_short_durable_bid(10.0, 1.0, 10.0, 0.5, 0.85));
+        assert!(!keeps_short_durable_bid(1.5, 1.0, 0.0, 0.5, 0.85));
+        assert!(!keeps_short_durable_bid(1.5, 1.0, f64::INFINITY, 0.5, 0.85));
+    }
 
     fn near(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");

@@ -393,7 +393,8 @@ impl Market {
         let margin_days = factuals.config.firm.owner_wage_margin_days as usize;
         let profit_share = factuals.config.firm.owner_profit_share;
         let buffer_days = factuals.config.firm.dividend_buffer_days;
-        let excess_share = factuals.config.firm.dividend_excess_share;
+        let excess_share = factuals.config.firm.excess_daily_share;
+        let floor_days = factuals.config.firm.reserve_floor_days;
         let cost_days = factuals.config.firm.dividend_cost_days as usize;
         let min_line = factuals.config.firm.found_target;
         let hold_days = factuals.config.firm.found_hold_days;
@@ -506,13 +507,14 @@ impl Market {
                 0.0
             };
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
-            let reserve = (buffer_days * buffer_cost + capital).min(reserve_cap).max(0.0);
+            let realized = firms[firm_at].day_cost().unwrap_or(0.0);
+            let reserve = buffer_reserve(buffer_days * buffer_cost + capital, reserve_cap, floor_days * realized);
             firms[firm_at].reserve_target = reserve + held;
             // Coin an owner paid in for new lines stays for them, and so does
             // coin the firm set aside for its goal, see
             // [`crate::game::firm::Firm::fund_goal`].
             let kept = firms[firm_at].line_fund + firms[firm_at].plan.fund;
-            let excess = (purse - held - reserve - kept).max(0.0) * excess_share;
+            let excess = excess_payout(purse, held + reserve + kept, excess_share);
             if excess <= 0.0 {
                 continue;
             }
@@ -956,6 +958,10 @@ impl Market {
             let next = if up { abs * (1.0 + amount) } else { abs * (1.0 - amount) };
             next.max(1e-9)
         };
+        // Bids a buyer short of a durable input may hold over the market,
+        // with the fill and ceiling that allow it, see
+        // [`deal::keeps_short_durable_bid`].
+        let mut short_durable: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
         let mut left: HashMap<(Actor, usize), f64> = HashMap::new();
         for offer in offers {
             *left.entry((offer.seller, offer.good)).or_insert(0.0) += offer.amount.max(0.0);
@@ -1080,12 +1086,30 @@ impl Market {
             if total != 0.0 {
                 *abs = step_abs(*abs, total > 0.0, total.abs());
             }
+            if let Some(ceiling) = ceiling {
+                if fill < config.fill_balance && durable_input(producer, good, factuals) {
+                    short_durable.insert((buyer, good), (fill, ceiling));
+                }
+            }
         }
         // Last, every bid and ask, traded today or not, is pulled toward its
-        // market price by its distance, see [§deal::market_pull§].
+        // market price by its distance, see [§deal::market_pull§]. A short
+        // durable input's bid over the market and under its ceiling is spared.
         if config.quote_pull_strength > 0.0 {
-            let pull = |book: &mut deal::DealBook| {
-                for (good, abs) in book.bid_abs.iter_mut().chain(book.ask_abs.iter_mut()) {
+            let pull = |actor: Actor, book: &mut deal::DealBook| {
+                for (good, abs) in book.bid_abs.iter_mut() {
+                    if factuals.is_auctioned(*good) || self.principal() == Some(*good) {
+                        continue;
+                    }
+                    let price = self.price(*good);
+                    if let Some(&(fill, ceiling)) = short_durable.get(&(actor, *good)) {
+                        if deal::keeps_short_durable_bid(*abs, price, ceiling, fill, config.fill_balance) {
+                            continue;
+                        }
+                    }
+                    *abs = deal::market_pull(*abs, price, config.quote_pull_strength, config.quote_pull_scale).max(1e-9);
+                }
+                for (good, abs) in book.ask_abs.iter_mut() {
                     if factuals.is_auctioned(*good) || self.principal() == Some(*good) {
                         continue;
                     }
@@ -1093,10 +1117,10 @@ impl Market {
                 }
             };
             for pop in pops.iter_mut() {
-                pull(&mut pop.deal);
+                pull(Actor::Pop(pop.id), &mut pop.deal);
             }
             for firm in firms.iter_mut() {
-                pull(&mut firm.deal);
+                pull(Actor::Firm(firm.id), &mut firm.deal);
             }
         }
     }
@@ -2027,6 +2051,19 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
     best.filter(|cost| cost.is_finite() && *cost > 1e-12)
 }
 
+/// # Durable Input
+///
+/// Whether `good` is a capital or factor input, required or optional, of
+/// any of `producer`'s processes. `factuals` supplies the processes.
+/// Returns that.
+fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool {
+    producer.processes.iter().filter_map(|&id| factuals.get_process(id)).any(|process| {
+        process.inputs.iter().any(|input| {
+            input.good == good && matches!(input.input_type, InputType::Capital | InputType::Factor)
+        })
+    })
+}
+
 /// # Input Ceiling
 ///
 /// The most `producer`'s output leaves to pay for one unit of input `good`:
@@ -2039,7 +2076,12 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
 /// with the run's time at the producer's time price, and the owner wage of
 /// the first output's units. What is left is split over
 /// the input's amount, or for capital over its amount times its wear a run,
-/// see [`deal::wear_rate`]. Time and factors have no ceiling. `factuals`
+/// see [`deal::wear_rate`]. An optional capital input is worth what its
+/// effects add to a run instead, the margin with it over the margin without
+/// it at market prices, see [`crate::game::pop::optional_gain`], split the
+/// same way over its wear. So a capital input's ceiling is the margin it
+/// enables over its working life, the runs one unit lasts. Time and factors
+/// have no ceiling. `factuals`
 /// supplies the processes and goods. Returns the highest such ceiling, which
 /// can be 0 or less, or `None` when no line needs the good.
 fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
@@ -2051,12 +2093,19 @@ fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market
         let Some(input) = process.inputs.iter().find(|input| {
             input.good == good
                 && good != TIME
-                && !input.is_optional()
+                && (!input.is_optional() || matches!(input.input_type, InputType::Capital))
                 && input.amount > 0.0
                 && !matches!(input.input_type, InputType::Factor)
         }) else {
             continue;
         };
+        if input.is_optional() {
+            let decay = factuals.get_good(good).map_or(0.0, |spec| spec.working_decay());
+            let units = input.amount * deal::wear_rate(decay, factuals.config.deal.min_wear);
+            let ceiling = crate::game::pop::optional_gain(process, input, Some(market)) / units;
+            best = Some(best.map_or(ceiling, |high: f64| high.max(ceiling)));
+            continue;
+        }
         let revenue: f64 = process
             .outputs
             .iter()
@@ -2249,6 +2298,35 @@ fn capital_gap_cost(firm: &Firm, factuals: &Factuals, market: &Market, floor: f6
             gap * own_price(firm, market, good)
         })
         .sum()
+}
+
+/// # Buffer Reserve
+///
+/// The coin a firm keeps back before it pays out its excess, without its
+/// held starting capital.
+///
+/// `want` is the buffer the firm's costs ask for, its buffer days of
+/// running cost plus the capital its runs lack. `cap` is its share of the
+/// coin on the market, `firm.reserve_coin_share` of all coin over the live
+/// firms, and `floor` is `firm.reserve_floor_days` of its realized running
+/// cost. The want is held to the cap, the floor then lifts it back up to
+/// what the firm actually spends, and the result is never below 0. Returns
+/// that buffer.
+pub(crate) fn buffer_reserve(want: f64, cap: f64, floor: f64) -> f64 {
+    want.min(cap).max(floor).max(0.0)
+}
+
+/// # Excess Payout
+///
+/// The excess dividend a firm pays its owners today.
+///
+/// `purse` is its tender, `kept` the coin it keeps back, its held starting
+/// capital, buffer and kept funds, and `share` is
+/// `firm.excess_daily_share`. The excess is the purse over what is kept, at
+/// least 0, and today pays that share of it, so a steady excess drains by
+/// the same share each day. Returns that payout.
+pub(crate) fn excess_payout(purse: f64, kept: f64, share: f64) -> f64 {
+    (purse - kept).max(0.0) * share.clamp(0.0, 1.0)
 }
 
 /// # Lag Buffer
