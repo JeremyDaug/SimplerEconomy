@@ -2337,10 +2337,11 @@ impl Firm {
             FirmGoal::PriceTarget { good, .. } => {
                 if let Some(market) = market {
                     let price = market.price(good);
-                    if self.plan.aim <= 0.0 {
-                        let cost = self.day_cost().unwrap_or(price * 0.8);
-                        let floor = if self.personality.aggression > 0.3 { cost * 0.9 } else { cost * 1.05 };
-                        self.plan.aim = floor.max(price * 0.5);
+if self.plan.aim <= 0.0 {
+                        // Unit price, not the firm's whole day cost. Aggressive
+                        // aims under the market to take share. Others hold above it.
+                        let mark = if self.personality.aggression > 0.3 { 0.9 } else { 1.05 };
+                        self.plan.aim = price * mark;
                     }
                     let aim = self.plan.aim;
                     let step_size = ((price - aim).abs() / span * PACE_BOOST).max(price * 0.01);
