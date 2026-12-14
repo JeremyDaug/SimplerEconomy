@@ -11,7 +11,6 @@ use rand::SeedableRng;
 use crate::game::actor::Actor;
 use crate::game::config::{
     BASIC_UNMET_SENTIMENT, BUY_OVERSHOOT, COMMON_SENTIMENT, CONTENTMENT_PULL, CURRENCY_STEP,
-    FIRM_BUY_PAD,
     LUXURY_SENTIMENT, PLAN_OFFER_DWARF, PLAN_SALABILITY_NAY, PLAN_SALABILITY_YAY, PLAN_SELL_NAY,
     PLAN_RUN_NEAR, PLAN_SELL_YAY, PLAN_SOL_NAY_CAP, PLAN_SOL_VOTE,
     PLAN_STOCK_COVER,
@@ -222,6 +221,20 @@ pub struct Pop {
     /// most `pop.craft_loss_days` of them, and reads them to tell when the
     /// craft is dying.
     pub craft_books: Vec<(f64, f64)>,
+    /// Labor processes this pop keeps running at one household's worth of
+    /// time at least, since it is the largest pop with a line for them.
+    ///
+    /// [`crate::playstate::PlayState`] sets it each day before planning, and
+    /// [`Self::planning`] reads it, see [`household_floor_steps`].
+    pub labor_keep: Vec<usize>,
+    /// The labor processes this pop works for its own firms, with the count
+    /// of its live firms that need each one. The firm's owner works for it
+    /// first: [`Self::planning`] never cuts such a line under
+    /// [`owner_floor_steps`], and [`Self::hold_back_leisure`] leaves its
+    /// labor on offer.
+    ///
+    /// [`crate::playstate::PlayState`] sets it each day before planning.
+    pub owner_labor: Vec<(usize, u32)>,
     // land_rented removed: subsistence now spends held land-use directly.
     /// Private stream notes for auctioned goods this pop holds.
     ///
@@ -379,6 +392,8 @@ impl Pop {
             labor_split_wait: 0,
             craft_idle_days: 0,
             craft_books: Vec::new(),
+            labor_keep: Vec::new(),
+            owner_labor: Vec::new(),
             auction_notes: std::collections::HashMap::new(),
             auction_intent: Vec::new(),
             time_preference: 1.0,
@@ -1347,7 +1362,13 @@ impl Pop {
     /// Leisure is the smoothed profit per hour. Against a labor price `p`
     /// the pop offers `p / (p + leisure)` of it, so equal value keeps half
     /// and a fat profit keeps most of the day. Anything that is not labor,
-    /// and a pop that owns nothing, is left as it is.
+    /// and a pop that owns nothing, is left as it is. The first units of
+    /// labor the pop works for its own firms, see [`Self::owner_labor`], are
+    /// never held back: the owner works for its firm first. That is one buy
+    /// step for each firm that needs the labor, the units
+    /// [`owner_floor_steps`] sizes the line's floor for. Only what is offered
+    /// past them keeps the share above, so an owner's labor beyond the floor
+    /// competes with leisure.
     fn hold_back_leisure(&self, offers: &mut [SellOffer], factuals: &Factuals, market: &Market) {
         if !market.holds_shares(self.id) || self.records.leisure_rate <= 0.0 {
             return;
@@ -1360,9 +1381,17 @@ impl Pop {
             if !labor {
                 continue;
             }
+            let own = self.owner_labor.iter().find(|(labor_at, _)| {
+                factuals
+                    .get_process(*labor_at)
+                    .and_then(|process| process.outputs.first())
+                    .is_some_and(|output| output.good == offer.good)
+            });
             let price = market.price(offer.good).max(0.0);
             let share = price / (price + leisure);
-            offer.amount *= share;
+            let floor_units = own.map_or(0.0, |(_, firms)| f64::from(*firms) * buy_step(market, factuals, offer.good));
+            let kept = offer.amount.min(floor_units);
+            offer.amount = kept + (offer.amount - kept) * share;
         }
     }
 
@@ -1386,9 +1415,18 @@ impl Pop {
     /// processes and the grant, and `market` prices the goods. Returns the
     /// highest of those values, 0 with none.
     pub fn time_price(&self, skip: Option<usize>, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        self.time_price_of(skip, false, factuals, market)
+    }
+
+    /// # Time Price Of
+    ///
+    /// [`Self::time_price`], leaving out the lines that are held, see
+    /// [`Self::craft_held`], when `open_only` is set. Planning prices a line's
+    /// time against the uses that could take it, and a held line takes none.
+    fn time_price_of(&self, skip: Option<usize>, open_only: bool, factuals: &Factuals, market: Option<&Market>) -> f64 {
         let mut best = self.leisure_step_value(factuals);
         for (index, line) in self.job.lines.iter().enumerate() {
-            if Some(index) == skip {
+            if Some(index) == skip || (open_only && self.craft_held.get(index).copied().unwrap_or(false)) {
                 continue;
             }
             if let Some(process) = factuals.get_process(line.process) {
@@ -2544,7 +2582,7 @@ impl Pop {
     /// override that answer, for crafts and labor alike. A line that makes money counts what it made as sold. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
-    /// barred it. The freed time goes to subsistence. A cut can take a line
+    /// barred it (the time-price bar). The freed time goes to subsistence. A cut can take a line
     /// to 0 steps, except in a pop that holds a firm share, which runs no
     /// subsistence and keeps at least `pop.craft_min_steps`. A line whose
     /// output is short on `market` keeps at least one step through any cut
@@ -2564,11 +2602,25 @@ impl Pop {
     /// `pop.craft_sales_weight`. A line whose output is short on `market`
     /// takes that step from a line paying up to `1 / pop.switch_share`
     /// times its profit. A line whose profit per time is under
-    /// `pop.switch_share` of [`Self::marginal_subsistence_per_time`], what
-    /// the next step of subsistence would make, and whose output is not
-    /// short, steps down one whole step, down to `craft_min_steps` in a pop that holds a
-    /// firm share, and the time goes to subsistence. Decreases run first. Holds shrink again when they and the lines
+    /// `pop.switch_share` of its bar, and whose output is not short, steps
+    /// down one whole step, down to `craft_min_steps` in a pop that holds a
+    /// firm share, and the time goes to leisure or subsistence. The bar is
+    /// [`Self::time_price`] with that line left out: the best of the next step
+    /// of leisure, the next step of subsistence (a pop that holds no firm
+    /// share) and the other line's pay. The same bar is what an expansion
+    /// must beat, see [`plan_votes`]. Each line's bar is read before any line
+    /// is planned and leaves out the line's own pay, so a line's pay today
+    /// never sets its own bar. A floor, [`Self::labor_keep`] or
+    /// [`Self::owner_labor`], holds whatever the bar says. Decreases run first. Holds shrink again when they and the lines
     /// ask for more than the grant, and the lines stay on their steps.
+    /// A line whose process is in [`Self::labor_keep`] never ends under
+    /// [`household_floor_steps`], one household's worth of the grant: no cut
+    /// or step down takes it lower, and a line under it is raised to it from
+    /// the free time, as far as the grant's steps allow.
+    /// A line whose process is in [`Self::owner_labor`], the labor of the
+    /// pop's own firms, has the same kind of floor, [`owner_floor_steps`]: at
+    /// least `pop.craft_min_steps` and enough steps for a whole unit of the
+    /// labor per firm that needs it a day, held to the grant.
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
     /// `Some(0)`. A grant of 0 clears the plan.
@@ -2593,7 +2645,6 @@ impl Pop {
         let max_steps = factuals.config.pop.plan_max_steps as i32;
         let step = step_share * budget;
         let spare = self.set_holds(budget, step);
-        let bar = self.marginal_subsistence_per_time(factuals, market);
         // The grant is this many whole steps. An increase cannot pass it.
         let cap = (1.0 / step_share).round() as i32;
         // A pop with no subsistence keeps some craft work through a sales cut.
@@ -2603,20 +2654,46 @@ impl Pop {
         } else {
             0
         };
+        // Each line's bar is the time price with that line left out: the best
+        // of leisure, subsistence and the other line, unless that line is held
+        // and takes no time. All the bars are read
+        // before any line is planned, so no line's pay today moves another's.
+        let line_count = self.job.lines.len();
+        let bars: Vec<f64> = (0..line_count).map(|index| self.time_price_of(Some(index), true, factuals, market)).collect();
         // Read each line's time before the targets are replaced.
         let mut planned = Vec::new();
-        let line_count = self.job.lines.len();
         for index in 0..line_count {
             let process = self.job.lines[index].process;
             let target = self.job.lines[index].target;
             let completed = self.job.lines[index].completed;
             if let Some(plan) = self.build_line_plan(
-                index, process, target, completed, factuals, market, step, max_steps, bar, craft_floor,
+                index, process, target, completed, factuals, market, step, max_steps, bars[index], craft_floor,
             ) {
                 planned.push(plan);
             }
         }
-        self.apply_switches(&mut planned, factuals.config.pop.switch_share, bar, craft_floor);
+        self.apply_switches(&mut planned, factuals.config.pop.switch_share, craft_floor);
+        let keep_floor = household_floor_steps(step_share, self.demographics.household.count);
+        for line in planned.iter_mut() {
+            if self.labor_keep.contains(&self.job.lines[line.index].process) {
+                line.floor = keep_floor;
+            }
+        }
+        for line in planned.iter_mut() {
+            let process_at = self.job.lines[line.index].process;
+            let Some(&(_, firms)) = self.owner_labor.iter().find(|(labor_at, _)| *labor_at == process_at) else {
+                continue;
+            };
+            let Some(process) = factuals.get_process(process_at) else { continue };
+            let Some(output) = process.outputs.first() else { continue };
+            let unit = market.map_or(1.0, |market| buy_step(market, factuals, output.good));
+            let made = self.made_per_time.get(line.index).copied().flatten();
+            let own = owner_floor_steps(
+                step, line.time_per, output.amount, made, f64::from(firms) * unit,
+                factuals.config.pop.craft_min_steps as i32, cap,
+            );
+            line.floor = line.floor.max(own);
+        }
         let (craft_time, spare) = Self::apply_plan_steps(
             &mut planned, cap, step, spare, budget,
             &mut self.held_desire_time, &mut self.held_transport_time,
@@ -2644,7 +2721,7 @@ impl Pop {
     ///
     /// `share` is the switch threshold. A short good is protected from the
     /// behind-the-other cut when it earns near the better line.
-    fn apply_switches(&self, planned: &mut [LinePlan], share: f64, bar: f64, craft_floor: i32) {
+    fn apply_switches(&self, planned: &mut [LinePlan], share: f64, craft_floor: i32) {
         if share <= 0.0 {
             return;
         }
@@ -2670,9 +2747,9 @@ impl Pop {
                 }
             }
         }
-        if bar > 0.0 {
-            for line in planned.iter_mut() {
-                if !line.short && line.value < share * bar && line.steps > craft_floor {
+        for line in planned.iter_mut() {
+            if line.bar > 0.0 {
+                if !line.short && line.value < share * line.bar && line.steps > craft_floor {
                     line.direction = -1;
                     line.size = 1;
                 }
@@ -2791,6 +2868,8 @@ impl Pop {
             time_per,
             direction,
             size,
+            floor: 0,
+            bar,
         })
     }
 
@@ -2829,10 +2908,18 @@ impl Pop {
         for line in planned.iter_mut() {
             if line.direction < 0 {
                 let keep = if line.short { line.steps.min(1) } else { 0 };
-                line.steps = (line.steps - line.size).max(keep);
+                line.steps = (line.steps - line.size).max(keep).max(line.floor.min(line.steps));
             }
         }
+        // A kept labor line under its floor is raised to it first.
         let mut used_steps: i32 = planned.iter().map(|line| line.steps).sum();
+        for line in planned.iter_mut() {
+            if line.steps < line.floor && used_steps < cap {
+                let taken = (line.floor - line.steps).min(cap - used_steps);
+                line.steps += taken;
+                used_steps += taken;
+            }
+        }
         for line in planned.iter_mut() {
             if line.direction <= 0 {
                 continue;
@@ -3656,16 +3743,23 @@ pub(crate) fn buy_from_offers(
 /// `factuals` supplies the processes. `offers` are already posted. `rng`
 /// draws the seller. Each input's need is summed over the firm's lines, so
 /// lines that spend the same good bid for all of it together, and each good
-/// is bought once. Required inputs are bought before any optional. Time is
-/// not bought. A listed optional is bought only when
-/// [`optional_keeps_value`] keeps it. An open line's ask is
-/// [`funded_iterations`]. A set target is that many iterations. Each
-/// uncovered need rounds up onto the buy step. A good the purse or the
+/// is bought once. An open line's ask is [`funded_iterations`]. A set
+/// target is that many iterations. The durable inputs, capital and factors,
+/// are bought first, most durable first, see [`sort_durable_first`], then
+/// each listed optional capital or factor that keeps its value. Then
+/// each line's runs are cut to the durable inputs it holds, see
+/// [`durable_runs`], which reads only required durables, and only those
+/// runs buy the inputs they destroy or consume, most durable first, then any
+/// optional they spend. Time is not bought. A
+/// listed optional is bought only when [`optional_keeps_value`] keeps it.
+/// Each uncovered need rounds up onto the buy step. A good the purse or the
 /// market cannot cover is left short and the other goods are still bought.
-/// After those needs are bought, the shop asks for [`FIRM_BUY_PAD`] more of
-/// each required input that was covered, except a good two or more lines
-/// spend that was short on `market`. A
-/// short purse on that extra does not stop the walk. No tender buys
+/// After those needs are bought, the shop asks for a buffer of each
+/// required input that was covered, [`input_buffer_share`] of its need up
+/// to [`buffer_target`], except a good two or more lines spend that was
+/// short on `market`. Stock of an input the firm does not sell counts
+/// toward that target, so a firm that holds it seeks no more. A short purse
+/// on that extra does not stop the walk. No tender buys
 /// nothing. The firm does not buy its own offer. Returns the bids and the
 /// completed exchanges.
 pub(crate) fn shop_firm(
@@ -3702,19 +3796,73 @@ pub(crate) fn shop_firm(
         .enumerate()
         .map(|(at, line)| (line.process, firm.run_target(at), line.inputs.clone()))
         .collect();
-    // Lines that spend the same good bid for the sum of their needs, so two
-    // lines of 50 labor each ask for 100. Goods go in the order the lines
-    // first name them.
-    let mut required: Vec<(usize, f64)> = Vec::new();
-    let mut optional: Vec<(usize, f64)> = Vec::new();
-    // Lines that need each required good.
-    let mut users: HashMap<usize, u32> = HashMap::new();
-    for (process_id, target, listed) in &lines {
-        let Some(process) = factuals.get_process(*process_id) else {
+    let mut plans: Vec<(&Process, f64, Vec<usize>)> = Vec::new();
+    for (process_id, target, listed) in lines {
+        let Some(process) = factuals.get_process(process_id) else {
             continue;
         };
-        let iterations = shop_iterations(firm, process, *target, market, factuals);
-        if iterations <= 0.0 {
+        let iterations = shop_iterations(firm, process, target, market, factuals);
+        if iterations > 0.0 {
+            plans.push((process, iterations, listed));
+        }
+    }
+    // Lines that spend the same good bid for the sum of their needs, so two
+    // lines of 50 labor each ask for 100. Lines that need each required good
+    // are counted for the buffer.
+    let mut users: HashMap<usize, u32> = HashMap::new();
+    // The durable inputs go first, capital and factors, most durable first,
+    // so a run has its tools before it buys what it spends.
+    let mut durable: Vec<(usize, f64)> = Vec::new();
+    for (process, iterations, _) in &plans {
+        for input in &process.inputs {
+            if input.good == TIME || input.is_optional() {
+                continue;
+            }
+            match input.input_type {
+                InputType::Capital => add_need(&mut durable, input.good, iterations * input.amount),
+                InputType::Factor => add_need(&mut durable, input.good, input.amount),
+                _ => continue,
+            }
+            *users.entry(input.good).or_insert(0) += 1;
+        }
+    }
+    sort_durable_first(&mut durable, factuals);
+    // A good the purse or the haul cannot cover is left short. The other
+    // goods are still bought, so a later line is not dropped for it.
+    for &(good, need) in &durable {
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
+    }
+    // A listed optional capital or factor that keeps its value comes next,
+    // before what the runs spend, when the purse allows. It never cuts a
+    // run: a line without it runs at its rate without it.
+    let mut optional_durable: Vec<(usize, f64)> = Vec::new();
+    for (process, iterations, listed) in &plans {
+        for input in &process.inputs {
+            if input.good == TIME || !input.is_optional() || !listed.contains(&input.good) {
+                continue;
+            }
+            let need = match input.input_type {
+                InputType::Capital => iterations * input.amount,
+                InputType::Factor => input.amount,
+                _ => continue,
+            };
+            if optional_keeps_value(process, input, Some(market)) {
+                add_need(&mut optional_durable, input.good, need);
+            }
+        }
+    }
+    sort_durable_first(&mut optional_durable, factuals);
+    for &(good, need) in &optional_durable {
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
+    }
+    // Each line's runs are cut to the durable inputs it now holds, and only
+    // those runs buy what they spend.
+    let mut held: HashMap<usize, f64> = durable.iter().map(|&(good, _)| (good, firm.holding(good))).collect();
+    let mut required: Vec<(usize, f64)> = Vec::new();
+    let mut optional: Vec<(usize, f64)> = Vec::new();
+    for (process, iterations, listed) in &plans {
+        let runs = durable_runs(process, *iterations, &mut held);
+        if runs <= 0.0 {
             continue;
         }
         for input in &process.inputs {
@@ -3724,41 +3872,138 @@ pub(crate) fn shop_firm(
             let need = if matches!(input.input_type, InputType::Factor) {
                 input.amount
             } else {
-                iterations * input.amount
+                runs * input.amount
             };
             if !input.is_optional() {
-                add_need(&mut required, input.good, need);
-                *users.entry(input.good).or_insert(0) += 1;
-            } else if listed.contains(&input.good) && optional_keeps_value(process, input, Some(market)) {
+                if matches!(input.input_type, InputType::Destroyed | InputType::Consumed) {
+                    add_need(&mut required, input.good, need);
+                    *users.entry(input.good).or_insert(0) += 1;
+                }
+            } else if listed.contains(&input.good)
+                && !matches!(input.input_type, InputType::Capital | InputType::Factor)
+                && optional_keeps_value(process, input, Some(market))
+            {
                 add_need(&mut optional, input.good, need);
             }
         }
     }
-    // A good the purse or the haul cannot cover is left short. The other
-    // goods are still bought, so a later line is not dropped for it.
+    sort_durable_first(&mut required, factuals);
     for &(good, need) in &required {
         let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
     }
     for &(good, need) in &optional {
         let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need);
     }
-    // The extra share is spare. A short purse leaves it and shops the next
+    // The buffer is spare. A short purse leaves it and shops the next
     // input. A good two or more lines share that was short on the market
-    // gets no extra, so the pad does not stack on a summed need that others
-    // also want.
-    for &(good, recipe) in &required {
+    // gets no buffer, so it does not stack on a summed need that others
+    // also want. Once the firm holds the need and its buffer it seeks no
+    // more of the good: stock of an input it does not sell counts, reserved
+    // or not.
+    let outputs = firm.produced_goods(factuals);
+    for &(good, recipe) in durable.iter().chain(required.iter()) {
         let shared = users.get(&good).is_some_and(|&count| count >= 2);
         if shared && market.goods.get(&good).is_some_and(|row| row.short_days > 0) {
             continue;
         }
-        // An uncovered recipe was already sought. The pad is only the extra.
+        // An uncovered recipe was already sought. The buffer is only the extra.
         let covered = claimed.get(&good).copied().unwrap_or(0.0);
         if covered + 1e-9 < recipe {
             continue;
         }
-        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, recipe * (1.0 + FIRM_BUY_PAD));
+        let share = input_buffer_share(factuals, good, firm.deal.bid_fill.get(&good).copied());
+        if share <= 0.0 {
+            continue;
+        }
+        if !outputs.contains(&good) {
+            claimed.insert(good, covered.max(firm.holding(good)));
+        }
+        let lasting = durable.iter().any(|&(row, _)| row == good);
+        let target = buffer_target(recipe, share, buy_step(market, factuals, good), lasting);
+        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, target);
     }
     ctx.book
+}
+
+/// # Buffer Target
+///
+/// The units of a good a firm holds with its buffer.
+///
+/// `recipe` is the planned need, `share` the buffer share, see
+/// [`input_buffer_share`], and `step` the good's buy step. A `lasting`
+/// input, capital or a factor, bought in whole units, a step of 1 or more,
+/// rounds the target down to a whole unit, so a buffer share under one unit
+/// buys no extra tool. Any other input keeps the target as it is, and the
+/// buy rounds it up. The target is never under `recipe`. Returns that
+/// target.
+fn buffer_target(recipe: f64, share: f64, step: f64, lasting: bool) -> f64 {
+    let target = recipe * (1.0 + share.max(0.0));
+    if lasting && step >= 1.0 { recipe.max(target.floor()) } else { target }
+}
+
+/// # Sort Durable First
+///
+/// Orders `needs` most durable good first.
+///
+/// `factuals` supplies each good's durability, see [`Factuals::durability`],
+/// and a missing good is the least durable. Equal durability keeps the
+/// order the lines first named the goods.
+fn sort_durable_first(needs: &mut [(usize, f64)], factuals: &Factuals) {
+    needs.sort_by(|a, b| factuals.durability(b.0).total_cmp(&factuals.durability(a.0)));
+}
+
+/// # Durable Runs
+///
+/// The runs of `process`, up to `iterations`, that the durable inputs in
+/// `held` cover.
+///
+/// Each required capital input covers its held units over its amount a
+/// run, the way a run uses it. A required factor covers every run when any
+/// of it is held, and none when none is. A process with neither keeps all
+/// `iterations`. The capital the runs use comes off `held`, so the next
+/// line counts only what is left, and a factor stays for every line.
+/// Returns those runs.
+fn durable_runs(process: &Process, iterations: f64, held: &mut HashMap<usize, f64>) -> f64 {
+    let mut runs = iterations.max(0.0);
+    for input in &process.inputs {
+        if input.good == TIME || input.is_optional() {
+            continue;
+        }
+        let have = held.get(&input.good).copied().unwrap_or(0.0).max(0.0);
+        match input.input_type {
+            InputType::Capital if input.amount > 0.0 => runs = runs.min(have / input.amount),
+            InputType::Factor if have <= 1e-9 => runs = 0.0,
+            _ => {}
+        }
+    }
+    for input in &process.inputs {
+        if input.good != TIME && !input.is_optional() && matches!(input.input_type, InputType::Capital) {
+            if let Some(left) = held.get_mut(&input.good) {
+                *left = (*left - runs * input.amount).max(0.0);
+            }
+        }
+    }
+    runs
+}
+
+/// # Input Buffer Share
+///
+/// The share of its planned need of `good` a firm buys on top as a buffer.
+///
+/// `fill` is the firm's recent buy fill of the good, see
+/// [`crate::game::deal::DealBook::bid_fill`]; none reads as full. The share
+/// is `firm.input_buffer_base`, a small pad every good keeps, plus
+/// `firm.input_buffer_short * (1 - fill)` times the share of a unit that
+/// survives `firm.input_buffer_hold_days` of rot, the good's durability to
+/// that power, see [`Factuals::durability`]. So a good that is often short
+/// keeps more, a lasting one keeps more, and one that rots in a day keeps
+/// only the pad. `factuals` supplies the keys and the good. Returns that
+/// share, at least 0.
+pub(crate) fn input_buffer_share(factuals: &Factuals, good: usize, fill: Option<f64>) -> f64 {
+    let config = &factuals.config.firm;
+    let fill = fill.filter(|fill| fill.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
+    let keep = factuals.durability(good).clamp(0.0, 1.0).powf(config.input_buffer_hold_days.max(0.0));
+    (config.input_buffer_base + config.input_buffer_short * (1.0 - fill) * keep).max(0.0)
 }
 
 /// # Add Need
@@ -4148,6 +4393,7 @@ fn take_firm_meetings(
         let (seller, room, price) = match pick_deal(ctx, &*firm, None, good, buyer, step, prefer, terms) {
             Pick::Meet { seller, room, price } => (seller, room, price),
             Pick::Empty | Pick::PricedOut => return Take { units: got, walk: Walk::Done },
+            Pick::Broke => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
         let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
         let limit = (want - got).min(room);
@@ -5315,6 +5561,7 @@ fn take_pop_meetings(
         let (seller, room, price) = match pick_deal(ctx, &pops[buyer_at], below, good, buyer, step, None, terms) {
             Pick::Meet { seller, room, price } => (seller, room, price),
             Pick::Empty | Pick::PricedOut => return Take { units: got, walk: Walk::Done },
+            Pick::Broke => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
         let quote = Quote { stock: &pops[buyer_at], market, factuals, good, price, step, below };
         let limit = (want - got).min(room);
@@ -5375,7 +5622,7 @@ fn take_pop_meetings(
 /// or nothing when no offer qualifies.
 fn pick_seller(
     offers: &[SellOffer], good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
-    prefer: Option<Actor>,
+    prefer: Option<Actor>, market: Option<&Market>,
 ) -> Option<(Actor, f64)> {
     let mut choices = Vec::new();
     let mut total = 0.0;
@@ -5386,7 +5633,8 @@ fn pick_seller(
         if prefer.is_some_and(|wanted| offer.seller != wanted) {
             continue;
         }
-        if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
+        // An owner's labor waits for its own firm.
+        if market.is_some_and(|market| market.held_from(offer.seller, good, buyer)) {
             continue;
         }
         let room = grid_down(offer.amount, step);
@@ -5414,11 +5662,10 @@ struct Terms {
     /// The bid: the market price times one plus the bid differential and
     /// any wealth bonus, rounded up to the tick, see [`crate::game::deal::bid_price`].
     bid: f64,
-    /// Meetings missed so far in this take.
-    strikes: u32,
-    /// Sellers whose ask was over the bid. They are not met again.
-    rejected: Vec<Actor>,
-    /// The take ended with no ask the bid could meet.
+    /// Meetings struck so far in this take. The first `deal.random_tries` draw
+    /// their seller at random, the rest go to the lowest ask the bid meets.
+    meetings: u32,
+    /// The take ended with sellers on offer but no ask the bid could meet.
     priced_out: bool,
     /// The take ended with no seller left to meet, none having refused.
     empty: bool,
@@ -5432,6 +5679,9 @@ enum Pick {
     Empty,
     /// No ask the bid can meet is left.
     PricedOut,
+    /// No ask the bid can meet is left, and the buyer's purse cannot pay one
+    /// step at the market price: the take stops on the purse.
+    Broke,
 }
 
 /// # Deal Terms
@@ -5463,7 +5713,7 @@ fn deal_terms(
         crate::game::deal::bid_price(price, diff, 0.0, tick)
     });
     let bid = crate::game::deal::on_grid(abs * (1.0 + bonus), tick, true);
-    Some(Terms { bid, strikes: 0, rejected: Vec::new(), priced_out: false, empty: false })
+    Some(Terms { bid, meetings: 0, priced_out: false, empty: false })
 }
 
 /// # Pop Terms
@@ -5492,129 +5742,131 @@ fn firm_terms(firm: &mut Firm, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> 
 /// The seller of `good` the next meeting goes to, and the price.
 ///
 /// With no `terms`, or a `prefer`red seller, it is [`pick_seller`] at the
-/// market price. Otherwise the first `deal.random_tries` meetings draw a
-/// seller at random, weighted by [`crate::game::deal::pick_weight`] of its
-/// ask in [`Market::deal_asks`] and the units it still offers, and the
-/// next goes to the lowest ask. A seller whose ask is over the bid is a
-/// miss: it is not met again, and the next meeting is tried. A bid at
-/// least the ask meets at [`crate::game::deal::meet_price`], when the
-/// buyer's purse, `stock` less `below`, pays it for one `step`. A miss on
-/// the lowest ask, or a refusal from every seller, is priced out, which
-/// the walk treats as it treats a good with no seller: the want stays
-/// unmet and shopping goes on to the next good. A buyer whose purse
-/// cannot pay one `step` at the market price is given a meeting at the
-/// market price, so the purse stop is the one it always was. The buyer's
-/// own offer and an offer with no whole `step` left are left out. Each meeting and
-/// miss is counted on the book, and a miss on price notes its gap over the
-/// bid for [`crate::game::deal::fail_step`]. A meeting struck with an ask
-/// far under the bid notes the buyer overbid. Returns the pick.
+/// market price. Otherwise only an ask the bid can meet is a choice: its
+/// price is at most the bid, and the buyer's purse, `stock` less `below`,
+/// pays the meet price, see [`crate::game::deal::meet_price`], for one
+/// `step`. A seller with no whole `step` left, and the buyer's own offer, are
+/// left out. The first `deal.random_tries` meetings of a take draw a seller
+/// at random among the choices, weighted by
+/// [`crate::game::deal::pick_weight`] of its ask in [`Market::deal_asks`]
+/// and the units it still offers, and the rest go to the lowest ask. A
+/// meeting always strikes, so no seller is turned away for its price.
+///
+/// With sellers on offer but no choice the take is priced out: the want
+/// stays unmet and shopping goes on to the next good. Only the cheapest ask
+/// on offer is noted as refused, with its gap over the bid for
+/// [`crate::game::deal::fail_step`], when that ask is over the bid. A buyer
+/// whose purse cannot pay one `step` at the market price, with no choice, is
+/// [`Pick::Broke`], so the purse stop is the one it always was. With no
+/// seller at all the take is empty. Each meeting and priced-out take is
+/// counted on the book. A meeting struck with an ask far under the bid notes
+/// the buyer overbid. Returns the pick.
 fn pick_deal(
     ctx: &mut ShopCtx<'_>, stock: &dyn Stock, below: Option<f64>, good: usize, buyer: Actor, step: f64,
     prefer: Option<Actor>, terms: &mut Option<Terms>,
 ) -> Pick {
     let price = ctx.market.price(good);
     let Some(terms) = terms.as_mut().filter(|_| prefer.is_none()) else {
-        return match pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer) {
+        return match pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer, Some(ctx.market)) {
             Some((seller, room)) => Pick::Meet { seller, room, price },
             None => Pick::Empty,
         };
     };
     let config = &ctx.factuals.config.deal;
     let tick = ctx.factuals.config.market.price_tick;
-    loop {
-        let mut choices: Vec<(Actor, f64, f64)> = Vec::new();
-        for offer in ctx.offers.iter() {
-            if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
-                continue;
-            }
-            if terms.rejected.contains(&offer.seller) {
-                continue;
-            }
-            let room = grid_down(offer.amount, step);
-            if room + 1e-12 < step {
-                continue;
-            }
-            let ask = ctx
-                .market
-                .deal_asks
-                .get(&(offer.seller, good))
-                .copied()
-                .unwrap_or_else(|| crate::game::deal::ask_price(price, 0.0, tick));
+    let purse = purse_value(stock, ctx.market, ctx.factuals, good, below);
+    // The sellers with a whole step left, the ones whose ask the bid can meet,
+    // and the cheapest ask of all.
+    let mut sellers = 0usize;
+    let mut choices: Vec<(Actor, f64, f64)> = Vec::new();
+    let mut cheapest: Option<(Actor, f64)> = None;
+    for offer in ctx.offers.iter() {
+        if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
+            continue;
+        }
+        // An owner's labor waits for its own firm.
+        if ctx.market.held_from(offer.seller, good, buyer) {
+            continue;
+        }
+        let room = grid_down(offer.amount, step);
+        if room + 1e-12 < step {
+            continue;
+        }
+        sellers += 1;
+        let ask = ctx
+            .market
+            .deal_asks
+            .get(&(offer.seller, good))
+            .copied()
+            .unwrap_or_else(|| crate::game::deal::ask_price(price, 0.0, tick));
+        if cheapest.is_none_or(|(_, low)| ask < low) {
+            cheapest = Some((offer.seller, ask));
+        }
+        let meet = crate::game::deal::meet_price(terms.bid, ask, tick);
+        if terms.bid + 1e-12 >= ask && units_affordable(purse, meet, step) + 1e-12 >= step {
             choices.push((offer.seller, room, ask));
         }
-        if choices.is_empty() {
-            if terms.rejected.is_empty() {
-                terms.empty = true;
-                return Pick::Empty;
-            }
-            terms.priced_out = true;
-            ctx.book.deal.priced_out_takes += 1;
-            return Pick::PricedOut;
-        }
-        // A buyer that cannot pay one step at the market price meets at the
-        // market price, so the meeting halts on its purse as it always did.
-        // The bids and asks never move that stop.
-        let purse = purse_value(stock, ctx.market, ctx.factuals, good, below);
-        if units_affordable(purse, price, step) + 1e-12 < step {
-            let (seller, room, _) = choices[0];
-            return Pick::Meet { seller, room, price };
-        }
-        let at = terms.strikes.min(config.random_tries);
-        let chosen = if terms.strikes < config.random_tries {
-            let weights: Vec<f64> = choices
-                .iter()
-                .map(|&(_, room, ask)| {
-                    crate::game::deal::pick_weight(ask, price, room, config.pick_price_slope, config.pick_price_floor)
-                })
-                .collect();
-            let total: f64 = weights.iter().sum();
-            let mut cursor = (ctx.rng.next_u64() as f64) / (u64::MAX as f64) * total;
-            let mut chosen = choices.len() - 1;
-            for (index, weight) in weights.iter().enumerate() {
-                cursor -= weight;
-                if cursor <= 0.0 {
-                    chosen = index;
-                    break;
-                }
-            }
-            chosen
-        } else {
-            // The lowest ask. The first listed breaks a tie.
-            let mut best = 0;
-            for (index, choice) in choices.iter().enumerate() {
-                if choice.2 < choices[best].2 {
-                    best = index;
-                }
-            }
-            best
-        };
-        let (seller, room, ask) = choices[chosen];
-        let meet = crate::game::deal::meet_price(terms.bid, ask, tick);
-        // A trade also needs a purse that pays the meet price for a step.
-        let meets = terms.bid + 1e-12 >= ask && units_affordable(purse, meet, step) + 1e-12 >= step;
-        ctx.book.deal.note_try(at as usize, !meets);
-        if meets {
-            // A bid far over the ask pays half the excess too much. The
-            // buyer takes a small step down for it, see `deal.overbid_margin`.
-            if price > 0.0 && (terms.bid - ask) / price > config.overbid_margin + 1e-12 {
-                ctx.book.deal.note_overbid(buyer, good);
-            }
-            return Pick::Meet { seller, room, price: meet };
-        }
-        terms.rejected.push(seller);
-        ctx.book.deal.refused.insert((seller, good));
-        // The seller had a whole step left, since only those are choices.
-        // Its gap over the bid is what a small-gap refusal closes by halves.
-        if price > 0.0 && ask > terms.bid {
-            ctx.book.deal.note_refusal(buyer, seller, good, (ask - terms.bid) / price);
-        }
-        terms.strikes += 1;
-        if terms.strikes > config.random_tries {
-            terms.priced_out = true;
-            ctx.book.deal.priced_out_takes += 1;
-            return Pick::PricedOut;
-        }
     }
+    let at = terms.meetings.min(config.random_tries) as usize;
+    if sellers == 0 {
+        terms.empty = true;
+        return Pick::Empty;
+    }
+    if choices.is_empty() {
+        // A purse that cannot pay one step at the market price stops the walk.
+        if units_affordable(purse, price, step) + 1e-12 < step && grid_down(step * price, CURRENCY_STEP) > 0.0 {
+            return Pick::Broke;
+        }
+        terms.priced_out = true;
+        ctx.book.deal.priced_out_takes += 1;
+        ctx.book.deal.note_try(at, true);
+        // Only the cheapest ask is refused, and only when it is over the bid.
+        if let Some((seller, ask)) = cheapest {
+            if price > 0.0 && ask > terms.bid {
+                ctx.book.deal.refused.insert((seller, good));
+                ctx.book.deal.note_refusal(buyer, seller, good, (ask - terms.bid) / price);
+            }
+        }
+        return Pick::PricedOut;
+    }
+    let chosen = if terms.meetings < config.random_tries {
+        let weights: Vec<f64> = choices
+            .iter()
+            .map(|&(_, room, ask)| {
+                crate::game::deal::pick_weight(ask, price, room, config.pick_price_slope, config.pick_price_floor)
+            })
+            .collect();
+        let total: f64 = weights.iter().sum();
+        let mut cursor = (ctx.rng.next_u64() as f64) / (u64::MAX as f64) * total;
+        let mut chosen = choices.len() - 1;
+        for (index, weight) in weights.iter().enumerate() {
+            cursor -= weight;
+            if cursor <= 0.0 {
+                chosen = index;
+                break;
+            }
+        }
+        chosen
+    } else {
+        // The lowest ask. The first listed breaks a tie.
+        let mut best = 0;
+        for (index, choice) in choices.iter().enumerate() {
+            if choice.2 < choices[best].2 {
+                best = index;
+            }
+        }
+        best
+    };
+    terms.meetings += 1;
+    let (seller, room, ask) = choices[chosen];
+    let meet = crate::game::deal::meet_price(terms.bid, ask, tick);
+    ctx.book.deal.note_try(at, false);
+    // A bid far over the ask pays half the excess too much. The buyer takes a
+    // small step down for it, see `deal.overbid_margin`.
+    if price > 0.0 && (terms.bid - ask) / price > config.overbid_margin + 1e-12 {
+        ctx.book.deal.note_overbid(buyer, good);
+    }
+    Pick::Meet { seller, room, price: meet }
 }
 
 /// # Settle Terms
@@ -6647,7 +6899,7 @@ struct LinePlan {
     value: f64,
     /// Profit per time at what the line sells, see [`Pop::line_per_time`].
     earned: f64,
-    /// Whether the line may take more time: it is not held and subsistence did not bar it.
+    /// Whether the line may take more time: it is not held and the bar did not hold it.
     open: bool,
     /// Whether more of the line's output is sought than offered.
     short: bool,
@@ -6657,6 +6909,47 @@ struct LinePlan {
     direction: i32,
     /// Whole steps the line moves in `direction`, from [`sized_steps`].
     size: i32,
+    /// Whole steps the line never goes under, see [`Pop::labor_keep`]. 0 sets
+    /// no floor.
+    floor: i32,
+    /// What the line's time is worth elsewhere, [`Pop::time_price`] with the
+    /// line left out. Growth must beat it and a step down follows from a
+    /// line that pays far less than it.
+    bar: f64,
+}
+
+/// # Household Floor Steps
+///
+/// The whole plan steps one household's worth of a pop's time takes.
+///
+/// `step_share` is `pop.plan_step_share` and `households` the pop's
+/// household count. A pop's grant is the time of all its households, so one
+/// household is the grant over the count: the grant's whole steps over the
+/// count, rounded up, at least 1 and at most every step. A count under 1
+/// counts as 1. Returns those steps.
+fn household_floor_steps(step_share: f64, households: f64) -> i32 {
+    let cap = (1.0 / step_share).round() as i32;
+    let per = (cap as f64 / households.max(1.0)).ceil() as i32;
+    per.clamp(1, cap.max(1))
+}
+
+/// # Owner Floor Steps
+///
+/// The whole plan steps an owner's line of its own firms' labor never ends
+/// under.
+///
+/// `units` is the labor a day the firms need at least: one buy step for each
+/// firm. `step`, `time_per`, `amount` and `made_per_time` size one step as
+/// [`step_units`] does. The floor is the steps that make `units`, rounded up,
+/// and at least `min_steps` (`pop.craft_min_steps`), at most `cap`, every step
+/// of the grant. A line with no step units gets `min_steps`. Returns those
+/// steps.
+fn owner_floor_steps(
+    step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>, units: f64, min_steps: i32, cap: i32,
+) -> i32 {
+    let per_step = step_units(step, time_per, amount, made_per_time);
+    let needed = if per_step > 0.0 && units > 0.0 { (units / per_step - 1e-9).ceil() as i32 } else { 0 };
+    needed.max(min_steps).clamp(0, cap.max(0))
 }
 
 /// # Step Units
@@ -6729,7 +7022,7 @@ fn sized_steps(
 ///
 /// A check is +1, -1, or 0 when it stays quiet. `tally` sums them.
 /// `direction` is +1 to expand, -1 to contract, and 0 to hold, after the
-/// subsistence bar. `barred` means that bar turned an expansion into a hold.
+/// time-price bar. `barred` means that bar turned an expansion into a hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PlanVotes {
     /// The recipe earns more than it spends, per unit of time.
@@ -6752,9 +7045,9 @@ pub struct PlanVotes {
     pub idle: i32,
     /// The sum of the checks.
     pub tally: i32,
-    /// The step after the subsistence bar.
+    /// The step after the time-price bar.
     pub direction: i32,
-    /// An expansion the subsistence bar returned to a hold.
+    /// An expansion the time-price bar returned to a hold.
     pub barred: bool,
 }
 
@@ -6767,8 +7060,8 @@ pub struct PlanVotes {
 /// `line` supplies the iterations asked, the iterations finished, and this
 /// line's target. `market` prices the goods and supplies salability.
 /// `factuals` supplies the default
-/// salability and the other lines' processes. `bar` is
-/// [`Pop::marginal_subsistence_per_time`]. The votes are profit,
+/// salability and the other lines' processes. `bar` is the line's
+/// [`Pop::time_price`] with the line left out. The votes are profit,
 /// salability, existing demand, luck, decay, price durability, living,
 /// and idle job shares.
 /// Demand is [`offer_demand`]. Luck is [`sell_luck`], and a finish under
@@ -7370,6 +7663,18 @@ pub(crate) fn optional_keeps_value(
     let without = iteration_margin(process, market, None);
     let with = iteration_margin(process, market, Some(input));
     with + 1e-9 >= without
+}
+
+/// # Optional Gain
+///
+/// What one use of `input` adds to one iteration of `process`: its
+/// [`iteration_margin`] with the optional less the margin without it.
+///
+/// `market` prices the goods. No market prices every good at 1. The gain of
+/// an optional capital input is the value its effects add to a run, before
+/// its own wear. Returns that gain, which can be 0 or less.
+pub(crate) fn optional_gain(process: &Process, input: &ProcessInput, market: Option<&Market>) -> f64 {
+    iteration_margin(process, market, Some(input)) - iteration_margin(process, market, None)
 }
 
 /// # Iteration Margin
@@ -11024,6 +11329,215 @@ mod planning_should {
     }
 
     #[test]
+    fn a_kept_labor_line_stays_at_one_household_through_a_cut() {
+        // The glut of the test above cuts the line to nothing. A pop of 2
+        // households that keeps the line holds one household's worth of its
+        // grant: half its steps.
+        let mut pop = worker();
+        pop.demographics.household.count = 2.0;
+        pop.job.lines[0] = JobLine::new(1, Some(0.25), vec![]);
+        pop.job.lines[0].completed = 0.25;
+        pop.line_made[0] = 1.0;
+        pop.craft_window[0] = vec![(1.0, 0.1), (1.0, 0.1)];
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
+        let market = band(&[1]);
+        let mut cut = pop.clone();
+        cut.planning(&factuals, Some(&market));
+        near(cut.job.lines[0].target.unwrap(), 0.0);
+        pop.labor_keep = vec![1];
+        let share = factuals.config.pop.plan_step_share;
+        let step = share * pop.time_grant(&factuals);
+        let floor = ((1.0 / share).round() / 2.0).ceil();
+        assert_eq!(crate::game::pop::household_floor_steps(share, 2.0), floor as i32);
+        pop.planning(&factuals, Some(&market));
+        near(pop.job.lines[0].target.unwrap(), floor * step);
+        // A kept line already at nothing is raised to the floor.
+        let mut idle = cut.clone();
+        idle.labor_keep = vec![1];
+        idle.planning(&factuals, Some(&market));
+        near(idle.job.lines[0].target.unwrap(), floor * step);
+    }
+
+    #[test]
+    fn size_the_owner_floor_for_a_whole_unit_of_labor_a_firm_and_hold_it_to_the_grant() {
+        // 0.075 units a step: one unit takes 14 steps, two units 27 (26.7).
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, None, 1.0, 1, 100), 14);
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, None, 2.0, 1, 100), 27);
+        // A line that has been making twice the recipe needs half the steps.
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, Some(1.5), 1.0, 1, 100), 7);
+        // Never over the grant's steps, never under the craft minimum.
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, None, 2.0, 1, 5), 5);
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 40.0, None, 1.0, 3, 100), 3);
+        // A line that makes nothing a step gets the minimum.
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 0.0, 0.75, None, 1.0, 2, 100), 2);
+    }
+
+    #[test]
+    fn hold_an_owner_s_line_of_its_firms_labor_at_a_whole_unit_through_a_cut() {
+        // The cut of the keeper test takes a line to nothing, and a line at
+        // nothing stays there. An owner's line for its firm's labor ends the
+        // day at the steps that make one whole unit, the more with two firms.
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(0.25), vec![]);
+        pop.job.lines[0].completed = 0.25;
+        // A quarter run made an eighth of a unit: half a unit an hour.
+        pop.line_made[0] = 0.125;
+        pop.craft_window[0] = vec![(1.0, 0.1), (1.0, 0.1)];
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 0.5));
+        let market = band(&[1]);
+        let mut cut = pop.clone();
+        cut.planning(&factuals, Some(&market));
+        near(cut.job.lines[0].target.unwrap(), 0.0);
+        let share = factuals.config.pop.plan_step_share;
+        let step = share * pop.time_grant(&factuals);
+        let per_step = step * 0.5;
+        let one = (1.0 / per_step - 1e-9).ceil();
+        let mut own = pop.clone();
+        own.owner_labor = vec![(1, 1)];
+        own.planning(&factuals, Some(&market));
+        near(own.job.lines[0].target.unwrap(), one * step);
+        // A line already at nothing is raised to the floor.
+        let mut idle = cut.clone();
+        idle.owner_labor = vec![(1, 1)];
+        idle.planning(&factuals, Some(&market));
+        near(idle.job.lines[0].target.unwrap(), one * step);
+        // Two firms need two units.
+        let mut two = cut.clone();
+        two.owner_labor = vec![(1, 2)];
+        two.planning(&factuals, Some(&market));
+        near(two.job.lines[0].target.unwrap(), (2.0 / per_step - 1e-9).ceil() * step);
+        // A line the owner does not work for its firm is cut as before.
+        let mut other = pop.clone();
+        other.owner_labor = vec![(2, 1)];
+        other.planning(&factuals, Some(&market));
+        near(other.job.lines[0].target.unwrap(), 0.0);
+    }
+
+    /// An owner with one share of firm 1, one labor process that pays 0.5 for
+    /// a unit of time, and leisure worth 1 a unit of the good, so that
+    /// leisure takes half of any labor offered beyond the floor.
+    fn leisure_owner() -> (Pop, Factuals, Market) {
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
+        let mut labor = process(1, vec![input(TIME, 1.0)], 1, 0.5);
+        labor.process_tags.push(crate::game::process::ProcessTag::Labor);
+        factuals.processes.insert(1, labor);
+        let mut market = band(&[1]);
+        market.firms.insert(1);
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 1, 1.0);
+        let mut pop = worker();
+        pop.records.leisure_rate = 1.0;
+        (pop, factuals, market)
+    }
+
+    fn post_labor(amount: f64) -> Vec<super::SellOffer> {
+        vec![super::SellOffer { seller: crate::game::actor::Actor::Pop(1), good: 1, amount }]
+    }
+
+    #[test]
+    fn leave_only_the_floor_of_the_labor_an_owner_works_for_its_firm_on_offer_whole() {
+        // An owner that holds a share keeps back labor that leisure
+        // out-pays. The floor units of the labor its own firm spends are left
+        // whole and what it offers past them is held back as any other labor.
+        let (mut pop, factuals, market) = leisure_owner();
+        let price = market.price(1);
+        let share = price / (price + pop.records.leisure_rate);
+        assert!(share > 0.0 && share < 1.0, "{share}");
+        let mut offers = post_labor(4.0);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, 4.0 * share);
+
+        pop.owner_labor = vec![(1, 1)];
+        let floor = super::buy_step(&market, &factuals, 1);
+        assert!(floor > 0.0 && floor < 4.0, "{floor}");
+        let mut offers = post_labor(4.0);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, floor + (4.0 - floor) * share);
+
+        // Two firms need two floors, and an offer under the floor is whole.
+        pop.owner_labor = vec![(1, 2)];
+        let mut offers = post_labor(4.0);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, 2.0 * floor + (4.0 - 2.0 * floor) * share);
+        let mut offers = post_labor(floor);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, floor);
+
+        // No leisure holds nothing back.
+        pop.records.leisure_rate = 0.0;
+        let mut offers = post_labor(4.0);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, 4.0);
+    }
+
+    /// An owner on a labor line with a 10 hour grant, 4 steps of it past a
+    /// floor of 1 unit. The line pays 0.5 an hour.
+    fn owner_on_labor(leisure_rate: f64, owner_labor: bool) -> (Pop, Factuals, Market) {
+        let (mut pop, factuals, market) = leisure_owner();
+        pop.records.leisure_rate = leisure_rate;
+        pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
+        if owner_labor {
+            pop.owner_labor = vec![(1, 1)];
+        }
+        (pop, factuals, market)
+    }
+
+    #[test]
+    fn cut_an_owner_s_labor_line_above_the_floor_when_leisure_pays_more() {
+        // Leisure is worth far more an hour than the line, so the line steps
+        // down a day. With no leisure the owner's line is left to grow.
+        let (mut pop, factuals, market) = owner_on_labor(5.0, false);
+        assert!(pop.time_price(Some(0), &factuals, Some(&market)) > 0.5);
+        pop.planning(&factuals, Some(&market));
+        assert!(pop.job.lines[0].target.unwrap() < 4.0 - 1e-9, "{:?}", pop.job.lines[0].target);
+
+        let (mut pop, factuals, market) = owner_on_labor(0.0, false);
+        pop.planning(&factuals, Some(&market));
+        assert!(pop.job.lines[0].target.unwrap() >= 4.0 - 1e-9, "{:?}", pop.job.lines[0].target);
+    }
+
+    #[test]
+    fn hold_the_floor_of_an_owner_s_labor_line_whatever_leisure_pays() {
+        // The same line cut every day for a month stops at the floor, the
+        // units the firm needs, and a pop with no floor keeps going under it.
+        let (mut owner, factuals, market) = owner_on_labor(5.0, true);
+        let (mut free, _, _) = owner_on_labor(5.0, false);
+        for _ in 0..60 {
+            owner.planning(&factuals, Some(&market));
+            free.planning(&factuals, Some(&market));
+        }
+        let floor = owner.job.lines[0].target.unwrap();
+        assert!(floor >= super::buy_step(&market, &factuals, 1) / 0.5 - 1e-9, "{floor}");
+        assert!(free.job.lines[0].target.unwrap() < floor - 1e-9, "{:?} {floor}", free.job.lines[0].target);
+    }
+
+    #[test]
+    fn leave_a_non_owner_s_bar_at_subsistence_when_no_other_line_pays_more() {
+        // A pop with no share has no leisure value, so its bar is what it
+        // was before: the next step of subsistence, or a better other line.
+        let (mut pop, factuals, market) = two_lines();
+        pop.desires[0].push(desire(6.0, 2));
+        let time_price = pop.time_price(Some(0), &factuals, Some(&market));
+        let subsistence = pop.marginal_subsistence_per_time(&factuals, Some(&market));
+        near(pop.leisure_step_value(&factuals), 0.0);
+        let other = pop.line_per_time(1, factuals.get_process(11).unwrap(), &factuals, Some(&market));
+        near(time_price, subsistence.max(other));
+        // A held other line is no alternative for the planning bar.
+        pop.craft_held[1] = true;
+        near(pop.time_price_of(Some(0), true, &factuals, Some(&market)), subsistence);
+    }
+
+    #[test]
+    fn a_household_s_worth_of_steps_is_the_grant_s_steps_over_the_count() {
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 50.0), 2);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 30.0), 4);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 1.0), 100);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 0.5), 100);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 500.0), 1);
+    }
+
+    #[test]
     fn a_line_that_makes_money_is_not_cut_for_unsold_coin() {
         // Sixteen steps of minting. The window sold half of what it made, and
         // today the pop sold no coin. Money is not sold, so today's coin
@@ -11473,8 +11987,8 @@ mod buy_should {
 
     #[test]
     fn price_out_a_buyer_only_after_its_last_try_and_record_its_bid() {
-        // Three sellers all ask 2 against a bid of 1. Two random misses and a
-        // miss on the lowest ask price the buyer out. That is a stand-in bid,
+        // Three sellers all ask 2 against a bid of 1. No ask is one the bid
+        // can meet, so the take is priced out at once. That is a stand-in bid,
         // since the purse could pay the bid, and raises it. It is no purse
         // stop. The want stays sought and unmet, as with no seller at all.
         let factuals = dealing(2);
@@ -11495,11 +12009,14 @@ mod buy_should {
         }
         let book = shop_book(&mut pops, &market, &factuals, &mut offers);
         assert!(book.volume.get(&BREAD).is_none());
-        // Every take of bread tries each of the three, and all miss.
+        // Every take of bread is one miss, and only the cheapest ask, the
+        // first listed on a tie, is refused.
         let takes = book.deal.priced_out_takes;
         assert!(takes >= 1);
-        assert_eq!(book.deal.tries, vec![takes, takes, takes]);
-        assert_eq!(book.deal.misses, vec![takes, takes, takes]);
+        assert_eq!(book.deal.tries, vec![takes]);
+        assert_eq!(book.deal.misses, vec![takes]);
+        assert_eq!(book.deal.refused.len(), 1);
+        assert_eq!(book.deal.seller_gaps.len(), 1);
         assert!(!matches!(pops[0].shop_stop, ShopStop::Purse { .. }));
         let (_, bids, count) = book.deal.priced_out[&BREAD];
         near(bids / count as f64, 1.0);
@@ -11507,6 +12024,97 @@ mod buy_should {
         assert!(book.deal.outcomes[&(crate::game::actor::Actor::Pop(1), BREAD)].raise);
         // The sought ledger is what the purse pays at the market price, as before.
         near(book.sought[&BREAD], 5.0);
+    }
+
+    #[test]
+    fn meet_only_an_ask_the_bid_covers_and_refuse_only_the_cheapest_over_it() {
+        // The bid is 1. Pop 3 asks 0.9 and has one loaf, pop 2 asks 1.5 and
+        // pop 4 asks 2. The buyer meets pop 3 first, with no strike on the
+        // dearer two. The second loaf finds no ask it can meet: the take is
+        // priced out, and only the cheapest ask left, pop 2's, is refused.
+        let factuals = dealing(2);
+        let mut market = market();
+        for (id, ask) in [(2, 1.5), (3, 0.9), (4, 2.0)] {
+            market.deal_asks.insert((crate::game::actor::Actor::Pop(id), BREAD), ask);
+        }
+        let mut buyer = with_grain(1, 10.0);
+        buyer.deal.bid.insert(BREAD, 0.0);
+        buyer.desires[0].push(desire(2.0, vec![(BREAD, 1.0)]));
+        let mut pops = vec![buyer];
+        let mut offers = Vec::new();
+        for (id, units) in [(2, 50.0), (3, 1.0), (4, 50.0)] {
+            let mut seller = Pop::new(id);
+            seller.property.insert(BREAD, PopPRow::new(units));
+            pops.push(seller);
+            offers.push(offer(id, BREAD, units));
+        }
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], BREAD), 1.0);
+        near(book.deal.traded_value[&BREAD], 0.95);
+        // The one meeting was a hit, and every priced-out take is one miss.
+        assert_eq!(book.deal.misses.iter().sum::<u64>(), book.deal.priced_out_takes);
+        assert!(book.deal.priced_out_takes >= 1);
+        assert!(book.deal.tries.iter().sum::<u64>() > book.deal.misses.iter().sum::<u64>());
+        let actor = crate::game::actor::Actor::Pop;
+        assert!(book.deal.refused.contains(&(actor(2), BREAD)));
+        assert!(!book.deal.refused.contains(&(actor(4), BREAD)));
+        assert_eq!(book.deal.seller_gaps.len(), 1);
+        near(book.deal.seller_gaps[&(actor(2), BREAD)], 0.5);
+    }
+
+    #[test]
+    fn trade_at_a_meet_price_the_purse_pays_though_not_the_market_price() {
+        // The bid 1.10 meets the ask 0.40 at 0.75. A purse of 0.8 cannot pay
+        // the market price 1 but pays 0.75, so the loaf is bought and the
+        // buyer is not stopped on its purse.
+        let factuals = dealing(2);
+        let mut market = market();
+        market.deal_asks.insert((crate::game::actor::Actor::Pop(2), BREAD), 0.4);
+        let mut buyer = with_grain(1, 0.8);
+        buyer.deal.bid.insert(BREAD, 0.10);
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0)]));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(6.0));
+        let mut pops = [buyer, seller];
+        let mut offers = vec![offer(2, BREAD, 6.0)];
+        let book = shop_book(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], BREAD), 1.0);
+        near(book.deal.traded_value[&BREAD], 0.75);
+    }
+
+    #[test]
+    fn buy_from_a_preferred_owner_at_the_market_price_whatever_its_ask() {
+        // A firm takes its owner's labor outside the bids and asks: the
+        // preferred seller asks 1.5 against a market price of 1, and the firm
+        // still buys two at 1.
+        use crate::game::firm::{Firm, FirmPRow};
+        let factuals = dealing(2);
+        let mut market = market();
+        let owner = crate::game::actor::Actor::Pop(2);
+        market.deal_asks.insert((owner, BREAD), 1.5);
+        let mut firm = Firm::new(1, "mill".to_string());
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(10.0));
+        let mut seller = Pop::new(2);
+        seller.property.insert(BREAD, PopPRow::new(5.0));
+        let mut pops = [seller];
+        let mut offers = vec![offer(2, BREAD, 5.0)];
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut ctx = super::ShopCtx {
+            market: &market,
+            factuals: &factuals,
+            offers: &mut offers,
+            book: ShopBook::default(),
+            rng: &mut rng,
+            buyer_firm: true,
+            buyer: crate::game::actor::Actor::Firm(1),
+            firms_before: &mut [],
+            firms_after: &mut [],
+        };
+        let take = super::take_for_firm(&mut firm, &mut pops, &mut ctx, BREAD, 2.0, Some(owner));
+        near(take.units, 2.0);
+        near(firm.property[&BREAD].quantity, 2.0);
+        near(qty(&pops[0], GRAIN), 2.0);
+        assert!(ctx.book.deal.refused.is_empty());
     }
 
     #[test]
@@ -12653,6 +13261,36 @@ mod buy_should {
     }
 
     #[test]
+    fn hold_an_owner_s_labor_for_its_own_firm_until_that_firm_has_shopped() {
+        use crate::game::actor::Actor;
+        // Pop 2 offers 3 and pop 3 offers 1. Pop 2's offer is held for firm 5.
+        let offers = vec![offer(2, BREAD, 3.0), offer(3, BREAD, 1.0)];
+        let mut market = Market::new(1);
+        market.owner_hold.insert((Actor::Pop(2), BREAD), vec![5]);
+        let sellers = |market: &Market, buyer: Actor| -> Vec<Actor> {
+            (0..60u64)
+                .map(|seed| {
+                    let mut rng = StdRng::seed_from_u64(seed);
+                    pick_seller(&offers, BREAD, buyer, 1.0, &mut rng, None, Some(market)).expect("a seller").0
+                })
+                .collect()
+        };
+        // Everyone else buys pop 3's unit, a pop and another firm alike.
+        assert!(sellers(&market, Actor::Pop(1)).iter().all(|seller| *seller == Actor::Pop(3)));
+        assert!(sellers(&market, Actor::Firm(6)).iter().all(|seller| *seller == Actor::Pop(3)));
+        // The owner's firm draws from both.
+        assert!(sellers(&market, Actor::Firm(5)).contains(&Actor::Pop(2)));
+        // Once it has shopped the offer is open to all. A held offer with
+        // another firm still on the list stays held.
+        market.owner_hold.insert((Actor::Pop(2), BREAD), vec![5, 7]);
+        market.release_owner_labor(5);
+        assert!(market.held_from(Actor::Pop(2), BREAD, Actor::Pop(1)));
+        assert!(!market.held_from(Actor::Pop(2), BREAD, Actor::Firm(7)));
+        market.release_owner_labor(7);
+        assert!(sellers(&market, Actor::Pop(1)).contains(&Actor::Pop(2)));
+    }
+
+    #[test]
     fn a_seller_is_weighted_by_the_units_still_offered() {
         // Nine units against one. Across 400 draws the heavy offer is the usual seller.
         let offers = vec![offer(2, BREAD, 1.0), offer(3, BREAD, 9.0)];
@@ -12660,7 +13298,7 @@ mod buy_should {
         for seed in 0..400u64 {
             let mut rng = StdRng::seed_from_u64(seed);
             let (seller, room) = pick_seller(
-                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None,
+                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None, None,
             )
             .expect("a seller");
             if seller == crate::game::actor::Actor::Pop(2) {
@@ -12676,7 +13314,7 @@ mod buy_should {
         let mut rng = StdRng::seed_from_u64(1);
         let own = vec![offer(1, BREAD, 100.0), offer(2, BREAD, 1.0)];
         let (seller, _) = pick_seller(
-            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None,
+            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None, None,
         )
         .expect("the other seller");
         assert_eq!(seller, crate::game::actor::Actor::Pop(2));
@@ -13897,5 +14535,99 @@ mod luxury_save_days_should {
         assert_eq!(luxury_save_days(&market, &config, 1, 1.0), 5.0);
         assert_eq!(luxury_save_days(&market, &config, 1, 3.0), 7.0);
         assert_eq!(luxury_save_days(&market, &config, 2, 3.0), 9.0);
+    }
+}
+
+#[cfg(test)]
+mod durable_inputs_should {
+    use super::*;
+    use crate::game::good::Good;
+    use crate::game::process::ProcessOutput;
+
+    const LABOR: usize = 4;
+    const TOOL: usize = 6;
+    const LAND: usize = 7;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    fn good(id: usize, decay_rate: f64) -> Good {
+        Good {
+            id,
+            name: format!("g{id}"),
+            class: None,
+            decay_rate,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 0.0,
+            tags: HashSet::new(),
+            categories: vec![],
+        }
+    }
+
+    /// A recipe that spends one labor and uses `tools` tools a run, with a
+    /// land factor when `land` is set.
+    fn recipe(id: usize, tools: f64, land: bool) -> Process {
+        let mut process = Process::new(id, "work", 0)
+            .with_input(ProcessInput::new(LABOR, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(9, 1.0, false));
+        if tools > 0.0 {
+            process = process.with_input(ProcessInput::new(TOOL, tools, false, InputType::Capital, false));
+        }
+        if land {
+            process = process.with_input(ProcessInput::new(LAND, 1.0, false, InputType::Factor, false));
+        }
+        process
+    }
+
+    #[test]
+    fn cut_runs_to_the_held_capital_and_leave_the_rest_for_the_next_line() {
+        // Four tools at two a run cover two of three runs and are all used,
+        // so a second line on the same tool runs none.
+        let mut held = HashMap::from([(TOOL, 4.0)]);
+        near(durable_runs(&recipe(1, 2.0, false), 3.0, &mut held), 2.0);
+        near(held[&TOOL], 0.0);
+        near(durable_runs(&recipe(2, 1.0, false), 1.0, &mut held), 0.0);
+        // A worn tool covers the share of a run it holds.
+        let mut held = HashMap::from([(TOOL, 0.5)]);
+        near(durable_runs(&recipe(1, 1.0, false), 1.0, &mut held), 0.5);
+        // A recipe with no durable input keeps all its runs.
+        near(durable_runs(&recipe(3, 0.0, false), 2.5, &mut HashMap::new()), 2.5);
+    }
+
+    #[test]
+    fn need_any_of_a_factor_for_every_run_and_keep_it() {
+        let mut held = HashMap::from([(LAND, 0.0)]);
+        near(durable_runs(&recipe(1, 0.0, true), 3.0, &mut held), 0.0);
+        let mut held = HashMap::from([(LAND, 0.5)]);
+        near(durable_runs(&recipe(1, 0.0, true), 3.0, &mut held), 3.0);
+        near(held[&LAND], 0.5);
+    }
+
+    #[test]
+    fn order_needs_most_durable_first_and_keep_ties_in_order() {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(LABOR, good(LABOR, 1.0));
+        factuals.goods.insert(TOOL, good(TOOL, 0.0));
+        factuals.goods.insert(LAND, good(LAND, 0.0));
+        factuals.goods.insert(8, good(8, 0.2));
+        let mut needs = vec![(LABOR, 1.0), (99, 1.0), (8, 1.0), (LAND, 1.0), (TOOL, 1.0)];
+        sort_durable_first(&mut needs, &factuals);
+        let order: Vec<usize> = needs.iter().map(|&(good, _)| good).collect();
+        assert_eq!(order, vec![LAND, TOOL, 8, LABOR, 99]);
+    }
+
+    #[test]
+    fn round_a_lasting_buffer_down_to_whole_units_and_never_under_the_need() {
+        // A lasting good bought whole adds only whole units.
+        near(buffer_target(1.0, 0.51, 1.0, true), 1.0);
+        near(buffer_target(4.0, 0.51, 1.0, true), 6.0);
+        // Other goods keep the share and the buy rounds it up.
+        near(buffer_target(4.0, 0.01, 1.0, false), 4.04);
+        // A currency step does not round.
+        near(buffer_target(1.0, 0.51, 0.001, true), 1.51);
+        near(buffer_target(2.0, -1.0, 1.0, true), 2.0);
     }
 }

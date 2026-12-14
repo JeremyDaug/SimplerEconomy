@@ -69,8 +69,23 @@
 # owner_wage_basic_days = 3.0
 # owner_wage_margin_days = 30
 # owner_profit_share = 0.10
-# dividend_buffer_days = 20.0
-# dividend_excess_share = 0.5
+# dividend_buffer_days = 10.0
+# Each firm's buffer is held to reserve_coin_share of all coin over the live firms.
+# reserve_coin_share = 0.5
+# The buffer is never under reserve_floor_days of the realized running cost.
+# reserve_floor_days = 10.0
+# Input buffer: input_buffer_base of the planned need, plus input_buffer_short
+# times (1 - recent buy fill) times the share of a unit that lasts
+# input_buffer_hold_days.
+# input_buffer_base = 0.01
+# input_buffer_short = 0.5
+# input_buffer_hold_days = 20.0
+# Each day a firm pays its owners at most excess_profit_multiple times its
+# recent positive margin a day out of its purse over its held starting
+# capital, buffer and kept funds, but never less than excess_drain_share of
+# that excess.
+# excess_profit_multiple = 1.0
+# excess_drain_share = 0.01
 # dividend_cost_days = 30
 # stock_offer_share = 0.10
 # stock_keep_share = 0.9
@@ -80,6 +95,9 @@
 # found_target = 1.0
 # stock_buffer_days = 4.0
 # batch_days = 4.0
+# Runs a line that needs an input rotting in a day (labor) carries into the next
+# day's order for what it did not finish. 0 is off.
+# daily_catch_up_runs = 1.0
 # unsold_stock_days = 1.0
 # wage_reserve_days = 1.0
 # growth_window_days = 7.0
@@ -116,6 +134,9 @@ enabled = true
 # wealth_bonus_rate = 0.01
 # wealth_bonus_max = 0.25
 # random_tries = 2
+# Days in a row a seller's offer of a good sells nothing before its ask takes
+# whole cuts and stops bouncing back up. 0 is off.
+# zero_sale_days = 5
 # pick_price_slope = 1.0
 # pick_price_floor = 0.05
 # step = 0.01
@@ -160,7 +181,13 @@ enabled = true
 # quote_pull_scale = 0.693
 # Fill-scaled steps: a quote's recent fill share (weight fill_rate a day)
 # under fill_balance pushes it toward a trade, up to step_max at no fill;
-# over it the quote pulls back in, up to fill_pull_max at a full fill.
+# over it the quote moves away to test the market, an ask up and a bid down,
+# up to fill_pull_max at a full fill.
 # fill_balance = 0.85
 # fill_rate = 0.3
-# fill_pull_max = 0.075
+# fill_pull_max = 0.025
+# A firm short of an input with coin over its reserve raises that bid by
+# 1 + min(reserve_bid_rate * (coin / reserve - 1), reserve_bid_max) times
+# the raise, and its ceiling for the input lifts by the same factor.
+# reserve_bid_rate = 0.5
+# reserve_bid_max = 1.0

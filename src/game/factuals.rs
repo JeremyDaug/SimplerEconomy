@@ -676,6 +676,24 @@ tags = [{ credit = { institution = 2 } }]
     }
 
     #[test]
+    fn the_tool_shop_makes_tools_without_one_and_twice_as_many_with_one() {
+        // A shop that lost its last wood tool still makes two by hand.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/firm_tester/processes.toml");
+        let processes = Process::load_from_path(path, &HashMap::new()).expect("firm tester processes");
+        let factuals = Factuals::new();
+        let shop = processes.get(&54).expect("tool shop");
+        assert!(shop.requirements().iter().all(|input| input.good != 9));
+        assert_eq!(crate::game::firm::optional_goods(shop), vec![9]);
+        let mut inputs = HashMap::from([(51, 50.0), (7, 2.0)]);
+        let bare = shop.do_process(&inputs, Some(1.0), &factuals);
+        assert!((bare.iterations - 1.0).abs() < 1e-9);
+        assert!((bare.changes[&9] - 2.0).abs() < 1e-9);
+        inputs.insert(9, 1.0);
+        let tooled = shop.do_process(&inputs, Some(1.0), &factuals);
+        assert!((tooled.changes[&9] - 4.0).abs() < 1e-9, "{:?}", tooled.changes);
+    }
+
+    #[test]
     fn load_from_path_reads_world_dir_goods_and_processes() {
         let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
         assert!(!factuals.goods.is_empty());

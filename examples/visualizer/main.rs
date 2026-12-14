@@ -2110,9 +2110,9 @@ impl Visualizer {
         let names = ["save", "add", "drop", "gather", "price", "sales", "cut-cost", "buyback", "reissue", "acquire"];
         let weights: String = names.iter().zip(w.iter()).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>().join(", ");
         let detail = format!(
-            "{}Strategy mode {mode}; intent {:?}.\n{plan}Aggression {:.2}  novelty {:.2}\nNext: {weights}\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out {:.0}% a day as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
+            "{}Strategy mode {mode}; intent {:?}.\n{plan}Aggression {:.2}  novelty {:.2}\nNext: {weights}\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out up to {:.1}x the recent margin a day, at least {:.0}% of it, as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
             if f.dead { "Dead: it could not fund one run of its first line, so it neither shops nor pays. Its coin sits.\n" } else { "" },
-            f.strategy.intent, f.personality.aggression, f.personality.novelty, f.purse_cut, buffer, config.dividend_buffer_days, f.buffer_cost, start, config.dividend_excess_share * 100.0
+            f.strategy.intent, f.personality.aggression, f.personality.novelty, f.purse_cut, buffer, config.dividend_buffer_days, f.buffer_cost, start, config.excess_profit_multiple, config.excess_drain_share * 100.0
         );
         (role, held_back, flow.other_net, stop, detail)
     }

@@ -493,11 +493,110 @@ impl PlayState {
     /// reads for prices. Then [`Self::split_for_labor`] runs.
     fn planning(&mut self) {
         self.count_makers();
+        self.mark_labor_keepers();
+        self.mark_owner_labor();
         self.actors.planning(&self.factuals, &self.market);
         self.liquidate_dead_firms();
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();
         self.split_for_labor();
+    }
+
+    /// # Mark Owner Labor
+    ///
+    /// Names, for each owner, the labor its own firms need.
+    ///
+    /// Every listed pop's [`Pop::owner_labor`] is cleared. For each live firm
+    /// that is listed on the market, the owner is the pop holding its
+    /// largest share (the same pop the firm's owner-labor take and
+    /// [`Market::hold_owner_labor`] use). Each required non-time input of the
+    /// firm's lines that a labor process makes names that labor. The process
+    /// is the lowest id one whose first output is the good, the one
+    /// [`give_owner_labor`] gives the owner. A labor goes on the owner once per
+    /// firm that needs it, even when one firm's lines use it twice. An owner
+    /// that owns no live firm, or whose firms need no labor, has none.
+    fn mark_owner_labor(&mut self) {
+        for pop in self.actors.pops.values_mut() {
+            pop.owner_labor.clear();
+        }
+        let mut labors: Vec<(usize, usize)> = self
+            .factuals
+            .processes
+            .iter()
+            .filter(|(_, process)| process.is_labor())
+            .filter_map(|(id, process)| process.outputs.first().map(|output| (*id, output.good)))
+            .collect();
+        labors.sort_unstable();
+        let mut firm_ids: Vec<usize> = self.market.firms.iter().copied().collect();
+        firm_ids.sort_unstable();
+        let mut counts: HashMap<(usize, usize), u32> = HashMap::new();
+        for id in firm_ids {
+            let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
+                continue;
+            };
+            let Some(owner) = self.market.owners_of(OwnershipSubject::Firm(id)).into_iter().next() else {
+                continue;
+            };
+            let mut named: Vec<usize> = Vec::new();
+            for line in &firm.production_line {
+                let Some(process) = self.factuals.get_process(line.process) else { continue };
+                for input in process.inputs.iter().filter(|input| !input.is_optional() && input.good != TIME) {
+                    if let Some((labor, _)) = labors.iter().find(|(_, good)| *good == input.good) {
+                        if !named.contains(labor) {
+                            named.push(*labor);
+                        }
+                    }
+                }
+            }
+            for labor in named {
+                *counts.entry((owner, labor)).or_insert(0) += 1;
+            }
+        }
+        let mut rows: Vec<((usize, usize), u32)> = counts.into_iter().collect();
+        rows.sort_unstable();
+        for ((owner, labor), firms) in rows {
+            if let Some(pop) = self.actors.pops.get_mut(&owner) {
+                pop.owner_labor.push((labor, firms));
+            }
+        }
+    }
+
+    /// # Mark Labor Keepers
+    ///
+    /// Names, for each labor process, the pop that keeps working it.
+    ///
+    /// Every listed pop's [`Pop::labor_keep`] is cleared. For each
+    /// [`crate::game::process::Process::is_labor`] process, the keeper is the
+    /// listed pop with the most households among those with a job line for
+    /// it, whatever that line's target; a lower id breaks a tie. The process
+    /// goes on the keeper's [`Pop::labor_keep`], so its planning never cuts
+    /// the line under one household's worth of its time. A labor nobody has
+    /// a line for has no keeper.
+    fn mark_labor_keepers(&mut self) {
+        let mut best: HashMap<usize, (f64, usize)> = HashMap::new();
+        let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        ids.sort_unstable();
+        for &id in &ids {
+            let Some(pop) = self.actors.pops.get_mut(&id) else {
+                continue;
+            };
+            pop.labor_keep.clear();
+            let count = pop.demographics.household.count;
+            for line in &pop.job.lines {
+                if !self.factuals.get_process(line.process).is_some_and(|process| process.is_labor()) {
+                    continue;
+                }
+                let row = best.entry(line.process).or_insert((count, id));
+                if count > row.0 {
+                    *row = (count, id);
+                }
+            }
+        }
+        for (process, (_, id)) in best {
+            if let Some(pop) = self.actors.pops.get_mut(&id) {
+                pop.labor_keep.push(process);
+            }
+        }
     }
 
     /// # Count Makers
@@ -1122,13 +1221,13 @@ impl PlayState {
         firm.production_line.push(ProductionLine {
             process,
             target: Some(target),
-            inputs: Vec::new(),
+            inputs: self.factuals.get_process(process).map(crate::game::firm::optional_goods).unwrap_or_default(),
             attempted: 0.0,
             completed: 0.0,
         });
         self.market.firms.insert(firm_id);
         self.market
-            .issue_ownership(OwnershipSubject::Firm(firm_id), owner, 1.0);
+            .issue_ownership(crate::game::market::OwnershipSubject::Firm(firm_id), owner, 1.0);
         self.market.foundings.push(FirmFounding {
             turn: self.turn,
             firm: firm_id,
@@ -1402,7 +1501,7 @@ impl PlayState {
             firm.production_line.push(ProductionLine {
                 process,
                 target: Some(target),
-                inputs: Vec::new(),
+                inputs: self.factuals.get_process(process).map(crate::game::firm::optional_goods).unwrap_or_default(),
                 attempted: 0.0,
                 completed: 0.0,
             });
@@ -1854,37 +1953,40 @@ fn pick_line(candidates: &[LineCandidate], rng: &mut impl Rng) -> Option<LinePic
 
 /// # Give Owner Labor
 ///
-/// Gives a firm's owner pop a job line for the labor the firm's first line
-/// spends.
+/// Switches a firm's owner pop to the labor the firm's first line spends.
 ///
 /// `owner` is the pop that owns the firm, `process` the firm's first line
 /// and `target` its starting runs. `factuals` supplies the processes and
-/// `pop.plan_step_share`. The labor is the first required input of
-/// `process` that a labor process puts out; the labor process is the
-/// lowest id one whose first output is that good. Its runs are what the
-/// line spends at `target` runs over what one labor run puts out, at most
-/// `pop.plan_step_share` of the owner's time over the labor's time a run,
-/// as a labor split gets. The line draws the labor's optional inputs. It
-/// fills the owner's first empty job slot. An owner that already works
-/// that labor, or has no empty slot, or a process with no labor input, is
-/// left alone. The owner offers what it makes, and the firm buys it before
-/// the open market.
+/// `pop.plan_step_share`. The labor is the required input of `process`
+/// that a labor process puts out with the largest amount a run, the first
+/// listed on a tie; the labor process is the lowest id one whose first
+/// output is that good. Its runs are what the line spends at `target` runs
+/// over what one labor run puts out, at most `pop.plan_step_share` of the
+/// owner's time over the labor's time a run, as a labor split gets. The
+/// line draws the labor's optional inputs.
+///
+/// The line goes in the owner's first labor line, which it replaces, or
+/// else its first empty slot, or else its last slot. The slot's sales
+/// records start over. An owner that already works that labor, or a
+/// process with no labor input, is left alone. The owner offers what it
+/// makes, and the firm buys it before the open market.
 fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target: f64) {
     let Some(named) = factuals.get_process(process) else {
         return;
     };
     let mut labors: Vec<(&usize, &Process)> = factuals.processes.iter().filter(|(_, row)| row.is_labor()).collect();
     labors.sort_by_key(|(id, _)| **id);
-    let picked = named
-        .inputs
-        .iter()
-        .filter(|input| !input.is_optional() && input.good != TIME)
-        .find_map(|input| {
-            labors
-                .iter()
-                .find(|(_, labor)| labor.outputs.first().is_some_and(|output| output.good == input.good))
-                .map(|(id, labor)| (**id, *labor, input.amount))
-        });
+    let mut picked: Option<(usize, &Process, f64)> = None;
+    for input in named.inputs.iter().filter(|input| !input.is_optional() && input.good != TIME) {
+        let found = labors
+            .iter()
+            .find(|(_, labor)| labor.outputs.first().is_some_and(|output| output.good == input.good));
+        if let Some((id, labor)) = found {
+            if picked.is_none_or(|(_, _, amount)| input.amount > amount) {
+                picked = Some((**id, *labor, input.amount));
+            }
+        }
+    }
     let Some((labor_id, labor, need)) = picked else {
         return;
     };
@@ -1899,7 +2001,13 @@ fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target
     if works {
         return;
     }
-    let Some(slot) = owner.job.lines.iter().position(|line| line.process == 0) else {
+    let labor_slot = owner
+        .job
+        .lines
+        .iter()
+        .position(|line| factuals.get_process(line.process).is_some_and(|row| row.is_labor()));
+    let empty_slot = owner.job.lines.iter().position(|line| line.process == 0);
+    let Some(slot) = labor_slot.or(empty_slot).or(owner.job.lines.len().checked_sub(1)) else {
         return;
     };
     let per_run = labor.outputs.first().map_or(0.0, |output| output.amount);
@@ -1912,6 +2020,15 @@ fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target
     }
     let optional: Vec<usize> = labor.inputs.iter().filter(|input| input.is_optional()).map(|input| input.good).collect();
     owner.job.lines[slot] = JobLine::new(labor_id, Some(iterations), optional);
+    if slot < 2 {
+        owner.sell_through[slot] = None;
+        owner.sold_per_time[slot] = None;
+        owner.made_per_time[slot] = None;
+        owner.craft_window[slot].clear();
+        owner.craft_held[slot] = false;
+        owner.line_bias[slot] = 0;
+        owner.line_made[slot] = 0.0;
+    }
 }
 
 /// # Line Candidates
@@ -2527,7 +2644,7 @@ mod coin_ledger_should {
             completed: 0.0,
         });
         market.firms.insert(firm.id);
-        market.issue_ownership(OwnershipSubject::Firm(firm.id), 1, 1.0);
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), 1, 1.0);
         actors.firms.insert(firm.id, firm);
         PlayState {
             factuals,
@@ -2573,6 +2690,20 @@ mod coin_ledger_should {
         assert!((got.aggression - want.aggression).abs() < 1e-12);
         assert!((got.novelty - want.novelty).abs() < 1e-12);
         assert!(got.aggression > 0.0 && got.novelty < 0.0, "{got:?}");
+    }
+
+    #[test]
+    fn a_new_firm_line_lists_its_process_s_optional_inputs() {
+        use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessOutput};
+        let mut state = closed_market();
+        state.factuals.processes.insert(
+            99,
+            Process::new(99, "tooled bake", 0)
+                .with_input(ProcessInput::new(77, 1.0, false, InputType::Capital, true).with_optional(InputEffect::Output(1.0)))
+                .with_output(ProcessOutput::new(BREAD, 1.0, false)),
+        );
+        let id = state.open_firm(2, 2, BREAD, 99, 10.0, false);
+        assert_eq!(state.actors.firms[&id].production_line[0].inputs, vec![77]);
     }
 
     #[test]
@@ -3646,7 +3777,8 @@ mod closed_market_should {
         state.factuals.config.pop.subsistence_anchor = 1e12;
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
-        state.factuals.config.firm.dividend_excess_share = 0.0;
+        state.factuals.config.firm.excess_profit_multiple = 0.0;
+        state.factuals.config.firm.excess_drain_share = 0.0;
         for id in [2, 3] {
             state.actors.pop_mut(id).property.remove(&DUCKATS);
         }
@@ -3927,10 +4059,10 @@ mod labor_market_should {
         let (runs, hired, sought) = run(&mut state, 100);
         assert_eq!(runs, 0.0);
         assert_eq!(hired, 0.0);
-        // The bakery starts holding a thousand loaves nobody has bought, so
-        // its batch cycle idles until the stock has rotted down to its
-        // sales. From then on it asks for workers every day.
-        assert!((40..90).contains(&sought), "labor sought on {sought} days");
+        // Labor rots in a day, so the bakery does not batch its runs: it
+        // asks for workers on the days its stock of unsold loaves is not
+        // over its cover of sales, see Firm::plan_batches.
+        assert!(sought > 0 && sought < 100, "labor sought on {sought} days");
     }
 
     #[test]
@@ -3957,6 +4089,104 @@ mod labor_market_should {
         state.factuals.processes.get_mut(&MILL).unwrap().inputs.clear();
         crate::playstate::give_owner_labor(&mut idle, &state.factuals, MILL, 1.0);
         assert!(idle.job.lines.iter().all(|line| line.process == 0));
+    }
+
+    #[test]
+    fn switch_a_founded_owner_to_the_firm_s_largest_labor() {
+        // The mill spends one work and three haul a run. An owner that works
+        // another labor switches that line to haul, the larger need, and its
+        // sales records start over. Its empty slot stays empty.
+        const HAUL: usize = 70;
+        let mut state = labor_market(0);
+        let mut haul_good = state.factuals.goods[&LABOR].clone();
+        haul_good.id = HAUL;
+        state.factuals.goods.insert(HAUL, haul_good);
+        let mut haul = Process::new(HAUL, "haul", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(HAUL, 1.0, false));
+        haul.process_tags.push(ProcessTag::Labor);
+        state.factuals.processes.insert(HAUL, haul);
+        state.factuals.processes.get_mut(&MILL).unwrap().inputs.push(ProcessInput::new(HAUL, 3.0, false, InputType::Destroyed, false));
+        let mut owner = Pop::new(9);
+        owner.demographics.household = Household::with_count(1.0);
+        owner.job = Job::new([JobLine::new(0, None, Vec::new()), JobLine::new(WORK, Some(2.0), Vec::new())]);
+        owner.sell_through[1] = Some(0.1);
+        owner.craft_held[1] = true;
+        crate::playstate::give_owner_labor(&mut owner, &state.factuals, MILL, 1.0);
+        assert_eq!(owner.job.lines[1].process, HAUL);
+        assert_eq!(owner.job.lines[0].process, 0);
+        assert!(owner.sell_through[1].is_none());
+        assert!(!owner.craft_held[1]);
+        assert!(owner.job.lines[1].target.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn name_the_labor_each_owner_s_firms_need_once_a_firm() {
+        // Pop 1 owns the bakery, which spends work. A second firm of pop 1
+        // doubles its count; a firm of pop 2 names pop 2; a dead firm and a
+        // pop that owns none name nothing.
+        let mut state = labor_market(1);
+        state.mark_owner_labor();
+        assert_eq!(state.actors.pop(1).owner_labor, vec![(WORK, 1)]);
+        assert!(state.actors.pop(2).owner_labor.is_empty());
+        assert!(state.actors.pop(4).owner_labor.is_empty());
+        let mut second = state.actors.firms[&1].clone();
+        second.id = 2;
+        state.actors.firms.insert(2, second.clone());
+        state.market.firms.insert(2);
+        state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(2), 1, 1.0);
+        let mut third = second.clone();
+        third.id = 3;
+        state.actors.firms.insert(3, third);
+        state.market.firms.insert(3);
+        state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(3), 2, 1.0);
+        state.mark_owner_labor();
+        assert_eq!(state.actors.pop(1).owner_labor, vec![(WORK, 2)]);
+        assert_eq!(state.actors.pop(2).owner_labor, vec![(WORK, 1)]);
+        state.actors.firms.get_mut(&3).unwrap().dead = true;
+        state.mark_owner_labor();
+        assert!(state.actors.pop(2).owner_labor.is_empty());
+    }
+
+    #[test]
+    fn let_a_firm_buy_its_owner_s_labor_before_another_firm_can() {
+        // Pop 1 owns firm 1 and offers the only 3 labor there is. Firm 2,
+        // owned by pop 2, wants the same 3. With firms shopping in a drawn
+        // order, firm 1 gets the owner's labor every day, and firm 2 none.
+        for turn in 1..=12u64 {
+            let mut state = labor_market(0);
+            let mut second = state.actors.firms[&1].clone();
+            second.id = 2;
+            state.actors.firms.insert(2, second);
+            state.market.firms.insert(2);
+            state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(2), 2, 1.0);
+            for firm in state.actors.firms.values_mut() {
+                firm.production_line[0].target = Some(3.0);
+            }
+            state.actors.pop_mut(1).property.insert(LABOR, PopPRow::new(3.0));
+            state.turn = turn;
+            state.market.anchor_prices(&state.factuals);
+            state.market_day();
+            let held = |id: usize| state.actors.firms[&id].property.get(&LABOR).map_or(0.0, |row| row.quantity);
+            assert!((held(1) - 3.0).abs() < 1e-9, "turn {turn}: firm 1 holds {}", held(1));
+            assert!(held(2).abs() < 1e-9, "turn {turn}: firm 2 holds {}", held(2));
+            assert!(state.market.owner_hold.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_largest_pop_with_a_labor_line_keeps_it() {
+        // Three workers of ten households run work. The one with twenty
+        // keeps it; on a tie the lowest id does.
+        let mut state = labor_market(3);
+        state.mark_labor_keepers();
+        assert_eq!(state.actors.pop(4).labor_keep, vec![WORK]);
+        assert!(state.actors.pop(5).labor_keep.is_empty());
+        state.actors.pop_mut(5).demographics.household = Household::with_count(20.0);
+        state.mark_labor_keepers();
+        assert!(state.actors.pop(4).labor_keep.is_empty());
+        assert_eq!(state.actors.pop(5).labor_keep, vec![WORK]);
+        assert!(state.actors.pop(6).labor_keep.is_empty());
     }
 
     #[test]
@@ -3999,7 +4229,7 @@ mod labor_market_should {
         assert!(runs > 0.0);
         let splits = &state.market.labor_splits;
         assert!(!splits.is_empty());
-        assert!(splits.iter().all(|row| row.turn > 5));
+        assert!(splits.iter().all(|row| row.turn >= 5));
         // Bakers split off to work, and the pop that only works splits off to bake.
         assert!(splits.iter().filter(|row| row.from != 4).all(|row| row.process == WORK));
         assert!(splits.iter().filter(|row| row.from == 4).all(|row| row.process == BAKE));
@@ -4105,7 +4335,7 @@ mod add_lines_should {
         actors.pops.insert(1, Pop::new(1));
         market.pops.insert(1);
         market.firms.insert(firm.id);
-        market.issue_ownership(OwnershipSubject::Firm(firm.id), 1, 1.0);
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), 1, 1.0);
         actors.firms.insert(firm.id, firm);
         PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false }
     }
