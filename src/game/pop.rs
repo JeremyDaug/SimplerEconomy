@@ -227,6 +227,14 @@ pub struct Pop {
     /// [`crate::playstate::PlayState`] sets it each day before planning, and
     /// [`Self::planning`] reads it, see [`household_floor_steps`].
     pub labor_keep: Vec<usize>,
+    /// The labor processes this pop works for its own firms, with the count
+    /// of its live firms that need each one. The firm's owner works for it
+    /// first: [`Self::planning`] never cuts such a line under
+    /// [`owner_floor_steps`], and [`Self::hold_back_leisure`] leaves its
+    /// labor on offer.
+    ///
+    /// [`crate::playstate::PlayState`] sets it each day before planning.
+    pub owner_labor: Vec<(usize, u32)>,
     // land_rented removed: subsistence now spends held land-use directly.
     /// Private stream notes for auctioned goods this pop holds.
     ///
@@ -385,6 +393,7 @@ impl Pop {
             craft_idle_days: 0,
             craft_books: Vec::new(),
             labor_keep: Vec::new(),
+            owner_labor: Vec::new(),
             auction_notes: std::collections::HashMap::new(),
             auction_intent: Vec::new(),
             time_preference: 1.0,
@@ -1353,7 +1362,9 @@ impl Pop {
     /// Leisure is the smoothed profit per hour. Against a labor price `p`
     /// the pop offers `p / (p + leisure)` of it, so equal value keeps half
     /// and a fat profit keeps most of the day. Anything that is not labor,
-    /// and a pop that owns nothing, is left as it is.
+    /// and a pop that owns nothing, is left as it is. Labor the pop works for
+    /// its own firms, see [`Self::owner_labor`], is never held back: the
+    /// owner works for its firm first.
     fn hold_back_leisure(&self, offers: &mut [SellOffer], factuals: &Factuals, market: &Market) {
         if !market.holds_shares(self.id) || self.records.leisure_rate <= 0.0 {
             return;
@@ -1364,6 +1375,15 @@ impl Pop {
                 process.is_labor() && process.outputs.iter().any(|output| output.good == offer.good)
             });
             if !labor {
+                continue;
+            }
+            let own = self.owner_labor.iter().any(|(labor_at, _)| {
+                factuals
+                    .get_process(*labor_at)
+                    .and_then(|process| process.outputs.first())
+                    .is_some_and(|output| output.good == offer.good)
+            });
+            if own {
                 continue;
             }
             let price = market.price(offer.good).max(0.0);
@@ -2579,6 +2599,10 @@ impl Pop {
     /// [`household_floor_steps`], one household's worth of the grant: no cut
     /// or step down takes it lower, and a line under it is raised to it from
     /// the free time, as far as the grant's steps allow.
+    /// A line whose process is in [`Self::owner_labor`], the labor of the
+    /// pop's own firms, has the same kind of floor, [`owner_floor_steps`]: at
+    /// least `pop.craft_min_steps` and enough steps for a whole unit of the
+    /// labor per firm that needs it a day, held to the grant.
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
     /// `Some(0)`. A grant of 0 clears the plan.
@@ -2632,6 +2656,21 @@ impl Pop {
             if self.labor_keep.contains(&self.job.lines[line.index].process) {
                 line.floor = keep_floor;
             }
+        }
+        for line in planned.iter_mut() {
+            let process_at = self.job.lines[line.index].process;
+            let Some(&(_, firms)) = self.owner_labor.iter().find(|(labor_at, _)| *labor_at == process_at) else {
+                continue;
+            };
+            let Some(process) = factuals.get_process(process_at) else { continue };
+            let Some(output) = process.outputs.first() else { continue };
+            let unit = market.map_or(1.0, |market| buy_step(market, factuals, output.good));
+            let made = self.made_per_time.get(line.index).copied().flatten();
+            let own = owner_floor_steps(
+                step, line.time_per, output.amount, made, f64::from(firms) * unit,
+                factuals.config.pop.craft_min_steps as i32, cap,
+            );
+            line.floor = line.floor.max(own);
         }
         let (craft_time, spare) = Self::apply_plan_steps(
             &mut planned, cap, step, spare, budget,
@@ -5560,7 +5599,7 @@ fn take_pop_meetings(
 /// or nothing when no offer qualifies.
 fn pick_seller(
     offers: &[SellOffer], good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
-    prefer: Option<Actor>,
+    prefer: Option<Actor>, market: Option<&Market>,
 ) -> Option<(Actor, f64)> {
     let mut choices = Vec::new();
     let mut total = 0.0;
@@ -5571,7 +5610,8 @@ fn pick_seller(
         if prefer.is_some_and(|wanted| offer.seller != wanted) {
             continue;
         }
-        if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
+        // An owner's labor waits for its own firm.
+        if market.is_some_and(|market| market.held_from(offer.seller, good, buyer)) {
             continue;
         }
         let room = grid_down(offer.amount, step);
@@ -5704,7 +5744,7 @@ fn pick_deal(
 ) -> Pick {
     let price = ctx.market.price(good);
     let Some(terms) = terms.as_mut().filter(|_| prefer.is_none()) else {
-        return match pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer) {
+        return match pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer, Some(ctx.market)) {
             Some((seller, room)) => Pick::Meet { seller, room, price },
             None => Pick::Empty,
         };
@@ -5719,6 +5759,10 @@ fn pick_deal(
     let mut cheapest: Option<(Actor, f64)> = None;
     for offer in ctx.offers.iter() {
         if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
+            continue;
+        }
+        // An owner's labor waits for its own firm.
+        if ctx.market.held_from(offer.seller, good, buyer) {
             continue;
         }
         let room = grid_down(offer.amount, step);
@@ -6860,6 +6904,25 @@ fn household_floor_steps(step_share: f64, households: f64) -> i32 {
     let cap = (1.0 / step_share).round() as i32;
     let per = (cap as f64 / households.max(1.0)).ceil() as i32;
     per.clamp(1, cap.max(1))
+}
+
+/// # Owner Floor Steps
+///
+/// The whole plan steps an owner's line of its own firms' labor never ends
+/// under.
+///
+/// `units` is the labor a day the firms need at least: one buy step for each
+/// firm. `step`, `time_per`, `amount` and `made_per_time` size one step as
+/// [`step_units`] does. The floor is the steps that make `units`, rounded up,
+/// and at least `min_steps` (`pop.craft_min_steps`), at most `cap`, every step
+/// of the grant. A line with no step units gets `min_steps`. Returns those
+/// steps.
+fn owner_floor_steps(
+    step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>, units: f64, min_steps: i32, cap: i32,
+) -> i32 {
+    let per_step = step_units(step, time_per, amount, made_per_time);
+    let needed = if per_step > 0.0 && units > 0.0 { (units / per_step - 1e-9).ceil() as i32 } else { 0 };
+    needed.max(min_steps).clamp(0, cap.max(0))
 }
 
 /// # Step Units
@@ -11270,6 +11333,85 @@ mod planning_should {
     }
 
     #[test]
+    fn size_the_owner_floor_for_a_whole_unit_of_labor_a_firm_and_hold_it_to_the_grant() {
+        // 0.075 units a step: one unit takes 14 steps, two units 27 (26.7).
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, None, 1.0, 1, 100), 14);
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, None, 2.0, 1, 100), 27);
+        // A line that has been making twice the recipe needs half the steps.
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, Some(1.5), 1.0, 1, 100), 7);
+        // Never over the grant's steps, never under the craft minimum.
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 0.75, None, 2.0, 1, 5), 5);
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 1.0, 40.0, None, 1.0, 3, 100), 3);
+        // A line that makes nothing a step gets the minimum.
+        assert_eq!(crate::game::pop::owner_floor_steps(0.1, 0.0, 0.75, None, 1.0, 2, 100), 2);
+    }
+
+    #[test]
+    fn hold_an_owner_s_line_of_its_firms_labor_at_a_whole_unit_through_a_cut() {
+        // The cut of the keeper test takes a line to nothing, and a line at
+        // nothing stays there. An owner's line for its firm's labor ends the
+        // day at the steps that make one whole unit, the more with two firms.
+        let mut pop = worker();
+        pop.job.lines[0] = JobLine::new(1, Some(0.25), vec![]);
+        pop.job.lines[0].completed = 0.25;
+        // A quarter run made an eighth of a unit: half a unit an hour.
+        pop.line_made[0] = 0.125;
+        pop.craft_window[0] = vec![(1.0, 0.1), (1.0, 0.1)];
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 0.5));
+        let market = band(&[1]);
+        let mut cut = pop.clone();
+        cut.planning(&factuals, Some(&market));
+        near(cut.job.lines[0].target.unwrap(), 0.0);
+        let share = factuals.config.pop.plan_step_share;
+        let step = share * pop.time_grant(&factuals);
+        let per_step = step * 0.5;
+        let one = (1.0 / per_step - 1e-9).ceil();
+        let mut own = pop.clone();
+        own.owner_labor = vec![(1, 1)];
+        own.planning(&factuals, Some(&market));
+        near(own.job.lines[0].target.unwrap(), one * step);
+        // A line already at nothing is raised to the floor.
+        let mut idle = cut.clone();
+        idle.owner_labor = vec![(1, 1)];
+        idle.planning(&factuals, Some(&market));
+        near(idle.job.lines[0].target.unwrap(), one * step);
+        // Two firms need two units.
+        let mut two = cut.clone();
+        two.owner_labor = vec![(1, 2)];
+        two.planning(&factuals, Some(&market));
+        near(two.job.lines[0].target.unwrap(), (2.0 / per_step - 1e-9).ceil() * step);
+        // A line the owner does not work for its firm is cut as before.
+        let mut other = pop.clone();
+        other.owner_labor = vec![(2, 1)];
+        other.planning(&factuals, Some(&market));
+        near(other.job.lines[0].target.unwrap(), 0.0);
+    }
+
+    #[test]
+    fn leave_the_labor_an_owner_works_for_its_firm_on_offer_whole() {
+        // An owner that holds a share keeps back labor that leisure
+        // out-pays, but not the labor its own firm spends.
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
+        let mut labor = process(1, vec![input(TIME, 1.0)], 1, 0.5);
+        labor.process_tags.push(crate::game::process::ProcessTag::Labor);
+        factuals.processes.insert(1, labor);
+        let mut market = band(&[1]);
+        market.firms.insert(1);
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 1, 1.0);
+        let mut pop = worker();
+        pop.records.leisure_rate = 1.0;
+        let post = || vec![super::SellOffer { seller: crate::game::actor::Actor::Pop(1), good: 1, amount: 4.0 }];
+        let mut offers = post();
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        assert!(offers[0].amount < 4.0 - 1e-9, "{}", offers[0].amount);
+        pop.owner_labor = vec![(1, 1)];
+        let mut offers = post();
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, 4.0);
+    }
+
+    #[test]
     fn a_household_s_worth_of_steps_is_the_grant_s_steps_over_the_count() {
         assert_eq!(crate::game::pop::household_floor_steps(0.01, 50.0), 2);
         assert_eq!(crate::game::pop::household_floor_steps(0.01, 30.0), 4);
@@ -13002,6 +13144,36 @@ mod buy_should {
     }
 
     #[test]
+    fn hold_an_owner_s_labor_for_its_own_firm_until_that_firm_has_shopped() {
+        use crate::game::actor::Actor;
+        // Pop 2 offers 3 and pop 3 offers 1. Pop 2's offer is held for firm 5.
+        let offers = vec![offer(2, BREAD, 3.0), offer(3, BREAD, 1.0)];
+        let mut market = Market::new(1);
+        market.owner_hold.insert((Actor::Pop(2), BREAD), vec![5]);
+        let sellers = |market: &Market, buyer: Actor| -> Vec<Actor> {
+            (0..60u64)
+                .map(|seed| {
+                    let mut rng = StdRng::seed_from_u64(seed);
+                    pick_seller(&offers, BREAD, buyer, 1.0, &mut rng, None, Some(market)).expect("a seller").0
+                })
+                .collect()
+        };
+        // Everyone else buys pop 3's unit, a pop and another firm alike.
+        assert!(sellers(&market, Actor::Pop(1)).iter().all(|seller| *seller == Actor::Pop(3)));
+        assert!(sellers(&market, Actor::Firm(6)).iter().all(|seller| *seller == Actor::Pop(3)));
+        // The owner's firm draws from both.
+        assert!(sellers(&market, Actor::Firm(5)).contains(&Actor::Pop(2)));
+        // Once it has shopped the offer is open to all. A held offer with
+        // another firm still on the list stays held.
+        market.owner_hold.insert((Actor::Pop(2), BREAD), vec![5, 7]);
+        market.release_owner_labor(5);
+        assert!(market.held_from(Actor::Pop(2), BREAD, Actor::Pop(1)));
+        assert!(!market.held_from(Actor::Pop(2), BREAD, Actor::Firm(7)));
+        market.release_owner_labor(7);
+        assert!(sellers(&market, Actor::Pop(1)).contains(&Actor::Pop(2)));
+    }
+
+    #[test]
     fn a_seller_is_weighted_by_the_units_still_offered() {
         // Nine units against one. Across 400 draws the heavy offer is the usual seller.
         let offers = vec![offer(2, BREAD, 1.0), offer(3, BREAD, 9.0)];
@@ -13009,7 +13181,7 @@ mod buy_should {
         for seed in 0..400u64 {
             let mut rng = StdRng::seed_from_u64(seed);
             let (seller, room) = pick_seller(
-                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None,
+                &offers, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None, None,
             )
             .expect("a seller");
             if seller == crate::game::actor::Actor::Pop(2) {
@@ -13025,7 +13197,7 @@ mod buy_should {
         let mut rng = StdRng::seed_from_u64(1);
         let own = vec![offer(1, BREAD, 100.0), offer(2, BREAD, 1.0)];
         let (seller, _) = pick_seller(
-            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None,
+            &own, BREAD, crate::game::actor::Actor::Pop(1), 1.0, &mut rng, None, None,
         )
         .expect("the other seller");
         assert_eq!(seller, crate::game::actor::Actor::Pop(2));

@@ -494,11 +494,71 @@ impl PlayState {
     fn planning(&mut self) {
         self.count_makers();
         self.mark_labor_keepers();
+        self.mark_owner_labor();
         self.actors.planning(&self.factuals, &self.market);
         self.liquidate_dead_firms();
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();
         self.split_for_labor();
+    }
+
+    /// # Mark Owner Labor
+    ///
+    /// Names, for each owner, the labor its own firms need.
+    ///
+    /// Every listed pop's [`Pop::owner_labor`] is cleared. For each live firm
+    /// that is listed on the market, the owner is the pop holding its
+    /// largest share (the same pop the firm's owner-labor take and
+    /// [`Market::hold_owner_labor`] use). Each required non-time input of the
+    /// firm's lines that a labor process makes names that labor. The process
+    /// is the lowest id one whose first output is the good, the one
+    /// [`give_owner_labor`] gives the owner. A labor goes on the owner once per
+    /// firm that needs it, even when one firm's lines use it twice. An owner
+    /// that owns no live firm, or whose firms need no labor, has none.
+    fn mark_owner_labor(&mut self) {
+        for pop in self.actors.pops.values_mut() {
+            pop.owner_labor.clear();
+        }
+        let mut labors: Vec<(usize, usize)> = self
+            .factuals
+            .processes
+            .iter()
+            .filter(|(_, process)| process.is_labor())
+            .filter_map(|(id, process)| process.outputs.first().map(|output| (*id, output.good)))
+            .collect();
+        labors.sort_unstable();
+        let mut firm_ids: Vec<usize> = self.market.firms.iter().copied().collect();
+        firm_ids.sort_unstable();
+        let mut counts: HashMap<(usize, usize), u32> = HashMap::new();
+        for id in firm_ids {
+            let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
+                continue;
+            };
+            let Some(owner) = self.market.owners_of(OwnershipSubject::Firm(id)).into_iter().next() else {
+                continue;
+            };
+            let mut named: Vec<usize> = Vec::new();
+            for line in &firm.production_line {
+                let Some(process) = self.factuals.get_process(line.process) else { continue };
+                for input in process.inputs.iter().filter(|input| !input.is_optional() && input.good != TIME) {
+                    if let Some((labor, _)) = labors.iter().find(|(_, good)| *good == input.good) {
+                        if !named.contains(labor) {
+                            named.push(*labor);
+                        }
+                    }
+                }
+            }
+            for labor in named {
+                *counts.entry((owner, labor)).or_insert(0) += 1;
+            }
+        }
+        let mut rows: Vec<((usize, usize), u32)> = counts.into_iter().collect();
+        rows.sort_unstable();
+        for ((owner, labor), firms) in rows {
+            if let Some(pop) = self.actors.pops.get_mut(&owner) {
+                pop.owner_labor.push((labor, firms));
+            }
+        }
     }
 
     /// # Mark Labor Keepers
@@ -1167,7 +1227,7 @@ impl PlayState {
         });
         self.market.firms.insert(firm_id);
         self.market
-            .issue_ownership(OwnershipSubject::Firm(firm_id), owner, 1.0);
+            .issue_ownership(crate::game::market::OwnershipSubject::Firm(firm_id), owner, 1.0);
         self.market.foundings.push(FirmFounding {
             turn: self.turn,
             firm: firm_id,
@@ -2584,7 +2644,7 @@ mod coin_ledger_should {
             completed: 0.0,
         });
         market.firms.insert(firm.id);
-        market.issue_ownership(OwnershipSubject::Firm(firm.id), 1, 1.0);
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), 1, 1.0);
         actors.firms.insert(firm.id, firm);
         PlayState {
             factuals,
@@ -4061,6 +4121,60 @@ mod labor_market_should {
     }
 
     #[test]
+    fn name_the_labor_each_owner_s_firms_need_once_a_firm() {
+        // Pop 1 owns the bakery, which spends work. A second firm of pop 1
+        // doubles its count; a firm of pop 2 names pop 2; a dead firm and a
+        // pop that owns none name nothing.
+        let mut state = labor_market(1);
+        state.mark_owner_labor();
+        assert_eq!(state.actors.pop(1).owner_labor, vec![(WORK, 1)]);
+        assert!(state.actors.pop(2).owner_labor.is_empty());
+        assert!(state.actors.pop(4).owner_labor.is_empty());
+        let mut second = state.actors.firms[&1].clone();
+        second.id = 2;
+        state.actors.firms.insert(2, second.clone());
+        state.market.firms.insert(2);
+        state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(2), 1, 1.0);
+        let mut third = second.clone();
+        third.id = 3;
+        state.actors.firms.insert(3, third);
+        state.market.firms.insert(3);
+        state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(3), 2, 1.0);
+        state.mark_owner_labor();
+        assert_eq!(state.actors.pop(1).owner_labor, vec![(WORK, 2)]);
+        assert_eq!(state.actors.pop(2).owner_labor, vec![(WORK, 1)]);
+        state.actors.firms.get_mut(&3).unwrap().dead = true;
+        state.mark_owner_labor();
+        assert!(state.actors.pop(2).owner_labor.is_empty());
+    }
+
+    #[test]
+    fn let_a_firm_buy_its_owner_s_labor_before_another_firm_can() {
+        // Pop 1 owns firm 1 and offers the only 3 labor there is. Firm 2,
+        // owned by pop 2, wants the same 3. With firms shopping in a drawn
+        // order, firm 1 gets the owner's labor every day, and firm 2 none.
+        for turn in 1..=12u64 {
+            let mut state = labor_market(0);
+            let mut second = state.actors.firms[&1].clone();
+            second.id = 2;
+            state.actors.firms.insert(2, second);
+            state.market.firms.insert(2);
+            state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(2), 2, 1.0);
+            for firm in state.actors.firms.values_mut() {
+                firm.production_line[0].target = Some(3.0);
+            }
+            state.actors.pop_mut(1).property.insert(LABOR, PopPRow::new(3.0));
+            state.turn = turn;
+            state.market.anchor_prices(&state.factuals);
+            state.market_day();
+            let held = |id: usize| state.actors.firms[&id].property.get(&LABOR).map_or(0.0, |row| row.quantity);
+            assert!((held(1) - 3.0).abs() < 1e-9, "turn {turn}: firm 1 holds {}", held(1));
+            assert!(held(2).abs() < 1e-9, "turn {turn}: firm 2 holds {}", held(2));
+            assert!(state.market.owner_hold.is_empty());
+        }
+    }
+
+    #[test]
     fn the_largest_pop_with_a_labor_line_keeps_it() {
         // Three workers of ten households run work. The one with twenty
         // keeps it; on a tie the lowest id does.
@@ -4221,7 +4335,7 @@ mod add_lines_should {
         actors.pops.insert(1, Pop::new(1));
         market.pops.insert(1);
         market.firms.insert(firm.id);
-        market.issue_ownership(OwnershipSubject::Firm(firm.id), 1, 1.0);
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), 1, 1.0);
         actors.firms.insert(firm.id, firm);
         PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false }
     }

@@ -194,6 +194,12 @@ pub struct Market {
     /// while `deal.enabled` is on. A seller with no row asks the market
     /// price rounded down to the tick.
     pub deal_asks: HashMap<(Actor, usize), f64>,
+    /// Labor an owner holds for its own firm while the day's firms shop, by
+    /// the owner's offer (seller and labor good) to the ids of the firms
+    /// that may take it first. A firm leaves the list when it has shopped,
+    /// and an offer with no firm left is open to all. See
+    /// [`Self::hold_owner_labor`] and [`Self::held_from`].
+    pub owner_hold: HashMap<(Actor, usize), Vec<usize>>,
     /// Mean coin of the market's pops at the start of today's shops, in the
     /// principal currency. The wealth bonus reads it.
     pub deal_mean_coin: f64,
@@ -347,6 +353,7 @@ impl Market {
             idle_owners: HashMap::new(),
             soft_days: HashMap::new(),
             deal_asks: HashMap::new(),
+            owner_hold: HashMap::new(),
             deal_mean_coin: 0.0,
             deal_stats: crate::game::deal::DealStats::default(),
         }
@@ -681,13 +688,18 @@ impl Market {
         for (good, units) in owner_paid {
             book.note_paid(good, units);
         }
+        // An owner's labor waits for its own firm until that firm has shopped.
+        self.hold_owner_labor(factuals, firms, &offers);
         let mut firm_order: Vec<usize> = (0..firms.len()).collect();
         firm_order.shuffle(rng);
         for index in firm_order {
             let (before, rest) = firms.split_at_mut(index);
             let (firm, after) = rest.split_first_mut().expect("firm index is in range");
+            let firm_id = firm.id;
             book.absorb(firm.market_day(self, factuals, &mut offers, pops, before, after, rng));
+            self.release_owner_labor(firm_id);
         }
+        self.owner_hold.clear();
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Each buyer and seller moves its differential on how the day went.
@@ -819,6 +831,71 @@ impl Market {
             offer.amount = grid_down(offer.amount, buy_step(self, factuals, offer.good));
         }
         offers.retain(|offer| offer.amount > 0.0);
+    }
+
+    /// # Hold Owner Labor
+    ///
+    /// Holds each owner's posted labor for the firms it owns.
+    ///
+    /// Sets [`Self::owner_hold`] from the day's posted `offers`. For each live
+    /// firm in `firms`, the owner is the pop holding its largest share, the
+    /// one [`crate::game::pop`]'s owner-labor take buys from. Each labor good
+    /// the firm's lines need as a required input, and that the owner posts an
+    /// offer of, is held in the owner's name for that firm. An owner of
+    /// several firms that need the same labor holds it for all of them, and
+    /// each firm drops off as it shops, so the last shopper is not
+    /// shut out by an earlier one. Only the firms on the list can buy a held
+    /// offer, see [`Self::held_from`]. A good that no labor process makes is
+    /// never held.
+    pub fn hold_owner_labor(&mut self, factuals: &Factuals, firms: &[Firm], offers: &[SellOffer]) {
+        self.owner_hold.clear();
+        let posted: std::collections::HashSet<(Actor, usize)> =
+            offers.iter().filter(|offer| offer.amount > 0.0).map(|offer| (offer.seller, offer.good)).collect();
+        if posted.is_empty() {
+            return;
+        }
+        for firm in firms.iter().filter(|firm| !firm.is_dead()) {
+            let Some(owner) = self.owners_of(OwnershipSubject::Firm(firm.id)).into_iter().next() else {
+                continue;
+            };
+            for line in &firm.production_line {
+                let Some(process) = factuals.get_process(line.process) else { continue };
+                for input in process.inputs.iter().filter(|input| !input.is_optional() && input.good != TIME) {
+                    let labor = factuals
+                        .processes
+                        .values()
+                        .any(|made| made.is_labor() && made.outputs.first().is_some_and(|output| output.good == input.good));
+                    let key = (Actor::Pop(owner), input.good);
+                    if labor && posted.contains(&key) {
+                        let held = self.owner_hold.entry(key).or_default();
+                        if !held.contains(&firm.id) {
+                            held.push(firm.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// # Release Owner Labor
+    ///
+    /// Drops firm `firm` from every held offer once it has shopped. An offer
+    /// left with no firm is open to all.
+    pub fn release_owner_labor(&mut self, firm: usize) {
+        for firms in self.owner_hold.values_mut() {
+            firms.retain(|id| *id != firm);
+        }
+        self.owner_hold.retain(|_, firms| !firms.is_empty());
+    }
+
+    /// # Held From
+    ///
+    /// Whether `seller`'s offer of `good` is held against `buyer`: it is on
+    /// [`Self::owner_hold`] and `buyer` is not a firm on its list.
+    pub fn held_from(&self, seller: Actor, good: usize, buyer: Actor) -> bool {
+        self.owner_hold
+            .get(&(seller, good))
+            .is_some_and(|firms| !matches!(buyer, Actor::Firm(id) if firms.contains(&id)))
     }
 
     /// # Post Asks
