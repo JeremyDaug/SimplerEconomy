@@ -83,6 +83,50 @@ pub fn capital_life_days(decay_rate: f64) -> Option<u32> {
     Some((1.0 / decay_rate).ceil().clamp(1.0, u32::MAX as f64) as u32)
 }
 
+/// # Inputs Obtainable
+///
+/// Whether every required input `runs` runs of `process` spend or keep,
+/// destroyed, consumed or capital, other than time, can be had.
+///
+/// An input counts when `firm` already holds `runs` times its amount, or
+/// when the firm is not chronically short of it, see
+/// [`Firm::chronic_inputs`], and the firm's own lines make it, see
+/// [`Firm::produced_goods`], it is offered on `market` today, a live
+/// firm makes it, see [`crate::game::market::MarketGood::makers`], some was
+/// made today, as a pop's labor is, or it is a labor good in `worked`
+/// that a pop works to order. With no `firm` nothing is held or chronic.
+/// A process with no such input needs nothing. Returns that.
+pub(crate) fn inputs_obtainable(
+    process: &Process, runs: f64, firm: Option<&Firm>, market: &Market, worked: Option<&HashSet<usize>>,
+    factuals: &Factuals,
+) -> bool {
+    let chronic = firm.map(|firm| firm.chronic_inputs()).unwrap_or_default();
+    let made = firm.map(|firm| firm.produced_goods(factuals)).unwrap_or_default();
+    process
+        .inputs
+        .iter()
+        .filter(|input| {
+            input.good != TIME
+                && !input.is_optional()
+                && matches!(input.input_type, InputType::Destroyed | InputType::Consumed | InputType::Capital)
+        })
+        .all(|input| {
+            let held = firm.map_or(0.0, |firm| firm.holding(input.good));
+            if held + 1e-9 >= runs.max(0.0) * input.amount {
+                return true;
+            }
+            if chronic.contains(&input.good) {
+                return false;
+            }
+            made.contains(&input.good)
+                || worked.is_some_and(|worked| worked.contains(&input.good))
+                || market
+                    .goods
+                    .get(&input.good)
+                    .is_some_and(|row| row.offered > 0.0 || row.makers > 0 || row.production > 0.0)
+        })
+}
+
 /// # Buffer Days
 ///
 /// Days of average sales a firm holds back as output stock.
@@ -237,6 +281,23 @@ pub struct Firm {
     /// resets it on success. The firm is marked dead only after it reaches
     /// [`STARVE_DAYS`]. A dead firm stays dead.
     pub starve_days: u32,
+    /// Days this firm has planned since it opened. [`Self::planning`] adds a
+    /// day.
+    pub age: u32,
+    /// Days in a row this firm had no chronically short input.
+    /// [`Self::planning`] counts it; it is 0 on any day with one.
+    pub calm_days: u32,
+    /// Whether this firm is settling in: a new firm's opening phase.
+    ///
+    /// [`crate::playstate::PlayState::open_firm`] sets it, with a save goal
+    /// of `firm.settle_save_days`, for every founded or split-off firm.
+    /// While it is set the firm draws only save, drop, price and reduce-cost
+    /// goals; it holds or shrinks its lines to what it sells and never grows
+    /// one, by Grow mode, the margin push, a goal, a ramp or organic growth;
+    /// and it adds no line, itself or paid by its owner. It still dies when
+    /// it starves and still drops a weak line. [`Self::update_settling`] ends
+    /// it. A firm made any other way starts with it off.
+    pub settling: bool,
     /// Coin this firm keeps back before an excess dividend.
     ///
     /// [`Market::pay_owners`] writes it each morning:
@@ -266,6 +327,21 @@ pub struct Firm {
     ///
     /// [`Self::record_margin`] adds a day. [`Self::wage_cap`] reads them.
     pub margins: Vec<f64>,
+    /// Days in a row no line finished a run, as of the last budget close.
+    ///
+    /// [`Self::record_margin`] counts it. At `firm.wage_idle_days` the owner
+    /// wage stops, see [`Self::wage_cap`].
+    pub idle_run_days: u32,
+    /// Days in a row the purse held more than `firm.excess_over_ratio` times
+    /// what the firm keeps. The market's owner pay counts it, and the excess
+    /// share rises with it, see [`crate::game::market::excess_share`].
+    pub days_over: u32,
+    /// Dividends paid on each of the last days, profit and excess together,
+    /// oldest first, over `firm.dividend_smooth_days`.
+    ///
+    /// [`Self::record_dividend`] adds a day. [`Self::average_dividend`]
+    /// reads them.
+    pub dividends: Vec<f64>,
     /// Input cost plus owner wage on each of the last days its budget
     /// closed, oldest first.
     ///
@@ -418,10 +494,24 @@ pub struct Firm {
     /// index. [`Self::plan_batches`] keeps it, and starts it over when a
     /// line is dropped, since a later line's index then changes.
     pub batch_tally: HashMap<usize, f64>,
-    /// Runs each daily line, by line index, fell short of its order today and
-    /// carries into tomorrow's order, see [`Self::plan_batches`]. A line with
-    /// no entry carries nothing. At most `firm.daily_catch_up_runs`.
+    /// Runs each daily line, by line index, has missed and still owes, its
+    /// backlog, see [`Self::plan_batches`]. A line with no entry owes nothing.
+    /// At most `firm.backlog_days` days of its target.
     pub catch_up: HashMap<usize, f64>,
+    /// Runs out of its backlog each daily line, by line index, added to
+    /// today's order. [`Self::plan_batches`] writes it, and tomorrow's backlog
+    /// takes it off before it adds what the line missed.
+    pub catch_up_order: HashMap<usize, f64>,
+    /// Inputs each line, by line index, is chronically short of.
+    ///
+    /// A daily line whose backlog reaches its cap, `firm.backlog_days` of its
+    /// target, flags its required inputs that the firm could not fully buy,
+    /// or all its required inputs when none shows a gap, and keeps the flag
+    /// until the backlog falls under half the cap. A chronic input raises its
+    /// bid faster, see `firm.chronic_bid_boost`, weighs a new line that makes
+    /// it, see `firm.chronic_security_weight`, and adds to its good's shortage
+    /// pressure. See [`Self::chronic_inputs`].
+    pub chronic: HashMap<usize, Vec<usize>>,
 }
 
 /// What one production line made and bought on a day.
@@ -653,6 +743,9 @@ impl Firm {
             day_bought: HashMap::new(),
             last_reserve_rate: 0.0,
             margins: Vec::new(),
+            idle_run_days: 0,
+            days_over: 0,
+            dividends: Vec::new(),
             costs: Vec::new(),
             capital_costs: Vec::new(),
             capital_seeded: false,
@@ -671,6 +764,9 @@ impl Firm {
             deal: crate::game::deal::DealBook::default(),
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
+            age: 0,
+            calm_days: 0,
+            settling: false,
             line_fund: 0.0,
             owner_funded: 0.0,
             line_age: HashMap::new(),
@@ -690,6 +786,8 @@ impl Firm {
             batch_runs: HashMap::new(),
             batch_tally: HashMap::new(),
             catch_up: HashMap::new(),
+            catch_up_order: HashMap::new(),
+            chronic: HashMap::new(),
         }
     }
 
@@ -1009,8 +1107,14 @@ impl Firm {
     /// The day's margin is [`FirmBudget::sold_value`] less
     /// [`FirmBudget::input_cost`], [`FirmBudget::rot_cost`] and
     /// [`FirmBudget::depreciation`]. Only the last `days` margins are kept,
-    /// and `days` of 0 keeps none.
+    /// and `days` of 0 keeps none. A day no line finished a run adds one to
+    /// [`Self::idle_run_days`], and any finished run sets it back to 0.
     pub fn record_margin(&mut self, days: usize) {
+        self.idle_run_days = if self.production_line.iter().any(|line| line.completed > 1e-9) {
+            0
+        } else {
+            self.idle_run_days.saturating_add(1)
+        };
         let budget = &self.budget;
         self.margins
             .push(budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation);
@@ -1024,10 +1128,56 @@ impl Firm {
     ///
     /// The most this firm pays its owners as a wage today.
     ///
-    /// [`Self::average_margin`], and not below 0. Returns that, or `None`
-    /// when no margins are kept, which sets no cap.
-    pub fn wage_cap(&self) -> Option<f64> {
-        self.average_margin().map(|margin| margin.max(0.0))
+    /// `firm.wage_cap_share` of the lower of its average margin over its last
+    /// `firm.wage_short_days` days and over all its kept days,
+    /// [`Self::average_margin`], not below 0. A firm that is starving, see
+    /// [`Self::starve_days`], or that finished no run in `firm.wage_idle_days`
+    /// days, see [`Self::idle_run_days`], pays none. So the wage is paid out of
+    /// margin and never drains a firm that is not earning. `config` is the
+    /// firm config. Returns that, or `None` when no margins are kept, which
+    /// sets no cap.
+    pub fn wage_cap(&self, config: &crate::game::config::FirmConfig) -> Option<f64> {
+        let long = self.average_margin()?;
+        let idle = config.wage_idle_days > 0 && self.idle_run_days >= config.wage_idle_days;
+        if self.starve_days > 0 || idle {
+            return Some(0.0);
+        }
+        let days = (config.wage_short_days.max(1) as usize).min(self.margins.len());
+        let recent = &self.margins[self.margins.len() - days..];
+        let short = recent.iter().sum::<f64>() / days as f64;
+        Some(config.wage_cap_share.clamp(0.0, 1.0) * short.min(long).max(0.0))
+    }
+
+    /// # Record Dividend
+    ///
+    /// Adds today's dividends, [`FirmBudget::dividend`], to
+    /// [`Self::dividends`]. Only the last `days` are kept, and `days` of 0
+    /// keeps none.
+    pub fn record_dividend(&mut self, days: usize) {
+        self.dividends.push(self.budget.dividend.max(0.0));
+        if self.dividends.len() > days {
+            let extra = self.dividends.len() - days;
+            self.dividends.drain(..extra);
+        }
+    }
+
+    /// # Average Dividend
+    ///
+    /// This firm's recent dividend a day: the mean of [`Self::dividends`], or
+    /// 0 with none kept. Returns that.
+    pub fn average_dividend(&self) -> f64 {
+        if self.dividends.is_empty() {
+            return 0.0;
+        }
+        self.dividends.iter().sum::<f64>() / self.dividends.len() as f64
+    }
+
+    /// # Chronic Inputs
+    ///
+    /// The inputs any of this firm's lines is chronically short of, see
+    /// [`Self::chronic`]. Returns them.
+    pub fn chronic_inputs(&self) -> HashSet<usize> {
+        self.chronic.values().flatten().copied().collect()
     }
 
     /// # Average Margin
@@ -1112,8 +1262,10 @@ impl Firm {
         // A big margin with lasting unmet demand grows the line a little even
         // when its own sales trail its output. A falling price does not.
         let push = self.margin_push(process, market, factuals);
-        let pushed = push > 0.0 && mode != StrategyMode::Grow;
+        let pushed = push > 0.0 && mode != StrategyMode::Grow && !self.settling;
         let (mode, aim) = if pushed { (StrategyMode::Grow, current * (1.0 + push)) } else { (mode, aim) };
+        // A settling firm holds where it is rather than grow.
+        let (mode, aim) = if self.settling && mode == StrategyMode::Grow { (StrategyMode::Hold, current) } else { (mode, aim) };
         self.strategy.pushed = pushed;
         self.strategy.reviews += 1;
         self.strategy.pushes += u32::from(pushed);
@@ -2273,7 +2425,7 @@ impl Firm {
                 let per_run = self.realized_per_run(0, process, market);
                 let has_demand = unmet + 1e-9 >= per_run * 0.5;
                 if current + 1e-9 < aim && marks == 3 && has_demand && self.may_grow(process, current, market, factuals) {
-                    let stepped = self.gap_step(current, aim, FIRM_GAP_STEP);
+                    let stepped = self.gap_step(current, aim, self.ramp_step(0, process, market, factuals));
                     self.cap_by_runway(stepped, process, market, factuals)
                 } else if marks == 0 || !has_demand {
                     self.gap_step(current, aim.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
@@ -2530,6 +2682,8 @@ impl Firm {
         self.batch_runs.clear();
         self.batch_tally.clear();
         self.catch_up.clear();
+        self.catch_up_order.clear();
+        self.chronic.clear();
         self.yields = std::mem::take(&mut self.yields)
             .into_iter()
             .filter(|&(line, _)| line != at)
@@ -2807,6 +2961,100 @@ impl Firm {
         });
     }
 
+    /// # Open Settling
+    ///
+    /// Puts this new firm in its settling phase, see [`Self::settling`].
+    ///
+    /// Its plan is one save goal of `firm.settle_save_days` of cost, so it
+    /// sets coin aside, out of the excess dividend, from its first day. Does
+    /// nothing when `firm.settle_max_days` is 0.
+    pub fn open_settling(&mut self, factuals: &Factuals) {
+        use crate::game::personality::{check_interval, plan_days, FirmGoal};
+        let config = &factuals.config.firm;
+        if config.settle_max_days == 0 {
+            return;
+        }
+        self.settling = true;
+        self.plan.steps = vec![FirmGoal::SaveFor { days: config.settle_save_days }];
+        self.plan.current = 0;
+        self.plan.fund = 0.0;
+        self.plan.elapsed = 0;
+        self.plan.held = 0;
+        self.plan.check_in = check_interval(plan_days(&self.personality), 0);
+    }
+
+    /// # Settled
+    ///
+    /// Whether this firm has settled in. All must hold: it is at least
+    /// `firm.settle_min_days` old; its average margin, see
+    /// [`Self::average_margin`], is above 0; every line sells through, see
+    /// [`Self::sells_through`], so its sold trend is `firm.growth_sell_share`
+    /// of its made trend; its coin, see [`crate::game::pop::firm_purse`],
+    /// covers its [`Self::reserve_target`] and its savings fund
+    /// ([`FirmPlan::fund`]); and it has had no chronically short input, see
+    /// [`Self::calm_days`], for `firm.settle_calm_days`. A day of starving
+    /// does not count against it. With no market the coin check passes.
+    /// `factuals` supplies the keys. Returns that.
+    ///
+    /// [`FirmPlan::fund`]: crate::game::personality::FirmPlan::fund
+    pub fn settled(&self, market: Option<&Market>, factuals: &Factuals) -> bool {
+        let config = &factuals.config.firm;
+        if self.age < config.settle_min_days || self.calm_days < config.settle_calm_days {
+            return false;
+        }
+        if !self.average_margin().is_some_and(|margin| margin > 0.0) {
+            return false;
+        }
+        let sells = self
+            .production_line
+            .iter()
+            .filter_map(|line| factuals.get_process(line.process))
+            .all(|process| self.sells_through(process, factuals));
+        if !sells {
+            return false;
+        }
+        market.is_none_or(|market| firm_purse(self, market, factuals) + 1e-9 >= self.reserve_target + self.plan.fund)
+    }
+
+    /// # Update Settling
+    ///
+    /// Ends this firm's settling phase when it is over, see
+    /// [`Self::settling`]. It ends when the firm is [`Self::settled`], and at
+    /// `firm.settle_max_days` whatever its state, so a firm still losing
+    /// then is under the normal rules. Its save goal is left as it is, and
+    /// its fund carries into whatever follows. A firm not settling is left
+    /// alone. `factuals` supplies the keys.
+    pub fn update_settling(&mut self, market: Option<&Market>, factuals: &Factuals) {
+        if !self.settling {
+            return;
+        }
+        let max = factuals.config.firm.settle_max_days;
+        if max == 0 || self.age >= max || self.settled(market, factuals) {
+            self.settling = false;
+        }
+    }
+
+    /// # Hold Settling Growth
+    ///
+    /// Takes back today's growth of every line of a settling firm.
+    ///
+    /// `before` holds each line's process and its target when planning
+    /// began. A line now above that goes back to it; shrinking is kept. A
+    /// firm not settling is left alone.
+    fn hold_settling_growth(&mut self, before: &[(usize, f64)]) {
+        if !self.settling {
+            return;
+        }
+        for line in &mut self.production_line {
+            let Some(&(_, from)) = before.iter().find(|(process, _)| *process == line.process) else {
+                continue;
+            };
+            if line.target.unwrap_or(line.attempted) > from + 1e-9 {
+                line.target = Some(from);
+            }
+        }
+    }
+
     /// # Fund Goal
     ///
     /// Sets coin aside in [`FirmPlan::fund`] for a save goal, and holds the
@@ -2888,12 +3136,20 @@ impl Firm {
             let base = firm_step_weights(&self.personality);
             let mut w = leaned_weights(base, all_ok, any_weak, self.plan.last_kind);
             let after_save = self.plan.last_kind == Some(255);
-            if after_save {
+            if after_save && !self.settling {
                 // After a save, only expansion: add, reduce-cost, buyback, acquire.
                 for (i, weight) in w.iter_mut().enumerate() {
                     if !matches!(i, 1 | 6 | 7 | 9) { *weight = 0.0; }
                 }
                 self.plan.last_kind = None;
+            } else if after_save {
+                self.plan.last_kind = None;
+            }
+            // A settling firm draws only save, drop, price and reduce-cost.
+            if self.settling {
+                for (i, weight) in w.iter_mut().enumerate() {
+                    if !matches!(i, 0 | 2 | 4 | 6) { *weight = 0.0; }
+                }
             }
             let total: f64 = w.iter().sum();
             let best = self.goal_line(factuals, market, true);
@@ -2918,7 +3174,7 @@ impl Firm {
                 chosen
             };
             let step = match pick {
-                0 => FirmGoal::SaveFor { days: 15.0 },
+                0 => FirmGoal::SaveFor { days: if self.settling { factuals.config.firm.settle_save_days } else { 15.0 } },
                 1 => FirmGoal::AddLine { process },
                 2 => FirmGoal::DropLine { process: weak },
                 3 => FirmGoal::Gather { good, target: 10.0 },
@@ -2999,6 +3255,12 @@ impl Firm {
             return;
         }
         self.write_auction_intent(factuals, market);
+        self.age = self.age.saturating_add(1);
+        self.calm_days = if self.chronic_inputs().is_empty() {
+            self.calm_days.saturating_add(1)
+        } else {
+            0
+        };
         let Some(process_id) = self.production_line.first().map(|line| line.process) else {
             return;
         };
@@ -3016,6 +3278,14 @@ impl Firm {
             return;
         }
         self.starve_days = 0;
+        self.update_settling(market, factuals);
+        // Each line's target as planning begins, so growth it cannot fund is
+        // taken back at the end, see [`Self::hold_unfunded_growth`].
+        let before: Vec<(usize, f64)> = self
+            .production_line
+            .iter()
+            .map(|line| (line.process, line.target.unwrap_or(line.attempted)))
+            .collect();
         if let Some(market) = market {
             self.note_unmet(process, market, factuals.config.firm.growth_window_days);
         }
@@ -3107,7 +3377,8 @@ impl Firm {
                 let next = if falling || thin {
                     self.gap_step(current, runs.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
                 } else {
-                    self.gap_step(current, runs, FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
+                    let step = if runs > current { self.ramp_step(at, process, market, factuals) } else { FIRM_GAP_STEP };
+                    self.gap_step(current, runs, step).max(FIRM_MIN_TARGET)
                 };
                 self.production_line[at].target = Some(next);
                 open.push(at);
@@ -3174,6 +3445,7 @@ impl Firm {
             // most one run a day, and only while [`Self::may_grow_at`] passes.
             let now = self.production_line[at].target.unwrap_or(self.production_line[at].attempted);
             let may_grow = at > 0 && self.may_grow_at(at, process, now, market, factuals);
+            let ramp = self.ramp_step(at, process, market, factuals);
             let line = &mut self.production_line[at];
             // A firm losing money on a good buyers have enough of gives up a run.
             if !profitable && !short && !pushed && market.is_some() && !rested {
@@ -3196,7 +3468,8 @@ impl Firm {
                         None if pulled && sells => target + run_step(target, true),
                         None => target,
                     };
-                    let next = gap_toward(target, aim, FIRM_GAP_STEP).max(FIRM_MIN_TARGET);
+                    let step = if aim > target { ramp } else { FIRM_GAP_STEP };
+                    let next = gap_toward(target, aim, step).max(FIRM_MIN_TARGET);
                     let next = match next > target + 1e-9 {
                         true if may_grow => next.min(target.max(now) + run_step(now, true)),
                         true => target,
@@ -3221,6 +3494,8 @@ impl Firm {
             open.push(at);
         }
         self.apply_goal_target(&start, factuals, market);
+        self.hold_unfunded_growth(&before, factuals, market);
+        self.hold_settling_growth(&before);
         // A line whose good sells below what a run costs, while buyers are
         // not short of it, gives up a run and its firm holds its stock back.
         self.below_cost.clear();
@@ -3585,12 +3860,14 @@ impl Firm {
     ///    of the first output is over `span` days of its sales, and the output
     ///    is not short, the day's order is 0 and the line idles, with nothing
     ///    carried.
-    /// 2. Otherwise a part of today's order it did not finish, the iterations
-    ///    `attempted` less `completed`, carries into tomorrow's order in
-    ///    [`Self::catch_up`], at most `firm.daily_catch_up_runs`. Tomorrow's
-    ///    order is the target plus that carry. A run missed on a day the
-    ///    input could not be bought is made up when it can, as a batch tally
-    ///    carries a rate, and a line that finished its order carries nothing.
+    /// 2. Otherwise the part of today's order it did not finish, the
+    ///    iterations `attempted` less `completed`, rolls into its backlog in
+    ///    [`Self::catch_up`], which keeps up to `firm.backlog_days` days of its
+    ///    target. Tomorrow's order is the target plus up to
+    ///    `firm.catch_up_days` days of the target out of the backlog. A run
+    ///    missed on a day the input could not be bought is made up when it
+    ///    can, as a batch tally carries a rate. A backlog at its cap marks the
+    ///    line chronically short, see [`Self::chronic`].
     ///
     /// A daily line with nothing carried and cover has no entry in
     /// [`Self::batch_runs`] and runs its target.
@@ -3645,6 +3922,8 @@ impl Firm {
                 continue;
             }
             self.catch_up.remove(&at);
+            self.catch_up_order.remove(&at);
+            self.chronic.remove(&at);
             let batching = stockless && config.batch_days > 0.0 && fractional;
             let Some(process) = process.filter(|_| batching) else {
                 self.batch_tally.remove(&at);
@@ -3697,26 +3976,59 @@ impl Firm {
     /// Writes tomorrow's order for line `at`, a daily line planned at `rate`
     /// runs a day, see [`Self::plan_batches`].
     ///
-    /// With no room by [`Self::output_cover`] the order is 0 and nothing is
-    /// carried. Otherwise the carry is the line's `attempted` less its
-    /// `completed` today, held to `firm.daily_catch_up_runs`, and an order
-    /// of `rate` plus the carry goes in [`Self::batch_runs`]. With no carry the
-    /// line has no order and runs its target.
+    /// With no room by [`Self::output_cover`] the order is 0 and the backlog
+    /// and any chronic flag are dropped, since the firm holds enough of the
+    /// output. Otherwise the backlog, [`Self::catch_up`], takes off the runs
+    /// it added to today's order, [`Self::catch_up_order`], and adds the
+    /// line's `attempted` less its `completed` today, held to
+    /// `firm.backlog_days` times `rate`. Tomorrow's catch-up is the backlog
+    /// held to `firm.catch_up_days` times `rate`, and an order of `rate` plus
+    /// the catch-up goes in [`Self::batch_runs`]. With no backlog the line has
+    /// no order and runs its target.
+    ///
+    /// A backlog at its cap marks the line chronically short, see
+    /// [`Self::chronic`]: its required inputs with a shortfall of a tenth or
+    /// more, see [`Self::input_shortfall`], or all its required inputs when
+    /// none has. The mark clears when the backlog falls under half the cap.
     fn plan_daily(&mut self, at: usize, rate: f64, process: &Process, factuals: &Factuals, market: Option<&Market>) {
         let (_, room) = self.output_cover(process, factuals, market);
         if !room {
             self.catch_up.remove(&at);
+            self.catch_up_order.remove(&at);
+            self.chronic.remove(&at);
             self.batch_runs.insert(at, 0.0);
             return;
         }
+        let config = &factuals.config.firm;
         let line = &self.production_line[at];
         let missed = (line.attempted - line.completed).max(0.0);
-        let carry = missed.min(factuals.config.firm.daily_catch_up_runs.max(0.0));
-        if carry > 1e-9 {
-            self.catch_up.insert(at, carry);
-            self.batch_runs.insert(at, rate + carry);
+        let cap = config.backlog_days.max(0.0) * rate.max(0.0);
+        let owed = self.catch_up.get(&at).copied().unwrap_or(0.0);
+        let served = self.catch_up_order.get(&at).copied().unwrap_or(0.0);
+        let backlog = ((owed - served).max(0.0) + missed).min(cap);
+        let carry = backlog.min(config.catch_up_days.max(0.0) * rate.max(0.0));
+        if backlog > 1e-9 {
+            self.catch_up.insert(at, backlog);
         } else {
             self.catch_up.remove(&at);
+        }
+        if carry > 1e-9 {
+            self.catch_up_order.insert(at, carry);
+            self.batch_runs.insert(at, rate + carry);
+        } else {
+            self.catch_up_order.remove(&at);
+        }
+        if cap > 1e-9 && backlog + 1e-9 >= cap {
+            let required: Vec<usize> = process
+                .inputs
+                .iter()
+                .filter(|input| !input.is_optional() && input.good != TIME)
+                .map(|input| input.good)
+                .collect();
+            let short: Vec<usize> = required.iter().copied().filter(|&good| self.input_shortfall(good) >= 0.1).collect();
+            self.chronic.insert(at, if short.is_empty() { required } else { short });
+        } else if cap <= 1e-9 || backlog < cap / 2.0 {
+            self.chronic.remove(&at);
         }
     }
 
@@ -3725,30 +4037,80 @@ impl Firm {
     /// Units a day of unmet market demand line `at`, running `process`,
     /// plans to supply.
     ///
-    /// The gap is the larger of the market's smoothed unmet demand for the
-    /// line's first output and what was sought past what was offered on
-    /// `market`, at least 0. The line takes `firm.line_chase_share` of it,
+    /// The gap is the good's demand gap on `market`, see
+    /// [`Market::demand_gap`]. The line takes `firm.line_chase_share` of it,
     /// split evenly with the other live firms that make the good,
     /// [`crate::game::market::MarketGood::makers`] less this one. That is
     /// held to `firm.line_chase_sales` times what the line sells a day, the
     /// good's [`FirmPRow::sold_avg`], or one run's output when that is
-    /// more, so a line grows toward the gap only as it sells. `factuals`
-    /// supplies the keys. No market or no output chases nothing. Returns
-    /// that.
+    /// more, so a line grows toward the gap only as it sells. A line whose
+    /// gap ratio, see [`Self::gap_ratio`], is over `firm.line_ramp_gap_ratio`
+    /// may chase `firm.line_ramp_gap_share` of its part of the gap whatever
+    /// it sells, so a big gap is filled faster. `factuals` supplies the keys.
+    /// No market or no output chases nothing. Returns that.
     fn chase_gap(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
         let config = &factuals.config.firm;
-        let Some((row, good)) = market
-            .zip(process.outputs.first())
-            .and_then(|(market, output)| market.goods.get(&output.good).map(|row| (row, output.good)))
-        else {
+        let Some(split) = self.gap_split(process, market, factuals) else {
             return 0.0;
         };
-        let gap = row.unmet.max(row.sought - row.offered).max(0.0);
-        let others = row.makers.saturating_sub(1) as f64;
-        let split = config.line_chase_share * gap / (1.0 + others);
+        let split = config.line_chase_share * split;
+        let Some(good) = process.outputs.first().map(|output| output.good) else {
+            return 0.0;
+        };
         let sold = self.property.get(&good).and_then(|row| row.sold_avg).unwrap_or(0.0);
         let per_run = self.realized_per_run(at, process, market);
-        split.min(config.line_chase_sales * sold.max(per_run))
+        let mut cap = config.line_chase_sales * sold.max(per_run);
+        if self.gap_ratio(at, process, market, factuals) > config.line_ramp_gap_ratio {
+            cap = cap.max(config.line_ramp_gap_share.clamp(0.0, 1.0) * split);
+        }
+        split.min(cap)
+    }
+
+    /// # Gap Split
+    ///
+    /// This firm's part of the demand gap for `process`'s first output: the
+    /// good's demand gap on `market`, see [`Market::demand_gap`], split evenly
+    /// with the other live firms that make it. Returns that, or `None` with no
+    /// market or no output.
+    fn gap_split(&self, process: &Process, market: Option<&Market>, factuals: &Factuals) -> Option<f64> {
+        let market = market?;
+        let good = process.outputs.first()?.good;
+        let gap = market.demand_gap(good, factuals.config.firm.select_want_weight);
+        let others = market.goods.get(&good).map_or(0, |row| row.makers.saturating_sub(1)) as f64;
+        Some(gap / (1.0 + others))
+    }
+
+    /// # Gap Ratio
+    ///
+    /// How big line `at`'s part of its good's gap is next to what it makes:
+    /// [`Self::gap_split`] over the line's target runs, at least
+    /// [`FIRM_MIN_TARGET`], times its output a run, see
+    /// [`Self::realized_per_run`]. Returns that, or 0 with no gap.
+    pub fn gap_ratio(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
+        let Some(split) = self.gap_split(process, market, factuals) else {
+            return 0.0;
+        };
+        let Some(line) = self.production_line.get(at) else {
+            return 0.0;
+        };
+        let runs = line.target.unwrap_or(line.attempted).max(FIRM_MIN_TARGET);
+        let output = runs * self.realized_per_run(at, process, market);
+        if output > 1e-9 { split / output } else if split > 1e-9 { f64::INFINITY } else { 0.0 }
+    }
+
+    /// # Ramp Step
+    ///
+    /// The fraction of the gap to its aim line `at` closes when it steps up:
+    /// `firm.gap_step_fast` when its gap ratio, see [`Self::gap_ratio`], is
+    /// over `firm.line_ramp_gap_ratio`, or [`FIRM_GAP_STEP`] otherwise, never
+    /// less than that. Returns that fraction.
+    fn ramp_step(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
+        let config = &factuals.config.firm;
+        if self.gap_ratio(at, process, market, factuals) > config.line_ramp_gap_ratio {
+            config.gap_step_fast.max(FIRM_GAP_STEP)
+        } else {
+            FIRM_GAP_STEP
+        }
     }
 
     /// # Sells Through
@@ -3870,8 +4232,10 @@ impl Firm {
     ///
     /// Each required input that is not capital costs `runs` times its
     /// amount. A factor costs its amount once `runs` is positive. Capital
-    /// costs its wear: `runs` times its amount, over its life in days, see
-    /// [`capital_life_days`]. Capital that doesn't rot costs nothing. Time
+    /// costs its wear: `runs` times its amount times its wear a run,
+    /// [`crate::game::deal::wear_rate`] of its good's working decay, rot
+    /// plus use, at least `deal.min_wear`, as deal settling and selection
+    /// charge it, so capital that doesn't rot still wears. Time
     /// and optional inputs are left out, and a missing or non-positive
     /// price adds nothing. The owner wage, [`FirmBudget::wage`], is added.
     /// `factuals` supplies the goods. Returns that cost.
@@ -3890,16 +4254,98 @@ impl Firm {
                     if runs > 0.0 { input.amount } else { 0.0 }
                 }
                 InputType::Capital => {
-                    let life = factuals
-                        .get_good(input.good)
-                        .and_then(|spec| capital_life_days(spec.decay_rate));
-                    life.map_or(0.0, |days| runs * input.amount / f64::from(days))
+                    let decay = factuals.get_good(input.good).map_or(0.0, |spec| spec.working_decay());
+                    runs * input.amount * crate::game::deal::wear_rate(decay, factuals.config.deal.min_wear)
                 }
                 _ => runs * input.amount,
             };
             cost += units * price;
         }
         cost
+    }
+
+    /// # Expansion Funded
+    ///
+    /// Whether this firm may grow its line of `process` from `from` to `to`
+    /// runs.
+    ///
+    /// Growth is funded expansion only. Every input the runs spend or keep
+    /// must be had, see [`inputs_obtainable`], and the firm's coin above its
+    /// [`Self::reserve_target`] must cover `firm.expand_fund_days` days of
+    /// the coin the added runs spend, the inputs they use up at market
+    /// prices, plus the capital the `to` runs need that it does not hold.
+    /// So the reserve is funded before any line grows, whatever moved it: a
+    /// ramp, organic growth or a goal. No growth always passes, and so does
+    /// growth with no market. `factuals` supplies the keys. Returns that.
+    pub fn expansion_funded(&self, process: &Process, from: f64, to: f64, market: Option<&Market>, factuals: &Factuals) -> bool {
+        if to <= from + 1e-9 {
+            return true;
+        }
+        let Some(market) = market else {
+            return true;
+        };
+        if !inputs_obtainable(process, to, Some(self), market, None, factuals) {
+            return false;
+        }
+        let days = factuals.config.firm.expand_fund_days;
+        if days <= 0.0 {
+            return true;
+        }
+        // The coin the added runs spend a day: what they use up, and a
+        // factor on a line's first run. Wear on held capital is a cost but
+        // no coin out today; the capital they still lack is bought below.
+        let added: f64 = process
+            .inputs
+            .iter()
+            .filter(|input| !input.is_optional() && input.good != TIME)
+            .map(|input| {
+                let units = match input.input_type {
+                    InputType::Destroyed | InputType::Consumed => (to - from) * input.amount,
+                    InputType::Factor if from <= 0.0 => input.amount,
+                    _ => 0.0,
+                };
+                units * market.price(input.good).max(0.0)
+            })
+            .sum();
+        let capital: f64 = process
+            .inputs
+            .iter()
+            .filter(|input| !input.is_optional() && input.good != TIME && matches!(input.input_type, InputType::Capital))
+            .map(|input| (to * input.amount - self.holding(input.good)).max(0.0) * market.price(input.good).max(0.0))
+            .sum();
+        let spare = firm_purse(self, market, factuals) - self.reserve_target;
+        spare + 1e-9 >= days * added + capital
+    }
+
+    /// # Hold Unfunded Growth
+    ///
+    /// Takes back today's growth of any line that is not funded, see
+    /// [`Self::expansion_funded`].
+    ///
+    /// `before` holds each line's process and its target when planning
+    /// began. A line now above that keeps its growth when it is funded, else
+    /// one run step of it when that much is, else none. A line not in
+    /// `before` is left as it is. `factuals` supplies the processes.
+    fn hold_unfunded_growth(&mut self, before: &[(usize, f64)], factuals: &Factuals, market: Option<&Market>) {
+        for at in 0..self.production_line.len() {
+            let process_id = self.production_line[at].process;
+            let Some(&(_, from)) = before.iter().find(|(process, _)| *process == process_id) else {
+                continue;
+            };
+            let to = self.production_line[at].target.unwrap_or(self.production_line[at].attempted);
+            if to <= from + 1e-9 {
+                continue;
+            }
+            let Some(process) = factuals.get_process(process_id) else {
+                continue;
+            };
+            if self.expansion_funded(process, from, to, market, factuals) {
+                continue;
+            }
+            let step = from + run_step(from, true);
+            let held = if step < to - 1e-9 && self.expansion_funded(process, from, step, market, factuals) { step } else { from };
+            self.production_line[at].target = Some(held);
+        }
     }
 
     /// # Realized Per Run
@@ -5214,6 +5660,8 @@ mod plan_should {
         market.set_amv(OUTPUT, 1.0);
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        // The input is on offer, so growth can buy it.
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
         firm.plan.steps = vec![goal];
         firm.plan.elapsed = 1;
@@ -5305,6 +5753,222 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[1].target.unwrap(), 2.0);
+    }
+
+    #[test]
+    fn open_a_new_firm_settling_with_a_save_goal() {
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.settle_save_days = 10.0;
+        assert!(!firm.settling);
+        firm.open_settling(&factuals);
+        assert!(firm.settling);
+        assert!(matches!(firm.plan.active(), Some(crate::game::personality::FirmGoal::SaveFor { days }) if (*days - 10.0).abs() < 1e-9));
+        // A max age of 0 turns the phase off.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.settle_max_days = 0;
+        firm.open_settling(&factuals);
+        assert!(!firm.settling);
+    }
+
+    #[test]
+    fn hold_a_settling_firm_s_line_where_a_settled_firm_grows() {
+        // The short good that frees the line to 5 in the test above.
+        let build = |settling: bool| {
+            let mut market = Market::new(1);
+            market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
+            market.goods.insert(OUTPUT, MarketGood::new());
+            market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+            market.goods.get_mut(&OUTPUT).expect("row").sought = 10.0;
+            market.currencies.push(1);
+            let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+            firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+            firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), sold: 4.0, ..FirmPRow::new() });
+            ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+            firm.settling = settling;
+            (firm, factuals, market)
+        };
+        let (mut firm, factuals, market) = build(false);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 5.0);
+        let (mut firm, factuals, market) = build(true);
+        firm.planning(&factuals, Some(&market));
+        assert!(firm.settling);
+        near(firm.production_line[0].target.unwrap(), 4.0);
+        // It still shrinks: a day of no sales steps it down.
+        let (mut firm, factuals, market) = build(true);
+        ran(&mut firm, 4.0, 4.0, 10.0, 0.0, 0.0);
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), sold: 0.0, sold_trend: Some(0.0), made_trend: Some(8.0), ..FirmPRow::new() });
+        firm.planning(&factuals, Some(&market));
+        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9);
+    }
+
+    #[test]
+    fn hold_a_settling_firm_s_add_goal_and_margin_push_off() {
+        // An AddLine goal that grows a settled firm from 4 to 5 leaves a
+        // settling one at 4.
+        let (mut firm, factuals, market) = goal_workshop(crate::game::personality::FirmGoal::AddLine { process: 1 });
+        firm.settling = true;
+        firm.plan.base = 4.0;
+        firm.plan.aim = 6.0;
+        ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 4.0);
+        // A review never turns a settling firm to Grow or pushes it.
+        let (mut firm, factuals, market) = pushing(10.0, 3.0);
+        firm.settling = true;
+        review(&mut firm, &factuals, &market);
+        assert_eq!(firm.strategy.mode, super::StrategyMode::Hold);
+        assert!(!firm.strategy.pushed);
+        let _ = market;
+    }
+
+    #[test]
+    fn draw_only_save_drop_price_and_reduce_cost_while_settling() {
+        use crate::game::personality::{step_kind, Personality};
+        let mut settling_kinds = std::collections::HashSet::new();
+        let mut free_kinds = std::collections::HashSet::new();
+        for settling in [true, false] {
+            let mut market = Market::new(7);
+            market.currencies.push(1);
+            market.set_amv(INPUT, 1.0);
+            market.set_amv(OUTPUT, 1.0);
+            for _ in 0..300 {
+                let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+                factuals.config.firm.settle_save_days = 10.0;
+                firm.personality = Personality { aggression: 0.8, novelty: 0.8, ..Personality::default() };
+                firm.settling = settling;
+                firm.plan.steps.clear();
+                // A finished save would limit a free firm to expansion.
+                firm.review_plan(&factuals, Some(&market));
+                let kind = step_kind(firm.plan.active().expect("a goal"));
+                if settling { settling_kinds.insert(kind) } else { free_kinds.insert(kind) };
+            }
+        }
+        assert!(settling_kinds.iter().all(|kind| matches!(kind, 0 | 2 | 4 | 6)), "{settling_kinds:?}");
+        assert!(free_kinds.iter().any(|kind| !matches!(kind, 0 | 2 | 4 | 6)), "{free_kinds:?}");
+        // A save drawn while settling is the settling save.
+        assert!(settling_kinds.contains(&0));
+    }
+
+    #[test]
+    fn count_calm_days_without_chronic_input_shortages_whether_or_not_starving() {
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.settle_calm_days = 3;
+        // A firm that cannot fund a run starves, and still counts calm days.
+        firm.property.remove(&INPUT);
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        for _ in 0..3 {
+            firm.planning(&factuals, Some(&market));
+        }
+        assert!(firm.starve_days > 0);
+        assert_eq!(firm.calm_days, 3);
+        // A chronic input shortage starts the count over.
+        firm.chronic.insert(0, vec![INPUT]);
+        firm.planning(&factuals, Some(&market));
+        assert_eq!(firm.calm_days, 0);
+    }
+
+    #[test]
+    fn settle_in_only_when_old_calm_earning_selling_and_funded() {
+        let ready = || {
+            let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+            firm.age = 30;
+            firm.calm_days = 10;
+            firm.margins = vec![1.0, 2.0];
+            firm.settling = true;
+            (firm, factuals)
+        };
+        let (firm, factuals) = ready();
+        assert!(firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.age = 29;
+        assert!(!firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.calm_days = 9;
+        assert!(!firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.margins = vec![-1.0, 0.5];
+        assert!(!firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.margins.clear();
+        assert!(!firm.settled(None, &factuals));
+        // Sold trend under the share of the made trend.
+        let (mut firm, factuals) = ready();
+        firm.property.insert(OUTPUT, FirmPRow { sold_trend: Some(1.0), made_trend: Some(10.0), ..FirmPRow::new() });
+        assert!(!firm.settled(None, &factuals));
+        // Coin short of the reserve and the fund.
+        let (mut firm, factuals) = ready();
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(INPUT, 1.0);
+        market.set_amv(OUTPUT, 1.0);
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.property.remove(&INPUT);
+        firm.reserve_target = 60.0;
+        firm.plan.fund = 40.0;
+        assert!(firm.settled(Some(&market), &factuals));
+        firm.plan.fund = 41.0;
+        assert!(!firm.settled(Some(&market), &factuals));
+    }
+
+    #[test]
+    fn end_settling_at_the_max_age_even_for_a_losing_firm_and_never_shield_it() {
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.settling = true;
+        firm.margins = vec![-5.0];
+        firm.age = factuals.config.firm.settle_max_days - 1;
+        firm.update_settling(None, &factuals);
+        assert!(firm.settling);
+        firm.age += 1;
+        firm.update_settling(None, &factuals);
+        assert!(!firm.settling);
+        // A settling firm that cannot fund a run still starves to death.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.remove(&INPUT);
+        firm.settling = true;
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        for _ in 0..super::STARVE_DAYS {
+            firm.planning(&factuals, Some(&market));
+        }
+        assert!(firm.is_dead());
+    }
+
+    #[test]
+    fn grow_a_line_only_with_coin_above_the_reserve_and_inputs_to_be_had() {
+        // Four runs to five spend one more input a day at 1, so five days
+        // need 5 coin above the reserve.
+        let (mut firm, factuals, market) = goal_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate);
+        let mill = factuals.processes[&1].clone();
+        let purse = crate::game::pop::firm_purse(&firm, &market, &factuals);
+        firm.reserve_target = purse - 5.0;
+        assert!(firm.expansion_funded(&mill, 4.0, 5.0, Some(&market), &factuals));
+        firm.reserve_target = purse - 4.9;
+        assert!(!firm.expansion_funded(&mill, 4.0, 5.0, Some(&market), &factuals));
+        // No growth always passes.
+        assert!(firm.expansion_funded(&mill, 4.0, 4.0, Some(&market), &factuals));
+        // An input nobody offers, makes or works blocks growth whatever the
+        // coin, unless the firm already holds enough for the runs.
+        firm.reserve_target = 0.0;
+        let mut bare = market.clone();
+        bare.goods.remove(&INPUT);
+        assert!(!firm.expansion_funded(&mill, 4.0, 5.0, Some(&bare), &factuals));
+        firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
+        assert!(firm.expansion_funded(&mill, 4.0, 5.0, Some(&bare), &factuals));
+    }
+
+    #[test]
+    fn an_add_goal_does_not_grow_a_line_the_firm_cannot_fund() {
+        // The add goal of the test below would plan 5, but every coin is
+        // the reserve's, so the line holds at 4.
+        let (mut firm, factuals, market) = goal_workshop(crate::game::personality::FirmGoal::AddLine { process: 1 });
+        firm.plan.base = 4.0;
+        firm.plan.aim = 6.0;
+        firm.reserve_target = 1000.0;
+        ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
+        firm.planning(&factuals, Some(&market));
+        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9, "{:?}", firm.production_line[0].target);
     }
 
     #[test]
@@ -5598,17 +6262,36 @@ mod plan_should {
     }
 
     #[test]
-    fn hold_the_carry_of_a_daily_line_to_the_catch_up_runs() {
+    fn hold_the_backlog_of_a_daily_line_to_its_cap_and_mark_it_chronic() {
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.25));
         rot_input(&mut factuals);
+        // Three runs missed against a quarter a day: the backlog holds 7 days,
+        // 1.75, and one day's order adds 2.5 days, 0.625.
         ran(&mut firm, 3.0, 0.0, 0.0, 0.0, 0.0);
         firm.plan_batches(&factuals, None);
-        near(firm.catch_up[&0], 1.0);
-        near(firm.run_target(0).unwrap(), 1.25);
-        // 0 turns the carry off.
-        factuals.config.firm.daily_catch_up_runs = 0.0;
+        near(firm.catch_up[&0], 1.75);
+        near(firm.catch_up_order[&0], 0.625);
+        near(firm.run_target(0).unwrap(), 0.875);
+        // At its cap the line is chronically short of its input.
+        assert_eq!(firm.chronic[&0], vec![INPUT]);
+        assert!(firm.chronic_inputs().contains(&INPUT));
+        // It finished the order: the backlog falls by the catch-up, still over
+        // half the cap, so the mark stays.
+        ran(&mut firm, 0.875, 0.875, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        near(firm.catch_up[&0], 1.125);
+        assert!(firm.chronic.contains_key(&0));
+        // Under half the cap the mark clears.
+        ran(&mut firm, 0.875, 0.875, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        near(firm.catch_up[&0], 0.5);
+        assert!(firm.chronic.is_empty());
+        // A backlog of 0 days keeps none.
+        factuals.config.firm.backlog_days = 0.0;
+        ran(&mut firm, 3.0, 0.0, 0.0, 0.0, 0.0);
         firm.plan_batches(&factuals, None);
         assert!(firm.catch_up.is_empty());
+        assert!(firm.chronic.is_empty());
         near(firm.run_target(0).unwrap(), 0.25);
     }
 
@@ -5799,6 +6482,7 @@ mod plan_should {
         // Sales of 4 would hold the line to 2.2 runs, but buyers sought more than
         // was offered and sales beat the inputs, so three marks make 5.
         let mut market = Market::new(1);
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
         market.goods.get_mut(&OUTPUT).expect("row").sought = 10.0;
@@ -5961,6 +6645,7 @@ mod plan_should {
     fn pushing(price: f64, unmet: f64) -> (Firm, Factuals, Market) {
         let mut market = Market::new(1);
         market.set_amv(INPUT, 1.0);
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         market.set_amv(OUTPUT, price);
         market.goods.insert(OUTPUT, MarketGood::new());
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -6071,6 +6756,7 @@ mod plan_should {
         // A short good frees the line, but one day's unmet demand of 3 moves
         // a trend of 0 to 3/7, under the 2 units a run makes, so it holds 4.
         let mut market = Market::new(1);
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         market.currencies.push(1);
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
@@ -6700,6 +7386,25 @@ pub(crate) mod lines_should {
         market.set_amv(FLOUR, 3.0);
         market.set_amv(BREAD, 3.5);
         (firm, factuals, market)
+    }
+
+    #[test]
+    fn step_a_line_up_faster_when_its_part_of_the_gap_is_large() {
+        let (firm, factuals, mut market) = mill_and_bakery();
+        let bake = factuals.processes[&BAKE].clone();
+        assert_eq!(firm.gap_ratio(0, &bake, Some(&market), &factuals), 0.0);
+        let slow = firm.ramp_step(0, &bake, Some(&market), &factuals);
+        near(slow, super::FIRM_GAP_STEP);
+        // A gap of 4 loaves a day against 2 runs of 1 is twice the output.
+        let mut row = crate::game::market::MarketGood::new();
+        row.unmet = 4.0;
+        row.makers = 1;
+        market.goods.insert(BREAD, row);
+        near(firm.gap_ratio(0, &bake, Some(&market), &factuals), 2.0);
+        near(firm.ramp_step(0, &bake, Some(&market), &factuals), factuals.config.firm.gap_step_fast);
+        // Shared with a second maker, the ratio halves.
+        market.goods.get_mut(&BREAD).unwrap().makers = 2;
+        near(firm.gap_ratio(0, &bake, Some(&market), &factuals), 1.0);
     }
 
     #[test]

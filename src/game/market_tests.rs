@@ -321,10 +321,10 @@ mod orders_should {
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 10.0);
         book.volume.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.0));
         near(market.goods[&GRAIN].unmet, 2.0);
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.0));
         near(market.goods[&GRAIN].unmet, 1.5);
     }
 
@@ -334,12 +334,12 @@ mod orders_should {
         let offered = HashMap::from([(GRAIN, 2.0)]);
         let mut book = ShopBook::default();
         book.sought.insert(GRAIN, 5.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
         assert_eq!(market.goods[&GRAIN].short_days, 2);
         // Sought equal to offered is not short.
         book.sought.insert(GRAIN, 2.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
         assert_eq!(market.goods[&GRAIN].short_days, 0);
     }
 
@@ -353,7 +353,7 @@ mod orders_should {
         let mut book = ShopBook::default();
         book.volume.insert(GRAIN, 12.0);
         book.raised.insert(GRAIN, 6.0);
-        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 1.0, (0.95, 0.0));
         near(market.goods[&GRAIN].offered, 10.0);
         near(market.goods[&GRAIN].volume, 12.0);
         near(market.goods[&GRAIN].salability, (0.5 + 12.0 / 16.0) / 2.0);
@@ -2355,7 +2355,7 @@ mod pay_should {
         let mut factuals = Factuals::new();
         factuals.config.firm.owner_wage_margin_days = 0;
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.0;
+        factuals.config.firm.fix_excess_share(0.0);
         factuals
     }
 
@@ -2363,7 +2363,7 @@ mod pay_should {
     fn no_excess() -> Factuals {
         let mut factuals = Factuals::new();
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.0;
+        factuals.config.firm.fix_excess_share(0.0);
         factuals
     }
 
@@ -2584,7 +2584,7 @@ mod pay_should {
         let mut factuals = Factuals::new();
         // These buffers are checked draining half the excess a day, with no profit cap and no cost floor.
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.5;
+        factuals.config.firm.fix_excess_share(0.5);
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         factuals.goods.insert(TOOL, good(TOOL, 0.0));
@@ -2622,7 +2622,9 @@ mod pay_should {
         };
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
-        let (firm, factuals) = mill(5.0, 0.0, 0.0);
+        let (firm, mut factuals) = mill(5.0, 0.0, 0.0);
+        // Half the coin open to the buffer, so the cap stays out of the way.
+        factuals.config.firm.reserve_coin_share = 0.5;
         close(paid(&market, firm.clone(), &factuals), 125.0);
         market.goods.insert(GRAIN, crate::game::market::MarketGood { recent_price: 4.0, ..crate::game::market::MarketGood::new() });
         close(paid(&market, firm.clone(), &factuals), 125.0);
@@ -2668,11 +2670,11 @@ mod pay_should {
     }
 
     #[test]
-    fn pay_the_excess_up_to_a_day_of_recent_margin_by_default() {
+    fn pay_the_larger_of_the_margin_and_the_excess_share_by_default() {
         // Yesterday's input cost of 2 makes a buffer of 20, the floor the
-        // same, so 80 coins are excess. Sales of 7 leave a margin of 5, and
-        // one day of it, 5, is paid. With no sales the margin is under 0, so
-        // only a hundredth of the excess, 0.8, drains.
+        // same, so 80 coins are excess. The purse is 5 times what it keeps,
+        // on its first day over: a share of 0.02 + 0.05 * 4 + 0.01, 0.23,
+        // pays 18.4, more than a margin of 5 or none. A margin of 50 pays 50.
         let paid = |sold: f64| {
             let mut market = priced();
             market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
@@ -2683,10 +2685,13 @@ mod pay_should {
             factuals.config.firm.owner_profit_share = 0.0;
             market.pay_owners(&factuals, &mut pops, &mut firms);
             near(firms[0].reserve_target, 20.0);
+            assert_eq!(firms[0].days_over, 1);
             firms[0].budget.dividend
         };
-        near(paid(7.0), 5.0);
-        near(paid(0.0), 0.8);
+        let close = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 0.002, "{actual} != {expected}");
+        close(paid(7.0), 18.4);
+        close(paid(0.0), 18.4);
+        close(paid(52.0), 50.0);
     }
 
     #[test]
@@ -2697,40 +2702,85 @@ mod pay_should {
         near(buffer_reserve(1000.0, 150.0, 200.0), 200.0);
         near(buffer_reserve(-5.0, 150.0, 0.0), 0.0);
         // A margin of 5 at 1x caps 80 of excess at 5, and 2x at 10.
-        near(excess_payout(100.0, 20.0, Some(5.0), 1.0, 0.01), 5.0);
-        near(excess_payout(100.0, 20.0, Some(5.0), 2.0, 0.01), 10.0);
+        near(excess_payout(100.0, 20.0, Some(5.0), 1.0, 0.01, 0.0), 5.0);
+        near(excess_payout(100.0, 20.0, Some(5.0), 2.0, 0.01, 0.0), 10.0);
         // The cap never pays more than the excess.
-        near(excess_payout(30.0, 20.0, Some(50.0), 1.0, 0.01), 10.0);
-        near(excess_payout(10.0, 20.0, Some(5.0), 1.0, 0.01), 0.0);
+        near(excess_payout(30.0, 20.0, Some(50.0), 1.0, 0.01, 0.0), 10.0);
+        near(excess_payout(10.0, 20.0, Some(5.0), 1.0, 0.01, 0.0), 0.0);
         // No margin, or one under 0, drains only the share, and a hoard
         // drains faster than a small margin pays.
-        near(excess_payout(100.0, 20.0, Some(-3.0), 1.0, 0.01), 0.8);
-        near(excess_payout(100.0, 20.0, None, 1.0, 0.01), 0.8);
-        near(excess_payout(10_020.0, 20.0, Some(5.0), 1.0, 0.01), 100.0);
+        near(excess_payout(100.0, 20.0, Some(-3.0), 1.0, 0.01, 0.0), 0.8);
+        near(excess_payout(100.0, 20.0, None, 1.0, 0.01, 0.0), 0.8);
+        near(excess_payout(10_020.0, 20.0, Some(5.0), 1.0, 0.01, 0.0), 100.0);
         // A share over 1 is held to the whole excess.
-        near(excess_payout(100.0, 20.0, None, 0.0, 2.0), 80.0);
+        near(excess_payout(100.0, 20.0, None, 0.0, 2.0, 0.0), 80.0);
+        // A firm that has been paying 6 a day keeps paying it on a slow day,
+        // never more than the excess.
+        near(excess_payout(100.0, 20.0, None, 1.0, 0.01, 6.0), 6.0);
+        near(excess_payout(23.0, 20.0, None, 1.0, 0.01, 6.0), 3.0);
+    }
+
+    #[test]
+    fn raise_the_excess_share_with_the_purse_ratio_and_the_days_over() {
+        use crate::game::market::excess_share;
+        let config = crate::game::config::FirmConfig::default();
+        // Just at what it keeps, the base.
+        near(excess_share(1.0, 0, &config), 0.02);
+        // Twice what it keeps adds 0.05, and ten days over 0.1 more.
+        near(excess_share(2.0, 0, &config), 0.07);
+        near(excess_share(2.0, 10, &config), 0.17);
+        // Days past the most count no more.
+        near(excess_share(2.0, 30, &config), excess_share(2.0, 90, &config));
+        // Never under the base or over the most.
+        near(excess_share(0.5, 0, &config), 0.02);
+        near(excess_share(50.0, 30, &config), 0.5);
+        near(excess_share(f64::INFINITY, 0, &config), 0.5);
+    }
+
+    #[test]
+    fn count_the_days_over_and_smooth_the_dividend() {
+        // 100 coins over a buffer of 20 is a day over; a purse at what it
+        // keeps sets the count back to 0. Each day's dividends are kept.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.config.firm.owner_profit_share = 0.0;
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        assert_eq!(firms[0].days_over, 1);
+        assert_eq!(firms[0].dividends.len(), 1);
+        let first = firms[0].dividends[0];
+        assert!(first > 0.0);
+        firms[0].days_over = 5;
+        firms[0].property.get_mut(&COIN).unwrap().quantity = 10.0;
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        assert_eq!(firms[0].days_over, 0);
+        assert_eq!(firms[0].dividends.len(), 2);
+        near(firms[0].average_dividend(), firms[0].dividends.iter().sum::<f64>() / 2.0);
     }
 
     #[test]
     fn hold_each_buffer_to_its_share_of_the_coin() {
         // A hundred runs a day make a buffer of 1000, more than the 300 coins
-        // on the market. Half of the coin is the cap, 150, so half of the
-        // 150 above it is paid. With a second firm holding 300 coins the
-        // cap is half of 600 over two firms, 150 again.
+        // on the market. A quarter of the coin is the cap, 75, so half of the
+        // 225 above it is paid. With a second firm holding 300 coins the
+        // cap is a quarter of 600 over two firms, 75 again.
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let (firm, factuals) = mill(100.0, 0.0, 0.0);
         let mut pops = [owner(30, GRAIN, 3.0)];
         let mut firms = [firm.clone()];
         market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].reserve_target, 150.0);
-        near(firms[0].budget.dividend, 75.0);
+        near(firms[0].reserve_target, 75.0);
+        near(firms[0].budget.dividend, 112.5);
         let mut other = stocked(300.0, 0.0, 0.0, 0.0, 0.0);
         other.id = 2;
         let mut pops = [owner(30, GRAIN, 3.0)];
         let mut firms = [firm, other];
         market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].reserve_target, 150.0);
+        near(firms[0].reserve_target, 75.0);
     }
 
     #[test]
@@ -2758,7 +2808,7 @@ mod pay_should {
         let mut factuals = Factuals::new();
         // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.5;
+        factuals.config.firm.fix_excess_share(0.5);
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2781,7 +2831,7 @@ mod pay_should {
         let mut factuals = Factuals::new();
         // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.5;
+        factuals.config.firm.fix_excess_share(0.5);
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2800,9 +2850,11 @@ mod pay_should {
         let mut firms = [stocked(100.0, 0.0, 0.0, 4.0, 0.0)];
         let mut pops = [owner(30, GRAIN, 3.0), owner(31, GRAIN, 3.0)];
         let mut factuals = Factuals::new();
+        // Half the coin open to the buffer, so the cap stays out of the way.
+        factuals.config.firm.reserve_coin_share = 0.5;
         // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.5;
+        factuals.config.firm.fix_excess_share(0.5);
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2813,7 +2865,7 @@ mod pay_should {
         close(pops[1].records.owner_pay, 0.3 * 30.0);
         let mut firms = [stocked(100.0, 0.0, 0.0, 4.0, 0.0)];
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.0;
+        factuals.config.firm.fix_excess_share(0.0);
         market.pay_owners(&factuals, &mut pops, &mut firms);
         near(firms[0].budget.dividend, 0.0);
     }
@@ -2828,7 +2880,7 @@ mod pay_should {
         let mut factuals = Factuals::new();
         factuals.config.firm.owner_wage_basic_days = 0.0;
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.0;
+        factuals.config.firm.fix_excess_share(0.0);
         let mut firms = [stocked(100.0, 0.0, 30.0, 10.0, 6.0)];
         firms[0].margins = vec![-40.0, -10.0];
         let mut pops = [owner(30, GRAIN, 3.0)];
@@ -2841,7 +2893,7 @@ mod pay_should {
         near(firms[0].budget.dividend, 1.4);
         // A losing margin still pays the excess.
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.5;
+        factuals.config.firm.fix_excess_share(0.5);
         let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
         firms[0].margins = vec![-40.0];
         market.pay_owners(&factuals, &mut pops, &mut firms);
@@ -2860,11 +2912,13 @@ mod pay_should {
         let mut factuals = Factuals::new();
         // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.5;
+        factuals.config.firm.fix_excess_share(0.5);
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_basic_days = 0.0;
         factuals.config.firm.owner_profit_share = 0.0;
         factuals.config.firm.found_hold_days = 2;
+        // The held capital pays its excess share in full here.
+        factuals.config.firm.found_hold_excess_share = 1.0;
         let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
         firms[0].starting_capital = Some(50.0);
         firms[0].held_days = 2;
@@ -2879,6 +2933,55 @@ mod pay_should {
         firms[0].budget.input_cost = 2.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
         close(firms[0].budget.dividend, 22.5);
+    }
+
+    #[test]
+    fn pay_no_excess_share_while_the_starting_capital_is_held_but_still_the_margin_dividend() {
+        // The same firm as above, 50 held on day one, 30 over what it keeps.
+        // At a hold share of 0 it pays no share of that excess while held;
+        // a margin of 5 at a multiple of 2 still pays 10, and the share pays
+        // in full on the day nothing is held.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.fix_excess_share(0.5);
+        factuals.config.firm.reserve_floor_days = 0.0;
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.config.firm.owner_profit_share = 0.0;
+        factuals.config.firm.found_hold_days = 2;
+        assert_eq!(factuals.config.firm.found_hold_excess_share, 0.0);
+        let close = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 0.002, "{actual} != {expected}");
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 2;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        close(firms[0].budget.dividend, 0.0);
+        // A recent margin still pays its multiple while the capital is held.
+        factuals.config.firm.excess_profit_multiple = 2.0;
+        let mut firms = [stocked(100.0, 0.0, 7.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 2;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        close(firms[0].budget.dividend, 10.0);
+        // A half share pays half as much of the share.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.found_hold_excess_share = 0.5;
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 2;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        close(firms[0].budget.dividend, 7.5);
+        // Nothing held, the full share pays.
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 0;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        assert!(firms[0].budget.dividend > 15.0);
     }
 
     #[test]
@@ -2911,7 +3014,7 @@ mod pay_should {
         let mut factuals = Factuals::new();
         // The pay this test checks drains half the excess a day, with no profit cap and no cost floor.
         factuals.config.firm.excess_profit_multiple = 0.0;
-        factuals.config.firm.excess_drain_share = 0.5;
+        factuals.config.firm.fix_excess_share(0.5);
         factuals.config.firm.reserve_floor_days = 0.0;
         factuals.config.firm.owner_wage_margin_days = 0;
         factuals.config.firm.dividend_cost_days = 0;
@@ -2923,10 +3026,33 @@ mod pay_should {
     }
 
     #[test]
+    fn pay_no_wage_from_a_firm_that_starves_or_finished_no_run_for_a_week() {
+        let config = crate::game::config::FirmConfig::default();
+        let mut firm = stocked(100.0, 0.0, 0.0, 0.0, 0.0);
+        firm.margins = vec![10.0; 30];
+        near(firm.wage_cap(&config).unwrap(), 5.0);
+        // A short week of losses holds the cap to the lower average.
+        firm.margins.extend([0.0; 7]);
+        firm.margins.drain(..7);
+        near(firm.wage_cap(&config).unwrap(), 0.0);
+        firm.margins = vec![10.0; 30];
+        firm.starve_days = 1;
+        near(firm.wage_cap(&config).unwrap(), 0.0);
+        firm.starve_days = 0;
+        firm.idle_run_days = 7;
+        near(firm.wage_cap(&config).unwrap(), 0.0);
+        firm.idle_run_days = 6;
+        near(firm.wage_cap(&config).unwrap(), 5.0);
+        // No margins kept sets no cap.
+        firm.margins.clear();
+        assert!(firm.wage_cap(&config).is_none());
+    }
+
+    #[test]
     fn cap_the_wage_at_the_average_margin() {
-        // The wage would be 9, but the firm cleared 4 then 2 over inputs, so
-        // the second day's wage is capped at their average of 3. Its
-        // margin of 4 on the first day caps that wage at 4.
+        // The wage would be 9, but the firm cleared 4 then 2 over inputs. The
+        // cap is half the lower of the short and the long average margin: 2
+        // on the first day, and half of 3 on the second.
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
         let mut firms = [stocked(100.0, 0.0, 6.0, 2.0, 0.0)];
@@ -2934,13 +3060,13 @@ mod pay_should {
         let mut factuals = no_excess();
         factuals.config.firm.owner_profit_share = 0.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.wage, 4.0);
+        near(firms[0].budget.wage, 2.0);
         firms[0].budget.sold_value = 3.0;
         firms[0].budget.input_cost = 1.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.wage, 3.0);
+        near(firms[0].budget.wage, 1.5);
         assert_eq!(firms[0].margins, vec![4.0, 2.0]);
-        near(purse(&pops[0], COIN), 7.0);
+        near(purse(&pops[0], COIN), 3.5);
     }
 
     #[test]
@@ -3208,11 +3334,11 @@ mod producer_quotes_should {
     fn baker() -> Producer {
         Producer {
             processes: vec![1],
-            wage_share: 0.0,
-            made: HashMap::new(),
+            chronic: std::collections::HashSet::new(),
             aggression: 0.0,
             fire_sale: false,
             time_price: HashMap::new(),
+            labor_yield: HashMap::new(),
             reserve_boost: 1.0,
         }
     }
@@ -3325,6 +3451,77 @@ mod producer_quotes_should {
         near(pops[0].deal.ask_abs[&LABOR], ask * (1.0 - step * taper));
     }
 
+    #[test]
+    fn floor_a_pop_s_labor_ask_on_what_its_time_makes() {
+        // A skilled line that has been making 3 labor a unit of time asks no
+        // less than the floor share of a third of its time price a unit.
+        let (mut factuals, mut market) = labor_world();
+        factuals.processes.get_mut(&2).unwrap().process_tags.push(crate::game::process::ProcessTag::Labor);
+        let mut pop = laborer();
+        pop.made_per_time[0] = Some(3.0);
+        let time = pop.time_price(Some(0), &factuals, Some(&market));
+        assert!(time > 0.0);
+        let floor = factuals.config.deal.labor_ask_floor * time / 3.0;
+        let mut pops = vec![pop];
+        pops[0].deal.ask_abs.insert(LABOR, time);
+        market.deal_asks.insert((Actor::Pop(2), LABOR), time);
+        let posted = HashMap::from([((Actor::Pop(2), LABOR), 5.0)]);
+        let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 5.0 }];
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        near(pops[0].deal.ask_floor[&LABOR], floor);
+    }
+
+    #[test]
+    fn move_the_subsistence_index_one_part_in_its_days_toward_the_price() {
+        let mut market = crate::game::market::Market::new(1);
+        market.goods.insert(5, crate::game::market::MarketGood::new());
+        market.set_amv(5, 1.0);
+        // Before the index has a value it is the price.
+        near(market.subsistence_price(5), 1.0);
+        market.fold_subsistence_index(30.0);
+        near(market.goods[&5].subsistence_price, 1.0);
+        // A jump to 4 moves the index a thirtieth of the way.
+        market.set_amv(5, 4.0);
+        market.fold_subsistence_index(30.0);
+        near(market.subsistence_price(5), 1.1);
+        near(market.price(5), 4.0);
+        // At 1 day the index is the price.
+        market.fold_subsistence_index(1.0);
+        near(market.subsistence_price(5), 4.0);
+    }
+
+    #[test]
+    fn hold_a_pop_s_labor_ask_at_its_floor_through_every_cut() {
+        let (mut factuals, mut market) = labor_world();
+        // Only a labor process's output takes the floor.
+        factuals.processes.get_mut(&2).unwrap().process_tags.push(crate::game::process::ProcessTag::Labor);
+        let pop = laborer();
+        // A labor line with no realized yield yet counts a unit as one unit
+        // of time, so the cost is the time price itself, not over 0.75.
+        let cost = pop.time_price(Some(0), &factuals, Some(&market));
+        assert!(cost > 0.0);
+        let floor = factuals.config.deal.labor_ask_floor * cost;
+        // An ask under the floor, turned down: the cut lands on the floor.
+        let ask = cost * 0.5;
+        let mut pops = vec![pop];
+        pops[0].deal.ask_abs.insert(LABOR, ask);
+        market.deal_asks.insert((Actor::Pop(2), LABOR), ask);
+        let posted = HashMap::from([((Actor::Pop(2), LABOR), 5.0)]);
+        let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 5.0 }];
+        let mut day = DealDay::default();
+        day.refused.insert((Actor::Pop(2), LABOR));
+        for _ in 0..5 {
+            market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
+            near(pops[0].deal.ask_floor[&LABOR], floor);
+            assert!(pops[0].deal.ask_abs[&LABOR] >= floor - 1e-12, "{} < {floor}", pops[0].deal.ask_abs[&LABOR]);
+        }
+        // A posted ask never goes under the floor either.
+        pops[0].deal.ask_abs.insert(LABOR, ask);
+        market.post_asks(&factuals, &mut pops, &mut [], &offers);
+        let tick = factuals.config.market.price_tick;
+        assert!(market.deal_asks[&(Actor::Pop(2), LABOR)] >= floor - tick);
+    }
+
     /// A firm running the bakery recipe that paid 1.5 for its wheat.
     fn bakery_firm() -> Firm {
         let mut firm = Firm::new(1, "bakery".to_string());
@@ -3340,7 +3537,7 @@ mod producer_quotes_should {
     }
 
     #[test]
-    fn cost_a_unit_at_paid_prices_with_wages_and_at_least_the_wear_floor() {
+    fn cost_a_unit_at_paid_prices_without_the_wage_and_at_least_the_wear_floor() {
         let (mut factuals, market) = bakery(0.0);
         let mut book = DealBook::default();
         // Nothing bought yet: wheat at market, 2, and the oven wears 1% of 10.
@@ -3348,11 +3545,10 @@ mod producer_quotes_should {
         // The wheat it paid 1.5 for counts, not the market's 1.
         book.paid_price.insert(WHEAT, 1.5);
         near(break_even(&baker(), BREAD, &book, &market, &factuals).unwrap(), 3.1 / 4.0);
-        // A wage of 2 a line over 8 loaves a day adds a quarter a loaf.
-        let mut paid = baker();
-        paid.wage_share = 2.0;
-        paid.made.insert(BREAD, 8.0);
-        near(break_even(&paid, BREAD, &book, &market, &factuals).unwrap(), 3.1 / 4.0 + 0.25);
+        // The owner wage is paid out of margin, so it adds nothing to a loaf.
+        let mut chronic = baker();
+        chronic.chronic.insert(WHEAT);
+        near(break_even(&chronic, BREAD, &book, &market, &factuals).unwrap(), 3.1 / 4.0);
         // An oven that rots 5% a day wears that, past the floor.
         let (rotting, market) = bakery(0.05);
         near(break_even(&baker(), BREAD, &book, &market, &rotting).unwrap(), 3.5 / 4.0);
@@ -3733,5 +3929,97 @@ mod producer_quotes_should {
         // Terms of opposite sign net out, and the sum stays under the cap.
         near(deal::combine_steps(0.05, -0.2, config.step_max), -config.step_max);
         near(deal::combine_steps(0.05, -0.02, config.step_max), 0.03);
+    }
+}
+
+mod select_should {
+    use std::collections::HashMap;
+
+    use super::super::{pressure_factor, selection_scores, selection_weight, Market, MarketGood, SelectTerms};
+    use crate::game::config::MarketConfig;
+    use crate::game::pop::ShopBook;
+
+    const GRAIN: usize = 2;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn add_the_unoffered_share_on_a_short_day_and_decay_the_pressure_otherwise() {
+        // 10 sought and 2 offered adds 0.8. A day that is not short keeps
+        // 95% of it, so one good day does not reset it.
+        let mut market = Market::new(1);
+        let offered = HashMap::from([(GRAIN, 2.0)]);
+        let mut book = ShopBook::default();
+        book.sought.insert(GRAIN, 10.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.25));
+        near(market.goods[&GRAIN].shortage_pressure, 0.8);
+        book.sought.insert(GRAIN, 2.0);
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.25));
+        near(market.goods[&GRAIN].shortage_pressure, 0.76);
+        // Two chronically short firms add 0.25 each, short or not.
+        market.goods.get_mut(&GRAIN).unwrap().chronic_firms = 2;
+        market.consolidate(&offered, &HashMap::new(), &HashMap::new(), &book, 4.0, (0.95, 0.25));
+        near(market.goods[&GRAIN].shortage_pressure, 0.76 * 0.95 + 0.5);
+    }
+
+    #[test]
+    fn take_the_largest_measure_of_the_gap_and_part_of_the_unpaid_want() {
+        let mut market = Market::new(1);
+        assert_eq!(market.demand_gap(GRAIN, 0.5), 0.0);
+        let mut row = MarketGood::new();
+        row.unmet = 3.0;
+        row.sought = 10.0;
+        row.offered = 4.0;
+        row.deal.priced_out = 2.0;
+        row.firm_gap = 5.0;
+        row.want_gap = 13.0;
+        market.goods.insert(GRAIN, row);
+        // The largest of 3, 6, 2 and 5 is 6, and half of 13 less 3 adds 5.
+        near(market.demand_gap(GRAIN, 0.5), 11.0);
+        near(market.demand_gap(GRAIN, 0.0), 6.0);
+    }
+
+    #[test]
+    fn expect_the_priced_out_bid_when_it_is_over_the_price() {
+        let mut market = Market::new(1);
+        market.set_amv(GRAIN, 1.0);
+        near(market.expected_price(GRAIN), 1.0);
+        let mut row = MarketGood::new();
+        row.deal.priced_out = 3.0;
+        row.deal.would_pay = Some(1.4);
+        market.goods.insert(GRAIN, row);
+        near(market.expected_price(GRAIN), 1.4);
+        market.goods.get_mut(&GRAIN).unwrap().deal.would_pay = Some(0.8);
+        near(market.expected_price(GRAIN), 1.0);
+    }
+
+    #[test]
+    fn raise_the_pressure_factor_with_pressure_up_to_its_max() {
+        let config = MarketConfig::default();
+        near(pressure_factor(0.0, &config), 1.0);
+        near(pressure_factor(10.0, &config), 2.0);
+        near(pressure_factor(100.0, &config), 3.0);
+        near(pressure_factor(-5.0, &config), 1.0);
+    }
+
+    #[test]
+    fn score_profit_and_return_over_their_medians_and_weigh_the_square() {
+        let row = |profit: f64, spend: f64| SelectTerms { profit, spend, salability: 0.0, gap_runs: 0.0, pressure: 1.0 };
+        // Medians of the two positive rows: profit 3 and return 1.5.
+        let scores = selection_scores(&[row(2.0, 2.0), row(4.0, 2.0), row(-1.0, 1.0)], 4.0, 3.0);
+        near(scores[0], 2.0 / 3.0);
+        near(scores[1], 4.0 / 3.0);
+        near(scores[2], 0.0);
+        // An outlier is held to the cap of 4 times the median on each term.
+        let scores = selection_scores(&[row(1.0, 1.0), row(1.0, 1.0), row(1000.0, 1.0)], 4.0, 3.0);
+        near(scores[2], 4.0);
+        // Salability, a gap held to 3 runs and pressure multiply the score.
+        let full = SelectTerms { profit: 1.0, spend: 1.0, salability: 0.5, gap_runs: 5.0, pressure: 2.0 };
+        near(selection_scores(&[full], 4.0, 3.0)[0], 1.5 * 4.0 * 2.0);
+        near(selection_weight(3.0), 9.0);
+        near(selection_weight(-1.0), 0.0);
+        near(selection_weight(f64::NAN), 0.0);
     }
 }

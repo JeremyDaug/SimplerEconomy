@@ -194,12 +194,6 @@ pub struct Market {
     /// while `deal.enabled` is on. A seller with no row asks the market
     /// price rounded down to the tick.
     pub deal_asks: HashMap<(Actor, usize), f64>,
-    /// Labor an owner holds for its own firm while the day's firms shop, by
-    /// the owner's offer (seller and labor good) to the ids of the firms
-    /// that may take it first. A firm leaves the list when it has shopped,
-    /// and an offer with no firm left is open to all. See
-    /// [`Self::hold_owner_labor`] and [`Self::held_from`].
-    pub owner_hold: HashMap<(Actor, usize), Vec<usize>>,
     /// Mean coin of the market's pops at the start of today's shops, in the
     /// principal currency. The wealth bonus reads it.
     pub deal_mean_coin: f64,
@@ -238,6 +232,12 @@ pub struct MarketGood {
     pub pop_sought: f64,
     /// Units of `sought` bid by firms.
     pub firm_sought: f64,
+    /// Units buyers would have taken today whatever their purse, by good.
+    ///
+    /// [`Market::market_day`] writes it from each bid before the purse caps
+    /// it, so it can be more than [`Self::sought`]. Bids a buyer could not
+    /// pay count here as hints of demand.
+    pub wanted: f64,
     /// Units bought by pops today.
     pub pop_bought: f64,
     /// Units bought by firms today.
@@ -297,6 +297,34 @@ pub struct MarketGood {
     /// Live firms on this market with a line whose first output is this
     /// good. [`crate::playstate::PlayState`] counts it before the firms plan.
     pub makers: u32,
+    /// Units sought a day, smoothed over `market.unmet_window_days`.
+    ///
+    /// [`Market::market_day`] moves it one part in the window toward the
+    /// day's [`Self::sought`]. A labor keeper's floor reads it.
+    pub sought_avg: f64,
+    /// Units a day buyers wanted past what traded, smoothed over
+    /// `market.unmet_window_days`, whatever their purse.
+    ///
+    /// [`Market::market_day`] moves it toward [`Self::wanted`] less the
+    /// volume, at least 0. See [`Market::demand_gap`].
+    pub want_gap: f64,
+    /// How hard this good's shortage presses, built up over short days.
+    ///
+    /// [`Market::market_day`] adds the share of what was sought that was not
+    /// offered on a short day and multiplies it by `market.pressure_decay` on
+    /// any other day, so it walks down and never resets on one good day. Each
+    /// firm chronically short of the good, [`Self::chronic_firms`], adds
+    /// `market.chronic_pressure_per_firm` a day. See [`pressure_factor`].
+    pub shortage_pressure: f64,
+    /// Live firms on this market chronically short of this good as an input,
+    /// see [`crate::game::firm::Firm::chronic`].
+    /// [`crate::playstate::PlayState`] counts it with [`Self::makers`].
+    pub chronic_firms: u32,
+    /// Units a day the live firms on this market sought of this good and did
+    /// not get, summed, see
+    /// [`crate::game::firm::Firm::input_gap_units`].
+    /// [`crate::playstate::PlayState`] counts it with [`Self::makers`].
+    pub firm_gap: f64,
     /// Smoothed fractional price change a day.
     ///
     /// [`Market::move_prices`] steps it one part in
@@ -310,6 +338,13 @@ pub struct MarketGood {
     /// `market.price_memory_days` toward each value it writes, and the first
     /// value sets it. [`Market::reference_price`] reads it.
     pub recent_price: f64,
+    /// Slow price index of the good that subsistence is priced at, in the
+    /// principal currency. 0 until a price is seen.
+    ///
+    /// [`Market::move_prices`] steps it one part in
+    /// `pop.subsistence_index_days` toward the day's price, and the first
+    /// price sets it. [`Market::subsistence_price`] reads it.
+    pub subsistence_price: f64,
     /// Units of today's offers the sellers did not need to sell.
     ///
     /// The rest of [`Self::offered`] is hard, see [`Market::hard_offers`].
@@ -353,7 +388,6 @@ impl Market {
             idle_owners: HashMap::new(),
             soft_days: HashMap::new(),
             deal_asks: HashMap::new(),
-            owner_hold: HashMap::new(),
             deal_mean_coin: 0.0,
             deal_stats: crate::game::deal::DealStats::default(),
         }
@@ -401,7 +435,6 @@ impl Market {
         let profit_share = factuals.config.firm.owner_profit_share;
         let buffer_days = factuals.config.firm.dividend_buffer_days;
         let profit_multiple = factuals.config.firm.excess_profit_multiple;
-        let drain_share = factuals.config.firm.excess_drain_share;
         let floor_days = factuals.config.firm.reserve_floor_days;
         let cost_days = factuals.config.firm.dividend_cost_days as usize;
         let min_line = factuals.config.firm.found_target;
@@ -446,7 +479,7 @@ impl Market {
             }
             firms[firm_at].record_margin(margin_days);
             firms[firm_at].record_cost(cost_days);
-            let cap = firms[firm_at].wage_cap();
+            let cap = firms[firm_at].wage_cap(&factuals.config.firm);
             // The profit dividend waits for a positive recent margin.
             let profit = if firms[firm_at].average_margin().is_none_or(|margin| margin > 0.0) {
                 profit
@@ -514,6 +547,8 @@ impl Market {
             } else {
                 0.0
             };
+            // Any starting capital still held today.
+            let holding = firms[firm_at].held_days > 0 && hold_days > 0;
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
             let realized = firms[firm_at].day_cost().unwrap_or(0.0);
             let reserve = buffer_reserve(buffer_days * buffer_cost + capital, reserve_cap, floor_days * realized);
@@ -523,11 +558,26 @@ impl Market {
             // [`crate::game::firm::Firm::fund_goal`].
             let kept = firms[firm_at].line_fund + firms[firm_at].plan.fund;
             let margin = firms[firm_at].average_margin();
-            let excess = excess_payout(purse, held + reserve + kept, margin, profit_multiple, drain_share);
-            if excess <= 0.0 {
-                continue;
+            let keep = held + reserve + kept;
+            let ratio = if keep > 1e-9 {
+                purse / keep
+            } else if purse > 1e-9 {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+            let firm_config = &factuals.config.firm;
+            firms[firm_at].days_over =
+                if ratio > firm_config.excess_over_ratio { firms[firm_at].days_over.saturating_add(1) } else { 0 };
+            let mut share = excess_share(ratio, firms[firm_at].days_over, firm_config);
+            // While its starting capital is held the firm pays no excess
+            // share, or the part of it that `firm.found_hold_excess_share` lets.
+            if holding {
+                share *= firm_config.found_hold_excess_share.clamp(0.0, 1.0);
             }
-            for &(pop, fraction) in &holders {
+            let smooth = firms[firm_at].average_dividend();
+            let excess = excess_payout(purse, keep, margin, profit_multiple, share, smooth);
+            for &(pop, fraction) in holders.iter().filter(|_| excess > 0.0) {
                 let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
                     continue;
                 };
@@ -548,6 +598,8 @@ impl Market {
                 firms[firm_at].budget.dividend += dividend;
                 pops[pop_at].records.owner_pay += dividend;
             }
+            let smooth_days = factuals.config.firm.dividend_smooth_days as usize;
+            firms[firm_at].record_dividend(smooth_days);
         }
         for pop in pops.iter_mut() {
             let hours = pop.time_grant(factuals).max(1.0);
@@ -688,18 +740,13 @@ impl Market {
         for (good, units) in owner_paid {
             book.note_paid(good, units);
         }
-        // An owner's labor waits for its own firm until that firm has shopped.
-        self.hold_owner_labor(factuals, firms, &offers);
         let mut firm_order: Vec<usize> = (0..firms.len()).collect();
         firm_order.shuffle(rng);
         for index in firm_order {
             let (before, rest) = firms.split_at_mut(index);
             let (firm, after) = rest.split_first_mut().expect("firm index is in range");
-            let firm_id = firm.id;
             book.absorb(firm.market_day(self, factuals, &mut offers, pops, before, after, rng));
-            self.release_owner_labor(firm_id);
         }
-        self.owner_hold.clear();
         // Pops shop the offers. A buy takes another actor's goods.
         book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
         // Each buyer and seller moves its differential on how the day went.
@@ -714,7 +761,11 @@ impl Market {
             .map(|(&id, row)| (id, row.volume))
             .collect();
         // Write the offers, the bids, and the completed exchanges.
-        self.consolidate(&offered, &pop_offered, &firm_offered, &book, factuals.config.market.unmet_window_days);
+        let market_config = &factuals.config.market;
+        self.consolidate(
+            &offered, &pop_offered, &firm_offered, &book, market_config.unmet_window_days,
+            (market_config.pressure_decay, market_config.chronic_pressure_per_firm),
+        );
         for (good, vol) in auction_volume {
             self.goods.entry(good).or_default().volume = vol;
         }
@@ -833,71 +884,6 @@ impl Market {
         offers.retain(|offer| offer.amount > 0.0);
     }
 
-    /// # Hold Owner Labor
-    ///
-    /// Holds each owner's posted labor for the firms it owns.
-    ///
-    /// Sets [`Self::owner_hold`] from the day's posted `offers`. For each live
-    /// firm in `firms`, the owner is the pop holding its largest share, the
-    /// one [`crate::game::pop`]'s owner-labor take buys from. Each labor good
-    /// the firm's lines need as a required input, and that the owner posts an
-    /// offer of, is held in the owner's name for that firm. An owner of
-    /// several firms that need the same labor holds it for all of them, and
-    /// each firm drops off as it shops, so the last shopper is not
-    /// shut out by an earlier one. Only the firms on the list can buy a held
-    /// offer, see [`Self::held_from`]. A good that no labor process makes is
-    /// never held.
-    pub fn hold_owner_labor(&mut self, factuals: &Factuals, firms: &[Firm], offers: &[SellOffer]) {
-        self.owner_hold.clear();
-        let posted: std::collections::HashSet<(Actor, usize)> =
-            offers.iter().filter(|offer| offer.amount > 0.0).map(|offer| (offer.seller, offer.good)).collect();
-        if posted.is_empty() {
-            return;
-        }
-        for firm in firms.iter().filter(|firm| !firm.is_dead()) {
-            let Some(owner) = self.owners_of(OwnershipSubject::Firm(firm.id)).into_iter().next() else {
-                continue;
-            };
-            for line in &firm.production_line {
-                let Some(process) = factuals.get_process(line.process) else { continue };
-                for input in process.inputs.iter().filter(|input| !input.is_optional() && input.good != TIME) {
-                    let labor = factuals
-                        .processes
-                        .values()
-                        .any(|made| made.is_labor() && made.outputs.first().is_some_and(|output| output.good == input.good));
-                    let key = (Actor::Pop(owner), input.good);
-                    if labor && posted.contains(&key) {
-                        let held = self.owner_hold.entry(key).or_default();
-                        if !held.contains(&firm.id) {
-                            held.push(firm.id);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// # Release Owner Labor
-    ///
-    /// Drops firm `firm` from every held offer once it has shopped. An offer
-    /// left with no firm is open to all.
-    pub fn release_owner_labor(&mut self, firm: usize) {
-        for firms in self.owner_hold.values_mut() {
-            firms.retain(|id| *id != firm);
-        }
-        self.owner_hold.retain(|_, firms| !firms.is_empty());
-    }
-
-    /// # Held From
-    ///
-    /// Whether `seller`'s offer of `good` is held against `buyer`: it is on
-    /// [`Self::owner_hold`] and `buyer` is not a firm on its list.
-    pub fn held_from(&self, seller: Actor, good: usize, buyer: Actor) -> bool {
-        self.owner_hold
-            .get(&(seller, good))
-            .is_some_and(|firms| !matches!(buyer, Actor::Firm(id) if firms.contains(&id)))
-    }
-
     /// # Post Asks
     ///
     /// Sets each seller's ask for the day in [`Self::deal_asks`].
@@ -910,7 +896,8 @@ impl Market {
     /// A seller with no differential for the good draws one from minus
     /// `deal.ask_start_max` to 0, see [`crate::game::deal::start_draw`].
     /// `factuals` supplies the keys and `firms` the firm sellers. A seller
-    /// in neither slice keeps the market price.
+    /// in neither slice keeps the market price. A pop's ask for labor posts
+    /// no lower than its floor, [`deal::DealBook::ask_floor`].
     pub fn post_asks(&mut self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm], offers: &[SellOffer]) {
         self.deal_asks.clear();
         let config = &factuals.config.deal;
@@ -946,6 +933,7 @@ impl Market {
                     .or_insert_with(|| -deal::start_draw(offer.seller, offer.good, false, config.ask_start_max));
                 deal::ask_price(price, diff, tick)
             });
+            let abs = abs.max(book.ask_floor.get(&offer.good).copied().unwrap_or(0.0));
             self.deal_asks.insert((offer.seller, offer.good), deal::on_grid(abs, tick, false));
         }
     }
@@ -963,6 +951,11 @@ impl Market {
     /// break-even times one plus its margin, see
     /// [`crate::game::deal::quote_margin`]. A day its recent sale price sits
     /// under break-even counts toward [`Firm::margin_cut`].
+    ///
+    /// A pop's ask for labor, the output of a labor process, never goes under
+    /// `deal.labor_ask_floor` times its break-even, through every cut and the
+    /// market pull. The floor is kept in [`deal::DealBook::ask_floor`] for
+    /// [`Self::post_asks`].
     ///
     /// Each quote takes two terms a day, an outcome term and a producer
     /// term, as shares of the quote. They are summed and the sum is held
@@ -1003,7 +996,11 @@ impl Market {
     /// that needs the good for a recipe has a soft ceiling, see
     /// [`input_ceiling`]. A firm with coin over its reserve and a recent fill
     /// under the balance raises by its [`Producer::reserve_boost`] times the
-    /// raise, and its ceiling for the good lifts by the same factor. The
+    /// raise, and its ceiling for the good lifts by the same factor. A firm
+    /// chronically short of the good as an input, see
+    /// [`Firm::chronic_inputs`], multiplies its raise by
+    /// `firm.chronic_bid_boost`. The ceiling each firm ends with is kept in
+    /// [`deal::DealBook::ceiling`]. The
     /// producer term lowers a bid over it by the pressure step toward it,
     /// whatever the day was, and otherwise lowers the bid of a producer that
     /// bought and did not raise by `deal.probe_step`.
@@ -1038,6 +1035,13 @@ impl Market {
         }
         // Each producer is read once, the first time it settles a quote.
         let mut producers: HashMap<Actor, Option<Producer>> = HashMap::new();
+        // Goods a labor process makes. A pop's ask for one keeps its floor.
+        let labor_goods: HashSet<usize> = factuals
+            .processes
+            .values()
+            .filter(|process| process.is_labor())
+            .flat_map(|process| process.outputs.iter().map(|output| output.good))
+            .collect();
         let step_abs = |abs: f64, up: bool, amount: f64| -> f64 {
             let next = if up { abs * (1.0 + amount) } else { abs * (1.0 - amount) };
             next.max(1e-9)
@@ -1084,7 +1088,7 @@ impl Market {
             let fire_sale = producer.fire_sale || stuck;
             let break_even = break_even(producer, good, book, self, factuals);
             // A recent sale price under break-even counts a day toward the
-            // firm's line cut, see [§Firm::margin_cut§].
+            // firm's line cut, see [`Firm::margin_cut`].
             match (break_even, book.sale_price.get(&good)) {
                 (Some(cost), Some(&sale)) if sale < cost => {
                     *book.under_cost_days.entry(good).or_insert(0) += 1;
@@ -1098,6 +1102,19 @@ impl Market {
             let today = if sold_out { 1.0 } else { (amount - remaining).max(0.0) / amount };
             let fill = deal::fold_share(book.ask_fill.get(&good).copied(), today, config.fill_rate);
             book.ask_fill.insert(good, fill);
+            // A pop's labor never asks under its floor, a share of its time at
+            // its time price, through any cut. A pop with no break-even has
+            // no floor.
+            let floor = match (seller, break_even) {
+                (Actor::Pop(_), Some(cost)) if labor_goods.contains(&good) && config.labor_ask_floor > 0.0 => {
+                    Some(config.labor_ask_floor * cost)
+                }
+                _ => None,
+            };
+            match floor {
+                Some(floor) => book.ask_floor.insert(good, floor),
+                None => book.ask_floor.remove(&good),
+            };
             let Some(abs) = book.ask_abs.get_mut(&good) else {
                 continue;
             };
@@ -1134,6 +1151,9 @@ impl Market {
             if total != 0.0 {
                 *abs = step_abs(*abs, total > 0.0, total.abs());
             }
+            if let Some(floor) = floor {
+                *abs = abs.max(floor);
+            }
         }
         // A day with no offer of a good ends its zero-sale run.
         let offered_today: HashSet<(Actor, usize)> = posted.iter().filter(|(_, amount)| **amount > 0.0).map(|(&key, _)| key).collect();
@@ -1154,6 +1174,8 @@ impl Market {
                 continue;
             };
             let ceiling = input_ceiling(producer, good, book, self, factuals);
+            // A chronic shortage of the input raises the bid faster.
+            let chronic = if producer.chronic.contains(&good) { factuals.config.firm.chronic_bid_boost.max(1.0) } else { 1.0 };
             // A day the buyer sought units folds its fill into the recent fill.
             let fill = if outcome.wanted > 1e-12 {
                 let fill = deal::fold_share(book.bid_fill.get(&good).copied(), outcome.got / outcome.wanted, config.fill_rate);
@@ -1170,6 +1192,10 @@ impl Market {
             // producer term does not pull the raise straight back.
             let boost = if fill < config.fill_balance { producer.reserve_boost } else { 1.0 };
             let ceiling = ceiling.map(|ceiling| if ceiling > 0.0 { ceiling * boost } else { ceiling });
+            match ceiling {
+                Some(ceiling) => book.ceiling.insert(good, ceiling),
+                None => book.ceiling.remove(&good),
+            };
             // The outcome term: a failed take under the balance raises the bid
             // by the fill push, boosted, capped by the gap when it was refused,
             // tapered under the ceiling. A fill over the balance lowers the bid
@@ -1178,7 +1204,7 @@ impl Market {
             let outcome_step = if outcome.raises() {
                 let cap = if outcome.finds_no_seller() { config.step_max } else { deal::fail_step(outcome.gap, config) };
                 let taper = ceiling.map_or(1.0, |ceiling| deal::bid_taper(*abs, ceiling, config.taper_span));
-                (push.max(config.step) * boost).min(cap) * taper
+                (push.max(config.step) * boost * chronic).min(cap) * taper
             } else {
                 let pull = deal::fill_pull(fill, config.fill_balance, config.fill_pull_max);
                 -pull - if outcome.overbid { config.overbid_step } else { 0.0 }
@@ -1202,7 +1228,7 @@ impl Market {
             }
         }
         // Last, every bid and ask, traded today or not, is pulled toward its
-        // market price by its distance, see [§deal::market_pull§]. A short
+        // market price by its distance, see [`deal::market_pull`]. A short
         // durable input's bid over the market and under its ceiling is spared.
         if config.quote_pull_strength > 0.0 {
             let pull = |actor: Actor, book: &mut deal::DealBook| {
@@ -1222,7 +1248,10 @@ impl Market {
                     if factuals.is_auctioned(*good) || self.principal() == Some(*good) {
                         continue;
                     }
-                    *abs = deal::market_pull(*abs, self.price(*good), config.quote_pull_strength, config.quote_pull_scale).max(1e-9);
+                    let floor = book.ask_floor.get(good).copied().unwrap_or(0.0);
+                    *abs = deal::market_pull(*abs, self.price(*good), config.quote_pull_strength, config.quote_pull_scale)
+                        .max(1e-9)
+                        .max(floor);
                 }
             };
             for pop in pops.iter_mut() {
@@ -1457,11 +1486,19 @@ impl Market {
     /// with more sought than offered adds one to its short days. Any other
     /// good's short days return to 0. Each good's average unmet demand
     /// moves one part in `window` toward what was sought less what traded,
-    /// at least 0.
+    /// at least 0. Each good's smoothed sought, [`MarketGood::sought_avg`],
+    /// moves the same way toward what was sought, and its want gap,
+    /// [`MarketGood::want_gap`], toward what was wanted less what traded.
+    /// `pressure` is `market.pressure_decay` and
+    /// `market.chronic_pressure_per_firm`: a short day adds the share of what
+    /// was sought that was not offered to [`MarketGood::shortage_pressure`],
+    /// any other day multiplies it by the decay, and each chronically short
+    /// firm adds its share either way.
     fn consolidate(
         &mut self, offered: &HashMap<usize, f64>, pop_offered: &HashMap<usize, f64>,
-        firm_offered: &HashMap<usize, f64>, book: &ShopBook, window: f64,
+        firm_offered: &HashMap<usize, f64>, book: &ShopBook, window: f64, pressure: (f64, f64),
     ) {
+        let (decay, chronic_per_firm) = pressure;
         for row in self.goods.values_mut() {
             row.offered = 0.0;
             row.pop_offered = 0.0;
@@ -1469,6 +1506,7 @@ impl Market {
             row.sought = 0.0;
             row.pop_sought = 0.0;
             row.firm_sought = 0.0;
+            row.wanted = 0.0;
             row.pop_bought = 0.0;
             row.firm_bought = 0.0;
             row.pop_sold = 0.0;
@@ -1501,6 +1539,11 @@ impl Market {
         for (&good, &amount) in &book.pop_sought {
             if amount > 0.0 {
                 self.goods.entry(good).or_default().pop_sought = amount;
+            }
+        }
+        for (&good, &amount) in &book.wanted {
+            if amount > 0.0 {
+                self.goods.entry(good).or_default().wanted = amount;
             }
         }
         for (&good, &amount) in &book.firm_sought {
@@ -1550,6 +1593,14 @@ impl Market {
             } else {
                 0
             };
+            row.shortage_pressure = if row.sought > row.offered + 1e-9 {
+                row.shortage_pressure + (row.sought - row.offered) / row.sought
+            } else {
+                row.shortage_pressure * decay.clamp(0.0, 1.0)
+            } + chronic_per_firm.max(0.0) * row.chronic_firms as f64;
+            row.sought_avg += (row.sought - row.sought_avg) / window.max(1.0);
+            let wanted_gap = (row.wanted.max(row.sought) - row.volume).max(0.0);
+            row.want_gap += (wanted_gap - row.want_gap) / window.max(1.0);
             row.trade_days = if row.volume > 0.0 { row.trade_days + 1 } else { 0 };
             let unmet = (row.sought - row.volume).max(0.0);
             row.unmet += (unmet - row.unmet) / window.max(1.0);
@@ -1795,6 +1846,37 @@ impl Market {
                 };
             }
         }
+        self.fold_subsistence_index(factuals.config.pop.subsistence_index_days);
+    }
+
+    /// # Fold Subsistence Index
+    ///
+    /// Steps each good's [`MarketGood::subsistence_price`] one part in
+    /// `days`, at least 1, toward its stored price, see
+    /// [`Self::stored_amv`]. A good with no index yet takes its price. The
+    /// principal currency, time and goods with no stored price are left as
+    /// they are.
+    pub(crate) fn fold_subsistence_index(&mut self, days: f64) {
+        let days = if days.is_finite() { days.max(1.0) } else { 1.0 };
+        let principal = self.principal();
+        let mut goods: Vec<usize> = self.goods.keys().copied().collect();
+        goods.sort_unstable();
+        for good in goods {
+            if Some(good) == principal || good == crate::game::good::TIME {
+                continue;
+            }
+            let Some(price) = self.stored_amv(good) else {
+                continue;
+            };
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.subsistence_price = if row.subsistence_price > 0.0 {
+                    row.subsistence_price + (price - row.subsistence_price) / days
+                } else {
+                    price
+                };
+                debug_assert!(row.subsistence_price.is_finite() && row.subsistence_price > 0.0);
+            }
+        }
     }
 
     /// # Goods To Price
@@ -1959,6 +2041,44 @@ impl Market {
         }
     }
 
+    /// # Demand Gap
+    ///
+    /// Units a day of `good` buyers want and do not get: the gap founders,
+    /// firms and pops weigh a new line by.
+    ///
+    /// The larger of the smoothed unmet demand, what was sought past what was
+    /// offered today, the units priced-out buyers still wanted today, see
+    /// [`DealGood::priced_out`], and the units the live firms sought and did
+    /// not get, [`MarketGood::firm_gap`]. These measure the same missing
+    /// units from different sides, so the largest stands for them. On top
+    /// comes `want_weight`, `firm.select_want_weight`, of the want buyers
+    /// could not pay for past the unmet demand, [`MarketGood::want_gap`], so a
+    /// bid a purse caps still hints at demand. A good with no row has no
+    /// gap. Returns that, at least 0.
+    pub fn demand_gap(&self, good: usize, want_weight: f64) -> f64 {
+        let Some(row) = self.goods.get(&good) else {
+            return 0.0;
+        };
+        let seen = row.unmet.max(row.sought - row.offered).max(row.deal.priced_out).max(row.firm_gap).max(0.0);
+        let hinted = want_weight.max(0.0) * (row.want_gap - row.unmet).max(0.0);
+        seen + hinted
+    }
+
+    /// # Expected Price
+    ///
+    /// The price a new seller of `good` can expect.
+    ///
+    /// The market price, or the mean bid of today's priced-out buyers,
+    /// [`DealGood::would_pay`], when some were priced out and it is higher.
+    /// Returns that.
+    pub fn expected_price(&self, good: usize) -> f64 {
+        let price = self.price(good);
+        match self.goods.get(&good) {
+            Some(row) if row.deal.priced_out > 0.0 => row.deal.would_pay.map_or(price, |bid| price.max(bid)),
+            _ => price,
+        }
+    }
+
     /// # Record Supply
     ///
     /// Adds `amount` to the market's supply of `good_id`.
@@ -1975,11 +2095,9 @@ impl Market {
 struct Producer {
     /// The processes of its lines.
     processes: Vec<usize>,
-    /// Owner wage a day for each line. A pop pays none.
-    wage_share: f64,
-    /// Units of each good it makes a day, smoothed. A pop has none, so
-    /// a pop's break-even carries no wage.
-    made: HashMap<usize, f64>,
+    /// Inputs it is chronically short of, see [`Firm::chronic`]. A pop has
+    /// none.
+    chronic: HashSet<usize>,
     /// Its aggression, from -1 to 1, which leans its margin.
     aggression: f64,
     /// Whether it could not fund a run today and sells its stock off with
@@ -1989,6 +2107,11 @@ struct Producer {
     /// [`Pop::time_price`], priced without that process's own line. A firm
     /// holds no time and has none, so its time costs nothing.
     time_price: HashMap<usize, f64>,
+    /// Units a pop's labor process makes per unit of time, see
+    /// [`Pop::labor_yield`], by process. [`break_even`] spreads a labor
+    /// run's cost over this many units a unit of time, not the recipe's
+    /// static output. A firm and a pop's other lines have none.
+    labor_yield: HashMap<usize, f64>,
     /// How much harder it raises a short input bid from coin over its
     /// reserve, see [`deal::reserve_boost`]. 1 is no boost, and a pop has
     /// none.
@@ -1996,18 +2119,6 @@ struct Producer {
 }
 
 impl Producer {
-    /// # Wage Per Unit
-    ///
-    /// The owner wage one unit of `good` carries: a line's wage share over
-    /// the units of `good` made a day. Nothing made carries no wage. Returns
-    /// that wage.
-    fn wage_per_unit(&self, good: usize) -> f64 {
-        match self.made.get(&good) {
-            Some(&made) if made > 1e-9 && self.wage_share > 0.0 => self.wage_share / made,
-            _ => 0.0,
-        }
-    }
-
     /// # Time Price For
     ///
     /// The internal price of one unit of time on process `process`. Returns
@@ -2021,12 +2132,12 @@ impl Producer {
 ///
 /// What deal settling reads of `actor` beside its book.
 ///
-/// A pop gives the processes of its job's lines, no wage, its aggression
-/// and, for each line, the internal price of its time without that line, see
-/// [`Pop::time_price`] on `market` with `factuals`. A firm gives its lines' processes, its owner wage,
-/// [`FirmBudget::wage`], split evenly over its lines, each good's smoothed
-/// made units, falling back to today's, its aggression, and whether it is
-/// starving, see [`Firm::starve_days`], no time price, and its
+/// A pop gives the processes of its job's lines, its aggression and, for
+/// each line, the internal price of its time without that line, see
+/// [`Pop::time_price`] on `market` with `factuals`. A firm gives its lines'
+/// processes, the inputs it is chronically short of, see [`Firm::chronic`],
+/// its aggression, and whether it is starving, see [`Firm::starve_days`], no
+/// time price, and its
 /// [`deal::reserve_boost`] from its coin, [`crate::game::pop::firm_purse`],
 /// over [`Firm::reserve_target`]. `pop_at` and
 /// `firm_at` find the actor in `pops` and `firms`. Returns that, or `None`
@@ -2040,8 +2151,7 @@ fn producer_of(
             let pop = &pops[at];
             Producer {
                 processes: pop.job.lines.iter().map(|line| line.process).collect(),
-                wage_share: 0.0,
-                made: HashMap::new(),
+                chronic: HashSet::new(),
                 aggression: pop.personality.aggression,
                 fire_sale: false,
                 time_price: pop
@@ -2050,7 +2160,16 @@ fn producer_of(
                     .iter()
                     .enumerate()
                     .rev()
-                    .map(|(at, line)| (line.process, pop.time_price(Some(at), factuals, Some(market))))
+                    .map(|(at, line)| (line.process, pop.ask_time_price(at, factuals, Some(market))))
+                    .collect(),
+                labor_yield: pop
+                    .job
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, line)| factuals.get_process(line.process).is_some_and(|process| process.is_labor()))
+                    .map(|(at, line)| (line.process, pop.labor_yield(at)))
                     .collect(),
                 reserve_boost: 1.0,
             }
@@ -2059,11 +2178,11 @@ fn producer_of(
             let firm = &firms[at];
             Producer {
                 processes: firm.production_line.iter().map(|line| line.process).collect(),
-                wage_share: firm.budget.wage.max(0.0) / firm.production_line.len().max(1) as f64,
-                made: firm.property.iter().map(|(&good, row)| (good, row.made_trend.unwrap_or(row.made))).collect(),
+                chronic: firm.chronic_inputs(),
                 aggression: firm.personality.aggression,
                 fire_sale: firm.starve_days > 0,
                 time_price: HashMap::new(),
+                labor_yield: HashMap::new(),
                 reserve_boost: deal::reserve_boost(
                     crate::game::pop::firm_purse(firm, market, factuals),
                     firm.reserve_target,
@@ -2136,11 +2255,19 @@ fn run_cost(
 ///
 /// For each of its processes that puts out `good`, the cost is
 /// [`run_cost`] over the units of `good` a run makes, with the time the run
-/// takes at the producer's time price for that process, plus the owner wage a
-/// unit carries, see [`Producer::wage_per_unit`]. `book` holds its recent
+/// takes at the producer's time price for that process. The owner wage is
+/// left out: it is paid out of margin, capped by it, see
+/// [`Firm::wage_cap`], so counting it as a cost too would charge it twice.
+/// `book` holds its recent
 /// paid prices and `market` prices the goods it has not bought. A pop's
 /// labor line that spends only time costs that time, so its break-even is
-/// the time a unit takes times the pop's time price. Returns the lowest such
+/// the time a unit takes times the pop's time price. A pop's labor process
+/// spreads that cost over the units its line makes per unit of time, see
+/// [`Producer::labor_yield`] and [`Pop::labor_yield`], times the run's
+/// time, not over the recipe's static output: the price is per unit of
+/// time, so dividing by a static 0.75 charged an unskilled unit a third
+/// over its time and a skilled one several times over. The pop's time
+/// price for the line is [`Pop::ask_time_price`]. Returns the lowest such
 /// cost, or `None` when no line makes the good or the cost is not above 0,
 /// as for a labor line of a pop whose time has no other use.
 fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
@@ -2153,8 +2280,13 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
         if made <= 0.0 {
             continue;
         }
+        let first = process.outputs.first().is_some_and(|row| row.good == good);
+        let made = match producer.labor_yield.get(&id) {
+            Some(&rate) if first && process.is_labor() && process.required_time() > 0.0 => rate * process.required_time(),
+            _ => made,
+        };
         let time_price = producer.time_price_for(id);
-        let unit = run_cost(process, None, book, market, factuals, time_price) / made + producer.wage_per_unit(good);
+        let unit = run_cost(process, None, book, market, factuals, time_price) / made;
         best = Some(best.map_or(unit, |low: f64| low.min(unit)));
     }
     best.filter(|cost| cost.is_finite() && *cost > 1e-12)
@@ -2182,8 +2314,8 @@ fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool 
 /// revenue is each output's amount at the recent price `book` sold it at,
 /// [`deal::DealBook::sale_price`], or the `market` price for one it has not
 /// sold. Off that come the other inputs, [`run_cost`] without `good` and
-/// with the run's time at the producer's time price, and the owner wage of
-/// the first output's units. What is left is split over
+/// with the run's time at the producer's time price. The owner wage is paid
+/// out of margin and is not taken off here. What is left is split over
 /// the input's amount, or for capital over its amount times its wear a run,
 /// see [`deal::wear_rate`]. An optional capital input is worth what its
 /// effects add to a run instead, the margin with it over the margin without
@@ -2220,9 +2352,8 @@ fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market
             .iter()
             .map(|row| row.amount * book.sale_price.get(&row.good).copied().unwrap_or_else(|| market.price(row.good)))
             .sum();
-        let wage = process.outputs.first().map_or(0.0, |row| row.amount * producer.wage_per_unit(row.good));
         let time_price = producer.time_price_for(id);
-        let left = revenue - run_cost(process, Some(good), book, market, factuals, time_price) - wage;
+        let left = revenue - run_cost(process, Some(good), book, market, factuals, time_price);
         let units = match input.input_type {
             InputType::Capital => {
                 let decay = factuals.get_good(good).map_or(0.0, |spec| spec.working_decay());
@@ -2425,6 +2556,29 @@ pub(crate) fn buffer_reserve(want: f64, cap: f64, floor: f64) -> f64 {
     want.min(cap).max(floor).max(0.0)
 }
 
+/// # Excess Share
+///
+/// The share of its excess coin a firm pays out today by the share rule.
+///
+/// `ratio` is its purse over what it keeps, and `days_over` the days in a row
+/// that ratio was over `firm.excess_over_ratio`, see
+/// [`crate::game::firm::Firm::days_over`]. The share is
+/// `firm.excess_share_base` plus `firm.excess_share_ratio` times the ratio
+/// less 1, plus `firm.excess_share_day` for each day over up to
+/// `firm.excess_share_days_max`, held from the base to
+/// `firm.excess_share_max`. So a purse far over what it keeps, or one that
+/// stays over, pays out faster. Returns that share.
+pub(crate) fn excess_share(ratio: f64, days_over: u32, config: &crate::game::config::FirmConfig) -> f64 {
+    let base = config.excess_share_base.clamp(0.0, 1.0);
+    let top = config.excess_share_max.clamp(base, 1.0);
+    let days = days_over.min(config.excess_share_days_max) as f64;
+    let raw = base + config.excess_share_ratio.max(0.0) * (ratio - 1.0) + config.excess_share_day.max(0.0) * days;
+    if raw.is_nan() {
+        return base;
+    }
+    raw.clamp(base, top)
+}
+
 /// # Excess Payout
 ///
 /// The excess dividend a firm pays its owners today.
@@ -2433,17 +2587,97 @@ pub(crate) fn buffer_reserve(want: f64, cap: f64, floor: f64) -> f64 {
 /// capital, buffer and kept funds. `margin` is its recent realized margin a
 /// day, sales less inputs, rot and wear, see
 /// [`crate::game::firm::Firm::average_margin`], and `None` when it keeps
-/// none. `multiple` is `firm.excess_profit_multiple` and `drain` is
-/// `firm.excess_drain_share`.
+/// none. `multiple` is `firm.excess_profit_multiple`, `share` the day's
+/// excess share, see [`excess_share`], and `smooth` its average dividend a
+/// day, see [`crate::game::firm::Firm::average_dividend`].
 ///
-/// The excess is the purse over what is kept, at least 0. Today pays
-/// `multiple` times the margin, a margin of 0 or less or none paying
-/// nothing this way, but never less than `drain` of the excess, so a hoard
-/// still drains, and never more than the excess. Returns that payout.
-pub(crate) fn excess_payout(purse: f64, kept: f64, margin: Option<f64>, multiple: f64, drain: f64) -> f64 {
+/// The excess is the purse over what is kept, at least 0. Today pays the
+/// largest of `multiple` times the margin, a margin of 0 or less or none
+/// paying nothing this way, `share` of the excess, and `smooth`, so a firm
+/// that has been paying keeps paying on a slow day, and never more than the
+/// excess. Returns that payout.
+pub(crate) fn excess_payout(purse: f64, kept: f64, margin: Option<f64>, multiple: f64, share: f64, smooth: f64) -> f64 {
     let excess = (purse - kept).max(0.0);
     let profit_cap = multiple.max(0.0) * margin.unwrap_or(0.0).max(0.0);
-    excess.min(profit_cap.max(drain.clamp(0.0, 1.0) * excess))
+    excess.min(profit_cap.max(share.clamp(0.0, 1.0) * excess).max(smooth.max(0.0)))
+}
+
+/// # Pressure Factor
+///
+/// The factor a good's shortage pressure puts on selection scores.
+///
+/// One plus `pressure` over `market.pressure_score_scale`, at most
+/// `market.pressure_score_max` and at least 1. `config` is the market
+/// config. Returns that factor.
+pub(crate) fn pressure_factor(pressure: f64, config: &crate::game::config::MarketConfig) -> f64 {
+    let scale = config.pressure_score_scale.max(1e-9);
+    (1.0 + pressure.max(0.0) / scale).min(config.pressure_score_max.max(1.0)).max(1.0)
+}
+
+/// One candidate's terms for [`selection_scores`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct SelectTerms {
+    /// Expected profit a day, revenue less spend.
+    pub profit: f64,
+    /// Spend a day: inputs, wear, labor at least at the pops' time price, and
+    /// any wage.
+    pub spend: f64,
+    /// The output's salability, from 0 to 1.
+    pub salability: f64,
+    /// The output's gap in runs: its gap over one run's output.
+    pub gap_runs: f64,
+    /// The output's pressure factor, see [`pressure_factor`].
+    pub pressure: f64,
+}
+
+/// # Selection Scores
+///
+/// Scores each of `terms` for a weighted draw: founding, a firm's new
+/// line, an owner split and a pop's craft choice.
+///
+/// Only a candidate with a positive profit is scored; any other scores 0.
+/// Its profit and its return on cost, profit over spend, are each taken over
+/// the median of the scored candidates and held to `cap`, so no one outlier
+/// takes the draw. The score is the square root of those two times one plus
+/// salability, times one plus the gap in runs held to `gap_max`, times the
+/// pressure factor. The draw weighs each score squared, see
+/// [`selection_weight`]. Returns the scores in `terms`'s order.
+pub(crate) fn selection_scores(terms: &[SelectTerms], cap: f64, gap_max: f64) -> Vec<f64> {
+    let roc = |row: &SelectTerms| row.profit / row.spend.max(row.profit * 1e-3).max(1e-9);
+    let positive: Vec<&SelectTerms> = terms.iter().filter(|row| row.profit.is_finite() && row.profit > 0.0).collect();
+    if positive.is_empty() {
+        return vec![0.0; terms.len()];
+    }
+    let median = |mut values: Vec<f64>| -> f64 {
+        values.sort_by(|a, b| a.total_cmp(b));
+        let mid = values.len() / 2;
+        let middle = if values.len() % 2 == 0 { (values[mid - 1] + values[mid]) / 2.0 } else { values[mid] };
+        middle.max(1e-12)
+    };
+    let mid_profit = median(positive.iter().map(|row| row.profit).collect());
+    let mid_roc = median(positive.iter().map(|row| roc(row)).collect());
+    let cap = cap.max(1.0);
+    terms
+        .iter()
+        .map(|row| {
+            if !(row.profit.is_finite() && row.profit > 0.0) {
+                return 0.0;
+            }
+            let profit = (row.profit / mid_profit).min(cap);
+            let ret = (roc(row) / mid_roc).min(cap);
+            let gap = row.gap_runs.max(0.0).min(gap_max.max(0.0));
+            (profit * ret).sqrt() * (1.0 + row.salability.clamp(0.0, 1.0)) * (1.0 + gap) * row.pressure.max(1.0)
+        })
+        .collect()
+}
+
+/// # Selection Weight
+///
+/// The draw weight of a selection score: its square, so the better
+/// candidates take most draws while every positive one keeps a chance.
+/// Returns that weight.
+pub(crate) fn selection_weight(score: f64) -> f64 {
+    if score.is_finite() && score > 0.0 { score * score } else { 0.0 }
 }
 
 /// # Lag Buffer
@@ -2768,6 +3002,7 @@ impl Default for MarketGood {
             sought: 0.0,
             pop_sought: 0.0,
             firm_sought: 0.0,
+            wanted: 0.0,
             pop_bought: 0.0,
             firm_bought: 0.0,
             pop_sold: 0.0,
@@ -2788,8 +3023,14 @@ impl Default for MarketGood {
             cap_lift: 0.0,
             unmet: 0.0,
             makers: 0,
+            sought_avg: 0.0,
+            want_gap: 0.0,
+            shortage_pressure: 0.0,
+            chronic_firms: 0,
+            firm_gap: 0.0,
             price_trend: 0.0,
             recent_price: 0.0,
+            subsistence_price: 0.0,
             soft_offered: 0.0,
             deal: crate::game::deal::DealGood::default(),
         }
