@@ -3472,25 +3472,6 @@ mod producer_quotes_should {
     }
 
     #[test]
-    fn move_the_subsistence_index_one_part_in_its_days_toward_the_price() {
-        let mut market = crate::game::market::Market::new(1);
-        market.goods.insert(5, crate::game::market::MarketGood::new());
-        market.set_amv(5, 1.0);
-        // Before the index has a value it is the price.
-        near(market.subsistence_price(5), 1.0);
-        market.fold_subsistence_index(30.0);
-        near(market.goods[&5].subsistence_price, 1.0);
-        // A jump to 4 moves the index a thirtieth of the way.
-        market.set_amv(5, 4.0);
-        market.fold_subsistence_index(30.0);
-        near(market.subsistence_price(5), 1.1);
-        near(market.price(5), 4.0);
-        // At 1 day the index is the price.
-        market.fold_subsistence_index(1.0);
-        near(market.subsistence_price(5), 4.0);
-    }
-
-    #[test]
     fn hold_a_pop_s_labor_ask_at_its_floor_through_every_cut() {
         let (mut factuals, mut market) = labor_world();
         // Only a labor process's output takes the floor.

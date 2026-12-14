@@ -130,21 +130,26 @@ impl PlayState {
 
     /// # Seed Starting Land Use
     ///
-    /// Gives every listed pop enough land-use to cover its first
-    /// subsistence at the anchor rate.
+    /// Gives every listed pop enough land-use for one run per household of
+    /// each subsistence option that takes land use.
     ///
-    /// The need is [`Pop::land_need`] at `pop.subsistence_anchor`. Units
-    /// are marked fresh so they survive the first night if unused. A pop
-    /// already holding that much is left as it is. No land-use good does
-    /// nothing.
+    /// The need is each such option's land use amount times the pop's
+    /// households, summed. Units are marked fresh so they survive the first
+    /// night if unused. A pop already holding that much is left as it is.
+    /// No land-use good does nothing.
     fn seed_starting_land_use(&mut self) {
         let Some(use_good) = self.factuals.land_use() else { return; };
-        let anchor = self.factuals.config.pop.subsistence_anchor;
+        let per_household: f64 = crate::game::pop::subsistence_options(&self.factuals)
+            .iter()
+            .flat_map(|process| process.inputs.iter())
+            .filter(|input| input.good == use_good && !input.is_optional())
+            .map(|input| input.amount)
+            .sum();
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         for id in ids {
             let Some(pop) = self.actors.pops.get_mut(&id) else { continue; };
-            let need = pop.land_need(&self.factuals, anchor);
+            let need = per_household * pop.demographics.household.count.max(0.0);
             let short = need - pop.holding(use_good);
             if short > 0.0 {
                 let row = pop.property.entry(use_good).or_default();
@@ -309,7 +314,7 @@ impl PlayState {
         // bought today, before decay. Fresh production from the baseline
         // comes after, so it survives for the next day.
         for pop in pops.values_mut() {
-            pop.run_subsistence(factuals);
+            pop.run_subsistence(factuals, Some(market));
         }
         // Free baseline land-use from held auctioned land. Marked fresh so it
         // survives decay and is available next day.
@@ -3894,7 +3899,7 @@ mod closed_market_should {
         // is its only seller. It pays for the bread like any buyer: the
         // coin it spends is what the bakery takes in.
         let mut state = closed_market();
-        state.factuals.config.pop.subsistence_anchor = 1e12;
+        state.factuals.processes.retain(|_, process| !process.is_subsistence());
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
         state.factuals.config.firm.excess_profit_multiple = 0.0;
@@ -3915,12 +3920,12 @@ mod closed_market_should {
 
     #[test]
     fn eat_the_bread_it_buys() {
-        // No pop bakes and subsistence makes next to nothing, so all bread
+        // No pop bakes and no subsistence option is loaded, so all bread
         // comes from the firm. Bought bread is held for the bread desire and
         // eaten: what left the firm, less what the pops still hold, is every
         // pop's whole desire for every day. The firm offers all its stock.
         let mut state = closed_market();
-        state.factuals.config.pop.subsistence_anchor = 1e12;
+        state.factuals.processes.retain(|_, process| !process.is_subsistence());
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.actors.firm_mut(1).property.get_mut(&BREAD).unwrap().quantity = 2000.0;
         state.actors.firm_mut(1).production_line.push(ProductionLine {

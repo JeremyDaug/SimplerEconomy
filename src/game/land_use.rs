@@ -164,19 +164,48 @@ mod tests {
 
     #[test]
     fn non_fresh_bought_land_use_is_spent_by_subsistence_before_decay() {
+        use crate::game::desire::{DesireTarget, DesireTargetType};
+        use crate::game::good::TIME;
+        use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
         let mut factuals = world_with_land_use();
-        factuals.config.pop.subsistence_land = 1.0;
+        let mut grain = factuals.goods[&LAND].clone();
+        grain.id = 1;
+        grain.tags.clear();
+        factuals.goods.insert(1, grain);
+        // A land option: a tenth of a household-day and one land use make
+        // 5 of good 1.
+        let mut farm = Process::new(200, "farm", 0)
+            .with_input(ProcessInput::new(TIME, 0.1, false, InputType::Destroyed, false))
+            .with_input(ProcessInput::new(69, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(1, 5.0, false));
+        farm.process_tags.push(ProcessTag::Subsistence);
+        factuals.processes.insert(200, farm);
         let mut pop = Pop::new(1);
         pop.demographics.household.count = 1.0;
         pop.subsistence_rate = 1.0;
+        let grant = pop.time_grant(&factuals);
+        pop.property.insert(TIME, PopPRow::new(grant));
+        pop.desires[0].push(crate::game::desire::Desire {
+            last_fill: Vec::new(),
+            tier: 0,
+            source: crate::game::demographic_source::DemographicSource::Species(0),
+            demo_desire_id: 1,
+            priority: 0,
+            target: vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)],
+            amount: 10.0,
+            satisfaction: 0.0,
+            category: None,
+            effect: vec![],
+            scalar: crate::game::scalingfactor::ScalingFactor::Fixed(1.0),
+            decay: 0.0,
+        });
         // Bought, not fresh.
         pop.property.insert(69, PopPRow::new(2.0));
-        let need = pop.land_need(&factuals, 1.0);
-        assert!(need > 0.0);
-        pop.run_subsistence(&factuals);
-        // Spent down to whatever was left after the need.
+        pop.run_subsistence(&factuals, None);
+        // One run per household takes one land use.
         let left = pop.holding(69);
-        assert!(left < 2.0, "subsistence should have spent non-fresh land-use, left {left}");
+        assert!((left - 1.0).abs() < 1e-9, "subsistence should have spent non-fresh land-use, left {left}");
+        assert!((pop.holding(1) - 5.0).abs() < 1e-9);
     }
 
     #[test]

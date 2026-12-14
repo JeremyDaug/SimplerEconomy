@@ -90,22 +90,12 @@ impl GameConfig {
     }
 }
 
-/// Share of morning time that covers every basic desire.
-pub const SUBSISTENCE_ANCHOR: f64 = 0.75;
-
-/// Common desires are covered at this share of the basic cover.
-pub const SUBSISTENCE_COMMON_SHARE: f64 = 0.5;
-
-/// Days the subsistence price index spreads over: each day moves a good's
-/// index one part in this many toward its price, so a jump in a price
-/// reaches half of the index in about 21 days.
-pub const SUBSISTENCE_INDEX_DAYS: f64 = 30.0;
-
 /// Days of a desire's need held in stock at which subsistence stops making goods for it.
 pub const SUBSISTENCE_STOCK_DAYS: f64 = 5.0;
 
-/// Land use one household rents for a whole day of subsistence. 0 needs none.
-pub const SUBSISTENCE_LAND: f64 = 0.0;
+/// Days in a row a good must trade for subsistence to value it at its
+/// market price instead of the lower of that price and its cost to make.
+pub const SUBSISTENCE_TRADE_DAYS: u32 = 5;
 
 /// Divisor for a desire's implicit minimum and cap.
 pub const DESIRE_SHARE_MINIMUM_DIVISOR: f64 = 2.0;
@@ -859,8 +849,8 @@ pub const TURNS_PER_YEAR: f64 = 365.0;
 ///
 /// [`crate::game::household::Household::update`] reads the age lengths, the
 /// birth sex ratio, the partnership step, and [`Self::turn_length`].
-/// [`crate::game::pop::Pop::run_subsistence`] reads the subsistence anchor
-/// and the common share. [`crate::game::pop::Pop::consume`] reads the
+/// [`crate::game::pop::Pop::run_subsistence`] reads the subsistence stock
+/// days and trade days. [`crate::game::pop::Pop::consume`] reads the
 /// desire share minimum divisor.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
@@ -880,24 +870,6 @@ pub struct PopConfig {
     /// [`crate::game::household::Household::update`] divides the annual
     /// stock rates by this. The default is [`TURNS_PER_YEAR`].
     pub turn_length: f64,
-    /// Subsistence rate that covers basic desires. Must be `> 0`.
-    ///
-    /// The default is [`SUBSISTENCE_ANCHOR`].
-    pub subsistence_anchor: f64,
-    /// Share of the basic cover that common desires receive. Must be from 0 to 1.
-    ///
-    /// The default is [`SUBSISTENCE_COMMON_SHARE`].
-    pub subsistence_common_share: f64,
-    /// Days the subsistence price index spreads over. Must be `>= 1`.
-    ///
-    /// Each day moves a good's
-    /// [`crate::game::market::MarketGood::subsistence_price`] one part in
-    /// this many toward its market price, and its first price sets it.
-    /// [`crate::game::pop::Pop::marginal_subsistence_per_time`] prices the
-    /// desire basket at that index, so the subsistence part of a pop's time
-    /// price follows prices slowly. At 1 it is the market price. The default
-    /// is [`SUBSISTENCE_INDEX_DAYS`].
-    pub subsistence_index_days: f64,
     /// Divisor for a desire's implicit minimum and cap. Must be `0` or at least `1`.
     ///
     /// [`crate::game::desire::Desire::implicit_minimum`] reads this value.
@@ -1011,13 +983,13 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
     /// is [`SUBSISTENCE_STOCK_DAYS`].
     pub subsistence_stock_days: f64,
-    /// Units of the [`crate::game::factuals::Factuals::land_use`] good one
-    /// household rents for a whole day of subsistence. Must be `>= 0`. 0, or
-    /// no land use good, needs no land.
+    /// Days in a row a good must trade for subsistence to value it at its
+    /// market price. Before that it is valued at the lower of its price and
+    /// its cost to make by subsistence.
     ///
-    /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
-    /// is [`SUBSISTENCE_LAND`].
-    pub subsistence_land: f64,
+    /// [`crate::game::pop::good_value`] reads this. The default is
+    /// [`SUBSISTENCE_TRADE_DAYS`].
+    pub subsistence_trade_days: u32,
     /// Share of a line's profit per time that another line must stay under
     /// for the pop to move a step of time from it to the other line. Must be
     /// from 0 to 1. 0 never switches.
@@ -1103,9 +1075,7 @@ impl Default for PopConfig {
     ///
     /// Childhood is 20 years, adulthood is 40, births are half female, and
     /// the partnership step closes 0.13 of the gap in one year. One turn is
-    /// one day, so a year is [`TURNS_PER_YEAR`] turns. The
-    /// subsistence anchor is [`SUBSISTENCE_ANCHOR`] and the common share is
-    /// [`SUBSISTENCE_COMMON_SHARE`]. The desire share minimum divisor is
+    /// one day, so a year is [`TURNS_PER_YEAR`] turns. The desire share minimum divisor is
     /// [`DESIRE_SHARE_MINIMUM_DIVISOR`] from tier
     /// [`DESIRE_SHARE_MINIMUM_TIER`]. Pops start with
     /// [`STARTING_COIN_DAYS`] of basic desires in coin. The offer keys are
@@ -1114,8 +1084,9 @@ impl Default for PopConfig {
     /// [`CRAFT_SOLD_SHARE`], [`CRAFT_CUT`], [`CRAFT_UNSOLD_CUT`],
     /// [`CRAFT_RECOVER_SHARE`], and
     /// [`CRAFT_MIN_STEPS`]. The plan keys are [`PLAN_STEP_SHARE`] and
-    /// [`PLAN_MAX_STEPS`]. Subsistence rents [`SUBSISTENCE_LAND`] land. The
-    /// swap share is [`SWAP_PRICE_SHARE`] and the switch share is
+    /// [`PLAN_MAX_STEPS`]. Subsistence idles at [`SUBSISTENCE_STOCK_DAYS`]
+    /// of stock and takes market prices after [`SUBSISTENCE_TRADE_DAYS`]
+    /// days of trade. The swap share is [`SWAP_PRICE_SHARE`] and the switch share is
     /// [`SWITCH_SHARE`]. The luxury save steps are
     /// [`LUXURY_SAVE_STEP_DAYS`] and [`OWNER_LUXURY_SAVE_STEP_DAYS`]. The
     /// labor split keys are [`LABOR_SPLIT_SHARE`],
@@ -1132,9 +1103,6 @@ impl Default for PopConfig {
             child_sex_ratio: 0.5,
             partnership_trend: 0.13,
             turn_length: TURNS_PER_YEAR,
-            subsistence_anchor: SUBSISTENCE_ANCHOR,
-            subsistence_common_share: SUBSISTENCE_COMMON_SHARE,
-            subsistence_index_days: SUBSISTENCE_INDEX_DAYS,
             desire_share_minimum_divisor: DESIRE_SHARE_MINIMUM_DIVISOR,
             desire_share_minimum_tier: DESIRE_SHARE_MINIMUM_TIER,
             desire_share_by_price: DESIRE_SHARE_BY_PRICE,
@@ -1154,7 +1122,7 @@ impl Default for PopConfig {
             plan_max_steps: PLAN_MAX_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
-            subsistence_land: SUBSISTENCE_LAND,
+            subsistence_trade_days: SUBSISTENCE_TRADE_DAYS,
             switch_share: SWITCH_SHARE,
             luxury_save_step_days: LUXURY_SAVE_STEP_DAYS,
             owner_luxury_save_step_days: OWNER_LUXURY_SAVE_STEP_DAYS,
@@ -1174,12 +1142,10 @@ impl Default for PopConfig {
 impl PopConfig {
     /// # Validate
     ///
-    /// Appends a problem when an age length or the subsistence anchor is
-    /// not finite or not above 0, when a share is outside 0 to 1, when
+    /// Appends a problem when an age length is not finite or not above 0, when a share is outside 0 to 1, when
     /// `turn_length` is not finite or below 1, when the desire share
     /// minimum divisor is not 0 and not at least 1, when
-    /// `starting_coin_days`, `subsistence_stock_days`, `subsistence_land` or
-    /// a luxury save step is not finite or below 0, when
+    /// `starting_coin_days`, `subsistence_stock_days` or a luxury save step is not finite or below 0, when
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, when
     /// `plan_step_share` is not above 0 and at most 1, when
@@ -1194,17 +1160,6 @@ impl PopConfig {
         unit_share(problems, "pop.child_sex_ratio", self.child_sex_ratio);
         unit_share(problems, "pop.partnership_trend", self.partnership_trend);
         at_least(problems, "pop.turn_length", self.turn_length, 1.0);
-        above(
-            problems,
-            "pop.subsistence_anchor",
-            self.subsistence_anchor,
-            0.0,
-        );
-        unit_share(
-            problems,
-            "pop.subsistence_common_share",
-            self.subsistence_common_share,
-        );
         zero_or_at_least(
             problems,
             "pop.desire_share_minimum_divisor",
@@ -1213,7 +1168,6 @@ impl PopConfig {
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
         at_least(problems, "pop.subsistence_stock_days", self.subsistence_stock_days, 0.0);
-        at_least(problems, "pop.subsistence_land", self.subsistence_land, 0.0);
         at_least(problems, "pop.luxury_save_step_days", self.luxury_save_step_days, 0.0);
         at_least(
             problems,
@@ -1236,7 +1190,6 @@ impl PopConfig {
         unit_share(problems, "pop.craft_unsold_cut", self.craft_unsold_cut);
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
         unit_share(problems, "pop.swap_price_share", self.swap_price_share);
-        at_least(problems, "pop.subsistence_index_days", self.subsistence_index_days, 1.0);
         unit_share(problems, "pop.switch_share", self.switch_share);
         unit_share(problems, "pop.labor_split_share", self.labor_split_share);
         at_least(problems, "pop.split_min_households", self.split_min_households, 0.0);

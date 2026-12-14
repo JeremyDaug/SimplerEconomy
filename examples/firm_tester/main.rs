@@ -348,7 +348,7 @@ struct IncomeTally {
 /// money line's finished runs times its output and price. Owner pay is
 /// [`simpler_economy::game::pop::PopRecords::owner_pay`]. Subsistence is
 /// the planned subsistence share times the time grant times
-/// [`Pop::subsistence_per_time`]. Returns those five.
+/// [`Pop::best_option_next_hour`]. Returns those five.
 fn pop_income(state: &PlayState, pop: &Pop) -> [f64; 5] {
     let factuals = &state.factuals;
     let market = Some(&state.market);
@@ -383,7 +383,7 @@ fn pop_income(state: &PlayState, pop: &Pop) -> [f64; 5] {
     income[3] = pop.records.owner_pay;
     income[4] = pop.subsistence_rate
         * pop.time_grant(factuals)
-        * pop.subsistence_per_time(factuals, market);
+        * pop.best_option_next_hour(factuals, market);
     income
 }
 
@@ -1261,7 +1261,7 @@ fn one_household(pop: &Pop) -> Pop {
 /// One row for each demographic in `state`.
 ///
 /// The pop with the lowest id stands for that demographic. Subsistence is
-/// [`Pop::subsistence_per_time`] for [`one_household`] on its market. Day
+/// [`Pop::best_option_next_hour`] for [`one_household`] on its market. Day
 /// savings is [`Pop::day_savings`] for that same household. A pop on no
 /// market prices subsistence at 1 and has day savings of 0. Returns those
 /// rows.
@@ -1281,7 +1281,7 @@ fn info_rows(state: &PlayState) -> Vec<InfoRow> {
         let one = one_household(pop);
         rows.push(InfoRow {
             demographic: name,
-            subsistence: qty_text(one.subsistence_per_time(&state.factuals, market)),
+            subsistence: qty_text(one.best_option_next_hour(&state.factuals, market)),
             day: qty_text(market.map(|market| one.day_savings(market)).unwrap_or(0.0)),
         });
     }

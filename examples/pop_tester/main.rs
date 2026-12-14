@@ -765,7 +765,7 @@ fn one_household(pop: &Pop) -> Pop {
 /// One row for each demographic in `state`.
 ///
 /// The pop with the lowest id stands for that demographic. Subsistence is
-/// [`Pop::subsistence_per_time`] for [`one_household`] on its market. Day
+/// [`Pop::best_option_next_hour`] for [`one_household`] on its market. Day
 /// savings is [`Pop::day_savings`] for that same household. A pop on no
 /// market prices subsistence at 1 and has day savings of 0. Returns those
 /// rows.
@@ -785,7 +785,7 @@ fn info_rows(state: &PlayState) -> Vec<InfoRow> {
         let one = one_household(pop);
         rows.push(InfoRow {
             demographic: name,
-            subsistence: qty_text(one.subsistence_per_time(&state.factuals, market)),
+            subsistence: qty_text(one.best_option_next_hour(&state.factuals, market)),
             day: qty_text(market.map(|market| one.day_savings(market)).unwrap_or(0.0)),
         });
     }

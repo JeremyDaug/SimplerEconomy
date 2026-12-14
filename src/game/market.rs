@@ -338,13 +338,6 @@ pub struct MarketGood {
     /// `market.price_memory_days` toward each value it writes, and the first
     /// value sets it. [`Market::reference_price`] reads it.
     pub recent_price: f64,
-    /// Slow price index of the good that subsistence is priced at, in the
-    /// principal currency. 0 until a price is seen.
-    ///
-    /// [`Market::move_prices`] steps it one part in
-    /// `pop.subsistence_index_days` toward the day's price, and the first
-    /// price sets it. [`Market::subsistence_price`] reads it.
-    pub subsistence_price: f64,
     /// Units of today's offers the sellers did not need to sell.
     ///
     /// The rest of [`Self::offered`] is hard, see [`Market::hard_offers`].
@@ -1846,37 +1839,6 @@ impl Market {
                 };
             }
         }
-        self.fold_subsistence_index(factuals.config.pop.subsistence_index_days);
-    }
-
-    /// # Fold Subsistence Index
-    ///
-    /// Steps each good's [`MarketGood::subsistence_price`] one part in
-    /// `days`, at least 1, toward its stored price, see
-    /// [`Self::stored_amv`]. A good with no index yet takes its price. The
-    /// principal currency, time and goods with no stored price are left as
-    /// they are.
-    pub(crate) fn fold_subsistence_index(&mut self, days: f64) {
-        let days = if days.is_finite() { days.max(1.0) } else { 1.0 };
-        let principal = self.principal();
-        let mut goods: Vec<usize> = self.goods.keys().copied().collect();
-        goods.sort_unstable();
-        for good in goods {
-            if Some(good) == principal || good == crate::game::good::TIME {
-                continue;
-            }
-            let Some(price) = self.stored_amv(good) else {
-                continue;
-            };
-            if let Some(row) = self.goods.get_mut(&good) {
-                row.subsistence_price = if row.subsistence_price > 0.0 {
-                    row.subsistence_price + (price - row.subsistence_price) / days
-                } else {
-                    price
-                };
-                debug_assert!(row.subsistence_price.is_finite() && row.subsistence_price > 0.0);
-            }
-        }
     }
 
     /// # Goods To Price
@@ -1910,7 +1872,8 @@ impl Market {
     ///
     /// Each process that outputs `good` costs the inputs that are not
     /// optional and not factors, at [`Self::price`], divided by how much
-    /// of `good` one iteration makes.
+    /// of `good` one iteration makes. A subsistence process gives its time
+    /// in household-days, so its time counts at [`Process::time_scale`].
     /// Other outputs are not credited. A method with no such cost is left
     /// out. An auctioned input is never priced on the open market, so it
     /// reads [`Self::price`] as one unit of time, [`Self::time_price`], and
@@ -1942,6 +1905,9 @@ impl Market {
                     let good = factuals.get_good(input.good);
                     let wear = good.map(|g| g.wear_rate).unwrap_or(0.0);
                     price * wear.max(0.01)
+                } else if input.good == TIME {
+                    // A subsistence process counts time in household-days.
+                    price * process.time_scale(factuals)
                 } else {
                     price
                 };
@@ -2758,7 +2724,7 @@ pub(crate) fn opening_price(cost: Option<f64>, unit: f64, margin: f64) -> f64 {
 /// `market` holds the stored values and `factuals` the processes. Each
 /// process that outputs `good` costs its inputs that are not optional and
 /// not factors, divided by how much of `good` one iteration makes. Time is
-/// 1. A stored value is that value over [`Market::time_price`]. Any other
+/// 1, times [`Process::time_scale`] for a subsistence process. A stored value is that value over [`Market::time_price`]. Any other
 /// input is [`opening_price`] of its own time cost. `visiting` holds the
 /// goods already being costed, and one of those is worth 1, so a loop ends.
 /// A method with no cost is left out. Returns that cost, or `None` when no
@@ -2784,7 +2750,10 @@ pub(crate) fn time_cost(
                 continue;
             }
             debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-            let worth = if input.good == TIME || visiting.contains(&input.good) {
+            let worth = if input.good == TIME {
+                // A subsistence process counts time in household-days.
+                process.time_scale(factuals)
+            } else if visiting.contains(&input.good) {
                 1.0
             } else if let Some(amv) = market.stored_amv(input.good) {
                 amv / market.time_price
@@ -3030,7 +2999,6 @@ impl Default for MarketGood {
             firm_gap: 0.0,
             price_trend: 0.0,
             recent_price: 0.0,
-            subsistence_price: 0.0,
             soft_offered: 0.0,
             deal: crate::game::deal::DealGood::default(),
         }

@@ -46,6 +46,11 @@ efficiency = 1
 good = "coal"
 efficiency = 2
 
+# Charcoal heats as coal does. Subsistence heating makes it beside wood.
+[[desires.goods]]
+good = "charcoal"
+efficiency = 2
+
 [[desires]]
 id = 4
 name = "food"

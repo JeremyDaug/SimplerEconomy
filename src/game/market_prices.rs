@@ -58,23 +58,6 @@ impl Market {
         self.live_price(good)
     }
 
-    /// # Subsistence Price
-    ///
-    /// The price subsistence values `good` at: its slow index,
-    /// [`crate::game::market::MarketGood::subsistence_price`], or its
-    /// [`Self::price`] before the index has a value. The principal
-    /// currency and time take their price. Returns that.
-    pub fn subsistence_price(&self, good: usize) -> f64 {
-        if self.principal() == Some(good) || good == TIME {
-            return self.live_price(good);
-        }
-        self.goods
-            .get(&good)
-            .map(|row| row.subsistence_price)
-            .filter(|price| price.is_finite() && *price > 0.0)
-            .unwrap_or_else(|| self.live_price(good))
-    }
-
     /// # Live Price
     ///
     /// The body of [`Self::price`].

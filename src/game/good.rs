@@ -327,8 +327,8 @@ pub enum GoodTag {
     Skill,
     /// An industrial good. Capital-intensive, and not made by subsistence.
     Industrial,
-    /// A day's use of land, rented from the land's owner. Subsistence needs
-    /// it, see [`crate::game::config::PopConfig::subsistence_land`].
+    /// A day's use of land, rented from the land's owner. The subsistence
+    /// options "on land" take it as an ordinary input.
     LandUse,
     /// A share in a firm. Always auctioned and bulkless. The abstract
     /// template is [`SHARE_BASE`]; a firm's shares are `firm_id + SHARE_BASE`.

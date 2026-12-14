@@ -40,10 +40,10 @@ pub struct Process {
     ///
     /// This can be thought of as a combo of internal friction and
     /// organizational complexity. Values < 1.0 lean toward
-    /// subsistence/cottage processes, values > 1.0 lean industrial
-    /// processes.
+    /// cottage processes, values > 1.0 lean industrial processes.
     ///
-    /// Defaults to 1.0. Below 1.0 the process is subsistence.
+    /// Defaults to 1.0. [`ProcessTag::Subsistence`], not complexity, marks
+    /// a subsistence process.
     pub complexity: f64,
     pub process_tags: Vec<ProcessTag>,
 }
@@ -84,10 +84,26 @@ impl Process {
 
     /// # Is Subsistence
     ///
-    /// Check that a process is considered subsistence which is defined as
-    /// a complexity value of < 1.0.
+    /// Whether this process carries [`ProcessTag::Subsistence`].
+    ///
+    /// A subsistence process is an option a pop runs with its leftover
+    /// time, see [`crate::game::pop::Pop::run_subsistence`]. Its time input
+    /// is in household-days, see [`Self::time_scale`]. Returns that check.
     pub fn is_subsistence(&self) -> bool {
-        self.complexity < 1.0
+        self.process_tags
+            .iter()
+            .any(|tag| matches!(tag, ProcessTag::Subsistence))
+    }
+
+    /// # Time Scale
+    ///
+    /// Units of time one unit of this process's time input stands for.
+    ///
+    /// A subsistence process counts time in household-days, so one unit is
+    /// [`Factuals::household_day`]. Any other process counts time in time
+    /// units, so one unit is 1. Returns that scale.
+    pub fn time_scale(&self, factuals: &Factuals) -> f64 {
+        if self.is_subsistence() { factuals.household_day() } else { 1.0 }
     }
 
     /// # Is Labor
@@ -915,6 +931,12 @@ pub enum ProcessTag {
     /// Labor processes are used for transforming time and skills into labors for more complex
     /// processes.
     Labor,
+    /// Subsistence processes are options a pop runs with the time its job
+    /// lines leave, see [`crate::game::pop::Pop::run_subsistence`]. Their
+    /// time input is in household-days and their outputs are per household
+    /// run. A subsistence process needs a required time input and is never
+    /// labor or industrial.
+    Subsistence,
 }
 
 /// Failed to load processes from a world-data file.
@@ -960,7 +982,7 @@ struct ProcessFile {
     outputs: Vec<ProcessOutputFile>,
     #[serde(default)]
     effects: Vec<ProcessEffectFile>,
-    /// Management overhead. Omitted world data is 1.0. Below 1.0 is subsistence.
+    /// Management overhead. Omitted world data is 1.0.
     #[serde(default = "default_process_complexity")]
     complexity: f64,
     /// [`ProcessTag`] names. An omitted list is empty.
@@ -970,7 +992,7 @@ struct ProcessFile {
 
 /// # Default Process Complexity
 ///
-/// World data that omits complexity loads as 1.0, which is not subsistence.
+/// World data that omits complexity loads as 1.0.
 fn default_process_complexity() -> f64 {
     1.0
 }
@@ -1051,7 +1073,9 @@ impl Process {
     /// An empty `goods` map does not check good ids, so a process document can
     /// load before any goods. A non-empty map rejects a good id that is missing.
     /// Complexity and amounts must be finite and greater than 0.
-    /// `tags` are [`ProcessTag`] names. An omitted list is empty.
+    /// `tags` are [`ProcessTag`] names. An omitted list is empty. A
+    /// process tagged `subsistence` needs a required time input and may not
+    /// also be tagged `labor` or `industrial`.
     ///
     /// Returns the processes keyed by id, or the first error.
     pub fn load_from_toml(
@@ -1094,8 +1118,39 @@ impl ProcessFile {
             process = process.with_effect(effect.into());
         }
         process.process_tags = self.tags;
+        check_subsistence(&process)?;
         Ok(process)
     }
+}
+
+/// # Check Subsistence
+///
+/// `process` is a loaded process.
+///
+/// A process that is not [`Process::is_subsistence`] passes. A subsistence
+/// process needs a required time input and may not be labor or industrial.
+/// Anything else is an invalid process.
+fn check_subsistence(process: &Process) -> Result<(), ProcessLoadError> {
+    if !process.is_subsistence() {
+        return Ok(());
+    }
+    if process.required_time() <= 0.0 {
+        return Err(ProcessLoadError::Invalid(format!(
+            "subsistence process {} needs a required time input",
+            process.id
+        )));
+    }
+    let barred = process
+        .process_tags
+        .iter()
+        .any(|tag| matches!(tag, ProcessTag::Labor | ProcessTag::Industrial));
+    if barred {
+        return Err(ProcessLoadError::Invalid(format!(
+            "subsistence process {} may not be labor or industrial",
+            process.id
+        )));
+    }
+    Ok(())
 }
 
 impl ProcessInputFile {
@@ -2495,6 +2550,58 @@ outputs = [{ good = 1, amount = 1.0 }]
             .iter()
             .any(|tag| matches!(tag, ProcessTag::Industrial)));
         assert!(loaded[&9].process_tags.is_empty());
+    }
+
+    #[test]
+    fn load_a_subsistence_process_and_reject_one_with_no_time_or_a_labor_tag() {
+        let loaded = Process::load_from_toml(
+            r#"
+[[processes]]
+id = 7
+name = "subsist grain"
+tags = ["subsistence"]
+inputs = [{ good = 0, amount = 0.25 }]
+outputs = [{ good = 1, amount = 5.0 }]
+"#,
+            &HashMap::new(),
+        )
+        .expect("subsistence");
+        assert!(loaded[&7].is_subsistence());
+        assert!(!loaded[&7].is_craft());
+        // Complexity no longer marks subsistence.
+        let cottage = Process::new(8, "cottage", 0)
+            .with_complexity(0.25)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 1.0, false, InputType::Destroyed, false));
+        assert!(!cottage.is_subsistence());
+        assert!(cottage.is_craft());
+        for (text, word) in [
+            (
+                r#"
+[[processes]]
+id = 7
+name = "no time"
+tags = ["subsistence"]
+outputs = [{ good = 1, amount = 5.0 }]
+"#,
+                "time",
+            ),
+            (
+                r#"
+[[processes]]
+id = 7
+name = "labor"
+tags = ["subsistence", "labor"]
+inputs = [{ good = 0, amount = 0.25 }]
+outputs = [{ good = 1, amount = 5.0 }]
+"#,
+                "labor",
+            ),
+        ] {
+            match Process::load_from_toml(text, &HashMap::new()) {
+                Err(super::ProcessLoadError::Invalid(msg)) => assert!(msg.contains(word), "{msg}"),
+                other => panic!("expected an invalid process, got {other:?}"),
+            }
+        }
     }
 }
 
