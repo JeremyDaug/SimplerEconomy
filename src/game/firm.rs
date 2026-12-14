@@ -418,6 +418,10 @@ pub struct Firm {
     /// index. [`Self::plan_batches`] keeps it, and starts it over when a
     /// line is dropped, since a later line's index then changes.
     pub batch_tally: HashMap<usize, f64>,
+    /// Runs each daily line, by line index, fell short of its order today and
+    /// carries into tomorrow's order, see [`Self::plan_batches`]. A line with
+    /// no entry carries nothing. At most `firm.daily_catch_up_runs`.
+    pub catch_up: HashMap<usize, f64>,
 }
 
 /// What one production line made and bought on a day.
@@ -685,6 +689,7 @@ impl Firm {
             lines_dropped_loss: 0,
             batch_runs: HashMap::new(),
             batch_tally: HashMap::new(),
+            catch_up: HashMap::new(),
         }
     }
 
@@ -2524,6 +2529,7 @@ impl Firm {
         // Later lines move down an index, and the orders and tallies go by index.
         self.batch_runs.clear();
         self.batch_tally.clear();
+        self.catch_up.clear();
         self.yields = std::mem::take(&mut self.yields)
             .into_iter()
             .filter(|&(line, _)| line != at)
@@ -3568,9 +3574,26 @@ impl Firm {
     /// 4. Otherwise the order is 0 and the line idles today.
     ///
     /// A line at 1 or more, with no target, or with batching off has no
-    /// order, and its tally is cleared. So does a line that needs an input
-    /// that rots in a day, such as labor: it cannot be stocked for a batch,
-    /// so the line runs its fractional target every day on what it can get.
+    /// order, and its tally is cleared.
+    ///
+    /// A line that needs an input that rots in a day, such as labor, cannot
+    /// be stocked for a batch, so a daily line, one with a target above 0 and
+    /// under 1 that is not a line of capital alone, runs its fractional
+    /// target every day on what it can get. Two rules keep that steady:
+    ///
+    /// 1. The same stock cover test as step 3 holds it. When the firm's stock
+    ///    of the first output is over `span` days of its sales, and the output
+    ///    is not short, the day's order is 0 and the line idles, with nothing
+    ///    carried.
+    /// 2. Otherwise a part of today's order it did not finish, the iterations
+    ///    `attempted` less `completed`, carries into tomorrow's order in
+    ///    [`Self::catch_up`], at most `firm.daily_catch_up_runs`. Tomorrow's
+    ///    order is the target plus that carry. A run missed on a day the
+    ///    input could not be bought is made up when it can, as a batch tally
+    ///    carries a rate, and a line that finished its order carries nothing.
+    ///
+    /// A daily line with nothing carried and cover has no entry in
+    /// [`Self::batch_runs`] and runs its target.
     /// Writes [`Self::batch_runs`].
     fn write_auction_intent(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let Some(market) = market else { self.auction_intent.clear(); return; };
@@ -3613,28 +3636,21 @@ impl Firm {
         for at in 0..self.production_line.len() {
             let rate = self.production_line[at].target.unwrap_or(0.0);
             let process = factuals.get_process(self.production_line[at].process);
-            let batching = process.is_some_and(|process| {
-                self.capital_runs(process).is_none() && !needs_daily_input(process, factuals)
-            }) && config.batch_days > 0.0
-                && rate > 1e-9
-                && rate < 1.0 - 1e-9;
+            let fractional = rate > 1e-9 && rate < 1.0 - 1e-9;
+            let stockless = process.is_some_and(|process| self.capital_runs(process).is_none());
+            let daily = stockless && fractional && process.is_some_and(|process| needs_daily_input(process, factuals));
+            if let (true, Some(process)) = (daily, process) {
+                self.batch_tally.remove(&at);
+                self.plan_daily(at, rate, process, factuals, market);
+                continue;
+            }
+            self.catch_up.remove(&at);
+            let batching = stockless && config.batch_days > 0.0 && fractional;
             let Some(process) = process.filter(|_| batching) else {
                 self.batch_tally.remove(&at);
                 continue;
             };
-            let output = process.outputs.first().map(|output| output.good);
-            let rot = output.and_then(|good| factuals.get_good(good)).map_or(0.0, |good| good.decay_rate);
-            let span = buffer_days(rot, config.stock_keep_share, config.batch_days).max(1.0);
-            let row = output.and_then(|good| self.property.get(&good));
-            let stock = row.map_or(0.0, |row| row.quantity);
-            let short = output
-                .and_then(|good| market.and_then(|market| market.goods.get(&good)))
-                .is_some_and(|row| row.short_days > 0);
-            let cover_ok = short
-                || match row.and_then(|row| row.sold_avg) {
-                    Some(sold) => stock <= sold * span + 1e-9,
-                    None => true,
-                };
+            let (span, cover_ok) = self.output_cover(process, factuals, market);
             let tally = (self.batch_tally.get(&at).copied().unwrap_or(0.0) + rate).min(2.0);
             let batch = (rate * span).min(1.0);
             let runs = if tally + 1e-9 >= batch && cover_ok {
@@ -3644,6 +3660,63 @@ impl Firm {
             };
             self.batch_tally.insert(at, tally - runs);
             self.batch_runs.insert(at, runs);
+        }
+    }
+
+    /// # Output Cover
+    ///
+    /// Whether the firm's stock of `process`'s first output leaves room to
+    /// run it, and the span of days that stock is judged over.
+    ///
+    /// The span is [`buffer_days`] of the output's rot at
+    /// `firm.stock_keep_share`, at most `firm.batch_days` and at least 1.
+    /// The stock covers when it is no more than `span` days of
+    /// [`FirmPRow::sold_avg`]; a firm with no sales record has no cover to
+    /// judge. An output that is short on `market` always has room. Returns the
+    /// span and whether there is room.
+    fn output_cover(&self, process: &Process, factuals: &Factuals, market: Option<&Market>) -> (f64, bool) {
+        let config = &factuals.config.firm;
+        let output = process.outputs.first().map(|output| output.good);
+        let rot = output.and_then(|good| factuals.get_good(good)).map_or(0.0, |good| good.decay_rate);
+        let span = buffer_days(rot, config.stock_keep_share, config.batch_days).max(1.0);
+        let row = output.and_then(|good| self.property.get(&good));
+        let stock = row.map_or(0.0, |row| row.quantity);
+        let short = output
+            .and_then(|good| market.and_then(|market| market.goods.get(&good)))
+            .is_some_and(|row| row.short_days > 0);
+        let room = short
+            || match row.and_then(|row| row.sold_avg) {
+                Some(sold) => stock <= sold * span + 1e-9,
+                None => true,
+            };
+        (span, room)
+    }
+
+    /// # Plan Daily
+    ///
+    /// Writes tomorrow's order for line `at`, a daily line planned at `rate`
+    /// runs a day, see [`Self::plan_batches`].
+    ///
+    /// With no room by [`Self::output_cover`] the order is 0 and nothing is
+    /// carried. Otherwise the carry is the line's `attempted` less its
+    /// `completed` today, held to `firm.daily_catch_up_runs`, and an order
+    /// of `rate` plus the carry goes in [`Self::batch_runs`]. With no carry the
+    /// line has no order and runs its target.
+    fn plan_daily(&mut self, at: usize, rate: f64, process: &Process, factuals: &Factuals, market: Option<&Market>) {
+        let (_, room) = self.output_cover(process, factuals, market);
+        if !room {
+            self.catch_up.remove(&at);
+            self.batch_runs.insert(at, 0.0);
+            return;
+        }
+        let line = &self.production_line[at];
+        let missed = (line.attempted - line.completed).max(0.0);
+        let carry = missed.min(factuals.config.firm.daily_catch_up_runs.max(0.0));
+        if carry > 1e-9 {
+            self.catch_up.insert(at, carry);
+            self.batch_runs.insert(at, rate + carry);
+        } else {
+            self.catch_up.remove(&at);
         }
     }
 
@@ -5481,6 +5554,93 @@ mod plan_should {
         assert!(!crate::game::firm::needs_daily_input(&factuals.processes[&1], &factuals));
         firm.plan_batches(&factuals, None);
         assert!(firm.batch_runs.contains_key(&0));
+    }
+
+    /// Makes the workshop's input rot in a day, as labor does.
+    fn rot_input(factuals: &mut Factuals) {
+        let labor = Good {
+            id: INPUT,
+            name: "labor".into(),
+            class: None,
+            decay_rate: 1.0,
+            wear_rate: 0.0,
+            decay_result: std::collections::HashMap::new(),
+            mass: 0.0,
+            volume: 0.0,
+            tags: std::collections::HashSet::new(),
+            categories: vec![],
+        };
+        factuals.goods.insert(INPUT, labor);
+    }
+
+    #[test]
+    fn carry_what_a_daily_line_missed_into_tomorrow_s_order() {
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.25));
+        rot_input(&mut factuals);
+        // Ordered a quarter run and finished none: tomorrow's order is the
+        // quarter plus the quarter missed.
+        ran(&mut firm, 0.25, 0.0, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        near(firm.catch_up[&0], 0.25);
+        near(firm.run_target(0).unwrap(), 0.5);
+        assert!(!firm.is_resting(0));
+        // It finished only part of that order: the part left carries.
+        ran(&mut firm, 0.5, 0.3, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        near(firm.catch_up[&0], 0.2);
+        near(firm.run_target(0).unwrap(), 0.45);
+        // A line that finished its order carries nothing and has no order.
+        ran(&mut firm, 0.45, 0.45, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        assert!(firm.catch_up.is_empty());
+        assert!(firm.batch_runs.get(&0).is_none());
+        near(firm.run_target(0).unwrap(), 0.25);
+    }
+
+    #[test]
+    fn hold_the_carry_of_a_daily_line_to_the_catch_up_runs() {
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.25));
+        rot_input(&mut factuals);
+        ran(&mut firm, 3.0, 0.0, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        near(firm.catch_up[&0], 1.0);
+        near(firm.run_target(0).unwrap(), 1.25);
+        // 0 turns the carry off.
+        factuals.config.firm.daily_catch_up_runs = 0.0;
+        firm.plan_batches(&factuals, None);
+        assert!(firm.catch_up.is_empty());
+        near(firm.run_target(0).unwrap(), 0.25);
+    }
+
+    #[test]
+    fn idle_a_daily_line_whose_stock_covers_sales_and_carry_nothing() {
+        // Ten loaves against sales of one a day is over the four-day span, so
+        // the day's order is 0 and the missed run is not made up.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.25));
+        rot_input(&mut factuals);
+        let mut row = FirmPRow::new().with_quantity(10.0);
+        row.sold_avg = Some(1.0);
+        firm.property.insert(OUTPUT, row);
+        ran(&mut firm, 0.25, 0.0, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        assert!(firm.is_resting(0));
+        near(firm.run_target(0).unwrap(), 0.0);
+        assert!(firm.catch_up.is_empty());
+        // Once the stock falls under the cover, the line runs again.
+        firm.property.get_mut(&OUTPUT).unwrap().quantity = 3.0;
+        ran(&mut firm, 0.0, 0.0, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, None);
+        assert!(!firm.is_resting(0));
+        near(firm.run_target(0).unwrap(), 0.25);
+        // A short output runs past the cover, and carries.
+        firm.property.get_mut(&OUTPUT).unwrap().quantity = 10.0;
+        let mut market = Market::new(1);
+        let mut short = MarketGood::new();
+        short.short_days = 1;
+        market.goods.insert(OUTPUT, short);
+        ran(&mut firm, 0.25, 0.1, 0.0, 0.0, 0.0);
+        firm.plan_batches(&factuals, Some(&market));
+        near(firm.run_target(0).unwrap(), 0.4);
     }
 
     #[test]

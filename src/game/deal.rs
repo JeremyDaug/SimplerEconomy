@@ -55,6 +55,11 @@ pub struct DealBook {
     /// and a firm steps the line that makes the good down one run once it
     /// reaches `deal.margin_window_days`.
     pub under_cost_days: HashMap<usize, u32>,
+    /// Days in a row this seller's posted offer of each good sold nothing, by
+    /// good. The market's deal settling writes it: a day with an offer and no
+    /// sale adds one, a sale clears it, and a day with no offer of the good
+    /// clears it too. At `deal.zero_sale_days` the ask is cut as a fire sale.
+    pub unsold_days: HashMap<usize, u32>,
 }
 
 /// One market good's deal record for the day.

@@ -4000,8 +4000,9 @@ mod labor_market_should {
         assert_eq!(runs, 0.0);
         assert_eq!(hired, 0.0);
         // Labor rots in a day, so the bakery does not batch its runs: it
-        // asks for workers every day, even while it holds unsold loaves.
-        assert_eq!(sought, 100, "labor sought on {sought} days");
+        // asks for workers on the days its stock of unsold loaves is not
+        // over its cover of sales, see Firm::plan_batches.
+        assert!(sought > 0 && sought < 100, "labor sought on {sought} days");
     }
 
     #[test]

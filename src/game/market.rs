@@ -901,13 +901,18 @@ impl Market {
     /// [`crate::game::deal::fail_step`] of the smallest gap a buyer's bid
     /// was under it, times [`crate::game::deal::ask_taper`] of its
     /// break-even. A fire sale, a firm that could not fund a run today, and a
-    /// seller with no break-even take the whole cut. Over the balance, on a
+    /// seller with no break-even take the whole cut, and so does a seller
+    /// whose offer of the good has sold nothing for `deal.zero_sale_days` days
+    /// in a row, see [`crate::game::deal::DealBook::unsold_days`], through the
+    /// first day it sells again. Over the balance, on a
     /// day it sold and was not turned down, the ask rises by
     /// [`crate::game::deal::fill_pull`] to test how much more buyers pay,
     /// with no stop at its aim or the market price. A sell-out rises at
     /// least `deal.step`. The producer term raises an ask under
     /// break-even that sold some by the pressure step toward its aim, see
-    /// [`crate::game::deal::pressure_step`], but never a fire sale.
+    /// [`crate::game::deal::pressure_step`], but never a fire sale, and not
+    /// while the recent fill is under `deal.fill_balance`: a seller that is
+    /// still mostly unsold does not raise its ask after a single sale.
     ///
     /// A buyer's fill is the share of the units its takes in `day` sought
     /// that it bought, folded the same way. A buyer whose take failed, when
@@ -985,6 +990,21 @@ impl Market {
             // sold nothing is unsold.
             let sold = amount - remaining > 1e-9;
             let sold_out = deal::sold_out(amount, remaining, step);
+            // Days in a row the offer sold nothing, counting today when it sold
+            // none. At `deal.zero_sale_days` the ask is cut as in a fire sale,
+            // and the first day it sells again is still cut that way. A sale
+            // then ends the run.
+            let before = book.unsold_days.get(&good).copied().unwrap_or(0);
+            let streak = if sold {
+                book.unsold_days.remove(&good);
+                before
+            } else {
+                let days = book.unsold_days.entry(good).or_insert(0);
+                *days = days.saturating_add(1);
+                *days
+            };
+            let stuck = config.zero_sale_days > 0 && streak >= config.zero_sale_days;
+            let fire_sale = producer.fire_sale || stuck;
             let break_even = break_even(producer, good, book, self, factuals);
             // A recent sale price under break-even counts a day toward the
             // firm's line cut, see [§Firm::margin_cut§].
@@ -1015,7 +1035,7 @@ impl Market {
                 let gap = day.seller_gaps.get(&(seller, good)).copied();
                 let cap = if gap.is_some() { deal::fail_step(gap, config) } else { config.step_max };
                 let taper = match break_even {
-                    Some(cost) if !producer.fire_sale => deal::ask_taper(*abs, cost, config.taper_span, config.taper_floor),
+                    Some(cost) if !fire_sale => deal::ask_taper(*abs, cost, config.taper_span, config.taper_floor),
                     _ => 1.0,
                 };
                 -push.min(cap) * taper
@@ -1028,7 +1048,7 @@ impl Market {
             // The producer term: an ask under break-even that sold some climbs
             // toward the aim. A fire sale does not climb.
             let bounce = match (aim, break_even) {
-                (Some(aim), Some(cost)) if sold && *abs < cost && !producer.fire_sale => {
+                (Some(aim), Some(cost)) if sold && *abs < cost && !fire_sale && fill + 1e-12 >= config.fill_balance => {
                     deal::pressure_step(*abs, aim, config.producer_pull, config)
                 }
                 _ => 0.0,
@@ -1037,6 +1057,16 @@ impl Market {
             if total != 0.0 {
                 *abs = step_abs(*abs, total > 0.0, total.abs());
             }
+        }
+        // A day with no offer of a good ends its zero-sale run.
+        let offered_today: HashSet<(Actor, usize)> = posted.iter().filter(|(_, amount)| **amount > 0.0).map(|(&key, _)| key).collect();
+        for pop in pops.iter_mut() {
+            let id = Actor::Pop(pop.id);
+            pop.deal.unsold_days.retain(|good, _| offered_today.contains(&(id, *good)));
+        }
+        for firm in firms.iter_mut() {
+            let id = Actor::Firm(firm.id);
+            firm.deal.unsold_days.retain(|good, _| offered_today.contains(&(id, *good)));
         }
         for (&(buyer, good), outcome) in &day.outcomes {
             let producer = producers.entry(buyer).or_insert_with(|| producer_of(pops, firms, &pop_at, &firm_at, buyer, self, factuals));

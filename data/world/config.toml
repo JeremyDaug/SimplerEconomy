@@ -95,6 +95,9 @@
 # found_target = 1.0
 # stock_buffer_days = 4.0
 # batch_days = 4.0
+# Runs a line that needs an input rotting in a day (labor) carries into the next
+# day's order for what it did not finish. 0 is off.
+# daily_catch_up_runs = 1.0
 # unsold_stock_days = 1.0
 # wage_reserve_days = 1.0
 # growth_window_days = 7.0
@@ -131,6 +134,9 @@ enabled = true
 # wealth_bonus_rate = 0.01
 # wealth_bonus_max = 0.25
 # random_tries = 2
+# Days in a row a seller's offer of a good sells nothing before its ask takes
+# whole cuts and stops bouncing back up. 0 is off.
+# zero_sale_days = 5
 # pick_price_slope = 1.0
 # pick_price_floor = 0.05
 # step = 0.01

@@ -3415,12 +3415,13 @@ mod producer_quotes_should {
         let config = Factuals::new().config.deal;
         let aim = 0.775 * (1.0 + config.quote_margin);
         let mut firm = bakery_firm();
-        // Sold two of five at 0.7, turned down once: the short fill's
-        // tapered cut and the climb toward the aim sum, and the climb wins.
+        // Sold two of five at 0.7, turned down once: the fill of 0.4 is under
+        // the balance, so there is no climb toward the aim after a single
+        // sale, only the short fill's tapered cut.
         let up = deal::pressure_step(0.7, aim, config.producer_pull, &config);
         let cut = deal::fill_push(0.4, config.fill_balance, config.step_max) * deal::ask_taper(0.7, 0.775, 0.25, 0.2);
         assert!(up > cut);
-        near(settle_ask(&mut firm, 0.7, 3.0, true), 0.7 * (1.0 + up - cut));
+        near(settle_ask(&mut firm, 0.7, 3.0, true), 0.7 * (1.0 - cut));
         // Sold out at 0.5: the full fill's pull and the pressure sum past the
         // most, so it rises the most.
         near(settle_ask(&mut firm, 0.5, 0.0, false), 0.5 * (1.0 + config.step_max));
@@ -3432,6 +3433,64 @@ mod producer_quotes_should {
         // under the balance eases it down, tapered near break-even.
         let cut = deal::fill_push(0.4, config.fill_balance, config.step_max) * deal::ask_taper(0.8, 0.775, 0.25, 0.2);
         near(settle_ask(&mut firm, 0.8, 3.0, false), 0.8 * (1.0 - cut));
+    }
+
+    #[test]
+    fn cut_an_ask_whole_after_a_run_of_days_with_no_sale() {
+        // Break-even is 0.775. An unsold ask at 0.5 takes the floor share of
+        // the cut for four days, and the whole cut on the fifth. A sale ends
+        // the run.
+        let config = Factuals::new().config.deal;
+        assert_eq!(config.zero_sale_days, 5);
+        let mut firm = bakery_firm();
+        for _ in 0..4 {
+            near(settle_ask(&mut firm, 0.5, 5.0, false), 0.5 * (1.0 - config.step_max * 0.2));
+        }
+        assert_eq!(firm.deal.unsold_days[&BREAD], 4);
+        near(settle_ask(&mut firm, 0.5, 5.0, false), 0.5 * (1.0 - config.step_max));
+        assert_eq!(firm.deal.unsold_days[&BREAD], 5);
+        // It keeps taking the whole cut while the run lasts.
+        near(settle_ask(&mut firm, 0.5, 5.0, false), 0.5 * (1.0 - config.step_max));
+        // The day it sells again is still cut whole, for its short fill, and
+        // the sale clears the run, so the next unsold day is back at the floor.
+        let cut = deal::fill_push(0.4, config.fill_balance, config.step_max);
+        near(settle_ask(&mut firm, 0.5, 3.0, false), 0.5 * (1.0 - cut));
+        assert!(!firm.deal.unsold_days.contains_key(&BREAD));
+        near(settle_ask(&mut firm, 0.5, 5.0, false), 0.5 * (1.0 - config.step_max * 0.2));
+    }
+
+    #[test]
+    fn not_bounce_a_stuck_ask_after_a_single_sale() {
+        // A seller that has sold nothing for the streak and then sells one
+        // loaf of five gets the whole cut for its short fill, with no climb.
+        let config = Factuals::new().config.deal;
+        let mut firm = bakery_firm();
+        firm.deal.unsold_days.insert(BREAD, config.zero_sale_days);
+        let cut = deal::fill_push(0.2, config.fill_balance, config.step_max);
+        near(settle_ask(&mut firm, 0.5, 4.0, false), 0.5 * (1.0 - cut));
+    }
+
+    #[test]
+    fn end_a_zero_sale_run_on_a_day_with_no_offer_and_honor_a_zero_setting() {
+        let (factuals, mut market) = bakery(0.0);
+        let mut firm = bakery_firm();
+        firm.deal.unsold_days.insert(BREAD, 4);
+        // No offer of bread today: the run clears.
+        market.settle_deals(&factuals, &mut [], std::slice::from_mut(&mut firm), &HashMap::new(), &[], &DealDay::default());
+        assert!(firm.deal.unsold_days.is_empty());
+        // 0 turns the rule off: a long run still takes the taper floor.
+        let mut off = factuals.clone();
+        off.config.deal.zero_sale_days = 0;
+        let step = off.config.deal.step_max;
+        let mut firm = bakery_firm();
+        firm.deal.unsold_days.insert(BREAD, 50);
+        firm.deal.ask_fill.remove(&BREAD);
+        firm.deal.ask_abs.insert(BREAD, 0.5);
+        market.deal_asks.insert((Actor::Firm(1), BREAD), 0.5);
+        let posted = HashMap::from([((Actor::Firm(1), BREAD), 5.0)]);
+        let offers = vec![SellOffer { seller: Actor::Firm(1), good: BREAD, amount: 5.0 }];
+        market.settle_deals(&off, &mut [], std::slice::from_mut(&mut firm), &posted, &offers, &DealDay::default());
+        near(firm.deal.ask_abs[&BREAD], 0.5 * (1.0 - step * 0.2));
     }
 
     #[test]

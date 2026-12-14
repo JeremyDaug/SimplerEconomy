@@ -377,6 +377,11 @@ pub const FIRM_FOUND_TARGET: f64 = 1.0;
 /// The hold is also limited by how long the good keeps, see
 /// [`crate::game::firm::buffer_days`].
 pub const FIRM_STOCK_BUFFER_DAYS: f64 = 4.0;
+/// Default for `firm.daily_catch_up_runs`: the most runs a daily line carries
+/// into tomorrow's order for what it fell short of today. One run is the
+/// most the line can have missed in a day at a target under 1, so the order
+/// never grows past its target plus one run.
+pub const FIRM_DAILY_CATCH_UP_RUNS: f64 = 1.0;
 /// Default for `firm.batch_days`: the longest a batch of a line planned
 /// under one run a day is meant to cover.
 pub const FIRM_BATCH_DAYS: f64 = 4.0;
@@ -1413,6 +1418,13 @@ pub const DEAL_PICK_PRICE_SLOPE: f64 = 1.0;
 /// draw weight.
 pub const DEAL_PICK_PRICE_FLOOR: f64 = 0.05;
 
+/// Default for `deal.zero_sale_days`: days in a row a seller's offer of a good
+/// sells nothing before its ask takes whole cuts. 5 is a firm's
+/// `STARVE_DAYS`, the days it may fail to fund a run before it counts as
+/// failing, so a seller that has sold nothing for a working week is treated as
+/// being in a fire sale. 0 turns the rule off.
+pub const DEAL_ZERO_SALE_DAYS: u32 = 5;
+
 /// Default for `deal.step`: the share of the market price a differential
 /// moves on one day's outcome.
 pub const DEAL_STEP: f64 = 0.01;
@@ -1676,6 +1688,13 @@ pub struct DealConfig {
     /// Most that raise grows by, as a share. Must be `>= 0`. 0 turns it off.
     /// The default is [`DEAL_RESERVE_BID_MAX`].
     pub reserve_bid_max: f64,
+    /// Days in a row a seller's posted offer of a good sells nothing before
+    /// its ask is treated as a fire sale: the day's cut is the whole cut, with
+    /// no `deal.taper_floor` share and no producer bounce. Any sale ends the
+    /// run. A day with no offer of the good neither adds to it nor ends it.
+    /// Applies to every seller, pops and firms alike. 0 turns the rule off.
+    /// The default is [`DEAL_ZERO_SALE_DAYS`].
+    pub zero_sale_days: u32,
     /// Most of its log distance a quote far from the market price moves
     /// back in a day, see [`crate::game::deal::market_pull`]. Must be from 0
     /// to 1. 0 turns the pull off. The default is
@@ -1698,6 +1717,7 @@ impl Default for DealConfig {
             wealth_bonus_rate: DEAL_WEALTH_BONUS_RATE,
             wealth_bonus_max: DEAL_WEALTH_BONUS_MAX,
             random_tries: DEAL_RANDOM_TRIES,
+            zero_sale_days: DEAL_ZERO_SALE_DAYS,
             pick_price_slope: DEAL_PICK_PRICE_SLOPE,
             pick_price_floor: DEAL_PICK_PRICE_FLOOR,
             step: DEAL_STEP,
@@ -1975,6 +1995,18 @@ pub struct FirmConfig {
     /// at `stock_keep_share` allows, and then makes a part of a run. The
     /// default is [`FIRM_BATCH_DAYS`].
     pub batch_days: f64,
+    /// Most runs a line planned under one run a day that needs an input
+    /// rotting in a day, such as labor, carries into the next day's order for
+    /// the part of today's order it did not finish. Must be `>= 0`; 0 turns
+    /// the carry off.
+    ///
+    /// Such a line cannot batch, see [`crate::game::firm::needs_daily_input`],
+    /// so a day it cannot buy its input leaves its run undone. The shortfall,
+    /// the iterations ordered less the iterations finished, adds to its
+    /// target tomorrow, up to this many runs, the way a batch tally carries
+    /// a rate. A day the line idles on its stock cover carries nothing. The
+    /// default is [`FIRM_DAILY_CATCH_UP_RUNS`].
+    pub daily_catch_up_runs: f64,
     /// Days a firm spreads the output stock it still holds over when it
     /// plans against its sales. Must be `>= 1`. At 1 the whole stock comes
     /// off today's runs.
@@ -2304,6 +2336,7 @@ impl Default for FirmConfig {
             found_target: FIRM_FOUND_TARGET,
             stock_buffer_days: FIRM_STOCK_BUFFER_DAYS,
             batch_days: FIRM_BATCH_DAYS,
+            daily_catch_up_runs: FIRM_DAILY_CATCH_UP_RUNS,
             unsold_stock_days: FIRM_UNSOLD_STOCK_DAYS,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             growth_window_days: FIRM_GROWTH_WINDOW_DAYS,
@@ -2404,6 +2437,7 @@ impl FirmConfig {
         at_least(problems, "firm.found_target", self.found_target, 0.0);
         at_least(problems, "firm.stock_buffer_days", self.stock_buffer_days, 0.0);
         at_least(problems, "firm.batch_days", self.batch_days, 0.0);
+        at_least(problems, "firm.daily_catch_up_runs", self.daily_catch_up_runs, 0.0);
         at_least(problems, "firm.unsold_stock_days", self.unsold_stock_days, 1.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.growth_window_days", self.growth_window_days, 1.0);
@@ -3062,6 +3096,26 @@ mod config_should {
         let mut cfg = GameConfig::default();
         cfg.firm.reserve_floor_days = -1.0;
         assert!(cfg.validate().unwrap_err().to_string().contains("firm.reserve_floor_days"));
+    }
+
+    #[test]
+    fn load_and_check_the_zero_sale_and_catch_up_keys() {
+        let cfg = GameConfig::default();
+        assert_eq!(cfg.deal.zero_sale_days, DEAL_ZERO_SALE_DAYS);
+        assert_eq!(cfg.firm.daily_catch_up_runs, FIRM_DAILY_CATCH_UP_RUNS);
+        let cfg = GameConfig::load_from_toml(
+            "[deal]\nzero_sale_days = 3\n[firm]\ndaily_catch_up_runs = 0.5\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.deal.zero_sale_days, 3);
+        assert_eq!(cfg.firm.daily_catch_up_runs, 0.5);
+        let mut cfg = GameConfig::default();
+        cfg.firm.daily_catch_up_runs = -1.0;
+        assert!(cfg.validate().unwrap_err().to_string().contains("firm.daily_catch_up_runs"));
+        let mut cfg = GameConfig::default();
+        cfg.firm.daily_catch_up_runs = 0.0;
+        cfg.deal.zero_sale_days = 0;
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]
