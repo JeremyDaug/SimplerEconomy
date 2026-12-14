@@ -60,6 +60,16 @@ pub struct DealBook {
     /// sale adds one, a sale clears it, and a day with no offer of the good
     /// clears it too. At `deal.zero_sale_days` the ask is cut as a fire sale.
     pub unsold_days: HashMap<usize, u32>,
+    /// The least this pop asks for each labor good it makes, by good:
+    /// `deal.labor_ask_floor` of its break-even, its time at its time price.
+    /// The market's deal settling writes it for a pop's posted labor, and the
+    /// ask is held to it through every cut and through the market pull, and
+    /// when the next day's ask is posted.
+    pub ask_floor: HashMap<usize, f64>,
+    /// This buyer's soft ceiling on its bid for each input, by good, as of the
+    /// last deal settling, with its reserve lift. A firm takes its owner's
+    /// labor only at a market price at or under it.
+    pub ceiling: HashMap<usize, f64>,
 }
 
 /// One market good's deal record for the day.

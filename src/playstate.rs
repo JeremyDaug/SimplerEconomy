@@ -509,7 +509,7 @@ impl PlayState {
     /// Every listed pop's [`Pop::owner_labor`] is cleared. For each live firm
     /// that is listed on the market, the owner is the pop holding its
     /// largest share (the same pop the firm's owner-labor take and
-    /// [`Market::hold_owner_labor`] use). Each required non-time input of the
+    /// take uses). Each required non-time input of the
     /// firm's lines that a labor process makes names that labor. The process
     /// is the lowest id one whose first output is the good, the one
     /// [`give_owner_labor`] gives the owner. A labor goes on the owner once per
@@ -604,13 +604,25 @@ impl PlayState {
     /// Writes [`crate::game::market::MarketGood::makers`] for each good on
     /// the market: the live listed firms with a line whose process's first
     /// output is that good. A good no live firm makes counts 0. A firm with
-    /// two lines making the same good counts once.
+    /// two lines making the same good counts once. It also writes
+    /// [`crate::game::market::MarketGood::chronic_firms`], the live listed
+    /// firms chronically short of each good, see [`Firm::chronic`], and
+    /// [`crate::game::market::MarketGood::firm_gap`], the units a day they
+    /// sought of it and did not get, summed, see [`Firm::input_gap_units`].
     fn count_makers(&mut self) {
         let mut counts: HashMap<usize, u32> = HashMap::new();
+        let mut chronic: HashMap<usize, u32> = HashMap::new();
+        let mut gaps: HashMap<usize, f64> = HashMap::new();
         for id in &self.market.firms {
             let Some(firm) = self.actors.firms.get(id).filter(|firm| !firm.is_dead()) else {
                 continue;
             };
+            for good in firm.chronic_inputs() {
+                *chronic.entry(good).or_insert(0) += 1;
+            }
+            for &good in firm.input_gap.keys() {
+                *gaps.entry(good).or_insert(0.0) += firm.input_gap_units(good);
+            }
             let goods: HashSet<usize> = firm
                 .production_line
                 .iter()
@@ -623,6 +635,8 @@ impl PlayState {
         }
         for (good, row) in self.market.goods.iter_mut() {
             row.makers = counts.get(good).copied().unwrap_or(0);
+            row.chronic_firms = chronic.get(good).copied().unwrap_or(0);
+            row.firm_gap = gaps.get(good).copied().unwrap_or(0.0);
         }
     }
 
@@ -710,70 +724,6 @@ impl PlayState {
             self.market.craft_drops.push(CraftDrop { turn: self.turn, pop: id, craft, labor, cause });
         }
     }
-
-    /// # Found Firm
-    ///
-    /// Lets the richest pop with spare coin found a firm for a good that
-    /// has stayed short.
-    ///
-    /// Nothing happens when the market has no principal currency. The good
-    /// is the first output of a [`ProcessTag::Industrial`] process, and its
-    /// market row has been short some days in a row. A good no living firm
-    /// on the market supplies, see [`Self::supplied_goods`], needs
-    /// `firm.found_short_days` days: a firm whose lines put out the good
-    /// but that made and sold none of it for that many days does not count.
-    /// A good a living firm supplies needs `firm.found_served_short_days`
-    /// days, at least one firm supplying it made a profit today
-    /// ([`Firm::made_a_profit`]), and no firm was founded for it in that
-    /// many days before today. A window of 0 turns that kind off. The
-    /// longer window founds for a served good at a lower rate. The process
-    /// is the lowest such id. Each candidate is scored by
-    /// [`blend_scores`] on its daily margin and spend at
-    /// `firm.found_target` runs, with `firm.found_roc_weight` on the return
-    /// on cost; one with no margin is dropped. The score is raised by its
-    /// salability and its short days, and those within three quarters of
-    /// the best score are drawn from by score.
-    ///
-    /// The founder is a listed pop with no share in a living firm, whose
-    /// principal holding less `pop.starting_coin_days` of
-    /// [`Pop::day_savings`] is at least `found_capital`, and that has not
-    /// founded a firm in the last `firm.found_cooldown_days` days. A pop
-    /// with no firm share needs at least `pop.split_min_households`
-    /// households and one left after [`split_households`] takes its share.
-    /// An owner whose firms have all died needs one household
-    /// and refounds: it owns the new firm itself. The most of that spare
-    /// coin wins, and a lower id breaks a tie. The firm founded is for the first good
-    /// in that order that is viable for a founder, and the founder is the
-    /// first of them, richest first, that has a viable good: a founder that
-    /// has none is passed over for the next, since its owner wage may be what
-    /// makes every good fail. A good is viable for a founder when
-    /// [`founding_cost`] for `firm.found_viable_days` days is what the firm
-    /// starts with, and its [`founding_margin`] is above
-    /// `firm.found_min_margin`. A good that is not viable is passed over.
-    /// The founder pays that running cost into the
-    /// new firm as its starting capital, held out of its excess dividend
-    /// and released evenly over `firm.found_hold_days` days. A founder with no
-    /// firm share then splits the smaller of `firm.found_share` of its
-    /// households and `firm.found_owner_households` off, as
-    /// [`split_households`] counts them, with [`Pop::split_off`], which
-    /// takes their share of its coin,
-    /// and the new pop owns the whole firm. A refounding owner keeps its
-    /// households and owns the whole firm, and its owner wage in the checks
-    /// covers all of them. The firm
-    /// runs the process with a target of `firm.found_target`. Both join
-    /// the market and the actors with the next free ids, and the founding
-    /// is pushed onto [`Market::foundings`]. A firm id with shares still on
-    /// issue is not free. Coin only moves between listed
-    /// actors, so the ledger books nothing. At most one firm is founded a
-    /// day. A pop that holds a live firm founds no second one this way, and
-    /// an owner whose firms have died may found until
-    /// [`Self::merge_idle_owners`] lets it go.
-    ///
-    /// Capable founders are collected first: non-owners (or idle owners) who can
-    /// fund at least one scored good, and, when `firm.owner_split_found` is on,
-    /// owners who can split in half and fund one. The draw is weighted by spare
-    /// coin (or half spare for a split). The chosen pop then draws its good from
-    /// its viable set. An owner that splits pays the cost from the new half.
 
     /// # Migrate
     ///
@@ -913,11 +863,80 @@ impl PlayState {
             self.market.firms.remove(&id);
         }
     }
+    /// # Found Firm
+    ///
+    /// Lets pops with spare coin found firms for goods buyers lack.
+    ///
+    /// Nothing happens when the market has no principal currency or
+    /// `firm.found_chance` is 0. The day's first founding is tried at
+    /// `firm.found_chance` and each later one at `firm.found_repeat_factor`
+    /// of the one before, times `firm.found_good_repeat_factor` for each firm
+    /// already founded for the same good that day. The day stops at the first
+    /// roll that fails or when no founder has a viable candidate, see
+    /// [`Self::found_once`]. A generator seeded by the turn draws every roll.
     fn found_firm(&mut self) {
+        let config = &self.factuals.config.firm;
+        let (chance, repeat) = (config.found_chance.clamp(0.0, 1.0), config.found_repeat_factor.clamp(0.0, 1.0));
+        if chance <= 0.0 || self.market.principal().is_none() {
+            return;
+        }
+        let mut rng = StdRng::seed_from_u64(self.turn ^ 0xF0F0);
+        let mut today: HashMap<usize, u32> = HashMap::new();
+        // Each founder founds once and pays its coin in, so the pops bound
+        // the day's foundings.
+        let most = self.market.pops.len() + 1;
+        for attempt in 0..most {
+            let base = chance * repeat.powi(attempt.min(i32::MAX as usize) as i32);
+            if base <= 0.0 || !self.found_once(&mut rng, base, &mut today) {
+                break;
+            }
+        }
+    }
+
+    /// # Found Once
+    ///
+    /// Tries one founding at chance `base`, see [`Self::found_firm`].
+    ///
+    /// The candidates are the [`ProcessTag::Industrial`] processes whose
+    /// first output is not flooded (offered past twice what was sought and
+    /// past 1), whose spent inputs can be had, see [`inputs_reachable`], and
+    /// whose good no firm was founded for on an earlier day within
+    /// `firm.found_good_cooldown_days` over the good's pressure factor, see
+    /// [`crate::game::market::pressure_factor`]. Each is scored by
+    /// [`crate::game::market::selection_scores`] on its terms at
+    /// `firm.found_target` runs, see [`select_terms`], with labor costed at
+    /// least at the pops' time price, see [`Self::labor_floors`]; a candidate
+    /// with no profit is dropped and the rest weigh their score squared.
+    ///
+    /// The founder is a listed pop that has not founded a firm in the last
+    /// `firm.found_cooldown_days` days. A pop with no firm share needs at
+    /// least `pop.split_min_households` households and one left after
+    /// [`split_households`] takes its share, and an owner whose firms have
+    /// all died needs one household and refounds: it owns the new firm
+    /// itself. A candidate is viable for a founder when [`founding_cost`] for
+    /// `firm.found_viable_days` days with its owner wage fits its spare coin,
+    /// its principal holding less `pop.starting_coin_days` of
+    /// [`Pop::day_savings`], and the candidate's margin with that wage is
+    /// above `firm.found_min_margin`. With `firm.owner_split_found` on, an
+    /// owner with two households or more that can fund one from half its coin
+    /// may split in half to found. A founder is drawn by spare coin and its
+    /// good by weight. The roll then passes at `base` times
+    /// `firm.found_good_repeat_factor` for each firm founded for that good
+    /// today, or the day stops.
+    ///
+    /// The founder pays the running cost into the new firm as its starting
+    /// capital, held out of its excess dividend and released evenly over
+    /// `firm.found_hold_days` days. A founder with no firm share then splits
+    /// the smaller of `firm.found_share` of its households and
+    /// `firm.found_owner_households` off with [`Pop::split_off`], and the new
+    /// pop owns the whole firm. The owner is given the labor the firm's line
+    /// needs, see [`give_owner_labor`]. The firm runs the process at
+    /// `firm.found_target`, both join the market with the next free ids, and
+    /// the founding is pushed onto [`Market::foundings`]. Coin only moves
+    /// between listed actors, so the ledger books nothing. Returns whether a
+    /// firm was founded.
+    fn found_once(&mut self, rng: &mut StdRng, base: f64, today: &mut HashMap<usize, u32>) -> bool {
         let config = &self.factuals.config;
-        let short_days = config.firm.found_short_days;
-        let served_days = config.firm.found_served_short_days;
-        let capital = config.firm.found_capital;
         let found_share = config.firm.found_share;
         let owner_households = config.firm.found_owner_households;
         let min_households = config.pop.split_min_households;
@@ -926,118 +945,54 @@ impl PlayState {
         let viable_days = config.firm.found_viable_days;
         let min_margin = config.firm.found_min_margin;
         let cooldown = config.firm.found_cooldown_days;
+        let good_cooldown = f64::from(config.firm.found_good_cooldown_days);
         let wage_days = config.firm.owner_wage_basic_days;
+        let good_repeat = config.firm.found_good_repeat_factor.clamp(0.0, 1.0);
         let Some(principal) = self.market.principal() else {
-            return;
+            return false;
         };
-        if short_days == 0 && served_days == 0 {
-            return;
-        }
-        let (served, profitable) = self.supplied_goods();
         let turn = self.turn;
-        let founded_lately = |good: usize| {
+        let floors = self.labor_floors();
+        let worked = self.worked_labor();
+        let founded_lately = |good: usize, factor: f64| {
+            let wait = (good_cooldown / factor.max(1.0)).ceil() as u64;
             self.market.foundings.iter().any(|row| {
-                row.good == good && turn.saturating_sub(row.turn) < u64::from(served_days)
+                row.good == good && row.turn < turn && turn - row.turn < wait
             })
         };
-        let ready = |good: usize, short: u32| {
-            if served.contains(&good) {
-                served_days > 0
-                    && short >= served_days
-                    && profitable.contains(&good)
-                    && !founded_lately(good)
-            } else {
-                short_days > 0 && short >= short_days
-            }
-        };
-        let maker = |good: usize| {
-            let mut ids: Vec<usize> = self
-                .factuals
-                .processes
-                .values()
-                .filter(|process| {
-                    process
-                        .process_tags
-                        .iter()
-                        .any(|tag| matches!(tag, ProcessTag::Industrial))
-                        && process.outputs.first().is_some_and(|output| output.good == good)
-                })
-                .map(|process| process.id)
-                .collect();
-            ids.sort_unstable();
-            ids.first().copied()
-        };
-        let mut goods: Vec<(bool, u32, usize, usize)> = self
-            .market
-            .goods
-            .iter()
-            .filter(|(good, row)| ready(**good, row.short_days))
-            .filter_map(|(&good, row)| {
-                maker(good).map(|process| (served.contains(&good), row.short_days, good, process))
-            })
-            .collect();
-        // A process with a clear margin is also a candidate, even if its
-        // output is not short. Cheap inputs raise the margin. A flooded
-        // output is skipped.
-        let mut seen: HashSet<usize> = goods.iter().map(|row| row.2).collect();
-        let target_runs = self.factuals.config.firm.found_target;
-        let min_margin = self.factuals.config.firm.found_min_margin;
-        for process in self.factuals.processes.values() {
+        let mut ids: Vec<usize> = self.factuals.processes.keys().copied().collect();
+        ids.sort_unstable();
+        let mut goods: Vec<(usize, usize, crate::game::market::SelectTerms)> = Vec::new();
+        for id in ids {
+            let process = &self.factuals.processes[&id];
             if !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial)) {
                 continue;
             }
             let Some(output) = process.outputs.first() else { continue };
-            if seen.contains(&output.good) || founded_lately(output.good) {
-                continue;
-            }
             let row = self.market.goods.get(&output.good);
-            // Shortage goods keep the short-day gate. Margin only opens a
-            // good that is not short.
-            let short = row.is_some_and(|row| row.short_days > 0);
             let flooded = row.is_some_and(|row| row.offered > row.sought * 2.0 && row.offered > 1.0);
-            if short || flooded || !has_offered_input(process, &self.market) {
+            if flooded || !inputs_reachable(process, &self.market, &worked) {
                 continue;
             }
-            let margin = founding_margin(process, target_runs, &self.market, &self.factuals, 0.0);
-            if margin > min_margin {
-                goods.push((false, 0, output.good, process.id));
-                seen.insert(output.good);
+            let terms = select_terms(process, target, &self.market, &self.factuals, 0.0, &HashMap::new(), &floors);
+            if founded_lately(output.good, terms.pressure) {
+                continue;
             }
+            goods.push((output.good, id, terms));
         }
-        if goods.is_empty() {
-            return;
-        }
-        // Score by a blend of return on cost and profit, see [`blend_scores`].
-        // Shortage and salability raise the weight. A near-best set is drawn
-        // from, so the best return leads but is not the only pick. A
-        // candidate with no profit is not scored.
-        let terms: Vec<(f64, f64)> = goods
+        let terms: Vec<crate::game::market::SelectTerms> = goods.iter().map(|row| row.2).collect();
+        let scores = crate::game::market::selection_scores(
+            &terms, self.factuals.config.firm.select_cap_ratio, self.factuals.config.firm.select_gap_runs_max,
+        );
+        let scored: Vec<(f64, usize, usize)> = goods
             .iter()
-            .map(|&(_, _, _, process)| {
-                let row = &self.factuals.processes[&process];
-                let (revenue, spend) = line_terms(row, target, &self.market, &self.factuals, 0.0, &HashMap::new());
-                (revenue - spend, spend)
-            })
+            .zip(scores)
+            .map(|(&(good, process, _), score)| (crate::game::market::selection_weight(score), good, process))
+            .filter(|row| row.0 > 0.0)
             .collect();
-        let scores = blend_scores(&terms, self.factuals.config.firm.found_roc_weight);
-        let mut scored: Vec<(f64, usize, usize)> = Vec::new();
-        for (at, &(_, _, good, process)) in goods.iter().enumerate() {
-            if scores[at] <= 0.0 {
-                continue;
-            }
-            let market_row = self.market.goods.get(&good);
-            let salability = market_row.map_or(0.5, |row| row.salability.clamp(0.0, 1.0));
-            let short_days = market_row.map_or(0, |row| row.short_days) as f64;
-            let weight = scores[at] * (1.0 + salability) * (1.0 + short_days * 0.1);
-            scored.push((weight, good, process));
-        }
         if scored.is_empty() {
-            return;
+            return false;
         }
-        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let best = scored[0].0;
-        scored.retain(|row| row.0 + 1e-9 >= best * 0.75);
-        let mut rng = StdRng::seed_from_u64(self.turn ^ 0xF0F0);
         let founded_recently = |pop: usize| {
             self.market.foundings.iter().any(|row| {
                 row.founder == pop && turn.saturating_sub(row.turn) < u64::from(cooldown)
@@ -1083,7 +1038,7 @@ impl PlayState {
                     for &(weight, good, process) in &scored {
                         let row = &self.factuals.processes[&process];
                         let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
-                        let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
+                        let margin = founding_margin(row, target, &self.market, &self.factuals, wage, &floors);
                         if spare + 1e-9 >= cost && margin > min_margin {
                             viable.push((weight, cost, good, process));
                         }
@@ -1108,7 +1063,7 @@ impl PlayState {
                     for &(weight, good, process) in &scored {
                         let row = &self.factuals.processes[&process];
                         let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
-                        let margin = founding_margin(row, target, &self.market, &self.factuals, wage);
+                        let margin = founding_margin(row, target, &self.market, &self.factuals, wage, &floors);
                         if capital + 1e-9 >= cost && margin > min_margin {
                             viable.push((weight, cost, good, process));
                         }
@@ -1120,8 +1075,10 @@ impl PlayState {
             }
         }
         if capable.is_empty() {
-            return;
+            return false;
         }
+        // The day's roll for this founding, checked once the good is known.
+        let chance_roll = rng.r#gen::<f64>();
         // Weighted draw by spare coin. Wealthier pops are more likely to found.
         let total: f64 = capable.iter().map(|c| c.spare).sum();
         let mut roll = rng.r#gen::<f64>() * total;
@@ -1133,9 +1090,14 @@ impl PlayState {
                 break;
             }
         }
-        let Some((_, cost, good, process)) = weighted_cost(&chosen.viable, &mut rng) else {
-            return;
+        let Some((_, cost, good, process)) = weighted_cost(&chosen.viable, rng) else {
+            return false;
         };
+        let same = today.get(&good).copied().unwrap_or(0);
+        if chance_roll >= base * good_repeat.powi(same.min(i32::MAX as u32) as i32) {
+            return false;
+        }
+        *today.entry(good).or_insert(0) += 1;
         match chosen.kind {
             Kind::Normal { households, refound } => {
                 let removed = self.market.pop_removals().iter().map(|row| row.id);
@@ -1172,6 +1134,42 @@ impl PlayState {
                 self.open_firm(chosen.pop, child_id, good, process, cost, true);
             }
         }
+        true
+    }
+
+    /// # Labor Floors
+    ///
+    /// The least a unit of each labor good costs to buy: the median, over
+    /// the listed pops with a job line for it, of the time one unit takes
+    /// at that pop's time price, see [`Pop::time_price`] without that line.
+    /// Selection costs a labor input at no less than this, since a pop's
+    /// labor ask holds at its time price, see `deal.labor_ask_floor`. A
+    /// labor good nobody works has none. Returns the floors by good.
+    pub(crate) fn labor_floors(&self) -> HashMap<usize, f64> {
+        let mut costs: HashMap<usize, Vec<f64>> = HashMap::new();
+        for pop in self.market.pops.iter().filter_map(|id| self.actors.pops.get(id)) {
+            for (at, line) in pop.job.lines.iter().enumerate() {
+                let Some(process) = self.factuals.get_process(line.process).filter(|process| process.is_labor()) else {
+                    continue;
+                };
+                let Some(output) = process.outputs.first().filter(|output| output.amount > 0.0) else {
+                    continue;
+                };
+                let unit = process.required_time() * pop.time_price(Some(at), &self.factuals, Some(&self.market)) / output.amount;
+                if unit.is_finite() && unit > 0.0 {
+                    costs.entry(output.good).or_default().push(unit);
+                }
+            }
+        }
+        costs
+            .into_iter()
+            .map(|(good, mut units)| {
+                units.sort_by(|a, b| a.total_cmp(b));
+                let mid = units.len() / 2;
+                let median = if units.len() % 2 == 0 { (units[mid - 1] + units[mid]) / 2.0 } else { units[mid] };
+                (good, median)
+            })
+            .collect()
     }
 
     /// # Open Firm
@@ -1252,11 +1250,11 @@ impl PlayState {
     /// a profitable supplier supplies.
     ///
     /// A firm supplies a good its lines put out when it made or sold some
-    /// of it in the last `firm.found_short_days` days, see
+    /// of it in the last `firm.supply_window_days` days, see
     /// [`Firm::supplies`]. A supplier that [`Firm::made_a_profit`] today
     /// adds the good to the second set. Returns the two sets.
     fn supplied_goods(&self) -> (HashSet<usize>, HashSet<usize>) {
-        let window = self.factuals.config.firm.found_short_days;
+        let window = self.factuals.config.firm.supply_window_days;
         let mut served = HashSet::new();
         let mut profitable = HashSet::new();
         for id in &self.market.firms {
@@ -1279,17 +1277,18 @@ impl PlayState {
     ///
     /// Goods buyers are short of that no firm is supplying.
     ///
-    /// A good counts when its market row has been short at least
-    /// `firm.found_short_days` days in a row, an
-    /// [`ProcessTag::Industrial`] process puts it out first, and it is not in
-    /// the first set of [`Self::supplied_goods`]. Returns those goods.
+    /// A good counts when its shortage pressure, see
+    /// [`crate::game::market::MarketGood::shortage_pressure`], is at least
+    /// `market.pressure_select_min`, an [`ProcessTag::Industrial`] process
+    /// puts it out first, and it is not in the first set of
+    /// [`Self::supplied_goods`]. Returns those goods.
     fn idle_short_goods(&self) -> HashSet<usize> {
-        let days = self.factuals.config.firm.found_short_days.max(1);
+        let least = self.factuals.config.market.pressure_select_min;
         let (served, _) = self.supplied_goods();
         self.market
             .goods
             .iter()
-            .filter(|(good, row)| row.short_days >= days && !served.contains(*good))
+            .filter(|(good, row)| row.shortage_pressure >= least && !served.contains(*good))
             .filter(|(good, _)| {
                 self.factuals.processes.values().any(|process| {
                     process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
@@ -1372,6 +1371,7 @@ impl PlayState {
         let idle_short = self.idle_short_goods();
         let reinvest_goods = self.reinvest_goods();
         let worked = self.worked_labor();
+        let floors = self.labor_floors();
         let mut rng = StdRng::seed_from_u64(self.turn ^ 0x0ADD_11E5);
         let mut ids: Vec<usize> = self.market.firms.iter().copied().collect();
         ids.sort_unstable();
@@ -1401,7 +1401,17 @@ impl PlayState {
             if !self_funds && !owner_funds {
                 continue;
             }
-            if roll >= add_line_chance(&self.factuals, firm.production_line.len()) {
+            let all = line_candidates_worked(firm, &self.factuals, &self.market, &worked, &floors);
+            let share = self.factuals.config.firm.line_demand_share;
+            let wanted = |row: &&LineCandidate| row.demand > 1e-9 && row.demand + 1e-9 >= share * row.run_output;
+            // The largest gap among the wanted candidates, over one run's
+            // output and held to 1, raises the chance.
+            let gap_ratio = all
+                .iter()
+                .filter(wanted)
+                .map(|row| if row.run_output > 1e-9 { (row.demand_market / row.run_output).min(1.0) } else { 0.0 })
+                .fold(0.0, f64::max);
+            if roll >= add_line_chance(&self.factuals, firm.production_line.len(), gap_ratio) {
                 continue;
             }
             // A new line is a loss at first, so its cost comes out of the
@@ -1414,8 +1424,6 @@ impl PlayState {
                 - firm.reserve_target)
                 .min(firm.free_surplus(self.factuals.config.firm.line_ramp_days)
                     * self.factuals.config.firm.found_viable_days);
-            let all = line_candidates_worked(firm, &self.factuals, &self.market, &worked);
-            let share = self.factuals.config.firm.line_demand_share;
             let factuals = &self.factuals;
             let makes = |row: &LineCandidate, goods: &HashSet<usize>| {
                 factuals
@@ -1423,7 +1431,6 @@ impl PlayState {
                     .and_then(|process| process.outputs.first())
                     .is_some_and(|output| goods.contains(&output.good))
             };
-            let wanted = |row: &&LineCandidate| row.demand > 1e-9 && row.demand + 1e-9 >= share * row.run_output;
             let mut viable: Vec<LineCandidate> = if self_funds && spare > 0.0 {
                 all.iter()
                     .filter(wanted)
@@ -1515,17 +1522,18 @@ impl PlayState {
     /// Goods an owner may pay into its own firm for a line that makes them.
     ///
     /// A good counts when an [`ProcessTag::Industrial`] process puts it out
-    /// first and its market row is short: short at least
-    /// `firm.owner_reinvest_short_days` days in a row, or short at all with
-    /// no live firm supplying it, see [`Self::supplied_goods`]. Returns
+    /// first and its market row is short: a shortage pressure of at least
+    /// `market.pressure_select_min`, see
+    /// [`crate::game::market::MarketGood::shortage_pressure`], or short today
+    /// with no live firm supplying it, see [`Self::supplied_goods`]. Returns
     /// those goods.
     fn reinvest_goods(&self) -> HashSet<usize> {
-        let days = self.factuals.config.firm.owner_reinvest_short_days.max(1);
+        let least = self.factuals.config.market.pressure_select_min;
         let (served, _) = self.supplied_goods();
         self.market
             .goods
             .iter()
-            .filter(|(good, row)| row.short_days >= days || (row.short_days > 0 && !served.contains(*good)))
+            .filter(|(good, row)| row.shortage_pressure >= least || (row.short_days > 0 && !served.contains(*good)))
             .filter(|(good, _)| {
                 self.factuals.processes.values().any(|process| {
                     process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
@@ -1747,6 +1755,26 @@ impl PlayState {
 /// # Materials Offered
 ///
 /// Whether every required spent input of `process` is on offer on `market`.
+/// # Inputs Reachable
+///
+/// Whether every required destroyed or consumed input of `process` other
+/// than time can be had: it is offered on `market` today, a live firm makes
+/// it, see [`crate::game::market::MarketGood::makers`], or it is a labor good
+/// in `worked`, see [`PlayState::worked_labor`], which a pop works to order.
+/// A process with no such input needs nothing. Returns that.
+fn inputs_reachable(process: &Process, market: &Market, worked: &HashSet<usize>) -> bool {
+    process
+        .inputs
+        .iter()
+        .filter(|input| {
+            input.good != TIME && !input.is_optional() && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+        })
+        .all(|input| {
+            worked.contains(&input.good) || market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0 || row.makers > 0)
+        })
+}
+
+#[allow(dead_code)]
 fn has_offered_input(process: &crate::game::process::Process, market: &Market) -> bool {
     let inputs: Vec<_> = process.inputs.iter().filter(|input| {
         input.good != crate::game::good::TIME
@@ -1859,12 +1887,18 @@ fn matching_pop(
 ///
 /// The chance a day that a firm running `lines` lines tries to add one.
 ///
-/// `factuals` supplies `firm.add_line_chance` and `firm.add_line_factor`.
-/// The chance is the first times the second once per line past the first.
-/// A firm with no line counts as one. Returns that chance.
-fn add_line_chance(factuals: &Factuals, lines: usize) -> f64 {
+/// `factuals` supplies the `firm` keys. The base is `firm.add_line_chance`
+/// times `firm.add_line_factor` once per line past the first, and a firm with
+/// no line counts as one. `gap_ratio` is the largest gap among its wanted
+/// candidates over one run's output, held to 1, and raises the base by one
+/// plus `firm.line_gap_boost` times it, so a big gap is answered sooner. The
+/// chance is never over `firm.add_line_chance_max`, or the base when that
+/// is higher. Returns that chance.
+fn add_line_chance(factuals: &Factuals, lines: usize, gap_ratio: f64) -> f64 {
     let config = &factuals.config.firm;
-    config.add_line_chance * config.add_line_factor.powi(lines.saturating_sub(1).min(i32::MAX as usize) as i32)
+    let base = config.add_line_chance * config.add_line_factor.powi(lines.saturating_sub(1).min(i32::MAX as usize) as i32);
+    let boosted = base * (1.0 + config.line_gap_boost.max(0.0) * gap_ratio.clamp(0.0, 1.0));
+    boosted.min(config.add_line_chance_max.max(base))
 }
 
 /// # Line Candidate
@@ -1874,7 +1908,7 @@ fn add_line_chance(factuals: &Factuals, lines: usize) -> f64 {
 pub(crate) struct LineCandidate {
     /// The process the line would run.
     pub process: usize,
-    /// Pick weight: the profit weight times the relatedness times the
+    /// Pick weight: the selection weight times the relatedness times the
     /// security factor.
     pub weight: f64,
     /// Coin a day the line clears, see [`line_margin`].
@@ -1892,8 +1926,9 @@ pub(crate) struct LineCandidate {
     /// Units the line puts out of that first output at `firm.found_target`
     /// runs.
     pub run_output: f64,
-    /// The weight's profitability part: its score in [`blend_scores`]
-    /// across the firm's candidates, at least 0.01.
+    /// The weight's selection part: its score in
+    /// [`crate::game::market::selection_scores`] across the firm's
+    /// candidates, squared.
     pub profit_weight: f64,
     /// The return on cost behind it: margin over spend.
     pub roi: f64,
@@ -1901,9 +1936,11 @@ pub(crate) struct LineCandidate {
     /// 1 when unrelated.
     pub relation_factor: f64,
     /// The weight's security part: one plus `firm.security_weight` times the
-    /// firm's shortfall in the goods the line makes that its lines spend.
+    /// firm's shortfall in the goods the line makes that its lines spend,
+    /// plus `firm.chronic_security_weight` when it makes an input the firm is
+    /// chronically short of.
     pub security_factor: f64,
-    /// Units a day buyers sought past what was offered or sold.
+    /// The good's demand gap a day, see [`Market::demand_gap`].
     pub demand_market: f64,
     /// Units a day the firm's own lines spend of the line's good.
     pub demand_own: f64,
@@ -2048,21 +2085,21 @@ fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target
 /// use. A margin of at most `firm.found_min_margin` drops the candidate.
 /// The margin counts the units the firm sought of the line's good and did
 /// not get as sold to the firm itself, beside its planned own use. Its
-/// weight is its score in [`blend_scores`] across all the candidates, at
-/// least 0.01, with `firm.found_roc_weight` on the return on cost, times
-/// the product of the ties that hold, see [`LineTies::factor`],
-/// or times 1 when unrelated, times the security factor, one plus
-/// `firm.security_weight` times the largest shortfall the firm has in a good
-/// the candidate makes and its lines spend, and its cost is [`founding_cost`] over
-/// `firm.found_viable_days` with that cost as the wage. Its demand is the
-/// units a day the firm's lines spend of its first output, or the units a
-/// day the firm sought of it and did not get if that is more, plus the larger
-/// of the market's unmet demand for it and what was sought past what was
-/// offered; the caller compares it with the output of `firm.found_target`
-/// runs. Returns the
-/// candidates, lowest process id first.
+/// weight is its score squared in [`crate::game::market::selection_scores`]
+/// across all the candidates, see [`select_terms`], times the product of the
+/// ties that hold, see [`LineTies::factor`], or times 1 when unrelated, times
+/// the security factor, one plus `firm.security_weight` times the largest
+/// shortfall the firm has in a good the candidate makes and its lines spend,
+/// plus `firm.chronic_security_weight` when the candidate makes an input the
+/// firm is chronically short of, see [`Firm::chronic`]. Its cost is
+/// [`founding_cost`] over `firm.found_viable_days` with that cost as the
+/// wage. Its demand is the units a day the firm's lines spend of its first
+/// output, or the units a day the firm sought of it and did not get if that
+/// is more, plus the good's demand gap, see [`Market::demand_gap`]; the
+/// caller compares it with the output of `firm.found_target` runs. Labor is
+/// priced at the market. Returns the candidates, lowest process id first.
 pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market) -> Vec<LineCandidate> {
-    line_candidates_worked(firm, factuals, market, &HashSet::new())
+    line_candidates_worked(firm, factuals, market, &HashSet::new(), &HashMap::new())
 }
 
 /// # Line Candidates Worked
@@ -2072,9 +2109,11 @@ pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market)
 ///
 /// Labor is made to order: a pop with a job line for it works more of it
 /// when firms bid, so a line that needs it is not out of reach because no
-/// firm bid for it the day before. See [`PlayState::worked_labor`].
+/// firm bid for it the day before. See [`PlayState::worked_labor`]. A labor
+/// input costs at least its floor in `floors`, see
+/// [`PlayState::labor_floors`].
 pub(crate) fn line_candidates_worked(
-    firm: &Firm, factuals: &Factuals, market: &Market, worked: &HashSet<usize>,
+    firm: &Firm, factuals: &Factuals, market: &Market, worked: &HashSet<usize>, floors: &HashMap<usize, f64>,
 ) -> Vec<LineCandidate> {
     let config = &factuals.config.firm;
     let target = config.found_target;
@@ -2106,9 +2145,11 @@ pub(crate) fn line_candidates_worked(
         .iter()
         .map(|(&good, &units)| (good, units.max(firm.input_gap_units(good))))
         .collect();
+    let chronic_inputs = firm.chronic_inputs();
     let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
     ids.sort_unstable();
     let mut candidates = Vec::new();
+    let mut terms = Vec::new();
     for id in ids {
         let process = &factuals.processes[&id];
         if running.contains(&id)
@@ -2147,7 +2188,7 @@ pub(crate) fn line_candidates_worked(
         }
         let ties = line_relation(process, &firm_lines, factuals);
         let wage = if ties.is_none() { config.unrelated_line_cost } else { 0.0 };
-        let (revenue, spend) = line_terms(process, target, market, factuals, wage, &own_buy);
+        let (revenue, spend) = line_terms(process, target, market, factuals, wage, &own_buy, floors);
         let margin = revenue - spend;
         if margin <= config.found_min_margin {
             continue;
@@ -2155,9 +2196,7 @@ pub(crate) fn line_candidates_worked(
         let (_, roi) = profit_weight(margin, spend);
         let relation_factor = ties.map_or(1.0, |ties| ties.factor(factuals));
         let cost = founding_cost(process, target, market, factuals, wage, config.found_viable_days);
-        let demand_market = market.goods.get(&output.good).map_or(0.0, |row| {
-            row.unmet.max(row.sought - row.offered).max(0.0)
-        });
+        let demand_market = market.demand_gap(output.good, config.select_want_weight);
         let demand_own = own_use.get(&output.good).copied().unwrap_or(0.0);
         // A good the firm's lines spend and the firm struggles to buy.
         let mut shortfall: f64 = 0.0;
@@ -2168,7 +2207,9 @@ pub(crate) fn line_candidates_worked(
                 demand_security += firm.input_gap_units(row.good);
             }
         }
-        let security_factor = 1.0 + config.security_weight * shortfall;
+        let chronic = process.outputs.iter().any(|row| chronic_inputs.contains(&row.good));
+        let security_factor =
+            1.0 + config.security_weight * shortfall + if chronic { config.chronic_security_weight } else { 0.0 };
         let run_output = target * output.amount;
         let bar = config.line_demand_share * run_output;
         let reason = if shortfall > 0.0 && demand_security > 1e-9 && demand_security + 1e-9 >= bar {
@@ -2178,6 +2219,17 @@ pub(crate) fn line_candidates_worked(
         } else {
             LineReason::Market
         };
+        let market_row = market.goods.get(&output.good);
+        terms.push(crate::game::market::SelectTerms {
+            profit: margin,
+            spend,
+            salability: market_row.map_or(0.5, |row| row.salability.clamp(0.0, 1.0)),
+            gap_runs: if run_output > 1e-9 { demand_market / run_output } else { 0.0 },
+            pressure: crate::game::market::pressure_factor(
+                market_row.map_or(0.0, |row| row.shortage_pressure),
+                &factuals.config.market,
+            ),
+        });
         candidates.push(LineCandidate {
             process: id,
             weight: relation_factor * security_factor,
@@ -2197,12 +2249,11 @@ pub(crate) fn line_candidates_worked(
             reason,
         });
     }
-    // The profit part of each weight is its blend of return on cost and
-    // profit across this set, at least 0.01.
-    let terms: Vec<(f64, f64)> = candidates.iter().map(|row| (row.margin, row.spend)).collect();
-    let scores = blend_scores(&terms, config.found_roc_weight);
+    // The selection part of each weight is its score squared across this
+    // set, see [`crate::game::market::selection_scores`].
+    let scores = crate::game::market::selection_scores(&terms, config.select_cap_ratio, config.select_gap_runs_max);
     for (row, score) in candidates.iter_mut().zip(scores) {
-        row.profit_weight = score.max(0.01);
+        row.profit_weight = crate::game::market::selection_weight(score);
         row.weight *= row.profit_weight;
     }
     candidates
@@ -2329,35 +2380,6 @@ impl LineTies {
     }
 }
 
-/// # Blend Scores
-///
-/// The rank score of each candidate in a set from its profit and its
-/// return on cost.
-///
-/// `terms` holds each candidate's daily margin and daily spend. Its return
-/// on cost is the margin over the spend, with the spend at least a
-/// millionth. A candidate with a margin of 0 or less scores 0. Each other
-/// candidate scores `roc_weight` times its return on cost over the best
-/// return on cost among them, plus `1 - roc_weight` times its margin over
-/// the best margin among them, so the best at both scores 1. Returns the
-/// scores in the order of `terms`.
-pub(crate) fn blend_scores(terms: &[(f64, f64)], roc_weight: f64) -> Vec<f64> {
-    let roc = |margin: f64, spend: f64| margin / spend.max(1e-6);
-    let paying = terms.iter().filter(|row| row.0 > 0.0);
-    let best_margin = paying.clone().map(|row| row.0).fold(0.0, f64::max);
-    let best_roc = paying.map(|row| roc(row.0, row.1)).fold(0.0, f64::max);
-    terms
-        .iter()
-        .map(|&(margin, spend)| {
-            if margin <= 0.0 || best_margin <= 0.0 || best_roc <= 0.0 {
-                0.0
-            } else {
-                roc_weight * roc(margin, spend) / best_roc + (1.0 - roc_weight) * margin / best_margin
-            }
-        })
-        .collect()
-}
-
 /// # Profit Weight
 ///
 /// The part of a pick weight that comes from how much a line earns.
@@ -2425,8 +2447,10 @@ fn founding_cost(
 /// the rates, and a good it lacks or that does not rot does not depreciate.
 /// The margin is the expected revenue less `target` times the cost, that
 /// depreciation and `wage`. Returns that margin.
-fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64) -> f64 {
-    line_margin(process, target, market, factuals, wage, &HashMap::new())
+fn founding_margin(
+    process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64, floors: &HashMap<usize, f64>,
+) -> f64 {
+    line_margin(process, target, market, factuals, wage, &HashMap::new(), floors)
 }
 
 /// # Line Margin
@@ -2436,13 +2460,43 @@ fn founding_margin(process: &Process, target: f64, market: &Market, factuals: &F
 /// This is [`founding_margin`] with each output also selling to the owner:
 /// `own_use` holds the units a day of each good the owner's other lines
 /// spend, and those count as sold beside the market's unmet demand, still
-/// up to `target` times the output's amount. Returns that margin.
+/// up to `target` times the output's amount. `floors` holds the least each
+/// labor input costs, see [`PlayState::labor_floors`]. Returns that margin.
 fn line_margin(
     process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64,
-    own_use: &HashMap<usize, f64>,
+    own_use: &HashMap<usize, f64>, floors: &HashMap<usize, f64>,
 ) -> f64 {
-    let (revenue, spend) = line_terms(process, target, market, factuals, wage, own_use);
+    let (revenue, spend) = line_terms(process, target, market, factuals, wage, own_use, floors);
     revenue - spend
+}
+
+/// # Select Terms
+///
+/// One candidate's terms for [`crate::game::market::selection_scores`]: a
+/// line running `process` at `target` runs.
+///
+/// Profit and spend come from [`line_terms`] with `wage`, `own_use` and
+/// `floors`. Salability is the first output's on `market`, or one half with
+/// no row. The gap in runs is its demand gap, see [`Market::demand_gap`],
+/// over `target` runs' output, and the pressure is its pressure factor, see
+/// [`crate::game::market::pressure_factor`]. `factuals` supplies the keys.
+/// Returns those terms.
+fn select_terms(
+    process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64,
+    own_use: &HashMap<usize, f64>, floors: &HashMap<usize, f64>,
+) -> crate::game::market::SelectTerms {
+    let (revenue, spend) = line_terms(process, target, market, factuals, wage, own_use, floors);
+    let output = process.outputs.first();
+    let row = output.and_then(|output| market.goods.get(&output.good));
+    let run_output = output.map_or(0.0, |output| target * output.amount);
+    let gap = output.map_or(0.0, |output| market.demand_gap(output.good, factuals.config.firm.select_want_weight));
+    crate::game::market::SelectTerms {
+        profit: revenue - spend,
+        spend,
+        salability: row.map_or(0.5, |row| row.salability.clamp(0.0, 1.0)),
+        gap_runs: if run_output > 1e-9 { gap / run_output } else { 0.0 },
+        pressure: crate::game::market::pressure_factor(row.map_or(0.0, |row| row.shortage_pressure), &factuals.config.market),
+    }
 }
 
 /// # Line Terms
@@ -2450,22 +2504,39 @@ fn line_margin(
 /// The revenue and the spend a day of a line running `process` at `target`
 /// runs, behind [`line_margin`].
 ///
-/// Revenue is the output sold, as in [`line_margin`]. Spend is `target`
-/// times the cost of the required inputs a run spends, the wear on the
-/// capital the runs keep, and `wage`. Returns `(revenue, spend)`.
+/// Each output other than [`TIME`] sells up to `target` times its amount:
+/// its demand gap, see [`Market::demand_gap`], split with the firms that
+/// make it, plus `own_use`. It sells at [`Market::expected_price`], which
+/// counts what priced-out buyers bid. Spend is `target` times the cost of
+/// the required inputs a run spends, each labor input at least at its floor
+/// in `floors`, the wear on the capital the runs keep, and `wage`. Returns
+/// `(revenue, spend)`.
 fn line_terms(
     process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64,
-    own_use: &HashMap<usize, f64>,
+    own_use: &HashMap<usize, f64>, floors: &HashMap<usize, f64>,
 ) -> (f64, f64) {
     let value = line_value(process, Some(market), factuals);
+    let want_weight = factuals.config.firm.select_want_weight;
     let revenue: f64 = process
         .outputs
         .iter()
         .filter(|row| row.good != TIME)
         .map(|row| {
-            let unmet = market.goods.get(&row.good).map_or(0.0, |good| good.unmet)
+            let makers = market.goods.get(&row.good).map_or(0, |good| good.makers) as f64;
+            let demand = market.demand_gap(row.good, want_weight) / (1.0 + makers)
                 + own_use.get(&row.good).copied().unwrap_or(0.0);
-            (target * row.amount).min(unmet) * market.price(row.good)
+            (target * row.amount).min(demand) * market.expected_price(row.good)
+        })
+        .sum();
+    // Labor costs at least what the pops' time asks for it.
+    let labor_lift: f64 = process
+        .inputs
+        .iter()
+        .filter(|input| {
+            input.good != TIME && !input.is_optional() && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+        })
+        .map(|input| {
+            floors.get(&input.good).map_or(0.0, |&floor| input.amount * (floor - market.price(input.good)).max(0.0))
         })
         .sum();
     let wear: f64 = process
@@ -2477,7 +2548,7 @@ fn line_terms(
             life.map_or(0.0, |days| target * input.amount * market.price(input.good) / days as f64)
         })
         .sum();
-    (revenue, target * value.cost + wear + wage)
+    (revenue, target * (value.cost + labor_lift) + wear + wage)
 }
 
 /// # Merge Target
@@ -2846,7 +2917,7 @@ mod coin_ledger_should {
 
     #[test]
     fn found_a_firm_for_a_good_short_long_enough() {
-        // The bakery left the market, and bread has been short for 10 days.
+        // The bakery left the market, and bread goes 10 short a day.
         // An oven makes it. Pop 2 has the most spare coin, and pop 1 owns a
         // share of the bakery, which still lives.
         const OVEN: usize = 5;
@@ -2861,15 +2932,16 @@ mod coin_ledger_should {
         state.factuals.config.pop.starting_coin_days = 0.0;
         state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(500.0));
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100.0));
+        // One founding a day here.
+        state.factuals.config.firm.found_repeat_factor = 0.0;
         let mut row = MarketGood::new();
-        row.short_days = 9;
-        row.unmet = 10.0;
-        state.market.goods.insert(BREAD, row);
+        state.market.goods.insert(BREAD, row.clone());
         let before = state.coin_holdings()[&DUCKATS];
-        // Nine days short is one too few.
+        // No gap in bread is no revenue, so nothing founds.
         state.found_firm();
         assert!(state.market.foundings.is_empty());
-        state.market.goods.get_mut(&BREAD).unwrap().short_days = 10;
+        row.unmet = 10.0;
+        state.market.goods.insert(BREAD, row);
         state.found_firm();
         assert_eq!(
             state.market.foundings,
@@ -2897,68 +2969,62 @@ mod coin_ledger_should {
         assert_eq!(founder.demographics.household.count, 9.0);
         assert!((founder.holding(DUCKATS) - left * 0.9).abs() < 1e-6, "{}", founder.holding(DUCKATS));
         assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
-        // The oven now makes bread, so no second firm is founded for it.
+        // Bread waits out its cooldown before it founds again.
+        state.turn = 1;
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
     }
 
     #[test]
-    fn found_a_firm_for_a_served_good_that_stays_short_while_its_maker_profits() {
-        // The bakery makes bread, so bread needs 30 short days and a bakery in profit.
+    fn found_again_for_a_good_after_its_cooldown_and_sooner_under_pressure() {
+        // The bakery makes bread, and bread is still 10 short. A served good
+        // needs no profitable maker: a gap is enough. Bread founds again only
+        // once 30 days have passed, or half that under a pressure of 10.
         const OVEN: usize = 5;
-        let mut state = closed_market();
-        let mut oven = Process::new(OVEN, "oven", 0)
-            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
-            .with_output(ProcessOutput::new(BREAD, 2.0, false));
-        oven.process_tags.push(ProcessTag::Industrial);
-        state.factuals.processes.insert(OVEN, oven);
-        state.factuals.config.firm.found_capital = 10.0;
-        state.factuals.config.pop.starting_coin_days = 0.0;
-        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
-        let mut row = MarketGood::new();
-        row.short_days = 30;
-        row.unmet = 10.0;
-        state.market.goods.insert(BREAD, row);
-        // A bakery that made no profit founds nothing.
-        state.found_firm();
-        assert!(state.market.foundings.is_empty());
-        let bakery = state.actors.firms.get_mut(&1).unwrap();
-        bakery.budget.sold_value = 10.0;
-        bakery.budget.input_cost = 1.0;
-        // Twenty-nine days short is one too few.
-        state.market.goods.get_mut(&BREAD).unwrap().short_days = 29;
-        state.found_firm();
-        assert!(state.market.foundings.is_empty());
-        state.market.goods.get_mut(&BREAD).unwrap().short_days = 30;
-        state.found_firm();
-        assert_eq!(state.market.foundings.len(), 1);
-        assert_eq!(state.market.foundings[0].good, BREAD);
-        assert_eq!(state.market.foundings[0].founder, 2);
-        // Bread founds again only once 30 days have passed.
-        state.turn = 29;
-        state.found_firm();
-        assert_eq!(state.market.foundings.len(), 1);
-        state.turn = 30;
-        state.found_firm();
-        assert_eq!(state.market.foundings.len(), 2);
+        let founded = |pressure: f64, wait: u64| {
+            let mut state = closed_market();
+            let mut oven = Process::new(OVEN, "oven", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(BREAD, 2.0, false));
+            oven.process_tags.push(ProcessTag::Industrial);
+            state.factuals.processes.insert(OVEN, oven);
+            state.factuals.config.firm.found_repeat_factor = 0.0;
+            state.factuals.config.firm.found_cooldown_days = 0;
+            state.factuals.config.pop.starting_coin_days = 0.0;
+            state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+            let mut row = MarketGood::new();
+            row.unmet = 10.0;
+            row.shortage_pressure = pressure;
+            state.market.goods.insert(BREAD, row);
+            state.found_firm();
+            assert_eq!(state.market.foundings.len(), 1);
+            assert_eq!(state.market.foundings[0].good, BREAD);
+            state.turn = wait - 1;
+            state.found_firm();
+            assert_eq!(state.market.foundings.len(), 1, "pressure {pressure} day {}", wait - 1);
+            state.turn = wait;
+            state.found_firm();
+            assert_eq!(state.market.foundings.len(), 2, "pressure {pressure} day {wait}");
+        };
+        founded(0.0, 30);
+        founded(10.0, 15);
     }
 
     #[test]
-    fn found_for_the_better_return_on_cost_over_the_larger_profit() {
+    fn found_by_the_selection_score_with_every_paying_good_in_the_draw() {
         // Both goods are short and unserved. A cheap one clears 1 on 1 of
-        // bought labor a run, a return of 1; a dear one clears 3 on 10, a return of
-        // 0.3. At the default weight of 1 the cheap one scores 1 and the
-        // dear one 0.3. Blended three to one toward return, the cheap one scores
-        // 0.75 + 0.25 / 3 and the dear one 0.225 + 0.25, under three
-        // quarters of the best, so only the cheap one is drawn. Ranked on
-        // profit alone the dear one is the only one left.
+        // bought labor a run, a return of 1; a dear one clears 3 on 10, a
+        // return of 0.3. The selection score weighs profit and return on
+        // cost together, so neither is cut from the draw: over many days
+        // both are founded first on some.
         const CHEAP: usize = 20;
         const DEAR: usize = 21;
         const CHEAP_WORKS: usize = 22;
         const DEAR_WORKS: usize = 23;
         const HANDS: usize = 24;
-        let founded = |roc_weight: f64| {
+        let founded = |turn: u64| {
             let mut state = closed_market();
+            state.turn = turn;
             state.factuals.goods.insert(HANDS, good(HANDS, 0.0, HashSet::new()));
             for (id, made, hands) in [(CHEAP_WORKS, CHEAP, 1.0), (DEAR_WORKS, DEAR, 10.0)] {
                 state.factuals.goods.insert(made, good(made, 0.0, HashSet::new()));
@@ -2969,6 +3035,7 @@ mod coin_ledger_should {
                 state.factuals.processes.insert(id, process);
             }
             state.market.set_amv(HANDS, 1.0);
+            state.market.goods.entry(HANDS).or_default().offered = 100.0;
             state.market.set_amv(CHEAP, 2.0);
             state.market.set_amv(DEAR, 13.0);
             for made in [CHEAP, DEAR] {
@@ -2977,50 +3044,49 @@ mod coin_ledger_should {
                 row.unmet = 10.0;
                 state.market.goods.insert(made, row);
             }
-            state.factuals.config.firm.found_roc_weight = roc_weight;
             state.factuals.config.pop.starting_coin_days = 0.0;
             state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(1_000_000.0));
             state.found_firm();
             state.market.foundings.first().map(|row| row.good)
         };
-        assert_eq!(founded(1.0), Some(CHEAP));
-        assert_eq!(founded(0.75), Some(CHEAP));
-        assert_eq!(founded(0.0), Some(DEAR));
+        let firsts: Vec<Option<usize>> = (1..=60u64).map(founded).collect();
+        assert!(firsts.iter().all(|good| good.is_some()), "{firsts:?}");
+        assert!(firsts.contains(&Some(CHEAP)), "{firsts:?}");
+        assert!(firsts.contains(&Some(DEAR)), "{firsts:?}");
     }
 
     #[test]
-    fn found_a_firm_for_a_short_good_whose_maker_has_stopped_supplying_it() {
-        // The bakery makes bread on paper but has made and sold none for
-        // ten days, so bread founds like a good nobody makes: ten short days
-        // and no profit needed.
+    fn found_more_than_once_a_day_at_the_repeat_chances() {
+        // Pops 2 and 3 can each found for bread. At chances of 1 both found
+        // on one day. A same-good factor of 0 stops the second, and so does
+        // a repeat factor of 0.
         const OVEN: usize = 5;
+        let founded = |repeat: f64, same: f64| {
+            let mut state = closed_market();
+            let mut oven = Process::new(OVEN, "oven", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(BREAD, 2.0, false));
+            oven.process_tags.push(ProcessTag::Industrial);
+            state.factuals.processes.insert(OVEN, oven);
+            state.factuals.config.firm.found_repeat_factor = repeat;
+            state.factuals.config.firm.found_good_repeat_factor = same;
+            state.factuals.config.pop.starting_coin_days = 0.0;
+            state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+            state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(500.0));
+            let mut row = MarketGood::new();
+            row.unmet = 10.0;
+            state.market.goods.insert(BREAD, row);
+            state.found_firm();
+            state.market.foundings.len()
+        };
+        assert_eq!(founded(1.0, 1.0), 2);
+        assert_eq!(founded(1.0, 0.0), 1);
+        assert_eq!(founded(0.0, 1.0), 1);
+        // A chance of 0 founds nothing.
         let mut state = closed_market();
-        let mut oven = Process::new(OVEN, "oven", 0)
-            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
-            .with_output(ProcessOutput::new(BREAD, 2.0, false));
-        oven.process_tags.push(ProcessTag::Industrial);
-        state.factuals.processes.insert(OVEN, oven);
-        state.factuals.config.firm.found_capital = 10.0;
-        state.factuals.config.pop.starting_coin_days = 0.0;
-        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
-        let mut row = MarketGood::new();
-        row.short_days = 10;
-        row.unmet = 10.0;
-        state.market.goods.insert(BREAD, row);
-        // A bakery that is still supplying bread holds it to the served rule.
-        state.actors.firms.get_mut(&1).unwrap().quiet_days.insert(BREAD, 9);
+        state.factuals.config.firm.found_chance = 0.0;
         state.found_firm();
         assert!(state.market.foundings.is_empty());
-        state.actors.firms.get_mut(&1).unwrap().quiet_days.insert(BREAD, 10);
-        state.found_firm();
-        assert_eq!(state.market.foundings.len(), 1);
-        assert_eq!(state.market.foundings[0].good, BREAD);
-        // The new firm supplies bread from its first day, so bread does
-        // not found again on the short rule.
-        state.turn = 1;
-        state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(500.0));
-        state.found_firm();
-        assert_eq!(state.market.foundings.len(), 1);
     }
 
     #[test]
@@ -3076,6 +3142,7 @@ mod coin_ledger_should {
         state.factuals.config.firm.found_capital = 30.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
         state.factuals.config.pop.starting_coin_days = 0.0;
+        state.market.goods.entry(WHEAT).or_default().offered = 100.0;
         // Forty covers three days of wheat (30) but not five (50).
         state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(0.0));
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(40.0));
@@ -3228,6 +3295,8 @@ mod coin_ledger_should {
         state.factuals.config.firm.found_capital = 30.0;
         state.factuals.config.pop.starting_coin_days = 0.0;
         state.actors.pop_mut(1).property.insert(DUCKATS, PopPRow::new(500.0));
+        // One founding a day here.
+        state.factuals.config.firm.found_repeat_factor = 0.0;
         let mut row = MarketGood::new();
         row.short_days = 10;
         row.unmet = 10.0;
@@ -3406,9 +3475,9 @@ mod coin_ledger_should {
         row.unmet = 20.0;
         state.market.goods.insert(BREAD, row);
         let value = line_value(&oven, Some(&state.market), &state.factuals);
-        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
+        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0, &Default::default());
         assert_eq!(margin, value.output - value.cost);
-        assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 2.0), margin - 2.0);
+        assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 2.0, &Default::default()), margin - 2.0);
         assert!(margin > 0.0);
         state.factuals.processes.insert(OVEN, oven);
         state.factuals.config.firm.found_capital = 100.0;
@@ -3417,6 +3486,7 @@ mod coin_ledger_should {
         state.factuals.config.firm.found_target = 1.0;
         state.factuals.config.pop.starting_coin_days = 0.0;
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(500.0));
+        state.market.goods.entry(WHEAT).or_default().offered = 100.0;
         state.factuals.config.firm.found_min_margin = margin;
         state.found_firm();
         assert!(state.market.foundings.is_empty());
@@ -3426,10 +3496,10 @@ mod coin_ledger_should {
     }
 
     #[test]
-    fn count_only_the_output_the_market_left_unbought_toward_the_founding_margin() {
-        // Bread has averaged 5 sought past what traded, so only 5 of the
-        // oven's 20 bread are expected to sell. No unmet demand is no
-        // revenue, even on a day 25 are sought.
+    fn count_only_the_demand_gap_split_with_the_makers_toward_the_founding_margin() {
+        // Bread is 5 short, so only 5 of the oven's 20 bread are expected to
+        // sell. One maker already splits that gap. Priced-out buyers who would
+        // pay twice the price raise what it sells at. No gap is no revenue.
         const OVEN: usize = 5;
         let mut state = closed_market();
         let oven = Process::new(OVEN, "oven", 0)
@@ -3437,14 +3507,26 @@ mod coin_ledger_should {
             .with_output(ProcessOutput::new(BREAD, 20.0, false));
         let mut row = MarketGood::new();
         row.unmet = 5.0;
-        row.sought = 25.0;
+        row.sought = 5.0;
         state.market.goods.insert(BREAD, row);
         let price = state.market.price(BREAD);
         assert!(price > 0.0);
-        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0);
+        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0, &Default::default());
         assert!((margin - 5.0 * price).abs() < 1e-9);
-        state.market.goods.get_mut(&BREAD).unwrap().unmet = 0.0;
-        assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0), 0.0);
+        state.market.goods.get_mut(&BREAD).unwrap().makers = 1;
+        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0, &Default::default());
+        assert!((margin - 2.5 * price).abs() < 1e-9);
+        let row = state.market.goods.get_mut(&BREAD).unwrap();
+        row.makers = 0;
+        row.deal.priced_out = 3.0;
+        row.deal.would_pay = Some(2.0 * price);
+        let margin = founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0, &Default::default());
+        assert!((margin - 10.0 * price).abs() < 1e-9);
+        let row = state.market.goods.get_mut(&BREAD).unwrap();
+        row.unmet = 0.0;
+        row.sought = 0.0;
+        row.deal.priced_out = 0.0;
+        assert_eq!(founding_margin(&oven, 1.0, &state.market, &state.factuals, 0.0, &Default::default()), 0.0);
     }
 
     #[test]
@@ -3464,8 +3546,8 @@ mod coin_ledger_should {
         let oven = plain
             .clone()
             .with_input(ProcessInput::new(TOOLS, 3.0, false, InputType::Capital, false));
-        let bare = founding_margin(&plain, 2.0, &state.market, &state.factuals, 0.0);
-        let worn = founding_margin(&oven, 2.0, &state.market, &state.factuals, 0.0);
+        let bare = founding_margin(&plain, 2.0, &state.market, &state.factuals, 0.0, &Default::default());
+        let worn = founding_margin(&oven, 2.0, &state.market, &state.factuals, 0.0, &Default::default());
         let wear = 0.6 * state.market.price(TOOLS);
         assert!(wear > 0.0);
         assert!((bare - worn - wear).abs() < 1e-9);
@@ -3510,9 +3592,9 @@ mod coin_ledger_should {
             desire.amount *= scale;
         }
         let rich = state.actors.pop(2).day_savings(&state.market) * 0.1;
-        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, rich) < 0.0);
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, rich, &Default::default()) < 0.0);
         let small = state.actors.pop(3).day_savings(&state.market) * 0.1;
-        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, small) > 0.0);
+        assert!(founding_margin(&oven, 1.0, &state.market, &state.factuals, small, &Default::default()) > 0.0);
         state.found_firm();
         assert_eq!(state.market.foundings.len(), 1);
         assert_eq!(state.market.foundings[0].founder, 3);
@@ -3778,7 +3860,7 @@ mod closed_market_should {
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
         state.factuals.config.firm.excess_profit_multiple = 0.0;
-        state.factuals.config.firm.excess_drain_share = 0.0;
+        state.factuals.config.firm.fix_excess_share(0.0);
         for id in [2, 3] {
             state.actors.pop_mut(id).property.remove(&DUCKATS);
         }
@@ -4149,32 +4231,6 @@ mod labor_market_should {
     }
 
     #[test]
-    fn let_a_firm_buy_its_owner_s_labor_before_another_firm_can() {
-        // Pop 1 owns firm 1 and offers the only 3 labor there is. Firm 2,
-        // owned by pop 2, wants the same 3. With firms shopping in a drawn
-        // order, firm 1 gets the owner's labor every day, and firm 2 none.
-        for turn in 1..=12u64 {
-            let mut state = labor_market(0);
-            let mut second = state.actors.firms[&1].clone();
-            second.id = 2;
-            state.actors.firms.insert(2, second);
-            state.market.firms.insert(2);
-            state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(2), 2, 1.0);
-            for firm in state.actors.firms.values_mut() {
-                firm.production_line[0].target = Some(3.0);
-            }
-            state.actors.pop_mut(1).property.insert(LABOR, PopPRow::new(3.0));
-            state.turn = turn;
-            state.market.anchor_prices(&state.factuals);
-            state.market_day();
-            let held = |id: usize| state.actors.firms[&id].property.get(&LABOR).map_or(0.0, |row| row.quantity);
-            assert!((held(1) - 3.0).abs() < 1e-9, "turn {turn}: firm 1 holds {}", held(1));
-            assert!(held(2).abs() < 1e-9, "turn {turn}: firm 2 holds {}", held(2));
-            assert!(state.market.owner_hold.is_empty());
-        }
-    }
-
-    #[test]
     fn the_largest_pop_with_a_labor_line_keeps_it() {
         // Three workers of ten households run work. The one with twenty
         // keeps it; on a tie the lowest id does.
@@ -4344,9 +4400,8 @@ mod add_lines_should {
     fn weight_a_related_line_over_an_unrelated_one() {
         // The mill makes the bakery's flour, so it carries the input
         // weight of 6. The brewery ties to nothing. Both clear 2 on a spend
-        // of 1, the best return and the best profit of the set, so both
-        // stay open with a profit weight of 1, the mill at six times the
-        // weight.
+        // of 1, so both score the same and stay open, the mill at six times
+        // the weight.
         let state = bakery_market();
         let firm = &state.actors.firms[&1];
         let factuals = &state.factuals;
@@ -4362,8 +4417,14 @@ mod add_lines_should {
         let found = line_candidates(firm, factuals, &state.market);
         let weights: HashMap<usize, f64> = found.iter().map(|row| (row.process, row.weight)).collect();
         assert_eq!(weights.len(), 2, "{found:?}");
-        near(weights[&MILL], 6.0);
-        near(weights[&BREW], 1.0);
+        // Past the selection part, the mill weighs six times the brewery.
+        let rest = |process: usize| {
+            let row = found.iter().find(|row| row.process == process).unwrap();
+            assert!(row.profit_weight > 0.0);
+            near(row.weight, row.profit_weight * row.relation_factor * row.security_factor);
+            row.weight / row.profit_weight
+        };
+        near(rest(MILL) / rest(BREW), 6.0);
     }
 
     #[test]
@@ -4381,10 +4442,15 @@ mod add_lines_should {
         let factuals = Factuals::new();
         // A one-line firm tries on 10% of days, and each line past the
         // first halves that.
-        near(add_line_chance(&factuals, 1), 0.10);
-        near(add_line_chance(&factuals, 2), 0.05);
-        near(add_line_chance(&factuals, 3), 0.025);
-        near(add_line_chance(&factuals, 4), 0.0125);
+        near(add_line_chance(&factuals, 1, 0.0), 0.10);
+        near(add_line_chance(&factuals, 2, 0.0), 0.05);
+        near(add_line_chance(&factuals, 3, 0.0), 0.025);
+        near(add_line_chance(&factuals, 4, 0.0), 0.0125);
+        // A gap raises the chance: half a run's gap triples it, held to 50%.
+        near(add_line_chance(&factuals, 1, 0.5), 0.3);
+        near(add_line_chance(&factuals, 1, 1.0), 0.5);
+        near(add_line_chance(&factuals, 1, 5.0), 0.5);
+        near(add_line_chance(&factuals, 2, 1.0), 0.25);
         // A factor of 0 stops a firm with two lines from adding a third.
         let mut state = bakery_market();
         state.factuals.config.firm.add_line_chance = 1.0;
@@ -4392,27 +4458,6 @@ mod add_lines_should {
         state.actors.firms.get_mut(&1).unwrap().production_line.push(line(MILL, 1.0));
         state.add_firm_lines();
         assert_eq!(state.actors.firms[&1].production_line.len(), 2);
-    }
-
-    #[test]
-    fn blend_return_on_cost_and_profit_into_one_score() {
-        // A cheap line clears 1 on 1, a dear one 4 on 20, and a losing one
-        // nothing. Three to one toward return, the cheap one scores
-        // 0.75 + 0.25 * 0.25 and the dear one 0.75 * 0.2 + 0.25.
-        let terms = [(1.0, 1.0), (4.0, 20.0), (-1.0, 5.0)];
-        let scores = super::blend_scores(&terms, 0.75);
-        near(scores[0], 0.8125);
-        near(scores[1], 0.4);
-        near(scores[2], 0.0);
-        // All on profit the dear one leads; all on return the cheap one.
-        let scores = super::blend_scores(&terms, 0.0);
-        near(scores[0], 0.25);
-        near(scores[1], 1.0);
-        let scores = super::blend_scores(&terms, 1.0);
-        near(scores[0], 1.0);
-        near(scores[1], 0.2);
-        // Nothing that pays scores nothing.
-        assert!(super::blend_scores(&[(0.0, 1.0), (-2.0, 1.0)], 0.75).iter().all(|&score| score == 0.0));
     }
 
     #[test]
@@ -4431,7 +4476,7 @@ mod add_lines_should {
         state.add_firm_lines();
         assert_eq!(state.actors.firms[&1].production_line.len(), 1);
         assert!(state.market.reinvestments.is_empty());
-        state.market.goods.get_mut(&BEER).unwrap().short_days = state.factuals.config.firm.owner_reinvest_short_days;
+        state.market.goods.get_mut(&BEER).unwrap().shortage_pressure = state.factuals.config.market.pressure_select_min;
         let cost = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market)
             .iter()
             .find(|row| row.process == BREW)
@@ -4476,7 +4521,7 @@ mod add_lines_should {
         state.actors.firms.get_mut(&1).unwrap().budget.sold_value = 0.0;
         state.add_firm_lines();
         assert_eq!(state.actors.firms[&1].production_line.len(), 1);
-        state.market.goods.get_mut(&BEER).unwrap().short_days = state.factuals.config.firm.found_short_days;
+        state.market.goods.get_mut(&BEER).unwrap().shortage_pressure = state.factuals.config.market.pressure_select_min;
         assert!(state.idle_short_goods().contains(&BEER));
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
@@ -4503,7 +4548,7 @@ mod add_lines_should {
         let firm = &state.actors.firms[&1];
         let found = line_candidates(firm, &state.factuals, &state.market);
         assert!(found.iter().all(|row| row.process != BREW), "{found:?}");
-        let found = super::line_candidates_worked(firm, &state.factuals, &state.market, &std::collections::HashSet::from([GRAIN]));
+        let found = super::line_candidates_worked(firm, &state.factuals, &state.market, &std::collections::HashSet::from([GRAIN]), &HashMap::new());
         assert!(found.iter().any(|row| row.process == BREW), "{found:?}");
     }
 

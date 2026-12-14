@@ -145,6 +145,13 @@ pub const CRAFT_RECOVER_SHARE: f64 = 0.9;
 /// Fewest time steps a sales cut leaves on a job line of a pop that runs no subsistence.
 pub const CRAFT_MIN_STEPS: u32 = 1;
 
+/// Default for `pop.keeper_sought_share`: how much of a labor good's recent
+/// demand its keeper's floor covers. A keeper line never drops under the steps
+/// that make this many times the units a day buyers sought of its labor, see
+/// [`crate::game::market::MarketGood::sought_avg`], at least one step, and
+/// never needs more than one household's worth of the grant.
+pub const POP_KEEPER_SOUGHT_SHARE: f64 = 1.25;
+
 /// Most a desire good on offer may cost per satisfaction, as a share of a held good's cost, for a pop to sell the held good and buy it instead.
 pub const SWAP_PRICE_SHARE: f64 = 0.8;
 
@@ -319,9 +326,9 @@ pub const FIRM_INPUT_BUFFER_HOLD_DAYS: f64 = 20.0;
 /// Default for `firm.reserve_coin_share`: the most of all the coin on the
 /// market that the firms' coin reserves may hold together. Each firm's
 /// reserve is held to this share of the coin over the live firms.
-pub const FIRM_RESERVE_COIN_SHARE: f64 = 0.5;
+pub const FIRM_RESERVE_COIN_SHARE: f64 = 0.25;
 
-/// Days of the owner pop's basic desires that one firm pays its owners as a wage.
+/// Days of the owner pop's basic desires that one firm pays its owners as a wage, before the cap.
 pub const OWNER_WAGE_BASIC_DAYS: f64 = 3.0;
 
 /// Days of a firm's margin, sold value less input cost, its owner wage is capped by. 0 sets no cap.
@@ -338,11 +345,49 @@ pub const DIVIDEND_BUFFER_DAYS: f64 = 10.0;
 /// margin. 1 pays at most one day's margin a day.
 pub const EXCESS_PROFIT_MULTIPLE: f64 = 1.0;
 
-/// Default for `firm.excess_drain_share`: the share of a firm's excess coin it
-/// may always pay out in a day, whatever its margin, so a hoard drains even
-/// when the firm makes no profit. A hundredth a day halves it in about 69
-/// days.
-pub const EXCESS_DRAIN_SHARE: f64 = 0.01;
+/// Default for `firm.excess_share_base`: the share of its excess coin a firm
+/// pays out a day when its purse just reaches what it keeps, see
+/// [`crate::game::market::excess_share`].
+pub const EXCESS_SHARE_BASE: f64 = 0.02;
+
+/// Default for `firm.excess_share_ratio`: the excess share added a day for
+/// each whole multiple of what a firm keeps that its purse holds past it.
+pub const EXCESS_SHARE_RATIO: f64 = 0.05;
+
+/// Default for `firm.excess_share_day`: the excess share added for each day
+/// in a row a firm's purse has been over [`EXCESS_OVER_RATIO`] times what it
+/// keeps, up to [`EXCESS_SHARE_DAYS_MAX`] days.
+pub const EXCESS_SHARE_DAY: f64 = 0.01;
+
+/// Default for `firm.excess_share_days_max`: the most days over that raise the
+/// excess share.
+pub const EXCESS_SHARE_DAYS_MAX: u32 = 30;
+
+/// Default for `firm.excess_share_max`: the most of its excess coin a firm pays
+/// out in a day by the share rule.
+pub const EXCESS_SHARE_MAX: f64 = 0.5;
+
+/// Default for `firm.excess_over_ratio`: the purse over what it keeps, as a
+/// ratio, past which a day counts toward the days over.
+pub const EXCESS_OVER_RATIO: f64 = 1.1;
+
+/// Default for `firm.dividend_smooth_days`: the days of dividends a firm
+/// averages so a slow day can still pay that average out of excess coin.
+pub const DIVIDEND_SMOOTH_DAYS: u32 = 30;
+
+/// Default for `firm.wage_cap_share`: the share of a firm's recent margin its
+/// owner wage may take. The margin is the lower of its last
+/// [`OWNER_WAGE_SHORT_DAYS`] days' average and its last
+/// [`OWNER_WAGE_MARGIN_DAYS`] days' average.
+pub const OWNER_WAGE_CAP_SHARE: f64 = 0.5;
+
+/// Default for `firm.wage_short_days`: the short margin window of the owner
+/// wage cap.
+pub const OWNER_WAGE_SHORT_DAYS: u32 = 7;
+
+/// Default for `firm.wage_idle_days`: days in a row with no finished run after
+/// which a firm pays no owner wage.
+pub const OWNER_WAGE_IDLE_DAYS: u32 = 7;
 
 /// Default for `firm.reserve_floor_days`: the days of a firm's realized
 /// running cost its buffer never falls under, whatever the coin cap.
@@ -377,11 +422,23 @@ pub const FIRM_FOUND_TARGET: f64 = 1.0;
 /// The hold is also limited by how long the good keeps, see
 /// [`crate::game::firm::buffer_days`].
 pub const FIRM_STOCK_BUFFER_DAYS: f64 = 4.0;
-/// Default for `firm.daily_catch_up_runs`: the most runs a daily line carries
-/// into tomorrow's order for what it fell short of today. One run is the
-/// most the line can have missed in a day at a target under 1, so the order
-/// never grows past its target plus one run.
-pub const FIRM_DAILY_CATCH_UP_RUNS: f64 = 1.0;
+/// Default for `firm.backlog_days`: the most days of its planned runs a daily
+/// line keeps as a backlog of missed runs. A line whose backlog reaches this
+/// is chronically short of an input, see [`crate::game::firm::Firm::chronic`].
+pub const FIRM_BACKLOG_DAYS: f64 = 7.0;
+
+/// Default for `firm.catch_up_days`: the most days of its planned runs a daily
+/// line adds to one day's order out of its backlog.
+pub const FIRM_CATCH_UP_DAYS: f64 = 2.5;
+
+/// Default for `firm.chronic_bid_boost`: the factor a chronic shortage
+/// multiplies a firm's bid raise by for that input.
+pub const FIRM_CHRONIC_BID_BOOST: f64 = 2.0;
+
+/// Default for `firm.chronic_security_weight`: the pick weight a new line
+/// that makes one of the firm's chronically short inputs adds, on top of the
+/// security factor, see [`FIRM_SECURITY_WEIGHT`].
+pub const FIRM_CHRONIC_SECURITY_WEIGHT: f64 = 4.0;
 /// Default for `firm.batch_days`: the longest a batch of a line planned
 /// under one run a day is meant to cover.
 pub const FIRM_BATCH_DAYS: f64 = 4.0;
@@ -432,8 +489,25 @@ pub const FIRM_GAP_STEP: f64 = 0.10;
 /// Coin a pop puts into a firm it founds.
 pub const FIRM_FOUND_CAPITAL: f64 = 500.0;
 
-/// Days in a row a good no firm makes must be short before a pop founds a firm for it. 0 never founds.
-pub const FIRM_FOUND_SHORT_DAYS: u32 = 10;
+/// Days a firm counts as supplying a good after it last made or sold some.
+pub const FIRM_SUPPLY_WINDOW_DAYS: u32 = 10;
+
+/// Chance the day's first founding is tried. Each later founding the same day
+/// is tried at [`FIRM_FOUND_REPEAT_FACTOR`] of the one before, and the day
+/// stops at the first roll that fails. 0 never founds.
+pub const FIRM_FOUND_CHANCE: f64 = 1.0;
+
+/// Factor each founding after the first on a day takes on its chance.
+pub const FIRM_FOUND_REPEAT_FACTOR: f64 = 0.5;
+
+/// Factor a founding takes on its chance for each firm already founded for
+/// the same good that day.
+pub const FIRM_FOUND_GOOD_REPEAT_FACTOR: f64 = 0.5;
+
+/// Days after a founding before a pop founds another firm for the same good,
+/// at no shortage pressure. Pressure shortens it, see
+/// [`crate::game::market::pressure_factor`].
+pub const FIRM_FOUND_GOOD_COOLDOWN_DAYS: u32 = 30;
 
 /// Days of inputs and owner wage a new firm's capital must cover before a pop founds it.
 pub const FIRM_FOUND_VIABLE_DAYS: f64 = 5.0;
@@ -441,20 +515,26 @@ pub const FIRM_FOUND_VIABLE_DAYS: f64 = 5.0;
 /// Coin a day a new firm's least output must clear, at today's prices, over its inputs and owner wage before a pop founds it.
 pub const FIRM_FOUND_MIN_MARGIN: f64 = 0.0;
 
-/// Weight of return on cost against absolute profit when founding candidates and new lines are ranked.
-pub const FIRM_FOUND_ROC_WEIGHT: f64 = 1.0;
+/// Share of the demand buyers could not pay for, past what was sought, that
+/// counts toward a good's gap when founders and firms weigh a new line, see
+/// [`crate::game::market::Market::demand_gap`].
+pub const FIRM_SELECT_WANT_WEIGHT: f64 = 0.5;
+
+/// Most a candidate's profit or return on cost counts, as a multiple of the
+/// median over the candidates, in the selection score, see
+/// [`crate::game::market::selection_scores`].
+pub const FIRM_SELECT_CAP_RATIO: f64 = 4.0;
+
+/// Most runs' worth of output a good's gap counts in the selection score.
+pub const FIRM_SELECT_GAP_RUNS_MAX: f64 = 3.0;
 
 /// Largest share of an owner's spare coin it pays into its own firm at once to fund a new line.
 pub const OWNER_REINVEST_SHARE: f64 = 0.5;
 
-/// Days in a row a good must be short before an owner pays into its firm for a line that makes it.
-pub const OWNER_REINVEST_SHORT_DAYS: u32 = 10;
 
 /// Days after founding a firm before the same pop may found another.
 pub const FIRM_FOUND_COOLDOWN_DAYS: u32 = 30;
 
-/// Days in a row a good a firm already makes must be short, with a maker in profit, before a pop founds another firm for it.
-pub const FIRM_FOUND_SERVED_SHORT_DAYS: u32 = 30;
 
 /// Share of a founding pop's households that split off to own the new firm.
 pub const FIRM_FOUND_SHARE: f64 = 0.1;
@@ -495,6 +575,27 @@ pub const FIRM_ADD_LINE_CHANCE: f64 = 0.10;
 /// past its first. A firm with `n` lines tries with
 /// `FIRM_ADD_LINE_CHANCE * FIRM_ADD_LINE_FACTOR^(n - 1)`.
 pub const FIRM_ADD_LINE_FACTOR: f64 = 0.5;
+
+/// Most a firm's add-line chance reaches with the gap boost, see
+/// [`FIRM_LINE_GAP_BOOST`].
+pub const FIRM_ADD_LINE_CHANCE_MAX: f64 = 0.5;
+
+/// Factor on a good's gap ratio that raises a firm's add-line chance: the
+/// chance is the base times one plus this times the largest gap ratio among
+/// its candidates, the gap over one run's output held to 1.
+pub const FIRM_LINE_GAP_BOOST: f64 = 4.0;
+
+/// Gap ratio, a good's gap over one run's output split with its makers, past
+/// which a line ramps fast toward the gap.
+pub const FIRM_LINE_RAMP_GAP_RATIO: f64 = 0.5;
+
+/// Share of its part of the gap a fast-ramping line may chase a day whatever
+/// it sells, see [`FIRM_LINE_RAMP_GAP_RATIO`].
+pub const FIRM_LINE_RAMP_GAP_SHARE: f64 = 0.25;
+
+/// Fraction of the gap to its aim a fast-ramping line closes in one planning
+/// step, in place of [`FIRM_GAP_STEP`].
+pub const FIRM_GAP_STEP_FAST: f64 = 0.25;
 
 /// Pick weight factor for a new line that makes an input one of the firm's
 /// lines uses. Ties that hold multiply.
@@ -691,6 +792,33 @@ pub const PRICE_TICK: f64 = 0.0001;
 /// Days a good's average unmet demand spreads over.
 pub const UNMET_WINDOW_DAYS: f64 = 7.0;
 
+/// Default for `market.pressure_decay`: the factor a good's shortage pressure
+/// takes on a day it is not short. A short day adds the share of what was
+/// sought that was not offered.
+pub const MARKET_PRESSURE_DECAY: f64 = 0.95;
+
+/// Default for `market.chronic_pressure_per_firm`: the shortage pressure each
+/// firm chronically short of a good adds to it a day.
+pub const MARKET_CHRONIC_PRESSURE_PER_FIRM: f64 = 0.25;
+
+/// Default for `market.pressure_score_scale`: the pressure that adds one whole
+/// to the selection multiplier, see [`crate::game::market::pressure_factor`].
+pub const MARKET_PRESSURE_SCORE_SCALE: f64 = 10.0;
+
+/// Default for `market.pressure_score_max`: the largest selection multiplier
+/// shortage pressure gives.
+pub const MARKET_PRESSURE_SCORE_MAX: f64 = 3.0;
+
+/// Default for `market.pressure_select_min`: the shortage pressure at which a
+/// good counts as short for an owner's reinvestment and for a firm out of
+/// profit that adds a line for a good nobody supplies.
+pub const MARKET_PRESSURE_SELECT_MIN: f64 = 1.0;
+
+/// Default for `market.pressure_day_share`: the shortage pressure that stands
+/// for one short day when a pop asks whether a good's price is a real one
+/// before it splits off to work it.
+pub const MARKET_PRESSURE_DAY_SHARE: f64 = 0.5;
+
 /// Days a good's recent price spreads over.
 pub const PRICE_MEMORY_DAYS: f64 = 30.0;
 
@@ -812,6 +940,14 @@ pub struct PopConfig {
     ///
     /// The default is [`CRAFT_MIN_STEPS`].
     pub craft_min_steps: u32,
+    /// How much of a labor good's recent demand its keeper's floor covers.
+    /// Must be `>= 0`.
+    ///
+    /// A pop marked to keep a labor line never steps it under the steps that
+    /// make this many times the units a day buyers recently sought of that
+    /// labor, at least one step, and never under that floor past its
+    /// household floor. The default is [`POP_KEEPER_SOUGHT_SHARE`].
+    pub keeper_sought_share: f64,
     /// Share of the morning grant one planning step moves. Desire and haul
     /// holds keep one step beyond yesterday's use, and job lines run whole
     /// steps. Must be above 0 and at most 1.
@@ -975,6 +1111,7 @@ impl Default for PopConfig {
             craft_unsold_cut: CRAFT_UNSOLD_CUT,
             craft_recover_share: CRAFT_RECOVER_SHARE,
             craft_min_steps: CRAFT_MIN_STEPS,
+            keeper_sought_share: POP_KEEPER_SOUGHT_SHARE,
             plan_step_share: PLAN_STEP_SHARE,
             plan_max_steps: PLAN_MAX_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
@@ -1014,6 +1151,7 @@ impl PopConfig {
     /// `craft_sales_weight` is not above 0 and at most 1.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
+        at_least(problems, "pop.keeper_sought_share", self.keeper_sought_share, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);
         unit_share(problems, "pop.child_sex_ratio", self.child_sex_ratio);
         unit_share(problems, "pop.partnership_trend", self.partnership_trend);
@@ -1165,6 +1303,41 @@ pub struct MarketConfig {
     /// in this many toward the day's unmet demand. At 1 it is today's
     /// alone. The default is [`UNMET_WINDOW_DAYS`].
     pub unmet_window_days: f64,
+    /// Factor a good's shortage pressure takes on a day it is not short.
+    /// Must be from 0 to 1.
+    ///
+    /// A short day, more sought than offered, adds the share of what was
+    /// sought that was not offered, so pressure builds on a run of short days,
+    /// walks down on good days, and never resets on one. The default is
+    /// [`MARKET_PRESSURE_DECAY`].
+    pub pressure_decay: f64,
+    /// Shortage pressure each firm chronically short of a good adds to it a
+    /// day, see [`crate::game::firm::Firm::chronic`]. Must be `>= 0`.
+    ///
+    /// The default is [`MARKET_CHRONIC_PRESSURE_PER_FIRM`].
+    pub chronic_pressure_per_firm: f64,
+    /// Shortage pressure that adds one whole to the selection multiplier.
+    /// Must be above 0.
+    ///
+    /// The default is [`MARKET_PRESSURE_SCORE_SCALE`].
+    pub pressure_score_scale: f64,
+    /// Largest selection multiplier shortage pressure gives. Must be
+    /// `>= 1`.
+    ///
+    /// The default is [`MARKET_PRESSURE_SCORE_MAX`].
+    pub pressure_score_max: f64,
+    /// Shortage pressure at which a good counts as short for an owner's
+    /// reinvestment and for an unprofitable firm adding a line nobody
+    /// supplies. Must be `>= 0`.
+    ///
+    /// The default is [`MARKET_PRESSURE_SELECT_MIN`].
+    pub pressure_select_min: f64,
+    /// Shortage pressure that stands for one short day when a pop checks
+    /// whether a good's price is a real one before it splits off to work it.
+    /// Must be above 0.
+    ///
+    /// The default is [`MARKET_PRESSURE_DAY_SHARE`].
+    pub pressure_day_share: f64,
     /// Days a good's recent price spreads over. Must be `>= 1`.
     ///
     /// Each day moves [`crate::game::market::MarketGood::recent_price`] one
@@ -1252,6 +1425,12 @@ impl Default for MarketConfig {
             no_trade_damp: NO_TRADE_DAMP,
             core_weight: CORE_WEIGHT,
             unmet_window_days: UNMET_WINDOW_DAYS,
+            pressure_decay: MARKET_PRESSURE_DECAY,
+            chronic_pressure_per_firm: MARKET_CHRONIC_PRESSURE_PER_FIRM,
+            pressure_score_scale: MARKET_PRESSURE_SCORE_SCALE,
+            pressure_score_max: MARKET_PRESSURE_SCORE_MAX,
+            pressure_select_min: MARKET_PRESSURE_SELECT_MIN,
+            pressure_day_share: MARKET_PRESSURE_DAY_SHARE,
             price_memory_days: PRICE_MEMORY_DAYS,
             soft_age_days: SOFT_AGE_DAYS,
             soft_age_ref_days: SOFT_AGE_REF_DAYS,
@@ -1284,6 +1463,12 @@ impl MarketConfig {
     /// below 0.
     fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
+        unit_share(problems, "market.pressure_decay", self.pressure_decay);
+        at_least(problems, "market.chronic_pressure_per_firm", self.chronic_pressure_per_firm, 0.0);
+        above(problems, "market.pressure_score_scale", self.pressure_score_scale, 0.0);
+        at_least(problems, "market.pressure_score_max", self.pressure_score_max, 1.0);
+        at_least(problems, "market.pressure_select_min", self.pressure_select_min, 0.0);
+        above(problems, "market.pressure_day_share", self.pressure_day_share, 0.0);
         unit_share(
             problems,
             "market.salability_default",
@@ -1424,6 +1609,10 @@ pub const DEAL_PICK_PRICE_FLOOR: f64 = 0.05;
 /// failing, so a seller that has sold nothing for a working week is treated as
 /// being in a fire sale. 0 turns the rule off.
 pub const DEAL_ZERO_SALE_DAYS: u32 = 5;
+
+/// Default for `deal.labor_ask_floor`: the share of its break-even, its time at
+/// its time price, a pop's ask for labor never goes under, through every cut.
+pub const DEAL_LABOR_ASK_FLOOR: f64 = 0.9;
 
 /// Default for `deal.step`: the share of the market price a differential
 /// moves on one day's outcome.
@@ -1695,6 +1884,17 @@ pub struct DealConfig {
     /// Applies to every seller, pops and firms alike. 0 turns the rule off.
     /// The default is [`DEAL_ZERO_SALE_DAYS`].
     pub zero_sale_days: u32,
+    /// Share of its break-even a pop's ask for labor never goes under. Must
+    /// be `>= 0`; 0 sets no floor.
+    ///
+    /// A pop's break-even for labor is its time at its time price, see
+    /// [`crate::game::market::break_even`]. The floor holds through every cut
+    /// of the ask: the fill push, a fire sale, a run of days with no sale, and
+    /// the pull toward the market price. A pop whose labor does not sell at
+    /// the floor works fewer steps of it instead, see
+    /// [`crate::game::pop::Pop::planning`]. The default is
+    /// [`DEAL_LABOR_ASK_FLOOR`].
+    pub labor_ask_floor: f64,
     /// Most of its log distance a quote far from the market price moves
     /// back in a day, see [`crate::game::deal::market_pull`]. Must be from 0
     /// to 1. 0 turns the pull off. The default is
@@ -1718,6 +1918,7 @@ impl Default for DealConfig {
             wealth_bonus_max: DEAL_WEALTH_BONUS_MAX,
             random_tries: DEAL_RANDOM_TRIES,
             zero_sale_days: DEAL_ZERO_SALE_DAYS,
+            labor_ask_floor: DEAL_LABOR_ASK_FLOOR,
             pick_price_slope: DEAL_PICK_PRICE_SLOPE,
             pick_price_floor: DEAL_PICK_PRICE_FLOOR,
             step: DEAL_STEP,
@@ -1768,6 +1969,7 @@ impl DealConfig {
     /// `quote_pull_scale` is not above 0.
     fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
+        at_least(problems, "deal.labor_ask_floor", self.labor_ask_floor, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);
         at_least(problems, "deal.wealth_bonus_rate", self.wealth_bonus_rate, 0.0);
         at_least(problems, "deal.wealth_bonus_max", self.wealth_bonus_max, 0.0);
@@ -1932,13 +2134,66 @@ pub struct FirmConfig {
     ///
     /// The default is [`EXCESS_PROFIT_MULTIPLE`].
     pub excess_profit_multiple: f64,
-    /// Share of its excess coin a firm may always pay out in a day, whatever
-    /// its margin, so a hoard drains even with no profit. The day pays the
-    /// larger of this and the profit cap, never more than the excess. Must
-    /// be from 0 to 1.
+    /// Share of its excess coin a firm pays out a day when its purse just
+    /// reaches what it keeps. Must be from 0 to 1.
     ///
-    /// The default is [`EXCESS_DRAIN_SHARE`].
-    pub excess_drain_share: f64,
+    /// With R the purse over what it keeps, the day's share is this plus
+    /// `excess_share_ratio` times R less 1, plus `excess_share_day` for each
+    /// day over, held from this to `excess_share_max`, see
+    /// [`crate::game::market::excess_share`]. The day pays the largest of its
+    /// recent positive margin times `excess_profit_multiple`, the share of its
+    /// excess and its average dividend over `dividend_smooth_days`, never
+    /// more than the excess. The default is [`EXCESS_SHARE_BASE`].
+    pub excess_share_base: f64,
+    /// Excess share added for each whole multiple of what a firm keeps that
+    /// its purse holds past it. Must be `>= 0`.
+    ///
+    /// The default is [`EXCESS_SHARE_RATIO`].
+    pub excess_share_ratio: f64,
+    /// Excess share added for each day over, see `excess_over_ratio`. Must be
+    /// `>= 0`.
+    ///
+    /// The default is [`EXCESS_SHARE_DAY`].
+    pub excess_share_day: f64,
+    /// Most days over that raise the excess share.
+    ///
+    /// The default is [`EXCESS_SHARE_DAYS_MAX`].
+    pub excess_share_days_max: u32,
+    /// Most of its excess coin a firm pays out in a day by the share rule.
+    /// Must be from 0 to 1 and at least `excess_share_base`.
+    ///
+    /// The default is [`EXCESS_SHARE_MAX`].
+    pub excess_share_max: f64,
+    /// Purse over what a firm keeps, as a ratio, past which a day counts as a
+    /// day over. A day at or under it sets the days over back to 0. Must be
+    /// `>= 1`.
+    ///
+    /// The default is [`EXCESS_OVER_RATIO`].
+    pub excess_over_ratio: f64,
+    /// Days of dividends a firm averages, so a slow day can still pay that
+    /// average out of excess coin. 0 keeps no record.
+    ///
+    /// The default is [`DIVIDEND_SMOOTH_DAYS`].
+    pub dividend_smooth_days: u32,
+    /// Share of its recent margin a firm's owner wage may take. Must be from
+    /// 0 to 1.
+    ///
+    /// The margin is the lower of the firm's average margin over its last
+    /// `wage_short_days` days and over its last `owner_wage_margin_days` days,
+    /// at least 0. A firm with no finished run in `wage_idle_days` days, or
+    /// one starving, pays no wage. See
+    /// [`crate::game::firm::Firm::wage_cap`]. The default is
+    /// [`OWNER_WAGE_CAP_SHARE`].
+    pub wage_cap_share: f64,
+    /// Short margin window of the owner wage cap, in days. Must be at least 1.
+    ///
+    /// The default is [`OWNER_WAGE_SHORT_DAYS`].
+    pub wage_short_days: u32,
+    /// Days in a row with no finished run after which a firm pays no owner
+    /// wage. 0 never stops the wage.
+    ///
+    /// The default is [`OWNER_WAGE_IDLE_DAYS`].
+    pub wage_idle_days: u32,
     /// Days of input cost and owner wage a firm averages for its running
     /// cost. 0 pays no excess.
     ///
@@ -1995,18 +2250,33 @@ pub struct FirmConfig {
     /// at `stock_keep_share` allows, and then makes a part of a run. The
     /// default is [`FIRM_BATCH_DAYS`].
     pub batch_days: f64,
-    /// Most runs a line planned under one run a day that needs an input
-    /// rotting in a day, such as labor, carries into the next day's order for
-    /// the part of today's order it did not finish. Must be `>= 0`; 0 turns
-    /// the carry off.
+    /// Most days of its planned runs a line that cannot batch keeps as a
+    /// backlog of runs it missed. Must be `>= 0`; 0 keeps no backlog.
     ///
-    /// Such a line cannot batch, see [`crate::game::firm::needs_daily_input`],
-    /// so a day it cannot buy its input leaves its run undone. The shortfall,
-    /// the iterations ordered less the iterations finished, adds to its
-    /// target tomorrow, up to this many runs, the way a batch tally carries
-    /// a rate. A day the line idles on its stock cover carries nothing. The
-    /// default is [`FIRM_DAILY_CATCH_UP_RUNS`].
-    pub daily_catch_up_runs: f64,
+    /// Such a line, see [`crate::game::firm::needs_daily_input`], leaves a run
+    /// undone on a day it cannot buy its input. The iterations ordered less
+    /// those finished add to its backlog, which rolls over from day to day up
+    /// to this many days of its target. A line whose backlog reaches this cap
+    /// is chronically short of its inputs, see
+    /// [`crate::game::firm::Firm::chronic`], until the backlog falls under
+    /// half the cap. The default is [`FIRM_BACKLOG_DAYS`].
+    pub backlog_days: f64,
+    /// Most days of its planned runs a line adds to one day's order out of its
+    /// backlog. Must be `>= 0`.
+    ///
+    /// A day the line idles on its stock cover adds nothing. The default is
+    /// [`FIRM_CATCH_UP_DAYS`].
+    pub catch_up_days: f64,
+    /// Factor a chronic shortage multiplies a firm's bid raise by for that
+    /// input. Its ceiling for the input stays as it is. Must be `>= 1`.
+    ///
+    /// The default is [`FIRM_CHRONIC_BID_BOOST`].
+    pub chronic_bid_boost: f64,
+    /// Pick weight a new line that makes one of the firm's chronically short
+    /// inputs adds to its security factor. Must be `>= 0`.
+    ///
+    /// The default is [`FIRM_CHRONIC_SECURITY_WEIGHT`].
+    pub chronic_security_weight: f64,
     /// Days a firm spreads the output stock it still holds over when it
     /// plans against its sales. Must be `>= 1`. At 1 the whole stock comes
     /// off today's runs.
@@ -2063,18 +2333,37 @@ pub struct FirmConfig {
     /// [`crate::playstate::PlayState::advance_turn`] founds firms. The
     /// default is [`FIRM_FOUND_CAPITAL`].
     pub found_capital: f64,
-    /// Days in a row a good no firm makes must be short before a pop
-    /// founds a firm for it. 0 never founds.
+    /// Days a firm counts as supplying a good after it last made or sold
+    /// some.
     ///
-    /// The default is [`FIRM_FOUND_SHORT_DAYS`].
-    pub found_short_days: u32,
-    /// Days in a row a good a living firm makes must be short, with a
-    /// maker in profit, before a pop founds another firm for it. It is also
-    /// the days after a founding before the good can found again. 0 never
-    /// founds for a good a firm makes.
+    /// The default is [`FIRM_SUPPLY_WINDOW_DAYS`].
+    pub supply_window_days: u32,
+    /// Chance the day's first founding is tried. Must be from 0 to 1; 0
+    /// never founds.
     ///
-    /// The default is [`FIRM_FOUND_SERVED_SHORT_DAYS`].
-    pub found_served_short_days: u32,
+    /// Each later founding the same day is tried at `found_repeat_factor` of
+    /// the one before, and at `found_good_repeat_factor` more for each firm
+    /// already founded for the same good that day. The day stops at the first
+    /// roll that fails or when no candidate is left. The default is
+    /// [`FIRM_FOUND_CHANCE`].
+    pub found_chance: f64,
+    /// Factor each founding after the first on a day takes on its chance.
+    /// Must be from 0 to 1.
+    ///
+    /// The default is [`FIRM_FOUND_REPEAT_FACTOR`].
+    pub found_repeat_factor: f64,
+    /// Factor a founding takes on its chance for each firm founded for the
+    /// same good that day. Must be from 0 to 1.
+    ///
+    /// The default is [`FIRM_FOUND_GOOD_REPEAT_FACTOR`].
+    pub found_good_repeat_factor: f64,
+    /// Days after a founding before a pop founds another firm for the same
+    /// good, at no shortage pressure. The wait is divided by the good's
+    /// pressure factor, see [`crate::game::market::pressure_factor`]. 0 sets
+    /// no wait.
+    ///
+    /// The default is [`FIRM_FOUND_GOOD_COOLDOWN_DAYS`].
+    pub found_good_cooldown_days: u32,
     /// Days of its least output a new firm's capital must pay for, inputs
     /// and owner wage, before a pop founds it. Must be `>= 0`. 0 skips the
     /// check.
@@ -2087,21 +2376,30 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_FOUND_MIN_MARGIN`].
     pub found_min_margin: f64,
-    /// Weight of return on cost against absolute profit in the score that
-    /// ranks founding candidates and a firm's new-line candidates. Must be
-    /// from 0 to 1.
+    /// Share of the demand buyers could not pay for, past what went unmet,
+    /// that counts toward a good's gap in the selection score. Must be
+    /// `>= 0`.
     ///
-    /// Return on cost and absolute profit are separate measures of a line's
-    /// value. The default ranks on return on cost only, and a lower value
-    /// mixes in absolute profit.
+    /// See [`crate::game::market::Market::demand_gap`]. The default is
+    /// [`FIRM_SELECT_WANT_WEIGHT`].
+    pub select_want_weight: f64,
+    /// Most a candidate's daily profit, or its return on cost, counts as a
+    /// multiple of the median over the candidates in the selection score.
+    /// Must be `>= 1`.
     ///
-    /// A candidate's score is this weight times its return on cost over the
-    /// best return on cost in the set, plus the rest times its daily profit
-    /// over the best daily profit in the set. Only candidates with a
-    /// positive profit are scored. At 1 a cheap line that pays well for
-    /// what it costs ranks first however small its profit; at 0 the largest
-    /// profit does. The default is [`FIRM_FOUND_ROC_WEIGHT`].
-    pub found_roc_weight: f64,
+    /// The selection score ranks founding candidates, a firm's new lines and
+    /// a pop's craft choice: the square root of capped profit times capped
+    /// return on cost, times one plus salability, times one plus the good's
+    /// gap in runs held to `select_gap_runs_max`, times the pressure factor.
+    /// The draw weighs each positive score squared. See
+    /// [`crate::game::market::selection_scores`]. The default is
+    /// [`FIRM_SELECT_CAP_RATIO`].
+    pub select_cap_ratio: f64,
+    /// Most runs' worth of output a good's gap counts in the selection score.
+    /// Must be `>= 0`.
+    ///
+    /// The default is [`FIRM_SELECT_GAP_RUNS_MAX`].
+    pub select_gap_runs_max: f64,
     /// Largest share of an owner pop's spare coin it pays into its own firm
     /// at once to fund a new line. Must be from 0 to 1. 0 turns owner
     /// funding off.
@@ -2111,11 +2409,6 @@ pub struct FirmConfig {
     /// `found_viable_days`, must fit in this share. The default is
     /// [`OWNER_REINVEST_SHARE`].
     pub owner_reinvest_share: f64,
-    /// Days in a row a good must have been short before an owner pays into
-    /// its own firm for a line that makes it. Must be at least 1.
-    ///
-    /// The default is [`OWNER_REINVEST_SHORT_DAYS`].
-    pub owner_reinvest_short_days: u32,
     /// Days after a pop founds a firm before it may found another. 0 sets
     /// no wait.
     ///
@@ -2178,6 +2471,38 @@ pub struct FirmConfig {
     /// [`crate::playstate::PlayState`] reads this when firms add lines. The
     /// default is [`FIRM_ADD_LINE_CHANCE`].
     pub add_line_chance: f64,
+    /// Most a firm's add-line chance reaches with the gap boost. Must be from
+    /// 0 to 1.
+    ///
+    /// The default is [`FIRM_ADD_LINE_CHANCE_MAX`].
+    pub add_line_chance_max: f64,
+    /// Factor on the gap ratio that raises a firm's add-line chance. Must be
+    /// `>= 0`.
+    ///
+    /// The chance is the base, `add_line_chance` times `add_line_factor` per
+    /// line past the first, times one plus this times the largest gap ratio
+    /// among its candidates, the good's gap over one run's output held to 1,
+    /// never over `add_line_chance_max`. The default is
+    /// [`FIRM_LINE_GAP_BOOST`].
+    pub line_gap_boost: f64,
+    /// Gap ratio past which a line ramps fast. Must be `>= 0`.
+    ///
+    /// A line's gap ratio is its part of its good's gap, the gap split with
+    /// the good's makers, over its planned output a day. Past this ratio the
+    /// line closes `gap_step_fast` of the way to its aim in a planning step,
+    /// and may chase `line_ramp_gap_share` of its part of the gap whatever it
+    /// sold. The default is [`FIRM_LINE_RAMP_GAP_RATIO`].
+    pub line_ramp_gap_ratio: f64,
+    /// Share of its part of the gap a fast-ramping line may chase in a day.
+    /// Must be from 0 to 1.
+    ///
+    /// The default is [`FIRM_LINE_RAMP_GAP_SHARE`].
+    pub line_ramp_gap_share: f64,
+    /// Fraction of the gap to its aim a fast-ramping line closes in one
+    /// planning step. Must be from 0 to 1.
+    ///
+    /// The default is [`FIRM_GAP_STEP_FAST`].
+    pub gap_step_fast: f64,
     /// Factor the add-line chance is multiplied by once for each line the
     /// firm already runs past its first. Must be from 0 to 1.
     ///
@@ -2283,6 +2608,22 @@ pub struct FirmConfig {
     pub below_cost_offer_days: f64,
 }
 
+#[cfg(test)]
+impl FirmConfig {
+    /// # Fix Excess Share
+    ///
+    /// Sets the excess share rule to pay `share` of the excess every day,
+    /// with no rise for the ratio or the days over and no smoothing, so a
+    /// test can check the payout at a known share.
+    pub(crate) fn fix_excess_share(&mut self, share: f64) {
+        self.excess_share_base = share;
+        self.excess_share_max = share;
+        self.excess_share_ratio = 0.0;
+        self.excess_share_day = 0.0;
+        self.dividend_smooth_days = 0;
+    }
+}
+
 impl Default for FirmConfig {
     /// # Default
     ///
@@ -2326,7 +2667,16 @@ impl Default for FirmConfig {
             input_buffer_short: FIRM_INPUT_BUFFER_SHORT,
             input_buffer_hold_days: FIRM_INPUT_BUFFER_HOLD_DAYS,
             excess_profit_multiple: EXCESS_PROFIT_MULTIPLE,
-            excess_drain_share: EXCESS_DRAIN_SHARE,
+            excess_share_base: EXCESS_SHARE_BASE,
+            excess_share_ratio: EXCESS_SHARE_RATIO,
+            excess_share_day: EXCESS_SHARE_DAY,
+            excess_share_days_max: EXCESS_SHARE_DAYS_MAX,
+            excess_share_max: EXCESS_SHARE_MAX,
+            excess_over_ratio: EXCESS_OVER_RATIO,
+            dividend_smooth_days: DIVIDEND_SMOOTH_DAYS,
+            wage_cap_share: OWNER_WAGE_CAP_SHARE,
+            wage_short_days: OWNER_WAGE_SHORT_DAYS,
+            wage_idle_days: OWNER_WAGE_IDLE_DAYS,
             dividend_cost_days: DIVIDEND_COST_DAYS,
             stock_offer_share: FIRM_STOCK_OFFER_SHARE,
             stock_keep_share: FIRM_STOCK_KEEP_SHARE,
@@ -2336,7 +2686,10 @@ impl Default for FirmConfig {
             found_target: FIRM_FOUND_TARGET,
             stock_buffer_days: FIRM_STOCK_BUFFER_DAYS,
             batch_days: FIRM_BATCH_DAYS,
-            daily_catch_up_runs: FIRM_DAILY_CATCH_UP_RUNS,
+            backlog_days: FIRM_BACKLOG_DAYS,
+            catch_up_days: FIRM_CATCH_UP_DAYS,
+            chronic_bid_boost: FIRM_CHRONIC_BID_BOOST,
+            chronic_security_weight: FIRM_CHRONIC_SECURITY_WEIGHT,
             unsold_stock_days: FIRM_UNSOLD_STOCK_DAYS,
             wage_reserve_days: FIRM_WAGE_RESERVE_DAYS,
             growth_window_days: FIRM_GROWTH_WINDOW_DAYS,
@@ -2346,13 +2699,17 @@ impl Default for FirmConfig {
             margin_push_max: FIRM_MARGIN_PUSH_MAX,
             growth_runway_days: FIRM_GROWTH_RUNWAY_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
-            found_short_days: FIRM_FOUND_SHORT_DAYS,
-            found_served_short_days: FIRM_FOUND_SERVED_SHORT_DAYS,
+            supply_window_days: FIRM_SUPPLY_WINDOW_DAYS,
+            found_chance: FIRM_FOUND_CHANCE,
+            found_repeat_factor: FIRM_FOUND_REPEAT_FACTOR,
+            found_good_repeat_factor: FIRM_FOUND_GOOD_REPEAT_FACTOR,
+            found_good_cooldown_days: FIRM_FOUND_GOOD_COOLDOWN_DAYS,
             found_viable_days: FIRM_FOUND_VIABLE_DAYS,
             found_min_margin: FIRM_FOUND_MIN_MARGIN,
-            found_roc_weight: FIRM_FOUND_ROC_WEIGHT,
+            select_want_weight: FIRM_SELECT_WANT_WEIGHT,
+            select_cap_ratio: FIRM_SELECT_CAP_RATIO,
+            select_gap_runs_max: FIRM_SELECT_GAP_RUNS_MAX,
             owner_reinvest_share: OWNER_REINVEST_SHARE,
-            owner_reinvest_short_days: OWNER_REINVEST_SHORT_DAYS,
             found_cooldown_days: FIRM_FOUND_COOLDOWN_DAYS,
             found_share: FIRM_FOUND_SHARE,
             found_owner_households: FIRM_FOUND_OWNER_HOUSEHOLDS,
@@ -2363,6 +2720,11 @@ impl Default for FirmConfig {
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
             add_line_chance: FIRM_ADD_LINE_CHANCE,
             add_line_factor: FIRM_ADD_LINE_FACTOR,
+            add_line_chance_max: FIRM_ADD_LINE_CHANCE_MAX,
+            line_gap_boost: FIRM_LINE_GAP_BOOST,
+            line_ramp_gap_ratio: FIRM_LINE_RAMP_GAP_RATIO,
+            line_ramp_gap_share: FIRM_LINE_RAMP_GAP_SHARE,
+            gap_step_fast: FIRM_GAP_STEP_FAST,
             related_input_weight: FIRM_RELATED_INPUT_WEIGHT,
             related_output_weight: FIRM_RELATED_OUTPUT_WEIGHT,
             related_tag_weight: FIRM_RELATED_TAG_WEIGHT,
@@ -2427,7 +2789,21 @@ impl FirmConfig {
         at_least(problems, "firm.input_buffer_short", self.input_buffer_short, 0.0);
         at_least(problems, "firm.input_buffer_hold_days", self.input_buffer_hold_days, 0.0);
         at_least(problems, "firm.excess_profit_multiple", self.excess_profit_multiple, 0.0);
-        unit_share(problems, "firm.excess_drain_share", self.excess_drain_share);
+        unit_share(problems, "firm.excess_share_base", self.excess_share_base);
+        at_least(problems, "firm.excess_share_ratio", self.excess_share_ratio, 0.0);
+        at_least(problems, "firm.excess_share_day", self.excess_share_day, 0.0);
+        unit_share(problems, "firm.excess_share_max", self.excess_share_max);
+        if self.excess_share_max.is_finite() && self.excess_share_base.is_finite() && self.excess_share_max < self.excess_share_base {
+            problems.push(format!(
+                "firm.excess_share_max must be >= firm.excess_share_base, got {} < {}",
+                self.excess_share_max, self.excess_share_base
+            ));
+        }
+        at_least(problems, "firm.excess_over_ratio", self.excess_over_ratio, 1.0);
+        unit_share(problems, "firm.wage_cap_share", self.wage_cap_share);
+        if self.wage_short_days < 1 {
+            problems.push("firm.wage_short_days must be >= 1, got 0".to_string());
+        }
         unit_share(problems, "firm.stock_offer_share", self.stock_offer_share);
         unit_share(problems, "firm.stock_keep_share", self.stock_keep_share);
         above(problems, "firm.stock_keep_share", self.stock_keep_share, 0.0);
@@ -2437,7 +2813,10 @@ impl FirmConfig {
         at_least(problems, "firm.found_target", self.found_target, 0.0);
         at_least(problems, "firm.stock_buffer_days", self.stock_buffer_days, 0.0);
         at_least(problems, "firm.batch_days", self.batch_days, 0.0);
-        at_least(problems, "firm.daily_catch_up_runs", self.daily_catch_up_runs, 0.0);
+        at_least(problems, "firm.backlog_days", self.backlog_days, 0.0);
+        at_least(problems, "firm.catch_up_days", self.catch_up_days, 0.0);
+        at_least(problems, "firm.chronic_bid_boost", self.chronic_bid_boost, 1.0);
+        at_least(problems, "firm.chronic_security_weight", self.chronic_security_weight, 0.0);
         at_least(problems, "firm.unsold_stock_days", self.unsold_stock_days, 1.0);
         at_least(problems, "firm.wage_reserve_days", self.wage_reserve_days, 0.0);
         at_least(problems, "firm.growth_window_days", self.growth_window_days, 1.0);
@@ -2450,17 +2829,24 @@ impl FirmConfig {
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);
         finite(problems, "firm.found_min_margin", self.found_min_margin);
-        unit_share(problems, "firm.found_roc_weight", self.found_roc_weight);
+        at_least(problems, "firm.select_want_weight", self.select_want_weight, 0.0);
+        at_least(problems, "firm.select_cap_ratio", self.select_cap_ratio, 1.0);
+        at_least(problems, "firm.select_gap_runs_max", self.select_gap_runs_max, 0.0);
         unit_share(problems, "firm.owner_reinvest_share", self.owner_reinvest_share);
-        if self.owner_reinvest_short_days < 1 {
-            problems.push("firm.owner_reinvest_short_days must be >= 1, got 0".to_string());
-        }
+        unit_share(problems, "firm.found_chance", self.found_chance);
+        unit_share(problems, "firm.found_repeat_factor", self.found_repeat_factor);
+        unit_share(problems, "firm.found_good_repeat_factor", self.found_good_repeat_factor);
         above(problems, "firm.found_share", self.found_share, 0.0);
         unit_share(problems, "firm.found_share", self.found_share);
         at_least(problems, "firm.found_owner_households", self.found_owner_households, 1.0);
         at_least(problems, "firm.owner_split_cushion_days", self.owner_split_cushion_days, 0.0);
         unit_share(problems, "firm.add_line_chance", self.add_line_chance);
         unit_share(problems, "firm.add_line_factor", self.add_line_factor);
+        unit_share(problems, "firm.add_line_chance_max", self.add_line_chance_max);
+        at_least(problems, "firm.line_gap_boost", self.line_gap_boost, 0.0);
+        at_least(problems, "firm.line_ramp_gap_ratio", self.line_ramp_gap_ratio, 0.0);
+        unit_share(problems, "firm.line_ramp_gap_share", self.line_ramp_gap_share);
+        unit_share(problems, "firm.gap_step_fast", self.gap_step_fast);
         at_least(problems, "firm.related_input_weight", self.related_input_weight, 0.0);
         at_least(problems, "firm.related_output_weight", self.related_output_weight, 0.0);
         at_least(problems, "firm.related_tag_weight", self.related_tag_weight, 0.0);
@@ -2740,9 +3126,9 @@ mod config_should {
         assert!(msg.contains("firm.dividend_buffer_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
-        cfg.firm.excess_drain_share = 1.5;
+        cfg.firm.excess_share_base = 1.5;
         let msg = message(cfg);
-        assert!(msg.contains("firm.excess_drain_share"), "{msg}");
+        assert!(msg.contains("firm.excess_share_base"), "{msg}");
 
         let mut cfg = GameConfig::default();
         cfg.firm.owner_profit_share = 1.5;
@@ -2858,14 +3244,14 @@ mod config_should {
         assert!(msg.contains("firm.found_viable_days"), "{msg}");
 
         let mut cfg = GameConfig::default();
-        cfg.firm.found_roc_weight = 1.5;
-        assert!(message(cfg).contains("firm.found_roc_weight"));
+        cfg.firm.select_cap_ratio = 0.5;
+        assert!(message(cfg).contains("firm.select_cap_ratio"));
         let mut cfg = GameConfig::default();
         cfg.firm.owner_reinvest_share = -0.5;
         assert!(message(cfg).contains("firm.owner_reinvest_share"));
         let mut cfg = GameConfig::default();
-        cfg.firm.owner_reinvest_short_days = 0;
-        assert!(message(cfg).contains("firm.owner_reinvest_short_days"));
+        cfg.firm.found_chance = 1.5;
+        assert!(message(cfg).contains("firm.found_chance"));
 
         let mut cfg = GameConfig::default();
         cfg.firm.found_min_margin = f64::NAN;
@@ -3076,21 +3462,22 @@ mod config_should {
     fn load_and_check_the_excess_payout_and_reserve_floor_keys() {
         let cfg = GameConfig::default();
         assert_eq!(cfg.firm.excess_profit_multiple, EXCESS_PROFIT_MULTIPLE);
-        assert_eq!(cfg.firm.excess_drain_share, EXCESS_DRAIN_SHARE);
+        assert_eq!(cfg.firm.excess_share_base, EXCESS_SHARE_BASE);
+        assert_eq!(cfg.firm.reserve_coin_share, 0.25);
         assert_eq!(cfg.firm.reserve_floor_days, FIRM_RESERVE_FLOOR_DAYS);
         let cfg = GameConfig::load_from_toml(
-            "[firm]\nexcess_profit_multiple = 2.0\nexcess_drain_share = 0.2\nreserve_floor_days = 4.0\n",
+            "[firm]\nexcess_profit_multiple = 2.0\nexcess_share_base = 0.2\nreserve_floor_days = 4.0\n",
         )
         .unwrap();
         assert_eq!(cfg.firm.excess_profit_multiple, 2.0);
-        assert_eq!(cfg.firm.excess_drain_share, 0.2);
+        assert_eq!(cfg.firm.excess_share_base, 0.2);
         assert_eq!(cfg.firm.reserve_floor_days, 4.0);
         let mut cfg = GameConfig::default();
         cfg.firm.excess_profit_multiple = -1.0;
-        cfg.firm.excess_drain_share = -0.1;
+        cfg.firm.excess_share_ratio = -0.1;
         cfg.firm.reserve_floor_days = f64::NAN;
         let msg = cfg.validate().unwrap_err().to_string();
-        for key in ["firm.excess_profit_multiple", "firm.excess_drain_share", "firm.reserve_floor_days"] {
+        for key in ["firm.excess_profit_multiple", "firm.excess_share_ratio", "firm.reserve_floor_days"] {
             assert!(msg.contains(key), "{key}: {msg}");
         }
         let mut cfg = GameConfig::default();
@@ -3102,18 +3489,21 @@ mod config_should {
     fn load_and_check_the_zero_sale_and_catch_up_keys() {
         let cfg = GameConfig::default();
         assert_eq!(cfg.deal.zero_sale_days, DEAL_ZERO_SALE_DAYS);
-        assert_eq!(cfg.firm.daily_catch_up_runs, FIRM_DAILY_CATCH_UP_RUNS);
+        assert_eq!(cfg.firm.catch_up_days, FIRM_CATCH_UP_DAYS);
+        assert_eq!(cfg.firm.backlog_days, FIRM_BACKLOG_DAYS);
         let cfg = GameConfig::load_from_toml(
-            "[deal]\nzero_sale_days = 3\n[firm]\ndaily_catch_up_runs = 0.5\n",
+            "[deal]\nzero_sale_days = 3\n[firm]\ncatch_up_days = 0.5\nbacklog_days = 4.0\n",
         )
         .unwrap();
         assert_eq!(cfg.deal.zero_sale_days, 3);
-        assert_eq!(cfg.firm.daily_catch_up_runs, 0.5);
+        assert_eq!(cfg.firm.catch_up_days, 0.5);
+        assert_eq!(cfg.firm.backlog_days, 4.0);
         let mut cfg = GameConfig::default();
-        cfg.firm.daily_catch_up_runs = -1.0;
-        assert!(cfg.validate().unwrap_err().to_string().contains("firm.daily_catch_up_runs"));
+        cfg.firm.catch_up_days = -1.0;
+        assert!(cfg.validate().unwrap_err().to_string().contains("firm.catch_up_days"));
         let mut cfg = GameConfig::default();
-        cfg.firm.daily_catch_up_runs = 0.0;
+        cfg.firm.backlog_days = 0.0;
+        cfg.firm.catch_up_days = 0.0;
         cfg.deal.zero_sale_days = 0;
         assert!(cfg.validate().is_ok());
     }
