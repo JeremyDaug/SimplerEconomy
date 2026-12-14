@@ -281,6 +281,23 @@ pub struct Firm {
     /// resets it on success. The firm is marked dead only after it reaches
     /// [`STARVE_DAYS`]. A dead firm stays dead.
     pub starve_days: u32,
+    /// Days this firm has planned since it opened. [`Self::planning`] adds a
+    /// day.
+    pub age: u32,
+    /// Days in a row this firm was not starving and had no chronically short
+    /// input. [`Self::planning`] counts it; it is 0 on any day that fails.
+    pub calm_days: u32,
+    /// Whether this firm is settling in: a new firm's opening phase.
+    ///
+    /// [`crate::playstate::PlayState::open_firm`] sets it, with a save goal
+    /// of `firm.settle_save_days`, for every founded or split-off firm.
+    /// While it is set the firm draws only save, drop, price and reduce-cost
+    /// goals; it holds or shrinks its lines to what it sells and never grows
+    /// one, by Grow mode, the margin push, a goal, a ramp or organic growth;
+    /// and it adds no line, itself or paid by its owner. It still dies when
+    /// it starves and still drops a weak line. [`Self::update_settling`] ends
+    /// it. A firm made any other way starts with it off.
+    pub settling: bool,
     /// Coin this firm keeps back before an excess dividend.
     ///
     /// [`Market::pay_owners`] writes it each morning:
@@ -747,6 +764,9 @@ impl Firm {
             deal: crate::game::deal::DealBook::default(),
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
+            age: 0,
+            calm_days: 0,
+            settling: false,
             line_fund: 0.0,
             owner_funded: 0.0,
             line_age: HashMap::new(),
@@ -1242,8 +1262,10 @@ impl Firm {
         // A big margin with lasting unmet demand grows the line a little even
         // when its own sales trail its output. A falling price does not.
         let push = self.margin_push(process, market, factuals);
-        let pushed = push > 0.0 && mode != StrategyMode::Grow;
+        let pushed = push > 0.0 && mode != StrategyMode::Grow && !self.settling;
         let (mode, aim) = if pushed { (StrategyMode::Grow, current * (1.0 + push)) } else { (mode, aim) };
+        // A settling firm holds where it is rather than grow.
+        let (mode, aim) = if self.settling && mode == StrategyMode::Grow { (StrategyMode::Hold, current) } else { (mode, aim) };
         self.strategy.pushed = pushed;
         self.strategy.reviews += 1;
         self.strategy.pushes += u32::from(pushed);
@@ -2939,6 +2961,99 @@ impl Firm {
         });
     }
 
+    /// # Open Settling
+    ///
+    /// Puts this new firm in its settling phase, see [`Self::settling`].
+    ///
+    /// Its plan is one save goal of `firm.settle_save_days` of cost, so it
+    /// sets coin aside, out of the excess dividend, from its first day. Does
+    /// nothing when `firm.settle_max_days` is 0.
+    pub fn open_settling(&mut self, factuals: &Factuals) {
+        use crate::game::personality::{check_interval, plan_days, FirmGoal};
+        let config = &factuals.config.firm;
+        if config.settle_max_days == 0 {
+            return;
+        }
+        self.settling = true;
+        self.plan.steps = vec![FirmGoal::SaveFor { days: config.settle_save_days }];
+        self.plan.current = 0;
+        self.plan.fund = 0.0;
+        self.plan.elapsed = 0;
+        self.plan.held = 0;
+        self.plan.check_in = check_interval(plan_days(&self.personality), 0);
+    }
+
+    /// # Settled
+    ///
+    /// Whether this firm has settled in. All must hold: it is at least
+    /// `firm.settle_min_days` old; its average margin, see
+    /// [`Self::average_margin`], is above 0; every line sells through, see
+    /// [`Self::sells_through`], so its sold trend is `firm.growth_sell_share`
+    /// of its made trend; its coin, see [`crate::game::pop::firm_purse`],
+    /// covers its [`Self::reserve_target`] and its savings fund
+    /// ([`FirmPlan::fund`]); and it has been calm, see [`Self::calm_days`],
+    /// for `firm.settle_calm_days`. With no market the coin check passes.
+    /// `factuals` supplies the keys. Returns that.
+    ///
+    /// [`FirmPlan::fund`]: crate::game::personality::FirmPlan::fund
+    pub fn settled(&self, market: Option<&Market>, factuals: &Factuals) -> bool {
+        let config = &factuals.config.firm;
+        if self.age < config.settle_min_days || self.calm_days < config.settle_calm_days {
+            return false;
+        }
+        if !self.average_margin().is_some_and(|margin| margin > 0.0) {
+            return false;
+        }
+        let sells = self
+            .production_line
+            .iter()
+            .filter_map(|line| factuals.get_process(line.process))
+            .all(|process| self.sells_through(process, factuals));
+        if !sells {
+            return false;
+        }
+        market.is_none_or(|market| firm_purse(self, market, factuals) + 1e-9 >= self.reserve_target + self.plan.fund)
+    }
+
+    /// # Update Settling
+    ///
+    /// Ends this firm's settling phase when it is over, see
+    /// [`Self::settling`]. It ends when the firm is [`Self::settled`], and at
+    /// `firm.settle_max_days` whatever its state, so a firm still losing
+    /// then is under the normal rules. Its save goal is left as it is, and
+    /// its fund carries into whatever follows. A firm not settling is left
+    /// alone. `factuals` supplies the keys.
+    pub fn update_settling(&mut self, market: Option<&Market>, factuals: &Factuals) {
+        if !self.settling {
+            return;
+        }
+        let max = factuals.config.firm.settle_max_days;
+        if max == 0 || self.age >= max || self.settled(market, factuals) {
+            self.settling = false;
+        }
+    }
+
+    /// # Hold Settling Growth
+    ///
+    /// Takes back today's growth of every line of a settling firm.
+    ///
+    /// `before` holds each line's process and its target when planning
+    /// began. A line now above that goes back to it; shrinking is kept. A
+    /// firm not settling is left alone.
+    fn hold_settling_growth(&mut self, before: &[(usize, f64)]) {
+        if !self.settling {
+            return;
+        }
+        for line in &mut self.production_line {
+            let Some(&(_, from)) = before.iter().find(|(process, _)| *process == line.process) else {
+                continue;
+            };
+            if line.target.unwrap_or(line.attempted) > from + 1e-9 {
+                line.target = Some(from);
+            }
+        }
+    }
+
     /// # Fund Goal
     ///
     /// Sets coin aside in [`FirmPlan::fund`] for a save goal, and holds the
@@ -3020,12 +3135,20 @@ impl Firm {
             let base = firm_step_weights(&self.personality);
             let mut w = leaned_weights(base, all_ok, any_weak, self.plan.last_kind);
             let after_save = self.plan.last_kind == Some(255);
-            if after_save {
+            if after_save && !self.settling {
                 // After a save, only expansion: add, reduce-cost, buyback, acquire.
                 for (i, weight) in w.iter_mut().enumerate() {
                     if !matches!(i, 1 | 6 | 7 | 9) { *weight = 0.0; }
                 }
                 self.plan.last_kind = None;
+            } else if after_save {
+                self.plan.last_kind = None;
+            }
+            // A settling firm draws only save, drop, price and reduce-cost.
+            if self.settling {
+                for (i, weight) in w.iter_mut().enumerate() {
+                    if !matches!(i, 0 | 2 | 4 | 6) { *weight = 0.0; }
+                }
             }
             let total: f64 = w.iter().sum();
             let best = self.goal_line(factuals, market, true);
@@ -3050,7 +3173,7 @@ impl Firm {
                 chosen
             };
             let step = match pick {
-                0 => FirmGoal::SaveFor { days: 15.0 },
+                0 => FirmGoal::SaveFor { days: if self.settling { factuals.config.firm.settle_save_days } else { 15.0 } },
                 1 => FirmGoal::AddLine { process },
                 2 => FirmGoal::DropLine { process: weak },
                 3 => FirmGoal::Gather { good, target: 10.0 },
@@ -3131,6 +3254,12 @@ impl Firm {
             return;
         }
         self.write_auction_intent(factuals, market);
+        self.age = self.age.saturating_add(1);
+        self.calm_days = if self.starve_days == 0 && self.chronic_inputs().is_empty() {
+            self.calm_days.saturating_add(1)
+        } else {
+            0
+        };
         let Some(process_id) = self.production_line.first().map(|line| line.process) else {
             return;
         };
@@ -3148,6 +3277,7 @@ impl Firm {
             return;
         }
         self.starve_days = 0;
+        self.update_settling(market, factuals);
         // Each line's target as planning begins, so growth it cannot fund is
         // taken back at the end, see [`Self::hold_unfunded_growth`].
         let before: Vec<(usize, f64)> = self
@@ -3364,6 +3494,7 @@ impl Firm {
         }
         self.apply_goal_target(&start, factuals, market);
         self.hold_unfunded_growth(&before, factuals, market);
+        self.hold_settling_growth(&before);
         // A line whose good sells below what a run costs, while buyers are
         // not short of it, gives up a run and its firm holds its stock back.
         self.below_cost.clear();
@@ -5621,6 +5752,167 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[1].target.unwrap(), 2.0);
+    }
+
+    #[test]
+    fn open_a_new_firm_settling_with_a_save_goal() {
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.settle_save_days = 10.0;
+        assert!(!firm.settling);
+        firm.open_settling(&factuals);
+        assert!(firm.settling);
+        assert!(matches!(firm.plan.active(), Some(crate::game::personality::FirmGoal::SaveFor { days }) if (*days - 10.0).abs() < 1e-9));
+        // A max age of 0 turns the phase off.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.settle_max_days = 0;
+        firm.open_settling(&factuals);
+        assert!(!firm.settling);
+    }
+
+    #[test]
+    fn hold_a_settling_firm_s_line_where_a_settled_firm_grows() {
+        // The short good that frees the line to 5 in the test above.
+        let build = |settling: bool| {
+            let mut market = Market::new(1);
+            market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
+            market.goods.insert(OUTPUT, MarketGood::new());
+            market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+            market.goods.get_mut(&OUTPUT).expect("row").sought = 10.0;
+            market.currencies.push(1);
+            let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+            firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+            firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), sold: 4.0, ..FirmPRow::new() });
+            ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
+            firm.settling = settling;
+            (firm, factuals, market)
+        };
+        let (mut firm, factuals, market) = build(false);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 5.0);
+        let (mut firm, factuals, market) = build(true);
+        firm.planning(&factuals, Some(&market));
+        assert!(firm.settling);
+        near(firm.production_line[0].target.unwrap(), 4.0);
+        // It still shrinks: a day of no sales steps it down.
+        let (mut firm, factuals, market) = build(true);
+        ran(&mut firm, 4.0, 4.0, 10.0, 0.0, 0.0);
+        firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), sold: 0.0, sold_trend: Some(0.0), made_trend: Some(8.0), ..FirmPRow::new() });
+        firm.planning(&factuals, Some(&market));
+        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9);
+    }
+
+    #[test]
+    fn hold_a_settling_firm_s_add_goal_and_margin_push_off() {
+        // An AddLine goal that grows a settled firm from 4 to 5 leaves a
+        // settling one at 4.
+        let (mut firm, factuals, market) = goal_workshop(crate::game::personality::FirmGoal::AddLine { process: 1 });
+        firm.settling = true;
+        firm.plan.base = 4.0;
+        firm.plan.aim = 6.0;
+        ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
+        firm.planning(&factuals, Some(&market));
+        near(firm.production_line[0].target.unwrap(), 4.0);
+        // A review never turns a settling firm to Grow or pushes it.
+        let (mut firm, factuals, market) = pushing(10.0, 3.0);
+        firm.settling = true;
+        review(&mut firm, &factuals, &market);
+        assert_eq!(firm.strategy.mode, super::StrategyMode::Hold);
+        assert!(!firm.strategy.pushed);
+        let _ = market;
+    }
+
+    #[test]
+    fn draw_only_save_drop_price_and_reduce_cost_while_settling() {
+        use crate::game::personality::{step_kind, Personality};
+        let mut settling_kinds = std::collections::HashSet::new();
+        let mut free_kinds = std::collections::HashSet::new();
+        for settling in [true, false] {
+            let mut market = Market::new(7);
+            market.currencies.push(1);
+            market.set_amv(INPUT, 1.0);
+            market.set_amv(OUTPUT, 1.0);
+            for _ in 0..300 {
+                let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+                factuals.config.firm.settle_save_days = 10.0;
+                firm.personality = Personality { aggression: 0.8, novelty: 0.8, ..Personality::default() };
+                firm.settling = settling;
+                firm.plan.steps.clear();
+                // A finished save would limit a free firm to expansion.
+                firm.review_plan(&factuals, Some(&market));
+                let kind = step_kind(firm.plan.active().expect("a goal"));
+                if settling { settling_kinds.insert(kind) } else { free_kinds.insert(kind) };
+            }
+        }
+        assert!(settling_kinds.iter().all(|kind| matches!(kind, 0 | 2 | 4 | 6)), "{settling_kinds:?}");
+        assert!(free_kinds.iter().any(|kind| !matches!(kind, 0 | 2 | 4 | 6)), "{free_kinds:?}");
+        // A save drawn while settling is the settling save.
+        assert!(settling_kinds.contains(&0));
+    }
+
+    #[test]
+    fn settle_in_only_when_old_calm_earning_selling_and_funded() {
+        let ready = || {
+            let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+            firm.age = 30;
+            firm.calm_days = 10;
+            firm.margins = vec![1.0, 2.0];
+            firm.settling = true;
+            (firm, factuals)
+        };
+        let (firm, factuals) = ready();
+        assert!(firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.age = 29;
+        assert!(!firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.calm_days = 9;
+        assert!(!firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.margins = vec![-1.0, 0.5];
+        assert!(!firm.settled(None, &factuals));
+        let (mut firm, factuals) = ready();
+        firm.margins.clear();
+        assert!(!firm.settled(None, &factuals));
+        // Sold trend under the share of the made trend.
+        let (mut firm, factuals) = ready();
+        firm.property.insert(OUTPUT, FirmPRow { sold_trend: Some(1.0), made_trend: Some(10.0), ..FirmPRow::new() });
+        assert!(!firm.settled(None, &factuals));
+        // Coin short of the reserve and the fund.
+        let (mut firm, factuals) = ready();
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(INPUT, 1.0);
+        market.set_amv(OUTPUT, 1.0);
+        firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        firm.property.remove(&INPUT);
+        firm.reserve_target = 60.0;
+        firm.plan.fund = 40.0;
+        assert!(firm.settled(Some(&market), &factuals));
+        firm.plan.fund = 41.0;
+        assert!(!firm.settled(Some(&market), &factuals));
+    }
+
+    #[test]
+    fn end_settling_at_the_max_age_even_for_a_losing_firm_and_never_shield_it() {
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.settling = true;
+        firm.margins = vec![-5.0];
+        firm.age = factuals.config.firm.settle_max_days - 1;
+        firm.update_settling(None, &factuals);
+        assert!(firm.settling);
+        firm.age += 1;
+        firm.update_settling(None, &factuals);
+        assert!(!firm.settling);
+        // A settling firm that cannot fund a run still starves to death.
+        let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
+        firm.property.remove(&INPUT);
+        firm.settling = true;
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        for _ in 0..super::STARVE_DAYS {
+            firm.planning(&factuals, Some(&market));
+        }
+        assert!(firm.is_dead());
     }
 
     #[test]

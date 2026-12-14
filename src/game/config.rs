@@ -467,6 +467,20 @@ pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
 /// must cover before it grows a line. 0 skips the coin check.
 pub const FIRM_EXPAND_FUND_DAYS: f64 = 5.0;
 
+/// Days of its running cost a new firm's opening save goal sets aside.
+pub const FIRM_SETTLE_SAVE_DAYS: f64 = 10.0;
+
+/// Days old a new firm must be before it leaves its settling phase.
+pub const FIRM_SETTLE_MIN_DAYS: u32 = 30;
+
+/// Days in a row a new firm must go without starving or a chronically
+/// short input before it leaves its settling phase.
+pub const FIRM_SETTLE_CALM_DAYS: u32 = 10;
+
+/// Days old at which a new firm's settling phase ends whatever its state.
+/// 0 turns the settling phase off.
+pub const FIRM_SETTLE_MAX_DAYS: u32 = 90;
+
 /// Margin a line's run must clear before the margin push can fire: a run's output at market prices
 /// over its input cost, less 1. 2 is a run worth three times its inputs.
 pub const FIRM_MARGIN_PUSH_MARGIN: f64 = 2.0;
@@ -2338,6 +2352,37 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_EXPAND_FUND_DAYS`].
     pub expand_fund_days: f64,
+    /// Days of its running cost the opening save goal of a new firm sets
+    /// aside, see [`crate::game::firm::Firm::settling`]. Every new firm,
+    /// founded or split off, opens its plan with a save of this many days
+    /// and draws only save, drop, price and reduce-cost goals until it has
+    /// settled. Also the days of any save drawn while settling. Must be
+    /// `>= 0`.
+    ///
+    /// The default is [`FIRM_SETTLE_SAVE_DAYS`].
+    pub settle_save_days: f64,
+    /// Days old a settling firm must be before it can leave that phase.
+    /// It must also have a positive average margin, sell what it makes (each
+    /// line's sold trend at `growth_sell_share` of its made trend), hold coin
+    /// for its reserve and its savings fund, and have been calm for
+    /// `settle_calm_days`. See [`crate::game::firm::Firm::settled`].
+    ///
+    /// The default is [`FIRM_SETTLE_MIN_DAYS`].
+    pub settle_min_days: u32,
+    /// Days in a row a settling firm must go without starving and with no
+    /// chronically short input, see [`crate::game::firm::Firm::chronic_inputs`],
+    /// before it can leave that phase.
+    ///
+    /// The default is [`FIRM_SETTLE_CALM_DAYS`].
+    pub settle_calm_days: u32,
+    /// Age in days at which the settling phase ends whatever the firm's
+    /// state, so a firm still losing then is under the normal rules, such
+    /// as dropping weak lines, and no longer held from growth. Settling
+    /// never shields a firm from starving to death or from dropping a line.
+    /// 0 turns the settling phase off: no firm opens settling.
+    ///
+    /// The default is [`FIRM_SETTLE_MAX_DAYS`].
+    pub settle_max_days: u32,
     /// Margin a firm's first line must clear for the margin push: one run's
     /// output at market prices over its input cost, less 1. Must be `>= 0`.
     ///
@@ -2729,6 +2774,10 @@ impl Default for FirmConfig {
             margin_push_max: FIRM_MARGIN_PUSH_MAX,
             growth_runway_days: FIRM_GROWTH_RUNWAY_DAYS,
             expand_fund_days: FIRM_EXPAND_FUND_DAYS,
+            settle_save_days: FIRM_SETTLE_SAVE_DAYS,
+            settle_min_days: FIRM_SETTLE_MIN_DAYS,
+            settle_calm_days: FIRM_SETTLE_CALM_DAYS,
+            settle_max_days: FIRM_SETTLE_MAX_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             supply_window_days: FIRM_SUPPLY_WINDOW_DAYS,
             found_chance: FIRM_FOUND_CHANCE,
@@ -2857,6 +2906,7 @@ impl FirmConfig {
         at_least(problems, "firm.margin_push_max", self.margin_push_max, 0.0);
         at_least(problems, "firm.growth_runway_days", self.growth_runway_days, 0.0);
         at_least(problems, "firm.expand_fund_days", self.expand_fund_days, 0.0);
+        at_least(problems, "firm.settle_save_days", self.settle_save_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);

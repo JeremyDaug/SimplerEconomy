@@ -1227,6 +1227,8 @@ impl PlayState {
             attempted: 0.0,
             completed: 0.0,
         });
+        // A new firm settles in before it grows, see [`Firm::settling`].
+        firm.open_settling(&self.factuals);
         self.market.firms.insert(firm_id);
         self.market
             .issue_ownership(crate::game::market::OwnershipSubject::Firm(firm_id), owner, 1.0);
@@ -1384,7 +1386,9 @@ impl PlayState {
                 continue;
             };
             let roll = rng.r#gen::<f64>();
-            if firm.production_line.is_empty() {
+            // A firm still settling in adds no line, and its owner pays in
+            // for none, see [`Firm::settling`].
+            if firm.production_line.is_empty() || firm.settling {
                 continue;
             }
             // A firm that did not make a profit today may still add a line
@@ -3389,6 +3393,17 @@ mod coin_ledger_should {
     }
 
     #[test]
+    fn open_a_split_off_firm_settling_with_a_save_goal() {
+        let mut state = owner_split_market(4.0);
+        state.found_firm();
+        let firm = &state.actors.firms[&state.market.foundings[0].firm];
+        assert!(state.market.foundings[0].owner_split);
+        assert!(firm.settling);
+        let days = state.factuals.config.firm.settle_save_days;
+        assert!(matches!(firm.plan.active(), Some(crate::game::personality::FirmGoal::SaveFor { days: d }) if (*d - days).abs() < 1e-9));
+    }
+
+    #[test]
     fn not_split_an_owner_with_under_two_households() {
         let mut state = owner_split_market(1.5);
         state.found_firm();
@@ -4570,6 +4585,36 @@ mod add_lines_should {
             state.add_firm_lines();
             assert_eq!(state.actors.firms[&1].production_line.len(), 1, "share {share} coin {coin}");
         }
+    }
+
+    #[test]
+    fn add_no_line_to_a_settling_firm_whoever_would_pay() {
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.actors.firms.get_mut(&1).unwrap().budget.sold_value = 0.0;
+        state.market.goods.get_mut(&BEER).unwrap().shortage_pressure = state.factuals.config.market.pressure_select_min;
+        state.actors.firms.get_mut(&1).unwrap().settling = true;
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        // The same firm, settled, adds the line.
+        state.actors.firms.get_mut(&1).unwrap().settling = false;
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 2);
+        // An owner with coin to pay in is held back just the same.
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(1000.0));
+        state.market.goods.get_mut(&BEER).unwrap().short_days = 10;
+        let firm = state.actors.firms.get_mut(&1).unwrap();
+        firm.budget.sold_value = 0.0;
+        firm.profit_avg = Some(0.0);
+        firm.settling = true;
+        state.add_firm_lines();
+        assert!(state.market.reinvestments.is_empty());
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
     }
 
     #[test]
