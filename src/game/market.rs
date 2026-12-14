@@ -547,6 +547,8 @@ impl Market {
             } else {
                 0.0
             };
+            // Any starting capital still held today.
+            let holding = firms[firm_at].held_days > 0 && hold_days > 0;
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
             let realized = firms[firm_at].day_cost().unwrap_or(0.0);
             let reserve = buffer_reserve(buffer_days * buffer_cost + capital, reserve_cap, floor_days * realized);
@@ -567,7 +569,12 @@ impl Market {
             let firm_config = &factuals.config.firm;
             firms[firm_at].days_over =
                 if ratio > firm_config.excess_over_ratio { firms[firm_at].days_over.saturating_add(1) } else { 0 };
-            let share = excess_share(ratio, firms[firm_at].days_over, firm_config);
+            let mut share = excess_share(ratio, firms[firm_at].days_over, firm_config);
+            // While its starting capital is held the firm pays no excess
+            // share, or the part of it that `firm.found_hold_excess_share` lets.
+            if holding {
+                share *= firm_config.found_hold_excess_share.clamp(0.0, 1.0);
+            }
             let smooth = firms[firm_at].average_dividend();
             let excess = excess_payout(purse, keep, margin, profit_multiple, share, smooth);
             for &(pop, fraction) in holders.iter().filter(|_| excess > 0.0) {

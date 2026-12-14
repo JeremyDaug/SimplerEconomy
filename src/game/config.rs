@@ -467,14 +467,18 @@ pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
 /// must cover before it grows a line. 0 skips the coin check.
 pub const FIRM_EXPAND_FUND_DAYS: f64 = 5.0;
 
+/// Share of the excess share a firm pays while its starting capital is
+/// still held. 0 pays no excess share then.
+pub const FIRM_FOUND_HOLD_EXCESS_SHARE: f64 = 0.0;
+
 /// Days of its running cost a new firm's opening save goal sets aside.
 pub const FIRM_SETTLE_SAVE_DAYS: f64 = 10.0;
 
 /// Days old a new firm must be before it leaves its settling phase.
 pub const FIRM_SETTLE_MIN_DAYS: u32 = 30;
 
-/// Days in a row a new firm must go without starving or a chronically
-/// short input before it leaves its settling phase.
+/// Days in a row a new firm must go without a chronically short input
+/// before it leaves its settling phase.
 pub const FIRM_SETTLE_CALM_DAYS: u32 = 10;
 
 /// Days old at which a new firm's settling phase ends whatever its state.
@@ -2364,14 +2368,14 @@ pub struct FirmConfig {
     /// Days old a settling firm must be before it can leave that phase.
     /// It must also have a positive average margin, sell what it makes (each
     /// line's sold trend at `growth_sell_share` of its made trend), hold coin
-    /// for its reserve and its savings fund, and have been calm for
-    /// `settle_calm_days`. See [`crate::game::firm::Firm::settled`].
+    /// for its reserve and its savings fund, and have had no chronically short
+    /// input for `settle_calm_days`. See [`crate::game::firm::Firm::settled`].
     ///
     /// The default is [`FIRM_SETTLE_MIN_DAYS`].
     pub settle_min_days: u32,
-    /// Days in a row a settling firm must go without starving and with no
-    /// chronically short input, see [`crate::game::firm::Firm::chronic_inputs`],
-    /// before it can leave that phase.
+    /// Days in a row a settling firm must go with no chronically short
+    /// input, see [`crate::game::firm::Firm::chronic_inputs`], before it can
+    /// leave that phase. A day of starving does not count against it.
     ///
     /// The default is [`FIRM_SETTLE_CALM_DAYS`].
     pub settle_calm_days: u32,
@@ -2521,6 +2525,15 @@ pub struct FirmConfig {
     /// [`crate::game::market::Market::pay_owners`] reads the hold. The
     /// default is [`FIRM_FOUND_HOLD_DAYS`].
     pub found_hold_days: u32,
+    /// Share of the day's excess share, see
+    /// [`crate::game::market::excess_share`], a firm pays while any of its
+    /// starting capital is still held, see `found_hold_days`. 0 pays no
+    /// excess share then, and 1 pays it in full. The margin-based dividend,
+    /// the profit dividend and the owner wage are not touched, and neither
+    /// is the average dividend a firm keeps paying. Must be from 0 to 1.
+    ///
+    /// The default is [`FIRM_FOUND_HOLD_EXCESS_SHARE`].
+    pub found_hold_excess_share: f64,
     /// Days after its last firm dies that a pop holds the shares and may
     /// found a new firm. When they pass with no live firm, the pop lets go of
     /// the dead firms' shares and can merge into a matching pop. 0 lets go
@@ -2796,6 +2809,7 @@ impl Default for FirmConfig {
             owner_split_found: FIRM_OWNER_SPLIT_FOUND,
             owner_split_cushion_days: FIRM_OWNER_SPLIT_CUSHION_DAYS,
             found_hold_days: FIRM_FOUND_HOLD_DAYS,
+            found_hold_excess_share: FIRM_FOUND_HOLD_EXCESS_SHARE,
             owner_grace_days: FIRM_OWNER_GRACE_DAYS,
             rent_offer_share: FIRM_RENT_OFFER_SHARE,
             add_line_chance: FIRM_ADD_LINE_CHANCE,
@@ -2907,6 +2921,7 @@ impl FirmConfig {
         at_least(problems, "firm.growth_runway_days", self.growth_runway_days, 0.0);
         at_least(problems, "firm.expand_fund_days", self.expand_fund_days, 0.0);
         at_least(problems, "firm.settle_save_days", self.settle_save_days, 0.0);
+        unit_share(problems, "firm.found_hold_excess_share", self.found_hold_excess_share);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);

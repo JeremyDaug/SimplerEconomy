@@ -284,8 +284,8 @@ pub struct Firm {
     /// Days this firm has planned since it opened. [`Self::planning`] adds a
     /// day.
     pub age: u32,
-    /// Days in a row this firm was not starving and had no chronically short
-    /// input. [`Self::planning`] counts it; it is 0 on any day that fails.
+    /// Days in a row this firm had no chronically short input.
+    /// [`Self::planning`] counts it; it is 0 on any day with one.
     pub calm_days: u32,
     /// Whether this firm is settling in: a new firm's opening phase.
     ///
@@ -2991,8 +2991,9 @@ impl Firm {
     /// [`Self::sells_through`], so its sold trend is `firm.growth_sell_share`
     /// of its made trend; its coin, see [`crate::game::pop::firm_purse`],
     /// covers its [`Self::reserve_target`] and its savings fund
-    /// ([`FirmPlan::fund`]); and it has been calm, see [`Self::calm_days`],
-    /// for `firm.settle_calm_days`. With no market the coin check passes.
+    /// ([`FirmPlan::fund`]); and it has had no chronically short input, see
+    /// [`Self::calm_days`], for `firm.settle_calm_days`. A day of starving
+    /// does not count against it. With no market the coin check passes.
     /// `factuals` supplies the keys. Returns that.
     ///
     /// [`FirmPlan::fund`]: crate::game::personality::FirmPlan::fund
@@ -3255,7 +3256,7 @@ impl Firm {
         }
         self.write_auction_intent(factuals, market);
         self.age = self.age.saturating_add(1);
-        self.calm_days = if self.starve_days == 0 && self.chronic_inputs().is_empty() {
+        self.calm_days = if self.chronic_inputs().is_empty() {
             self.calm_days.saturating_add(1)
         } else {
             0
@@ -5847,6 +5848,25 @@ mod plan_should {
         assert!(free_kinds.iter().any(|kind| !matches!(kind, 0 | 2 | 4 | 6)), "{free_kinds:?}");
         // A save drawn while settling is the settling save.
         assert!(settling_kinds.contains(&0));
+    }
+
+    #[test]
+    fn count_calm_days_without_chronic_input_shortages_whether_or_not_starving() {
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+        factuals.config.firm.settle_calm_days = 3;
+        // A firm that cannot fund a run starves, and still counts calm days.
+        firm.property.remove(&INPUT);
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        for _ in 0..3 {
+            firm.planning(&factuals, Some(&market));
+        }
+        assert!(firm.starve_days > 0);
+        assert_eq!(firm.calm_days, 3);
+        // A chronic input shortage starts the count over.
+        firm.chronic.insert(0, vec![INPUT]);
+        firm.planning(&factuals, Some(&market));
+        assert_eq!(firm.calm_days, 0);
     }
 
     #[test]

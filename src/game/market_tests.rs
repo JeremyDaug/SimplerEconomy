@@ -2917,6 +2917,8 @@ mod pay_should {
         factuals.config.firm.owner_wage_basic_days = 0.0;
         factuals.config.firm.owner_profit_share = 0.0;
         factuals.config.firm.found_hold_days = 2;
+        // The held capital pays its excess share in full here.
+        factuals.config.firm.found_hold_excess_share = 1.0;
         let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
         firms[0].starting_capital = Some(50.0);
         firms[0].held_days = 2;
@@ -2931,6 +2933,55 @@ mod pay_should {
         firms[0].budget.input_cost = 2.0;
         market.pay_owners(&factuals, &mut pops, &mut firms);
         close(firms[0].budget.dividend, 22.5);
+    }
+
+    #[test]
+    fn pay_no_excess_share_while_the_starting_capital_is_held_but_still_the_margin_dividend() {
+        // The same firm as above, 50 held on day one, 30 over what it keeps.
+        // At a hold share of 0 it pays no share of that excess while held;
+        // a margin of 5 at a multiple of 2 still pays 10, and the share pays
+        // in full on the day nothing is held.
+        let mut market = priced();
+        market.issue_ownership(OwnershipSubject::Firm(1), 30, 1.0);
+        let mut factuals = Factuals::new();
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.fix_excess_share(0.5);
+        factuals.config.firm.reserve_floor_days = 0.0;
+        factuals.config.firm.owner_wage_basic_days = 0.0;
+        factuals.config.firm.owner_profit_share = 0.0;
+        factuals.config.firm.found_hold_days = 2;
+        assert_eq!(factuals.config.firm.found_hold_excess_share, 0.0);
+        let close = |actual: f64, expected: f64| assert!((actual - expected).abs() <= 0.002, "{actual} != {expected}");
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 2;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        close(firms[0].budget.dividend, 0.0);
+        // A recent margin still pays its multiple while the capital is held.
+        factuals.config.firm.excess_profit_multiple = 2.0;
+        let mut firms = [stocked(100.0, 0.0, 7.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 2;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        close(firms[0].budget.dividend, 10.0);
+        // A half share pays half as much of the share.
+        factuals.config.firm.excess_profit_multiple = 0.0;
+        factuals.config.firm.found_hold_excess_share = 0.5;
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 2;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        close(firms[0].budget.dividend, 7.5);
+        // Nothing held, the full share pays.
+        let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
+        firms[0].starting_capital = Some(50.0);
+        firms[0].held_days = 0;
+        let mut pops = [owner(30, GRAIN, 3.0)];
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        assert!(firms[0].budget.dividend > 15.0);
     }
 
     #[test]
