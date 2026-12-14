@@ -531,6 +531,19 @@ pub struct LineEvent {
     pub loss_days: u32,
 }
 
+/// # Needs Daily Input
+///
+/// Whether `process` has a required input other than time that rots in a
+/// day, a decay rate of 1 or more, such as labor. `factuals` supplies the
+/// goods, and a good it does not know does not count. Returns that.
+pub fn needs_daily_input(process: &Process, factuals: &Factuals) -> bool {
+    process.inputs.iter().any(|input| {
+        !input.is_optional()
+            && input.good != crate::game::good::TIME
+            && factuals.get_good(input.good).is_some_and(|good| good.decay_rate >= 1.0 - 1e-9)
+    })
+}
+
 /// One process the firm can run, plus the day's quota.
 /// # Optional Goods
 ///
@@ -3531,7 +3544,9 @@ impl Firm {
     /// Inputs are bought in whole units, so a plan of a fraction of a run is
     /// run in batches. `factuals` supplies the processes and the `firm.*`
     /// keys. For each open line whose target is above 0 and under 1, and that
-    /// is not a line of capital alone, with `firm.batch_days` above 0:
+    /// is not a line of capital alone, with `firm.batch_days` above 0, and
+    /// that needs no required input that rots in a day, see
+    /// [`needs_daily_input`]:
     ///
     /// 1. The target adds to the line's tally in [`Self::batch_tally`],
     ///    which holds at most 2.
@@ -3553,7 +3568,10 @@ impl Firm {
     /// 4. Otherwise the order is 0 and the line idles today.
     ///
     /// A line at 1 or more, with no target, or with batching off has no
-    /// order, and its tally is cleared. Writes [`Self::batch_runs`].
+    /// order, and its tally is cleared. So does a line that needs an input
+    /// that rots in a day, such as labor: it cannot be stocked for a batch,
+    /// so the line runs its fractional target every day on what it can get.
+    /// Writes [`Self::batch_runs`].
     fn write_auction_intent(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let Some(market) = market else { self.auction_intent.clear(); return; };
         let principal = market.principal();
@@ -3595,8 +3613,9 @@ impl Firm {
         for at in 0..self.production_line.len() {
             let rate = self.production_line[at].target.unwrap_or(0.0);
             let process = factuals.get_process(self.production_line[at].process);
-            let batching = process.is_some_and(|process| self.capital_runs(process).is_none())
-                && config.batch_days > 0.0
+            let batching = process.is_some_and(|process| {
+                self.capital_runs(process).is_none() && !needs_daily_input(process, factuals)
+            }) && config.batch_days > 0.0
                 && rate > 1e-9
                 && rate < 1.0 - 1e-9;
             let Some(process) = process.filter(|_| batching) else {
@@ -5429,6 +5448,39 @@ mod plan_should {
         for runs in runs {
             near(runs, 0.25);
         }
+    }
+
+    #[test]
+    fn a_line_needing_an_input_that_rots_in_a_day_runs_its_part_every_day() {
+        // Labor rots in a day, so it cannot be saved up for a batch: the
+        // quarter run plan orders no batch and runs a quarter of a run daily
+        // on what the firm can get.
+        let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.25));
+        let labor = Good {
+            id: INPUT,
+            name: "labor".into(),
+            class: None,
+            decay_rate: 1.0,
+            wear_rate: 0.0,
+            decay_result: std::collections::HashMap::new(),
+            mass: 0.0,
+            volume: 0.0,
+            tags: std::collections::HashSet::new(),
+            categories: vec![],
+        };
+        factuals.goods.insert(INPUT, labor);
+        assert!(crate::game::firm::needs_daily_input(&factuals.processes[&1], &factuals));
+        for _ in 0..3 {
+            firm.plan_batches(&factuals, None);
+            assert!(firm.batch_runs.get(&0).is_none());
+            assert!(!firm.is_resting(0));
+            near(firm.run_target(0).unwrap(), 0.25);
+        }
+        // An input that keeps still batches.
+        factuals.goods.get_mut(&INPUT).unwrap().decay_rate = 0.5;
+        assert!(!crate::game::firm::needs_daily_input(&factuals.processes[&1], &factuals));
+        firm.plan_batches(&factuals, None);
+        assert!(firm.batch_runs.contains_key(&0));
     }
 
     #[test]

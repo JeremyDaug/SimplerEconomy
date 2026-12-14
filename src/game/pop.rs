@@ -221,6 +221,12 @@ pub struct Pop {
     /// most `pop.craft_loss_days` of them, and reads them to tell when the
     /// craft is dying.
     pub craft_books: Vec<(f64, f64)>,
+    /// Labor processes this pop keeps running at one household's worth of
+    /// time at least, since it is the largest pop with a line for them.
+    ///
+    /// [`crate::playstate::PlayState`] sets it each day before planning, and
+    /// [`Self::planning`] reads it, see [`household_floor_steps`].
+    pub labor_keep: Vec<usize>,
     // land_rented removed: subsistence now spends held land-use directly.
     /// Private stream notes for auctioned goods this pop holds.
     ///
@@ -378,6 +384,7 @@ impl Pop {
             labor_split_wait: 0,
             craft_idle_days: 0,
             craft_books: Vec::new(),
+            labor_keep: Vec::new(),
             auction_notes: std::collections::HashMap::new(),
             auction_intent: Vec::new(),
             time_preference: 1.0,
@@ -2568,6 +2575,10 @@ impl Pop {
     /// short, steps down one whole step, down to `craft_min_steps` in a pop that holds a
     /// firm share, and the time goes to subsistence. Decreases run first. Holds shrink again when they and the lines
     /// ask for more than the grant, and the lines stay on their steps.
+    /// A line whose process is in [`Self::labor_keep`] never ends under
+    /// [`household_floor_steps`], one household's worth of the grant: no cut
+    /// or step down takes it lower, and a line under it is raised to it from
+    /// the free time, as far as the grant's steps allow.
     /// Subsistence takes the time left, except in a pop that holds a firm
     /// share on `market`, whose subsistence is 0. A line with no process is
     /// `Some(0)`. A grant of 0 clears the plan.
@@ -2616,6 +2627,12 @@ impl Pop {
             }
         }
         self.apply_switches(&mut planned, factuals.config.pop.switch_share, bar, craft_floor);
+        let keep_floor = household_floor_steps(step_share, self.demographics.household.count);
+        for line in planned.iter_mut() {
+            if self.labor_keep.contains(&self.job.lines[line.index].process) {
+                line.floor = keep_floor;
+            }
+        }
         let (craft_time, spare) = Self::apply_plan_steps(
             &mut planned, cap, step, spare, budget,
             &mut self.held_desire_time, &mut self.held_transport_time,
@@ -2790,6 +2807,7 @@ impl Pop {
             time_per,
             direction,
             size,
+            floor: 0,
         })
     }
 
@@ -2828,10 +2846,18 @@ impl Pop {
         for line in planned.iter_mut() {
             if line.direction < 0 {
                 let keep = if line.short { line.steps.min(1) } else { 0 };
-                line.steps = (line.steps - line.size).max(keep);
+                line.steps = (line.steps - line.size).max(keep).max(line.floor.min(line.steps));
             }
         }
+        // A kept labor line under its floor is raised to it first.
         let mut used_steps: i32 = planned.iter().map(|line| line.steps).sum();
+        for line in planned.iter_mut() {
+            if line.steps < line.floor && used_steps < cap {
+                let taken = (line.floor - line.steps).min(cap - used_steps);
+                line.steps += taken;
+                used_steps += taken;
+            }
+        }
         for line in planned.iter_mut() {
             if line.direction <= 0 {
                 continue;
@@ -6814,6 +6840,24 @@ struct LinePlan {
     direction: i32,
     /// Whole steps the line moves in `direction`, from [`sized_steps`].
     size: i32,
+    /// Whole steps the line never goes under, see [`Pop::labor_keep`]. 0 sets
+    /// no floor.
+    floor: i32,
+}
+
+/// # Household Floor Steps
+///
+/// The whole plan steps one household's worth of a pop's time takes.
+///
+/// `step_share` is `pop.plan_step_share` and `households` the pop's
+/// household count. A pop's grant is the time of all its households, so one
+/// household is the grant over the count: the grant's whole steps over the
+/// count, rounded up, at least 1 and at most every step. A count under 1
+/// counts as 1. Returns those steps.
+fn household_floor_steps(step_share: f64, households: f64) -> i32 {
+    let cap = (1.0 / step_share).round() as i32;
+    let per = (cap as f64 / households.max(1.0)).ceil() as i32;
+    per.clamp(1, cap.max(1))
 }
 
 /// # Step Units
@@ -11190,6 +11234,46 @@ mod planning_should {
         market.goods.get_mut(&1).unwrap().short_days = 0;
         glut.planning(&factuals, Some(&market));
         near(glut.job.lines[0].target.unwrap(), 0.0);
+    }
+
+    #[test]
+    fn a_kept_labor_line_stays_at_one_household_through_a_cut() {
+        // The glut of the test above cuts the line to nothing. A pop of 2
+        // households that keeps the line holds one household's worth of its
+        // grant: half its steps.
+        let mut pop = worker();
+        pop.demographics.household.count = 2.0;
+        pop.job.lines[0] = JobLine::new(1, Some(0.25), vec![]);
+        pop.job.lines[0].completed = 0.25;
+        pop.line_made[0] = 1.0;
+        pop.craft_window[0] = vec![(1.0, 0.1), (1.0, 0.1)];
+        let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
+        factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
+        let market = band(&[1]);
+        let mut cut = pop.clone();
+        cut.planning(&factuals, Some(&market));
+        near(cut.job.lines[0].target.unwrap(), 0.0);
+        pop.labor_keep = vec![1];
+        let share = factuals.config.pop.plan_step_share;
+        let step = share * pop.time_grant(&factuals);
+        let floor = ((1.0 / share).round() / 2.0).ceil();
+        assert_eq!(crate::game::pop::household_floor_steps(share, 2.0), floor as i32);
+        pop.planning(&factuals, Some(&market));
+        near(pop.job.lines[0].target.unwrap(), floor * step);
+        // A kept line already at nothing is raised to the floor.
+        let mut idle = cut.clone();
+        idle.labor_keep = vec![1];
+        idle.planning(&factuals, Some(&market));
+        near(idle.job.lines[0].target.unwrap(), floor * step);
+    }
+
+    #[test]
+    fn a_household_s_worth_of_steps_is_the_grant_s_steps_over_the_count() {
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 50.0), 2);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 30.0), 4);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 1.0), 100);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 0.5), 100);
+        assert_eq!(crate::game::pop::household_floor_steps(0.01, 500.0), 1);
     }
 
     #[test]
