@@ -83,6 +83,50 @@ pub fn capital_life_days(decay_rate: f64) -> Option<u32> {
     Some((1.0 / decay_rate).ceil().clamp(1.0, u32::MAX as f64) as u32)
 }
 
+/// # Inputs Obtainable
+///
+/// Whether every required input `runs` runs of `process` spend or keep,
+/// destroyed, consumed or capital, other than time, can be had.
+///
+/// An input counts when `firm` already holds `runs` times its amount, or
+/// when the firm is not chronically short of it, see
+/// [`Firm::chronic_inputs`], and the firm's own lines make it, see
+/// [`Firm::produced_goods`], it is offered on `market` today, a live
+/// firm makes it, see [`crate::game::market::MarketGood::makers`], some was
+/// made today, as a pop's labor is, or it is a labor good in `worked`
+/// that a pop works to order. With no `firm` nothing is held or chronic.
+/// A process with no such input needs nothing. Returns that.
+pub(crate) fn inputs_obtainable(
+    process: &Process, runs: f64, firm: Option<&Firm>, market: &Market, worked: Option<&HashSet<usize>>,
+    factuals: &Factuals,
+) -> bool {
+    let chronic = firm.map(|firm| firm.chronic_inputs()).unwrap_or_default();
+    let made = firm.map(|firm| firm.produced_goods(factuals)).unwrap_or_default();
+    process
+        .inputs
+        .iter()
+        .filter(|input| {
+            input.good != TIME
+                && !input.is_optional()
+                && matches!(input.input_type, InputType::Destroyed | InputType::Consumed | InputType::Capital)
+        })
+        .all(|input| {
+            let held = firm.map_or(0.0, |firm| firm.holding(input.good));
+            if held + 1e-9 >= runs.max(0.0) * input.amount {
+                return true;
+            }
+            if chronic.contains(&input.good) {
+                return false;
+            }
+            made.contains(&input.good)
+                || worked.is_some_and(|worked| worked.contains(&input.good))
+                || market
+                    .goods
+                    .get(&input.good)
+                    .is_some_and(|row| row.offered > 0.0 || row.makers > 0 || row.production > 0.0)
+        })
+}
+
 /// # Buffer Days
 ///
 /// Days of average sales a firm holds back as output stock.
@@ -3104,6 +3148,13 @@ impl Firm {
             return;
         }
         self.starve_days = 0;
+        // Each line's target as planning begins, so growth it cannot fund is
+        // taken back at the end, see [`Self::hold_unfunded_growth`].
+        let before: Vec<(usize, f64)> = self
+            .production_line
+            .iter()
+            .map(|line| (line.process, line.target.unwrap_or(line.attempted)))
+            .collect();
         if let Some(market) = market {
             self.note_unmet(process, market, factuals.config.firm.growth_window_days);
         }
@@ -3312,6 +3363,7 @@ impl Firm {
             open.push(at);
         }
         self.apply_goal_target(&start, factuals, market);
+        self.hold_unfunded_growth(&before, factuals, market);
         // A line whose good sells below what a run costs, while buyers are
         // not short of it, gives up a run and its firm holds its stock back.
         self.below_cost.clear();
@@ -4048,8 +4100,10 @@ impl Firm {
     ///
     /// Each required input that is not capital costs `runs` times its
     /// amount. A factor costs its amount once `runs` is positive. Capital
-    /// costs its wear: `runs` times its amount, over its life in days, see
-    /// [`capital_life_days`]. Capital that doesn't rot costs nothing. Time
+    /// costs its wear: `runs` times its amount times its wear a run,
+    /// [`crate::game::deal::wear_rate`] of its good's working decay, rot
+    /// plus use, at least `deal.min_wear`, as deal settling and selection
+    /// charge it, so capital that doesn't rot still wears. Time
     /// and optional inputs are left out, and a missing or non-positive
     /// price adds nothing. The owner wage, [`FirmBudget::wage`], is added.
     /// `factuals` supplies the goods. Returns that cost.
@@ -4068,16 +4122,98 @@ impl Firm {
                     if runs > 0.0 { input.amount } else { 0.0 }
                 }
                 InputType::Capital => {
-                    let life = factuals
-                        .get_good(input.good)
-                        .and_then(|spec| capital_life_days(spec.decay_rate));
-                    life.map_or(0.0, |days| runs * input.amount / f64::from(days))
+                    let decay = factuals.get_good(input.good).map_or(0.0, |spec| spec.working_decay());
+                    runs * input.amount * crate::game::deal::wear_rate(decay, factuals.config.deal.min_wear)
                 }
                 _ => runs * input.amount,
             };
             cost += units * price;
         }
         cost
+    }
+
+    /// # Expansion Funded
+    ///
+    /// Whether this firm may grow its line of `process` from `from` to `to`
+    /// runs.
+    ///
+    /// Growth is funded expansion only. Every input the runs spend or keep
+    /// must be had, see [`inputs_obtainable`], and the firm's coin above its
+    /// [`Self::reserve_target`] must cover `firm.expand_fund_days` days of
+    /// the coin the added runs spend, the inputs they use up at market
+    /// prices, plus the capital the `to` runs need that it does not hold.
+    /// So the reserve is funded before any line grows, whatever moved it: a
+    /// ramp, organic growth or a goal. No growth always passes, and so does
+    /// growth with no market. `factuals` supplies the keys. Returns that.
+    pub fn expansion_funded(&self, process: &Process, from: f64, to: f64, market: Option<&Market>, factuals: &Factuals) -> bool {
+        if to <= from + 1e-9 {
+            return true;
+        }
+        let Some(market) = market else {
+            return true;
+        };
+        if !inputs_obtainable(process, to, Some(self), market, None, factuals) {
+            return false;
+        }
+        let days = factuals.config.firm.expand_fund_days;
+        if days <= 0.0 {
+            return true;
+        }
+        // The coin the added runs spend a day: what they use up, and a
+        // factor on a line's first run. Wear on held capital is a cost but
+        // no coin out today; the capital they still lack is bought below.
+        let added: f64 = process
+            .inputs
+            .iter()
+            .filter(|input| !input.is_optional() && input.good != TIME)
+            .map(|input| {
+                let units = match input.input_type {
+                    InputType::Destroyed | InputType::Consumed => (to - from) * input.amount,
+                    InputType::Factor if from <= 0.0 => input.amount,
+                    _ => 0.0,
+                };
+                units * market.price(input.good).max(0.0)
+            })
+            .sum();
+        let capital: f64 = process
+            .inputs
+            .iter()
+            .filter(|input| !input.is_optional() && input.good != TIME && matches!(input.input_type, InputType::Capital))
+            .map(|input| (to * input.amount - self.holding(input.good)).max(0.0) * market.price(input.good).max(0.0))
+            .sum();
+        let spare = firm_purse(self, market, factuals) - self.reserve_target;
+        spare + 1e-9 >= days * added + capital
+    }
+
+    /// # Hold Unfunded Growth
+    ///
+    /// Takes back today's growth of any line that is not funded, see
+    /// [`Self::expansion_funded`].
+    ///
+    /// `before` holds each line's process and its target when planning
+    /// began. A line now above that keeps its growth when it is funded, else
+    /// one run step of it when that much is, else none. A line not in
+    /// `before` is left as it is. `factuals` supplies the processes.
+    fn hold_unfunded_growth(&mut self, before: &[(usize, f64)], factuals: &Factuals, market: Option<&Market>) {
+        for at in 0..self.production_line.len() {
+            let process_id = self.production_line[at].process;
+            let Some(&(_, from)) = before.iter().find(|(process, _)| *process == process_id) else {
+                continue;
+            };
+            let to = self.production_line[at].target.unwrap_or(self.production_line[at].attempted);
+            if to <= from + 1e-9 {
+                continue;
+            }
+            let Some(process) = factuals.get_process(process_id) else {
+                continue;
+            };
+            if self.expansion_funded(process, from, to, market, factuals) {
+                continue;
+            }
+            let step = from + run_step(from, true);
+            let held = if step < to - 1e-9 && self.expansion_funded(process, from, step, market, factuals) { step } else { from };
+            self.production_line[at].target = Some(held);
+        }
     }
 
     /// # Realized Per Run
@@ -5392,6 +5528,8 @@ mod plan_should {
         market.set_amv(OUTPUT, 1.0);
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
+        // The input is on offer, so growth can buy it.
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
         firm.plan.steps = vec![goal];
         firm.plan.elapsed = 1;
@@ -5483,6 +5621,42 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
         near(firm.production_line[1].target.unwrap(), 2.0);
+    }
+
+    #[test]
+    fn grow_a_line_only_with_coin_above_the_reserve_and_inputs_to_be_had() {
+        // Four runs to five spend one more input a day at 1, so five days
+        // need 5 coin above the reserve.
+        let (mut firm, factuals, market) = goal_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate);
+        let mill = factuals.processes[&1].clone();
+        let purse = crate::game::pop::firm_purse(&firm, &market, &factuals);
+        firm.reserve_target = purse - 5.0;
+        assert!(firm.expansion_funded(&mill, 4.0, 5.0, Some(&market), &factuals));
+        firm.reserve_target = purse - 4.9;
+        assert!(!firm.expansion_funded(&mill, 4.0, 5.0, Some(&market), &factuals));
+        // No growth always passes.
+        assert!(firm.expansion_funded(&mill, 4.0, 4.0, Some(&market), &factuals));
+        // An input nobody offers, makes or works blocks growth whatever the
+        // coin, unless the firm already holds enough for the runs.
+        firm.reserve_target = 0.0;
+        let mut bare = market.clone();
+        bare.goods.remove(&INPUT);
+        assert!(!firm.expansion_funded(&mill, 4.0, 5.0, Some(&bare), &factuals));
+        firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
+        assert!(firm.expansion_funded(&mill, 4.0, 5.0, Some(&bare), &factuals));
+    }
+
+    #[test]
+    fn an_add_goal_does_not_grow_a_line_the_firm_cannot_fund() {
+        // The add goal of the test below would plan 5, but every coin is
+        // the reserve's, so the line holds at 4.
+        let (mut firm, factuals, market) = goal_workshop(crate::game::personality::FirmGoal::AddLine { process: 1 });
+        firm.plan.base = 4.0;
+        firm.plan.aim = 6.0;
+        firm.reserve_target = 1000.0;
+        ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
+        firm.planning(&factuals, Some(&market));
+        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9, "{:?}", firm.production_line[0].target);
     }
 
     #[test]
@@ -5996,6 +6170,7 @@ mod plan_should {
         // Sales of 4 would hold the line to 2.2 runs, but buyers sought more than
         // was offered and sales beat the inputs, so three marks make 5.
         let mut market = Market::new(1);
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
         market.goods.get_mut(&OUTPUT).expect("row").sought = 10.0;
@@ -6158,6 +6333,7 @@ mod plan_should {
     fn pushing(price: f64, unmet: f64) -> (Firm, Factuals, Market) {
         let mut market = Market::new(1);
         market.set_amv(INPUT, 1.0);
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         market.set_amv(OUTPUT, price);
         market.goods.insert(OUTPUT, MarketGood::new());
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -6268,6 +6444,7 @@ mod plan_should {
         // A short good frees the line, but one day's unmet demand of 3 moves
         // a trend of 0 to 3/7, under the 2 units a run makes, so it holds 4.
         let mut market = Market::new(1);
+        market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         market.currencies.push(1);
         market.goods.insert(OUTPUT, MarketGood::new());
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;

@@ -3287,6 +3287,7 @@ mod producer_quotes_should {
             aggression: 0.0,
             fire_sale: false,
             time_price: HashMap::new(),
+            labor_yield: HashMap::new(),
             reserve_boost: 1.0,
         }
     }
@@ -3400,12 +3401,53 @@ mod producer_quotes_should {
     }
 
     #[test]
+    fn floor_a_pop_s_labor_ask_on_what_its_time_makes() {
+        // A skilled line that has been making 3 labor a unit of time asks no
+        // less than the floor share of a third of its time price a unit.
+        let (mut factuals, mut market) = labor_world();
+        factuals.processes.get_mut(&2).unwrap().process_tags.push(crate::game::process::ProcessTag::Labor);
+        let mut pop = laborer();
+        pop.made_per_time[0] = Some(3.0);
+        let time = pop.time_price(Some(0), &factuals, Some(&market));
+        assert!(time > 0.0);
+        let floor = factuals.config.deal.labor_ask_floor * time / 3.0;
+        let mut pops = vec![pop];
+        pops[0].deal.ask_abs.insert(LABOR, time);
+        market.deal_asks.insert((Actor::Pop(2), LABOR), time);
+        let posted = HashMap::from([((Actor::Pop(2), LABOR), 5.0)]);
+        let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 5.0 }];
+        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
+        near(pops[0].deal.ask_floor[&LABOR], floor);
+    }
+
+    #[test]
+    fn move_the_subsistence_index_one_part_in_its_days_toward_the_price() {
+        let mut market = crate::game::market::Market::new(1);
+        market.goods.insert(5, crate::game::market::MarketGood::new());
+        market.set_amv(5, 1.0);
+        // Before the index has a value it is the price.
+        near(market.subsistence_price(5), 1.0);
+        market.fold_subsistence_index(30.0);
+        near(market.goods[&5].subsistence_price, 1.0);
+        // A jump to 4 moves the index a thirtieth of the way.
+        market.set_amv(5, 4.0);
+        market.fold_subsistence_index(30.0);
+        near(market.subsistence_price(5), 1.1);
+        near(market.price(5), 4.0);
+        // At 1 day the index is the price.
+        market.fold_subsistence_index(1.0);
+        near(market.subsistence_price(5), 4.0);
+    }
+
+    #[test]
     fn hold_a_pop_s_labor_ask_at_its_floor_through_every_cut() {
         let (mut factuals, mut market) = labor_world();
         // Only a labor process's output takes the floor.
         factuals.processes.get_mut(&2).unwrap().process_tags.push(crate::game::process::ProcessTag::Labor);
         let pop = laborer();
-        let cost = pop.time_price(Some(0), &factuals, Some(&market)) / 0.75;
+        // A labor line with no realized yield yet counts a unit as one unit
+        // of time, so the cost is the time price itself, not over 0.75.
+        let cost = pop.time_price(Some(0), &factuals, Some(&market));
         assert!(cost > 0.0);
         let floor = factuals.config.deal.labor_ask_floor * cost;
         // An ask under the floor, turned down: the cut lands on the floor.

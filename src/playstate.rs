@@ -7,7 +7,7 @@ use rand::SeedableRng;
 use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
-use crate::game::firm::{capital_life_days, Firm, FirmPRow, LineEvent, LineEventKind, LineReason, ProductionLine};
+use crate::game::firm::{inputs_obtainable, Firm, FirmPRow, LineEvent, LineEventKind, LineReason, ProductionLine};
 use crate::game::good::TIME;
 use crate::game::job::{Job, JobLine};
 use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnerReinvestment, OwnershipSubject};
@@ -1140,13 +1140,14 @@ impl PlayState {
     /// # Labor Floors
     ///
     /// The least a unit of each labor good costs to buy: the median, over
-    /// the listed pops with a job line for it, of the time one unit takes
-    /// at that pop's time price, see [`Pop::time_price`] without that line.
-    /// Selection costs a labor input at no less than this, since a pop's
-    /// labor ask holds at its time price, see `deal.labor_ask_floor`. A
-    /// labor good nobody works has none. Returns the floors by good.
+    /// the listed pops with a job line for it, of the floor that pop's
+    /// labor ask holds at, `deal.labor_ask_floor` times its
+    /// [`Pop::labor_unit_cost`], the same floor deal settling puts on the
+    /// ask. Selection costs a labor input at no less than this. A labor good
+    /// nobody works, or a floor of 0, gives none. Returns the floors by good.
     pub(crate) fn labor_floors(&self) -> HashMap<usize, f64> {
         let mut costs: HashMap<usize, Vec<f64>> = HashMap::new();
+        let share = self.factuals.config.deal.labor_ask_floor.max(0.0);
         for pop in self.market.pops.iter().filter_map(|id| self.actors.pops.get(id)) {
             for (at, line) in pop.job.lines.iter().enumerate() {
                 let Some(process) = self.factuals.get_process(line.process).filter(|process| process.is_labor()) else {
@@ -1155,7 +1156,10 @@ impl PlayState {
                 let Some(output) = process.outputs.first().filter(|output| output.amount > 0.0) else {
                     continue;
                 };
-                let unit = process.required_time() * pop.time_price(Some(at), &self.factuals, Some(&self.market)) / output.amount;
+                let Some(cost) = pop.labor_unit_cost(at, &self.factuals, Some(&self.market)) else {
+                    continue;
+                };
+                let unit = share * cost;
                 if unit.is_finite() && unit > 0.0 {
                     costs.entry(output.good).or_default().push(unit);
                 }
@@ -1419,9 +1423,19 @@ impl PlayState {
             // its sales: at most `found_viable_days` days of the free
             // surplus, and no more than the purse spare above the first
             // line and the reserve.
-            let spare = (firm_purse(firm, &self.market, &self.factuals)
+            let above_reserve = firm_purse(firm, &self.market, &self.factuals)
                 - firm.first_line_cost(&self.factuals, &self.market)
-                - firm.reserve_target)
+                - firm.reserve_target;
+            // A new line needs every input it spends or keeps to be had: on
+            // offer, made, worked to order or already held, and none the firm
+            // is chronically short of, see [`inputs_obtainable`].
+            let market = &self.market;
+            let obtainable = |row: &LineCandidate| {
+                self.factuals
+                    .get_process(row.process)
+                    .is_some_and(|process| inputs_obtainable(process, target, Some(firm), market, Some(&worked), &self.factuals))
+            };
+            let spare = above_reserve
                 .min(firm.free_surplus(self.factuals.config.firm.line_ramp_days)
                     * self.factuals.config.firm.found_viable_days);
             let factuals = &self.factuals;
@@ -1436,18 +1450,22 @@ impl PlayState {
                     .filter(wanted)
                     .filter(|row| row.cost <= spare + 1e-9)
                     .filter(|row| !relaxed || makes(row, &idle_short))
+                    .filter(|row| obtainable(row))
                     .copied()
                     .collect()
             } else {
                 Vec::new()
             };
             let mut owner_paid = false;
-            if viable.is_empty() && owner_funds {
+            // The firm's own reserve is funded before its owner pays in for
+            // a new line.
+            if viable.is_empty() && owner_funds && above_reserve >= 0.0 {
                 viable = all
                     .iter()
                     .filter(wanted)
                     .filter(|row| row.cost <= owner_budget + 1e-9)
                     .filter(|row| makes(row, &reinvest_goods))
+                    .filter(|row| obtainable(row))
                     .copied()
                     .collect();
                 owner_paid = true;
@@ -2443,7 +2461,7 @@ fn founding_cost(
 /// run spends comes from [`line_value`] and is paid on all `target` runs.
 /// The capital the runs keep, `target` times each required
 /// [`InputType::Capital`] amount, depreciates a day by its cost at `market`
-/// over [`capital_life_days`] of its good's decay rate. `factuals` supplies
+/// over [`crate::game::firm::capital_life_days`] of its good's decay rate. `factuals` supplies
 /// the rates, and a good it lacks or that does not rot does not depreciate.
 /// The margin is the expected revenue less `target` times the cost, that
 /// depreciation and `wage`. Returns that margin.
@@ -2509,8 +2527,12 @@ fn select_terms(
 /// make it, plus `own_use`. It sells at [`Market::expected_price`], which
 /// counts what priced-out buyers bid. Spend is `target` times the cost of
 /// the required inputs a run spends, each labor input at least at its floor
-/// in `floors`, the wear on the capital the runs keep, and `wage`. Returns
-/// `(revenue, spend)`.
+/// in `floors`, the wear on the capital the runs keep, and `wage`. The
+/// wear is each required capital input's `target` times its amount at the
+/// market price times its wear a run, [`crate::game::deal::wear_rate`] of
+/// its good's working decay, rot plus use, at least `deal.min_wear`: the
+/// same wear deal settling charges a run, so lasting capital such as tools
+/// is never free. Returns `(revenue, spend)`.
 fn line_terms(
     process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64,
     own_use: &HashMap<usize, f64>, floors: &HashMap<usize, f64>,
@@ -2539,13 +2561,14 @@ fn line_terms(
             floors.get(&input.good).map_or(0.0, |&floor| input.amount * (floor - market.price(input.good)).max(0.0))
         })
         .sum();
+    let min_wear = factuals.config.deal.min_wear;
     let wear: f64 = process
         .inputs
         .iter()
         .filter(|input| matches!(input.input_type, InputType::Capital) && !input.is_optional())
         .map(|input| {
-            let life = factuals.goods.get(&input.good).and_then(|good| capital_life_days(good.working_decay()));
-            life.map_or(0.0, |days| target * input.amount * market.price(input.good) / days as f64)
+            let decay = factuals.goods.get(&input.good).map_or(0.0, |good| good.working_decay());
+            target * input.amount * market.price(input.good).max(0.0) * crate::game::deal::wear_rate(decay, min_wear)
         })
         .sum();
     (revenue, target * (value.cost + labor_lift) + wear + wage)
@@ -4362,6 +4385,45 @@ mod add_lines_should {
 
     fn near(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn charge_capital_wear_a_run_at_its_working_decay_and_never_less_than_the_least_wear() {
+        use crate::game::good::Good;
+        use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+        const TOOL: usize = 40;
+        const ROCK: usize = 41;
+        const ORE: usize = 42;
+        let mut factuals = Factuals::new();
+        // A tool rots 2% a day and wears 3% more in use: 5% a run.
+        let good = |id: usize, decay: f64, wear: f64| Good {
+            id,
+            name: format!("g{id}"),
+            class: None,
+            decay_rate: decay,
+            wear_rate: wear,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 0.0,
+            tags: std::collections::HashSet::new(),
+            categories: vec![],
+        };
+        factuals.goods.insert(TOOL, good(TOOL, 0.02, 0.03));
+        factuals.goods.insert(ROCK, good(ROCK, 0.0, 0.0));
+        let mut market = crate::game::market::Market::new(1);
+        market.set_amv(TOOL, 10.0);
+        market.set_amv(ROCK, 10.0);
+        let mine = Process::new(1, "mine", 0)
+            .with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false))
+            .with_output(ProcessOutput::new(ORE, 1.0, true));
+        let (_, spend) = super::line_terms(&mine, 2.0, &market, &factuals, 0.0, &HashMap::new(), &HashMap::new());
+        near(spend, 2.0 * 10.0 * 0.05);
+        // Capital that never rots still wears the least wear a run.
+        let quarry = Process::new(2, "quarry", 0)
+            .with_input(ProcessInput::new(ROCK, 1.0, true, InputType::Capital, false))
+            .with_output(ProcessOutput::new(ORE, 1.0, true));
+        let (_, spend) = super::line_terms(&quarry, 2.0, &market, &factuals, 0.0, &HashMap::new(), &HashMap::new());
+        near(spend, 2.0 * 10.0 * factuals.config.deal.min_wear);
     }
 
     /// # Bakery Market

@@ -338,6 +338,13 @@ pub struct MarketGood {
     /// `market.price_memory_days` toward each value it writes, and the first
     /// value sets it. [`Market::reference_price`] reads it.
     pub recent_price: f64,
+    /// Slow price index of the good that subsistence is priced at, in the
+    /// principal currency. 0 until a price is seen.
+    ///
+    /// [`Market::move_prices`] steps it one part in
+    /// `pop.subsistence_index_days` toward the day's price, and the first
+    /// price sets it. [`Market::subsistence_price`] reads it.
+    pub subsistence_price: f64,
     /// Units of today's offers the sellers did not need to sell.
     ///
     /// The rest of [`Self::offered`] is hard, see [`Market::hard_offers`].
@@ -1832,6 +1839,37 @@ impl Market {
                 };
             }
         }
+        self.fold_subsistence_index(factuals.config.pop.subsistence_index_days);
+    }
+
+    /// # Fold Subsistence Index
+    ///
+    /// Steps each good's [`MarketGood::subsistence_price`] one part in
+    /// `days`, at least 1, toward its stored price, see
+    /// [`Self::stored_amv`]. A good with no index yet takes its price. The
+    /// principal currency, time and goods with no stored price are left as
+    /// they are.
+    pub(crate) fn fold_subsistence_index(&mut self, days: f64) {
+        let days = if days.is_finite() { days.max(1.0) } else { 1.0 };
+        let principal = self.principal();
+        let mut goods: Vec<usize> = self.goods.keys().copied().collect();
+        goods.sort_unstable();
+        for good in goods {
+            if Some(good) == principal || good == crate::game::good::TIME {
+                continue;
+            }
+            let Some(price) = self.stored_amv(good) else {
+                continue;
+            };
+            if let Some(row) = self.goods.get_mut(&good) {
+                row.subsistence_price = if row.subsistence_price > 0.0 {
+                    row.subsistence_price + (price - row.subsistence_price) / days
+                } else {
+                    price
+                };
+                debug_assert!(row.subsistence_price.is_finite() && row.subsistence_price > 0.0);
+            }
+        }
     }
 
     /// # Goods To Price
@@ -2062,6 +2100,11 @@ struct Producer {
     /// [`Pop::time_price`], priced without that process's own line. A firm
     /// holds no time and has none, so its time costs nothing.
     time_price: HashMap<usize, f64>,
+    /// Units a pop's labor process makes per unit of time, see
+    /// [`Pop::labor_yield`], by process. [`break_even`] spreads a labor
+    /// run's cost over this many units a unit of time, not the recipe's
+    /// static output. A firm and a pop's other lines have none.
+    labor_yield: HashMap<usize, f64>,
     /// How much harder it raises a short input bid from coin over its
     /// reserve, see [`deal::reserve_boost`]. 1 is no boost, and a pop has
     /// none.
@@ -2110,7 +2153,16 @@ fn producer_of(
                     .iter()
                     .enumerate()
                     .rev()
-                    .map(|(at, line)| (line.process, pop.time_price(Some(at), factuals, Some(market))))
+                    .map(|(at, line)| (line.process, pop.ask_time_price(at, factuals, Some(market))))
+                    .collect(),
+                labor_yield: pop
+                    .job
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter(|(_, line)| factuals.get_process(line.process).is_some_and(|process| process.is_labor()))
+                    .map(|(at, line)| (line.process, pop.labor_yield(at)))
                     .collect(),
                 reserve_boost: 1.0,
             }
@@ -2123,6 +2175,7 @@ fn producer_of(
                 aggression: firm.personality.aggression,
                 fire_sale: firm.starve_days > 0,
                 time_price: HashMap::new(),
+                labor_yield: HashMap::new(),
                 reserve_boost: deal::reserve_boost(
                     crate::game::pop::firm_purse(firm, market, factuals),
                     firm.reserve_target,
@@ -2201,7 +2254,13 @@ fn run_cost(
 /// `book` holds its recent
 /// paid prices and `market` prices the goods it has not bought. A pop's
 /// labor line that spends only time costs that time, so its break-even is
-/// the time a unit takes times the pop's time price. Returns the lowest such
+/// the time a unit takes times the pop's time price. A pop's labor process
+/// spreads that cost over the units its line makes per unit of time, see
+/// [`Producer::labor_yield`] and [`Pop::labor_yield`], times the run's
+/// time, not over the recipe's static output: the price is per unit of
+/// time, so dividing by a static 0.75 charged an unskilled unit a third
+/// over its time and a skilled one several times over. The pop's time
+/// price for the line is [`Pop::ask_time_price`]. Returns the lowest such
 /// cost, or `None` when no line makes the good or the cost is not above 0,
 /// as for a labor line of a pop whose time has no other use.
 fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
@@ -2214,6 +2273,11 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
         if made <= 0.0 {
             continue;
         }
+        let first = process.outputs.first().is_some_and(|row| row.good == good);
+        let made = match producer.labor_yield.get(&id) {
+            Some(&rate) if first && process.is_labor() && process.required_time() > 0.0 => rate * process.required_time(),
+            _ => made,
+        };
         let time_price = producer.time_price_for(id);
         let unit = run_cost(process, None, book, market, factuals, time_price) / made;
         best = Some(best.map_or(unit, |low: f64| low.min(unit)));
@@ -2959,6 +3023,7 @@ impl Default for MarketGood {
             firm_gap: 0.0,
             price_trend: 0.0,
             recent_price: 0.0,
+            subsistence_price: 0.0,
             soft_offered: 0.0,
             deal: crate::game::deal::DealGood::default(),
         }

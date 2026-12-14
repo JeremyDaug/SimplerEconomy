@@ -1415,7 +1415,60 @@ impl Pop {
     /// processes and the grant, and `market` prices the goods. Returns the
     /// highest of those values, 0 with none.
     pub fn time_price(&self, skip: Option<usize>, factuals: &Factuals, market: Option<&Market>) -> f64 {
-        self.time_price_of(skip, false, factuals, market)
+        self.time_price_of(skip, false, true, factuals, market)
+    }
+
+    /// # Ask Time Price
+    ///
+    /// The time price a labor ask on job line `index` is floored at: its
+    /// [`Self::time_price`] without that line, but with no leisure step
+    /// when the line's process is labor this pop works for its own firm,
+    /// see [`Self::owner_labor`]. An owner's leisure is worth its owner pay,
+    /// and that pay comes out of the same firm, so its leisure must not set
+    /// what its firm pays for its labor; that labor goes to the firm at the
+    /// market price under the firm's ceiling. `factuals` and `market` are
+    /// as for [`Self::time_price`]. Returns that price.
+    pub fn ask_time_price(&self, index: usize, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        let own = self
+            .job
+            .lines
+            .get(index)
+            .is_some_and(|line| self.owner_labor.iter().any(|(process, _)| *process == line.process));
+        self.time_price_of(Some(index), false, !own, factuals, market)
+    }
+
+    /// # Labor Yield
+    ///
+    /// Units of output job line `index` makes per unit of time worked: its
+    /// realized rate, [`Self::made_per_time`], or 1 before it has one, so a
+    /// unit of labor counts as one unit of time until the line shows what
+    /// its skill makes. Returns that rate, above 0.
+    pub fn labor_yield(&self, index: usize) -> f64 {
+        self.made_per_time
+            .get(index)
+            .copied()
+            .flatten()
+            .filter(|rate| rate.is_finite() && *rate > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    /// # Labor Unit Cost
+    ///
+    /// What one unit of the labor job line `index` makes costs this pop in
+    /// time: its [`Self::ask_time_price`] over its [`Self::labor_yield`].
+    /// The price is per unit of time and the yield is units per unit of
+    /// time, so the cost is per unit of labor. The labor ask floor is
+    /// `deal.labor_ask_floor` of it. `factuals` supplies the process.
+    /// Returns it, or `None` for a line that is not labor, needs no time,
+    /// or whose time has no price.
+    pub fn labor_unit_cost(&self, index: usize, factuals: &Factuals, market: Option<&Market>) -> Option<f64> {
+        let line = self.job.lines.get(index)?;
+        let process = factuals.get_process(line.process).filter(|process| process.is_labor())?;
+        if process.required_time() <= 0.0 {
+            return None;
+        }
+        let unit = self.ask_time_price(index, factuals, market) / self.labor_yield(index);
+        (unit.is_finite() && unit > 1e-12).then_some(unit)
     }
 
     /// # Time Price Of
@@ -1423,8 +1476,12 @@ impl Pop {
     /// [`Self::time_price`], leaving out the lines that are held, see
     /// [`Self::craft_held`], when `open_only` is set. Planning prices a line's
     /// time against the uses that could take it, and a held line takes none.
-    fn time_price_of(&self, skip: Option<usize>, open_only: bool, factuals: &Factuals, market: Option<&Market>) -> f64 {
-        let mut best = self.leisure_step_value(factuals);
+    /// With `leisure` unset the leisure step is left out, see
+    /// [`Self::ask_time_price`].
+    fn time_price_of(
+        &self, skip: Option<usize>, open_only: bool, leisure: bool, factuals: &Factuals, market: Option<&Market>,
+    ) -> f64 {
+        let mut best = if leisure { self.leisure_step_value(factuals) } else { 0.0 };
         for (index, line) in self.job.lines.iter().enumerate() {
             if Some(index) == skip || (open_only && self.craft_held.get(index).copied().unwrap_or(false)) {
                 continue;
@@ -2659,7 +2716,7 @@ impl Pop {
         // and takes no time. All the bars are read
         // before any line is planned, so no line's pay today moves another's.
         let line_count = self.job.lines.len();
-        let bars: Vec<f64> = (0..line_count).map(|index| self.time_price_of(Some(index), true, factuals, market)).collect();
+        let bars: Vec<f64> = (0..line_count).map(|index| self.time_price_of(Some(index), true, true, factuals, market)).collect();
         // Read each line's time before the targets are replaced.
         let mut planned = Vec::new();
         for index in 0..line_count {
@@ -3236,6 +3293,11 @@ impl Pop {
     /// still makes, less the rent of the pass's [`Self::land_need`] at the
     /// land use price, and at least 0. A grant of 0 returns 0. Returns that
     /// value divided by the anchor share of the grant.
+    ///
+    /// The goods and the land are priced at the slow subsistence index,
+    /// [`Market::subsistence_price`], not at today's price, so a run of
+    /// rising prices lifts the time price, and with it the labor ask floor,
+    /// only as fast as `pop.subsistence_index_days` lets the index follow.
     pub fn marginal_subsistence_per_time(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
         let budget = self.time_grant(factuals);
         if budget == 0.0 {
@@ -3255,12 +3317,12 @@ impl Pop {
                 }
                 let share = subsistence_idle(self, factuals, desire);
                 for (good, amount) in subsistence_batch(factuals, desire, cover * share) {
-                    value += amount * market_price(market, good);
+                    value += amount * subsistence_index_price(market, good);
                 }
             }
         }
         if let Some(land) = factuals.land_use() {
-            value = (value - self.land_need(factuals, anchor) * market_price(market, land)).max(0.0);
+            value = (value - self.land_need(factuals, anchor) * subsistence_index_price(market, land)).max(0.0);
         }
         debug_assert!(value.is_finite() && value >= 0.0);
         value / (anchor * budget)
@@ -7731,6 +7793,15 @@ pub fn market_price(market: Option<&Market>, good: usize) -> f64 {
     market.map_or(1.0, |market| market.price(good))
 }
 
+/// # Subsistence Index Price
+///
+/// `good` at `market`'s slow subsistence index, see
+/// [`Market::subsistence_price`]. A missing market prices it at 1, as
+/// [`market_price`] does. Returns that.
+pub fn subsistence_index_price(market: Option<&Market>, good: usize) -> f64 {
+    market.map_or(1.0, |market| market.subsistence_price(good))
+}
+
 /// # Optional Keeps Value
 ///
 /// Whether one use of `input` keeps [`iteration_margin`].
@@ -11616,6 +11687,56 @@ mod planning_should {
     }
 
     #[test]
+    fn price_the_subsistence_step_at_the_slow_index_not_today_s_price() {
+        let (mut pop, factuals, mut market) = two_lines();
+        pop.desires[0].push(desire(6.0, 2));
+        for good in [2, 3] {
+            market.goods.entry(good).or_insert_with(crate::game::market::MarketGood::new);
+        }
+        market.fold_subsistence_index(30.0);
+        let before = pop.marginal_subsistence_per_time(&factuals, Some(&market));
+        assert!(before > 0.0);
+        // Prices triple overnight. The index has not moved, so neither has
+        // the subsistence step, nor the time price it sets.
+        for good in [2, 3] {
+            let price = market.price(good);
+            market.set_amv(good, 3.0 * price);
+        }
+        near(pop.marginal_subsistence_per_time(&factuals, Some(&market)), before);
+        // A day's fold moves the index a thirtieth of the way to triple.
+        market.fold_subsistence_index(30.0);
+        near(pop.marginal_subsistence_per_time(&factuals, Some(&market)), before * (1.0 + 2.0 / 30.0));
+    }
+
+    #[test]
+    fn leave_an_owner_s_leisure_out_of_the_ask_on_labor_for_its_own_firm() {
+        // The same owner, with and without its firm needing this labor.
+        let (owner, factuals, market) = owner_on_labor(5.0, true);
+        let (free, _, _) = owner_on_labor(5.0, false);
+        let leisure = owner.leisure_step_value(&factuals);
+        assert!(leisure > 0.0);
+        // Labor for no firm of its own asks at its full time price.
+        near(free.ask_time_price(0, &factuals, Some(&market)), free.time_price(Some(0), &factuals, Some(&market)));
+        // Labor for its own firm leaves the leisure step out.
+        let ask = owner.ask_time_price(0, &factuals, Some(&market));
+        assert!(ask < owner.time_price(Some(0), &factuals, Some(&market)) - 1e-9, "{ask}");
+        near(owner.time_price(Some(0), &factuals, Some(&market)), leisure.max(ask));
+    }
+
+    #[test]
+    fn cost_a_labor_unit_at_the_time_price_over_what_the_line_makes_an_hour() {
+        let (mut pop, factuals, market) = owner_on_labor(5.0, false);
+        let time = pop.ask_time_price(0, &factuals, Some(&market));
+        assert!(time > 0.0);
+        // No realized rate yet: a unit counts as one unit of time.
+        near(pop.labor_yield(0), 1.0);
+        near(pop.labor_unit_cost(0, &factuals, Some(&market)).unwrap(), time);
+        // A line making 4 an hour costs a quarter of that a unit.
+        pop.made_per_time[0] = Some(4.0);
+        near(pop.labor_unit_cost(0, &factuals, Some(&market)).unwrap(), time / 4.0);
+    }
+
+    #[test]
     fn leave_a_non_owner_s_bar_at_subsistence_when_no_other_line_pays_more() {
         // A pop with no share has no leisure value, so its bar is what it
         // was before: the next step of subsistence, or a better other line.
@@ -11628,7 +11749,7 @@ mod planning_should {
         near(time_price, subsistence.max(other));
         // A held other line is no alternative for the planning bar.
         pop.craft_held[1] = true;
-        near(pop.time_price_of(Some(0), true, &factuals, Some(&market)), subsistence);
+        near(pop.time_price_of(Some(0), true, true, &factuals, Some(&market)), subsistence);
     }
 
     #[test]

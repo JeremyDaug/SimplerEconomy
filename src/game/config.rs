@@ -96,6 +96,11 @@ pub const SUBSISTENCE_ANCHOR: f64 = 0.75;
 /// Common desires are covered at this share of the basic cover.
 pub const SUBSISTENCE_COMMON_SHARE: f64 = 0.5;
 
+/// Days the subsistence price index spreads over: each day moves a good's
+/// index one part in this many toward its price, so a jump in a price
+/// reaches half of the index in about 21 days.
+pub const SUBSISTENCE_INDEX_DAYS: f64 = 30.0;
+
 /// Days of a desire's need held in stock at which subsistence stops making goods for it.
 pub const SUBSISTENCE_STOCK_DAYS: f64 = 5.0;
 
@@ -457,6 +462,10 @@ pub const FIRM_GROWTH_SELL_SHARE: f64 = 0.9;
 
 /// Days of running costs at one more run a firm's purse must cover before it adds that run. 0 skips the check.
 pub const FIRM_GROWTH_RUNWAY_DAYS: f64 = 10.0;
+
+/// Days of the added runs' running cost a firm's coin above its reserve
+/// must cover before it grows a line. 0 skips the coin check.
+pub const FIRM_EXPAND_FUND_DAYS: f64 = 5.0;
 
 /// Margin a line's run must clear before the margin push can fire: a run's output at market prices
 /// over its input cost, less 1. 2 is a run worth three times its inputs.
@@ -861,6 +870,16 @@ pub struct PopConfig {
     ///
     /// The default is [`SUBSISTENCE_COMMON_SHARE`].
     pub subsistence_common_share: f64,
+    /// Days the subsistence price index spreads over. Must be `>= 1`.
+    ///
+    /// Each day moves a good's
+    /// [`crate::game::market::MarketGood::subsistence_price`] one part in
+    /// this many toward its market price, and its first price sets it.
+    /// [`crate::game::pop::Pop::marginal_subsistence_per_time`] prices the
+    /// desire basket at that index, so the subsistence part of a pop's time
+    /// price follows prices slowly. At 1 it is the market price. The default
+    /// is [`SUBSISTENCE_INDEX_DAYS`].
+    pub subsistence_index_days: f64,
     /// Divisor for a desire's implicit minimum and cap. Must be `0` or at least `1`.
     ///
     /// [`crate::game::desire::Desire::implicit_minimum`] reads this value.
@@ -1097,6 +1116,7 @@ impl Default for PopConfig {
             turn_length: TURNS_PER_YEAR,
             subsistence_anchor: SUBSISTENCE_ANCHOR,
             subsistence_common_share: SUBSISTENCE_COMMON_SHARE,
+            subsistence_index_days: SUBSISTENCE_INDEX_DAYS,
             desire_share_minimum_divisor: DESIRE_SHARE_MINIMUM_DIVISOR,
             desire_share_minimum_tier: DESIRE_SHARE_MINIMUM_TIER,
             desire_share_by_price: DESIRE_SHARE_BY_PRICE,
@@ -1198,6 +1218,7 @@ impl PopConfig {
         unit_share(problems, "pop.craft_unsold_cut", self.craft_unsold_cut);
         unit_share(problems, "pop.craft_recover_share", self.craft_recover_share);
         unit_share(problems, "pop.swap_price_share", self.swap_price_share);
+        at_least(problems, "pop.subsistence_index_days", self.subsistence_index_days, 1.0);
         unit_share(problems, "pop.switch_share", self.switch_share);
         unit_share(problems, "pop.labor_split_share", self.labor_split_share);
         at_least(problems, "pop.split_min_households", self.split_min_households, 0.0);
@@ -2308,6 +2329,15 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_GROWTH_RUNWAY_DAYS`].
     pub growth_runway_days: f64,
+    /// Days of the added runs' running cost that a firm's coin above its
+    /// [`crate::game::firm::Firm::reserve_target`] must cover, beside the
+    /// capital the new runs still lack, before any of its lines grows, by
+    /// organic growth, a ramp or a goal. See
+    /// [`crate::game::firm::Firm::expansion_funded`]. Must be `>= 0`. 0
+    /// skips the coin check; the input check still holds.
+    ///
+    /// The default is [`FIRM_EXPAND_FUND_DAYS`].
+    pub expand_fund_days: f64,
     /// Margin a firm's first line must clear for the margin push: one run's
     /// output at market prices over its input cost, less 1. Must be `>= 0`.
     ///
@@ -2698,6 +2728,7 @@ impl Default for FirmConfig {
             margin_push_weight: FIRM_MARGIN_PUSH_WEIGHT,
             margin_push_max: FIRM_MARGIN_PUSH_MAX,
             growth_runway_days: FIRM_GROWTH_RUNWAY_DAYS,
+            expand_fund_days: FIRM_EXPAND_FUND_DAYS,
             found_capital: FIRM_FOUND_CAPITAL,
             supply_window_days: FIRM_SUPPLY_WINDOW_DAYS,
             found_chance: FIRM_FOUND_CHANCE,
@@ -2825,6 +2856,7 @@ impl FirmConfig {
         at_least(problems, "firm.margin_push_weight", self.margin_push_weight, 0.0);
         at_least(problems, "firm.margin_push_max", self.margin_push_max, 0.0);
         at_least(problems, "firm.growth_runway_days", self.growth_runway_days, 0.0);
+        at_least(problems, "firm.expand_fund_days", self.expand_fund_days, 0.0);
         at_least(problems, "firm.found_capital", self.found_capital, 0.0);
         at_least(problems, "firm.found_viable_days", self.found_viable_days, 0.0);
         at_least(problems, "firm.rent_offer_share", self.rent_offer_share, 0.0);
