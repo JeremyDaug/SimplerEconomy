@@ -1362,9 +1362,13 @@ impl Pop {
     /// Leisure is the smoothed profit per hour. Against a labor price `p`
     /// the pop offers `p / (p + leisure)` of it, so equal value keeps half
     /// and a fat profit keeps most of the day. Anything that is not labor,
-    /// and a pop that owns nothing, is left as it is. Labor the pop works for
-    /// its own firms, see [`Self::owner_labor`], is never held back: the
-    /// owner works for its firm first.
+    /// and a pop that owns nothing, is left as it is. The first units of
+    /// labor the pop works for its own firms, see [`Self::owner_labor`], are
+    /// never held back: the owner works for its firm first. That is one buy
+    /// step for each firm that needs the labor, the units
+    /// [`owner_floor_steps`] sizes the line's floor for. Only what is offered
+    /// past them keeps the share above, so an owner's labor beyond the floor
+    /// competes with leisure.
     fn hold_back_leisure(&self, offers: &mut [SellOffer], factuals: &Factuals, market: &Market) {
         if !market.holds_shares(self.id) || self.records.leisure_rate <= 0.0 {
             return;
@@ -1377,18 +1381,17 @@ impl Pop {
             if !labor {
                 continue;
             }
-            let own = self.owner_labor.iter().any(|(labor_at, _)| {
+            let own = self.owner_labor.iter().find(|(labor_at, _)| {
                 factuals
                     .get_process(*labor_at)
                     .and_then(|process| process.outputs.first())
                     .is_some_and(|output| output.good == offer.good)
             });
-            if own {
-                continue;
-            }
             let price = market.price(offer.good).max(0.0);
             let share = price / (price + leisure);
-            offer.amount *= share;
+            let floor_units = own.map_or(0.0, |(_, firms)| f64::from(*firms) * buy_step(market, factuals, offer.good));
+            let kept = offer.amount.min(floor_units);
+            offer.amount = kept + (offer.amount - kept) * share;
         }
     }
 
@@ -1412,9 +1415,18 @@ impl Pop {
     /// processes and the grant, and `market` prices the goods. Returns the
     /// highest of those values, 0 with none.
     pub fn time_price(&self, skip: Option<usize>, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        self.time_price_of(skip, false, factuals, market)
+    }
+
+    /// # Time Price Of
+    ///
+    /// [`Self::time_price`], leaving out the lines that are held, see
+    /// [`Self::craft_held`], when `open_only` is set. Planning prices a line's
+    /// time against the uses that could take it, and a held line takes none.
+    fn time_price_of(&self, skip: Option<usize>, open_only: bool, factuals: &Factuals, market: Option<&Market>) -> f64 {
         let mut best = self.leisure_step_value(factuals);
         for (index, line) in self.job.lines.iter().enumerate() {
-            if Some(index) == skip {
+            if Some(index) == skip || (open_only && self.craft_held.get(index).copied().unwrap_or(false)) {
                 continue;
             }
             if let Some(process) = factuals.get_process(line.process) {
@@ -2570,7 +2582,7 @@ impl Pop {
     /// override that answer, for crafts and labor alike. A line that makes money counts what it made as sold. A window that sold too little cuts the line
     /// by `pop.craft_cut` of its steps, at least one, and a window that
     /// sold well turns a hold or a cut into a step up unless subsistence
-    /// barred it. The freed time goes to subsistence. A cut can take a line
+    /// barred it (the time-price bar). The freed time goes to subsistence. A cut can take a line
     /// to 0 steps, except in a pop that holds a firm share, which runs no
     /// subsistence and keeps at least `pop.craft_min_steps`. A line whose
     /// output is short on `market` keeps at least one step through any cut
@@ -2590,10 +2602,16 @@ impl Pop {
     /// `pop.craft_sales_weight`. A line whose output is short on `market`
     /// takes that step from a line paying up to `1 / pop.switch_share`
     /// times its profit. A line whose profit per time is under
-    /// `pop.switch_share` of [`Self::marginal_subsistence_per_time`], what
-    /// the next step of subsistence would make, and whose output is not
-    /// short, steps down one whole step, down to `craft_min_steps` in a pop that holds a
-    /// firm share, and the time goes to subsistence. Decreases run first. Holds shrink again when they and the lines
+    /// `pop.switch_share` of its bar, and whose output is not short, steps
+    /// down one whole step, down to `craft_min_steps` in a pop that holds a
+    /// firm share, and the time goes to leisure or subsistence. The bar is
+    /// [`Self::time_price`] with that line left out: the best of the next step
+    /// of leisure, the next step of subsistence (a pop that holds no firm
+    /// share) and the other line's pay. The same bar is what an expansion
+    /// must beat, see [`plan_votes`]. Each line's bar is read before any line
+    /// is planned and leaves out the line's own pay, so a line's pay today
+    /// never sets its own bar. A floor, [`Self::labor_keep`] or
+    /// [`Self::owner_labor`], holds whatever the bar says. Decreases run first. Holds shrink again when they and the lines
     /// ask for more than the grant, and the lines stay on their steps.
     /// A line whose process is in [`Self::labor_keep`] never ends under
     /// [`household_floor_steps`], one household's worth of the grant: no cut
@@ -2627,7 +2645,6 @@ impl Pop {
         let max_steps = factuals.config.pop.plan_max_steps as i32;
         let step = step_share * budget;
         let spare = self.set_holds(budget, step);
-        let bar = self.marginal_subsistence_per_time(factuals, market);
         // The grant is this many whole steps. An increase cannot pass it.
         let cap = (1.0 / step_share).round() as i32;
         // A pop with no subsistence keeps some craft work through a sales cut.
@@ -2637,20 +2654,25 @@ impl Pop {
         } else {
             0
         };
+        // Each line's bar is the time price with that line left out: the best
+        // of leisure, subsistence and the other line, unless that line is held
+        // and takes no time. All the bars are read
+        // before any line is planned, so no line's pay today moves another's.
+        let line_count = self.job.lines.len();
+        let bars: Vec<f64> = (0..line_count).map(|index| self.time_price_of(Some(index), true, factuals, market)).collect();
         // Read each line's time before the targets are replaced.
         let mut planned = Vec::new();
-        let line_count = self.job.lines.len();
         for index in 0..line_count {
             let process = self.job.lines[index].process;
             let target = self.job.lines[index].target;
             let completed = self.job.lines[index].completed;
             if let Some(plan) = self.build_line_plan(
-                index, process, target, completed, factuals, market, step, max_steps, bar, craft_floor,
+                index, process, target, completed, factuals, market, step, max_steps, bars[index], craft_floor,
             ) {
                 planned.push(plan);
             }
         }
-        self.apply_switches(&mut planned, factuals.config.pop.switch_share, bar, craft_floor);
+        self.apply_switches(&mut planned, factuals.config.pop.switch_share, craft_floor);
         let keep_floor = household_floor_steps(step_share, self.demographics.household.count);
         for line in planned.iter_mut() {
             if self.labor_keep.contains(&self.job.lines[line.index].process) {
@@ -2699,7 +2721,7 @@ impl Pop {
     ///
     /// `share` is the switch threshold. A short good is protected from the
     /// behind-the-other cut when it earns near the better line.
-    fn apply_switches(&self, planned: &mut [LinePlan], share: f64, bar: f64, craft_floor: i32) {
+    fn apply_switches(&self, planned: &mut [LinePlan], share: f64, craft_floor: i32) {
         if share <= 0.0 {
             return;
         }
@@ -2725,9 +2747,9 @@ impl Pop {
                 }
             }
         }
-        if bar > 0.0 {
-            for line in planned.iter_mut() {
-                if !line.short && line.value < share * bar && line.steps > craft_floor {
+        for line in planned.iter_mut() {
+            if line.bar > 0.0 {
+                if !line.short && line.value < share * line.bar && line.steps > craft_floor {
                     line.direction = -1;
                     line.size = 1;
                 }
@@ -2847,6 +2869,7 @@ impl Pop {
             direction,
             size,
             floor: 0,
+            bar,
         })
     }
 
@@ -6876,7 +6899,7 @@ struct LinePlan {
     value: f64,
     /// Profit per time at what the line sells, see [`Pop::line_per_time`].
     earned: f64,
-    /// Whether the line may take more time: it is not held and subsistence did not bar it.
+    /// Whether the line may take more time: it is not held and the bar did not hold it.
     open: bool,
     /// Whether more of the line's output is sought than offered.
     short: bool,
@@ -6889,6 +6912,10 @@ struct LinePlan {
     /// Whole steps the line never goes under, see [`Pop::labor_keep`]. 0 sets
     /// no floor.
     floor: i32,
+    /// What the line's time is worth elsewhere, [`Pop::time_price`] with the
+    /// line left out. Growth must beat it and a step down follows from a
+    /// line that pays far less than it.
+    bar: f64,
 }
 
 /// # Household Floor Steps
@@ -6995,7 +7022,7 @@ fn sized_steps(
 ///
 /// A check is +1, -1, or 0 when it stays quiet. `tally` sums them.
 /// `direction` is +1 to expand, -1 to contract, and 0 to hold, after the
-/// subsistence bar. `barred` means that bar turned an expansion into a hold.
+/// time-price bar. `barred` means that bar turned an expansion into a hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PlanVotes {
     /// The recipe earns more than it spends, per unit of time.
@@ -7018,9 +7045,9 @@ pub struct PlanVotes {
     pub idle: i32,
     /// The sum of the checks.
     pub tally: i32,
-    /// The step after the subsistence bar.
+    /// The step after the time-price bar.
     pub direction: i32,
-    /// An expansion the subsistence bar returned to a hold.
+    /// An expansion the time-price bar returned to a hold.
     pub barred: bool,
 }
 
@@ -7033,8 +7060,8 @@ pub struct PlanVotes {
 /// `line` supplies the iterations asked, the iterations finished, and this
 /// line's target. `market` prices the goods and supplies salability.
 /// `factuals` supplies the default
-/// salability and the other lines' processes. `bar` is
-/// [`Pop::marginal_subsistence_per_time`]. The votes are profit,
+/// salability and the other lines' processes. `bar` is the line's
+/// [`Pop::time_price`] with the line left out. The votes are profit,
 /// salability, existing demand, luck, decay, price durability, living,
 /// and idle job shares.
 /// Demand is [`offer_demand`]. Luck is [`sell_luck`], and a finish under
@@ -11388,10 +11415,10 @@ mod planning_should {
         near(other.job.lines[0].target.unwrap(), 0.0);
     }
 
-    #[test]
-    fn leave_the_labor_an_owner_works_for_its_firm_on_offer_whole() {
-        // An owner that holds a share keeps back labor that leisure
-        // out-pays, but not the labor its own firm spends.
+    /// An owner with one share of firm 1, one labor process that pays 0.5 for
+    /// a unit of time, and leisure worth 1 a unit of the good, so that
+    /// leisure takes half of any labor offered beyond the floor.
+    fn leisure_owner() -> (Pop, Factuals, Market) {
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
         let mut labor = process(1, vec![input(TIME, 1.0)], 1, 0.5);
         labor.process_tags.push(crate::game::process::ProcessTag::Labor);
@@ -11401,14 +11428,104 @@ mod planning_should {
         market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 1, 1.0);
         let mut pop = worker();
         pop.records.leisure_rate = 1.0;
-        let post = || vec![super::SellOffer { seller: crate::game::actor::Actor::Pop(1), good: 1, amount: 4.0 }];
-        let mut offers = post();
+        (pop, factuals, market)
+    }
+
+    fn post_labor(amount: f64) -> Vec<super::SellOffer> {
+        vec![super::SellOffer { seller: crate::game::actor::Actor::Pop(1), good: 1, amount }]
+    }
+
+    #[test]
+    fn leave_only_the_floor_of_the_labor_an_owner_works_for_its_firm_on_offer_whole() {
+        // An owner that holds a share keeps back labor that leisure
+        // out-pays. The floor units of the labor its own firm spends are left
+        // whole and what it offers past them is held back as any other labor.
+        let (mut pop, factuals, market) = leisure_owner();
+        let price = market.price(1);
+        let share = price / (price + pop.records.leisure_rate);
+        assert!(share > 0.0 && share < 1.0, "{share}");
+        let mut offers = post_labor(4.0);
         pop.hold_back_leisure(&mut offers, &factuals, &market);
-        assert!(offers[0].amount < 4.0 - 1e-9, "{}", offers[0].amount);
+        near(offers[0].amount, 4.0 * share);
+
         pop.owner_labor = vec![(1, 1)];
-        let mut offers = post();
+        let floor = super::buy_step(&market, &factuals, 1);
+        assert!(floor > 0.0 && floor < 4.0, "{floor}");
+        let mut offers = post_labor(4.0);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, floor + (4.0 - floor) * share);
+
+        // Two firms need two floors, and an offer under the floor is whole.
+        pop.owner_labor = vec![(1, 2)];
+        let mut offers = post_labor(4.0);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, 2.0 * floor + (4.0 - 2.0 * floor) * share);
+        let mut offers = post_labor(floor);
+        pop.hold_back_leisure(&mut offers, &factuals, &market);
+        near(offers[0].amount, floor);
+
+        // No leisure holds nothing back.
+        pop.records.leisure_rate = 0.0;
+        let mut offers = post_labor(4.0);
         pop.hold_back_leisure(&mut offers, &factuals, &market);
         near(offers[0].amount, 4.0);
+    }
+
+    /// An owner on a labor line with a 10 hour grant, 4 steps of it past a
+    /// floor of 1 unit. The line pays 0.5 an hour.
+    fn owner_on_labor(leisure_rate: f64, owner_labor: bool) -> (Pop, Factuals, Market) {
+        let (mut pop, factuals, market) = leisure_owner();
+        pop.records.leisure_rate = leisure_rate;
+        pop.job.lines[0] = JobLine::new(1, Some(4.0), vec![]);
+        if owner_labor {
+            pop.owner_labor = vec![(1, 1)];
+        }
+        (pop, factuals, market)
+    }
+
+    #[test]
+    fn cut_an_owner_s_labor_line_above_the_floor_when_leisure_pays_more() {
+        // Leisure is worth far more an hour than the line, so the line steps
+        // down a day. With no leisure the owner's line is left to grow.
+        let (mut pop, factuals, market) = owner_on_labor(5.0, false);
+        assert!(pop.time_price(Some(0), &factuals, Some(&market)) > 0.5);
+        pop.planning(&factuals, Some(&market));
+        assert!(pop.job.lines[0].target.unwrap() < 4.0 - 1e-9, "{:?}", pop.job.lines[0].target);
+
+        let (mut pop, factuals, market) = owner_on_labor(0.0, false);
+        pop.planning(&factuals, Some(&market));
+        assert!(pop.job.lines[0].target.unwrap() >= 4.0 - 1e-9, "{:?}", pop.job.lines[0].target);
+    }
+
+    #[test]
+    fn hold_the_floor_of_an_owner_s_labor_line_whatever_leisure_pays() {
+        // The same line cut every day for a month stops at the floor, the
+        // units the firm needs, and a pop with no floor keeps going under it.
+        let (mut owner, factuals, market) = owner_on_labor(5.0, true);
+        let (mut free, _, _) = owner_on_labor(5.0, false);
+        for _ in 0..60 {
+            owner.planning(&factuals, Some(&market));
+            free.planning(&factuals, Some(&market));
+        }
+        let floor = owner.job.lines[0].target.unwrap();
+        assert!(floor >= super::buy_step(&market, &factuals, 1) / 0.5 - 1e-9, "{floor}");
+        assert!(free.job.lines[0].target.unwrap() < floor - 1e-9, "{:?} {floor}", free.job.lines[0].target);
+    }
+
+    #[test]
+    fn leave_a_non_owner_s_bar_at_subsistence_when_no_other_line_pays_more() {
+        // A pop with no share has no leisure value, so its bar is what it
+        // was before: the next step of subsistence, or a better other line.
+        let (mut pop, factuals, market) = two_lines();
+        pop.desires[0].push(desire(6.0, 2));
+        let time_price = pop.time_price(Some(0), &factuals, Some(&market));
+        let subsistence = pop.marginal_subsistence_per_time(&factuals, Some(&market));
+        near(pop.leisure_step_value(&factuals), 0.0);
+        let other = pop.line_per_time(1, factuals.get_process(11).unwrap(), &factuals, Some(&market));
+        near(time_price, subsistence.max(other));
+        // A held other line is no alternative for the planning bar.
+        pop.craft_held[1] = true;
+        near(pop.time_price_of(Some(0), true, &factuals, Some(&market)), subsistence);
     }
 
     #[test]
