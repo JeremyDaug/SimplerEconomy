@@ -90,6 +90,10 @@ pub struct Factuals {
     /// several uses (land-use, farmland, etc.). Opportunity cost and share
     /// dividend valuation are left for later.
     pub auction_uses: HashMap<usize, Vec<AuctionUse>>,
+    /// The day's salt for spreading bucket demand over buyers, see
+    /// [`crate::game::process::split_units`]. [`Self::pick_bucket_goods`]
+    /// sets it each day.
+    pub bucket_salt: u64,
 }
 
 
@@ -116,6 +120,7 @@ impl Factuals {
             species: HashMap::new(),
             config: GameConfig::default(),
             auction_uses: HashMap::new(),
+            bucket_salt: 0,
         }
     }
 
@@ -223,20 +228,37 @@ impl Factuals {
 
     /// # Pick Bucket Goods
     ///
-    /// Moves each bucket slot's current good, [`crate::game::process::ProcessInput::good`], to the
-    /// member with the lowest cost per unit on `market`.
+    /// Sets each bucket slot's current good and the day's split of its
+    /// demand, from `market` as yesterday left it.
     ///
-    /// A member's cost is [`crate::game::process::ProcessInput::unit_cost`] at [`crate::game::market::Market::price`],
-    /// so a capital member counts its wear, its good's working decay at
-    /// least `deal.min_wear`. Only a member that is on offer or traded on
-    /// the days just past can be picked, so an untraded opening price does
-    /// not steer a slot to a good no one sells, even one a firm is set up
-    /// to make. The switch needs
-    /// `process.bucket_switch_margin`, see [`crate::game::process::ProcessInput::pick_member`].
-    /// Buyers then seek the current good, and costing prices the slot at
-    /// it, while a run still takes any member held. Called once a day.
-    pub fn pick_bucket_goods(&mut self, market: &crate::game::market::Market) {
-        let margin = self.config.process.bucket_switch_margin;
+    /// A member's cost is [`crate::game::process::ProcessInput::unit_cost`]
+    /// at [`crate::game::market::Market::price`], so a capital member counts
+    /// its use wear, see [`crate::game::good::Good::working_decay`].
+    ///
+    /// The current good, [`crate::game::process::ProcessInput::good`], is
+    /// where the slot's demand goes by default and what costing prices it
+    /// at. The slot's demand is what its members were sought yesterday,
+    /// summed. A member's cap is what it had on offer, plus
+    /// `process.bucket_probe_share` of that, plus
+    /// `process.bucket_probe_units`, a few households' worth. Only a member
+    /// on offer or traded on the days just past whose cap covers the
+    /// demand may be the current good, picked by
+    /// [`crate::game::process::ProcessInput::pick_member`] with
+    /// `process.bucket_switch_margin`. The current good stays eligible
+    /// while it is on offer or traded. With no such member it stays.
+    ///
+    /// Every member that costs less than the current good, supplied or
+    /// not, then takes a share of the slot's demand up to its cap,
+    /// cheapest first, see [`crate::game::process::ProcessInput::split`].
+    /// So a member no one sells yet is asked for a few units, not the
+    /// whole slot, and its ask grows with its supply until it can take the
+    /// slot. The current good
+    /// keeps the rest. `turn` becomes [`Self::bucket_salt`]. Called once
+    /// a day.
+    pub fn pick_bucket_goods(&mut self, market: &crate::game::market::Market, turn: u64) {
+        let config = &self.config.process;
+        let (margin, probe_share, probe_units) =
+            (config.bucket_switch_margin, config.bucket_probe_share, config.bucket_probe_units);
         let min_wear = self.config.deal.min_wear;
         let mut picks = Vec::new();
         for (&id, process) in &self.processes {
@@ -244,27 +266,55 @@ impl Factuals {
                 if !input.is_bucket() {
                     continue;
                 }
-                let pick = input.pick_member(
-                    |good| {
-                        let row = market.goods.get(&good)?;
-                        if row.offered <= 0.0 && row.trade_days == 0 {
-                            return None;
+                let cost = |good: usize| {
+                    let decay = self.goods.get(&good).map_or(0.0, |spec| spec.working_decay());
+                    input.unit_cost(market.price(good).max(0.0), decay, min_wear)
+                };
+                let supplied = |good: usize| {
+                    market.goods.get(&good).is_some_and(|row| row.offered > 0.0 || row.trade_days > 0)
+                };
+                let offered = |good: usize| market.goods.get(&good).map_or(0.0, |row| row.offered.max(0.0));
+                // The most a member may be asked for: its offer, a share more,
+                // and a few households' worth.
+                let cap = |good: usize| offered(good) * (1.0 + probe_share) + probe_units;
+                let demand: f64 =
+                    input.bucket.iter().map(|good| market.goods.get(good).map_or(0.0, |row| row.sought.max(0.0))).sum();
+                // Only a member whose cap covers the slot's whole demand may
+                // take all of it. The current good keeps its place while it
+                // is supplied, so a thin supply does not send it back.
+                let deep = |good: usize| supplied(good) && (good == input.good || cap(good) >= demand);
+                let base = input.pick_member(|good| deep(good).then(|| cost(good)), margin);
+                let base_cost = cost(base);
+                let mut cheaper: Vec<(usize, f64)> = input
+                    .bucket
+                    .iter()
+                    .copied()
+                    .filter(|&good| good != base)
+                    .map(|good| (good, cost(good)))
+                    .filter(|&(_, unit)| unit < base_cost)
+                    .collect();
+                cheaper.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let mut split = Vec::new();
+                let mut left = demand;
+                if demand > 0.0 {
+                    for (good, _) in cheaper {
+                        let take = cap(good).min(left);
+                        if take > 0.0 {
+                            split.push((good, take / demand));
+                            left -= take;
                         }
-                        let decay = self.goods.get(&good).map_or(0.0, |spec| spec.working_decay());
-                        Some(input.unit_cost(market.price(good).max(0.0), decay, min_wear))
-                    },
-                    margin,
-                );
-                if pick != input.good {
-                    picks.push((id, at, pick));
+                    }
                 }
+                picks.push((id, at, base, split));
             }
         }
-        for (id, at, pick) in picks {
+        for (id, at, base, split) in picks {
             if let Some(process) = self.processes.get_mut(&id) {
-                process.inputs[at].good = pick;
+                process.inputs[at].good = base;
+                process.inputs[at].split = split;
             }
         }
+        self.bucket_salt = turn;
     }
 
     /// Adds a good; panics if its ID is already present.

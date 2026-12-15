@@ -75,6 +75,12 @@
 # Share under the current member's cost a member must reach before a slot
 # seeks it instead.
 # bucket_switch_margin = 0.1
+# Each day a slot's demand also goes to members cheaper than its current
+# one, each up to what was offered of it times (1 + bucket_probe_share)
+# plus bucket_probe_units, so buyers try a member before it is traded
+# without a jump in demand for it. Buyers take those units whole.
+# bucket_probe_units = 3.0
+# bucket_probe_share = 0.1
 
 # [firm]
 # owner_wage_basic_days = 3.0

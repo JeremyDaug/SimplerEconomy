@@ -15,7 +15,8 @@
 # on the process. Some processes also take tools as optional capital, one
 # per run, with an output effect. The tool slot is a bucket of wood tools
 # (9), iron tools (12) and bronze tools (16): any of them serves. Those
-# amounts are test data.
+# amounts are test data. Subsistence water takes buckets (10) or pots (27)
+# in one optional capital slot: the vessel is used, not spent.
 # survival 28: make time and make cargo. farming 29: make grain.
 # watering 30: make water. baking 31: make bread.
 # goldsmithing 32: gold, gold token, jewelry, Duckats.
@@ -30,7 +31,9 @@
 # An input names one good, or a bucket of goods that all serve the slot:
 #   { bucket = [9, 12, 16], amount = 1.0, type = "capital" }
 # A run takes any mix of the members held. Buyers seek the member with the
-# lowest cost a run, price times wear for capital. The [process] config
+# lowest cost a run, price times wear for capital. A few buyers a day try
+# members cheaper than that one, up to a little past what the market
+# offers of them, see bucket_probe_share in the [process] config. The [process] config
 # says which input types may be buckets: capital and factor by default.
 # outputs scale with bonuses unless fixed = true.
 #
@@ -482,7 +485,7 @@ name = "subsist water"
 tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.25 },
-    { good = 10, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [10, 27], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 2, amount = 5.0 }]
 
@@ -493,7 +496,7 @@ tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.15 },
     { good = 69, amount = 0.2 },
-    { good = 10, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [10, 27], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 2, amount = 5.0 }]
 

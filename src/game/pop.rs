@@ -25,7 +25,7 @@ use crate::game::firm::Firm;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::{Market, MarketGood};
 use crate::game::process::{
-    fit_removal, fold_bucket_claims, InputEffect, InputType, Process, ProcessInput, ProcessResult,
+    fit_removal, fold_bucket_claims, split_units, InputEffect, InputType, Process, ProcessInput, ProcessResult,
 };
 use crate::game::util::whole_units_up;
 use crate::game::scalingfactor::ScalingFactor;
@@ -2041,8 +2041,10 @@ impl Pop {
     /// End-of-day decay for this pop's stock.
     ///
     /// `factuals` supplies each good. `used` returns to `quantity`, less
-    /// the good's [`crate::game::good::Good::wear_rate`] of it, then the aging part of
-    /// `quantity` decays by the good's rate. [`PopPRow::fresh`]
+    /// the good's [`crate::game::good::Good::working_decay`] of it, its wear,
+    /// or its decay rate when it has no wear. Then the aging part of
+    /// `quantity` that was not used today decays by the good's rate, so a
+    /// used unit wears and does not also rot. [`PopPRow::fresh`]
     /// stays. [`GoodTag::Exposure`] skips decay while the good is owned.
     /// Byproducts are credited into `quantity`. [`PopPRow::lost`] is the
     /// units that wore or rotted. A stored [`PopEffect::BonusGood`] is added after
@@ -2052,10 +2054,11 @@ impl Pop {
         for (&good_id, row) in self.property.iter_mut() {
             debug_assert!(row.used.is_finite() && row.used >= 0.0);
             let good = factuals.find_good(good_id);
-            // Capital a run used today wears on top of its decay.
-            let worn = row.used * good.wear_rate;
+            // Units used today wear instead of rotting.
+            let worn = row.used * good.working_decay();
+            let returned = row.used - worn;
             if row.used > 0.0 {
-                row.quantity += row.used - worn;
+                row.quantity += returned;
                 row.used = 0.0;
             }
 
@@ -2066,7 +2069,7 @@ impl Pop {
             let exposure = good.tags.contains(&GoodTag::Exposure);
             // Fresh stock stays whole. Only the older pile rots.
             let fresh = row.fresh;
-            let aging = row.quantity - fresh;
+            let aging = (row.quantity - fresh - returned).max(0.0);
             debug_assert!(good.decay_rate.is_finite() && good.decay_rate >= 0.0);
             let mut lost = worn;
             if !exposure && good.decay_rate > 0.0 && aging > 0.0 {
@@ -3732,6 +3735,8 @@ pub(crate) fn shop_firm(
             plans.push((process, iterations, listed));
         }
     }
+    // A bucket's need is spread over its members by the day's split.
+    let splits = slot_splits(plans.iter().map(|(process, _, _)| *process));
     // Lines that spend the same good bid for the sum of their needs, so two
     // lines of 50 labor each ask for 100. Lines that need each required good
     // are counted for the buffer.
@@ -3756,7 +3761,7 @@ pub(crate) fn shop_firm(
     // A good the purse or the haul cannot cover is left short. The other
     // goods are still bought, so a later line is not dropped for it.
     for &(good, need) in &durable {
-        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need, true);
+        let _ = buy_firm_slot(firm, pops, &mut ctx, &mut claimed, &splits, good, need);
     }
     // A listed optional capital or factor that keeps its value comes next,
     // before what the runs spend, when the purse allows. It never cuts a
@@ -3779,7 +3784,7 @@ pub(crate) fn shop_firm(
     }
     sort_durable_first(&mut optional_durable, factuals);
     for &(good, need) in &optional_durable {
-        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need, true);
+        let _ = buy_firm_slot(firm, pops, &mut ctx, &mut claimed, &splits, good, need);
     }
     // Each line's runs are cut to the durable inputs it now holds, and only
     // those runs buy what they spend.
@@ -3823,10 +3828,10 @@ pub(crate) fn shop_firm(
     }
     sort_durable_first(&mut required, factuals);
     for &(good, need) in &required {
-        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need, true);
+        let _ = buy_firm_slot(firm, pops, &mut ctx, &mut claimed, &splits, good, need);
     }
     for &(good, need) in &optional {
-        let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, need, true);
+        let _ = buy_firm_slot(firm, pops, &mut ctx, &mut claimed, &splits, good, need);
     }
     // The buffer is spare. A short purse leaves it and shops the next
     // input. A good two or more lines share that was short on the market
@@ -4774,7 +4779,7 @@ fn shop_inputs(
             } else {
                 iterations * input.amount
             };
-            let walk = buy_input(pops, buyer_at, claimed, ctx, input.good, need);
+            let walk = buy_pop_slot(pops, buyer_at, claimed, ctx, &input.split, input.good, need);
             if walk.is_broke() {
                 return walk;
             }
@@ -4797,7 +4802,7 @@ fn shop_inputs(
             } else {
                 iterations * input.amount
             };
-            let walk = buy_input(pops, buyer_at, claimed, ctx, input.good, need);
+            let walk = buy_pop_slot(pops, buyer_at, claimed, ctx, &input.split, input.good, need);
             if walk.is_broke() {
                 return walk;
             }
@@ -4819,11 +4824,28 @@ fn buy_subsistence(
     gaps: &[(usize, f64)],
 ) -> Walk {
     let (market, factuals) = (ctx.market, ctx.factuals);
+    let splits = slot_splits(subsistence_options(factuals));
     for &(good, gap) in gaps {
         let price = market.price(good);
         let mut gap = gap;
         if price > 0.0 {
             gap = gap.min(purse_value(&pops[buyer_at], market, factuals, good, None) / price);
+        }
+        if gap <= 0.0 {
+            continue;
+        }
+        // A bucket's gap goes first to the members its split names.
+        if let Some(split) = splits.get(&good) {
+            let step = buy_step(market, factuals, good);
+            let buyer = pops[buyer_at].id as u64;
+            for (member, units) in split_units(split, gap, step, buyer, factuals.bucket_salt) {
+                let before = claimed.get(&member).copied().unwrap_or(0.0);
+                let walk = buy_input(pops, buyer_at, claimed, ctx, member, before + units);
+                gap -= (claimed.get(&member).copied().unwrap_or(0.0) - before).max(0.0);
+                if walk.is_broke() {
+                    return walk;
+                }
+            }
         }
         if gap <= 0.0 {
             continue;
@@ -4835,6 +4857,89 @@ fn buy_subsistence(
         }
     }
     Walk::Done
+}
+
+/// # Slot Splits
+///
+/// The day's demand split of each bucket slot among the inputs of
+/// `processes`, keyed by its current good, see
+/// [`ProcessInput::split`]. A slot with an empty split is left out. When
+/// two buckets share a current good the first one found stays. Returns
+/// that map.
+fn slot_splits<'a>(processes: impl IntoIterator<Item = &'a Process>) -> HashMap<usize, Vec<(usize, f64)>> {
+    let mut splits = HashMap::new();
+    for process in processes {
+        for input in process.inputs.iter().filter(|input| !input.split.is_empty()) {
+            splits.entry(input.good).or_insert_with(|| input.split.clone());
+        }
+    }
+    splits
+}
+
+/// # Buy Firm Slot
+///
+/// Buys `need` units of an input slot whose current good is `good`
+/// for `firm`.
+///
+/// A good with no split in `splits` is bought by [`buy_firm_input`] as
+/// it is. Otherwise the gap past what is claimed of `good` is split
+/// over the members by [`split_units`], and each member's units are bought
+/// first. What they bring in is claimed for `good` too, since
+/// [`fold_bucket_claims`] counts the slot's units there. `good` then
+/// buys the rest, so units a member had no seller for fall back to it the
+/// same day. Returns the last [`Walk`].
+fn buy_firm_slot(
+    firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, claimed: &mut HashMap<usize, f64>,
+    splits: &HashMap<usize, Vec<(usize, f64)>>, good: usize, need: f64,
+) -> Walk {
+    if let Some(split) = splits.get(&good) {
+        let gap = need - claimed.get(&good).copied().unwrap_or(0.0);
+        let step = buy_step(ctx.market, ctx.factuals, good);
+        // Firms draw apart from pops of the same id.
+        let buyer = firm.id as u64 | 1 << 63;
+        for (member, units) in split_units(split, gap, step, buyer, ctx.factuals.bucket_salt) {
+            let before = claimed.get(&member).copied().unwrap_or(0.0);
+            let walk = buy_firm_input(firm, pops, ctx, claimed, member, before + units, true);
+            let got = (claimed.get(&member).copied().unwrap_or(0.0) - before).max(0.0);
+            if got > 0.0 {
+                *claimed.entry(good).or_insert(0.0) += got;
+            }
+            if walk.is_broke() {
+                return walk;
+            }
+        }
+    }
+    buy_firm_input(firm, pops, ctx, claimed, good, need, true)
+}
+
+/// # Buy Pop Slot
+///
+/// Buys `need` units of an input slot whose current good is `good`
+/// and whose demand split is `split`, for the pop at `buyer_at`.
+///
+/// The same as [`buy_firm_slot`], with [`buy_input`]: an empty split buys
+/// `good` alone. Returns the last [`Walk`].
+fn buy_pop_slot(
+    pops: &mut [Pop], buyer_at: usize, claimed: &mut HashMap<usize, f64>, ctx: &mut ShopCtx<'_>,
+    split: &[(usize, f64)], good: usize, need: f64,
+) -> Walk {
+    if !split.is_empty() {
+        let gap = need - claimed.get(&good).copied().unwrap_or(0.0);
+        let step = buy_step(ctx.market, ctx.factuals, good);
+        let buyer = pops[buyer_at].id as u64;
+        for (member, units) in split_units(split, gap, step, buyer, ctx.factuals.bucket_salt) {
+            let before = claimed.get(&member).copied().unwrap_or(0.0);
+            let walk = buy_input(pops, buyer_at, claimed, ctx, member, before + units);
+            let got = (claimed.get(&member).copied().unwrap_or(0.0) - before).max(0.0);
+            if got > 0.0 {
+                *claimed.entry(good).or_insert(0.0) += got;
+            }
+            if walk.is_broke() {
+                return walk;
+            }
+        }
+    }
+    buy_input(pops, buyer_at, claimed, ctx, good, need)
 }
 
 /// # Buy Input
@@ -8200,7 +8305,8 @@ mod run_subsistence_should {
     #[test]
     fn rank_a_used_good_by_its_wear_when_set() {
         // Hut 4 costs 1 and wears half a day; hut 3 costs 2 and wears 0.01.
-        // By price hut 4 is cheaper; by wear a day hut 3 is.
+        // Neither has a wear rate, so each wears at its decay rate. By
+        // price hut 4 is cheaper; by wear a day hut 3 is.
         let mut factuals = world();
         factuals.goods.get_mut(&4).unwrap().decay_rate = 0.5;
         factuals.goods.get_mut(&3).unwrap().decay_rate = 0.01;
@@ -8211,6 +8317,9 @@ mod run_subsistence_should {
             1.0,
             vec![DesireTarget::new(4, DesireTargetType::Use, 1.0), DesireTarget::new(3, DesireTargetType::Use, 1.0)],
         );
+        // Ranking by wear is on by default.
+        assert!(factuals.config.pop.desire_use_wear);
+        factuals.config.pop.desire_use_wear = false;
         let ranked = super::desire_ranked(&huts, &factuals, Some(&market), &[]);
         assert_eq!(ranked[0].1, 4);
         factuals.config.pop.desire_use_wear = true;

@@ -41,8 +41,8 @@ impl PlayState {
     /// principal currency with [`Market::anchor_prices`], which acts only
     /// once. On the first turn, [`Self::seed_starting_coin`],
     /// [`Self::seed_starting_land_use`] and [`Self::seed_starting_shares`]
-    /// run next. Each bucket input slot then picks the member buyers seek
-    /// today, see [`Factuals::pick_bucket_goods`].
+    /// run next. Each bucket input slot then picks its current good and
+    /// the day's split of its demand, see [`Factuals::pick_bucket_goods`].
     /// Then it runs these steps in order. Each step's method holds that
     /// step's effects.
     ///
@@ -75,7 +75,7 @@ impl PlayState {
             self.seed_starting_land_use();
             self.seed_starting_shares();
         }
-        self.factuals.pick_bucket_goods(&self.market);
+        self.factuals.pick_bucket_goods(&self.market, self.turn);
         let mut day = self.open_ledger_day();
         self.start_of_day();
         self.player_action_phase();
@@ -2699,7 +2699,7 @@ fn select_terms(
 /// in `floors`, the wear on the capital the runs keep, and `wage`. The
 /// wear is each required capital input's `target` times its amount at the
 /// market price times its wear a run, [`crate::game::deal::wear_rate`] of
-/// its good's working decay, rot plus use, at least `deal.min_wear`: the
+/// its good's working decay, its use wear, at least `deal.min_wear`: the
 /// same wear deal settling charges a run, so lasting capital such as tools
 /// is never free. Returns `(revenue, spend)`.
 fn line_terms(
@@ -4686,7 +4686,7 @@ mod add_lines_should {
         const ROCK: usize = 41;
         const ORE: usize = 42;
         let mut factuals = Factuals::new();
-        // A tool rots 2% a day and wears 3% more in use: 5% a run.
+        // A tool rots 2% a day idle and wears 5% a day in use: 5% a run.
         let good = |id: usize, decay: f64, wear: f64| Good {
             id,
             name: format!("g{id}"),
@@ -4699,7 +4699,7 @@ mod add_lines_should {
             tags: std::collections::HashSet::new(),
             categories: vec![],
         };
-        factuals.goods.insert(TOOL, good(TOOL, 0.02, 0.03));
+        factuals.goods.insert(TOOL, good(TOOL, 0.02, 0.05));
         factuals.goods.insert(ROCK, good(ROCK, 0.0, 0.0));
         let mut market = crate::game::market::Market::new(1);
         market.set_amv(TOOL, 10.0);
@@ -4709,6 +4709,10 @@ mod add_lines_should {
             .with_output(ProcessOutput::new(ORE, 1.0, true));
         let (_, spend) = super::line_terms(&mine, 2.0, &market, &factuals, 0.0, &HashMap::new(), &HashMap::new());
         near(spend, 2.0 * 10.0 * 0.05);
+        // With no wear rate a run wears the decay rate.
+        factuals.goods.insert(TOOL, good(TOOL, 0.04, 0.0));
+        let (_, spend) = super::line_terms(&mine, 2.0, &market, &factuals, 0.0, &HashMap::new(), &HashMap::new());
+        near(spend, 2.0 * 10.0 * 0.04);
         // Capital that never rots still wears the least wear a run.
         let quarry = Process::new(2, "quarry", 0)
             .with_input(ProcessInput::new(ROCK, 1.0, true, InputType::Capital, false))

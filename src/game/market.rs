@@ -1898,13 +1898,12 @@ impl Market {
                 }
                 debug_assert!(input.amount.is_finite() && input.amount > 0.0);
                 let price = self.price(input.good);
-                // Capital is not consumed. Charge its wear, floored at 0.01,
-                // so even free capital repays over 100 days. Decay is
-                // for the idle pile and is not added here.
+                // Capital is not consumed. Charge its use wear, its decay
+                // rate when it has no wear, floored at 0.01, so even free
+                // capital repays over 100 days.
                 let charge = if matches!(input.input_type, InputType::Capital) {
-                    let good = factuals.get_good(input.good);
-                    let wear = good.map(|g| g.wear_rate).unwrap_or(0.0);
-                    price * wear.max(0.01)
+                    let wear = factuals.get_good(input.good).map_or(0.0, |good| good.working_decay());
+                    price * deal::wear_rate(wear, 0.01)
                 } else if input.good == TIME {
                     // A subsistence process counts time in household-days.
                     price * process.time_scale(factuals)

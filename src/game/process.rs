@@ -726,6 +726,59 @@ impl Process {
     }
 }
 
+/// # Split Units
+///
+/// The units of a bucket slot's gap one buyer seeks of each member other
+/// than the current good.
+///
+/// `split` is the slot's [`ProcessInput::split`], `gap` the units the
+/// buyer still needs, and `step` the buy step. Each member's share of
+/// the gap is cut to whole steps, and the part of a step left over is
+/// sought as one more step when this buyer's draw for that member, from
+/// `buyer`, the member and `salt`, falls under it. So over many
+/// buyers a member is asked for about its share, in whole units a few
+/// households at a time, and a small buyer either seeks a whole unit of it
+/// or none. The members never take more than `gap` together. Returns
+/// each member and its units, members with none left out. The current
+/// good takes the rest.
+pub fn split_units(split: &[(usize, f64)], gap: f64, step: f64, buyer: u64, salt: u64) -> Vec<(usize, f64)> {
+    if !(gap > 0.0) || split.is_empty() {
+        return Vec::new();
+    }
+    let step = if step > 0.0 { step } else { 1.0 };
+    let mut left = gap;
+    let mut parts = Vec::new();
+    for &(good, share) in split {
+        let exact = share.clamp(0.0, 1.0) * gap / step;
+        let mut steps = exact.floor();
+        if draw(buyer, good as u64, salt) < exact - steps {
+            steps += 1.0;
+        }
+        let units = (steps * step).min(left);
+        if units > 0.0 {
+            parts.push((good, units));
+            left -= units;
+        }
+    }
+    parts
+}
+
+/// # Draw
+///
+/// A number from 0 up to 1 fixed by `buyer`, `good` and `salt`,
+/// from a SplitMix64 mix, so the same day gives the same buyers the same
+/// draw on every run. Returns that number.
+fn draw(buyer: u64, good: u64, salt: u64) -> f64 {
+    let mut z = buyer
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ good.wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ salt.wrapping_mul(0x1656_67B1_9E37_79F9);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
 /// # Fold Bucket Claims
 ///
 /// Counts units claimed of a bucket slot's other members toward its current
@@ -865,6 +918,13 @@ pub struct ProcessInput {
     /// Every good this slot takes, in data order, [`Self::good`] among them.
     /// Empty for a slot that takes only [`Self::good`].
     pub bucket: Vec<usize>,
+    /// The day's shares of this slot's demand that go to members other
+    /// than [`Self::good`], cheapest first, each member and its share of
+    /// the slot's units. [`Self::good`] takes the rest. Empty sends it all
+    /// to [`Self::good`].
+    /// [`crate::game::factuals::Factuals::pick_bucket_goods`] sets it, and
+    /// buyers turn it into whole units with [`split_units`].
+    pub split: Vec<(usize, f64)>,
     /// The Amount needed per iteration.
     pub amount: f64,
     /// Whether the input is effected by Throughput or input bonuses.
@@ -899,6 +959,7 @@ impl ProcessInput {
             fixed,
             input_type,
             bucket: Vec::new(),
+            split: Vec::new(),
             optional_and_effects: if optional { Some(Vec::new()) } else { None },
         }
     }
@@ -2887,7 +2948,7 @@ mod fit_removal_should {
 mod bucket_should {
     use std::collections::{HashMap, HashSet};
 
-    use super::{fold_bucket_claims, InputType, Process, ProcessInput, ProcessLoadError, ProcessOutput};
+    use super::{fold_bucket_claims, split_units, InputType, Process, ProcessInput, ProcessLoadError, ProcessOutput};
     use crate::game::config::ProcessConfig;
     use crate::game::factuals::{Factuals, FactualsLoadError};
     use crate::game::good::{Good, TIME};
@@ -3037,15 +3098,76 @@ mod bucket_should {
         let mut factuals = world();
         factuals.processes.insert(1, tooled());
         let market = tool_market();
-        factuals.pick_bucket_goods(&market);
+        factuals.pick_bucket_goods(&market, 1);
         assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
-        // A tool no one offers, makes or trades cannot be picked.
+        // A tool no one offers or trades cannot be the current good.
         let mut factuals = world();
         factuals.processes.insert(1, tooled());
         let mut market = tool_market();
         market.goods.get_mut(&IRON).unwrap().offered = 0.0;
-        factuals.pick_bucket_goods(&market);
+        factuals.pick_bucket_goods(&market, 1);
         assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+    }
+
+    #[test]
+    fn send_a_capped_share_of_demand_to_a_cheaper_member() {
+        // Per run: wood 0.10, iron 0.04, bronze 0.06. 1000 bronze was
+        // sought, no one sells iron and 5 bronze is offered. Neither cap
+        // covers 1000, so wood stays the current good. Iron gets the 3
+        // probe units and bronze 5 x 1.1 + 3 = 8.5, cheapest first.
+        let mut factuals = world();
+        factuals.processes.insert(1, tooled());
+        let mut market = tool_market();
+        market.goods.get_mut(&IRON).unwrap().offered = 0.0;
+        market.goods.get_mut(&BRONZE).unwrap().sought = 1000.0;
+        factuals.pick_bucket_goods(&market, 7);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, WOOD);
+        assert_eq!(slot.split.len(), 2);
+        assert_eq!(slot.split[0].0, IRON);
+        near(slot.split[0].1, 3.0 / 1000.0);
+        assert_eq!(slot.split[1].0, BRONZE);
+        near(slot.split[1].1, 8.5 / 1000.0);
+        assert_eq!(factuals.bucket_salt, 7);
+        // Iron's share grows with its supply: 10 offered, 14 units.
+        market.goods.get_mut(&IRON).unwrap().offered = 10.0;
+        factuals.pick_bucket_goods(&market, 8);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, WOOD);
+        near(slot.split[0].1, 14.0 / 1000.0);
+        // With 1000 offered iron can take the whole slot, and nothing is
+        // cheaper than it.
+        market.goods.get_mut(&IRON).unwrap().offered = 1000.0;
+        factuals.pick_bucket_goods(&market, 9);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, IRON);
+        assert!(slot.split.is_empty());
+    }
+
+    #[test]
+    fn split_a_gap_into_whole_units_for_a_few_buyers() {
+        // A share of 0.003 of a one unit gap: about 3 buyers in 1000 take
+        // a whole unit, the rest take none.
+        let split = [(IRON, 0.003)];
+        let mut total = 0.0;
+        for buyer in 0..10_000u64 {
+            for (good, units) in split_units(&split, 1.0, 1.0, buyer, 5) {
+                assert_eq!(good, IRON);
+                near(units, 1.0);
+                total += units;
+            }
+        }
+        assert!((10.0..=60.0).contains(&total), "{total}");
+        // The same buyer and day always draw the same.
+        assert_eq!(split_units(&split, 1.0, 1.0, 42, 5), split_units(&split, 1.0, 1.0, 42, 5));
+        // Members never take more than the gap together.
+        let greedy = [(IRON, 0.9), (BRONZE, 0.9)];
+        for buyer in 0..100u64 {
+            let taken: f64 = split_units(&greedy, 2.0, 1.0, buyer, 1).iter().map(|part| part.1).sum();
+            assert!(taken <= 2.0 + 1e-9, "{taken}");
+        }
+        assert!(split_units(&split, 0.0, 1.0, 1, 1).is_empty());
+        assert!(split_units(&[], 5.0, 1.0, 1, 1).is_empty());
     }
 
     #[test]

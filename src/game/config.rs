@@ -117,7 +117,7 @@ pub const DESIRE_SHARE_BY_PRICE: bool = true;
 
 /// Whether a used desire good ranks by its wear, see
 /// [`PopConfig::desire_use_wear`].
-pub const DESIRE_USE_WEAR: bool = false;
+pub const DESIRE_USE_WEAR: bool = true;
 
 /// Days of basic desires every pop holds in the principal currency when the game starts.
 pub const STARTING_COIN_DAYS: f64 = 10.0;
@@ -2053,6 +2053,14 @@ impl DealConfig {
 /// slot switches to it, see [`ProcessConfig::bucket_switch_margin`].
 pub const BUCKET_SWITCH_MARGIN: f64 = 0.1;
 
+/// Units past its supply a cheaper bucket member is asked for a day, see
+/// [`ProcessConfig::bucket_probe_units`].
+pub const BUCKET_PROBE_UNITS: f64 = 3.0;
+
+/// Share of its supply a cheaper bucket member is asked for on top, see
+/// [`ProcessConfig::bucket_probe_share`].
+pub const BUCKET_PROBE_SHARE: f64 = 0.1;
+
 /// Process input tunables.
 ///
 /// Which [`InputType`] slots may be buckets of goods is a world rule set
@@ -2078,13 +2086,23 @@ pub struct ProcessConfig {
     /// [`crate::game::process::ProcessInput::pick_member`]. Must be in
     /// `[0, 1)`.
     pub bucket_switch_margin: f64,
+    /// Units past its supply a member cheaper than a slot's current good is
+    /// asked for a day, a few households' worth, so a member no one sells
+    /// yet is still sought, see
+    /// [`crate::game::factuals::Factuals::pick_bucket_goods`]. Must be
+    /// `>= 0`.
+    pub bucket_probe_units: f64,
+    /// Share of its supply a cheaper member is asked for on top of that
+    /// supply, so its ask can grow as makers follow. Must be `>= 0`.
+    pub bucket_probe_share: f64,
 }
 
 impl Default for ProcessConfig {
     /// # Default
     ///
-    /// Buckets on capital and factor slots only, and a switch margin of
-    /// [`BUCKET_SWITCH_MARGIN`].
+    /// Buckets on capital and factor slots only, a switch margin of
+    /// [`BUCKET_SWITCH_MARGIN`], and probes of [`BUCKET_PROBE_UNITS`] and
+    /// [`BUCKET_PROBE_SHARE`].
     fn default() -> Self {
         Self {
             bucket_capital: true,
@@ -2092,6 +2110,8 @@ impl Default for ProcessConfig {
             bucket_consumed: false,
             bucket_destroyed: false,
             bucket_switch_margin: BUCKET_SWITCH_MARGIN,
+            bucket_probe_units: BUCKET_PROBE_UNITS,
+            bucket_probe_share: BUCKET_PROBE_SHARE,
         }
     }
 }
@@ -2113,11 +2133,16 @@ impl ProcessConfig {
     /// # Validate
     ///
     /// Appends a problem when `bucket_switch_margin` is not finite or
-    /// not in `[0, 1)`.
+    /// not in `[0, 1)`, or a probe is not finite or under 0.
     fn validate(&self, problems: &mut Vec<String>) {
         let margin = self.bucket_switch_margin;
         if !(margin.is_finite() && (0.0..1.0).contains(&margin)) {
             problems.push(format!("process.bucket_switch_margin must be in [0, 1), got {margin}"));
+        }
+        for (name, value) in [("process.bucket_probe_units", self.bucket_probe_units), ("process.bucket_probe_share", self.bucket_probe_share)] {
+            if !(value.is_finite() && value >= 0.0) {
+                problems.push(format!("{name} must be finite and >= 0, got {value}"));
+            }
         }
     }
 }
