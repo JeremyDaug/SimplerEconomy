@@ -814,17 +814,21 @@ mod tests {
     }
 
     #[test]
-    fn flush_holder_skips_reasonable_ask() {
+    fn flush_holder_asks_over_a_thin_one() {
+        // Every holder posts a reasonable ask. Coin over the reserve is buy
+        // pressure, which steps the ask up from the center, so a flush holder
+        // overprices; a thin holder's sell pressure holds it at the center.
         let factuals = land_factuals();
         let mut market = Market::new(1);
         market.currencies.push(1);
         market.set_amv(68, 3.0);
-        let pops = vec![pop_with(1, 68, 1.0, 1000.0)];
+        let pops = vec![pop_with(1, 68, 1.0, 1000.0), pop_with(2, 68, 1.0, 0.1)];
         let firms = vec![];
         let intents = default_intents(&market, &factuals, &pops, &firms);
-        let ask = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");
-        assert!(ask.reasonable_ask.is_none(), "flush holder should not post reasonable ask");
-        assert!(ask.unreasonable_ask.is_some());
+        let ask = |id| intents.iter().find(|i| i.actor == Actor::Pop(id)).expect("intent").reasonable_ask.expect("ask");
+        assert!(ask(1) > ask(2), "flush holder should ask over a thin one, {} vs {}", ask(1), ask(2));
+        let flush = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");
+        assert!(flush.unreasonable_ask.is_some());
     }
 
     #[test]
