@@ -2,20 +2,19 @@
 # Human-editable. Live firm targets, stock, and prices are game state, not here.
 #
 # Specialized recipes: process id equals the output good id, except Time
-# (good 0) which is process 28 so id 0 stays none. Subsistence recipes are
-# 29..=32 (household farm / water / forage / cotton). complexity below 1.0 is
-# subsistence; these four use 0.25. Omitted complexity is 1.0, and the
-# value must be finite and > 0.
+# (good 0) which is process 28 so id 0 stays none. Subsistence options are
+# tagged "subsistence" (ids 29..=38 and 96..=98), see the note above them.
+# Omitted complexity is 1.0, and the value must be finite and > 0.
 #
 # Raw extracts take Time only as required input; grain and wood may take
 # optional boosters. Crafted recipes take Time plus at least one destroyed
-# material. Subsistence is Time-only and weaker than the matching extract.
+# material. Each subsistence option is weaker than the matching extract.
 #
 # Every process also takes one skill. The input is optional and is not
 # required. The return, the flat output, and an output effect are written
 # on the process. Some processes also take wood tools (good 9) as optional
 # capital, one per run, with an output effect. Those amounts are test data.
-# survival 28: subsistence, make time, and make cargo. farming 29: make grain.
+# survival 28: make time and make cargo. farming 29: make grain.
 # watering 30: make water. baking 31: make bread.
 # goldsmithing 32: gold, gold token, jewelry, Duckats.
 # woodworking 33: wood, cabins, huts, wood tools, buckets, charcoal.
@@ -403,68 +402,178 @@ outputs = [
     { good = 28, amount = 0.01, fixed = true },
 ]
 
-# One human household is 5 people and about 198 time. Grain, water, and
-# wood fill a level at 5 units. Cotton fills one at 10 (efficiency 0.5).
-# Food, water, and wood yield 3 a run. Cotton yields 6. At 12 time a run
-# each of those levels is 20 time. Clothing is filled again at common and
-# at luxury, so six levels are 120 time. The points left make more cotton
-# than those levels eat, and that stock sits above the meal.
+# Subsistence options, tagged "subsistence". A pop runs them with the
+# time its job lines leave, see Pop::run_subsistence. Time is in
+# household-days: 1.0 is one household's whole day, time_per_labor times
+# one household's labor. Outputs are per household run. Land use (good 69)
+# is an ordinary input on the "on land" options, bought like any input.
+#
+# A pop runs each option once per household a day with no optional input.
+# Each further run of the same option needs a second unit of every
+# non-skill optional input, so a pop holding more tools or buckets than
+# households can run more. Capital (tools, buckets) is used, not spent,
+# and wears at its wear rate like a firm's capital.
+#
+# The bare and on-land times are tuned so a household's cover is near
+# what the former rule gave: one 0.75 pass covered every basic desire and
+# half of each common one. Bare, sustenance, hydration and heating take
+# 0.25 each, so 0.75 covers the three basics. On land each takes 0.15 and
+# 0.2 land use. The future targets are 1.25 bare and 0.75 on land per
+# option, with cover falling to match. Heating splits its output between
+# wood and charcoal. With a wood tool it takes 0.10.
+#
+# Per unit of time each option yields at least three times less than the
+# craft that makes the same good, see subsistence_should in process.rs.
 
 [[processes]]
 id = 29
-name = "subsistence farm"
-complexity = 0.25
+name = "subsist grain"
+tags = ["subsistence"]
 inputs = [
-    { good = 0, amount = 12.0 },
+    { good = 0, amount = 0.25 },
     { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
-    { good = 28, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 28, amount = 1.1 } }, { output = 0.5 }] },
 ]
-outputs = [
-    { good = 1, amount = 6.0 },
-    { good = 28, amount = 0.01, fixed = true },
-]
+outputs = [{ good = 1, amount = 5.0 }]
 
 [[processes]]
 id = 30
-name = "subsistence water"
-complexity = 0.25
+name = "subsist grain on land"
+tags = ["subsistence"]
 inputs = [
-    { good = 0, amount = 12.0 },
+    { good = 0, amount = 0.15 },
+    { good = 69, amount = 0.2 },
     { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
-    { good = 28, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 28, amount = 1.1 } }, { output = 0.5 }] },
 ]
-outputs = [
-    { good = 2, amount = 3.0 },
-    { good = 28, amount = 0.01, fixed = true },
-]
+outputs = [{ good = 1, amount = 5.0 }]
 
+# Bread is 2.5 a run, 5 sustenance at efficiency 2. A held grain unlocks
+# a second phase that bakes 1.25 more.
 [[processes]]
 id = 31
-name = "subsistence forage"
-complexity = 0.25
+name = "subsist bread"
+tags = ["subsistence"]
 inputs = [
-    { good = 0, amount = 12.0 },
-    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
-    { good = 28, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 28, amount = 1.1 } }, { output = 0.5 }] },
+    { good = 0, amount = 0.25 },
+    { good = 1, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 3, amount = 1.25 } }] },
 ]
-outputs = [
-    { good = 7, amount = 3.0 },
-    { good = 28, amount = 0.01, fixed = true },
-]
+outputs = [{ good = 3, amount = 2.5 }]
 
 [[processes]]
 id = 32
-name = "subsistence cotton"
-complexity = 0.25
+name = "subsist bread on land"
+tags = ["subsistence"]
 inputs = [
-    { good = 0, amount = 12.0 },
-    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
-    { good = 28, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 28, amount = 1.1 } }, { output = 0.5 }] },
+    { good = 0, amount = 0.15 },
+    { good = 69, amount = 0.2 },
+    { good = 1, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 3, amount = 1.25 } }] },
+]
+outputs = [{ good = 3, amount = 2.5 }]
+
+[[processes]]
+id = 33
+name = "subsist water"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.25 },
+    { good = 10, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [{ good = 2, amount = 5.0 }]
+
+[[processes]]
+id = 34
+name = "subsist water on land"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.15 },
+    { good = 69, amount = 0.2 },
+    { good = 10, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [{ good = 2, amount = 5.0 }]
+
+# Heating: 2.5 wood and 1.25 charcoal, 5 heating at efficiencies 1 and 2.
+[[processes]]
+id = 35
+name = "subsist heating"
+tags = ["subsistence"]
+inputs = [{ good = 0, amount = 0.25 }]
+outputs = [
+    { good = 7, amount = 2.5 },
+    { good = 24, amount = 1.25 },
+]
+
+[[processes]]
+id = 36
+name = "subsist heating on land"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.15 },
+    { good = 69, amount = 0.2 },
 ]
 outputs = [
-    { good = 39, amount = 6.0 },
-    { good = 28, amount = 0.01, fixed = true },
+    { good = 7, amount = 2.5 },
+    { good = 24, amount = 1.25 },
 ]
+
+# The tool option: a held wood tool, used and worn each run, makes the same
+# heating from a tenth of a household-day.
+[[processes]]
+id = 37
+name = "subsist heating with tools"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.10 },
+    { good = 9, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 7, amount = 2.5 },
+    { good = 24, amount = 1.25 },
+]
+
+# Huts are used, not eaten. 0.15 a run replaces 5 housing at the hut's 0.03
+# decay.
+[[processes]]
+id = 38
+name = "subsist huts"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.25 },
+    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [{ good = 44, amount = 0.15 }]
+
+[[processes]]
+id = 96
+name = "subsist huts on land"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.15 },
+    { good = 69, amount = 0.2 },
+    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [{ good = 44, amount = 0.15 }]
+
+# Cotton keeps part of clothing, a common desire, in reach: 4 cotton is 2
+# of a household's 5 clothing at efficiency 0.5.
+[[processes]]
+id = 97
+name = "subsist cotton"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.25 },
+    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [{ good = 39, amount = 4.0 }]
+
+[[processes]]
+id = 98
+name = "subsist cotton on land"
+tags = ["subsistence"]
+inputs = [
+    { good = 0, amount = 0.15 },
+    { good = 69, amount = 0.2 },
+    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [{ good = 39, amount = 4.0 }]
 
 [[processes]]
 id = 39

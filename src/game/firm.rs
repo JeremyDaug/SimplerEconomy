@@ -3190,9 +3190,10 @@ impl Firm {
                 _ => {
                     let own = crate::game::share::share_id(self.id);
                     let target = market.and_then(|m| {
-                        m.deal_asks.iter().find(|((_, g), _)| {
+                        // The lowest share id on offer, so the pick is the same each run.
+                        m.deal_asks.keys().map(|(_, g)| *g).filter(|g| {
                             *g > crate::game::good::SHARE_BASE && *g != own && self.holding(*g) < 5.0
-                        }).map(|((_, g), _)| *g)
+                        }).min()
                     });
                     if let Some(good) = target {
                         FirmGoal::Acquire { firm: good.saturating_sub(crate::game::good::SHARE_BASE) }

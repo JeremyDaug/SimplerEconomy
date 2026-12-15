@@ -39,7 +39,9 @@ impl PlayState {
     ///
     /// Increments `turn` by 1 and anchors the market's prices to its
     /// principal currency with [`Market::anchor_prices`], which acts only
-    /// once. On the first turn, [`Self::seed_starting_coin`] runs next.
+    /// once. On the first turn, [`Self::seed_starting_coin`],
+    /// [`Self::seed_starting_land_use`] and [`Self::seed_starting_shares`]
+    /// run next.
     /// Then it runs these steps in order. Each step's method holds that
     /// step's effects.
     ///
@@ -62,13 +64,15 @@ impl PlayState {
     ///
     /// The coin ledger opens before step 1 and closes after step 15, and
     /// the day is pushed onto [`Self::ledger`]. Debug builds check that
-    /// each currency's day balances.
+    /// each currency's day balances, and that every live firm has a holder,
+    /// see [`Self::check_holders`].
     pub fn advance_turn(&mut self) {
         self.turn += 1;
         self.market.anchor_prices(&self.factuals);
         if self.turn == 1 {
             self.seed_starting_coin();
             self.seed_starting_land_use();
+            self.seed_starting_shares();
         }
         let mut day = self.open_ledger_day();
         self.start_of_day();
@@ -84,10 +88,12 @@ impl PlayState {
         self.decay();
         self.rescale();
         self.record_keeping();
-        self.planning();
+        self.planning(&mut day);
         self.found_firm();
         self.add_firm_lines();
         self.merge_idle_owners();
+        #[cfg(debug_assertions)]
+        self.check_holders();
         self.close_ledger_day(&mut day);
         for (good, flows) in &day.coins {
             debug_assert!(
@@ -98,6 +104,130 @@ impl PlayState {
             );
         }
         self.ledger.days.push(day);
+    }
+
+    /// # Seed Starting Shares
+    ///
+    /// Mints the shares of every listed firm that has none yet.
+    ///
+    /// A firm whose share good is not in the factuals, and that has an
+    /// owner on the market, gets its shares from
+    /// [`crate::game::share::mint_for_firm`], the same path a founding
+    /// takes: one share to its largest owner and the rest in its treasury.
+    /// Each further owner takes one more share out of the treasury. A firm
+    /// with no owner is left alone. Firms go in ascending id order.
+    fn seed_starting_shares(&mut self) {
+        let mut ids: Vec<usize> = self.market.firms.iter().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let share = crate::game::share::share_id(id);
+            if self.factuals.goods.contains_key(&share) {
+                continue;
+            }
+            let owners = self.market.owners_of(OwnershipSubject::Firm(id));
+            let Some(&first) = owners.first() else {
+                continue;
+            };
+            let (Some(firm), Some(owner)) = (self.actors.firms.get_mut(&id), self.actors.pops.get_mut(&first)) else {
+                continue;
+            };
+            crate::game::share::mint_for_firm(&mut self.factuals, firm, owner);
+            for &other in owners.iter().skip(1) {
+                let (Some(firm), Some(pop)) = (self.actors.firms.get_mut(&id), self.actors.pops.get_mut(&other)) else {
+                    continue;
+                };
+                let Some(treasury) = firm.property.get_mut(&share).filter(|row| row.quantity >= 1.0) else {
+                    break;
+                };
+                treasury.quantity -= 1.0;
+                firm.shares_outstanding += 1.0;
+                let row = pop.property.entry(share).or_default();
+                row.quantity += 1.0;
+                row.fresh += 1.0;
+            }
+        }
+    }
+
+    /// # Pass Shares
+    ///
+    /// Moves the firm shares and ownership rows of pop `id` to an heir
+    /// before the pop leaves.
+    ///
+    /// The heir is pop `preferred` when it is another pop that is present,
+    /// else the listed pop with the most households, see [`largest_pop`].
+    /// That heir takes every share unit and every ownership row. With no
+    /// heir pop, each firm's units go to the live firm holding the most of
+    /// that firm's shares, and failing that back to the firm's own
+    /// treasury, which lowers its outstanding count. The pop's ownership
+    /// rows are then released. Firms go in ascending id order.
+    fn pass_shares(&mut self, id: usize, preferred: Option<usize>) {
+        let heir = preferred
+            .filter(|target| *target != id && self.actors.pops.contains_key(target))
+            .or_else(|| largest_pop(&self.actors.pops, &self.market, id));
+        let mut firm_ids: Vec<usize> = self.actors.firms.keys().copied().collect();
+        firm_ids.sort_unstable();
+        for &firm_id in &firm_ids {
+            let share = crate::game::share::share_id(firm_id);
+            let Some(row) = self.actors.pops.get_mut(&id).and_then(|pop| pop.property.get_mut(&share)) else {
+                continue;
+            };
+            let held = row.quantity;
+            if held <= 0.0 {
+                continue;
+            }
+            row.quantity = 0.0;
+            row.fresh = 0.0;
+            if let Some(heir) = heir {
+                let row = self.actors.pops.get_mut(&heir).expect("heir is present").property.entry(share).or_default();
+                row.quantity += held;
+                continue;
+            }
+            let holder = self
+                .actors
+                .firms
+                .values()
+                .filter(|firm| firm.id != firm_id && !firm.is_dead() && firm.holding(share) > 1e-9)
+                .map(|firm| (firm.holding(share), std::cmp::Reverse(firm.id)))
+                .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(_, std::cmp::Reverse(firm))| firm);
+            match holder {
+                Some(holder) => {
+                    let firm = self.actors.firms.get_mut(&holder).expect("holding firm is present");
+                    firm.property.entry(share).or_default().quantity += held;
+                }
+                None => {
+                    let firm = self.actors.firms.get_mut(&firm_id).expect("firm is present");
+                    firm.property.entry(share).or_default().quantity += held;
+                    firm.shares_outstanding = (firm.shares_outstanding - held).max(0.0);
+                }
+            }
+        }
+        match heir {
+            Some(heir) => self.market.pass_ownership(id, heir),
+            None => self.market.release_ownership(id, &firm_ids),
+        }
+    }
+
+    /// # Check Holders
+    ///
+    /// Panics when a live listed firm has no holder.
+    ///
+    /// A holder is a pop or another firm holding its share units, or a pop
+    /// with an ownership row for it, see [`crate::game::share::holders`].
+    /// A market with no listed pop left is not checked, since no one is
+    /// left to hold a firm. Debug builds run this at the end of each day.
+    #[cfg(debug_assertions)]
+    fn check_holders(&self) {
+        if self.market.pops.is_empty() {
+            return;
+        }
+        for &id in &self.market.firms {
+            let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
+                continue;
+            };
+            let holders = crate::game::share::holders(id, &self.actors.pops, &self.actors.firms, &self.market);
+            assert!(!holders.is_empty(), "turn {}: live firm {} has no holder", self.turn, firm.id);
+        }
     }
 
     /// # Seed Starting Coin
@@ -130,21 +260,26 @@ impl PlayState {
 
     /// # Seed Starting Land Use
     ///
-    /// Gives every listed pop enough land-use to cover its first
-    /// subsistence at the anchor rate.
+    /// Gives every listed pop enough land-use for one run per household of
+    /// each subsistence option that takes land use.
     ///
-    /// The need is [`Pop::land_need`] at `pop.subsistence_anchor`. Units
-    /// are marked fresh so they survive the first night if unused. A pop
-    /// already holding that much is left as it is. No land-use good does
-    /// nothing.
+    /// The need is each such option's land use amount times the pop's
+    /// households, summed. Units are marked fresh so they survive the first
+    /// night if unused. A pop already holding that much is left as it is.
+    /// No land-use good does nothing.
     fn seed_starting_land_use(&mut self) {
         let Some(use_good) = self.factuals.land_use() else { return; };
-        let anchor = self.factuals.config.pop.subsistence_anchor;
+        let per_household: f64 = crate::game::pop::subsistence_options(&self.factuals)
+            .iter()
+            .flat_map(|process| process.inputs.iter())
+            .filter(|input| input.good == use_good && !input.is_optional())
+            .map(|input| input.amount)
+            .sum();
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         for id in ids {
             let Some(pop) = self.actors.pops.get_mut(&id) else { continue; };
-            let need = pop.land_need(&self.factuals, anchor);
+            let need = per_household * pop.demographics.household.count.max(0.0);
             let short = need - pop.holding(use_good);
             if short > 0.0 {
                 let row = pop.property.entry(use_good).or_default();
@@ -309,7 +444,7 @@ impl PlayState {
         // bought today, before decay. Fresh production from the baseline
         // comes after, so it survives for the next day.
         for pop in pops.values_mut() {
-            pop.run_subsistence(factuals);
+            pop.run_subsistence(factuals, Some(market));
         }
         // Free baseline land-use from held auctioned land. Marked fresh so it
         // survives decay and is available next day.
@@ -392,16 +527,19 @@ impl PlayState {
     /// its goods, coin included, through [`Pop::absorb_property`], and all
     /// of its firm shares through [`Market::pass_ownership`]. Today's
     /// records move with the goods, so the market still sees them and the
-    /// ledger books no sink. A dying pop with no target keeps its goods and
-    /// is dropped with them. For each currency, such a pop listed on the
+    /// ledger books no sink. A dying pop with no target first hands its firm
+    /// shares and ownership rows to an heir through [`Self::pass_shares`],
+    /// then keeps its other goods and is dropped with them. For each
+    /// currency, such a pop listed on the
     /// market adds its holding to `day`'s pruned. Its coin made today adds
     /// to minted, and its coin spent or consumed today adds to destroyed,
     /// since the market's records will not see it. The market then records
     /// [`Market::prune_under_one`] for its members, and the actors are
     /// dropped.
     fn prune_pops(&mut self, day: &mut LedgerDay) {
-        let pops = &mut self.actors.pops;
-        let mut dying: Vec<usize> = pops
+        let mut dying: Vec<usize> = self
+            .actors
+            .pops
             .values()
             .filter(|pop| pop.demographics.household.count < 1.0)
             .map(|pop| pop.id)
@@ -409,6 +547,7 @@ impl PlayState {
         dying.sort_unstable();
         let dying_ids = dying.clone();
         for id in dying {
+            let pops = &mut self.actors.pops;
             match merge_target(pops, &self.market, id) {
                 Some(target) => {
                     let mut gone = pops.remove(&id).expect("dying pop is present");
@@ -419,10 +558,11 @@ impl PlayState {
                     self.market.pass_ownership(id, target);
                 }
                 None => {
+                    self.pass_shares(id, None);
                     if !self.market.pops.contains(&id) {
                         continue;
                     }
-                    let pop = &pops[&id];
+                    let pop = &self.actors.pops[&id];
                     for &coin in &self.market.currencies {
                         let flows = day.coins.entry(coin).or_default();
                         flows.pruned += pop.holding(coin);
@@ -434,6 +574,7 @@ impl PlayState {
                 }
             }
         }
+        let pops = &mut self.actors.pops;
         self.market.prune_under_one(pops);
         pops.retain(|_, pop| pop.demographics.household.count >= 1.0);
         let died: Vec<usize> = dying_ids.iter().copied().filter(|id| !self.actors.pops.contains_key(id)).collect();
@@ -490,13 +631,14 @@ impl PlayState {
     /// Runs each actor's plan for the next day.
     ///
     /// Hands the walk to [`Actors::planning`], with the market a pop or firm
-    /// reads for prices. Then [`Self::split_for_labor`] runs.
-    fn planning(&mut self) {
+    /// reads for prices. Dead firms are then liquidated into `day`, see
+    /// [`Self::liquidate_dead_firms`]. Then [`Self::split_for_labor`] runs.
+    fn planning(&mut self, day: &mut LedgerDay) {
         self.count_makers();
         self.mark_labor_keepers();
         self.mark_owner_labor();
         self.actors.planning(&self.factuals, &self.market);
-        self.liquidate_dead_firms();
+        self.liquidate_dead_firms(day);
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();
         self.split_for_labor();
@@ -837,21 +979,38 @@ impl PlayState {
 
     /// # Liquidate Dead Firms
     ///
-    /// Divides each dead firm's remaining wealth among its shareholders
-    /// and destroys the shares. A firm already at zero outstanding is skipped.
-    fn liquidate_dead_firms(&mut self) {
-        let Some(principal) = self.market.principal() else { return; };
-        let dead: Vec<usize> = self.actors.firms.iter()
+    /// Hands each dead firm's goods to its holders and retires its shares.
+    ///
+    /// Firms go in ascending id order, through
+    /// [`crate::game::share::liquidate`], with the listed pop with the most
+    /// households, see [`largest_pop`], as heir when no one holds the firm.
+    /// Coin no one takes, from a firm listed on the market, adds to `day`'s
+    /// pruned, so the ledger still balances. The firm then leaves the actors
+    /// and the market.
+    fn liquidate_dead_firms(&mut self, day: &mut LedgerDay) {
+        let mut dead: Vec<usize> = self.actors.firms.iter()
             .filter(|(_, f)| f.is_dead())
             .map(|(id, _)| *id)
             .collect();
+        dead.sort_unstable();
         for id in dead {
-            let mut pops: Vec<crate::game::pop::Pop> = self.actors.pops.values().cloned().collect();
-            if let Some(firm) = self.actors.firms.get_mut(&id) {
-                crate::game::share::liquidate(firm, &self.market, &mut pops, principal);
-            }
-            for pop in pops {
-                if let Some(slot) = self.actors.pops.get_mut(&pop.id) { *slot = pop; }
+            let heir = largest_pop(&self.actors.pops, &self.market, 0);
+            if let Some(mut firm) = self.actors.firms.remove(&id) {
+                let left = crate::game::share::liquidate(
+                    &mut firm,
+                    &self.market,
+                    &mut self.actors.pops,
+                    &mut self.actors.firms,
+                    heir,
+                );
+                if self.market.firms.contains(&id) {
+                    for (good, units) in left {
+                        if self.market.currencies.contains(&good) {
+                            day.coins.entry(good).or_default().pruned += units;
+                        }
+                    }
+                }
+                self.actors.firms.insert(id, firm);
             }
             // Retire the share in place. The good stays in the book so a
             // later firm can reuse this id without a missing-good crash.
@@ -1746,6 +1905,9 @@ impl PlayState {
     ///
     /// Merges pop `id` into pop `target`, as [`Self::split_for_labor`]
     /// describes.
+    ///
+    /// The target takes the pop's goods, firm shares included, and its
+    /// ownership rows, so every firm it held keeps a holder.
     fn merge_into(&mut self, id: usize, target: usize) {
         let pops = &mut self.actors.pops;
         let mut gone = pops.remove(&id).expect("merging pop is present");
@@ -1759,6 +1921,7 @@ impl PlayState {
         if let (Some(cap), Some(more)) = (into.population_cap.as_mut(), gone.population_cap) {
             *cap += more;
         }
+        self.market.pass_ownership(id, target);
         self.market.unlist_merged(id, target);
     }
 }
@@ -2611,6 +2774,30 @@ fn merge_target(pops: &HashMap<usize, Pop>, market: &Market, id: usize) -> Optio
         })
         .max()
         .map(|(_, std::cmp::Reverse(target))| target)
+}
+
+/// # Largest Pop
+///
+/// The listed pop in `pops` with the most households, other than `except`.
+///
+/// A pop under one household is left out. A tie goes to the lowest id.
+/// Returns that pop, or `None` when no listed pop is left.
+fn largest_pop(pops: &HashMap<usize, Pop>, market: &Market, except: usize) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for pop in pops.values() {
+        let count = pop.demographics.household.count;
+        if pop.id == except || count < 1.0 || !market.pops.contains(&pop.id) {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((most, id)) => count > most || (count == most && pop.id < id),
+        };
+        if better {
+            best = Some((count, pop.id));
+        }
+    }
+    best.map(|(_, id)| id)
 }
 
 /// # Take Listed
@@ -3733,6 +3920,93 @@ mod coin_ledger_should {
         assert!(state.actors.pops.is_empty());
         assert!((day.coins[&DUCKATS].pruned - held).abs() < 1e-9);
     }
+
+    #[test]
+    fn give_each_starting_firm_one_share_to_its_owner_and_nine_in_treasury() {
+        let mut state = closed_market();
+        let mut second = Firm::new(2, "second bakery".into());
+        second.property.insert(DUCKATS, FirmPRow::new().with_quantity(10.0));
+        state.market.firms.insert(2);
+        state.market.issue_ownership(OwnershipSubject::Firm(2), 2, 1.0);
+        state.actors.firms.insert(2, second);
+        state.seed_starting_shares();
+        for (firm, owner) in [(1, 1), (2, 2)] {
+            let share = crate::game::share::share_id(firm);
+            assert_eq!(state.actors.pop(owner).holding(share), 1.0, "firm {firm}");
+            assert_eq!(state.actors.firm(firm).holding(share), 9.0, "firm {firm}");
+            assert_eq!(state.actors.firm(firm).shares_outstanding, 1.0, "firm {firm}");
+        }
+        // Seeding twice mints nothing more.
+        state.seed_starting_shares();
+        assert_eq!(state.actors.pop(1).holding(crate::game::share::share_id(1)), 1.0);
+        // The first day seeds them too.
+        let mut state = closed_market();
+        state.advance_turn();
+        let share = crate::game::share::share_id(1);
+        assert!(state.factuals.goods.contains_key(&share));
+        let units: f64 = state.actors.pops.values().map(|pop| pop.holding(share)).sum::<f64>()
+            + state.actors.firm(1).holding(share);
+        assert!((units - 10.0).abs() < 1e-9, "{units}");
+    }
+
+    #[test]
+    fn pass_a_dying_owner_s_shares_to_an_heir() {
+        // Pop 1 owns the bakery and falls under one household. Its merge
+        // target, pop 2, takes its share and its ownership row.
+        let mut state = closed_market();
+        state.seed_starting_shares();
+        let share = crate::game::share::share_id(1);
+        state.actors.pop_mut(1).demographics.household = Household::with_count(0.5);
+        let mut day = state.open_ledger_day();
+        state.prune_pops(&mut day);
+        assert!(!state.actors.pops.contains_key(&1));
+        assert_eq!(state.actors.pop(2).holding(share), 1.0);
+        assert!((state.market.ownership_of(OwnershipSubject::Firm(1), Actor::Pop(2)) - 1.0).abs() < 1e-9);
+        state.check_holders();
+        // With no merge target, the largest listed pop is heir.
+        let mut state = closed_market();
+        state.seed_starting_shares();
+        state.actors.pop_mut(3).demographics.household = Household::with_count(20.0);
+        state.pass_shares(1, None);
+        assert_eq!(state.actors.pop(1).holding(share), 0.0);
+        assert_eq!(state.actors.pop(3).holding(share), 1.0);
+        assert_eq!(state.market.owners_of(OwnershipSubject::Firm(1)), vec![3]);
+        // With no pop left to take it, the share goes back to the treasury.
+        let mut state = closed_market();
+        state.seed_starting_shares();
+        for id in [2, 3] {
+            state.market.pops.remove(&id);
+        }
+        state.pass_shares(1, None);
+        assert_eq!(state.actors.firm(1).holding(share), 10.0);
+        assert_eq!(state.actors.firm(1).shares_outstanding, 0.0);
+        assert!(state.market.owners_of(OwnershipSubject::Firm(1)).is_empty());
+    }
+
+    #[test]
+    fn liquidate_a_dead_firm_into_its_holders_and_lose_no_coin() {
+        let mut state = closed_market();
+        state.seed_starting_shares();
+        let before = state.coin_holdings()[&DUCKATS];
+        let owner_before = state.actors.pop(1).holding(DUCKATS);
+        state.actors.firms.get_mut(&1).expect("bakery").dead = true;
+        let mut day = state.open_ledger_day();
+        state.liquidate_dead_firms(&mut day);
+        assert!(!state.actors.firms.contains_key(&1));
+        assert!((state.actors.pop(1).holding(DUCKATS) - owner_before - 1000.0).abs() < 1e-9);
+        assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
+        assert_eq!(day.coins[&DUCKATS].pruned, 0.0);
+        // A firm with no holder goes to the largest listed pop.
+        let mut state = closed_market();
+        state.market.release_ownership(1, &[1]);
+        state.actors.pop_mut(3).demographics.household = Household::with_count(20.0);
+        let before = state.coin_holdings()[&DUCKATS];
+        state.actors.firms.get_mut(&1).expect("bakery").dead = true;
+        let mut day = state.open_ledger_day();
+        state.liquidate_dead_firms(&mut day);
+        assert!((state.coin_holdings()[&DUCKATS] - before).abs() < 1e-9);
+        assert!((state.actors.pop(3).holding(DUCKATS) - 1020.0).abs() < 1e-9);
+    }
 }
 
 #[cfg(test)]
@@ -3894,7 +4168,7 @@ mod closed_market_should {
         // is its only seller. It pays for the bread like any buyer: the
         // coin it spends is what the bakery takes in.
         let mut state = closed_market();
-        state.factuals.config.pop.subsistence_anchor = 1e12;
+        state.factuals.processes.retain(|_, process| !process.is_subsistence());
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
         state.factuals.config.firm.excess_profit_multiple = 0.0;
@@ -3915,12 +4189,12 @@ mod closed_market_should {
 
     #[test]
     fn eat_the_bread_it_buys() {
-        // No pop bakes and subsistence makes next to nothing, so all bread
+        // No pop bakes and no subsistence option is loaded, so all bread
         // comes from the firm. Bought bread is held for the bread desire and
         // eaten: what left the firm, less what the pops still hold, is every
         // pop's whole desire for every day. The firm offers all its stock.
         let mut state = closed_market();
-        state.factuals.config.pop.subsistence_anchor = 1e12;
+        state.factuals.processes.retain(|_, process| !process.is_subsistence());
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.actors.firm_mut(1).property.get_mut(&BREAD).unwrap().quantity = 2000.0;
         state.actors.firm_mut(1).production_line.push(ProductionLine {

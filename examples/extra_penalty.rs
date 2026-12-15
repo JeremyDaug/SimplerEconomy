@@ -10,7 +10,6 @@ use simpler_economy::playstate::PlayState;
 
 fn main() {
     let mut factuals = Factuals::load_from_path("data/world").expect("world");
-    factuals.config.pop.subsistence_land = 1.0;
     let mut market = Market::new(1);
     market.currencies.push(1);
     // Give land-use a price so the note can value it.

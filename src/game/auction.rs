@@ -331,11 +331,14 @@ pub fn default_intents(
     firms: &[Firm],
 ) -> Vec<AuctionIntent> {
     let mut intents = Vec::new();
-    let auctioned: Vec<usize> = factuals
+    // Goods in id order, so the auctions draw from the day's rng the same
+    // way each run.
+    let mut auctioned: Vec<usize> = factuals
         .each_good()
         .filter(|g| g.is_auctioned())
         .map(|g| g.id)
         .collect();
+    auctioned.sort_unstable();
     for good in auctioned {
         if good == TIME || market.principal() == Some(good) {
             continue;
@@ -403,11 +406,14 @@ pub fn run_auctions_with(
     rng: &mut dyn RngCore,
     intents: &[AuctionIntent],
 ) {
-    let auctioned: Vec<usize> = factuals
+    // Goods in id order, so the auctions draw from the day's rng the same
+    // way each run.
+    let mut auctioned: Vec<usize> = factuals
         .each_good()
         .filter(|g| g.is_auctioned())
         .map(|g| g.id)
         .collect();
+    auctioned.sort_unstable();
 
     for good in auctioned {
         if good == TIME || market.principal() == Some(good) {

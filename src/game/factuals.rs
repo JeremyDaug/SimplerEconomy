@@ -310,9 +310,26 @@ impl Factuals {
         self.get_good(good).is_some_and(|good| good.is_auctioned())
     }
 
+    /// # Household Day
+    ///
+    /// Time units in one household-day, the unit a subsistence process
+    /// counts its time in.
+    ///
+    /// It is `labor.time_per_labor` times the labor of one default
+    /// household, [`crate::game::household::Household::new`]. Costing that
+    /// is not done for one pop, such as an opening price, reads this. A pop
+    /// running subsistence uses its own,
+    /// [`crate::game::pop::Pop::household_day`]. Returns that time.
+    pub fn household_day(&self) -> f64 {
+        let labor = crate::game::household::Household::new().total_labor();
+        let day = self.config.labor.time_per_labor * labor;
+        debug_assert!(day.is_finite() && day > 0.0);
+        day
+    }
+
     /// # Land Use
     ///
-    /// The good subsistence rents land as.
+    /// The good land is rented as.
     ///
     /// Returns the lowest id of a good [`Good::is_land_use`] takes, or
     /// `None` when no good is.
@@ -694,6 +711,52 @@ tags = [{ credit = { institution = 2 } }]
     }
 
     #[test]
+    fn load_the_subsistence_starter_set_from_the_world_dir() {
+        // Grain, bread, water, heating (wood and charcoal), huts and cotton,
+        // each bare and on land, and heating with a tool.
+        let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
+        let options = crate::game::pop::subsistence_options(&factuals);
+        let ids: Vec<usize> = options.iter().map(|process| process.id).collect();
+        assert_eq!(ids, vec![29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 96, 97, 98]);
+        let land = factuals.land_use().expect("land use");
+        for process in &options {
+            assert!(!process.is_craft(), "{}", process.name);
+            assert!(process.required_time() > 0.0 && process.required_time() <= 0.25, "{}", process.name);
+            let on_land = process.inputs.iter().any(|input| input.good == land);
+            assert_eq!(on_land, process.name.ends_with("on land"), "{}", process.name);
+        }
+        // Every basic desire has an option: grain, water, and wood with charcoal.
+        for good in [1, 2, 7, 24] {
+            assert!(
+                options.iter().any(|process| process.outputs.iter().any(|row| row.good == good)),
+                "good {good}"
+            );
+        }
+    }
+
+    #[test]
+    fn make_each_subsistence_good_three_times_slower_than_its_craft() {
+        // Per unit of time, at the world's household-day, each option's
+        // first output against the fastest craft that makes the same good,
+        // counting only time.
+        let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
+        let day = factuals.household_day();
+        for option in crate::game::pop::subsistence_options(&factuals) {
+            let output = option.outputs[0].clone();
+            let rate = output.amount / (option.required_time() * day);
+            let craft = factuals
+                .each_process()
+                .filter(|process| process.is_craft())
+                .filter_map(|process| {
+                    let made: f64 = process.outputs.iter().filter(|row| row.good == output.good).map(|row| row.amount).sum();
+                    (made > 0.0).then(|| made / process.required_time())
+                })
+                .fold(0.0, f64::max);
+            assert!(craft >= 3.0 * rate, "{}: craft {craft} option {rate}", option.name);
+        }
+    }
+
+    #[test]
     fn load_from_path_reads_world_dir_goods_and_processes() {
         let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
         assert!(!factuals.goods.is_empty());
@@ -755,6 +818,7 @@ effects = [{ development = 4.0 }]
 id = 40
 name = "camp"
 complexity = 0.25
+tags = ["subsistence"]
 inputs = [{ good = 0, amount = 0.5 }]
 outputs = [{ good = 1, amount = 1.0 }]
 

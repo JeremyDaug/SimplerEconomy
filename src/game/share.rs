@@ -1,8 +1,14 @@
 //! Firm shares.
 //!
 //! The abstract template is good [`SHARE_BASE`]. When a firm is founded,
-//! a share good is created at `firm_id + SHARE_BASE`, tagged Share and
-//! Auctioned, bulkless, and the shares are given to the owner.
+//! or a starting firm opens on the first day, a share good is created at
+//! `firm_id + SHARE_BASE`, tagged Share and Auctioned, bulkless. The owner
+//! takes one share and the rest sit in the firm's treasury.
+//!
+//! Every live firm keeps a holder: a pop or another firm holding its
+//! shares, or a pop with an ownership row, see [`holders`]. A pop that
+//! leaves hands its shares on first, and a dead firm's goods go to its
+//! holders, see [`liquidate`].
 //!
 //! Three values, later:
 //! - dividend stream (what was paid)
@@ -14,7 +20,10 @@
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::good::{Good, GoodTag, SHARE_BASE, SHARES_PER_FIRM};
-use crate::game::market::Market;
+use std::collections::HashMap;
+
+use crate::game::actor::Actor;
+use crate::game::market::{Market, OwnershipSubject};
 use crate::game::pop::Pop;
 
 /// # Ensure Abstract
@@ -90,9 +99,12 @@ const W_MKT: f64 = 0.2;
 pub fn value_share(firm: &Firm, market: &Market, share_good: usize) -> ShareValue {
     let shares = SHARES_PER_FIRM.max(1.0);
     let div = firm.budget.dividend / shares;
+    // Goods in id order, so the sum comes out the same each run.
+    let mut goods: Vec<(usize, f64)> = firm.property.iter().map(|(&good, row)| (good, row.quantity)).collect();
+    goods.sort_unstable_by_key(|(good, _)| *good);
     let mut wealth = 0.0;
-    for (&good, row) in &firm.property {
-        wealth += row.quantity * market.price(good);
+    for (good, quantity) in goods {
+        wealth += quantity * market.price(good);
     }
     ShareValue {
         dividend: div * 30.0,
@@ -143,49 +155,151 @@ pub fn shares_outstanding(firm_id: usize, pops: &[Pop]) -> f64 {
     share_holders(firm_id, pops).into_iter().map(|(_, n)| n).sum()
 }
 
+/// # Holders
+///
+/// Who holds firm `firm_id`, and how much.
+///
+/// Each pop in `pops` and each live firm in `firms` other than `firm_id`
+/// that holds units of its share good is a holder, weighted by those
+/// units. Each pop with an ownership row for the firm on `market` is a
+/// holder too. When no one holds a share unit, a row's weight is its
+/// fraction. Otherwise a pop with only a row weighs 0, so goods follow
+/// the share units. The firm's own treasury is not a holder. Returns each
+/// holder and its weight, pops before firms, each by id.
+pub fn holders(
+    firm_id: usize, pops: &HashMap<usize, Pop>, firms: &HashMap<usize, Firm>, market: &Market,
+) -> Vec<(Actor, f64)> {
+    let id = share_id(firm_id);
+    let mut by_pop: Vec<(usize, f64)> = pops
+        .values()
+        .filter_map(|pop| {
+            let held = pop.holding(id);
+            (held > 1e-9).then_some((pop.id, held))
+        })
+        .collect();
+    let mut by_firm: Vec<(usize, f64)> = firms
+        .values()
+        .filter(|firm| firm.id != firm_id && !firm.is_dead())
+        .filter_map(|firm| {
+            let held = firm.holding(id);
+            (held > 1e-9).then_some((firm.id, held))
+        })
+        .collect();
+    let units = !by_pop.is_empty() || !by_firm.is_empty();
+    for pop in market.owners_of(OwnershipSubject::Firm(firm_id)) {
+        if by_pop.iter().any(|(held, _)| *held == pop) {
+            continue;
+        }
+        let weight = if units {
+            0.0
+        } else {
+            market.ownership_of(OwnershipSubject::Firm(firm_id), Actor::Pop(pop))
+        };
+        by_pop.push((pop, weight));
+    }
+    by_pop.sort_by_key(|(pop, _)| *pop);
+    by_firm.sort_by_key(|(firm, _)| *firm);
+    by_pop
+        .into_iter()
+        .map(|(pop, weight)| (Actor::Pop(pop), weight))
+        .chain(by_firm.into_iter().map(|(firm, weight)| (Actor::Firm(firm), weight)))
+        .collect()
+}
+
+/// # Give To
+///
+/// Adds `units` of `good` to `holder`'s property.
+///
+/// A firm given its own share good takes it into treasury, so its
+/// outstanding count falls by the same units. A holder missing from `pops`
+/// or `firms` takes nothing. Returns whether the units landed.
+fn give_to(
+    holder: Actor, good: usize, units: f64, pops: &mut HashMap<usize, Pop>, firms: &mut HashMap<usize, Firm>,
+) -> bool {
+    match holder {
+        Actor::Pop(id) => match pops.get_mut(&id) {
+            Some(pop) => {
+                pop.property.entry(good).or_default().quantity += units;
+                true
+            }
+            None => false,
+        },
+        Actor::Firm(id) => match firms.get_mut(&id) {
+            Some(firm) => {
+                firm.property.entry(good).or_default().quantity += units;
+                if good == share_id(id) {
+                    firm.shares_outstanding = (firm.shares_outstanding - units).max(0.0);
+                }
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 /// # Liquidate
 ///
-/// Moves every good a dead firm holds to its shareholders, proportional
-/// to shares. The last holder takes the remainder so nothing is lost.
-/// Shares are zeroed. A firm with no shareholders is left as-is.
-pub fn liquidate(firm: &mut Firm, _market: &Market, pops: &mut [Pop], _principal: usize) {
-    let holders = share_holders(firm.id, pops);
-    let outstanding: f64 = holders.iter().map(|(_, n)| n).sum();
+/// Moves every good a dead firm holds to its holders, then retires its
+/// shares.
+///
+/// `firms` does not hold `firm`. The holders are [`holders`], and each
+/// good is split by their weights, so shares the firm held in other firms
+/// pass on like any good. The last holder with weight takes the remainder
+/// so nothing is lost to rounding. With no holder, or none with weight,
+/// pop `heir` takes it all. Every unit of the firm's own share good, held
+/// by a pop, by a firm, or in its treasury, is zeroed. The firm is left
+/// dead with no property and nothing outstanding. Returns the goods no one
+/// took, by good, lowest id first. The caller books their coin.
+pub fn liquidate(
+    firm: &mut Firm, market: &Market, pops: &mut HashMap<usize, Pop>, firms: &mut HashMap<usize, Firm>,
+    heir: Option<usize>,
+) -> Vec<(usize, f64)> {
+    debug_assert!(!firms.contains_key(&firm.id), "the dying firm is out of firms");
     let share_good = share_id(firm.id);
-    if outstanding >= 1.0 && !holders.is_empty() {
-        let goods: Vec<(usize, f64)> = firm.property.iter().map(|(&g, r)| (g, r.quantity)).collect();
-        for (good, qty) in goods {
-            if qty <= 0.0 || good == share_good {
-                continue;
-            }
-            let mut left = qty;
-            for (i, (pop_id, shares)) in holders.iter().enumerate() {
-                // Last holder takes the remainder so nothing is lost to rounding.
-                let share = if i + 1 == holders.len() {
-                    left
-                } else {
-                    (qty * shares / outstanding * 1000.0).ceil() / 1000.0
-                };
-                let give = share.min(left);
-                if give > 0.0 {
-                    if let Some(pop) = pops.iter_mut().find(|p| p.id == *pop_id) {
-                        pop.property.entry(good).or_default().quantity += give;
-                    }
-                    left -= give;
-                }
-            }
+    let mut takers: Vec<(Actor, f64)> =
+        holders(firm.id, pops, firms, market).into_iter().filter(|(_, weight)| *weight > 0.0).collect();
+    if takers.is_empty() {
+        if let Some(heir) = heir.filter(|heir| pops.contains_key(heir)) {
+            takers.push((Actor::Pop(heir), 1.0));
         }
     }
-    // Zero every holding of this firm's shares, holder or not.
-    for pop in pops.iter_mut() {
+    let total: f64 = takers.iter().map(|(_, weight)| weight).sum();
+    let mut goods: Vec<(usize, f64)> = firm
+        .property
+        .iter()
+        .filter(|(good, row)| **good != share_good && row.quantity > 0.0)
+        .map(|(&good, row)| (good, row.quantity))
+        .collect();
+    goods.sort_by_key(|(good, _)| *good);
+    let mut left_over = Vec::new();
+    for (good, qty) in goods {
+        let mut left = qty;
+        for (index, (holder, weight)) in takers.iter().enumerate() {
+            let part = if index + 1 == takers.len() { left } else { (qty * weight / total).min(left) };
+            if part > 0.0 && give_to(*holder, good, part, pops, firms) {
+                left -= part;
+            }
+        }
+        if left > 0.0 {
+            left_over.push((good, left));
+        }
+    }
+    for pop in pops.values_mut() {
         if let Some(row) = pop.property.get_mut(&share_good) {
             row.quantity = 0.0;
             row.fresh = 0.0;
         }
     }
+    for other in firms.values_mut() {
+        if let Some(row) = other.property.get_mut(&share_good) {
+            row.quantity = 0.0;
+        }
+    }
     firm.property.clear();
     firm.shares_outstanding = 0.0;
     firm.dead = true;
+    left_over
 }
 
 /// # Reissue
@@ -222,6 +336,7 @@ mod tests {
     use crate::game::market::{Market, OwnershipSubject};
     use crate::game::pop::Pop;
     use crate::game::pop_property::PopPRow;
+    use std::collections::HashMap;
 
     fn setup() -> (Factuals, Market, Pop, Firm) {
         let mut factuals = Factuals::new();
@@ -255,8 +370,8 @@ mod tests {
 
     #[test]
     fn liquidation_splits_goods_and_zeros_shares() {
-        let (mut factuals, market, mut owner, mut firm) = setup();
-        // Second holder with 0 shares should get nothing.
+        let (mut factuals, market, owner, mut firm) = setup();
+        // Second pop with 0 shares gets nothing.
         let other = Pop::new(2);
         firm.dead = true;
         firm.property.insert(2, FirmPRow::new().with_quantity(7.0)); // a good
@@ -265,18 +380,77 @@ mod tests {
             decay_result: Default::default(), mass: 1.0, volume: 0.0,
             tags: Default::default(), categories: Default::default(),
         });
-        let mut pops = vec![owner, other];
-        let coin_before = pops[0].holding(1);
-        liquidate(&mut firm, &market, &mut pops, 1);
+        let mut pops: HashMap<usize, Pop> = [(1, owner), (2, other)].into_iter().collect();
+        let mut firms = HashMap::new();
+        let coin_before = pops[&1].holding(1);
+        let left = liquidate(&mut firm, &market, &mut pops, &mut firms, Some(2));
+        assert!(left.is_empty(), "{left:?}");
         // Owner had all shares, so they get the coin and the widget.
-        assert!(pops[0].holding(1) > coin_before, "coin should move to the shareholder");
-        assert!(pops[0].holding(2) > 0.0, "goods should move to the shareholder");
-        assert_eq!(pops[0].holding(share_id(1)), 0.0, "shares should be zeroed");
+        assert_eq!(pops[&1].holding(share_id(1)), 0.0, "shares should be zeroed");
         assert_eq!(firm.shares_outstanding, 0.0);
         assert!(firm.property.is_empty());
         // Nothing lost: 100 coin + 7 widget all went to the one holder.
-        assert!((pops[0].holding(1) - coin_before - 100.0).abs() < 1e-6);
-        assert!((pops[0].holding(2) - 7.0).abs() < 1e-6);
+        assert!((pops[&1].holding(1) - coin_before - 100.0).abs() < 1e-6);
+        assert!((pops[&1].holding(2) - 7.0).abs() < 1e-6);
+        assert_eq!(pops[&2].holding(1), 0.0);
+    }
+
+    #[test]
+    fn liquidate_a_firm_without_losing_coin() {
+        // Pop 1 holds 1 share and firm 2 holds 3, so the 100 coin splits
+        // 25 and 75, and firm 2's shares of firm 1 leave its property.
+        let (_factuals, market, owner, mut firm) = setup();
+        let id = share_id(1);
+        firm.property.get_mut(&id).expect("treasury").quantity -= 3.0;
+        let mut holder = Firm::new(2, "holding".into());
+        holder.property.insert(id, FirmPRow::new().with_quantity(3.0));
+        let mut pops: HashMap<usize, Pop> = [(1, owner)].into_iter().collect();
+        let mut firms: HashMap<usize, Firm> = [(2, holder)].into_iter().collect();
+        let held = |pops: &HashMap<usize, Pop>, firms: &HashMap<usize, Firm>, firm: &Firm| {
+            pops.values().map(|pop| pop.holding(1)).sum::<f64>()
+                + firms.values().map(|firm| firm.holding(1)).sum::<f64>()
+                + firm.holding(1)
+        };
+        let before = held(&pops, &firms, &firm);
+        firm.dead = true;
+        let left = liquidate(&mut firm, &market, &mut pops, &mut firms, None);
+        assert!(left.is_empty(), "{left:?}");
+        assert!((held(&pops, &firms, &firm) - before).abs() < 1e-9);
+        assert!((pops[&1].holding(1) - 10.0 - 25.0).abs() < 1e-9);
+        assert!((firms[&2].holding(1) - 75.0).abs() < 1e-9);
+        assert_eq!(firms[&2].holding(id), 0.0);
+        // With no holder the heir takes it all, and with no heir the coin
+        // comes back for the caller to book.
+        let (_factuals, mut market, _owner, mut firm) = setup();
+        market.release_ownership(1, &[1]);
+        let mut pops: HashMap<usize, Pop> = [(2, Pop::new(2))].into_iter().collect();
+        let mut empty = HashMap::new();
+        let left = liquidate(&mut firm, &market, &mut pops, &mut empty, Some(2));
+        assert!(left.is_empty(), "{left:?}");
+        assert!((pops[&2].holding(1) - 100.0).abs() < 1e-9);
+        let (_factuals, mut market, _owner, mut firm) = setup();
+        market.release_ownership(1, &[1]);
+        let mut none = HashMap::new();
+        let left = liquidate(&mut firm, &market, &mut none, &mut empty, None);
+        assert_eq!(left, vec![(1, 100.0)]);
+    }
+
+    #[test]
+    fn count_pops_firms_and_ownership_rows_as_holders() {
+        let (_factuals, mut market, owner, _firm) = setup();
+        let mut pops: HashMap<usize, Pop> = [(1, owner)].into_iter().collect();
+        let mut firms = HashMap::new();
+        assert_eq!(holders(1, &pops, &firms, &market), vec![(Actor::Pop(1), 1.0)]);
+        // A row alone still holds the firm.
+        pops.get_mut(&1).expect("owner").property.remove(&share_id(1));
+        assert_eq!(holders(1, &pops, &firms, &market), vec![(Actor::Pop(1), 1.0)]);
+        market.release_ownership(1, &[1]);
+        assert!(holders(1, &pops, &firms, &market).is_empty());
+        // So does another firm with its shares.
+        let mut holder = Firm::new(2, "holding".into());
+        holder.property.insert(share_id(1), FirmPRow::new().with_quantity(2.0));
+        firms.insert(2, holder);
+        assert_eq!(holders(1, &pops, &firms, &market), vec![(Actor::Firm(2), 2.0)]);
     }
 
     #[test]
