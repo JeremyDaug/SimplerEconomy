@@ -63,10 +63,6 @@ pub struct AuctionIntent {
     /// Unreasonable ask price. None means no unreasonable ask.
     pub unreasonable_ask: Option<f64>,
 }
-/// Quiet-day follow rate: fraction of the way the core price moves toward
-/// the mean unmet bid when nothing traded. 1/4 for the first pass.
-const QUIET_FOLLOW: f64 = 0.25;
-
 /// Multiple used for the unreasonable ask relative to the reasonable ask.
 const UNREASONABLE_MULT: f64 = 3.0;
 
@@ -291,7 +287,7 @@ pub fn intent_for(
         } else if neutral {
             start
         } else {
-            start * (1.0 - STEP * pressure)
+            start * (1.0 + STEP * pressure)
         };
         Some(next.clamp(center, high).max(tick))
     } else {
@@ -644,14 +640,6 @@ fn clear(
     }
 }
 
-fn quiet_follow(market: &mut Market, good: usize, bids: &[AuctionBid]) {
-    if bids.is_empty() {
-        return;
-    }
-    let mean = bids.iter().map(|b| b.price).sum::<f64>() / bids.len() as f64;
-    update_price(market, good, mean, QUIET_FOLLOW);
-}
-
 fn update_price(market: &mut Market, good: usize, target: f64, rate: f64) {
     let current = market.amv.get(&good).copied().unwrap_or(target);
     let next = current + rate * (target - current);
@@ -750,8 +738,6 @@ mod tests {
     use super::*;
     use crate::game::good::{Good, GoodTag};
     use crate::game::factuals::Factuals;
-    use rand::rngs::StdRng;
-    use rand::SeedableRng;
 
     fn land_factuals() -> Factuals {
         let mut f = Factuals::new();
@@ -780,22 +766,6 @@ mod tests {
             pop.property.entry(1).or_default().quantity = coin; // treat 1 as principal stand-in
         }
         pop
-    }
-
-    #[test]
-    fn quiet_day_follows_bids_when_nothing_trades() {
-        let factuals = land_factuals();
-        let mut market = Market::new(1);
-        market.currencies.push(1);
-        market.set_amv(68, 3.0);
-        let mut pops = vec![pop_with(1, 68, 0.0, 100.0)];
-        let mut firms = vec![];
-        let mut rng = StdRng::seed_from_u64(1);
-        let before = market.price(68);
-        run_auctions(&mut market, &factuals, &mut pops, &mut firms, &mut rng);
-        let after = market.price(68);
-        // Bid is above the seed; quiet follow should move the price up.
-        assert!(after > before, "quiet follow should raise price toward bids, {before} -> {after}");
     }
 
     #[test]

@@ -2230,7 +2230,9 @@ mod pay_should {
         let mut firms = [stocked(100.0, 0.0, 0.0, 2.0, 0.0)];
         firms[0].margins = vec![-40.0];
         market.pay_owners(&factuals, &mut pops, &mut firms);
-        near(firms[0].budget.dividend, 30.0);
+        // Its buffer is 10 days of its running cost of 2, so 20. Half of
+        // the 80 over that is paid.
+        near(firms[0].budget.dividend, 40.0);
     }
 
     #[test]

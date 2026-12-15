@@ -645,11 +645,12 @@ impl Pop {
         // Basic desires first, then production inputs, then the rest.
         // A crafter can keep yesterday's stock (including subsistence)
         // for its line after the household has eaten.
-        self.fill_tier(factuals, DesireFill::Reserve, 0, 1.0, market);
+        let basic_met = self.fill_tier(factuals, DesireFill::Reserve, 0, 1.0, market);
         self.reserve_production(factuals);
-        self.fill_tier(factuals, DesireFill::Reserve, 1, 1.0, market);
+        let common_met = self.fill_tier(factuals, DesireFill::Reserve, 1, 1.0, market);
+        // Luxury is reserved only once basic and common are covered.
         let mut level = 1.0;
-        while self.tier_len(2) > 0 {
+        while basic_met && common_met && self.tier_len(2) > 0 {
             if !self.fill_tier(factuals, DesireFill::Reserve, 2, level, market) {
                 break;
             }
@@ -7025,19 +7026,23 @@ fn satisfaction_buy(needed: f64, held: f64, step: f64) -> f64 {
 /// Truncates `amount` down to a multiple of `step`.
 ///
 /// A non-positive amount is 0. The multiple is
-/// `(amount / step + 1e-9).floor() * step`. When that multiple sits above
-/// `amount`, the previous step is used. The result is not above `amount`.
+/// `(amount / step + 1e-9).floor() * step`. When that multiple sits more
+/// than a hair above `amount`, the previous step is used. A multiple a
+/// hair above `amount` from float rounding is kept as `amount`. The result
+/// is not above `amount`.
 pub(crate) fn grid_down(amount: f64, step: f64) -> f64 {
     if amount <= 0.0 || step <= 0.0 {
         return 0.0;
     }
     let n = (amount / step + 1e-9).floor();
     let out = n * step;
-    // n * step can sit above amount. That step is not on hand.
-    if out > amount {
+    // n * step can sit a hair above amount from float rounding. That is
+    // still this step. A larger gap means the step is not on hand.
+    if out > amount + 1e-9 * step {
         ((n - 1.0).max(0.0) * step).min(amount).max(0.0)
     } else {
-        out.max(0.0)
+        // The step can sit a hair above amount. Never return more than amount.
+        out.min(amount).max(0.0)
     }
 }
 
@@ -8875,19 +8880,24 @@ mod split_goods_sale_reserve_should {
     }
 
     #[test]
-    fn an_unfinished_basic_tier_stops_before_savings_and_common() {
+    fn an_unfinished_basic_tier_still_reserves_common_but_not_luxury() {
         let mut pop = Pop::new(1);
         stock(&mut pop, 1, 4.0);
         stock(&mut pop, 4, 10.0);
         stock(&mut pop, 9, 5.0);
         pop.desires[0].push(desire(10.0, vec![target(1, 1.0)]));
         pop.desires[1].push(desire(3.0, vec![target(4, 1.0)]));
+        pop.desires[2].push(desire(4.0, vec![target(6, 1.0)]));
+        stock(&mut pop, 6, 8.0);
         let offers = pop.split_goods_sale_reserve(&world(vec![]));
+        // Basic and common both reserve. The luxury good is offered.
         near(reserved(&pop, 1), 4.0);
-        near(reserved(&pop, 4), 0.0);
+        near(reserved(&pop, 4), 3.0);
+        near(reserved(&pop, 6), 0.0);
+        near(offered(&offers, 6), 8.0);
         near(saved(&pop, 9), 0.0);
         near(quantity(&pop, 9), 5.0);
-        near(offered(&offers, 4), 10.0);
+        near(offered(&offers, 4), 7.0);
         near(offered(&offers, 9), 5.0);
         near(offered(&offers, 1), 0.0);
     }
