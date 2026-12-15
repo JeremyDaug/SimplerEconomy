@@ -2077,9 +2077,12 @@ pub struct ProcessConfig {
     pub bucket_capital: bool,
     /// A factor slot may list a bucket. Default true.
     pub bucket_factor: bool,
-    /// A consumed slot may list a bucket. Default false.
+    /// A consumed slot may list a bucket. Default false. Not supported yet:
+    /// firm line sharing, own supply and the margin check read only a slot's
+    /// current good, so leave it off.
     pub bucket_consumed: bool,
-    /// A destroyed slot may list a bucket. Default false.
+    /// A destroyed slot may list a bucket. Default false. Not supported yet,
+    /// see [`Self::bucket_consumed`].
     pub bucket_destroyed: bool,
     /// Share under the current good's cost per unit a member must reach
     /// before a bucket slot seeks it instead, see
