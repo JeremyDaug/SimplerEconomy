@@ -9,6 +9,10 @@
 # turn_length = 365.0
 # desire_share_minimum_divisor = 2.0
 # desire_share_minimum_tier = 1
+# A used desire good, such as a hut or a tool, ranks by the share of it a
+# day of use wears away (its wear rate, or its decay rate with no wear),
+# at least deal.min_wear, instead of by its full price. False ranks by price.
+# desire_use_wear = true
 # starting_coin_days = 10.0
 # offer_window_days = 3
 # offer_sold_share = 0.5
@@ -63,6 +67,27 @@
 
 # [labor]
 # time_per_labor = 16.0
+
+# [process]
+# Which input types may list a bucket of goods. Capital and factor slots
+# are used, not spent, so they may by default. Destroyed and consumed
+# slots may not, so a recipe's mass stays what its data says. Turning
+# bucket_consumed or bucket_destroyed on is not supported yet: the loader
+# accepts it, but firm line sharing, own supply and the margin check read
+# only a slot's current good, so a spent bucket would be mis-counted.
+# bucket_capital = true
+# bucket_factor = true
+# bucket_consumed = false
+# bucket_destroyed = false
+# Share under the current member's cost a member must reach before a slot
+# seeks it instead.
+# bucket_switch_margin = 0.1
+# Each day a slot's demand also goes to members cheaper than its current
+# one, each up to what was offered of it times (1 + bucket_probe_share)
+# plus bucket_probe_units, so buyers try a member before it is traded
+# without a jump in demand for it. Buyers take those units whole.
+# bucket_probe_units = 3.0
+# bucket_probe_share = 0.1
 
 # [firm]
 # owner_wage_basic_days = 3.0

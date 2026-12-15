@@ -47,12 +47,15 @@ pub struct Good {
     /// Missing world-data keys default to 1.0 (full daily decay).
     #[serde(default = "default_decay_rate")]
     pub decay_rate: f64,
-    /// Extra share of a unit lost on a day a process uses it as capital.
+    /// Share of a unit lost on a day it is used and not consumed, as a
+    /// process's capital or a desire's used good.
     ///
     /// [0, 1]
     ///
-    /// It comes on top of [`Self::decay_rate`], so a tool at work wears
-    /// faster than one that sits idle. Missing world-data keys default to 0.
+    /// A unit used that day loses this instead of [`Self::decay_rate`], see
+    /// [`Self::working_decay`]. It is usually above the decay rate, so a
+    /// tool at work wears faster than one that sits idle. 0 means the good
+    /// wears at its decay rate. Missing world-data keys default to 0.
     #[serde(default)]
     pub wear_rate: f64,
     /// What the good decays into.
@@ -112,12 +115,22 @@ impl Good {
 
     /// # Working Decay
     ///
-    /// Share of a unit lost on a day a process uses it as capital.
+    /// Share of a unit lost on a day it is used and not consumed, as a
+    /// process's capital or a desire's used good.
     ///
-    /// [`Self::decay_rate`] plus [`Self::wear_rate`], at most 1. Returns
-    /// that share.
+    /// [`Self::wear_rate`] when it is above 0, else [`Self::decay_rate`],
+    /// at most 1. A [`GoodTag::Exposure`] good does not decay while owned,
+    /// so with no wear rate it does not wear either: 0. Anything that
+    /// values or wears a used good reads this. Returns that share.
     pub fn working_decay(&self) -> f64 {
-        (self.decay_rate + self.wear_rate).min(1.0)
+        let rate = if self.wear_rate > 0.0 {
+            self.wear_rate
+        } else if self.tags.contains(&GoodTag::Exposure) {
+            0.0
+        } else {
+            self.decay_rate
+        };
+        rate.clamp(0.0, 1.0)
     }
 
     pub fn with_decay_result(mut self, decay_result: HashMap<usize, f64>) -> Self {

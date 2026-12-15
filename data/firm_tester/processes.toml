@@ -1,4 +1,6 @@
 # Processes added by the firm tester. World processes stay in data/world.
+# Tool slots are buckets of wood (9), iron (12) and bronze (16) tools, see
+# the bucket note in data/world/processes.toml.
 #
 # A firm needs enough labor that its wages are real income: each recipe
 # takes twice the labor it first did. Its runs still beat subsistence on
@@ -134,7 +136,7 @@ name = "agribusiness"
 tags = ["industrial"]
 inputs = [
     { good = 47, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 1, amount = 400.0 },
@@ -160,7 +162,7 @@ tags = ["industrial"]
 inputs = [
     { good = 48, amount = 16.0 },
     { good = 39, amount = 4.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 42, amount = 5.0 },
@@ -172,7 +174,7 @@ name = "cotton farm"
 tags = ["industrial"]
 inputs = [
     { good = 53, amount = 12.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 39, amount = 30.0 },
@@ -185,7 +187,7 @@ tags = ["industrial"]
 inputs = [
     { good = 54, amount = 8.0 },
     { good = 39, amount = 2.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 40, amount = 5.0 },
@@ -198,7 +200,7 @@ tags = ["industrial"]
 inputs = [
     { good = 55, amount = 8.0 },
     { good = 40, amount = 2.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 41, amount = 10.0 },
@@ -214,7 +216,7 @@ tags = ["industrial"]
 inputs = [
     { good = 51, amount = 50.0 },
     { good = 7, amount = 2.0 },
-    { good = 9, amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
 ]
 outputs = [
     { good = 9, amount = 2.0 },
@@ -227,7 +229,7 @@ tags = ["industrial"]
 inputs = [
     { good = 52, amount = 4.0 },
     { good = 1, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 49, amount = 20.0 },
@@ -257,7 +259,7 @@ inputs = [
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
     { good = 7, amount = 2.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 3, amount = 120.0 },
@@ -271,7 +273,7 @@ inputs = [
     { good = 57, amount = 8.0 },
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 25, amount = 80.0 },
@@ -388,7 +390,7 @@ tags = ["industrial"]
 inputs = [
     { good = 58, amount = 16.0 },
     { good = 7, amount = 4.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 59, amount = 4.0 },
@@ -438,7 +440,7 @@ name = "coal mine"
 tags = ["industrial"]
 inputs = [
     { good = 62, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 23, amount = 50.0 },
@@ -450,7 +452,7 @@ name = "water works"
 tags = ["industrial"]
 inputs = [
     { good = 63, amount = 8.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 2, amount = 80.0 },
@@ -514,7 +516,7 @@ name = "lumber camp"
 tags = ["industrial"]
 inputs = [
     { good = 51, amount = 10.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 7, amount = 40.0 },
@@ -527,7 +529,7 @@ tags = ["industrial"]
 inputs = [
     { good = 51, amount = 8.0 },
     { good = 7, amount = 12.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 8, amount = 4.0 },
@@ -540,7 +542,7 @@ tags = ["industrial"]
 inputs = [
     { good = 51, amount = 12.0 },
     { good = 7, amount = 10.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 44, amount = 10.0 },
@@ -553,7 +555,7 @@ tags = ["industrial"]
 inputs = [
     { good = 51, amount = 16.0 },
     { good = 7, amount = 10.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 10, amount = 10.0 },
@@ -565,7 +567,7 @@ name = "clay pit"
 tags = ["industrial"]
 inputs = [
     { good = 64, amount = 16.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 26, amount = 20.0 },
@@ -579,7 +581,7 @@ inputs = [
     { good = 64, amount = 16.0 },
     { good = 26, amount = 10.0 },
     { good = 23, amount = 10.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 27, amount = 10.0 },
@@ -591,7 +593,7 @@ name = "ironworks"
 tags = ["industrial"]
 inputs = [
     { good = 65, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 11, amount = 10.0 },
@@ -605,7 +607,7 @@ inputs = [
     { good = 65, amount = 16.0 },
     { good = 11, amount = 5.0 },
     { good = 7, amount = 5.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 12, amount = 5.0 },
@@ -618,7 +620,7 @@ tags = ["industrial"]
 inputs = [
     { good = 65, amount = 16.0 },
     { good = 11, amount = 5.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 17, amount = 5.0 },
@@ -630,7 +632,7 @@ name = "copper mine"
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 13, amount = 10.0 },
@@ -642,7 +644,7 @@ name = "tin mine"
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 14, amount = 10.0 },
@@ -654,7 +656,7 @@ name = "bronze foundry"
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 15, amount = 10.0 },
@@ -668,7 +670,7 @@ inputs = [
     { good = 66, amount = 16.0 },
     { good = 15, amount = 5.0 },
     { good = 7, amount = 5.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 16, amount = 5.0 },
@@ -681,7 +683,7 @@ tags = ["industrial"]
 inputs = [
     { good = 66, amount = 16.0 },
     { good = 15, amount = 5.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 18, amount = 5.0 },
@@ -694,7 +696,7 @@ tags = ["industrial"]
 inputs = [
     { good = 66, amount = 16.0 },
     { good = 15, amount = 10.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 50, amount = 10.0 },
@@ -706,7 +708,7 @@ name = "gold mine"
 tags = ["industrial"]
 inputs = [
     { good = 67, amount = 20.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 4, amount = 10.0 },
@@ -719,7 +721,7 @@ tags = ["industrial"]
 inputs = [
     { good = 67, amount = 16.0 },
     { good = 4, amount = 10.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 5, amount = 10.0 },
@@ -732,7 +734,7 @@ tags = ["industrial"]
 inputs = [
     { good = 67, amount = 10.0 },
     { good = 4, amount = 5.0 },
-    { good = 9, amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 6, amount = 5.0 },

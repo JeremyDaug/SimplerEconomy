@@ -111,7 +111,8 @@ pub(crate) fn inputs_obtainable(
                 && matches!(input.input_type, InputType::Destroyed | InputType::Consumed | InputType::Capital)
         })
         .all(|input| {
-            let held = firm.map_or(0.0, |firm| firm.holding(input.good));
+            // A bucket slot counts every member held.
+            let held = firm.map_or(0.0, |firm| input.units_by(|good| firm.holding(good)));
             if held + 1e-9 >= runs.max(0.0) * input.amount {
                 return true;
             }
@@ -642,7 +643,9 @@ pub fn needs_daily_input(process: &Process, factuals: &Factuals) -> bool {
 /// # Optional Goods
 ///
 /// The optional inputs of `process` a new line lists, so the line may draw
-/// them: every optional input but time, in recipe order. A line still buys
+/// them: every optional input but time, in recipe order, with every member
+/// of a bucket slot, see [`crate::game::process::ProcessInput::members`],
+/// so the line keeps the slot whichever member is current. A line still buys
 /// one only when it keeps its value, see
 /// [`crate::game::pop::optional_keeps_value`]. Returns those goods.
 pub fn optional_goods(process: &Process) -> Vec<usize> {
@@ -650,7 +653,7 @@ pub fn optional_goods(process: &Process) -> Vec<usize> {
         .inputs
         .iter()
         .filter(|input| input.is_optional() && input.good != crate::game::good::TIME)
-        .map(|input| input.good)
+        .flat_map(|input| input.members().iter().copied())
         .collect()
 }
 
@@ -1372,8 +1375,11 @@ impl Firm {
     /// End-of-day decay for this firm's stock.
     ///
     /// `factuals` supplies each good. `used` returns to `quantity`, less
-    /// the good's [`crate::game::good::Good::wear_rate`] of it, then the aging part of
-    /// `quantity` decays by the good's rate. [`FirmPRow::fresh`]
+    /// the good's [`crate::game::good::Good::working_decay`] of it, its wear,
+    /// or its decay rate when it has no wear, and none for an Exposure good
+    /// with no wear. Then the aging part of
+    /// `quantity` that was not used today decays by the good's rate, so a
+    /// used unit wears and does not also rot. [`FirmPRow::fresh`]
     /// stays. [`GoodTag::Exposure`] skips decay while the good is owned.
     /// Byproducts are credited into `quantity`. [`FirmPRow::lost`] is the
     /// units that wore or rotted.
@@ -1382,10 +1388,11 @@ impl Firm {
         for (&good_id, row) in self.property.iter_mut() {
             debug_assert!(row.used.is_finite() && row.used >= 0.0);
             let good = factuals.find_good(good_id);
-            // Capital a run used today wears on top of its decay.
-            let worn = row.used * good.wear_rate;
+            // Units used today wear instead of rotting.
+            let worn = row.used * good.working_decay();
+            let returned = row.used - worn;
             if row.used > 0.0 {
-                row.quantity += row.used - worn;
+                row.quantity += returned;
                 row.used = 0.0;
             }
 
@@ -1396,7 +1403,7 @@ impl Firm {
             let exposure = good.tags.contains(&GoodTag::Exposure);
             // Fresh stock stays whole. Only the older pile rots.
             let fresh = row.fresh;
-            let aging = row.quantity - fresh;
+            let aging = (row.quantity - fresh - returned).max(0.0);
             debug_assert!(good.decay_rate.is_finite() && good.decay_rate >= 0.0);
             let mut lost = worn;
             if !exposure && good.decay_rate > 0.0 && aging > 0.0 {
@@ -2026,7 +2033,8 @@ impl Firm {
     /// [`Self::own_supply`] come off a destroyed or consumed input's need,
     /// so stock another line will make today stays free to sell. A listed
     /// optional is reserved after that, and only when it keeps the
-    /// iteration's margin.
+    /// iteration's margin. A bucket slot reserves its members through
+    /// [`Self::reserve_slot`].
     fn reserve_inputs(&mut self, factuals: &Factuals) {
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
             .production_line
@@ -2059,7 +2067,7 @@ impl Firm {
                         need -= take;
                     }
                 }
-                self.reserve_up_to(input.good, need);
+                self.reserve_slot(input, need);
             }
         }
         for (process_id, target, listed) in &lines {
@@ -2070,14 +2078,7 @@ impl Firm {
             if iterations <= 0.0 {
                 continue;
             }
-            for good in listed {
-                let Some(input) = process
-                    .inputs
-                    .iter()
-                    .find(|input| input.good == *good && input.is_optional())
-                else {
-                    continue;
-                };
+            for input in process.listed_optionals(listed) {
                 if !optional_keeps_value(process, input, None) {
                     continue;
                 }
@@ -2086,7 +2087,7 @@ impl Firm {
                 } else {
                     iterations * input.amount
                 };
-                self.reserve_up_to(input.good, need);
+                self.reserve_slot(input, need);
             }
         }
     }
@@ -2112,8 +2113,9 @@ impl Firm {
     ///
     /// The most iterations `process` can run from property on hand.
     ///
-    /// Only required inputs that are not factors limit the run. Returns 0
-    /// when no such input exists.
+    /// Only required inputs that are not factors limit the run. A bucket
+    /// slot counts every member on hand. Returns 0 when no such input
+    /// exists.
     fn iterations_on_hand(&self, process: &Process) -> f64 {
         let mut cap = None;
         for input in &process.inputs {
@@ -2121,7 +2123,7 @@ impl Firm {
                 continue;
             }
             debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-            let runs = self.on_hand(input.good) / input.amount;
+            let runs = input.units_by(|good| self.on_hand(good)) / input.amount;
             cap = Some(cap.map(|held: f64| held.min(runs)).unwrap_or(runs));
         }
         cap.unwrap_or(0.0)
@@ -2153,6 +2155,23 @@ impl Firm {
             row.reserve += take;
         }
         take
+    }
+
+    /// # Reserve Slot
+    ///
+    /// Reserves `need` units of the slot `input`, its members in
+    /// [`crate::game::process::ProcessInput::draw_order`], each through
+    /// [`Self::reserve_up_to`] until the need is met. A one-good slot
+    /// reserves its good. Returns the units reserved.
+    fn reserve_slot(&mut self, input: &crate::game::process::ProcessInput, need: f64) -> f64 {
+        let mut left = need;
+        for good in input.draw_order() {
+            if left <= 0.0 {
+                break;
+            }
+            left -= self.reserve_up_to(good, left);
+        }
+        need - left.max(0.0)
     }
 
     /// # Record Run
@@ -2195,17 +2214,21 @@ impl Firm {
     ///
     /// A required input is included when its `quantity` is positive. An
     /// optional input is included only when `optional` lists it and that
-    /// quantity is positive. Any other good is left out.
+    /// quantity is positive. Each member of a bucket slot is included the
+    /// same way, and an optional bucket is listed when any member is. Any
+    /// other good is left out.
     fn line_inputs(&self, process: &Process, optional: &[usize]) -> HashMap<usize, f64> {
         let mut inputs = HashMap::new();
         for input in &process.inputs {
-            let listed = !input.is_optional() || optional.contains(&input.good);
+            let listed = !input.is_optional() || input.members().iter().any(|good| optional.contains(good));
             if !listed {
                 continue;
             }
-            let quantity = self.on_hand(input.good);
-            if quantity > 0.0 {
-                inputs.insert(input.good, quantity);
+            for &good in input.members() {
+                let quantity = self.on_hand(good);
+                if quantity > 0.0 {
+                    inputs.insert(good, quantity);
+                }
             }
         }
         inputs
@@ -4252,8 +4275,8 @@ impl Firm {
     /// Each required input that is not capital costs `runs` times its
     /// amount. A factor costs its amount once `runs` is positive. Capital
     /// costs its wear: `runs` times its amount times its wear a run,
-    /// [`crate::game::deal::wear_rate`] of its good's working decay, rot
-    /// plus use, at least `deal.min_wear`, as deal settling and selection
+    /// [`crate::game::deal::wear_rate`] of its good's working decay, its
+    /// use wear, at least `deal.min_wear`, as deal settling and selection
     /// charge it, so capital that doesn't rot still wears. Time
     /// and optional inputs are left out, and a missing or non-positive
     /// price adds nothing. The owner wage, [`FirmBudget::wage`], is added.
@@ -4330,7 +4353,10 @@ impl Firm {
             .inputs
             .iter()
             .filter(|input| !input.is_optional() && input.good != TIME && matches!(input.input_type, InputType::Capital))
-            .map(|input| (to * input.amount - self.holding(input.good)).max(0.0) * market.price(input.good).max(0.0))
+            .map(|input| {
+                let held = input.units_by(|good| self.holding(good));
+                (to * input.amount - held).max(0.0) * market.price(input.good).max(0.0)
+            })
             .sum();
         let spare = firm_purse(self, market, factuals) - self.reserve_target;
         spare + 1e-9 >= days * added + capital
@@ -4432,7 +4458,7 @@ impl Firm {
             if !matches!(input.input_type, InputType::Capital) || input.amount <= 0.0 {
                 return None;
             }
-            let covered = self.holding(input.good) / input.amount;
+            let covered = input.units_by(|good| self.holding(good)) / input.amount;
             runs = Some(runs.map_or(covered, |least: f64| least.min(covered)));
         }
         runs
@@ -4617,7 +4643,7 @@ impl Firm {
                 return false;
             }
             capital |= process.inputs.iter().any(|input| {
-                input.good == good && !input.is_optional() && matches!(input.input_type, InputType::Capital)
+                input.holds_good(good) && !input.is_optional() && matches!(input.input_type, InputType::Capital)
             });
         }
         capital
@@ -4644,7 +4670,7 @@ impl Firm {
             };
             makes |= process.outputs.iter().any(|row| row.good == good);
             capital |= process.inputs.iter().any(|input| {
-                input.good == good && !input.is_optional() && matches!(input.input_type, InputType::Capital)
+                input.holds_good(good) && !input.is_optional() && matches!(input.input_type, InputType::Capital)
             });
         }
         rots && makes && capital
@@ -4656,24 +4682,51 @@ impl Firm {
     ///
     /// `factuals` supplies the processes. Each line whose process takes
     /// `good` as required [`InputType::Capital`] needs its runs, its target
-    /// or what it attempted when it has none, times that amount. Returns the
-    /// sum.
+    /// or what it attempted when it has none, times that amount. A bucket
+    /// slot's need is all on its current good, and a member after it needs
+    /// only what the members before it in
+    /// [`crate::game::process::ProcessInput::draw_order`] do not hold, so the
+    /// slot is not counted once for each member. Returns the sum.
     pub fn capital_need(&self, factuals: &Factuals, good: usize) -> f64 {
         self.production_line
             .iter()
             .filter_map(|line| {
                 let process = factuals.get_process(line.process)?;
-                let amount: f64 = process
+                let runs = line.target.unwrap_or(line.attempted);
+                let need: f64 = process
                     .inputs
                     .iter()
                     .filter(|input| {
-                        input.good == good && !input.is_optional() && matches!(input.input_type, InputType::Capital)
+                        input.holds_good(good) && !input.is_optional() && matches!(input.input_type, InputType::Capital)
                     })
-                    .map(|input| input.amount)
+                    .map(|input| self.member_need(input, good, runs * input.amount))
                     .sum();
-                Some(line.target.unwrap_or(line.attempted) * amount)
+                Some(need)
             })
             .sum()
+    }
+
+    /// # Member Need
+    ///
+    /// The part of `need` units of the slot `input` that falls on its member
+    /// `good`.
+    ///
+    /// A one-good slot, or the slot's current good, takes all of it. Any
+    /// other member takes what is left after the members before it in
+    /// [`crate::game::process::ProcessInput::draw_order`] cover it from their
+    /// holdings. Returns those units.
+    fn member_need(&self, input: &crate::game::process::ProcessInput, good: usize, need: f64) -> f64 {
+        if !input.is_bucket() || good == input.good {
+            return need;
+        }
+        let mut left = need;
+        for member in input.draw_order() {
+            if member == good {
+                break;
+            }
+            left -= self.holding(member).min(left);
+        }
+        left.max(0.0)
     }
 
     /// # Note Capital
@@ -5322,14 +5375,14 @@ mod day_should {
 
     #[test]
     fn a_tool_at_work_wears_faster_than_an_idle_one() {
-        // Two tools at 2% decay and 3% wear: one runs the mill, one sits.
-        // The working tool loses 0.03 to wear, then both decay 2%: 0.97 and
-        // 1 leave 1.97, less 0.0394, so 1.9306 stay and 0.0694 are lost.
+        // Two tools at 2% decay and 10% wear: one runs the mill, one sits.
+        // The working tool loses 0.1 to wear and does not rot; the idle one
+        // decays 2%: 0.9 and 0.98, so 1.88 stay and 0.12 are lost.
         let mut factuals = Factuals::new();
         factuals.goods.insert(INPUT, good(INPUT, 0.0));
         factuals.goods.insert(OUTPUT, good(OUTPUT, 0.0));
         const TOOL: usize = 9;
-        factuals.goods.insert(TOOL, good(TOOL, 0.02).with_wear_rate(0.03));
+        factuals.goods.insert(TOOL, good(TOOL, 0.02).with_wear_rate(0.10));
         factuals.processes.insert(
             1,
             mill(3.0).with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false)),
@@ -5347,9 +5400,77 @@ mod day_should {
         firm.produce(&factuals, None);
         near(firm.property[&TOOL].used, 1.0);
         firm.decay_goods(&factuals);
-        near(firm.property[&TOOL].quantity, 1.9306);
-        near(firm.property[&TOOL].lost, 0.0694);
-        assert_eq!(super::capital_life_days(factuals.goods[&TOOL].working_decay()), Some(20));
+        near(firm.property[&TOOL].quantity, 1.88);
+        near(firm.property[&TOOL].lost, 0.12);
+        assert_eq!(super::capital_life_days(factuals.goods[&TOOL].working_decay()), Some(10));
+    }
+
+    #[test]
+    fn a_used_good_with_no_wear_wears_at_its_decay_rate() {
+        // A tool with 5% decay and no wear: the working one wears 5% and
+        // the idle one rots 5%, 0.95 each, so 1.9 stay and 0.1 are lost.
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(INPUT, good(INPUT, 0.0));
+        factuals.goods.insert(OUTPUT, good(OUTPUT, 0.0));
+        const TOOL: usize = 9;
+        factuals.goods.insert(TOOL, good(TOOL, 0.05));
+        near(factuals.goods[&TOOL].working_decay(), 0.05);
+        // Wear below decay is used as it is.
+        near(good(TOOL, 0.10).with_wear_rate(0.07).working_decay(), 0.07);
+        factuals.processes.insert(
+            1,
+            mill(3.0).with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false)),
+        );
+        let mut firm = Firm::new(1, "mill".into());
+        firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
+        firm.property.insert(TOOL, FirmPRow::new().with_quantity(2.0));
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(1.0),
+            inputs: vec![],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.produce(&factuals, None);
+        near(firm.property[&TOOL].used, 1.0);
+        firm.decay_goods(&factuals);
+        near(firm.property[&TOOL].quantity, 1.9);
+        near(firm.property[&TOOL].lost, 0.1);
+    }
+
+    #[test]
+    fn a_used_exposure_good_with_no_wear_does_not_wear() {
+        // An exposure good does not decay while owned, so a use does not
+        // wear it unless it names a wear rate.
+        for (wear, kept, lost) in [(0.0, 2.0, 0.0), (0.10, 1.9, 0.1)] {
+            let mut factuals = Factuals::new();
+            factuals.goods.insert(INPUT, good(INPUT, 0.0));
+            factuals.goods.insert(OUTPUT, good(OUTPUT, 0.0));
+            const TOOL: usize = 9;
+            let mut tool = good(TOOL, 0.05).with_wear_rate(wear);
+            tool.tags.insert(crate::game::good::GoodTag::Exposure);
+            factuals.goods.insert(TOOL, tool);
+            factuals.processes.insert(
+                1,
+                mill(3.0).with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false)),
+            );
+            let mut firm = Firm::new(1, "mill".into());
+            firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
+            firm.property.insert(TOOL, FirmPRow::new().with_quantity(2.0));
+            firm.production_line.push(ProductionLine {
+                process: 1,
+                target: Some(1.0),
+                inputs: vec![],
+                attempted: 0.0,
+                completed: 0.0,
+            });
+            firm.produce(&factuals, None);
+            near(firm.property[&TOOL].used, 1.0);
+            firm.decay_goods(&factuals);
+            near(firm.property[&TOOL].quantity, kept);
+            near(firm.property[&TOOL].lost, lost);
+            near(factuals.goods[&TOOL].working_decay(), wear);
+        }
     }
 
     #[test]
@@ -7804,6 +7925,117 @@ pub(crate) mod lines_should {
         firm.produce(&factuals, Some(&market));
         near(firm.production_line[0].completed, 2.0);
         near(firm.production_line[1].completed, 2.0);
+    }
+
+    const WOOD_TOOL: usize = 10;
+    const IRON_TOOL: usize = 11;
+
+    /// # Tooled Mill
+    ///
+    /// The mill of [`mill_and_bakery`] alone at 2 runs, with a required
+    /// tool slot of wood or iron tools, one a run, and grain and coin to
+    /// spare. Wood is the slot's current good. Returns the firm, the
+    /// factuals and the market.
+    fn tooled_mill() -> (Firm, Factuals, Market) {
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        for id in [WOOD_TOOL, IRON_TOOL] {
+            factuals.goods.insert(id, good(id));
+            market.set_amv(id, 1.0);
+        }
+        let tools = ProcessInput::new(WOOD_TOOL, 1.0, false, InputType::Capital, false)
+            .with_bucket(vec![WOOD_TOOL, IRON_TOOL]);
+        factuals.processes.insert(MILL, step(MILL, "mill", GRAIN, FLOUR).with_input(tools));
+        firm.production_line = vec![line(MILL, 2.0)];
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
+        (firm, factuals, market)
+    }
+
+    #[test]
+    fn seek_only_the_current_member_of_a_bucket_and_count_the_others_held() {
+        use rand::SeedableRng;
+        // With no tool the gap is two wood tools, and none of it lands on iron.
+        let (mut firm, factuals, market) = tooled_mill();
+        firm.reserve_inputs(&factuals);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let book = firm.market_day(&market, &factuals, &mut Vec::new(), &mut Vec::new(), &mut [], &mut [], &mut rng);
+        near(book.sought.get(&WOOD_TOOL).copied().unwrap_or(0.0), 2.0);
+        assert!(!book.sought.contains_key(&IRON_TOOL), "{:?}", book.sought);
+        // The firm's own input gap, read by its makers' demand, is on wood alone.
+        near(firm.day_sought.get(&WOOD_TOOL).copied().unwrap_or(0.0), 2.0);
+        assert!(!firm.day_sought.contains_key(&IRON_TOOL), "{:?}", firm.day_sought);
+        firm.note_input_gap(1.0);
+        near(firm.input_gap_units(WOOD_TOOL), 2.0);
+        near(firm.input_gap_units(IRON_TOOL), 0.0);
+        // Two iron tools held cover the slot, so no tool is sought, and the
+        // mill runs both runs on them.
+        let (mut firm, factuals, market) = tooled_mill();
+        firm.property.insert(IRON_TOOL, FirmPRow::new().with_quantity(2.0));
+        firm.reserve_inputs(&factuals);
+        near(firm.property[&IRON_TOOL].reserve, 2.0);
+        let book = firm.market_day(&market, &factuals, &mut Vec::new(), &mut Vec::new(), &mut [], &mut [], &mut rng);
+        near(book.sought.get(&WOOD_TOOL).copied().unwrap_or(0.0), 0.0);
+        assert!(!book.sought.contains_key(&IRON_TOOL), "{:?}", book.sought);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 2.0);
+        near(firm.property[&IRON_TOOL].used, 2.0);
+    }
+
+    #[test]
+    fn count_every_member_held_for_a_required_bucket_slot() {
+        // Two iron tools held cover the mill's tool slot though wood is its
+        // current good, so nothing is bought, funded or missing for them.
+        let (mut firm, factuals, market) = tooled_mill();
+        let mill = factuals.processes[&MILL].clone();
+        assert!(!super::inputs_obtainable(&mill, 2.0, Some(&firm), &market, None, &factuals));
+        near(purchase_cost(&firm, &mill, &market, &factuals, 2.0), 2.0);
+        firm.property.insert(IRON_TOOL, FirmPRow::new().with_quantity(2.0));
+        assert!(super::inputs_obtainable(&mill, 2.0, Some(&firm), &market, None, &factuals));
+        near(purchase_cost(&firm, &mill, &market, &factuals, 2.0), 0.0);
+        near(purchase_cost(&firm, &mill, &market, &factuals, 3.0), 1.0);
+        assert!(can_fund_one(&firm, &mill, Some(&market), &factuals, 1.0));
+        // With no coin the firm funds the run only because it holds the tool.
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(0.0));
+        assert!(can_fund_one(&firm, &mill, Some(&market), &factuals, 1.0));
+        assert!(can_fund_one(&firm, &mill, None, &factuals, 1.0));
+        let (mut empty, _, _) = tooled_mill();
+        empty.property.insert(COIN, FirmPRow::new().with_quantity(0.0));
+        assert!(!can_fund_one(&empty, &mill, Some(&market), &factuals, 1.0));
+        // A process of capital alone runs as many times as every member covers.
+        let tools = ProcessInput::new(WOOD_TOOL, 1.0, false, InputType::Capital, false)
+            .with_bucket(vec![WOOD_TOOL, IRON_TOOL]);
+        let rental = Process::new(77, "rental", 0).with_input(tools).with_output(ProcessOutput::new(FLOUR, 1.0, true));
+        firm.property.insert(WOOD_TOOL, FirmPRow::new().with_quantity(1.0));
+        near(firm.capital_runs(&rental).expect("capital alone"), 3.0);
+        assert!(firm.capital_runs(&factuals.processes[&MILL]).is_none());
+    }
+
+    #[test]
+    fn keep_a_required_bucket_slot_depreciated_and_needed_by_member() {
+        let (mut firm, mut factuals, _) = tooled_mill();
+        for id in [WOOD_TOOL, IRON_TOOL] {
+            factuals.goods.get_mut(&id).expect("tool").decay_rate = 0.1;
+        }
+        // Neither member is made here, and both are the slot's capital.
+        assert!(firm.is_depreciated(&factuals, WOOD_TOOL));
+        assert!(firm.is_depreciated(&factuals, IRON_TOOL));
+        assert!(!firm.is_depreciated(&factuals, GRAIN));
+        assert!(!firm.is_own_capital(&factuals, IRON_TOOL));
+        // A line that makes iron tools makes them for itself, not to depreciate.
+        let forge = step(88, "forge", GRAIN, IRON_TOOL);
+        factuals.processes.insert(88, forge);
+        firm.production_line.push(line(88, 1.0));
+        assert!(!firm.is_depreciated(&factuals, IRON_TOOL));
+        assert!(firm.is_own_capital(&factuals, IRON_TOOL));
+        assert!(firm.is_depreciated(&factuals, WOOD_TOOL));
+        // The slot's two runs fall on wood, and on iron only past the wood held.
+        near(firm.capital_need(&factuals, WOOD_TOOL), 2.0);
+        near(firm.capital_need(&factuals, IRON_TOOL), 2.0);
+        firm.property.insert(WOOD_TOOL, FirmPRow::new().with_quantity(1.0));
+        near(firm.capital_need(&factuals, IRON_TOOL), 1.0);
+        firm.property.insert(WOOD_TOOL, FirmPRow::new().with_quantity(5.0));
+        near(firm.capital_need(&factuals, IRON_TOOL), 0.0);
+        near(firm.capital_need(&factuals, GRAIN), 0.0);
     }
 
     #[test]

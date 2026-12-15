@@ -93,10 +93,11 @@ id = 9
 name = "wood_tools"
 mass = 1.5
 volume = 0.002
-# A tool sitting idle loses 2% a day, about 50 days of life. A day of
-# use as capital wears another 3%, so a tool in daily use lasts 20 days.
-decay_rate = 0.02
-wear_rate = 0.03
+# A tool sitting idle loses 7% a day, about 15 days of life. A day of
+# use as capital wears 10% instead, so a tool in daily use lasts 10 days.
+# Wood tools wear the fastest of the tools.
+decay_rate = 0.07
+wear_rate = 0.10
 
 [[goods]]
 id = 10
@@ -117,7 +118,10 @@ id = 12
 name = "iron_tools"
 mass = 2.0
 volume = 0.002
-decay_rate = 0.07
+# Idle loses 2% a day. A day of use wears 4% instead, about 25 days of
+# daily use, the longest lasting tool.
+decay_rate = 0.02
+wear_rate = 0.04
 
 [[goods]]
 id = 13
@@ -145,7 +149,10 @@ id = 16
 name = "bronze_tools"
 mass = 2.0
 volume = 0.002
-decay_rate = 0.10
+# Idle loses 5% a day. A day of use wears 7% instead, about 15 days of
+# daily use.
+decay_rate = 0.05
+wear_rate = 0.07
 
 [[goods]]
 id = 17

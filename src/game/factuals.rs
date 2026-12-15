@@ -90,6 +90,10 @@ pub struct Factuals {
     /// several uses (land-use, farmland, etc.). Opportunity cost and share
     /// dividend valuation are left for later.
     pub auction_uses: HashMap<usize, Vec<AuctionUse>>,
+    /// The day's salt for spreading bucket demand over buyers, see
+    /// [`crate::game::process::split_units`]. [`Self::pick_bucket_goods`]
+    /// sets it each day.
+    pub bucket_salt: u64,
 }
 
 
@@ -116,6 +120,7 @@ impl Factuals {
             species: HashMap::new(),
             config: GameConfig::default(),
             auction_uses: HashMap::new(),
+            bucket_salt: 0,
         }
     }
 
@@ -156,6 +161,7 @@ impl Factuals {
             factuals.config =
                 GameConfig::load_from_path(&config_path).map_err(FactualsLoadError::Config)?;
         }
+        factuals.check_buckets()?;
         factuals.rebuild_auction_uses();
         Ok(factuals)
     }
@@ -196,10 +202,119 @@ impl Factuals {
                 return Err(FactualsLoadError::DuplicateProcess(*id));
             }
         }
+        for process in processes.values() {
+            process.check_buckets(&self.config.process).map_err(FactualsLoadError::from)?;
+        }
         self.goods.extend(goods);
         self.processes.extend(processes);
         self.rebuild_auction_uses();
         Ok(())
+    }
+
+    /// # Check Buckets
+    ///
+    /// Holds every loaded process to the bucket invariant in
+    /// `config.process`, see [`Process::check_buckets`]. Processes go in id
+    /// order. Call it again after replacing `config`. Returns the first
+    /// process that breaks it.
+    pub fn check_buckets(&self) -> Result<(), FactualsLoadError> {
+        let mut ids: Vec<usize> = self.processes.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            self.processes[&id].check_buckets(&self.config.process).map_err(FactualsLoadError::from)?;
+        }
+        Ok(())
+    }
+
+    /// # Pick Bucket Goods
+    ///
+    /// Sets each bucket slot's current good and the day's split of its
+    /// demand, from `market` as yesterday left it.
+    ///
+    /// A member's cost is [`crate::game::process::ProcessInput::unit_cost`]
+    /// at [`crate::game::market::Market::price`], so a capital member counts
+    /// its use wear, see [`crate::game::good::Good::working_decay`].
+    ///
+    /// The current good, [`crate::game::process::ProcessInput::good`], is
+    /// where the slot's demand goes by default and what costing prices it
+    /// at. The slot's demand is what its members were sought yesterday,
+    /// summed. A member's cap is what it had on offer, plus
+    /// `process.bucket_probe_share` of that, plus
+    /// `process.bucket_probe_units`, a few households' worth. Only a member
+    /// on offer or traded on the days just past whose cap covers the
+    /// demand may be the current good, picked by
+    /// [`crate::game::process::ProcessInput::pick_member`] with
+    /// `process.bucket_switch_margin`. The current good stays eligible
+    /// while it is on offer or traded. With no such member it stays.
+    ///
+    /// Every member that costs less than the current good, supplied or
+    /// not, then takes a share of the slot's demand up to its cap,
+    /// cheapest first, see [`crate::game::process::ProcessInput::split`].
+    /// So a member no one sells yet is asked for a few units, not the
+    /// whole slot, and its ask grows with its supply until it can take the
+    /// slot. The current good
+    /// keeps the rest. `turn` becomes [`Self::bucket_salt`]. Called once
+    /// a day.
+    pub fn pick_bucket_goods(&mut self, market: &crate::game::market::Market, turn: u64) {
+        let config = &self.config.process;
+        let (margin, probe_share, probe_units) =
+            (config.bucket_switch_margin, config.bucket_probe_share, config.bucket_probe_units);
+        let min_wear = self.config.deal.min_wear;
+        let mut picks = Vec::new();
+        for (&id, process) in &self.processes {
+            for (at, input) in process.inputs.iter().enumerate() {
+                if !input.is_bucket() {
+                    continue;
+                }
+                let cost = |good: usize| {
+                    let decay = self.goods.get(&good).map_or(0.0, |spec| spec.working_decay());
+                    input.unit_cost(market.price(good).max(0.0), decay, min_wear)
+                };
+                let supplied = |good: usize| {
+                    market.goods.get(&good).is_some_and(|row| row.offered > 0.0 || row.trade_days > 0)
+                };
+                let offered = |good: usize| market.goods.get(&good).map_or(0.0, |row| row.offered.max(0.0));
+                // The most a member may be asked for: its offer, a share more,
+                // and a few households' worth.
+                let cap = |good: usize| offered(good) * (1.0 + probe_share) + probe_units;
+                let demand: f64 =
+                    input.bucket.iter().map(|good| market.goods.get(good).map_or(0.0, |row| row.sought.max(0.0))).sum();
+                // Only a member whose cap covers the slot's whole demand may
+                // take all of it. The current good keeps its place while it
+                // is supplied, so a thin supply does not send it back.
+                let deep = |good: usize| supplied(good) && (good == input.good || cap(good) >= demand);
+                let base = input.pick_member(|good| deep(good).then(|| cost(good)), margin);
+                let base_cost = cost(base);
+                let mut cheaper: Vec<(usize, f64)> = input
+                    .bucket
+                    .iter()
+                    .copied()
+                    .filter(|&good| good != base)
+                    .map(|good| (good, cost(good)))
+                    .filter(|&(_, unit)| unit < base_cost)
+                    .collect();
+                cheaper.sort_by(|a, b| a.1.total_cmp(&b.1));
+                let mut split = Vec::new();
+                let mut left = demand;
+                if demand > 0.0 {
+                    for (good, _) in cheaper {
+                        let take = cap(good).min(left);
+                        if take > 0.0 {
+                            split.push((good, take / demand));
+                            left -= take;
+                        }
+                    }
+                }
+                picks.push((id, at, base, split));
+            }
+        }
+        for (id, at, base, split) in picks {
+            if let Some(process) = self.processes.get_mut(&id) {
+                process.inputs[at].good = base;
+                process.inputs[at].split = split;
+            }
+        }
+        self.bucket_salt = turn;
     }
 
     /// Adds a good; panics if its ID is already present.
@@ -355,8 +470,8 @@ impl Factuals {
                 .inputs
                 .iter()
                 .filter(|i| !i.is_optional() && matches!(i.input_type, InputType::Capital))
-                .filter(|i| self.is_auctioned(i.good))
-                .map(|i| i.good)
+                .flat_map(|i| i.members().iter().copied())
+                .filter(|&good| self.is_auctioned(good))
                 .collect();
             if capitals.is_empty() {
                 continue;
@@ -694,13 +809,14 @@ tags = [{ credit = { institution = 2 } }]
 
     #[test]
     fn the_tool_shop_makes_tools_without_one_and_twice_as_many_with_one() {
-        // A shop that lost its last wood tool still makes two by hand.
+        // A shop that lost its last wood tool still makes two by hand. Its
+        // tool slot takes wood, iron or bronze tools.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/firm_tester/processes.toml");
         let processes = Process::load_from_path(path, &HashMap::new()).expect("firm tester processes");
         let factuals = Factuals::new();
         let shop = processes.get(&54).expect("tool shop");
         assert!(shop.requirements().iter().all(|input| input.good != 9));
-        assert_eq!(crate::game::firm::optional_goods(shop), vec![9]);
+        assert_eq!(crate::game::firm::optional_goods(shop), vec![9, 12, 16]);
         let mut inputs = HashMap::from([(51, 50.0), (7, 2.0)]);
         let bare = shop.do_process(&inputs, Some(1.0), &factuals);
         assert!((bare.iterations - 1.0).abs() < 1e-9);
@@ -708,6 +824,11 @@ tags = [{ credit = { institution = 2 } }]
         inputs.insert(9, 1.0);
         let tooled = shop.do_process(&inputs, Some(1.0), &factuals);
         assert!((tooled.changes[&9] - 4.0).abs() < 1e-9, "{:?}", tooled.changes);
+        inputs.remove(&9);
+        inputs.insert(12, 1.0);
+        let iron = shop.do_process(&inputs, Some(1.0), &factuals);
+        assert!((iron.changes[&9] - 4.0).abs() < 1e-9, "{:?}", iron.changes);
+        assert!((iron.used_inputs[&12] - 1.0).abs() < 1e-9, "{:?}", iron.used_inputs);
     }
 
     #[test]
