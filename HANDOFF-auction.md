@@ -58,7 +58,7 @@ Branch: `v1/auctioned-goods`
 ## Shares (started)
 - GoodTag::Share added. Abstract template at id 10000 in goods.toml.
 - Firm shares are firm_id + 10000. Always auctioned, bulkless, classed to the abstract.
-- mint_for_firm creates the good and gives SHARES_PER_FIRM (10) to the owner on founding.
+- mint_for_firm creates the good, gives one share to the owner and keeps the other nine of SHARES_PER_FIRM (10) in the firm's treasury. Founding and the first day's starting firms (`PlayState::seed_starting_shares`) both use it.
 - Three values later: dividend stream, liquidation value, market price. Foreign companies skipped.
 
 ## Share valuation
@@ -86,13 +86,20 @@ Branch: `v1/auctioned-goods`
 - Buyback stores the share as treasury and drops it from outstanding. Not destroyed.
 - Never below one outstanding (at least one shareholder).
 - Reissue prefers moving treasury shares back out before minting new ones.
-- Liquidation moves every good to shareholders proportional to shares. The last holder takes the remainder so coin and goods are conserved. Shares are zeroed.
+- Liquidation moves every good to the firm's holders in proportion to their shares. The last holder takes the remainder so coin and goods are conserved. With no holder, the listed pop with the most households takes it all. Coin with no taker at all adds to the day's pruned. Shares are zeroed everywhere, the treasury included.
+
+## Holders
+- `share::holders` counts pops and other live firms holding a firm's share units, and pops with an ownership row for it. The treasury is not a holder.
+- A pop that merges hands its shares and rows to its merge target. A pop that dies with no merge target hands them to the listed pop with the most households. With no pop left, each firm's units go to the live firm holding the most of its shares, then back to its own treasury (`PlayState::pass_shares`).
+- Debug builds check at the end of each day that every live listed firm has a holder (`PlayState::check_holders`).
 
 ## Share tests
 - dividend_pays_shareholders_from_profit: profit on the firm pays coin to the shareholder.
 - liquidation_splits_goods_and_zeros_shares: death moves coin and goods, zeros shares, conserves totals.
 - buyback_stores_treasury_and_drops_outstanding: buyback to treasury, reissue restores.
-- All three pass.
+- liquidate_a_firm_without_losing_coin: a pop and a firm holder split the coin, then an heir, then no heir returns the coin to book.
+- count_pops_firms_and_ownership_rows_as_holders: each kind of holder counts.
+- In `playstate`: give_each_starting_firm_one_share_to_its_owner_and_nine_in_treasury, pass_a_dying_owner_s_shares_to_an_heir, liquidate_a_dead_firm_into_its_holders_and_lose_no_coin.
 
 ## Threshold pricing
 - Bids and asks follow the market price. The blend is no longer the posted price.
