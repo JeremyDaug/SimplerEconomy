@@ -58,7 +58,11 @@ Changes never stack. A good added to a desire that holds it keeps the larger eff
 
 ## Tool efficiency
 
-A bucket input may list `efficiency`, one value per member (`ProcessInput::efficiency`). The runs a member serves put out their non-fixed outputs times its efficiency: `Process::do_process_leg` scales a leg's outputs by the mean efficiency of the units each bucket slot draws. An omitted list is 1 for every member. `Factuals::pick_bucket_goods` ranks members by cost per unit of output: `unit_cost` (price, times wear for capital) over efficiency.
+A bucket input may list `efficiency`, one value per member (`ProcessInput::efficiency`). An omitted list is 1 for every member. Efficiency scales the slot's own effects (`InputEffect::scaled`), never the run's output directly. A 0.2 throughput bonus at efficiency 1.5 is 0.3, and an output bonus of 0.5 at 1.5 is 0.75, so the slot makes the run's output 1.75 times the base rather than 1.5. Extra output, birth rate and mortality effects scale the same way. A slot with no effects ignores efficiency. Every effect slot is optional, so required tool slots, such as most firm industrial tools, run the same on every member.
+
+`Process::do_process_leg` runs an optional bucket slot with effects on one member a leg, its lead member (`ProcessInput::lead_member`): the first member in draw order with units. The leg stops when that member runs out, and `Process::do_process` runs the next member in the next leg. So the slot's throughput and input bonuses, which set the iteration count, use one known efficiency, and mixed members give the same result whatever the iteration count. A bucket factor scales its effects by its lead member's efficiency.
+
+`Factuals::pick_bucket_goods` ranks members by cost per unit of benefit: `unit_cost` (price, times wear for capital) over `ProcessInput::effect_scale`. A member's benefit is the slot's effects times its efficiency, so on a slot with effects the cost is divided by efficiency. A slot with no effects ranks by `unit_cost` alone.
 
 ## Content
 

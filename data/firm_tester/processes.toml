@@ -1,7 +1,10 @@
 # Processes added by the firm tester. World processes stay in data/world.
 # Tool slots are buckets of wood (9), iron (12), bronze (16), steel (102)
 # and machine (103) tools, see the bucket note in data/world/processes.toml.
-# Steel tools put out 1.25 a run and machine tools 1.5, the others 1.
+# Steel tools have efficiency 1.25 and machine tools 1.5, the others 1.
+# Efficiency scales only a slot's own effects, so on the required tool slots
+# here, which have none, every member serves a run the same. Only the tool
+# shop's optional tool, { output = 1.0 }, gains: it adds 1.25 or 1.5, not 1.
 # Steel and machine tools are locked behind tech until the market has them.
 #
 # categories are industry tags for learning by experience, see

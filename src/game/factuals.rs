@@ -295,8 +295,10 @@ impl Factuals {
     /// A member's cost is [`crate::game::process::ProcessInput::unit_cost`]
     /// at [`crate::game::market::Market::price`], so a capital member counts
     /// its use wear, see [`crate::game::good::Good::working_decay`], over
-    /// its [`crate::game::process::ProcessInput::member_efficiency`], so
-    /// it is a cost per unit of output.
+    /// its [`crate::game::process::ProcessInput::effect_scale`]. A slot
+    /// with effects divides by the member's efficiency, since the member's
+    /// benefit is the slot's effects times that efficiency, so the cost is
+    /// per unit of that benefit. A slot with no effects ranks by cost alone.
     ///
     /// The current good, [`crate::game::process::ProcessInput::good`], is
     /// where the slot's demand goes by default and what costing prices it
@@ -330,11 +332,12 @@ impl Factuals {
                 if !input.is_bucket() {
                     continue;
                 }
-                // Cost per unit of output: a member that puts out more per
-                // run costs less per run's output.
+                // Cost per unit of benefit: a member's efficiency scales only
+                // the slot's effects, so it divides the cost only when the
+                // slot has effects.
                 let cost = |good: usize| {
                     let decay = self.goods.get(&good).map_or(0.0, |spec| spec.working_decay());
-                    input.unit_cost(market.price(good).max(0.0), decay, min_wear) / input.member_efficiency(good)
+                    input.unit_cost(market.price(good).max(0.0), decay, min_wear) / input.effect_scale(good)
                 };
                 let supplied = |good: usize| {
                     market.goods.get(&good).is_some_and(|row| row.offered > 0.0 || row.trade_days > 0)

@@ -37,11 +37,14 @@
 # An input names one good, or a bucket of goods that all serve the slot:
 #   { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" }
 # A run takes any mix of the members held. efficiency, one value per member
-# and 1.0 for each when left out, scales the run's non-fixed outputs by the
-# members that serve it: steel tools (1.25) and machine tools (1.5) put out
-# more than wood, iron and bronze tools (1.0). Buyers seek the member with the
-# lowest cost per unit of output, price times wear for capital over its
-# efficiency. A few buyers a day try
+# and 1.0 for each when left out, scales the slot's own effects for the runs
+# a member serves: on an optional tool with { output = 0.5 }, steel tools
+# (1.25) add 0.625 and machine tools (1.5) add 0.75, against 0.5 for wood,
+# iron and bronze tools (1.0). A 0.2 throughput bonus at 1.5 is 0.3. A slot
+# with no effects, such as a required tool, ignores efficiency. Buyers seek
+# the member with the lowest cost per unit of benefit: price times wear for
+# capital, over its efficiency when the slot has effects, and cost alone when
+# it has none. A few buyers a day try
 # members cheaper than that one, up to a little past what the market
 # offers of them, see bucket_probe_share in the [process] config. The [process] config
 # says which input types may be buckets: capital and factor by default.
