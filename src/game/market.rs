@@ -10,7 +10,7 @@ use crate::game::actor::Actor;
 use crate::game::firm::{buffer_days, Firm, FirmBudget};
 use crate::game::good::TIME;
 use crate::game::deal::{self, DealDay, DealGood, DealStats};
-use crate::game::pop::{buy_from_offers, buy_step, grid_down, Pop, SellOffer, ShopBook};
+use crate::game::pop::{buy_step, grid_down, Pop, SellOffer, ShopBook};
 use crate::game::process::{InputType, Process};
 use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
@@ -735,13 +735,16 @@ impl Market {
         }
         let mut firm_order: Vec<usize> = (0..firms.len()).collect();
         firm_order.shuffle(rng);
+        // One index of the offers for every shop of the day, so each meeting
+        // reads only its good's offers.
+        let mut offer_index = crate::game::pop::OfferIndex::default();
         for index in firm_order {
             let (before, rest) = firms.split_at_mut(index);
             let (firm, after) = rest.split_first_mut().expect("firm index is in range");
-            book.absorb(firm.market_day(self, factuals, &mut offers, pops, before, after, rng));
+            book.absorb(firm.market_day_with(self, factuals, &mut offers, &mut offer_index, pops, before, after, rng));
         }
         // Pops shop the offers. A buy takes another actor's goods.
-        book.absorb(buy_from_offers(pops, firms, self, factuals, &mut offers, rng));
+        book.absorb(crate::game::pop::buy_from_offers_with(pops, firms, self, factuals, &mut offers, &mut offer_index, rng));
         // Each buyer and seller moves its differential on how the day went.
         self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
         // Auctioned goods clear once at the end of the day.
