@@ -204,6 +204,44 @@ impl<'f> SubsistenceCache<'f> {
     }
 }
 
+/// # Plan Memo
+///
+/// What one pop's subsistence valuations reuse while its stock, the
+/// market, and the units a plan has made stand still.
+///
+/// `keep` is [`Pop::own_use_keep`], which reads only the pop and the
+/// market. `needs` holds each good's [`Pop::need_weights`] for the
+/// current made units. Whoever changes those units clears it with
+/// [`PlanMemo::clear`], so every value is the one a fresh call gives.
+pub(crate) struct PlanMemo {
+    /// [`Pop::own_use_keep`] of the pop on the market.
+    keep: f64,
+    /// Each good's need weights read so far.
+    needs: std::cell::RefCell<Vec<(usize, (f64, f64))>>,
+}
+
+impl PlanMemo {
+    /// A memo for `pop` on `market`, with no need weights read.
+    fn new(pop: &Pop, factuals: &Factuals, market: Option<&Market>) -> Self {
+        PlanMemo { keep: pop.own_use_keep(factuals, market), needs: std::cell::RefCell::new(Vec::new()) }
+    }
+
+    /// Drops the need weights read, after the made units change.
+    fn clear(&self) {
+        self.needs.borrow_mut().clear();
+    }
+
+    /// [`Pop::need_weights`] of `good` with `extra` made, read once.
+    fn need_weights(&self, pop: &Pop, factuals: &Factuals, good: usize, extra: &HashMap<usize, f64>) -> (f64, f64) {
+        if let Some(&(_, weights)) = self.needs.borrow().iter().find(|(seen, _)| *seen == good) {
+            return weights;
+        }
+        let weights = pop.need_weights(factuals, good, extra);
+        self.needs.borrow_mut().push((good, weights));
+        weights
+    }
+}
+
 /// [`good_value`] with the cost prices read from `cache`, built on `market`.
 pub(crate) fn good_value_in(cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>, good: usize) -> f64 {
     let Some(market) = market else {
@@ -442,10 +480,10 @@ impl Pop {
     /// 1 less the larger of the two shares, is at [`sell_value`]. Basic
     /// shares are never scaled.
     fn output_worth(
-        &self, cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>, good: usize, amount: f64,
-        extra: &HashMap<usize, f64>, keep: f64,
+        &self, cache: &SubsistenceCache<'_>, memo: &PlanMemo, factuals: &Factuals, market: Option<&Market>,
+        good: usize, amount: f64, extra: &HashMap<usize, f64>, keep: f64,
     ) -> f64 {
-        let (basic, above) = self.need_weights(factuals, good, extra);
+        let (basic, above) = memo.need_weights(self, factuals, good, extra);
         let weight = basic.max(above);
         let own = basic.max(above * keep);
         amount * (own * good_value_in(cache, factuals, market, good) + (1.0 - weight) * sell_value(factuals, market, good))
@@ -464,18 +502,20 @@ impl Pop {
         &self, process: &Process, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
         optionals: &[&ProcessInput],
     ) -> f64 {
-        self.run_value_in(&SubsistenceCache::new(factuals, market), process, factuals, market, extra, optionals)
+        let memo = PlanMemo::new(self, factuals, market);
+        self.run_value_in(&SubsistenceCache::new(factuals, market), &memo, process, factuals, market, extra, optionals)
     }
 
-    /// [`Self::run_value`] with the options and cost prices in `cache`.
+    /// [`Self::run_value`] with the options and cost prices in `cache`,
+    /// and the keep share and need weights in `memo`, read for `extra`.
     fn run_value_in(
-        &self, cache: &SubsistenceCache<'_>, process: &Process, factuals: &Factuals, market: Option<&Market>,
-        extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
+        &self, cache: &SubsistenceCache<'_>, memo: &PlanMemo, process: &Process, factuals: &Factuals,
+        market: Option<&Market>, extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
     ) -> f64 {
-        let keep = self.own_use_keep(factuals, market);
+        let keep = memo.keep;
         let mut value = 0.0;
         for (good, amount) in run_outputs(process, optionals) {
-            value += self.output_worth(cache, factuals, market, good, amount, extra, keep);
+            value += self.output_worth(cache, memo, factuals, market, good, amount, extra, keep);
         }
         for input in &process.inputs {
             if input.good == TIME || input.is_optional() {
@@ -498,19 +538,21 @@ impl Pop {
         &self, process: &Process, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
         optionals: &[&ProcessInput],
     ) -> f64 {
-        self.option_per_time_in(&SubsistenceCache::new(factuals, market), process, factuals, market, extra, optionals)
+        let memo = PlanMemo::new(self, factuals, market);
+        self.option_per_time_in(&SubsistenceCache::new(factuals, market), &memo, process, factuals, market, extra, optionals)
     }
 
-    /// [`Self::option_per_time`] with the options and cost prices in `cache`.
+    /// [`Self::option_per_time`] with the options and cost prices in `cache`,
+    /// and the keep share and need weights in `memo`.
     fn option_per_time_in(
-        &self, cache: &SubsistenceCache<'_>, process: &Process, factuals: &Factuals, market: Option<&Market>,
-        extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
+        &self, cache: &SubsistenceCache<'_>, memo: &PlanMemo, process: &Process, factuals: &Factuals,
+        market: Option<&Market>, extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
     ) -> f64 {
         let time = process.required_time() * self.household_day(factuals);
         if !(time.is_finite() && time > 0.0) {
             return 0.0;
         }
-        self.run_value_in(cache, process, factuals, market, extra, optionals) / time
+        self.run_value_in(cache, memo, process, factuals, market, extra, optionals) / time
     }
 
     /// # Worth Optional
@@ -519,11 +561,11 @@ impl Pop {
     /// iteration of `process`: [`Self::run_value`] with it at least that
     /// without it.
     fn worth_optional(
-        &self, cache: &SubsistenceCache<'_>, process: &Process, input: &ProcessInput, factuals: &Factuals,
-        market: Option<&Market>, extra: &HashMap<usize, f64>,
+        &self, cache: &SubsistenceCache<'_>, memo: &PlanMemo, process: &Process, input: &ProcessInput,
+        factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
     ) -> bool {
-        let with = self.run_value_in(cache, process, factuals, market, extra, &[input]);
-        let without = self.run_value_in(cache, process, factuals, market, extra, &[]);
+        let with = self.run_value_in(cache, memo, process, factuals, market, extra, &[input]);
+        let without = self.run_value_in(cache, memo, process, factuals, market, extra, &[]);
         with + 1e-12 >= without
     }
 
@@ -570,6 +612,8 @@ impl Pop {
         }
         let source = if market.is_some() { InputSource::Market } else { InputSource::Held };
         let extra = HashMap::new();
+        // Nothing is made here, so the need weights hold for every option.
+        let memo = PlanMemo::new(self, factuals, market);
         let mut best: f64 = 0.0;
         for &process in cache.options() {
             let held = self.option_stock(process);
@@ -581,9 +625,9 @@ impl Pop {
                 .iter()
                 .filter(|input| input.is_optional() && input.good != TIME)
                 .filter(|input| held.get(&input.good).copied().unwrap_or(0.0) > 1e-9)
-                .filter(|input| self.worth_optional(cache, process, input, factuals, market, &extra))
+                .filter(|input| self.worth_optional(cache, &memo, process, input, factuals, market, &extra))
                 .collect();
-            best = best.max(self.option_per_time_in(cache, process, factuals, market, &extra, &optionals));
+            best = best.max(self.option_per_time_in(cache, &memo, process, factuals, market, &extra, &optionals));
         }
         if best.is_finite() { best.max(0.0) } else { 0.0 }
     }
@@ -646,6 +690,8 @@ impl Pop {
         let mut extra: HashMap<usize, f64> = HashMap::new();
         let mut held: HashMap<usize, f64> = HashMap::new();
         let mut lanes: Vec<Lane> = Vec::new();
+        // Cleared each time a step adds to `extra`.
+        let memo = PlanMemo::new(self, factuals, market);
         for &process in cache.options() {
             for input in &process.inputs {
                 if input.good != TIME {
@@ -659,7 +705,7 @@ impl Pop {
                 .inputs
                 .iter()
                 .filter(|input| input.is_optional() && input.good != TIME)
-                .filter(|input| self.worth_optional(cache, process, input, factuals, market, &extra))
+                .filter(|input| self.worth_optional(cache, &memo, process, input, factuals, market, &extra))
                 .collect();
             lanes.push(Lane { process, optionals, done: 0.0 });
         }
@@ -667,6 +713,8 @@ impl Pop {
         let mut order: Vec<usize> = Vec::new();
         let mut planned: HashMap<usize, f64> = HashMap::new();
         while left > 1e-9 {
+            // The last step changed what is made, so the need weights are read again.
+            memo.clear();
             let mut best: Option<(usize, f64, f64)> = None;
             for (index, lane) in lanes.iter().enumerate() {
                 let room = lane_room(lane, households, &held, source, factuals);
@@ -674,7 +722,7 @@ impl Pop {
                     continue;
                 }
                 let active = active_optionals(lane, &held);
-                let value = self.option_per_time_in(cache, lane.process, factuals, market, &extra, &active);
+                let value = self.option_per_time_in(cache, &memo, lane.process, factuals, market, &extra, &active);
                 if value > 1e-12 && best.is_none_or(|(_, top, _)| value > top) {
                     best = Some((index, value, room));
                 }
@@ -824,6 +872,7 @@ impl Pop {
         let plan = self.plan_subsistence_in(cache, factuals, Some(market), self.subsistence_days(), InputSource::Market);
         let households = self.demographics.household.count.max(0.0);
         let extra = HashMap::new();
+        let memo = PlanMemo::new(self, factuals, Some(market));
         let mut required: BTreeMap<usize, f64> = BTreeMap::new();
         let mut optional: BTreeMap<usize, f64> = BTreeMap::new();
         for run in &plan {
@@ -838,7 +887,7 @@ impl Pop {
                     *required.entry(input.good).or_insert(0.0) += run.iterations * input.amount;
                 } else if factuals.is_for_sale(input.good)
                     && market.goods.contains_key(&input.good)
-                    && self.worth_optional(cache, process, input, factuals, Some(market), &extra)
+                    && self.worth_optional(cache, &memo, process, input, factuals, Some(market), &extra)
                 {
                     let ask = run.iterations.min(households) * input.amount;
                     let entry = optional.entry(input.good).or_insert(0.0);

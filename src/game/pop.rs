@@ -3428,6 +3428,9 @@ pub(crate) struct OfferIndex {
     by_good: crate::game::util::FixedHashMap<usize, Vec<usize>>,
     /// Positions of each seller's offers of each good.
     by_seller: crate::game::util::FixedHashMap<(Actor, usize), Vec<usize>>,
+    /// Each offer's ask, by position, once a meeting has read it. The asks
+    /// and prices stand still while the day shops, so it is read once.
+    asks: Vec<Option<f64>>,
 }
 
 impl OfferIndex {
@@ -3441,6 +3444,36 @@ impl OfferIndex {
             self.by_seller.entry((offer.seller, offer.good)).or_default().push(at);
         }
         self.seen = offers.len();
+    }
+
+    /// Reads the ask of every offer of `good` not read yet: its seller's
+    /// entry in [`Market::deal_asks`], or [`crate::game::deal::ask_price`]
+    /// of `price` with no differential.
+    fn read_asks(&mut self, offers: &[SellOffer], market: &Market, good: usize, price: f64, tick: f64) {
+        self.asks.resize(self.seen, None);
+        let Some(positions) = self.by_good.get(&good) else { return };
+        for &at in positions {
+            if self.asks[at].is_none() {
+                let seller = offers[at].seller;
+                self.asks[at] = Some(
+                    market
+                        .deal_asks
+                        .get(&(seller, good))
+                        .copied()
+                        .unwrap_or_else(|| crate::game::deal::ask_price(price, 0.0, tick)),
+                );
+            }
+        }
+    }
+
+    /// The ask [`OfferIndex::read_asks`] read for the offer at `at`.
+    fn ask_at(&self, at: usize) -> f64 {
+        self.asks[at].expect("the good's asks were read")
+    }
+
+    /// Goods with at least one offer listed, in no set order.
+    fn listed_goods(&self) -> impl Iterator<Item = usize> + '_ {
+        self.by_good.keys().copied()
     }
 
     /// Positions of the offers of `good`, ascending.
@@ -4495,7 +4528,7 @@ fn buy_transport_for_firm(
     debug_assert!(gap.is_finite() && gap > 0.0);
     let mut left = gap;
     let mut gained = 0.0;
-    for good in transport_by_cover(ctx.offers, Actor::Firm(firm.id), market, factuals) {
+    for good in transport_by_cover_ctx(ctx, Actor::Firm(firm.id)) {
         if left <= 1e-9 {
             break;
         }
@@ -5800,6 +5833,7 @@ fn pick_deal(
     let mut sellers = 0usize;
     let mut choices: Vec<(Actor, f64, f64)> = Vec::new();
     let mut cheapest: Option<(Actor, f64)> = None;
+    ctx.index.read_asks(ctx.offers, ctx.market, good, price, tick);
     for &at in ctx.index.of_good(good) {
         let offer = &ctx.offers[at];
         if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
@@ -5810,12 +5844,7 @@ fn pick_deal(
             continue;
         }
         sellers += 1;
-        let ask = ctx
-            .market
-            .deal_asks
-            .get(&(offer.seller, good))
-            .copied()
-            .unwrap_or_else(|| crate::game::deal::ask_price(price, 0.0, tick));
+        let ask = ctx.index.ask_at(at);
         if cheapest.is_none_or(|(_, low)| ask < low) {
             cheapest = Some((offer.seller, ask));
         }
@@ -6173,7 +6202,7 @@ fn buy_transport_cover(
     debug_assert!(gap.is_finite() && gap > 0.0);
     let mut left = gap;
     let mut gained = 0.0;
-    for good in transport_by_cover(ctx.offers, Actor::Pop(pops[buyer_at].id), market, factuals) {
+    for good in transport_by_cover_ctx(ctx, Actor::Pop(pops[buyer_at].id)) {
         if left <= 1e-9 {
             break;
         }
@@ -6220,27 +6249,40 @@ fn buy_transport_cover(
 /// `buyer` does not count its own offer. A good that cannot be bought,
 /// or whose price or efficiency is not positive, is left out. A lower good
 /// id breaks a tie. Returns that order, each good once.
-fn transport_by_cover(
-    offers: &[SellOffer], buyer: Actor, market: &Market, factuals: &Factuals,
-) -> Vec<usize> {
-    let mut goods = Vec::new();
-    for offer in offers {
-        if offer.seller == buyer || offer.amount <= 0.0 || goods.contains(&offer.good) {
-            continue;
-        }
-        let Some(spec) = factuals.get_good(offer.good) else {
+///
+/// Only the goods listed in the day's [`OfferIndex`] are checked, each
+/// through its own offers. The order is set by cover per price and good id
+/// alone, so it is the one a scan of every offer gives.
+fn transport_by_cover_ctx(ctx: &mut ShopCtx<'_>, buyer: Actor) -> Vec<usize> {
+    let (market, factuals) = (ctx.market, ctx.factuals);
+    ctx.index.sync(ctx.offers);
+    let offers: &[SellOffer] = ctx.offers;
+    let mut goods: Vec<usize> = Vec::new();
+    for good in ctx.index.listed_goods() {
+        let Some(spec) = factuals.get_good(good) else {
             continue;
         };
         if !spec.is_transport() || !spec.is_buyable() {
             continue;
         }
+        let open = ctx.index.of_good(good).iter().any(|&at| offers[at].seller != buyer && offers[at].amount > 0.0);
+        if !open {
+            continue;
+        }
         let efficiency = spec.transport_efficiency();
-        let price = market.price(offer.good);
+        let price = market.price(good);
         if !(efficiency.is_finite() && efficiency > 0.0 && price.is_finite() && price > 0.0) {
             continue;
         }
-        goods.push(offer.good);
+        goods.push(good);
     }
+    sort_by_cover(&mut goods, market, factuals);
+    goods
+}
+
+/// Sorts transport `goods` most cover per price first, a lower good id
+/// first on a tie.
+fn sort_by_cover(goods: &mut [usize], market: &Market, factuals: &Factuals) {
     goods.sort_by(|&left, &right| {
         let score = |good: usize| {
             let efficiency = factuals
@@ -6254,7 +6296,6 @@ fn transport_by_cover(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(left.cmp(&right))
     });
-    goods
 }
 
 /// # Purchase Cover
