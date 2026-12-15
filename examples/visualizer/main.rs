@@ -3938,6 +3938,11 @@ fn stand_up(scenario: &str, config: &PathBuf) -> PlayState {
         eprintln!("load {}: {err}", config.display());
         std::process::exit(1);
     });
+    // The new config may change which input types take a bucket.
+    factuals.check_buckets().unwrap_or_else(|err| {
+        eprintln!("load {}: {err}", config.display());
+        std::process::exit(1);
+    });
     for species in loaded.species {
         factuals.species.insert(species.id, species);
     }

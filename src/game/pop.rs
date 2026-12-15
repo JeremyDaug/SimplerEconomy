@@ -25,7 +25,7 @@ use crate::game::firm::Firm;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::{Market, MarketGood};
 use crate::game::process::{
-    fit_removal, InputEffect, InputType, Process, ProcessInput, ProcessResult,
+    fit_removal, fold_bucket_claims, InputEffect, InputType, Process, ProcessInput, ProcessResult,
 };
 use crate::game::util::whole_units_up;
 use crate::game::scalingfactor::ScalingFactor;
@@ -672,7 +672,8 @@ impl Pop {
     /// allow. Every line's required inputs are reserved first. A factor is
     /// reserved once, at its listed amount. A listed optional is reserved
     /// after that, and only when [`optional_keeps_value`] says it keeps the
-    /// iteration's margin. Prices in that check are 1.
+    /// iteration's margin. Prices in that check are 1. A bucket slot
+    /// reserves its members through [`Self::reserve_slot`].
     fn reserve_production(&mut self, factuals: &Factuals) {
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
             .job
@@ -698,7 +699,7 @@ impl Pop {
                 } else {
                     iterations * input.amount
                 };
-                self.reserve_up_to(input.good, need);
+                self.reserve_slot(input, need);
             }
         }
         // Listed optionals that do not lower the iteration's margin.
@@ -710,14 +711,7 @@ impl Pop {
             if iterations <= 0.0 {
                 continue;
             }
-            for good in listed {
-                let Some(input) = process
-                    .inputs
-                    .iter()
-                    .find(|input| input.good == *good && input.is_optional())
-                else {
-                    continue;
-                };
+            for input in process.listed_optionals(listed) {
                 if !optional_keeps_value(process, input, None) {
                     continue;
                 }
@@ -726,7 +720,7 @@ impl Pop {
                 } else {
                     iterations * input.amount
                 };
-                self.reserve_up_to(input.good, need);
+                self.reserve_slot(input, need);
             }
         }
     }
@@ -752,8 +746,8 @@ impl Pop {
     ///
     /// The most iterations `process` can run from unreserved property.
     ///
-    /// Only required inputs that are not factors limit the run. Returns 0
-    /// when no such input exists.
+    /// Only required inputs that are not factors limit the run. A bucket
+    /// slot counts every member. Returns 0 when no such input exists.
     fn iterations_from_stock(&self, process: &Process) -> f64 {
         let mut cap = None;
         for input in &process.inputs {
@@ -761,7 +755,7 @@ impl Pop {
                 continue;
             }
             debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-            let runs = self.available(input.good) / input.amount;
+            let runs = input.units_by(|good| self.available(good)) / input.amount;
             cap = Some(cap.map(|held: f64| held.min(runs)).unwrap_or(runs));
         }
         cap.unwrap_or(0.0)
@@ -1220,6 +1214,23 @@ impl Pop {
             .unwrap_or(0.0)
     }
 
+    /// # Reserve Slot
+    ///
+    /// Reserves `need` units of the slot `input`, its members in
+    /// [`ProcessInput::draw_order`], each through [`Self::reserve_up_to`]
+    /// until the need is met. A one-good slot reserves its good. Returns
+    /// the units reserved.
+    fn reserve_slot(&mut self, input: &ProcessInput, need: f64) -> f64 {
+        let mut left = need;
+        for good in input.draw_order() {
+            if left <= 0.0 {
+                break;
+            }
+            left -= self.reserve_up_to(good, left);
+        }
+        need - left.max(0.0)
+    }
+
     /// # Reserve Up To
     ///
     /// Reserves `need` of `good`, stopping at the unreserved quantity.
@@ -1522,24 +1533,28 @@ impl Pop {
     ///
     /// A required input is included when its `quantity` is positive. An
     /// optional input is included only when `optional` lists it and that
-    /// quantity is positive. Any other good is left out.
+    /// quantity is positive. Each member of a bucket slot is included the
+    /// same way, and an optional bucket is listed when any member is. Any
+    /// other good is left out.
     fn job_inputs(&self, process: &Process, optional: &[usize]) -> HashMap<usize, f64> {
         let mut inputs = HashMap::new();
         for input in &process.inputs {
-            let listed = !input.is_optional() || optional.contains(&input.good);
+            let listed = !input.is_optional() || input.members().iter().any(|good| optional.contains(good));
             if !listed {
                 continue;
             }
-            let quantity = self
-                .property
-                .get(&input.good)
-                .map(|row| {
-                    debug_assert!(row.quantity.is_finite() && row.quantity >= 0.0);
-                    row.quantity
-                })
-                .unwrap_or(0.0);
-            if quantity > 0.0 {
-                inputs.insert(input.good, quantity);
+            for &good in input.members() {
+                let quantity = self
+                    .property
+                    .get(&good)
+                    .map(|row| {
+                        debug_assert!(row.quantity.is_finite() && row.quantity >= 0.0);
+                        row.quantity
+                    })
+                    .unwrap_or(0.0);
+                if quantity > 0.0 {
+                    inputs.insert(good, quantity);
+                }
             }
         }
         inputs
@@ -3699,6 +3714,8 @@ pub(crate) fn shop_firm(
     for (good, units) in firm.own_supply(factuals) {
         *claimed.entry(good).or_insert(0.0) += units;
     }
+    // Reserved units of a bucket's other members cover its current good.
+    fold_bucket_claims(firm.production_line.iter().filter_map(|line| factuals.get_process(line.process)), &mut claimed);
     let lines: Vec<(usize, Option<f64>, Vec<usize>)> = firm
         .production_line
         .iter()
@@ -3767,6 +3784,14 @@ pub(crate) fn shop_firm(
     // Each line's runs are cut to the durable inputs it now holds, and only
     // those runs buy what they spend.
     let mut held: HashMap<usize, f64> = durable.iter().map(|&(good, _)| (good, firm.holding(good))).collect();
+    // A bucket slot's runs count every member held.
+    for (process, _, _) in &plans {
+        for input in process.inputs.iter().filter(|input| input.is_bucket()) {
+            for &good in input.members() {
+                held.entry(good).or_insert_with(|| firm.holding(good));
+            }
+        }
+    }
     let mut required: Vec<(usize, f64)> = Vec::new();
     let mut optional: Vec<(usize, f64)> = Vec::new();
     for (process, iterations, listed) in &plans {
@@ -3868,7 +3893,9 @@ fn sort_durable_first(needs: &mut [(usize, f64)], factuals: &Factuals) {
 ///
 /// Each required capital input covers its held units over its amount a
 /// run, the way a run uses it. A required factor covers every run when any
-/// of it is held, and none when none is. A process with neither keeps all
+/// of it is held, and none when none is. A bucket slot counts every member
+/// in `held`, see [`ProcessInput::slot_units`], and its runs use the
+/// members in [`ProcessInput::draw_order`]. A process with neither keeps all
 /// `iterations`. The capital the runs use comes off `held`, so the next
 /// line counts only what is left, and a factor stays for every line.
 /// Returns those runs.
@@ -3878,7 +3905,7 @@ fn durable_runs(process: &Process, iterations: f64, held: &mut HashMap<usize, f6
         if input.good == TIME || input.is_optional() {
             continue;
         }
-        let have = held.get(&input.good).copied().unwrap_or(0.0).max(0.0);
+        let have = input.slot_units(held);
         match input.input_type {
             InputType::Capital if input.amount > 0.0 => runs = runs.min(have / input.amount),
             InputType::Factor if have <= 1e-9 => runs = 0.0,
@@ -3887,8 +3914,14 @@ fn durable_runs(process: &Process, iterations: f64, held: &mut HashMap<usize, f6
     }
     for input in &process.inputs {
         if input.good != TIME && !input.is_optional() && matches!(input.input_type, InputType::Capital) {
-            if let Some(left) = held.get_mut(&input.good) {
-                *left = (*left - runs * input.amount).max(0.0);
+            // A bucket slot uses its members in draw order.
+            let mut used = runs * input.amount;
+            for good in input.draw_order() {
+                if let Some(left) = held.get_mut(&good) {
+                    let take = left.max(0.0).min(used);
+                    *left -= take;
+                    used -= take;
+                }
             }
         }
     }
@@ -4701,7 +4734,9 @@ fn note_broke(pop: &mut Pop, walk: Walk) {
 /// purse covers at its price. Required inputs on every line are bought
 /// before any optional. The optionals subsistence seeks, such as tools,
 /// come last, also within the purse. Time is not bought. A listed optional is bought only when
-/// [`optional_keeps_value`] keeps it. A gap below one buy step is left, and the walk continues.
+/// [`optional_keeps_value`] keeps it. A bucket slot seeks its current good,
+/// with reserved units of its other members counted, see
+/// [`fold_bucket_claims`]. A gap below one buy step is left, and the walk continues.
 /// Returns [`Walk::Broke`] when the purse or the haul cannot pay the next
 /// unit. Bids land in `ctx`.
 fn shop_inputs(
@@ -4720,6 +4755,8 @@ fn shop_inputs(
         .iter()
         .map(|line| (line.process, line.target, line.inputs.clone()))
         .collect();
+    // Reserved units of a bucket's other members cover its current good.
+    fold_bucket_claims(lines.iter().filter_map(|(process, _, _)| factuals.get_process(*process)), claimed);
     for (process_id, target, _) in &lines {
         let Some(process) = factuals.get_process(*process_id) else {
             continue;
@@ -4751,14 +4788,7 @@ fn shop_inputs(
         if iterations <= 0.0 {
             continue;
         }
-        for good in listed {
-            let Some(input) = process
-                .inputs
-                .iter()
-                .find(|input| input.good == *good && input.is_optional())
-            else {
-                continue;
-            };
+        for input in process.listed_optionals(listed) {
             if !optional_keeps_value(process, input, Some(market)) {
                 continue;
             }
@@ -4904,7 +4934,9 @@ fn later_floor_room(
 ///
 /// Each entry is the target's slot, its good, its efficiency, and its cost:
 /// the price over the efficiency, the Duckats one unit of satisfaction is
-/// worth. `market` supplies prices. A missing market prices every good at 1,
+/// worth. With `pop.desire_use_wear` a used target's price is only the
+/// share a day wears away, see [`PopConfig::desire_use_wear`]. `market`
+/// supplies prices. A missing market prices every good at 1,
 /// so the goods rank by efficiency. `skip` flags targets to leave out, by
 /// slot, and a slot past its end is kept. A good that kept the implicit
 /// floor ranks ahead of one that named a lower minimum when the cost ties,
@@ -4922,7 +4954,11 @@ fn desire_ranked(
         .filter(|(slot, _)| !skip.get(*slot).copied().unwrap_or(false))
         .map(|(slot, target)| {
             debug_assert!(target.efficiency.is_finite() && target.efficiency > 0.0);
-            let price = market.map_or(1.0, |market| market.price(target.good));
+            let mut price = market.map_or(1.0, |market| market.price(target.good));
+            if config.desire_use_wear && matches!(target.desire_type, DesireTargetType::Use) {
+                let decay = factuals.get_good(target.good).map_or(0.0, |good| good.working_decay());
+                price *= crate::game::deal::wear_rate(decay, factuals.config.deal.min_wear);
+            }
             (slot, target.good, target.efficiency, price / target.efficiency)
         })
         .collect();
@@ -8124,6 +8160,63 @@ mod run_subsistence_should {
         assert!(pop.plan_subsistence(&factuals, None, 1.0, InputSource::Held).is_empty());
         near(pop.best_option_next_hour(&factuals, None), 0.0);
         let _ = HashMap::<usize, f64>::new();
+    }
+
+    #[test]
+    fn count_any_held_tool_of_a_bucket_and_ask_only_for_the_current_one() {
+        // Option 101 takes a tool slot of the tool or an alternate. With
+        // neither held, the pop asks for one of the current good only.
+        // One alternate held covers the slot, and the plan draws it.
+        const ALT: usize = 11;
+        let mut factuals = world();
+        let mut alt = plain_good(ALT, false);
+        alt.wear_rate = 0.03;
+        factuals.goods.insert(ALT, alt);
+        let bucket = ProcessInput::new(TOOL, 1.0, false, InputType::Capital, true)
+            .with_bucket(vec![TOOL, ALT])
+            .with_optional(InputEffect::Output(0.5));
+        factuals.processes.insert(101, option(101, 0.25, vec![bucket], 1, 5.0));
+        let pop = hungry();
+        let mut market = Market::new(1);
+        for good in [1, 2, LAND, TOOL, ALT] {
+            market.set_amv(good, 1.0);
+        }
+        for good in [LAND, TOOL, ALT] {
+            market.goods.insert(good, crate::game::market::MarketGood::new());
+        }
+        let (_, optional) = pop.subsistence_buys(&factuals, &market);
+        assert_eq!(optional.len(), 1, "{optional:?}");
+        assert_eq!(optional[0].0, TOOL);
+        near(optional[0].1, 1.0);
+        let mut stocked = pop.clone();
+        stocked.property.insert(ALT, PopPRow::new(1.0));
+        let (_, optional) = stocked.subsistence_buys(&factuals, &market);
+        assert!(optional.is_empty(), "{optional:?}");
+        let plan = stocked.plan_subsistence(&factuals, Some(&market), 1.0, InputSource::Held);
+        let run = plan.iter().find(|run| run.process == 101).expect("tool option runs");
+        assert!(run.optionals.contains(&ALT), "{run:?}");
+    }
+
+    #[test]
+    fn rank_a_used_good_by_its_wear_when_set() {
+        // Hut 4 costs 1 and wears half a day; hut 3 costs 2 and wears 0.01.
+        // By price hut 4 is cheaper; by wear a day hut 3 is.
+        let mut factuals = world();
+        factuals.goods.get_mut(&4).unwrap().decay_rate = 0.5;
+        factuals.goods.get_mut(&3).unwrap().decay_rate = 0.01;
+        let mut market = Market::new(1);
+        market.set_amv(4, 1.0);
+        market.set_amv(3, 2.0);
+        let huts = desire(
+            1.0,
+            vec![DesireTarget::new(4, DesireTargetType::Use, 1.0), DesireTarget::new(3, DesireTargetType::Use, 1.0)],
+        );
+        let ranked = super::desire_ranked(&huts, &factuals, Some(&market), &[]);
+        assert_eq!(ranked[0].1, 4);
+        factuals.config.pop.desire_use_wear = true;
+        let ranked = super::desire_ranked(&huts, &factuals, Some(&market), &[]);
+        assert_eq!(ranked[0].1, 3);
+        near(ranked[0].3, 2.0 * 0.01_f64.max(factuals.config.deal.min_wear));
     }
 
     #[test]

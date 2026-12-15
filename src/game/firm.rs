@@ -642,7 +642,9 @@ pub fn needs_daily_input(process: &Process, factuals: &Factuals) -> bool {
 /// # Optional Goods
 ///
 /// The optional inputs of `process` a new line lists, so the line may draw
-/// them: every optional input but time, in recipe order. A line still buys
+/// them: every optional input but time, in recipe order, with every member
+/// of a bucket slot, see [`crate::game::process::ProcessInput::members`],
+/// so the line keeps the slot whichever member is current. A line still buys
 /// one only when it keeps its value, see
 /// [`crate::game::pop::optional_keeps_value`]. Returns those goods.
 pub fn optional_goods(process: &Process) -> Vec<usize> {
@@ -650,7 +652,7 @@ pub fn optional_goods(process: &Process) -> Vec<usize> {
         .inputs
         .iter()
         .filter(|input| input.is_optional() && input.good != crate::game::good::TIME)
-        .map(|input| input.good)
+        .flat_map(|input| input.members().iter().copied())
         .collect()
 }
 
@@ -2008,7 +2010,8 @@ impl Firm {
     /// [`Self::own_supply`] come off a destroyed or consumed input's need,
     /// so stock another line will make today stays free to sell. A listed
     /// optional is reserved after that, and only when it keeps the
-    /// iteration's margin.
+    /// iteration's margin. A bucket slot reserves its members through
+    /// [`Self::reserve_slot`].
     fn reserve_inputs(&mut self, factuals: &Factuals) {
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
             .production_line
@@ -2041,7 +2044,7 @@ impl Firm {
                         need -= take;
                     }
                 }
-                self.reserve_up_to(input.good, need);
+                self.reserve_slot(input, need);
             }
         }
         for (process_id, target, listed) in &lines {
@@ -2052,14 +2055,7 @@ impl Firm {
             if iterations <= 0.0 {
                 continue;
             }
-            for good in listed {
-                let Some(input) = process
-                    .inputs
-                    .iter()
-                    .find(|input| input.good == *good && input.is_optional())
-                else {
-                    continue;
-                };
+            for input in process.listed_optionals(listed) {
                 if !optional_keeps_value(process, input, None) {
                     continue;
                 }
@@ -2068,7 +2064,7 @@ impl Firm {
                 } else {
                     iterations * input.amount
                 };
-                self.reserve_up_to(input.good, need);
+                self.reserve_slot(input, need);
             }
         }
     }
@@ -2094,8 +2090,9 @@ impl Firm {
     ///
     /// The most iterations `process` can run from property on hand.
     ///
-    /// Only required inputs that are not factors limit the run. Returns 0
-    /// when no such input exists.
+    /// Only required inputs that are not factors limit the run. A bucket
+    /// slot counts every member on hand. Returns 0 when no such input
+    /// exists.
     fn iterations_on_hand(&self, process: &Process) -> f64 {
         let mut cap = None;
         for input in &process.inputs {
@@ -2103,7 +2100,7 @@ impl Firm {
                 continue;
             }
             debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-            let runs = self.on_hand(input.good) / input.amount;
+            let runs = input.units_by(|good| self.on_hand(good)) / input.amount;
             cap = Some(cap.map(|held: f64| held.min(runs)).unwrap_or(runs));
         }
         cap.unwrap_or(0.0)
@@ -2135,6 +2132,23 @@ impl Firm {
             row.reserve += take;
         }
         take
+    }
+
+    /// # Reserve Slot
+    ///
+    /// Reserves `need` units of the slot `input`, its members in
+    /// [`crate::game::process::ProcessInput::draw_order`], each through
+    /// [`Self::reserve_up_to`] until the need is met. A one-good slot
+    /// reserves its good. Returns the units reserved.
+    fn reserve_slot(&mut self, input: &crate::game::process::ProcessInput, need: f64) -> f64 {
+        let mut left = need;
+        for good in input.draw_order() {
+            if left <= 0.0 {
+                break;
+            }
+            left -= self.reserve_up_to(good, left);
+        }
+        need - left.max(0.0)
     }
 
     /// # Record Run
@@ -2177,17 +2191,21 @@ impl Firm {
     ///
     /// A required input is included when its `quantity` is positive. An
     /// optional input is included only when `optional` lists it and that
-    /// quantity is positive. Any other good is left out.
+    /// quantity is positive. Each member of a bucket slot is included the
+    /// same way, and an optional bucket is listed when any member is. Any
+    /// other good is left out.
     fn line_inputs(&self, process: &Process, optional: &[usize]) -> HashMap<usize, f64> {
         let mut inputs = HashMap::new();
         for input in &process.inputs {
-            let listed = !input.is_optional() || optional.contains(&input.good);
+            let listed = !input.is_optional() || input.members().iter().any(|good| optional.contains(good));
             if !listed {
                 continue;
             }
-            let quantity = self.on_hand(input.good);
-            if quantity > 0.0 {
-                inputs.insert(input.good, quantity);
+            for &good in input.members() {
+                let quantity = self.on_hand(good);
+                if quantity > 0.0 {
+                    inputs.insert(good, quantity);
+                }
             }
         }
         inputs
@@ -7786,6 +7804,60 @@ pub(crate) mod lines_should {
         firm.produce(&factuals, Some(&market));
         near(firm.production_line[0].completed, 2.0);
         near(firm.production_line[1].completed, 2.0);
+    }
+
+    const WOOD_TOOL: usize = 10;
+    const IRON_TOOL: usize = 11;
+
+    /// # Tooled Mill
+    ///
+    /// The mill of [`mill_and_bakery`] alone at 2 runs, with a required
+    /// tool slot of wood or iron tools, one a run, and grain and coin to
+    /// spare. Wood is the slot's current good. Returns the firm, the
+    /// factuals and the market.
+    fn tooled_mill() -> (Firm, Factuals, Market) {
+        let (mut firm, mut factuals, mut market) = mill_and_bakery();
+        for id in [WOOD_TOOL, IRON_TOOL] {
+            factuals.goods.insert(id, good(id));
+            market.set_amv(id, 1.0);
+        }
+        let tools = ProcessInput::new(WOOD_TOOL, 1.0, false, InputType::Capital, false)
+            .with_bucket(vec![WOOD_TOOL, IRON_TOOL]);
+        factuals.processes.insert(MILL, step(MILL, "mill", GRAIN, FLOUR).with_input(tools));
+        firm.production_line = vec![line(MILL, 2.0)];
+        firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
+        (firm, factuals, market)
+    }
+
+    #[test]
+    fn seek_only_the_current_member_of_a_bucket_and_count_the_others_held() {
+        use rand::SeedableRng;
+        // With no tool the gap is two wood tools, and none of it lands on iron.
+        let (mut firm, factuals, market) = tooled_mill();
+        firm.reserve_inputs(&factuals);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let book = firm.market_day(&market, &factuals, &mut Vec::new(), &mut Vec::new(), &mut [], &mut [], &mut rng);
+        near(book.sought.get(&WOOD_TOOL).copied().unwrap_or(0.0), 2.0);
+        assert!(!book.sought.contains_key(&IRON_TOOL), "{:?}", book.sought);
+        // The firm's own input gap, read by its makers' demand, is on wood alone.
+        near(firm.day_sought.get(&WOOD_TOOL).copied().unwrap_or(0.0), 2.0);
+        assert!(!firm.day_sought.contains_key(&IRON_TOOL), "{:?}", firm.day_sought);
+        firm.note_input_gap(1.0);
+        near(firm.input_gap_units(WOOD_TOOL), 2.0);
+        near(firm.input_gap_units(IRON_TOOL), 0.0);
+        // Two iron tools held cover the slot, so no tool is sought, and the
+        // mill runs both runs on them.
+        let (mut firm, factuals, market) = tooled_mill();
+        firm.property.insert(IRON_TOOL, FirmPRow::new().with_quantity(2.0));
+        firm.reserve_inputs(&factuals);
+        near(firm.property[&IRON_TOOL].reserve, 2.0);
+        let book = firm.market_day(&market, &factuals, &mut Vec::new(), &mut Vec::new(), &mut [], &mut [], &mut rng);
+        near(book.sought.get(&WOOD_TOOL).copied().unwrap_or(0.0), 0.0);
+        assert!(!book.sought.contains_key(&IRON_TOOL), "{:?}", book.sought);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 2.0);
+        near(firm.property[&IRON_TOOL].used, 2.0);
     }
 
     #[test]

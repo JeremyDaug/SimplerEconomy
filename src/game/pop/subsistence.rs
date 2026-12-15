@@ -442,7 +442,8 @@ impl Pop {
     /// # Can Start
     ///
     /// Whether every required input of `process` other than time is in
-    /// reach: `held` covers one iteration, or `source` is
+    /// reach: `held` covers one iteration, every member of a bucket slot
+    /// counted, or `source` is
     /// [`InputSource::Market`] and the good is listed on `market` and for
     /// sale.
     fn can_start(
@@ -450,7 +451,7 @@ impl Pop {
         held: &HashMap<usize, f64>,
     ) -> bool {
         process.inputs.iter().filter(|input| input.good != TIME && !input.is_optional()).all(|input| {
-            held.get(&input.good).copied().unwrap_or(0.0) + 1e-9 >= input.amount
+            input.slot_units(held) + 1e-9 >= input.amount
                 || (source == InputSource::Market
                     && factuals.is_for_sale(input.good)
                     && market.is_some_and(|market| market.goods.contains_key(&input.good)))
@@ -484,7 +485,7 @@ impl Pop {
                 .inputs
                 .iter()
                 .filter(|input| input.is_optional() && input.good != TIME)
-                .filter(|input| held.get(&input.good).copied().unwrap_or(0.0) > 1e-9)
+                .filter(|input| input.slot_units(&held) > 1e-9)
                 .filter(|input| self.worth_optional(process, input, factuals, market, &extra))
                 .collect();
             best = best.max(self.option_per_time(process, factuals, market, &extra, &optionals));
@@ -494,13 +495,15 @@ impl Pop {
 
     /// # Option Stock
     ///
-    /// Units this pop holds of each input of `process` other than time.
+    /// Units this pop holds of each input of `process` other than time,
+    /// every member of a bucket slot included.
     fn option_stock(&self, process: &Process) -> HashMap<usize, f64> {
         process
             .inputs
             .iter()
             .filter(|input| input.good != TIME)
-            .map(|input| (input.good, self.holding(input.good)))
+            .flat_map(|input| input.members().iter().copied())
+            .map(|good| (good, self.holding(good)))
             .collect()
     }
 
@@ -543,9 +546,9 @@ impl Pop {
         let mut held: HashMap<usize, f64> = HashMap::new();
         let mut lanes: Vec<Lane> = Vec::new();
         for process in subsistence_options(factuals) {
-            for input in &process.inputs {
-                if input.good != TIME {
-                    held.entry(input.good).or_insert_with(|| self.holding(input.good));
+            for input in process.inputs.iter().filter(|input| input.good != TIME) {
+                for &good in input.members() {
+                    held.entry(good).or_insert_with(|| self.holding(good));
                 }
             }
             if !Self::can_start(process, factuals, market, source, &held) {
@@ -589,12 +592,10 @@ impl Pop {
                 *extra.entry(good).or_insert(0.0) += amount * iterations;
             }
             for input in lane.process.inputs.iter().filter(|input| input.good != TIME && !input.is_optional()) {
-                let pile = held.entry(input.good).or_insert(0.0);
-                *pile = (*pile - input.amount * iterations).max(0.0);
+                draw_slot(&mut held, input, input.amount * iterations);
             }
             for input in &active {
-                let pile = held.entry(input.good).or_insert(0.0);
-                *pile = (*pile - input.amount * iterations).max(0.0);
+                draw_slot(&mut held, input, input.amount * iterations);
             }
             lane.done += iterations;
             left -= iterations * time;
@@ -611,7 +612,7 @@ impl Pop {
                 SubsistenceRun {
                     process: id,
                     iterations: planned[&id],
-                    optionals: lane.optionals.iter().map(|input| input.good).collect(),
+                    optionals: lane.optionals.iter().flat_map(|input| input.members().iter().copied()).collect(),
                 }
             })
             .collect()
@@ -652,12 +653,16 @@ impl Pop {
             };
             let mut inputs = HashMap::new();
             for input in &process.inputs {
-                if input.good == TIME || (input.is_optional() && !run.optionals.contains(&input.good)) {
+                let listed = input.members().iter().any(|good| run.optionals.contains(good));
+                if input.good == TIME || (input.is_optional() && !listed) {
                     continue;
                 }
-                let units = self.property.get(&input.good).map_or(0.0, |row| row.quantity);
-                if units > 0.0 {
-                    inputs.insert(input.good, units);
+                // A bucket slot runs on every member held.
+                for &good in input.members() {
+                    let units = self.property.get(&good).map_or(0.0, |row| row.quantity);
+                    if units > 0.0 {
+                        inputs.insert(good, units);
+                    }
                 }
             }
             inputs.insert(TIME, days);
@@ -698,7 +703,8 @@ impl Pop {
     /// one run per household of that option. A destroyed or consumed
     /// optional is spent by each run, so it is sought for every option it
     /// is worth to, added up. Skills are never bought. Units held are
-    /// taken off. Returns the required and the optional shortfalls, by
+    /// taken off. A bucket slot seeks its current good, and units held of
+    /// its other members are taken off that good too. Returns the required and the optional shortfalls, by
     /// good, lowest id first.
     pub(crate) fn subsistence_buys(
         &self, factuals: &Factuals, market: &Market,
@@ -708,6 +714,8 @@ impl Pop {
         let extra = HashMap::new();
         let mut required: BTreeMap<usize, f64> = BTreeMap::new();
         let mut optional: BTreeMap<usize, f64> = BTreeMap::new();
+        // Units held of a bucket's other members, which cover its current good.
+        let mut cover: BTreeMap<usize, f64> = BTreeMap::new();
         for run in &plan {
             let Some(process) = factuals.get_process(run.process) else {
                 continue;
@@ -715,6 +723,11 @@ impl Pop {
             for input in &process.inputs {
                 if input.good == TIME || is_skill(factuals, input.good) {
                     continue;
+                }
+                if input.is_bucket() {
+                    let others = input.units_by(|good| if good == input.good { 0.0 } else { self.holding(good) });
+                    let entry = cover.entry(input.good).or_insert(0.0);
+                    *entry = entry.max(others);
                 }
                 if !input.is_optional() {
                     *required.entry(input.good).or_insert(0.0) += run.iterations * input.amount;
@@ -735,7 +748,7 @@ impl Pop {
         let short = |needs: BTreeMap<usize, f64>| -> Vec<(usize, f64)> {
             needs
                 .into_iter()
-                .map(|(good, need)| (good, need - self.holding(good)))
+                .map(|(good, need)| (good, need - self.holding(good) - cover.get(&good).copied().unwrap_or(0.0)))
                 .filter(|(_, gap)| *gap > 1e-9)
                 .collect()
         };
@@ -750,9 +763,27 @@ impl Pop {
 fn active_optionals<'a>(lane: &Lane<'a>, held: &HashMap<usize, f64>) -> Vec<&'a ProcessInput> {
     lane.optionals
         .iter()
-        .filter(|input| held.get(&input.good).copied().unwrap_or(0.0) > 1e-9)
+        .filter(|input| input.slot_units(held) > 1e-9)
         .copied()
         .collect()
+}
+
+/// # Draw Slot
+///
+/// Takes `units` of the slot `input` off `held`, its members in
+/// [`ProcessInput::draw_order`], as a run takes them. A pile never goes
+/// under 0.
+fn draw_slot(held: &mut HashMap<usize, f64>, input: &ProcessInput, units: f64) {
+    let mut left = units;
+    for good in input.draw_order() {
+        if left <= 0.0 {
+            break;
+        }
+        let pile = held.entry(good).or_insert(0.0);
+        let take = pile.max(0.0).min(left);
+        *pile -= take;
+        left -= take;
+    }
 }
 
 /// # Lane Room
@@ -763,7 +794,7 @@ fn active_optionals<'a>(lane: &Lane<'a>, held: &HashMap<usize, f64>) -> Vec<&'a 
 /// room is the fewest units held over amount among the lane's non-skill
 /// optionals, and 0 when it draws none. With [`InputSource::Held`], the
 /// held units of each required input other than time over its amount
-/// also cap the room.
+/// also cap the room. A bucket slot counts every member held.
 fn lane_room(
     lane: &Lane, households: f64, held: &HashMap<usize, f64>, source: InputSource, factuals: &Factuals,
 ) -> f64 {
@@ -775,14 +806,14 @@ fn lane_room(
             if is_skill(factuals, input.good) {
                 continue;
             }
-            let have = held.get(&input.good).copied().unwrap_or(0.0) / input.amount;
+            let have = input.slot_units(held) / input.amount;
             units = Some(units.map_or(have, |low: f64| low.min(have)));
         }
         units.unwrap_or(0.0)
     };
     if source == InputSource::Held {
         for input in lane.process.inputs.iter().filter(|input| input.good != TIME && !input.is_optional()) {
-            room = room.min(held.get(&input.good).copied().unwrap_or(0.0) / input.amount);
+            room = room.min(input.slot_units(held) / input.amount);
         }
     }
     room.max(0.0)

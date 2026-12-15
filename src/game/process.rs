@@ -19,7 +19,9 @@ pub use crate::game::effects::ProcessEffect;
 /// ## Current Logical Restrictions
 ///
 /// 1. No process can have more than one of the same good as an input, this keeps
-/// things simple, allowing us to skip dealing with balancing inputs.
+/// things simple, allowing us to skip dealing with balancing inputs. A bucket
+/// slot, see [`ProcessInput::bucket`], counts each of its member goods, so
+/// two slots never share a good.
 #[derive(Debug, Clone)]
 pub struct Process {
     /// The Unique Id of the Process.
@@ -193,10 +195,14 @@ impl Process {
     ///
     /// ## Asserts
     ///
-    /// Does not allow for repeated goods as inputs.
+    /// Does not allow for repeated goods as inputs. Each member of a bucket
+    /// slot counts, see [`ProcessInput::members`].
     pub fn with_input(mut self, input: ProcessInput) -> Self {
         debug_assert!(
-            !self.inputs.iter().any(|i| i.good == input.good),
+            !self
+                .inputs
+                .iter()
+                .any(|i| input.members().iter().any(|&good| i.holds_good(good))),
             "Process cannot have more than one of the same good as an input."
         );
         self.inputs.push(input);
@@ -253,6 +259,19 @@ impl Process {
             .collect()
     }
 
+    /// # Listed Optionals
+    ///
+    /// The optional inputs of this process a line that lists the goods in
+    /// `listed` may draw: each optional slot with any member in
+    /// `listed`, see [`ProcessInput::members`], once, in recipe order.
+    /// Returns those slots.
+    pub fn listed_optionals(&self, listed: &[usize]) -> Vec<&ProcessInput> {
+        self.inputs
+            .iter()
+            .filter(|input| input.is_optional() && input.members().iter().any(|good| listed.contains(good)))
+            .collect()
+    }
+
     /// # Has Requirements
     ///
     /// Gets the required input goods of the process for quick validity checking.
@@ -276,10 +295,11 @@ impl Process {
 
     /// # Get Input
     ///
-    /// Helper which gets an input of a specific good. Returns None if no input
-    /// uses that good.
+    /// Helper which gets the input slot that takes a specific good, any
+    /// member of a bucket slot included, see [`ProcessInput::holds_good`].
+    /// Returns None if no input uses that good.
     pub fn get_input(&self, good: usize) -> Option<&ProcessInput> {
-        self.inputs.iter().find(|x| x.good == good)
+        self.inputs.iter().find(|x| x.holds_good(good))
     }
 
     /// # Is Valid
@@ -291,11 +311,13 @@ impl Process {
     /// down to zero but have no fixed required inputs to keep the process from going
     /// infinitely.
     pub fn is_valid(&self) -> bool {
-        // check for repeated goods as inputs.
+        // check for repeated goods as inputs, each bucket member included.
         let mut seen = HashSet::new();
         for input in &self.inputs {
-            if !seen.insert(input.good) {
-                return false;
+            for &good in input.members() {
+                if !seen.insert(good) {
+                    return false;
+                }
             }
         }
         // check for factors that reduce input to 0 without fixed required inputs.
@@ -320,6 +342,26 @@ impl Process {
         // if there are required inputs that are fixed, we don't need to work about
         // infinite runs.
         true
+    }
+
+    /// # Check Buckets
+    ///
+    /// Whether every bucket slot of this process has an [`InputType`] that
+    /// `config` allows a bucket on, see
+    /// [`crate::game::config::ProcessConfig::allows_bucket`].
+    ///
+    /// A one-good slot always passes. Returns the first slot that breaks the
+    /// rule as [`ProcessLoadError::Invalid`].
+    pub fn check_buckets(&self, config: &crate::game::config::ProcessConfig) -> Result<(), ProcessLoadError> {
+        for input in &self.inputs {
+            if input.is_bucket() && !config.allows_bucket(&input.input_type) {
+                return Err(ProcessLoadError::Invalid(format!(
+                    "process {} has a bucket on a {:?} input at good {}, which the process config forbids",
+                    self.id, input.input_type, input.good
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// # Do Process
@@ -378,7 +420,7 @@ impl Process {
                 // if missing a required factor, return an empty result.
                 let mut result = ProcessResult::empty();
                 for factor in self.factors() {
-                    if inputs.get(&factor.good).unwrap_or(&0.0) <= &0.0 {
+                    if factor.slot_units(inputs) <= 0.0 {
                         result.missing_goods.push(factor.good);
                     }
                 }
@@ -400,7 +442,7 @@ impl Process {
             if result.iterations <= 0.0 {
                 // we ran out of inputs, so find which inputs
                 for req in self.requirements() {
-                    if *working_inputs.get(&req.good).unwrap_or(&0.0) <= 0.0 {
+                    if req.slot_units(&working_inputs) <= 0.0 {
                         result_acc.missing_goods.push(req.good);
                     }
                 }
@@ -464,7 +506,8 @@ impl Process {
         let other_effects = vec![];
 
         for factor in self.factors() {
-            if inputs.contains_key(&factor.good) {
+            // A bucket factor is present when any member is.
+            if factor.members().iter().any(|good| inputs.contains_key(good)) {
                 // if contained, check if it's optional, add optinoal effect if it's there.
                 if let Some(effects) = factor.optional_effects() {
                     for effect in effects {
@@ -517,7 +560,7 @@ impl Process {
         let mut shortest = target.unwrap_or(f64::INFINITY);
         let mut other_bonuses = vec![];
         for optional in self.optional_inputs() {
-            let available = *inputs.get(&optional.good).unwrap_or(&0.0);
+            let available = optional.slot_units(inputs);
             if available > 0.0 {
                 // Skip if none available, otherwise, add and check.
                 let iters = available / optional.amount;
@@ -547,7 +590,7 @@ impl Process {
         let final_input_mod = input_bonus * throughput_bonus;
 
         for required in self.requirements() {
-            let available = *inputs.get(&required.good).unwrap_or(&0.0);
+            let available = required.slot_units(inputs);
             // println!("Required good {}: available {}, required per iter {}, final mod {}", required.good, available, required.amount, final_input_mod);
             let effective_cost = if required.fixed {
                 required.amount
@@ -583,38 +626,51 @@ impl Process {
             } else {
                 input.amount * final_input_mod * shortest
             }
-            .min(*inputs.get(&input.good).unwrap_or(&0.0));
+            .min(input.slot_units(inputs));
             // println!("Processing input good {}, change {}, type {:?}", input.good, change, input.input_type);
             if change <= 0.0 {
                 continue;
             }
-            // then record the change to where it belongs
-            match input.input_type {
-                InputType::Factor => {} // skip factors
-                // capital goes to used.
-                InputType::Capital => {
-                    result.used_inputs.insert(input.good, change);
+            // A bucket slot takes its members in draw order, see
+            // [`ProcessInput::draw_order`]. A one-good slot takes its good.
+            let mut left = change;
+            for good in input.draw_order() {
+                if left <= 0.0 {
+                    break;
                 }
-                // Destroyed is subtracted from changes. Spent is the gross take,
-                // so a later leg does not feed the same units when this good
-                // is also produced.
-                InputType::Destroyed => {
-                    result.changes.insert(input.good, -change);
-                    result.spent.insert(input.good, change);
+                let take = left.min(*inputs.get(&good).unwrap_or(&0.0));
+                if take <= 0.0 {
+                    continue;
                 }
-                // Consumed is subtracted and it's decay added to changes
-                InputType::Consumed => {
-                    result.changes.insert(input.good, -change);
-                    result.spent.insert(input.good, change);
-                    // also add decay results to output changes.
-                    // we can unwrap here since decay results are guaranteed to exist for consumed goods.
-                    if let Some(good) = factuals.goods.get(&input.good) {
-                        for (&decay_good, &decay_rate) in &good.decay_result {
-                            let decay_amount = change * decay_rate;
-                            *result.changes.entry(decay_good).or_insert(0.0) += decay_amount;
+                left -= take;
+                // then record the change to where it belongs
+                match input.input_type {
+                    InputType::Factor => {} // skip factors
+                    // capital goes to used.
+                    InputType::Capital => {
+                        result.used_inputs.insert(good, take);
+                    }
+                    // Destroyed is subtracted from changes. Spent is the gross take,
+                    // so a later leg does not feed the same units when this good
+                    // is also produced.
+                    InputType::Destroyed => {
+                        result.changes.insert(good, -take);
+                        result.spent.insert(good, take);
+                    }
+                    // Consumed is subtracted and it's decay added to changes
+                    InputType::Consumed => {
+                        result.changes.insert(good, -take);
+                        result.spent.insert(good, take);
+                        // also add decay results to output changes.
+                        // we can unwrap here since decay results are guaranteed to exist for consumed goods.
+                        if let Some(spec) = factuals.goods.get(&good) {
+                            for (&decay_good, &decay_rate) in &spec.decay_result {
+                                let decay_amount = take * decay_rate;
+                                *result.changes.entry(decay_good).or_insert(0.0) += decay_amount;
+                            }
+                        } else {
+                            assert!(false, "Good '{}' not found!", good)
                         }
-                    } else {
-                        assert!(false, "Good '{}' not found!", input.good)
                     }
                 }
             }
@@ -667,6 +723,40 @@ impl Process {
         }
 
         result
+    }
+}
+
+/// # Fold Bucket Claims
+///
+/// Counts units claimed of a bucket slot's other members toward its current
+/// good.
+///
+/// `claimed` holds units already covered for each good, such as stock
+/// reserved for a line. A buyer seeks only a slot's current good,
+/// [`ProcessInput::good`], so units reserved of another member must cover
+/// it too, or the buyer would seek a second set. For each distinct bucket
+/// among the inputs of `processes`, the claims of its members other than
+/// the current good are added onto the current good's claim. A bucket
+/// several processes share is folded once, so nothing is counted twice.
+pub fn fold_bucket_claims<'a>(
+    processes: impl IntoIterator<Item = &'a Process>, claimed: &mut HashMap<usize, f64>,
+) {
+    let mut done: HashSet<Vec<usize>> = HashSet::new();
+    for process in processes {
+        for input in &process.inputs {
+            if !input.is_bucket() || !done.insert(input.bucket.clone()) {
+                continue;
+            }
+            let others: f64 = input
+                .bucket
+                .iter()
+                .filter(|&&good| good != input.good)
+                .map(|good| claimed.get(good).copied().unwrap_or(0.0).max(0.0))
+                .sum();
+            if others > 0.0 {
+                *claimed.entry(input.good).or_insert(0.0) += others;
+            }
+        }
     }
 }
 
@@ -755,11 +845,26 @@ impl ProcessResult {
 
 /// # Process Input
 ///
-/// The data for an input good for a process.
+/// The data for an input slot of a process.
+///
+/// A slot takes one good, or a bucket of goods that are all valid for it,
+/// the way a desire takes several goods. A bucket slot runs on any mix of
+/// its members held, one unit of a member standing for one unit of the
+/// slot. Whether a slot of a given [`InputType`] may be a bucket is the
+/// [`crate::game::config::ProcessConfig`] invariant, checked by
+/// [`Process::check_buckets`].
 #[derive(Debug, Clone)]
 pub struct ProcessInput {
     /// The Good for input.
+    ///
+    /// For a bucket slot this is its current good: the member buyers seek
+    /// and costing prices the slot at. It starts as the first member, and
+    /// [`crate::game::factuals::Factuals::pick_bucket_goods`] moves it to
+    /// the member with the lowest cost per unit, see [`Self::pick_member`].
     pub good: usize,
+    /// Every good this slot takes, in data order, [`Self::good`] among them.
+    /// Empty for a slot that takes only [`Self::good`].
+    pub bucket: Vec<usize>,
     /// The Amount needed per iteration.
     pub amount: f64,
     /// Whether the input is effected by Throughput or input bonuses.
@@ -793,7 +898,128 @@ impl ProcessInput {
             amount,
             fixed,
             input_type,
+            bucket: Vec::new(),
             optional_and_effects: if optional { Some(Vec::new()) } else { None },
+        }
+    }
+
+    /// # With Bucket
+    ///
+    /// Makes this slot a bucket of the goods in `members`, in that order.
+    ///
+    /// The first member becomes [`Self::good`]. A list of one good leaves a
+    /// plain one-good slot. Returns the slot.
+    ///
+    /// ## Asserts
+    ///
+    /// `members` is not empty and repeats no good.
+    pub fn with_bucket(mut self, members: Vec<usize>) -> Self {
+        debug_assert!(!members.is_empty(), "a bucket needs a member");
+        debug_assert!(
+            members.iter().collect::<HashSet<_>>().len() == members.len(),
+            "a bucket repeats a good"
+        );
+        self.good = members[0];
+        self.bucket = if members.len() > 1 { members } else { Vec::new() };
+        self
+    }
+
+    /// # Is Bucket
+    ///
+    /// Whether this slot takes more than one good. Returns that check.
+    pub fn is_bucket(&self) -> bool {
+        !self.bucket.is_empty()
+    }
+
+    /// # Members
+    ///
+    /// Every good this slot takes: the bucket in data order, or just
+    /// [`Self::good`] for a one-good slot. Returns that list.
+    pub fn members(&self) -> &[usize] {
+        if self.bucket.is_empty() { std::slice::from_ref(&self.good) } else { &self.bucket }
+    }
+
+    /// # Holds Good
+    ///
+    /// Whether `good` is one of [`Self::members`]. Returns that check.
+    pub fn holds_good(&self, good: usize) -> bool {
+        self.members().contains(&good)
+    }
+
+    /// # Draw Order
+    ///
+    /// The order a run takes this slot's members from stock: [`Self::good`]
+    /// first, then the other members in data order. Returns the goods.
+    pub fn draw_order(&self) -> Vec<usize> {
+        let mut order = vec![self.good];
+        order.extend(self.bucket.iter().copied().filter(|&good| good != self.good));
+        order
+    }
+
+    /// # Slot Units
+    ///
+    /// Units of this slot `held` covers: the sum of every member's
+    /// units in it. A missing member is 0. Returns that sum.
+    pub fn slot_units(&self, held: &HashMap<usize, f64>) -> f64 {
+        self.units_by(|good| held.get(&good).copied().unwrap_or(0.0))
+    }
+
+    /// # Units By
+    ///
+    /// [`Self::slot_units`] with each member's units read by `held`.
+    /// Negative reads count as 0. Returns that sum.
+    pub fn units_by(&self, held: impl Fn(usize) -> f64) -> f64 {
+        self.members().iter().map(|&good| held(good).max(0.0)).sum()
+    }
+
+    /// # Unit Cost
+    ///
+    /// What one unit of a member costs this slot per run.
+    ///
+    /// `price` is the member's market value. A capital slot keeps the
+    /// unit, so a run costs only the share it wears away,
+    /// [`crate::game::deal::wear_rate`] of `working_decay` and
+    /// `min_wear`: a longer lasting member costs less a run. Any other
+    /// slot costs the full price. Returns that cost.
+    pub fn unit_cost(&self, price: f64, working_decay: f64, min_wear: f64) -> f64 {
+        match self.input_type {
+            InputType::Capital => price * crate::game::deal::wear_rate(working_decay, min_wear),
+            _ => price,
+        }
+    }
+
+    /// # Pick Member
+    ///
+    /// The member this slot should seek.
+    ///
+    /// `cost` gives a member's cost per unit, see [`Self::unit_cost`],
+    /// or None when the member cannot be had, such as a good no one offers,
+    /// makes, or has traded. The cheapest member wins, the earlier member on
+    /// a tie. [`Self::good`] stays unless the winner costs less than
+    /// `(1 - margin)` of it, so the pick does not flip on small price
+    /// moves, or unless [`Self::good`] cannot be had. With no member to be
+    /// had, [`Self::good`] stays. A one-good slot returns its good. Returns
+    /// the member.
+    pub fn pick_member(&self, cost: impl Fn(usize) -> Option<f64>, margin: f64) -> usize {
+        if !self.is_bucket() {
+            return self.good;
+        }
+        let mut best: Option<(usize, f64)> = None;
+        for &good in &self.bucket {
+            let Some(unit) = cost(good) else {
+                continue;
+            };
+            debug_assert!(unit.is_finite() && unit >= 0.0);
+            if best.is_none_or(|(_, low)| unit < low) {
+                best = Some((good, unit));
+            }
+        }
+        let Some((winner, low)) = best else {
+            return self.good;
+        };
+        match cost(self.good) {
+            Some(current) if low >= current * (1.0 - margin.clamp(0.0, 1.0)) => self.good,
+            _ => winner,
         }
     }
 
@@ -997,9 +1223,14 @@ fn default_process_complexity() -> f64 {
     1.0
 }
 
+/// One input row. It names a single `good`, or a `bucket` list of goods
+/// that are all valid for the slot, see [`ProcessInput::bucket`].
 #[derive(Debug, Deserialize)]
 struct ProcessInputFile {
-    good: usize,
+    #[serde(default)]
+    good: Option<usize>,
+    #[serde(default)]
+    bucket: Vec<usize>,
     amount: f64,
     #[serde(default)]
     fixed: bool,
@@ -1103,13 +1334,14 @@ impl ProcessFile {
         let mut process =
             Process::new(id, self.name, self.tech_source).with_complexity(self.complexity);
         for input in self.inputs {
-            if !seen_inputs.insert(input.good) {
-                return Err(ProcessLoadError::DuplicateInput {
-                    process: id,
-                    good: input.good,
-                });
+            let input = input.into_input(id, goods)?;
+            // Each bucket member counts, so two slots never share a good.
+            for &good in input.members() {
+                if !seen_inputs.insert(good) {
+                    return Err(ProcessLoadError::DuplicateInput { process: id, good });
+                }
             }
-            process = process.with_input(input.into_input(id, goods)?);
+            process = process.with_input(input);
         }
         for output in self.outputs {
             process = process.with_output(output.into_output(id, goods)?);
@@ -1160,15 +1392,37 @@ impl ProcessInputFile {
         goods: &HashMap<usize, Good>,
     ) -> Result<ProcessInput, ProcessLoadError> {
         check_process_amount(process, "input", self.amount)?;
-        check_process_good(process, self.good, goods)?;
+        let members = match (self.good, self.bucket.is_empty()) {
+            (Some(good), true) => vec![good],
+            (None, false) => self.bucket,
+            _ => {
+                return Err(ProcessLoadError::Invalid(format!(
+                    "process {process} input needs one of good or bucket"
+                )));
+            }
+        };
+        let mut seen = HashSet::new();
+        for &good in &members {
+            check_process_good(process, good, goods)?;
+            if !seen.insert(good) {
+                return Err(ProcessLoadError::DuplicateInput { process, good });
+            }
+            // Time is counted on its own everywhere, so it never shares a slot.
+            if good == TIME && members.len() > 1 {
+                return Err(ProcessLoadError::Invalid(format!(
+                    "process {process} puts time in a bucket"
+                )));
+            }
+        }
         let optional = self.optional || !self.optional_effects.is_empty();
         let mut input = ProcessInput::new(
-            self.good,
+            members[0],
             self.amount,
             self.fixed,
             self.kind.into(),
             optional,
-        );
+        )
+        .with_bucket(members);
         for effect in self.optional_effects {
             input = input.with_optional(effect.into());
         }
@@ -2625,5 +2879,303 @@ mod fit_removal_should {
     fn leave_a_take_that_fits_or_a_real_overdraw() {
         assert_eq!(fit_removal(2.0, 1.0, 4.0), (2.0, 1.0));
         assert_eq!(fit_removal(5.0, 0.0, 4.0), (5.0, 0.0));
+    }
+}
+
+
+#[cfg(test)]
+mod bucket_should {
+    use std::collections::{HashMap, HashSet};
+
+    use super::{fold_bucket_claims, InputType, Process, ProcessInput, ProcessLoadError, ProcessOutput};
+    use crate::game::config::ProcessConfig;
+    use crate::game::factuals::{Factuals, FactualsLoadError};
+    use crate::game::good::{Good, TIME};
+    use crate::game::market::{Market, MarketGood};
+
+    const WOOD: usize = 1;
+    const IRON: usize = 2;
+    const BRONZE: usize = 3;
+    const MADE: usize = 4;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    fn good(id: usize, decay_rate: f64) -> Good {
+        Good {
+            id,
+            name: format!("good {id}"),
+            class: None,
+            tags: HashSet::new(),
+            decay_rate,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 1.0,
+            categories: vec![],
+        }
+    }
+
+    /// Time, three tools that wear 0.10, 0.02 and 0.05 a run, and an output.
+    fn world() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(TIME, good(TIME, 0.0));
+        factuals.goods.insert(WOOD, good(WOOD, 0.10));
+        factuals.goods.insert(IRON, good(IRON, 0.02));
+        factuals.goods.insert(BRONZE, good(BRONZE, 0.05));
+        factuals.goods.insert(MADE, good(MADE, 0.0));
+        factuals
+    }
+
+    /// A tool slot of wood, iron and bronze tools, one a run.
+    fn tools(optional: bool) -> ProcessInput {
+        ProcessInput::new(WOOD, 1.0, false, InputType::Capital, optional).with_bucket(vec![WOOD, IRON, BRONZE])
+    }
+
+    /// One time and a required tool make one good.
+    fn tooled() -> Process {
+        Process::new(1, "tooled", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(tools(false))
+            .with_output(ProcessOutput::new(MADE, 1.0, false))
+    }
+
+    #[test]
+    fn run_a_bucket_slot_on_any_mix_of_its_members() {
+        // One wood and two iron tools cover three runs. The current good,
+        // wood, is taken first.
+        let factuals = world();
+        let process = tooled();
+        let inputs = HashMap::from([(TIME, 10.0), (WOOD, 1.0), (IRON, 2.0)]);
+        let result = process.do_process(&inputs, None, &factuals);
+        near(result.iterations, 3.0);
+        near(result.used_inputs[&WOOD], 1.0);
+        near(result.used_inputs[&IRON], 2.0);
+        let result = process.do_process(&inputs, Some(1.0), &factuals);
+        near(result.used_inputs[&WOOD], 1.0);
+        assert!(!result.used_inputs.contains_key(&IRON), "{:?}", result.used_inputs);
+        // With no member held the slot is missing, named by its current good.
+        let result = process.do_process(&HashMap::from([(TIME, 10.0)]), None, &factuals);
+        near(result.iterations, 0.0);
+        assert_eq!(result.missing_goods, vec![WOOD]);
+    }
+
+    #[test]
+    fn keep_a_one_good_slot_as_it_was() {
+        let input = ProcessInput::new(WOOD, 1.0, false, InputType::Capital, false);
+        assert!(!input.is_bucket());
+        assert_eq!(input.members(), &[WOOD]);
+        assert_eq!(input.draw_order(), vec![WOOD]);
+        assert_eq!(input.pick_member(|_| Some(1.0), 0.0), WOOD);
+        // A bucket of one is a plain slot.
+        let input = ProcessInput::new(IRON, 1.0, false, InputType::Capital, false).with_bucket(vec![WOOD]);
+        assert!(!input.is_bucket());
+        assert_eq!(input.good, WOOD);
+    }
+
+    #[test]
+    fn pick_the_cheapest_member_the_first_on_a_tie() {
+        let slot = tools(true);
+        let price = |wood: f64, iron: f64, bronze: f64| {
+            move |good: usize| Some(match good { WOOD => wood, IRON => iron, _ => bronze })
+        };
+        assert_eq!(slot.pick_member(price(1.0, 0.5, 0.8), 0.0), IRON);
+        assert_eq!(slot.pick_member(price(1.0, 0.5, 0.5), 0.0), IRON);
+        // A member no one can supply is never picked.
+        let unsold = |good: usize| if good == IRON { None } else { Some(if good == WOOD { 1.0 } else { 0.9 }) };
+        assert_eq!(slot.pick_member(unsold, 0.0), BRONZE);
+    }
+
+    #[test]
+    fn hold_the_current_member_inside_the_switch_margin() {
+        // Iron at 0.95 of wood is not 10% cheaper, so wood stays. At 0.85
+        // it is, so the slot moves to iron.
+        let slot = tools(true);
+        let cost = |iron: f64| move |good: usize| Some(match good { WOOD => 1.0, IRON => iron, _ => 2.0 });
+        assert_eq!(slot.pick_member(cost(0.95), 0.1), WOOD);
+        assert_eq!(slot.pick_member(cost(0.85), 0.1), IRON);
+        // A current good no one can supply gives way to any member that can be had.
+        let gone = |good: usize| match good { WOOD => None, IRON => Some(5.0), _ => Some(4.0) };
+        assert_eq!(slot.pick_member(gone, 0.1), BRONZE);
+        // With no member to be had the current good stays.
+        assert_eq!(slot.pick_member(|_| None, 0.1), WOOD);
+    }
+
+    #[test]
+    fn cost_capital_members_by_their_wear() {
+        // Iron costs twice wood but wears a fifth as fast, so a run on it
+        // costs less: 2 x 0.02 against 1 x 0.10. A spent slot pays full
+        // price, so there wood is cheaper.
+        let capital = tools(true);
+        near(capital.unit_cost(2.0, 0.02, 0.01), 0.04);
+        near(capital.unit_cost(1.0, 0.10, 0.01), 0.10);
+        // Wear is never below the floor.
+        near(capital.unit_cost(2.0, 0.0, 0.01), 0.02);
+        let spent = ProcessInput::new(WOOD, 1.0, false, InputType::Destroyed, false).with_bucket(vec![WOOD, IRON]);
+        near(spent.unit_cost(2.0, 0.02, 0.01), 2.0);
+    }
+
+    /// A market selling wood at 1, iron at 2 and bronze at 1.2, every tool
+    /// offered.
+    fn tool_market() -> Market {
+        let mut market = Market::new(1);
+        market.set_amv(WOOD, 1.0);
+        market.set_amv(IRON, 2.0);
+        market.set_amv(BRONZE, 1.2);
+        for good in [WOOD, IRON, BRONZE] {
+            let mut row = MarketGood::new();
+            row.offered = 5.0;
+            market.goods.insert(good, row);
+        }
+        market
+    }
+
+    #[test]
+    fn pick_the_member_with_the_lowest_wear_a_run_each_day() {
+        // Per run: wood 0.10, iron 0.04, bronze 0.06. Iron wins.
+        let mut factuals = world();
+        factuals.processes.insert(1, tooled());
+        let market = tool_market();
+        factuals.pick_bucket_goods(&market);
+        assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
+        // A tool no one offers, makes or trades cannot be picked.
+        let mut factuals = world();
+        factuals.processes.insert(1, tooled());
+        let mut market = tool_market();
+        market.goods.get_mut(&IRON).unwrap().offered = 0.0;
+        factuals.pick_bucket_goods(&market);
+        assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+    }
+
+    #[test]
+    fn load_a_bucket_and_reject_a_shared_or_timed_member() {
+        let goods = world().goods;
+        let loaded = Process::load_from_toml(
+            r#"
+[[processes]]
+id = 1
+name = "tooled"
+inputs = [{ good = 0, amount = 1.0 }, { bucket = [1, 2, 3], amount = 1.0, type = "capital" }]
+outputs = [{ good = 4, amount = 1.0 }]
+"#,
+            &goods,
+        )
+        .expect("bucket");
+        let input = &loaded[&1].inputs[1];
+        assert!(input.is_bucket());
+        assert_eq!(input.good, WOOD);
+        assert_eq!(input.members(), &[WOOD, IRON, BRONZE]);
+        let shared = Process::load_from_toml(
+            r#"
+[[processes]]
+id = 1
+name = "shared"
+inputs = [{ good = 2, amount = 1.0 }, { bucket = [1, 2], amount = 1.0, type = "capital" }]
+outputs = [{ good = 4, amount = 1.0 }]
+"#,
+            &goods,
+        );
+        assert!(matches!(shared, Err(ProcessLoadError::DuplicateInput { process: 1, good: IRON })), "{shared:?}");
+        let timed = Process::load_from_toml(
+            r#"
+[[processes]]
+id = 1
+name = "timed"
+inputs = [{ bucket = [0, 1], amount = 1.0, type = "capital" }]
+outputs = [{ good = 4, amount = 1.0 }]
+"#,
+            &goods,
+        );
+        assert!(matches!(timed, Err(ProcessLoadError::Invalid(_))), "{timed:?}");
+        let both = Process::load_from_toml(
+            r#"
+[[processes]]
+id = 1
+name = "both"
+inputs = [{ good = 1, bucket = [2, 3], amount = 1.0, type = "capital" }]
+outputs = [{ good = 4, amount = 1.0 }]
+"#,
+            &goods,
+        );
+        assert!(matches!(both, Err(ProcessLoadError::Invalid(_))), "{both:?}");
+    }
+
+    #[test]
+    fn hold_buckets_to_the_configured_input_types() {
+        // By default capital and factor slots may be buckets and spent
+        // slots may not. The config can open a spent slot.
+        let config = ProcessConfig::default();
+        assert!(tooled().check_buckets(&config).is_ok());
+        let factor = Process::new(2, "factor", 0)
+            .with_input(ProcessInput::new(WOOD, 1.0, false, InputType::Factor, false).with_bucket(vec![WOOD, IRON]));
+        assert!(factor.check_buckets(&config).is_ok());
+        for kind in [InputType::Destroyed, InputType::Consumed] {
+            let spent = Process::new(3, "spent", 0)
+                .with_input(ProcessInput::new(WOOD, 1.0, false, kind.clone(), false).with_bucket(vec![WOOD, IRON]));
+            assert!(matches!(spent.check_buckets(&config), Err(ProcessLoadError::Invalid(_))), "{kind:?}");
+            let open = ProcessConfig { bucket_destroyed: true, bucket_consumed: true, ..ProcessConfig::default() };
+            assert!(spent.check_buckets(&open).is_ok());
+        }
+        let closed = ProcessConfig { bucket_capital: false, ..ProcessConfig::default() };
+        assert!(tooled().check_buckets(&closed).is_err());
+        // A plain slot passes whatever the config says.
+        let plain = Process::new(4, "plain", 0).with_input(ProcessInput::new(WOOD, 1.0, false, InputType::Destroyed, false));
+        assert!(plain.check_buckets(&closed).is_ok());
+        // World data with a spent bucket does not load under the defaults.
+        let text = r#"
+[[goods]]
+id = 1
+name = "wood"
+mass = 1.0
+volume = 1.0
+[[goods]]
+id = 2
+name = "iron"
+mass = 1.0
+volume = 1.0
+[[goods]]
+id = 4
+name = "made"
+mass = 1.0
+volume = 1.0
+
+[[processes]]
+id = 1
+name = "spent"
+inputs = [{ bucket = [1, 2], amount = 1.0 }]
+outputs = [{ good = 4, amount = 1.0 }]
+"#;
+        let loaded = Factuals::load_from_toml(text);
+        assert!(matches!(loaded, Err(FactualsLoadError::InvalidProcess(_))), "{:?}", loaded.err());
+    }
+
+    #[test]
+    fn fold_other_members_claims_onto_the_current_good_once() {
+        // Two lines share the tool bucket. Two reserved iron tools cover
+        // the wood the buyer would seek, counted once, not once a line.
+        let first = tooled();
+        let mut second = tooled();
+        second.id = 2;
+        let mut claimed = HashMap::from([(IRON, 2.0), (BRONZE, 0.5)]);
+        fold_bucket_claims([&first, &second], &mut claimed);
+        near(claimed[&WOOD], 2.5);
+        near(claimed[&IRON], 2.0);
+        // A process with no bucket leaves the claims as they are.
+        let plain = Process::new(3, "plain", 0).with_input(ProcessInput::new(WOOD, 1.0, false, InputType::Capital, false));
+        let mut claimed = HashMap::from([(IRON, 2.0)]);
+        fold_bucket_claims([&plain], &mut claimed);
+        assert!(!claimed.contains_key(&WOOD));
+    }
+
+    #[test]
+    fn list_an_optional_bucket_once_for_any_member() {
+        let process = Process::new(1, "optional", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(tools(true));
+        assert_eq!(process.listed_optionals(&[IRON]).len(), 1);
+        assert_eq!(process.listed_optionals(&[WOOD, IRON, BRONZE]).len(), 1);
+        assert!(process.listed_optionals(&[MADE]).is_empty());
+        assert_eq!(crate::game::firm::optional_goods(&process), vec![WOOD, IRON, BRONZE]);
     }
 }

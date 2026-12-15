@@ -2187,8 +2187,10 @@ fn deal_book<'a>(
 /// amount at that price times its wear a run, see [`deal::wear_rate`], at
 /// least `deal.min_wear`. Required time costs its amount at `time_price`,
 /// the producer's internal price of time, see [`Producer::time_price_for`],
-/// which is 0 for a firm. Factors, optional inputs and `skip` are left out.
-/// `factuals` supplies the goods. Returns that cost.
+/// which is 0 for a firm. Factors, optional inputs and the slot that takes
+/// `skip` are left out. A bucket slot costs its current good, see
+/// [`crate::game::process::ProcessInput::good`]. `factuals` supplies the
+/// goods. Returns that cost.
 fn run_cost(
     process: &Process, skip: Option<usize>, book: &deal::DealBook, market: &Market, factuals: &Factuals, time_price: f64,
 ) -> f64 {
@@ -2196,7 +2198,7 @@ fn run_cost(
     process
         .inputs
         .iter()
-        .filter(|input| !input.is_optional() && Some(input.good) != skip)
+        .filter(|input| !input.is_optional() && !skip.is_some_and(|good| input.holds_good(good)))
         .map(|input| {
             if input.good == TIME {
                 return input.amount * time_price.max(0.0);
@@ -2261,12 +2263,12 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
 /// # Durable Input
 ///
 /// Whether `good` is a capital or factor input, required or optional, of
-/// any of `producer`'s processes. `factuals` supplies the processes.
+/// any of `producer`'s processes, any member of a bucket slot included. `factuals` supplies the processes.
 /// Returns that.
 fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool {
     producer.processes.iter().filter_map(|&id| factuals.get_process(id)).any(|process| {
         process.inputs.iter().any(|input| {
-            input.good == good && matches!(input.input_type, InputType::Capital | InputType::Factor)
+            input.holds_good(good) && matches!(input.input_type, InputType::Capital | InputType::Factor)
         })
     })
 }
@@ -2276,7 +2278,8 @@ fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool 
 /// The most `producer`'s output leaves to pay for one unit of input `good`:
 /// the soft ceiling on its bid.
 ///
-/// For each of its processes that needs `good` as a required input, a run's
+/// For each of its processes that needs `good` as a required input, any
+/// member of a bucket slot included, priced at its own wear, a run's
 /// revenue is each output's amount at the recent price `book` sold it at,
 /// [`deal::DealBook::sale_price`], or the `market` price for one it has not
 /// sold. Off that come the other inputs, [`run_cost`] without `good` and
@@ -2298,7 +2301,7 @@ fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market
             continue;
         };
         let Some(input) = process.inputs.iter().find(|input| {
-            input.good == good
+            input.holds_good(good)
                 && good != TIME
                 && (!input.is_optional() || matches!(input.input_type, InputType::Capital))
                 && input.amount > 0.0

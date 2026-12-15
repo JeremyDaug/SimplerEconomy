@@ -10,6 +10,8 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::game::process::InputType;
+
 /// Failed to load gameplay config from a world-data file.
 #[derive(Debug)]
 pub enum ConfigLoadError {
@@ -47,6 +49,7 @@ pub struct GameConfig {
     pub market_priority: MarketPriorityConfig,
     pub labor: LaborConfig,
     pub firm: FirmConfig,
+    pub process: ProcessConfig,
 }
 
 impl GameConfig {
@@ -82,6 +85,7 @@ impl GameConfig {
         self.deal.validate(&mut problems);
         self.labor.validate(&mut problems);
         self.firm.validate(&mut problems);
+        self.process.validate(&mut problems);
         if problems.is_empty() {
             Ok(())
         } else {
@@ -110,6 +114,10 @@ pub const DESIRE_SHARE_MINIMUM_TIER: usize = 1;
 /// Whether a desire with several goods splits its level by price, see
 /// [`PopConfig::desire_share_by_price`].
 pub const DESIRE_SHARE_BY_PRICE: bool = true;
+
+/// Whether a used desire good ranks by its wear, see
+/// [`PopConfig::desire_use_wear`].
+pub const DESIRE_USE_WEAR: bool = false;
 
 /// Days of basic desires every pop holds in the principal currency when the game starts.
 pub const STARTING_COIN_DAYS: f64 = 10.0;
@@ -893,6 +901,17 @@ pub struct PopConfig {
     /// the cheapest good aims at its cap and the others at their minimums.
     /// The default is [`DESIRE_SHARE_BY_PRICE`].
     pub desire_share_by_price: bool,
+    /// Whether a used desire good, such as a hut or a tool, is costed by
+    /// the share of it a day wears away instead of its full price.
+    ///
+    /// When true, a used target's cost per satisfaction is its price times
+    /// [`crate::game::deal::wear_rate`] of its working decay, at least
+    /// `deal.min_wear`, over its efficiency, the way a capital member of a
+    /// process bucket is costed, see
+    /// [`crate::game::process::ProcessInput::unit_cost`]. A longer lasting
+    /// good then ranks ahead. When false, every target costs its price over
+    /// its efficiency. The default is [`DESIRE_USE_WEAR`].
+    pub desire_use_wear: bool,
     /// Days of basic desires each pop holds in the principal currency on
     /// the first day. Must be `>= 0`.
     ///
@@ -1119,6 +1138,7 @@ impl Default for PopConfig {
             desire_share_minimum_divisor: DESIRE_SHARE_MINIMUM_DIVISOR,
             desire_share_minimum_tier: DESIRE_SHARE_MINIMUM_TIER,
             desire_share_by_price: DESIRE_SHARE_BY_PRICE,
+            desire_use_wear: DESIRE_USE_WEAR,
             starting_coin_days: STARTING_COIN_DAYS,
             offer_window_days: OFFER_WINDOW_DAYS,
             offer_sold_share: OFFER_SOLD_SHARE,
@@ -2026,6 +2046,79 @@ impl DealConfig {
         at_least(problems, "deal.reserve_bid_max", self.reserve_bid_max, 0.0);
         unit_share(problems, "deal.quote_pull_strength", self.quote_pull_strength);
         above(problems, "deal.quote_pull_scale", self.quote_pull_scale, 0.0);
+    }
+}
+
+/// Share under the current good's cost a bucket member must reach before a
+/// slot switches to it, see [`ProcessConfig::bucket_switch_margin`].
+pub const BUCKET_SWITCH_MARGIN: f64 = 0.1;
+
+/// Process input tunables.
+///
+/// Which [`InputType`] slots may be buckets of goods is a world rule set
+/// here, not a hard rule in code, see
+/// [`crate::game::process::ProcessInput::bucket`]. By default capital and
+/// factor slots may be buckets, since they are used and not spent.
+/// Destroyed and consumed slots may not, so a recipe's mass stays what its
+/// data says. [`crate::game::factuals::Factuals::check_buckets`] holds
+/// loaded processes to it.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProcessConfig {
+    /// A capital slot may list a bucket. Default true.
+    pub bucket_capital: bool,
+    /// A factor slot may list a bucket. Default true.
+    pub bucket_factor: bool,
+    /// A consumed slot may list a bucket. Default false.
+    pub bucket_consumed: bool,
+    /// A destroyed slot may list a bucket. Default false.
+    pub bucket_destroyed: bool,
+    /// Share under the current good's cost per unit a member must reach
+    /// before a bucket slot seeks it instead, see
+    /// [`crate::game::process::ProcessInput::pick_member`]. Must be in
+    /// `[0, 1)`.
+    pub bucket_switch_margin: f64,
+}
+
+impl Default for ProcessConfig {
+    /// # Default
+    ///
+    /// Buckets on capital and factor slots only, and a switch margin of
+    /// [`BUCKET_SWITCH_MARGIN`].
+    fn default() -> Self {
+        Self {
+            bucket_capital: true,
+            bucket_factor: true,
+            bucket_consumed: false,
+            bucket_destroyed: false,
+            bucket_switch_margin: BUCKET_SWITCH_MARGIN,
+        }
+    }
+}
+
+impl ProcessConfig {
+    /// # Allows Bucket
+    ///
+    /// Whether a slot of `kind` may list a bucket of goods. Returns the
+    /// flag for that kind.
+    pub fn allows_bucket(&self, kind: &InputType) -> bool {
+        match kind {
+            InputType::Capital => self.bucket_capital,
+            InputType::Factor => self.bucket_factor,
+            InputType::Consumed => self.bucket_consumed,
+            InputType::Destroyed => self.bucket_destroyed,
+        }
+    }
+
+    /// # Validate
+    ///
+    /// Appends a problem when `bucket_switch_margin` is not finite or
+    /// not in `[0, 1)`.
+    fn validate(&self, problems: &mut Vec<String>) {
+        let margin = self.bucket_switch_margin;
+        if !(margin.is_finite() && (0.0..1.0).contains(&margin)) {
+            problems.push(format!("process.bucket_switch_margin must be in [0, 1), got {margin}"));
+        }
     }
 }
 

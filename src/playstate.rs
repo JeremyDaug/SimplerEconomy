@@ -41,7 +41,8 @@ impl PlayState {
     /// principal currency with [`Market::anchor_prices`], which acts only
     /// once. On the first turn, [`Self::seed_starting_coin`],
     /// [`Self::seed_starting_land_use`] and [`Self::seed_starting_shares`]
-    /// run next.
+    /// run next. Each bucket input slot then picks the member buyers seek
+    /// today, see [`Factuals::pick_bucket_goods`].
     /// Then it runs these steps in order. Each step's method holds that
     /// step's effects.
     ///
@@ -74,6 +75,7 @@ impl PlayState {
             self.seed_starting_land_use();
             self.seed_starting_shares();
         }
+        self.factuals.pick_bucket_goods(&self.market);
         let mut day = self.open_ledger_day();
         self.start_of_day();
         self.player_action_phase();
