@@ -29,6 +29,7 @@ pub mod scalingfactor;
 pub mod sentiment;
 pub mod species;
 pub mod nation;
+pub mod par;
 pub mod tech;
 pub mod techtree;
 pub mod util;

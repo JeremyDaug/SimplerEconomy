@@ -426,7 +426,7 @@ impl PlayState {
     ///
     /// Runs production for every pop and firm.
     ///
-    /// Each actor runs on its own thread. They share `factuals` and do not
+    /// Each actor runs on a worker thread, see [`crate::game::par`]. They share `factuals` and do not
     /// share their own goods. A pop runs its job. A firm runs its lines,
     /// and that run is priced from the market.
     fn production(&mut self) {
@@ -434,19 +434,16 @@ impl PlayState {
         let market = &self.market;
         let pops = &mut self.actors.pops;
         let firms = &mut self.actors.firms;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                scope.spawn(|| pop.produce(factuals));
-            }
-            for firm in firms.values_mut() {
-                scope.spawn(|| firm.produce(factuals, Some(market)));
-            }
-        });
+        crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.produce(factuals));
+        crate::game::par::for_each_mut(crate::game::par::by_id(firms), |firm| firm.produce(factuals, Some(market)));
         // Subsistence after the market so it can spend non-fresh land-use
         // bought today, before decay. Fresh production from the baseline
         // comes after, so it survives for the next day.
+        // The options and their cost prices are read once for every pop's
+        // runs: nothing changes the market's prices during this loop.
+        let subsistence = crate::game::pop::SubsistenceCache::new(factuals, Some(market));
         for pop in pops.values_mut() {
-            pop.run_subsistence(factuals, Some(market));
+            pop.run_subsistence_in(&subsistence, factuals, Some(market));
         }
         // Free baseline land-use from held auctioned land. Marked fresh so it
         // survives decay and is available next day.
@@ -464,18 +461,14 @@ impl PlayState {
     ///
     /// Pops consume for their desires.
     ///
-    /// Each pop runs on its own thread, through [`crate::game::pop::Pop::consume_at`].
+    /// Each pop runs on a worker thread, see [`crate::game::par`], through [`crate::game::pop::Pop::consume_at`].
     /// They share `factuals` and the market's prices, which set the share
     /// of each good a desire eats. They do not share their own goods.
     fn consumption(&mut self) {
         let factuals = &self.factuals;
         let market = &self.market;
         let pops = &mut self.actors.pops;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                scope.spawn(|| pop.consume_at(factuals, Some(market)));
-            }
-        });
+        crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.consume_at(factuals, Some(market)));
     }
 
     /// # Pop Sentiments
@@ -494,7 +487,7 @@ impl PlayState {
     ///
     /// Births and deaths, rebalance if capped, and pruning.
     ///
-    /// Each pop runs births and deaths on its own thread. Cap rebalance
+    /// Each pop runs births and deaths on a worker thread, see [`crate::game::par`]. Cap rebalance
     /// then uses the whole market. Prune merges pops too small to survive
     /// into another pop, and writes onto `day` any coin that has nowhere
     /// to go.
@@ -508,16 +501,12 @@ impl PlayState {
     ///
     /// Runs [`crate::game::pop::Pop::growth_phase`] for every pop.
     ///
-    /// Each pop runs on its own thread. They share `factuals` and do not
+    /// Each pop runs on a worker thread, see [`crate::game::par`]. They share `factuals` and do not
     /// share a household.
     fn births_and_deaths(&mut self) {
         let factuals = &self.factuals;
         let pops = &mut self.actors.pops;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                scope.spawn(|| pop.growth_phase(factuals));
-            }
-        });
+        crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.growth_phase(factuals));
     }
 
     /// # Prune Pops
@@ -604,15 +593,11 @@ impl PlayState {
     ///
     /// Brings each pop's plans and desire amounts to its population after growth.
     ///
-    /// Each pop runs [`crate::game::pop::Pop::rescale`] on its own thread. Firms are left as
+    /// Each pop runs [`crate::game::pop::Pop::rescale`] on a worker thread, see [`crate::game::par`]. Firms are left as
     /// they are.
     fn rescale(&mut self) {
         let pops = &mut self.actors.pops;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                scope.spawn(|| pop.rescale());
-            }
-        });
+        crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.rescale());
     }
 
     /// # Record Keeping

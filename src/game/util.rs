@@ -26,3 +26,14 @@ pub fn whole_units_up(qty: f64) -> f64 {
         0.0
     }
 }
+
+/// # Fixed Hash Map
+///
+/// A [`std::collections::HashMap`] with a fixed hasher, for a lookup table
+/// that is only read by key and never walked.
+///
+/// Building one draws no random hash keys, so adding such a table leaves the
+/// keys, and so the walk order, of every other map as they were. That keeps
+/// a run that seeds its randomness the same from build to build.
+pub type FixedHashMap<K, V> =
+    std::collections::HashMap<K, V, std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>>;

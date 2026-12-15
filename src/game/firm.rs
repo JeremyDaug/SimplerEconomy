@@ -8,7 +8,7 @@ use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
 use crate::game::pop::{
     affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value, purchase_cost,
-    shop_firm, Pop, SellOffer, ShopBook,
+    Pop, SellOffer, ShopBook,
 };
 use crate::game::process::{fit_removal, InputEffect, InputType, Process, ProcessResult};
 use crate::game::actor::Actor;
@@ -1628,10 +1628,27 @@ impl Firm {
         firms_after: &mut [Firm],
         rng: &mut dyn RngCore,
     ) -> ShopBook {
+        let mut index = crate::game::pop::OfferIndex::default();
+        self.market_day_with(market, factuals, offers, &mut index, pops, firms_before, firms_after, rng)
+    }
+
+    /// [`Firm::market_day`] with the day's offer index, which every shop of
+    /// the day shares.
+    pub(crate) fn market_day_with(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        offers: &mut Vec<SellOffer>,
+        index: &mut crate::game::pop::OfferIndex,
+        pops: &mut [Pop],
+        firms_before: &mut [Firm],
+        firms_after: &mut [Firm],
+        rng: &mut dyn RngCore,
+    ) -> ShopBook {
         if self.is_dead() {
             return ShopBook::default();
         }
-        shop_firm(
+        crate::game::pop::shop_firm_with(
             self,
             firms_before,
             firms_after,
@@ -1639,6 +1656,7 @@ impl Firm {
             market,
             factuals,
             offers,
+            index,
             rng,
         )
     }
