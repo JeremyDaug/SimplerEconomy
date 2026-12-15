@@ -21,6 +21,7 @@ use crate::game::firm::Firm;
 use crate::game::good::TIME;
 use crate::game::market::{Market, SimEvent};
 use crate::game::pop::Pop;
+use crate::game::util::FixedHashMap;
 
 /// One bid for an auctioned good.
 #[derive(Debug, Clone)]
@@ -339,34 +340,39 @@ pub fn default_intents(
         .map(|g| g.id)
         .collect();
     auctioned.sort_unstable();
+    let principal = market.principal();
+    // Each actor's coin is read once for the day, not once per good.
+    let pop_coin: Vec<f64> = pops.iter().map(|pop| principal.map(|c| pop.holding(c)).unwrap_or(0.0)).collect();
+    let firm_coin: Vec<f64> = firms.iter().map(|firm| principal.map(|c| firm.holding(c)).unwrap_or(0.0)).collect();
+    intents.reserve(auctioned.len() * (pops.len() + firms.len()) / 2);
     for good in auctioned {
-        if good == TIME || market.principal() == Some(good) {
+        if good == TIME || principal == Some(good) {
             continue;
         }
-        let principal = market.principal();
         let price = market.price(good).max(factuals.config.market.price_tick);
         let horizon = factuals.config.market.auction_horizon * factuals.config.market.time_preference;
         let tick = factuals.config.market.price_tick;
-        for pop in pops {
+        // The land stream is the same for every actor without a note, so it
+        // is read once per good.
+        let land_daily = daily_land_stream(market, factuals, good);
+        for (pop, &coin) in pops.iter().zip(&pop_coin) {
             let note = pop.auction_notes.get(&good);
-            let daily = note.map(|n| n.daily).unwrap_or_else(|| daily_land_stream(market, factuals, good));
+            let daily = note.map(|n| n.daily).unwrap_or(land_daily);
             let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
             let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
-            let can_pay = principal.map(|c| pop.holding(c) + 1e-9 >= price).unwrap_or(false);
+            let can_pay = principal.is_some() && coin + 1e-9 >= price;
             let held = pop.holding(good);
-            let coin = principal.map(|c| pop.holding(c)).unwrap_or(0.0);
             if let Some(intent) = intent_for(Actor::Pop(pop.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, false) {
                 intents.push(intent);
             }
         }
-        for firm in firms {
+        for (firm, &coin) in firms.iter().zip(&firm_coin) {
             let note = firm.auction_notes.get(&good);
-            let daily = note.map(|n| n.daily).unwrap_or_else(|| daily_land_stream(market, factuals, good));
+            let daily = note.map(|n| n.daily).unwrap_or(land_daily);
             let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
             let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
-            let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= price).unwrap_or(false);
+            let can_pay = principal.is_some() && coin + 1e-9 >= price;
             let held = firm.holding(good);
-            let coin = principal.map(|c| firm.holding(c)).unwrap_or(0.0);
             if let Some(intent) = intent_for(Actor::Firm(firm.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, false) {
                 intents.push(intent);
             }
@@ -414,6 +420,12 @@ pub fn run_auctions_with(
         .map(|g| g.id)
         .collect();
     auctioned.sort_unstable();
+    // The intents for each good, grouped once, in the order they were given,
+    // so each good's auction reads only its own.
+    let mut by_good: FixedHashMap<usize, Vec<&AuctionIntent>> = FixedHashMap::default();
+    for intent in intents {
+        by_good.entry(intent.good).or_default().push(intent);
+    }
 
     for good in auctioned {
         if good == TIME || market.principal() == Some(good) {
@@ -425,8 +437,9 @@ pub fn run_auctions_with(
             let seed = NOTIONAL_DAILY_RENT * SEED_DAYS;
             market.amv.insert(good, seed.max(factuals.config.market.price_tick));
         }
-        let bids = collect_bids(market, factuals, pops, firms, good, intents);
-        let mut asks = collect_asks(market, factuals, pops, firms, good, intents);
+        let mine: &[&AuctionIntent] = by_good.get(&good).map(|v| v.as_slice()).unwrap_or(&[]);
+        let bids = collect_bids(market, factuals, pops, firms, good, mine);
+        let mut asks = collect_asks(market, factuals, pops, firms, good, mine);
         if bids.is_empty() || asks.is_empty() {
             continue;
         }
@@ -440,13 +453,13 @@ fn collect_bids(
     pops: &[Pop],
     firms: &[Firm],
     good: usize,
-    intents: &[AuctionIntent],
+    intents: &[&AuctionIntent],
 ) -> Vec<AuctionBid> {
     let value = capitalized_value(market, factuals, good);
     let bid_price = value * 1.05; // slight overbid so a match can clear
     let principal = market.principal();
     let mut bids = Vec::new();
-    let from_intent: Vec<_> = intents.iter().filter(|i| i.good == good && i.bid.is_some()).collect();
+    let from_intent: Vec<_> = intents.iter().copied().filter(|i| i.good == good && i.bid.is_some()).collect();
     if !from_intent.is_empty() {
         for intent in from_intent {
             bids.push(AuctionBid {
@@ -489,13 +502,13 @@ fn collect_asks(
     pops: &[Pop],
     firms: &[Firm],
     good: usize,
-    intents: &[AuctionIntent],
+    intents: &[&AuctionIntent],
 ) -> Vec<AuctionAsk> {
     let value = capitalized_value(market, factuals, good);
     let reasonable = value;
     let unreasonable = value * UNREASONABLE_MULT;
     let mut asks = Vec::new();
-    let from_intent: Vec<_> = intents.iter().filter(|i| i.good == good).collect();
+    let from_intent: Vec<_> = intents.iter().copied().filter(|i| i.good == good).collect();
     if !from_intent.is_empty() {
         for intent in from_intent {
             if let Some(price) = intent.unreasonable_ask {

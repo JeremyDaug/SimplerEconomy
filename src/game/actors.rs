@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::game::{factuals::Factuals, firm::Firm, market::Market, pop::Pop, scalingfactor::ScalingFactor};
+use crate::game::{factuals::Factuals, firm::Firm, market::Market, par, pop::Pop, scalingfactor::ScalingFactor};
 
 /// # Actors
 ///
@@ -98,21 +98,13 @@ impl Actors {
     /// Closes the day for each pop and each firm.
     ///
     /// `factuals` supplies the world. Each pop runs [`Pop::record_keeping`]
-    /// on its own thread. Each firm then runs [`Firm::record_keeping`] on
-    /// its own thread.
+    /// on a worker thread, see [`crate::game::par`]. Each firm then runs [`Firm::record_keeping`] on
+    /// a worker thread, see [`crate::game::par`].
     pub fn record_keeping(&mut self, factuals: &Factuals) {
         let pops = &mut self.pops;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                scope.spawn(|| pop.record_keeping());
-            }
-        });
+        par::for_each_mut(par::by_id(pops), |pop| pop.record_keeping());
         let firms = &mut self.firms;
-        std::thread::scope(|scope| {
-            for firm in firms.values_mut() {
-                scope.spawn(|| firm.record_keeping(factuals));
-            }
-        });
+        par::for_each_mut(par::by_id(firms), |firm| firm.record_keeping(factuals));
     }
 
     /// # Decay
@@ -120,24 +112,16 @@ impl Actors {
     /// Decays each pop's goods and desires, and each firm's goods.
     ///
     /// `factuals` supplies the goods. Each pop runs [`Pop::decay_goods`] and
-    /// [`Pop::decay_desires`] on its own thread. Each firm runs
-    /// [`Firm::decay_goods`] on its own thread.
+    /// [`Pop::decay_desires`] on a worker thread, see [`crate::game::par`]. Each firm runs
+    /// [`Firm::decay_goods`] on a worker thread, see [`crate::game::par`].
     pub fn decay(&mut self, factuals: &Factuals) {
         let pops = &mut self.pops;
         let firms = &mut self.firms;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                scope.spawn(|| {
-                    pop.decay_goods(factuals);
-                    pop.decay_desires();
-                });
-            }
-            for firm in firms.values_mut() {
-                scope.spawn(|| {
-                    firm.decay_goods(factuals);
-                });
-            }
+        par::for_each_mut(par::by_id(pops), |pop| {
+            pop.decay_goods(factuals);
+            pop.decay_desires();
         });
+        par::for_each_mut(par::by_id(firms), |firm| firm.decay_goods(factuals));
     }
 
     /// # Planning
@@ -145,20 +129,18 @@ impl Actors {
     /// Runs planning for each pop and firm.
     ///
     /// `factuals` supplies the world. `market` is the market. Each actor
-    /// runs on its own thread. A pop or firm listed on the market plans
+    /// runs on a worker thread, see [`crate::game::par`]. A pop or firm listed on the market plans
     /// against it. One that is not listed plans with no market.
     pub fn planning(&mut self, factuals: &Factuals, market: &Market) {
         let pops = &mut self.pops;
         let firms = &mut self.firms;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                let read = market.pops.contains(&pop.id).then_some(market);
-                scope.spawn(move || pop.planning(factuals, read));
-            }
-            for firm in firms.values_mut() {
-                let read = market.firms.contains(&firm.id).then_some(market);
-                scope.spawn(move || firm.planning(factuals, read));
-            }
+        par::for_each_mut(par::by_id(pops), |pop| {
+            let read = market.pops.contains(&pop.id).then_some(market);
+            pop.planning(factuals, read);
+        });
+        par::for_each_mut(par::by_id(firms), |firm| {
+            let read = market.firms.contains(&firm.id).then_some(market);
+            firm.planning(factuals, read);
         });
     }
 
@@ -167,19 +149,15 @@ impl Actors {
     /// Runs sentiments for each pop.
     ///
     /// `market` is the market, and `untradeable` the goods wealth leaves
-    /// out. Each pop runs on its own thread. A pop
+    /// out. Each pop runs on a worker thread, see [`crate::game::par`]. A pop
     /// listed on the market prices its wealth against it. The mood is
     /// updated first, then stored satisfaction is dropped.
     pub fn sentiments(&mut self, market: &Market, untradeable: &[usize]) {
         let pops = &mut self.pops;
-        std::thread::scope(|scope| {
-            for pop in pops.values_mut() {
-                let read = market.pops.contains(&pop.id).then_some(market);
-                scope.spawn(move || {
-                    pop.update_sentiments(read, untradeable);
-                    pop.calculate_sol();
-                });
-            }
+        par::for_each_mut(par::by_id(pops), |pop| {
+            let read = market.pops.contains(&pop.id).then_some(market);
+            pop.update_sentiments(read, untradeable);
+            pop.calculate_sol();
         });
     }
 }

@@ -10,7 +10,7 @@ use rand::SeedableRng;
 use crate::game::actor::Actor;
 
 mod subsistence;
-pub use subsistence::{good_value, subsistence_cost_price, subsistence_options, InputSource, SubsistenceRun};
+pub use subsistence::{good_value, subsistence_cost_price, subsistence_options, InputSource, SubsistenceCache, SubsistenceRun};
 use crate::game::config::{
     BASIC_UNMET_SENTIMENT, BUY_OVERSHOOT, COMMON_SENTIMENT, CONTENTMENT_PULL, CURRENCY_STEP,
     LUXURY_SENTIMENT, PLAN_OFFER_DWARF, PLAN_SALABILITY_NAY, PLAN_SALABILITY_YAY, PLAN_SELL_NAY,
@@ -3387,6 +3387,11 @@ struct ShopCtx<'a> {
     factuals: &'a Factuals,
     /// Offers still open. Purchases lower them and coins paid raise them.
     offers: &'a mut Vec<SellOffer>,
+    /// Where each good's and each seller's offers sit in `offers`.
+    index: &'a mut OfferIndex,
+    /// The subsistence options and cost prices on `market`, built once for
+    /// a pop shop. A firm shop has none.
+    subsistence: Option<SubsistenceCache<'a>>,
     /// Bids, completed exchanges, later listings, and payments so far.
     book: ShopBook,
     /// Draws for [`pick_seller`].
@@ -3402,6 +3407,51 @@ struct ShopCtx<'a> {
     firms_before: &'a mut [Firm],
     /// Firms that can sell, listed after the firm now shopping.
     firms_after: &'a mut [Firm],
+}
+
+/// # Offer Index
+///
+/// Where each good's offers, and each seller's offer of a good, sit in a
+/// market day's offer list, so a meeting reads only that good's offers.
+///
+/// Positions are kept in ascending order, the order a scan of the whole list
+/// meets them, so every pick sees its candidates in the same order and draws
+/// the same seller. Offers are only appended or changed in place while the
+/// day shops, never removed or reordered, so [`OfferIndex::sync`] adds the
+/// offers appended since it last looked. A list shorter than the one indexed
+/// is indexed again from the start.
+#[derive(Default)]
+pub(crate) struct OfferIndex {
+    /// Offers indexed so far.
+    seen: usize,
+    /// Positions of the offers of each good.
+    by_good: crate::game::util::FixedHashMap<usize, Vec<usize>>,
+    /// Positions of each seller's offers of each good.
+    by_seller: crate::game::util::FixedHashMap<(Actor, usize), Vec<usize>>,
+}
+
+impl OfferIndex {
+    /// Indexes the offers appended to `offers` since the last call.
+    fn sync(&mut self, offers: &[SellOffer]) {
+        if offers.len() < self.seen {
+            *self = OfferIndex::default();
+        }
+        for (at, offer) in offers.iter().enumerate().skip(self.seen) {
+            self.by_good.entry(offer.good).or_default().push(at);
+            self.by_seller.entry((offer.seller, offer.good)).or_default().push(at);
+        }
+        self.seen = offers.len();
+    }
+
+    /// Positions of the offers of `good`, ascending.
+    fn of_good(&self, good: usize) -> &[usize] {
+        self.by_good.get(&good).map_or(&[], |at| at.as_slice())
+    }
+
+    /// Positions of `seller`'s offers of `good`, ascending.
+    fn of_seller(&self, seller: Actor, good: usize) -> &[usize] {
+        self.by_seller.get(&(seller, good)).map_or(&[], |at| at.as_slice())
+    }
 }
 
 /// The bids and completed exchanges from one market's pop shop.
@@ -3617,6 +3667,15 @@ pub(crate) fn buy_from_offers(
     pops: &mut [Pop], firms: &mut [Firm], market: &Market, factuals: &Factuals,
     offers: &mut Vec<SellOffer>, rng: &mut dyn RngCore,
 ) -> ShopBook {
+    buy_from_offers_with(pops, firms, market, factuals, offers, &mut OfferIndex::default(), rng)
+}
+
+/// [`buy_from_offers`] with the day's [`OfferIndex`] for `offers`, which
+/// the firm shops before it already built.
+pub(crate) fn buy_from_offers_with(
+    pops: &mut [Pop], firms: &mut [Firm], market: &Market, factuals: &Factuals,
+    offers: &mut Vec<SellOffer>, index: &mut OfferIndex, rng: &mut dyn RngCore,
+) -> ShopBook {
     // No tender, so nothing can be paid.
     if market.currencies.is_empty() {
         return ShopBook::default();
@@ -3629,6 +3688,8 @@ pub(crate) fn buy_from_offers(
         market,
         factuals,
         offers,
+        index,
+        subsistence: Some(SubsistenceCache::new(factuals, Some(market))),
         book: ShopBook::default(),
         rng,
         buyer_firm: false,
@@ -3675,6 +3736,16 @@ pub(crate) fn shop_firm(
     firm: &mut Firm, firms_before: &mut [Firm], firms_after: &mut [Firm], pops: &mut [Pop],
     market: &Market, factuals: &Factuals, offers: &mut Vec<SellOffer>, rng: &mut dyn RngCore,
 ) -> ShopBook {
+    shop_firm_with(firm, firms_before, firms_after, pops, market, factuals, offers, &mut OfferIndex::default(), rng)
+}
+
+/// [`shop_firm`] with the day's [`OfferIndex`] for `offers`, kept across
+/// every shop of the day.
+pub(crate) fn shop_firm_with(
+    firm: &mut Firm, firms_before: &mut [Firm], firms_after: &mut [Firm], pops: &mut [Pop],
+    market: &Market, factuals: &Factuals, offers: &mut Vec<SellOffer>, index: &mut OfferIndex,
+    rng: &mut dyn RngCore,
+) -> ShopBook {
     if market.currencies.is_empty() {
         return ShopBook::default();
     }
@@ -3682,6 +3753,8 @@ pub(crate) fn shop_firm(
         market,
         factuals,
         offers,
+        index,
+        subsistence: None,
         book: ShopBook::default(),
         rng,
         buyer_firm: true,
@@ -4257,7 +4330,9 @@ fn take_owner_labor(
     }
     let owner = ctx.market.owners_of(crate::game::market::OwnershipSubject::Firm(firm.id)).into_iter().next();
     let Some(owner) = owner else { return 0.0 };
-    let Some(offer_at) = ctx.offers.iter().position(|offer| {
+    ctx.index.sync(ctx.offers);
+    let Some(offer_at) = ctx.index.of_seller(Actor::Pop(owner), good).iter().copied().find(|&at| {
+        let offer = &ctx.offers[at];
         offer.good == good && offer.seller == Actor::Pop(owner) && offer.amount > 0.0
     }) else { return 0.0 };
     let room = ctx.offers[offer_at].amount.min(want);
@@ -4387,9 +4462,9 @@ fn pay_from_firm(
             row.quantity -= coin.units;
             row.reserve = (row.reserve - coin.units).max(0.0);
         }
-        reduce_offer(ctx.offers, buyer, coin.currency, coin.units);
+        reduce_offer_ctx(ctx, buyer, coin.currency, coin.units);
         credit_good(pops, ctx, seller, coin.currency, coin.units, false);
-        raise_offer(ctx.offers, seller, coin.currency, coin.units);
+        raise_offer_ctx(ctx, seller, coin.currency, coin.units);
         ctx.book.note_raised(coin.currency, coin.units);
         ctx.book.note_paid(coin.currency, coin.units);
         let seller_id = match seller { Actor::Pop(id) | Actor::Firm(id) => id, _ => 0 };
@@ -4709,7 +4784,10 @@ fn shop_inputs(
 ) -> Walk {
     let (market, factuals) = (ctx.market, ctx.factuals);
     // Subsistence buys its required inputs, such as land use, before any line buys.
-    let (required, optional) = pops[buyer_at].subsistence_buys(factuals, market);
+    let (required, optional) = match &ctx.subsistence {
+        Some(cache) => pops[buyer_at].subsistence_buys_in(cache, factuals, market),
+        None => pops[buyer_at].subsistence_buys(factuals, market),
+    };
     let walk = buy_subsistence(pops, buyer_at, claimed, ctx, &required);
     if walk.is_broke() {
         return walk;
@@ -5366,7 +5444,7 @@ fn park_loose(pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, target: 
         }
         let buyer_id = pops[buyer_at].id;
         pops[buyer_at].move_to_savings(currency, take);
-        reduce_offer(ctx.offers, Actor::Pop(buyer_id), currency, take);
+        reduce_offer_ctx(ctx, Actor::Pop(buyer_id), currency, take);
     }
 }
 
@@ -5562,8 +5640,8 @@ fn take_pop_meetings(
 /// `step` left are left out. The weight is the remaining amount. `rng` draws
 /// the roll. Returns the seller and the units of that offer on the grid,
 /// or nothing when no offer qualifies.
-fn pick_seller(
-    offers: &[SellOffer], good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
+fn pick_seller<'o>(
+    offers: impl IntoIterator<Item = &'o SellOffer>, good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
     prefer: Option<Actor>,
 ) -> Option<(Actor, f64)> {
     let mut choices = Vec::new();
@@ -5704,8 +5782,12 @@ fn pick_deal(
     prefer: Option<Actor>, terms: &mut Option<Terms>,
 ) -> Pick {
     let price = ctx.market.price(good);
+    // Only this good's offers, in list order.
+    ctx.index.sync(ctx.offers);
     let Some(terms) = terms.as_mut().filter(|_| prefer.is_none()) else {
-        return match pick_seller(ctx.offers, good, buyer, step, ctx.rng, prefer) {
+        let offers: &[SellOffer] = ctx.offers;
+        let mine = ctx.index.of_good(good).iter().map(|&at| &offers[at]);
+        return match pick_seller(mine, good, buyer, step, ctx.rng, prefer) {
             Some((seller, room)) => Pick::Meet { seller, room, price },
             None => Pick::Empty,
         };
@@ -5718,7 +5800,8 @@ fn pick_deal(
     let mut sellers = 0usize;
     let mut choices: Vec<(Actor, f64, f64)> = Vec::new();
     let mut cheapest: Option<(Actor, f64)> = None;
-    for offer in ctx.offers.iter() {
+    for &at in ctx.index.of_good(good) {
+        let offer = &ctx.offers[at];
         if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
             continue;
         }
@@ -6362,9 +6445,9 @@ fn pay_coins(
             row.spend_aged_first(coin.units);
             row.quantity -= coin.units;
         }
-        reduce_offer(ctx.offers, buyer, coin.currency, coin.units);
+        reduce_offer_ctx(ctx, buyer, coin.currency, coin.units);
         credit_good(pops, ctx, seller, coin.currency, coin.units, false);
-        raise_offer(ctx.offers, seller, coin.currency, coin.units);
+        raise_offer_ctx(ctx, seller, coin.currency, coin.units);
         ctx.book.note_raised(coin.currency, coin.units);
         ctx.book.note_paid(coin.currency, coin.units);
         let seller_id = match seller { Actor::Pop(id) | Actor::Firm(id) => id, _ => 0 };
@@ -6546,7 +6629,7 @@ fn pull_from_seller(
         }
         Actor::Institution(_) | Actor::Nation(_) => panic!("seller is in the market"),
     }
-    reduce_offer(ctx.offers, seller, good, units);
+    reduce_offer_ctx(ctx, seller, good, units);
 }
 
 /// # Credit Good
@@ -6807,6 +6890,28 @@ fn reduce_offer(offers: &mut [SellOffer], seller: Actor, good: usize, units: f64
         .find(|offer| offer.seller == seller && offer.good == good)
     {
         offer.amount = (offer.amount - units).max(0.0);
+    }
+}
+
+/// [`reduce_offer`] through the day's [`OfferIndex`]: the same first
+/// listed offer of `good` from `seller` is lowered.
+fn reduce_offer_ctx(ctx: &mut ShopCtx<'_>, seller: Actor, good: usize, units: f64) {
+    ctx.index.sync(ctx.offers);
+    if let Some(&at) = ctx.index.of_seller(seller, good).first() {
+        let offer = &mut ctx.offers[at];
+        offer.amount = (offer.amount - units).max(0.0);
+    }
+}
+
+/// [`raise_offer`] through the day's [`OfferIndex`]: the same first listed
+/// offer of `good` from `seller` grows, or a new offer is appended, which
+/// the next [`OfferIndex::sync`] picks up.
+fn raise_offer_ctx(ctx: &mut ShopCtx<'_>, seller: Actor, good: usize, units: f64) {
+    ctx.index.sync(ctx.offers);
+    if let Some(&at) = ctx.index.of_seller(seller, good).first() {
+        ctx.offers[at].amount += units;
+    } else {
+        ctx.offers.push(SellOffer { seller, good, amount: units });
     }
 }
 
@@ -8031,6 +8136,36 @@ mod run_subsistence_should {
         market.set_amv(4, 3.0);
         assert!(subsistence_cost_price(&factuals, &market, 4).is_none());
         near(good_value(&factuals, Some(&market), 4), 3.0);
+    }
+
+    #[test]
+    fn value_every_good_the_same_through_the_subsistence_cache() {
+        // The cache gives the value and the plan the uncached calls give, at
+        // each price and with no market.
+        let factuals = world();
+        let pop = hungry();
+        let mut market = Market::new(1);
+        market.time_price = 1.0;
+        market.set_amv(LAND, 1.0);
+        market.set_amv(TOOL, 0.5);
+        market.goods.insert(1, crate::game::market::MarketGood::new());
+        for price in [0.05, 0.34, 1.0, 10.0] {
+            market.set_amv(1, price);
+            let cache = SubsistenceCache::new(&factuals, Some(&market));
+            for good in 0..12 {
+                assert_eq!(
+                    super::subsistence::good_value_in(&cache, &factuals, Some(&market), good),
+                    good_value(&factuals, Some(&market), good)
+                );
+            }
+            let cached = pop.plan_subsistence_in(&cache, &factuals, Some(&market), 1.0, InputSource::Held);
+            let plain = pop.plan_subsistence(&factuals, Some(&market), 1.0, InputSource::Held);
+            assert_eq!(format!("{cached:?}"), format!("{plain:?}"));
+        }
+        let cache = SubsistenceCache::new(&factuals, None);
+        for good in 0..12 {
+            assert_eq!(super::subsistence::good_value_in(&cache, &factuals, None, good), good_value(&factuals, None, good));
+        }
     }
 
     #[test]
@@ -12177,10 +12312,13 @@ mod buy_should {
         let mut pops = [seller];
         let mut offers = vec![offer(2, BREAD, 5.0)];
         let mut rng = StdRng::seed_from_u64(1);
+        let mut index = super::OfferIndex::default();
         let mut ctx = super::ShopCtx {
             market: &market,
             factuals: &factuals,
             offers: &mut offers,
+            index: &mut index,
+            subsistence: None,
             book: ShopBook::default(),
             rng: &mut rng,
             buyer_firm: true,
@@ -14565,6 +14703,40 @@ mod split_priced_goods_should {
         let mut dear = grain_holder();
         dear.split_priced_goods(&factuals, Some(&market(1.0, 4.0, 5.0)));
         assert!((reserved(&dear, GRAIN) - reserved(&kept, GRAIN)).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod offer_index_should {
+    use super::{OfferIndex, SellOffer};
+    use crate::game::actor::Actor;
+
+    #[test]
+    fn list_offers_in_the_order_a_scan_meets_them() {
+        // Positions by good and by seller match a scan of the whole list,
+        // also after offers are appended between lookups.
+        let mut offers: Vec<SellOffer> = (0..40)
+            .map(|at| SellOffer { seller: Actor::Pop(at % 7), good: at % 4, amount: 1.0 })
+            .collect();
+        let mut index = OfferIndex::default();
+        index.sync(&offers);
+        offers.push(SellOffer { seller: Actor::Firm(3), good: 2, amount: 2.0 });
+        offers.push(SellOffer { seller: Actor::Pop(1), good: 5, amount: 2.0 });
+        index.sync(&offers);
+        for good in 0..6 {
+            let scan: Vec<usize> = (0..offers.len()).filter(|&at| offers[at].good == good).collect();
+            assert_eq!(index.of_good(good), scan.as_slice());
+            for seller in (0..7).map(Actor::Pop).chain([Actor::Firm(3)]) {
+                let scan: Vec<usize> =
+                    (0..offers.len()).filter(|&at| offers[at].good == good && offers[at].seller == seller).collect();
+                assert_eq!(index.of_seller(seller, good), scan.as_slice());
+            }
+        }
+        // A shorter list is indexed again from the start.
+        offers.truncate(3);
+        index.sync(&offers);
+        assert_eq!(index.of_good(0), &[0]);
+        assert!(index.of_good(5).is_empty());
     }
 }
 

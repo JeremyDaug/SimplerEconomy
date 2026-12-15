@@ -126,8 +126,14 @@ fn sell_value(factuals: &Factuals, market: Option<&Market>, good: usize) -> f64 
 /// stable number. Returns the lowest, or `None` when no option makes the
 /// good.
 pub fn subsistence_cost_price(factuals: &Factuals, market: &Market, good: usize) -> Option<f64> {
+    cost_price_among(&subsistence_options(factuals), factuals, market, good)
+}
+
+/// [`subsistence_cost_price`] over `options`, which are
+/// [`subsistence_options`] of `factuals`.
+fn cost_price_among(options: &[&Process], factuals: &Factuals, market: &Market, good: usize) -> Option<f64> {
     let mut cheapest: Option<f64> = None;
-    for process in subsistence_options(factuals) {
+    for &process in options {
         let made: f64 = process.outputs.iter().filter(|row| row.good == good).map(|row| row.amount).sum();
         if made <= 0.0 {
             continue;
@@ -145,6 +151,72 @@ pub fn subsistence_cost_price(factuals: &Factuals, market: &Market, good: usize)
         }
     }
     cheapest
+}
+
+/// # Subsistence Cache
+///
+/// The [`subsistence_options`] of a world and the
+/// [`subsistence_cost_price`] of each good they make on one market, worked
+/// out once and read by every valuation that follows.
+///
+/// The cost prices read the market's prices, so a cache holds only while
+/// that market's prices stand still: it is built for one pass, such as the
+/// day's subsistence runs or the pop shop, during which the market is not
+/// changed, and dropped after. Every value it gives is the one the uncached
+/// call gives on that market.
+pub struct SubsistenceCache<'f> {
+    /// Every subsistence option, lowest id first.
+    options: Vec<&'f Process>,
+    /// The cost price of each good an option makes, when built with a market.
+    cost: Option<crate::game::util::FixedHashMap<usize, Option<f64>>>,
+}
+
+impl<'f> SubsistenceCache<'f> {
+    /// The options of `factuals` and, with a `market`, the cost price of
+    /// every good they make on it.
+    pub fn new(factuals: &'f Factuals, market: Option<&Market>) -> Self {
+        let options = subsistence_options(factuals);
+        let cost = market.map(|market| {
+            let mut cost = crate::game::util::FixedHashMap::default();
+            for process in &options {
+                for row in &process.outputs {
+                    cost.entry(row.good).or_insert_with(|| cost_price_among(&options, factuals, market, row.good));
+                }
+            }
+            cost
+        });
+        SubsistenceCache { options, cost }
+    }
+
+    /// Every subsistence option, lowest id first.
+    pub fn options(&self) -> &[&'f Process] {
+        &self.options
+    }
+
+    /// [`subsistence_cost_price`] of `good` on `market`, the market the
+    /// cache was built with.
+    fn cost_price(&self, factuals: &Factuals, market: &Market, good: usize) -> Option<f64> {
+        match &self.cost {
+            // A good no option makes has no cost price.
+            Some(cost) => cost.get(&good).copied().flatten(),
+            None => cost_price_among(&self.options, factuals, market, good),
+        }
+    }
+}
+
+/// [`good_value`] with the cost prices read from `cache`, built on `market`.
+pub(crate) fn good_value_in(cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>, good: usize) -> f64 {
+    let Some(market) = market else {
+        return 1.0;
+    };
+    let price = market.price(good);
+    if trades(factuals, market, good) {
+        return price;
+    }
+    match cache.cost_price(factuals, market, good) {
+        Some(cost) => price.min(cost),
+        None => price,
+    }
 }
 
 /// # Input Charge
@@ -370,13 +442,13 @@ impl Pop {
     /// 1 less the larger of the two shares, is at [`sell_value`]. Basic
     /// shares are never scaled.
     fn output_worth(
-        &self, factuals: &Factuals, market: Option<&Market>, good: usize, amount: f64, extra: &HashMap<usize, f64>,
-        keep: f64,
+        &self, cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>, good: usize, amount: f64,
+        extra: &HashMap<usize, f64>, keep: f64,
     ) -> f64 {
         let (basic, above) = self.need_weights(factuals, good, extra);
         let weight = basic.max(above);
         let own = basic.max(above * keep);
-        amount * (own * good_value(factuals, market, good) + (1.0 - weight) * sell_value(factuals, market, good))
+        amount * (own * good_value_in(cache, factuals, market, good) + (1.0 - weight) * sell_value(factuals, market, good))
     }
 
     /// # Run Value
@@ -392,10 +464,18 @@ impl Pop {
         &self, process: &Process, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
         optionals: &[&ProcessInput],
     ) -> f64 {
+        self.run_value_in(&SubsistenceCache::new(factuals, market), process, factuals, market, extra, optionals)
+    }
+
+    /// [`Self::run_value`] with the options and cost prices in `cache`.
+    fn run_value_in(
+        &self, cache: &SubsistenceCache<'_>, process: &Process, factuals: &Factuals, market: Option<&Market>,
+        extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
+    ) -> f64 {
         let keep = self.own_use_keep(factuals, market);
         let mut value = 0.0;
         for (good, amount) in run_outputs(process, optionals) {
-            value += self.output_worth(factuals, market, good, amount, extra, keep);
+            value += self.output_worth(cache, factuals, market, good, amount, extra, keep);
         }
         for input in &process.inputs {
             if input.good == TIME || input.is_optional() {
@@ -418,11 +498,19 @@ impl Pop {
         &self, process: &Process, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
         optionals: &[&ProcessInput],
     ) -> f64 {
+        self.option_per_time_in(&SubsistenceCache::new(factuals, market), process, factuals, market, extra, optionals)
+    }
+
+    /// [`Self::option_per_time`] with the options and cost prices in `cache`.
+    fn option_per_time_in(
+        &self, cache: &SubsistenceCache<'_>, process: &Process, factuals: &Factuals, market: Option<&Market>,
+        extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
+    ) -> f64 {
         let time = process.required_time() * self.household_day(factuals);
         if !(time.is_finite() && time > 0.0) {
             return 0.0;
         }
-        self.run_value(process, factuals, market, extra, optionals) / time
+        self.run_value_in(cache, process, factuals, market, extra, optionals) / time
     }
 
     /// # Worth Optional
@@ -431,11 +519,11 @@ impl Pop {
     /// iteration of `process`: [`Self::run_value`] with it at least that
     /// without it.
     fn worth_optional(
-        &self, process: &Process, input: &ProcessInput, factuals: &Factuals, market: Option<&Market>,
-        extra: &HashMap<usize, f64>,
+        &self, cache: &SubsistenceCache<'_>, process: &Process, input: &ProcessInput, factuals: &Factuals,
+        market: Option<&Market>, extra: &HashMap<usize, f64>,
     ) -> bool {
-        let with = self.run_value(process, factuals, market, extra, &[input]);
-        let without = self.run_value(process, factuals, market, extra, &[]);
+        let with = self.run_value_in(cache, process, factuals, market, extra, &[input]);
+        let without = self.run_value_in(cache, process, factuals, market, extra, &[]);
         with + 1e-12 >= without
     }
 
@@ -469,13 +557,21 @@ impl Pop {
     /// same day. A pop with no households or no options is 0. Returns the
     /// highest value, at least 0.
     pub fn best_option_next_hour(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        self.best_option_next_hour_in(&SubsistenceCache::new(factuals, market), factuals, market)
+    }
+
+    /// [`Self::best_option_next_hour`] with the options and cost prices in
+    /// `cache`.
+    pub fn best_option_next_hour_in(
+        &self, cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>,
+    ) -> f64 {
         if self.household_day(factuals) <= 0.0 {
             return 0.0;
         }
         let source = if market.is_some() { InputSource::Market } else { InputSource::Held };
         let extra = HashMap::new();
         let mut best: f64 = 0.0;
-        for process in subsistence_options(factuals) {
+        for &process in cache.options() {
             let held = self.option_stock(process);
             if !Self::can_start(process, factuals, market, source, &held) {
                 continue;
@@ -485,9 +581,9 @@ impl Pop {
                 .iter()
                 .filter(|input| input.is_optional() && input.good != TIME)
                 .filter(|input| held.get(&input.good).copied().unwrap_or(0.0) > 1e-9)
-                .filter(|input| self.worth_optional(process, input, factuals, market, &extra))
+                .filter(|input| self.worth_optional(cache, process, input, factuals, market, &extra))
                 .collect();
-            best = best.max(self.option_per_time(process, factuals, market, &extra, &optionals));
+            best = best.max(self.option_per_time_in(cache, process, factuals, market, &extra, &optionals));
         }
         if best.is_finite() { best.max(0.0) } else { 0.0 }
     }
@@ -531,6 +627,14 @@ impl Pop {
     pub fn plan_subsistence(
         &self, factuals: &Factuals, market: Option<&Market>, days: f64, source: InputSource,
     ) -> Vec<SubsistenceRun> {
+        self.plan_subsistence_in(&SubsistenceCache::new(factuals, market), factuals, market, days, source)
+    }
+
+    /// [`Self::plan_subsistence`] with the options and cost prices in `cache`.
+    pub fn plan_subsistence_in(
+        &self, cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>, days: f64,
+        source: InputSource,
+    ) -> Vec<SubsistenceRun> {
         let households = self.demographics.household.count;
         if !(days.is_finite() && days > 0.0) || !(households.is_finite() && households > 0.0) {
             return Vec::new();
@@ -542,7 +646,7 @@ impl Pop {
         let mut extra: HashMap<usize, f64> = HashMap::new();
         let mut held: HashMap<usize, f64> = HashMap::new();
         let mut lanes: Vec<Lane> = Vec::new();
-        for process in subsistence_options(factuals) {
+        for &process in cache.options() {
             for input in &process.inputs {
                 if input.good != TIME {
                     held.entry(input.good).or_insert_with(|| self.holding(input.good));
@@ -555,7 +659,7 @@ impl Pop {
                 .inputs
                 .iter()
                 .filter(|input| input.is_optional() && input.good != TIME)
-                .filter(|input| self.worth_optional(process, input, factuals, market, &extra))
+                .filter(|input| self.worth_optional(cache, process, input, factuals, market, &extra))
                 .collect();
             lanes.push(Lane { process, optionals, done: 0.0 });
         }
@@ -570,7 +674,7 @@ impl Pop {
                     continue;
                 }
                 let active = active_optionals(lane, &held);
-                let value = self.option_per_time(lane.process, factuals, market, &extra, &active);
+                let value = self.option_per_time_in(cache, lane.process, factuals, market, &extra, &active);
                 if value > 1e-12 && best.is_none_or(|(_, top, _)| value > top) {
                     best = Some((index, value, room));
                 }
@@ -631,6 +735,12 @@ impl Pop {
     /// [`crate::game::pop_property::PopPRow::subsisted`]. Only the time the
     /// runs take is spent; the rest is left idle. A rate of 0 does nothing.
     pub fn run_subsistence(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        self.run_subsistence_in(&SubsistenceCache::new(factuals, market), factuals, market);
+    }
+
+    /// [`Self::run_subsistence`] with the options and cost prices in
+    /// `cache`, built on `market` for the day's runs.
+    pub fn run_subsistence_in(&mut self, cache: &SubsistenceCache<'_>, factuals: &Factuals, market: Option<&Market>) {
         let rate = self.subsistence_rate;
         debug_assert!(rate.is_finite() && rate >= 0.0);
         let day = self.household_day(factuals);
@@ -642,7 +752,7 @@ impl Pop {
         if !(days > 1e-12) {
             return;
         }
-        let plan = self.plan_subsistence(factuals, market, days, InputSource::Held);
+        let plan = self.plan_subsistence_in(cache, factuals, market, days, InputSource::Held);
         for run in plan {
             if days <= 1e-12 {
                 break;
@@ -703,7 +813,15 @@ impl Pop {
     pub(crate) fn subsistence_buys(
         &self, factuals: &Factuals, market: &Market,
     ) -> (Vec<(usize, f64)>, Vec<(usize, f64)>) {
-        let plan = self.plan_subsistence(factuals, Some(market), self.subsistence_days(), InputSource::Market);
+        self.subsistence_buys_in(&SubsistenceCache::new(factuals, Some(market)), factuals, market)
+    }
+
+    /// [`Self::subsistence_buys`] with the options and cost prices in
+    /// `cache`, built on `market`.
+    pub(crate) fn subsistence_buys_in(
+        &self, cache: &SubsistenceCache<'_>, factuals: &Factuals, market: &Market,
+    ) -> (Vec<(usize, f64)>, Vec<(usize, f64)>) {
+        let plan = self.plan_subsistence_in(cache, factuals, Some(market), self.subsistence_days(), InputSource::Market);
         let households = self.demographics.household.count.max(0.0);
         let extra = HashMap::new();
         let mut required: BTreeMap<usize, f64> = BTreeMap::new();
@@ -720,7 +838,7 @@ impl Pop {
                     *required.entry(input.good).or_insert(0.0) += run.iterations * input.amount;
                 } else if factuals.is_for_sale(input.good)
                     && market.goods.contains_key(&input.good)
-                    && self.worth_optional(process, input, factuals, Some(market), &extra)
+                    && self.worth_optional(cache, process, input, factuals, Some(market), &extra)
                 {
                     let ask = run.iterations.min(households) * input.amount;
                     let entry = optional.entry(input.good).or_insert(0.0);
