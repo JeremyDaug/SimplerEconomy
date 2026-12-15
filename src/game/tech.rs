@@ -4,6 +4,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::game::desire::DesireTargetType;
+use crate::game::scalingfactor::ScalingFactor;
+
 /// # Technology
 ///
 /// A node in our technology tree.
@@ -44,6 +47,205 @@ pub struct Technology {
     /// Goods locked behind this tech. Each needs a process in
     /// [`Self::processes`] that puts it out.
     pub goods: Vec<usize>,
+    /// Changes to pops' desires, made once the first holder in a market
+    /// unlocks this tech, in list order, see [`DesireChange`].
+    pub desire_changes: Vec<DesireChange>,
+}
+
+/// # Desire Change
+///
+/// One change a [`Technology`] makes to the demographic desires of every
+/// species and culture, see
+/// [`crate::game::factuals::Factuals::apply_desire_changes`].
+///
+/// A good names a desire by being in its bucket. Adding a good a desire
+/// already holds keeps the larger efficiency, and removing one no desire
+/// holds does nothing, so techs that repeat a change do not stack.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesireChange {
+    /// A new desire for every culture, or every species when no culture is
+    /// loaded. A demographic that already holds a desire with any of
+    /// `goods` merges into it instead: each good keeps its larger
+    /// efficiency and the desire its larger `amount`.
+    AddDesire {
+        /// The goods that satisfy it.
+        goods: Vec<DesireGood>,
+        /// Satisfaction per step of `scalar`, at least 1.
+        #[serde(default = "one")]
+        amount: f64,
+        /// 0 basic, 1 common, 2 luxury.
+        #[serde(default = "luxury")]
+        tier: usize,
+        /// What the amount is per.
+        #[serde(default)]
+        scalar: DesireScale,
+        /// Share of satisfaction lost each night.
+        #[serde(default = "one")]
+        decay: f64,
+    },
+    /// Puts `good` in every desire that holds `to`.
+    AddGood {
+        /// A good already in the desires to change.
+        to: usize,
+        /// The good added.
+        good: DesireGood,
+    },
+    /// Takes `good` out of every desire. A desire left with no good is
+    /// removed.
+    RemoveGood {
+        /// The good removed.
+        good: usize,
+    },
+    /// Removes every desire that holds `with`.
+    RemoveDesire {
+        /// A good in the desires removed.
+        with: usize,
+    },
+    /// Moves every luxury (tier 2) desire that holds `with` to common (tier 1).
+    LowerDesire {
+        /// A good in the desires moved.
+        with: usize,
+    },
+}
+
+/// # Desire Good
+///
+/// A good a [`DesireChange`] puts in a desire, with its efficiency and use.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesireGood {
+    /// The good.
+    pub good: usize,
+    /// Satisfaction from one unit, above 0.
+    #[serde(default = "one")]
+    pub efficiency: f64,
+    /// Whether the good is used or consumed.
+    #[serde(default, rename = "type")]
+    pub kind: DesireUse,
+}
+
+/// # Desire Use
+///
+/// How a [`DesireGood`] satisfies its desire. Defaults to use.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesireUse {
+    #[default]
+    Use,
+    Consume,
+}
+
+impl DesireUse {
+    /// # Target Type
+    ///
+    /// The [`DesireTargetType`] this use names. Returns it.
+    pub fn target_type(self) -> DesireTargetType {
+        match self {
+            Self::Use => DesireTargetType::Use,
+            Self::Consume => DesireTargetType::Consume,
+        }
+    }
+}
+
+/// # Desire Scale
+///
+/// What an added desire's amount is per, see [`ScalingFactor`]. Defaults to
+/// household.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesireScale {
+    All,
+    #[default]
+    Household,
+    Adults,
+    Children,
+    Elders,
+    Labor,
+}
+
+impl DesireScale {
+    /// # Scaling
+    ///
+    /// The [`ScalingFactor`] of 1 this scale names. Returns it.
+    pub fn scaling(self) -> ScalingFactor {
+        match self {
+            Self::All => ScalingFactor::All(1.0),
+            Self::Household => ScalingFactor::Household(1.0),
+            Self::Adults => ScalingFactor::Adults(1.0),
+            Self::Children => ScalingFactor::Children(1.0),
+            Self::Elders => ScalingFactor::Elders(1.0),
+            Self::Labor => ScalingFactor::Labor(1.0),
+        }
+    }
+}
+
+impl DesireChange {
+    /// # Goods
+    ///
+    /// Every good this change names. Returns them.
+    pub fn goods(&self) -> Vec<usize> {
+        match self {
+            Self::AddDesire { goods, .. } => goods.iter().map(|good| good.good).collect(),
+            Self::AddGood { to, good } => vec![*to, good.good],
+            Self::RemoveGood { good } => vec![*good],
+            Self::RemoveDesire { with } | Self::LowerDesire { with } => vec![*with],
+        }
+    }
+
+    /// # Check
+    ///
+    /// Holds the change to its numbers: efficiencies, amount and decay
+    /// finite, efficiency above 0, amount at least 1, decay from 0 to 1, tier at
+    /// most 2, and an added desire with a good, none repeated. `tech` names
+    /// the tech in the error. Returns the first problem.
+    fn check(&self, tech: usize) -> Result<(), TechLoadError> {
+        let bad = |what: &str| Err(TechLoadError::Invalid(format!("tech {tech} desire change {what}")));
+        let efficient = |good: &DesireGood| good.efficiency.is_finite() && good.efficiency > 0.0;
+        match self {
+            Self::AddDesire { goods, amount, tier, decay, .. } => {
+                if goods.is_empty() || repeats(&self.goods()) {
+                    return bad("adds a desire with no goods or a repeated good");
+                }
+                if !goods.iter().all(efficient) {
+                    return bad("needs each efficiency finite and above 0");
+                }
+                if !(amount.is_finite() && *amount >= 1.0) {
+                    return bad("needs an amount finite and at least 1");
+                }
+                if !(decay.is_finite() && (0.0..=1.0).contains(decay)) {
+                    return bad("needs a decay from 0 to 1");
+                }
+                if *tier > 2 {
+                    return bad("needs a tier of 0, 1 or 2");
+                }
+            }
+            Self::AddGood { to, good } => {
+                if !efficient(good) {
+                    return bad("needs each efficiency finite and above 0");
+                }
+                if *to == good.good {
+                    return bad("adds a good to its own desire");
+                }
+            }
+            Self::RemoveGood { .. } | Self::RemoveDesire { .. } | Self::LowerDesire { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+/// # One
+///
+/// 1, the serde default of an amount, decay or efficiency.
+fn one() -> f64 {
+    1.0
+}
+
+/// # Luxury
+///
+/// 2, the serde default tier of an added desire.
+fn luxury() -> usize {
+    2
 }
 
 /// Failed to load technologies from world data.
@@ -93,6 +295,8 @@ struct TechFile {
     processes: Vec<usize>,
     #[serde(default)]
     goods: Vec<usize>,
+    #[serde(default)]
+    desire_changes: Vec<DesireChange>,
 }
 
 impl Technology {
@@ -114,6 +318,7 @@ impl Technology {
             start: false,
             processes: Vec::new(),
             goods: Vec::new(),
+            desire_changes: Vec::new(),
         }
     }
 
@@ -191,6 +396,9 @@ impl TechFile {
         if let Some((what, _)) = repeated.iter().find(|(_, repeated)| *repeated) {
             return Err(TechLoadError::Invalid(format!("tech {id} repeats a {what}")));
         }
+        for change in &self.desire_changes {
+            change.check(id)?;
+        }
         Ok(Technology {
             id,
             name: self.name,
@@ -203,6 +411,7 @@ impl TechFile {
             start: self.start,
             processes: self.processes,
             goods: self.goods,
+            desire_changes: self.desire_changes,
         })
     }
 }

@@ -1,6 +1,6 @@
 # Technology
 
-The first technology version: tech data, categories, locks and unlocks, new goods and processes, and learning by experience. Desire changes, share increases, direct research, and secondary industries are not built.
+Technology: tech data, categories, locks and unlocks, new goods and processes, learning by experience, desire changes, and tool efficiency. Share increases, direct research, and secondary industries are not built.
 
 ## Where tech lives
 
@@ -29,7 +29,7 @@ A locked good is made only by locked processes, which the loader checks. A tool 
 - A run teaches a target: a tech the holder does not know, that shares a category with the process (exact string match), and that has no parents or at least one known parent. A firm counts its own tech and its market's.
 - The holder cannot pick. The targets draw a weight each, in tech id order, and the runs split by those weights. Each target keeps its share times `known parents / all parents` (1 with no parents).
 - At `cost` the holder unlocks the tech and its experience is cleared.
-- Pops' craft runs (`Process::is_craft`) are pooled per process and teach the market. Labor runs teach nothing; the firm that runs the labor's line learns.
+- Pops' craft runs (`Process::is_craft`) are pooled per process and teach the market, each run worth `tech.pop_experience_rate` (config, default 0.001) experience against a firm run's 1. Pops pool over the whole market, so the rate keeps them a slow background and firms unlock first. Labor runs teach nothing; the firm that runs the labor's line learns.
 - Each firm learns from its own lines' completed runs, and drops experience toward techs the market already knows.
 
 Order: the pops' pool first in process id order, then firms in ascending id order, each firm's processes in id order. All splits draw from one `StdRng` seeded from `Market::day_seed ^ TECH_SALT`, so a seed gives the same splits. The day's shared `Market::day_rng` is not used, because planning draws from it during the parallel production step.
@@ -40,16 +40,45 @@ Order: the pops' pool first in process id order, then firms in ascending id orde
 
 Every unlock, by a firm, by the market from pops, or by spread, is pushed onto `Market::tech_unlocks`.
 
+## Desire changes
+
+A tech's `desire_changes` (`DesireChange` in `src/game/tech.rs`) change what pops want. `PlayState::apply_tech_desires` runs after spread each day. A tech the market or any of its firms holds, start techs included, makes its changes once, and is recorded in `Market::desire_techs`. Techs that reach this the same day go in id order.
+
+`Factuals::apply_desire_changes` (`src/game/tech_desire.rs`) makes the changes to the demographic desires of every species, then every culture, each in id order. A good names a desire by being in its bucket.
+
+- `add_desire`: a new desire, luxury by default, for every culture, or every species when no culture is loaded. It goes last in its tier. A demographic that already holds a desire with any of its goods merges into that desire instead.
+- `add_good`: puts a good in every desire that holds `to`.
+- `remove_good`: takes a good out of every desire. A desire left with no good is removed.
+- `remove_desire`: removes every desire that holds `with`.
+- `lower_desire`: moves every luxury desire that holds `with` to common.
+
+Changes never stack. A good added to a desire that holds it keeps the larger efficiency, so 2 then 1 stays 2. A merged desire keeps the larger amount. A second removal finds nothing to remove.
+
+`Factuals::apply_desire_changes` returns `DesireEdits`: the demographic desires added, changed, and removed. `Pop::apply_desire_edits` brings each pop in line. Removed desires go. A changed desire takes its new goods and tier and keeps its satisfaction, moving to the end of a new tier. An added desire from the pop's species or culture is created at the end of its tier. Amounts are then rescaled by `Pop::apply_demographic_changes`, which the daily sync also runs. Changes are made to world-wide demographic desires, so with more than one market the first market to hold a tech changes desires everywhere.
+
+## Tool efficiency
+
+A bucket input may list `efficiency`, one value per member (`ProcessInput::efficiency`). The runs a member serves put out their non-fixed outputs times its efficiency: `Process::do_process_leg` scales a leg's outputs by the mean efficiency of the units each bucket slot draws. An omitted list is 1 for every member. `Factuals::pick_bucket_goods` ranks members by cost per unit of output: `unit_cost` (price, times wear for capital) over efficiency.
+
 ## Content
 
 | Tech | id | Categories | Cost | Parents | Unlocks |
 |---|---|---|---|---|---|
 | ironworking | 1 | metallurgy, smithing | start | none | iron (11), iron tools (12), blades (17) and their crafts |
-| steelmaking | 2 | metallurgy | 100000 | 1 | steel (101); make steel (101), make steel with charcoal (106), steelworks (111), charcoal steelworks (112) |
-| steel toolmaking | 3 | smithing, tools | 80000 | 2 | steel tools (102); make steel_tools (102), steel tool forge (113) |
-| fine steelwork | 4 | smithing | 60000 | 2 | cutlery (104), steel cookware (105); make cutlery (104), make steel_cookware (105), cutler (114) |
-| machining | 5 | tools, machinery | 150000 | 3, 4 | machine tools (103); make machine_tools (103), machine shop (115) |
+| steelmaking | 2 | metallurgy | 5000 | 1 | steel (101); make steel (101), make steel with charcoal (106), steelworks (111), charcoal steelworks (112) |
+| steel toolmaking | 3 | smithing, tools | 250 | 2 | steel tools (102); make steel_tools (102), steel tool forge (113) |
+| fine steelwork | 4 | smithing | 250 | 2 | cutlery (104), steel cookware (105); make cutlery (104), make steel_cookware (105), cutler (114) |
+| machining | 5 | tools, machinery | 500 | 3, 4 | machine tools (103); make machine_tools (103), machine shop (115) |
 
-Processes 101 to 106 are world crafts. Processes 111 to 115 are firm tester industrial processes that name their tech with `tech_source`. Steel tools (102) and machine tools (103) join every wood, iron, and bronze tool bucket. A bucket slot gives every member the same effect, so the better tier is in wear: steel tools wear 3% a day of use and machine tools 2%, against iron's 4%. The machine shop's tool slot takes only steel or machine tools.
+Processes 101 to 106 are world crafts. Processes 111 to 115 are firm tester industrial processes that name their tech with `tech_source`. Steel tools (102) and machine tools (103) join every wood, iron, and bronze tool bucket. Steel tools have efficiency 1.25 and machine tools 1.5, against 1 for wood, iron, and bronze. Steel tools also wear 3% a day of use and machine tools 2%, against iron's 4%. The machine shop's tool slot takes only steel or machine tools.
+
+Steelmaking costs far more than the later techs because the metallurgy firms that teach it run many times a day, and the smithing and tool firms that teach the later techs run few. The costs are set so firms unlock first.
+
+| Tech | Desire changes |
+|---|---|
+| steelmaking | adds steel to every desire that holds iron (11), the trinkets |
+| steel toolmaking | adds steel tools to every desire that holds iron tools (12), at efficiency 1.25 |
+| fine steelwork | adds a luxury desire for cutlery (104) and one for steel cookware (105) |
+| machining | lowers the cutlery desire to common |
 
 Every process in the world and firm tester data carries `categories`, except subsistence, time, land use, rent land, and labor.

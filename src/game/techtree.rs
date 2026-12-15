@@ -138,6 +138,8 @@ impl TechTree {
     /// slot may list a locked good: buyers skip it until it opens, see
     /// [`crate::game::factuals::Factuals::pick_bucket_goods`].
     ///
+    /// Each good a tech's desire change names must be loaded.
+    ///
     /// Safe to call again after more processes load. Returns the first
     /// error.
     pub fn link(
@@ -169,6 +171,14 @@ impl TechTree {
         for (&id, tech) in self.techs.iter_mut() {
             tech.children = children.remove(&id).unwrap_or_default();
             tech.tier = tiers[&id];
+        }
+        // Goods a desire change names are loaded.
+        for tech in self.techs.values() {
+            for change in &tech.desire_changes {
+                if let Some(good) = change.goods().into_iter().find(|good| !goods.contains_key(good)) {
+                    return Err(TechLoadError::Invalid(format!("tech {} desire change names good {good}, which is not loaded", tech.id)));
+                }
+            }
         }
         // Processes a tech lists take it as their source.
         for tech in self.techs.values() {
@@ -740,5 +750,54 @@ outputs = [{ good = 2, amount = 1.0 }]
         assert_eq!(tree.targets(&factuals.processes[&11], &[&none]), vec![(2, 1.0)]);
         assert_eq!(tree.get_tech(2).unwrap().processes, vec![101, 106]);
         assert_eq!(tree.get_tech(5).unwrap().parents, vec![3, 4]);
+    }
+
+    #[test]
+    fn load_desire_changes_and_reject_a_bad_one() {
+        use crate::game::tech::{DesireChange, DesireGood, DesireScale, DesireUse};
+        let changes = r#"
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 3, efficiency = 2.0 }]
+
+[[techs.desire_changes]]
+change = "add_good"
+to = 1
+good = { good = 2, type = "consume" }
+
+[[techs.desire_changes]]
+change = "remove_good"
+good = 1
+
+[[techs.desire_changes]]
+change = "lower_desire"
+with = 3
+"#;
+        let factuals = world(&format!("{CHAIN}{changes}"), "").expect("loads");
+        let loaded = &factuals.tech_tree.get_tech(3).unwrap().desire_changes;
+        let tools = DesireGood { good: 3, efficiency: 2.0, kind: DesireUse::Use };
+        assert_eq!(
+            loaded,
+            &vec![
+                DesireChange::AddDesire { goods: vec![tools], amount: 1.0, tier: 2, scalar: DesireScale::Household, decay: 1.0 },
+                DesireChange::AddGood { to: 1, good: DesireGood { good: 2, efficiency: 1.0, kind: DesireUse::Consume } },
+                DesireChange::RemoveGood { good: 1 },
+                DesireChange::LowerDesire { with: 3 },
+            ]
+        );
+        assert!(factuals.tech_tree.get_tech(2).unwrap().desire_changes.is_empty());
+        // A good that is not loaded, and numbers out of range.
+        invalid(world(&format!("{CHAIN}{}", changes.replace("with = 3", "with = 9")), ""), "good 9");
+        for (from, to, says) in [
+            ("efficiency = 2.0", "efficiency = 0.0", "efficiency"),
+            ("efficiency = 2.0 }]", "efficiency = 2.0 }]\ntier = 3", "tier"),
+            ("efficiency = 2.0 }]", "efficiency = 2.0 }]\namount = 0.5", "amount"),
+            ("efficiency = 2.0 }]", "efficiency = 2.0 }, { good = 3 }]", "repeated"),
+            ("to = 1\ngood = { good = 2", "to = 2\ngood = { good = 2", "own desire"),
+        ] {
+            invalid(world(&format!("{CHAIN}{}", changes.replace(from, to)), ""), says);
+        }
+        // An unknown change does not parse.
+        assert!(world(&format!("{CHAIN}{}", changes.replace("lower_desire", "raise_desire")), "").is_err());
     }
 }

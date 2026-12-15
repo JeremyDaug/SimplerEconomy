@@ -31,5 +31,6 @@ pub mod species;
 pub mod nation;
 pub mod par;
 pub mod tech;
+pub mod tech_desire;
 pub mod techtree;
 pub mod util;

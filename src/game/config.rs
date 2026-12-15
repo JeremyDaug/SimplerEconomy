@@ -2155,6 +2155,9 @@ impl ProcessConfig {
 /// Days a tech one firm knows takes to spread to its market.
 pub const TECH_SPREAD_DAYS: f64 = 1000.0;
 
+/// Experience one pop craft run gives its market, against 1 for a firm run.
+pub const POP_EXPERIENCE_RATE: f64 = 0.001;
+
 /// Technology tunables, see [`crate::game::techtree::TechTree`].
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
@@ -2164,25 +2167,36 @@ pub struct TechConfig {
     /// [`crate::game::techtree::TechTree::spread_day`]. Must be finite and
     /// `> 0`.
     pub spread_days: f64,
+    /// Experience one completed pop craft run gives the market's tech,
+    /// where a firm's run gives its firm 1. Pops' runs pool over the whole
+    /// market, so this keeps them a slow background to firm learning, see
+    /// [`crate::playstate::PlayState::learn_by_experience`]. Must be finite
+    /// and `>= 0`. 0 stops pops teaching.
+    pub pop_experience_rate: f64,
 }
 
 impl Default for TechConfig {
     /// # Default
     ///
-    /// [`TECH_SPREAD_DAYS`] is 1000.
+    /// [`TECH_SPREAD_DAYS`] is 1000, and [`POP_EXPERIENCE_RATE`] is 0.001.
     fn default() -> Self {
-        Self { spread_days: TECH_SPREAD_DAYS }
+        Self { spread_days: TECH_SPREAD_DAYS, pop_experience_rate: POP_EXPERIENCE_RATE }
     }
 }
 
 impl TechConfig {
     /// # Validate
     ///
-    /// Appends a problem when `spread_days` is not finite or not above 0.
+    /// Appends a problem when `spread_days` is not finite or not above 0,
+    /// or `pop_experience_rate` is not finite or under 0.
     fn validate(&self, problems: &mut Vec<String>) {
         let days = self.spread_days;
         if !(days.is_finite() && days > 0.0) {
             problems.push(format!("tech.spread_days must be finite and > 0, got {days}"));
+        }
+        let rate = self.pop_experience_rate;
+        if !(rate.is_finite() && rate >= 0.0) {
+            problems.push(format!("tech.pop_experience_rate must be finite and >= 0, got {rate}"));
         }
     }
 }
@@ -3112,6 +3126,20 @@ mod config_should {
         assert_eq!(cfg.firm.security_weight, 4.0);
         assert_eq!(cfg.firm.line_chase_share, 0.5);
         assert_eq!(cfg.firm.line_ramp_days, 30);
+    }
+
+    #[test]
+    fn default_pop_experience_to_a_small_share_and_reject_a_bad_one() {
+        assert_eq!(GameConfig::default().tech.pop_experience_rate, 0.001);
+        for rate in [-0.1, f64::NAN, f64::INFINITY] {
+            let mut cfg = GameConfig::default();
+            cfg.tech.pop_experience_rate = rate;
+            let msg = message(cfg);
+            assert!(msg.contains("tech.pop_experience_rate"), "{msg}");
+        }
+        let mut cfg = GameConfig::default();
+        cfg.tech.pop_experience_rate = 0.0;
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]

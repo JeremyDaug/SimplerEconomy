@@ -220,3 +220,6 @@ enabled = true
 # Days a tech one firm knows takes to spread to the market. Each firm that
 # knows it adds 1 / spread_days of progress a day. See data/world/techs.toml.
 # spread_days = 1000.0
+# Experience one pop craft run gives the market, where a firm run gives its
+# firm 1. Pops pool over the whole market, so they stay a slow background.
+# pop_experience_rate = 0.001

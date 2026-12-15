@@ -548,6 +548,10 @@ impl Process {
     /// the inputs (minus prior legs), a target it will stop at, and the bonuses
     /// gained from factuals (we don't recalculate them for each step)
     ///
+    /// Each bucket slot draws its units in draw order, and the leg's
+    /// non-fixed outputs are scaled by the mean
+    /// [`ProcessInput::member_efficiency`] of the units drawn, per slot.
+    ///
     /// This is public for testing purposes, but should not actually be called.
     pub fn do_process_leg(
         &self,
@@ -626,6 +630,8 @@ impl Process {
             missing_goods: Vec::new(),
         };
 
+        // Output efficiency of the bucket members that serve these runs.
+        let mut member_output = 1.0;
         // record all input effects.
         for input in self.inputs.iter() {
             // get how much we are moving.
@@ -642,6 +648,8 @@ impl Process {
             // A bucket slot takes its members in draw order, see
             // [`ProcessInput::draw_order`]. A one-good slot takes its good.
             let mut left = change;
+            // Units drawn, and those units times their member's efficiency.
+            let (mut drawn, mut weighted) = (0.0, 0.0);
             for good in input.draw_order() {
                 if left <= 0.0 {
                     break;
@@ -651,6 +659,8 @@ impl Process {
                     continue;
                 }
                 left -= take;
+                drawn += take;
+                weighted += take * input.member_efficiency(good);
                 // then record the change to where it belongs
                 match input.input_type {
                     InputType::Factor => {} // skip factors
@@ -682,6 +692,10 @@ impl Process {
                     }
                 }
             }
+            // A bucket slot scales output by its members' mean efficiency.
+            if input.is_bucket() && drawn > 0.0 {
+                member_output *= weighted / drawn;
+            }
             // lastly, add any extra effects from the input to the process result.
             if let Some(effects) = input.optional_effects() {
                 for effect in effects {
@@ -704,7 +718,7 @@ impl Process {
         }
 
         // now do outputs
-        let final_output_mod = output_bonus * throughput_bonus;
+        let final_output_mod = output_bonus * throughput_bonus * member_output;
         for output in &self.outputs {
             let change = if output.fixed {
                 output.amount * shortest
@@ -933,6 +947,11 @@ pub struct ProcessInput {
     /// [`crate::game::factuals::Factuals::pick_bucket_goods`] sets it, and
     /// buyers turn it into whole units with [`split_units`].
     pub split: Vec<(usize, f64)>,
+    /// Output efficiency of each [`Self::bucket`] member, in bucket order.
+    /// A run served by a member puts out its non-fixed outputs times that
+    /// member's efficiency, see [`Process::do_process_leg`]. Empty is 1 for
+    /// every member, see [`Self::member_efficiency`].
+    pub efficiency: Vec<f64>,
     /// The Amount needed per iteration.
     pub amount: f64,
     /// Whether the input is effected by Throughput or input bonuses.
@@ -968,6 +987,7 @@ impl ProcessInput {
             input_type,
             bucket: Vec::new(),
             split: Vec::new(),
+            efficiency: Vec::new(),
             optional_and_effects: if optional { Some(Vec::new()) } else { None },
         }
     }
@@ -991,6 +1011,34 @@ impl ProcessInput {
         self.good = members[0];
         self.bucket = if members.len() > 1 { members } else { Vec::new() };
         self
+    }
+
+    /// # With Efficiency
+    ///
+    /// Sets the output efficiency of each bucket member, in bucket order,
+    /// see [`Self::efficiency`]. Returns the slot.
+    ///
+    /// ## Asserts
+    ///
+    /// The slot is a bucket, `efficiency` has one entry per member, and
+    /// each is finite and above 0.
+    pub fn with_efficiency(mut self, efficiency: Vec<f64>) -> Self {
+        debug_assert!(self.is_bucket() && efficiency.len() == self.bucket.len(), "one efficiency per bucket member");
+        debug_assert!(efficiency.iter().all(|value| value.is_finite() && *value > 0.0));
+        self.efficiency = efficiency;
+        self
+    }
+
+    /// # Member Efficiency
+    ///
+    /// The output efficiency of member `good`, see [`Self::efficiency`]: 1
+    /// when the slot lists none or `good` is not a member. Returns it.
+    pub fn member_efficiency(&self, good: usize) -> f64 {
+        self.bucket
+            .iter()
+            .position(|&member| member == good)
+            .and_then(|at| self.efficiency.get(at).copied())
+            .unwrap_or(1.0)
     }
 
     /// # Is Bucket
@@ -1302,6 +1350,10 @@ struct ProcessInputFile {
     good: Option<usize>,
     #[serde(default)]
     bucket: Vec<usize>,
+    /// Output efficiency of each bucket member, see
+    /// [`ProcessInput::efficiency`]. An omitted list is 1 for every member.
+    #[serde(default)]
+    efficiency: Vec<f64>,
     amount: f64,
     #[serde(default)]
     fixed: bool,
@@ -1515,6 +1567,15 @@ impl ProcessInputFile {
             optional,
         )
         .with_bucket(members);
+        if !self.efficiency.is_empty() {
+            let fits = input.is_bucket() && self.efficiency.len() == input.bucket.len();
+            if !fits || self.efficiency.iter().any(|value| !(value.is_finite() && *value > 0.0)) {
+                return Err(ProcessLoadError::Invalid(format!(
+                    "process {process} input efficiency needs one finite value above 0 per bucket member"
+                )));
+            }
+            input = input.with_efficiency(self.efficiency);
+        }
         for effect in self.optional_effects {
             input = input.with_optional(effect.into());
         }
@@ -3121,6 +3182,83 @@ mod bucket_should {
             market.goods.insert(good, row);
         }
         market
+    }
+
+    #[test]
+    fn scale_output_by_the_efficiency_of_the_members_that_serve_the_runs() {
+        // Bronze puts out 2 a run, wood and iron 1.
+        let factuals = world();
+        let mut process = tooled();
+        process.inputs[1] = tools(false).with_efficiency(vec![1.0, 1.0, 2.0]);
+        // Two wood and two bronze tools: four runs, half of them at 2.
+        let inputs = HashMap::from([(TIME, 10.0), (WOOD, 2.0), (BRONZE, 2.0)]);
+        let result = process.do_process(&inputs, Some(4.0), &factuals);
+        near(result.iterations, 4.0);
+        near(result.changes[&MADE], 6.0);
+        // Bronze alone doubles every run.
+        let result = process.do_process(&HashMap::from([(TIME, 10.0), (BRONZE, 3.0)]), None, &factuals);
+        near(result.iterations, 3.0);
+        near(result.changes[&MADE], 6.0);
+        // With no efficiency given every member puts out 1, as before.
+        let result = tooled().do_process(&inputs, Some(4.0), &factuals);
+        near(result.changes[&MADE], 4.0);
+        assert_eq!(tooled().inputs[1].member_efficiency(BRONZE), 1.0);
+    }
+
+    #[test]
+    fn scale_an_optional_tool_s_bonus_output_by_its_efficiency() {
+        // The optional tool adds half again; bronze at 2 doubles that run.
+        let factuals = world();
+        let process = Process::new(1, "helped", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(tools(true).with_efficiency(vec![1.0, 1.0, 2.0]).with_optional(super::InputEffect::Output(0.5)))
+            .with_output(ProcessOutput::new(MADE, 1.0, false));
+        let result = process.do_process(&HashMap::from([(TIME, 1.0), (BRONZE, 1.0)]), None, &factuals);
+        near(result.changes[&MADE], 3.0);
+        let result = process.do_process(&HashMap::from([(TIME, 1.0), (WOOD, 1.0)]), None, &factuals);
+        near(result.changes[&MADE], 1.5);
+    }
+
+    #[test]
+    fn pick_the_member_with_the_lowest_cost_per_unit_of_output() {
+        // Per run: wood 0.10, iron 0.04, bronze 0.06. Bronze puts out 2 a
+        // run, so it costs 0.03 per unit of output and beats iron.
+        let mut factuals = world();
+        let mut process = tooled();
+        process.inputs[1] = tools(false).with_efficiency(vec![1.0, 1.0, 2.0]);
+        factuals.processes.insert(1, process);
+        let mut market = tool_market();
+        factuals.pick_bucket_goods(&market, 1);
+        assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+        // At 1.8 bronze costs 0.045 per unit of output, and iron wins.
+        market.set_amv(BRONZE, 1.8);
+        factuals.pick_bucket_goods(&market, 2);
+        assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
+    }
+
+    #[test]
+    fn load_member_efficiency_and_reject_a_list_that_does_not_fit() {
+        let goods = world().goods;
+        let load = |slot: &str| {
+            Process::load_from_toml(
+                &format!("[[processes]]\nid = 1\nname = \"tooled\"\ninputs = [{{ good = 0, amount = 1.0 }}, {slot}]\noutputs = [{{ good = 4, amount = 1.0 }}]\n"),
+                &goods,
+            )
+        };
+        let loaded = load("{ bucket = [1, 2, 3], efficiency = [1.0, 1.25, 1.5], amount = 1.0, type = \"capital\" }").expect("efficiency");
+        let slot = &loaded[&1].inputs[1];
+        assert_eq!(slot.efficiency, vec![1.0, 1.25, 1.5]);
+        assert_eq!(slot.member_efficiency(IRON), 1.25);
+        assert_eq!(slot.member_efficiency(MADE), 1.0);
+        let plain = load("{ bucket = [1, 2, 3], amount = 1.0, type = \"capital\" }").expect("plain");
+        assert!(plain[&1].inputs[1].efficiency.is_empty());
+        for slot in [
+            "{ bucket = [1, 2, 3], efficiency = [1.0, 2.0], amount = 1.0, type = \"capital\" }",
+            "{ bucket = [1, 2, 3], efficiency = [1.0, 0.0, 1.0], amount = 1.0, type = \"capital\" }",
+            "{ good = 1, efficiency = [2.0], amount = 1.0, type = \"capital\" }",
+        ] {
+            assert!(matches!(load(slot), Err(ProcessLoadError::Invalid(_))), "{slot}");
+        }
     }
 
     #[test]

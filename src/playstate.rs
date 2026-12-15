@@ -13,7 +13,7 @@ use crate::game::job::{Job, JobLine};
 use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnerReinvestment, OwnershipSubject};
 use crate::game::pop::{firm_purse, line_value, purchase_cost, Pop};
 use crate::game::process::{InputType, Process, ProcessTag};
-use crate::game::techtree::TechUnlock;
+use crate::game::techtree::{TechState, TechUnlock};
 
 /// Salt on [`Market::day_seed`] for the rng that splits a day's tech
 /// experience, see [`PlayState::learn_by_experience`].
@@ -91,6 +91,7 @@ impl PlayState {
         self.production();
         self.learn_by_experience();
         self.spread_tech();
+        self.apply_tech_desires();
         self.consumption();
         self.sentiments();
         self.migrate();
@@ -475,7 +476,7 @@ impl PlayState {
     ///
     /// Pops hold no tech, so the runs listed pops finished on their craft
     /// lines, see [`Process::is_craft`], are pooled per process and teach
-    /// the market. Then each live listed firm learns from its own lines'
+    /// the market, each run worth `tech.pop_experience_rate` experience. Then each live listed firm learns from its own lines'
     /// runs, on top of the market's tech, and drops its experience toward
     /// techs the market already knows. The pops' pool goes first, in
     /// process id order, then firms in ascending id order, each firm's
@@ -502,9 +503,10 @@ impl PlayState {
                 }
             }
         }
+        let pop_rate = self.factuals.config.tech.pop_experience_rate;
         for (id, runs) in pop_runs {
             let Some(process) = self.factuals.get_process(id) else { continue };
-            for tech in tree.learn(&mut self.market.tech, None, process, runs, &mut rng) {
+            for tech in tree.learn(&mut self.market.tech, None, process, runs * pop_rate, &mut rng) {
                 self.market.tech_unlocks.push(TechUnlock { turn, tech, firm: None, by_spread: false });
             }
         }
@@ -560,6 +562,48 @@ impl PlayState {
         let turn = self.turn;
         for tech in reached {
             self.market.tech_unlocks.push(TechUnlock { turn, tech, firm: None, by_spread: true });
+        }
+    }
+
+    /// # Apply Tech Desires
+    ///
+    /// Makes the desire changes of each tech the market or one of its
+    /// firms holds, start techs included, once per tech, see
+    /// [`Factuals::apply_desire_changes`]. Techs go in id order, so on a
+    /// day two unlock, the lower id makes its changes first. The tech is
+    /// recorded in [`crate::game::market::Market::desire_techs`] and every
+    /// pop takes the edits, see
+    /// [`crate::game::pop::Pop::apply_desire_edits`].
+    pub(crate) fn apply_tech_desires(&mut self) {
+        let tree = &self.factuals.tech_tree;
+        if tree.is_empty() {
+            return;
+        }
+        // Techs held and not yet applied, in id order.
+        let firms: Vec<&TechState> = self
+            .market
+            .firms
+            .iter()
+            .filter_map(|id| self.actors.firms.get(id))
+            .map(|firm| &firm.tech)
+            .collect();
+        let fire: Vec<usize> = tree
+            .techs
+            .values()
+            .filter(|tech| !self.market.desire_techs.contains(&tech.id))
+            .filter(|tech| tech.start || self.market.tech.knows(tech.id) || firms.iter().any(|held| held.knows(tech.id)))
+            .map(|tech| tech.id)
+            .collect();
+        for tech in fire {
+            self.market.desire_techs.insert(tech);
+            let edits = self.factuals.apply_desire_changes(tech);
+            if edits.is_empty() {
+                continue;
+            }
+            let factuals = &self.factuals;
+            for pop in self.actors.pops.values_mut() {
+                pop.apply_desire_edits(factuals, &edits);
+            }
         }
     }
 
@@ -4828,6 +4872,64 @@ mod add_lines_should {
     }
 
     #[test]
+    fn make_a_tech_s_desire_changes_once_when_anyone_in_the_market_holds_it() {
+        use crate::game::desire::{DemoDesire, DesireTarget, DesireTargetType};
+        use crate::game::household::Household;
+        use crate::game::scalingfactor::ScalingFactor;
+        use crate::game::species::Species;
+        use crate::game::demographic_source::DemographicSource;
+        use crate::game::tech::{DesireChange, DesireGood, DesireScale, DesireUse, Technology};
+        use std::collections::BTreeMap;
+        const BREAD: usize = 77;
+        let mut state = bakery_market();
+        // Species 9 wants beer; its pop is 10 households.
+        let beer = DemoDesire::new(1)
+            .with_tier(2)
+            .with_good(DesireTarget::new(BEER, DesireTargetType::Consume, 1.0))
+            .with_amount(1.0);
+        state.factuals.cultures.clear();
+        state.factuals.species.insert(9, Species::new(9, "brewers").with_desire(beer));
+        let pop = state.actors.pops.get_mut(&1).unwrap();
+        pop.demographics.species = 9;
+        pop.demographics.household = Household::with_count(10.0);
+        let grain = |efficiency| DesireGood { good: GRAIN, efficiency, kind: DesireUse::Consume };
+        let bread = DesireChange::AddDesire { goods: vec![DesireGood { good: BREAD, efficiency: 1.0, kind: DesireUse::Consume }], amount: 1.0, tier: 2, scalar: DesireScale::Household, decay: 1.0 };
+        // Start tech 1 adds grain to beer at 2; tech 2, which only the
+        // bakery will know, adds grain at 1 and a bread desire; tech 3 no
+        // one knows.
+        let mut techs = BTreeMap::new();
+        for (id, start, changes) in [
+            (1, true, vec![DesireChange::AddGood { to: BEER, good: grain(2.0) }]),
+            (2, false, vec![DesireChange::AddGood { to: BEER, good: grain(1.0) }, bread]),
+            (3, false, vec![DesireChange::RemoveDesire { with: BEER }]),
+        ] {
+            let mut tech = Technology::new(id, format!("tech {id}"), 10.0, &["any"]);
+            tech.start = start;
+            tech.desire_changes = changes;
+            techs.insert(id, tech);
+        }
+        state.factuals.tech_tree.insert_techs(techs).unwrap();
+        let held = |state: &PlayState| -> Vec<Vec<(usize, f64)>> {
+            state.actors.pops[&1].desires[2].iter().map(|d| d.target.iter().map(|t| (t.good, t.efficiency)).collect()).collect()
+        };
+        state.apply_tech_desires();
+        assert_eq!(state.market.desire_techs.iter().copied().collect::<Vec<_>>(), vec![1]);
+        // The pop desire was never made here, so only the species' copy
+        // changes; give the pop its copy and sync.
+        let demo = state.factuals.species[&9].find_desire(1).unwrap().clone();
+        let made = demo.create_desire(&state.actors.pops[&1], DemographicSource::Species(9));
+        state.actors.pops.get_mut(&1).unwrap().desires[2].push(made);
+        assert_eq!(held(&state), vec![vec![(BEER, 1.0), (GRAIN, 2.0)]]);
+        // The bakery learns tech 2: grain stays at 2 and bread is added once.
+        state.actors.firms.get_mut(&1).unwrap().tech.unlocked.insert(2);
+        state.apply_tech_desires();
+        state.apply_tech_desires();
+        assert_eq!(state.market.desire_techs.iter().copied().collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(held(&state), vec![vec![(BEER, 1.0), (GRAIN, 2.0)], vec![(BREAD, 1.0)]]);
+        assert_eq!(state.actors.pops[&1].desires[2][1].amount, 10.0);
+    }
+
+    #[test]
     fn not_offer_a_line_neither_the_firm_nor_its_market_has_unlocked() {
         // The brewery is locked behind tech 7, so only the mill is offered
         // until the firm, or its market, knows tech 7.
@@ -4869,9 +4971,12 @@ mod add_lines_should {
         craft.completed = 3.0;
         state.actors.pops.get_mut(&1).unwrap().job = Job::new([craft, JobLine::new(0, None, Vec::new())]);
         state.actors.firms.get_mut(&1).unwrap().production_line[0].completed = 4.0;
-        // The pop's runs teach the market; the bakery's teach the bakery.
+        // The pop's runs teach the market at the pop rate; the bakery's
+        // teach the bakery 1 a run.
+        let rate = state.factuals.config.tech.pop_experience_rate;
+        assert!(rate < 1.0);
         state.learn_by_experience();
-        assert!((state.market.tech.experience_toward(7) - 3.0).abs() < 1e-9);
+        assert!((state.market.tech.experience_toward(7) - 3.0 * rate).abs() < 1e-9);
         let firm = &state.actors.firms[&1];
         assert!((firm.tech.experience_toward(8) - 4.0).abs() < 1e-9);
         assert_eq!(state.market.tech.experience_toward(8), 0.0);

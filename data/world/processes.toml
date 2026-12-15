@@ -35,9 +35,13 @@
 # input type: destroyed | consumed | capital | factor  (default destroyed)
 # optional = true to skip if the good is missing.
 # An input names one good, or a bucket of goods that all serve the slot:
-#   { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" }
-# A run takes any mix of the members held. Buyers seek the member with the
-# lowest cost a run, price times wear for capital. A few buyers a day try
+#   { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" }
+# A run takes any mix of the members held. efficiency, one value per member
+# and 1.0 for each when left out, scales the run's non-fixed outputs by the
+# members that serve it: steel tools (1.25) and machine tools (1.5) put out
+# more than wood, iron and bronze tools (1.0). Buyers seek the member with the
+# lowest cost per unit of output, price times wear for capital over its
+# efficiency. A few buyers a day try
 # members cheaper than that one, up to a little past what the market
 # offers of them, see bucket_probe_share in the [process] config. The [process] config
 # says which input types may be buckets: capital and factor by default.
@@ -56,7 +60,7 @@ inputs = [
     { good = 0, amount = 5.0 },
     { good = 1, amount = 1.0 },
     { good = 2, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 29, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 29, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -70,7 +74,7 @@ name = "make water"
 categories = ["watering"]
 inputs = [
     { good = 0, amount = 2.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 30, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 30, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -87,7 +91,7 @@ inputs = [
     { good = 1, amount = 1.0 },
     { good = 2, amount = 1.0 },
     { good = 7, amount = 0.2 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 31, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 31, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -101,7 +105,7 @@ name = "make gold"
 categories = ["mining", "goldsmithing"]
 inputs = [
     { good = 0, amount = 5.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 32, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 32, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -130,7 +134,7 @@ categories = ["goldsmithing"]
 inputs = [
     { good = 0, amount = 5.0 },
     { good = 4, amount = 1.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 32, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 32, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -144,7 +148,7 @@ name = "make wood"
 categories = ["woodworking", "forestry"]
 inputs = [
     { good = 0, amount = 5.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 33, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -159,7 +163,7 @@ categories = ["woodworking", "building"]
 inputs = [
     { good = 0, amount = 5.0 },
     { good = 7, amount = 3.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 33, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -174,7 +178,7 @@ categories = ["woodworking", "tools"]
 inputs = [
     { good = 0, amount = 8.0 },
     { good = 7, amount = 1.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 33, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -397,7 +401,7 @@ inputs = [
     { good = 0, amount = 3.0 },
     { good = 1, amount = 1.0 },
     { good = 2, amount = 1.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 38, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 38, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -474,7 +478,7 @@ name = "subsist grain"
 tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.25 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 1, amount = 5.0 }]
 
@@ -485,7 +489,7 @@ tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.15 },
     { good = 69, amount = 0.2 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 1, amount = 5.0 }]
 
@@ -565,7 +569,7 @@ name = "subsist heating with tools"
 tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.10 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 7, amount = 2.5 },
@@ -580,7 +584,7 @@ name = "subsist huts"
 tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.25 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 44, amount = 0.15 }]
 
@@ -591,7 +595,7 @@ tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.15 },
     { good = 69, amount = 0.2 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 44, amount = 0.15 }]
 
@@ -603,7 +607,7 @@ name = "subsist cotton"
 tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.25 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 39, amount = 4.0 }]
 
@@ -614,7 +618,7 @@ tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.15 },
     { good = 69, amount = 0.2 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
 outputs = [{ good = 39, amount = 4.0 }]
 
@@ -624,7 +628,7 @@ name = "make cotton"
 categories = ["clothworking", "farming"]
 inputs = [
     { good = 0, amount = 3.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -639,7 +643,7 @@ categories = ["clothworking"]
 inputs = [
     { good = 0, amount = 1.0 },
     { good = 39, amount = 2.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -654,7 +658,7 @@ categories = ["clothworking"]
 inputs = [
     { good = 0, amount = 1.0 },
     { good = 40, amount = 2.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -669,7 +673,7 @@ categories = ["clothworking"]
 inputs = [
     { good = 0, amount = 2.0 },
     { good = 41, amount = 2.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -684,7 +688,7 @@ categories = ["woodworking", "building"]
 inputs = [
     { good = 0, amount = 3.0 },
     { good = 7, amount = 1.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 33, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 33, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -700,7 +704,7 @@ categories = ["goldsmithing", "minting"]
 inputs = [
     { good = 0, amount = 8.0 },
     { good = 4, amount = 1.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 32, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 32, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
@@ -813,7 +817,7 @@ categories = ["smithing"]
 inputs = [
     { good = 0, amount = 6.0 },
     { good = 101, amount = 1.0 },
-    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 34, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 34, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [

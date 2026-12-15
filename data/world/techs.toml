@@ -18,11 +18,34 @@
 # share times (parents known / all parents). Firms learn from their own
 # lines. Pops' craft lines teach the market. At cost the holder unlocks it.
 #
+# Pops' runs count tech.pop_experience_rate (config, 0.001) each against a
+# firm's 1, so pooled pop learning stays a slow background and firms lead.
+#
 # Spread: each firm that knows a tech its market does not adds
 # 1 / tech.spread_days (config, 1000) of progress a day. At 1 the market
 # has it and everyone can use it.
 #
 # id 0 is none. cost is the experience needed.
+#
+# Desire changes: once the market or any firm in it unlocks a tech, its
+# desire_changes are made to every species' and culture's desires, and
+# every pop's, in list order. Techs unlocked the same day go in id order.
+# A good names a desire by being in its bucket. Each change is a table
+# with a change key:
+#   add_desire    goods = [{ good, efficiency = 1.0, type = "use" }],
+#                 amount = 1.0, tier = 2, scalar = "household", decay = 1.0
+#                 A new desire for every culture (every species when no
+#                 culture is loaded), luxury by default. One that already
+#                 holds any of the goods merges into it instead.
+#   add_good      to = good, good = { good, efficiency, type }
+#                 Puts the good in every desire holding to.
+#   remove_good   good = id. Takes it out of every desire. A desire with
+#                 no good left goes too.
+#   remove_desire with = id. Removes every desire holding it.
+#   lower_desire  with = id. Moves every luxury desire holding it to common.
+# Changes never stack: a good added twice keeps the larger efficiency
+# (2 then 1 stays 2), a merged desire keeps the larger amount, and a
+# second removal of the same good or desire finds nothing to remove.
 
 [[techs]]
 id = 1
@@ -38,37 +61,63 @@ id = 2
 name = "steelmaking"
 description = "Carburizing iron with coal or charcoal into steel."
 categories = ["metallurgy"]
-cost = 100000.0
+cost = 5000.0
 parents = [1]
 goods = [101]
 processes = [101, 106]
+
+# Steel joins the trinkets, the desire that holds iron, so it has buyers.
+[[techs.desire_changes]]
+change = "add_good"
+to = 11
+good = { good = 101 }
 
 [[techs]]
 id = 3
 name = "steel toolmaking"
 description = "Forging hard-wearing steel tools."
 categories = ["smithing", "tools"]
-cost = 80000.0
+cost = 250.0
 parents = [2]
 goods = [102]
 processes = [102]
+
+# Steel tools serve the household tools desire, a little better than iron.
+[[techs.desire_changes]]
+change = "add_good"
+to = 12
+good = { good = 102, efficiency = 1.25 }
 
 [[techs]]
 id = 4
 name = "fine steelwork"
 description = "Thin steel goods for the household: cutlery and cookware."
 categories = ["smithing"]
-cost = 60000.0
+cost = 250.0
 parents = [2]
 goods = [104, 105]
 processes = [104, 105]
+
+# Cutlery and steel cookware, new luxuries.
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 104 }]
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 105 }]
 
 [[techs]]
 id = 5
 name = "machining"
 description = "Shaping steel with steel tools into machine tools, a better tool tier for any process with a tool slot. Wood and bronze have no machine tier."
 categories = ["tools", "machinery"]
-cost = 150000.0
+cost = 500.0
 parents = [3, 4]
 goods = [103]
 processes = [103]
+
+# Machined steel makes cutlery an everyday good.
+[[techs.desire_changes]]
+change = "lower_desire"
+with = 104

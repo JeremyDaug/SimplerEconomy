@@ -185,6 +185,9 @@ pub struct Market {
     pub tech_spread: std::collections::BTreeMap<usize, f64>,
     /// Techs unlocked here, by the market or a firm, oldest first.
     pub tech_unlocks: Vec<crate::game::techtree::TechUnlock>,
+    /// Techs whose desire changes this market has made, see
+    /// [`crate::playstate::PlayState::apply_tech_desires`].
+    pub desire_techs: std::collections::BTreeSet<usize>,
     /// Coin owners paid into their own firms for new lines, oldest first.
     pub reinvestments: Vec<OwnerReinvestment>,
     /// Labor splits here, oldest first.
@@ -387,6 +390,7 @@ impl Market {
             tech: crate::game::techtree::TechState::default(),
             tech_spread: std::collections::BTreeMap::new(),
             tech_unlocks: Vec::new(),
+            desire_techs: std::collections::BTreeSet::new(),
             reinvestments: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),
