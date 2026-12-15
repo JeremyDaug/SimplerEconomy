@@ -4016,6 +4016,9 @@ mod closed_market_should {
         // narrow band well above the floor, never moves more than one
         // step a day, give or take a tick, and trades on most days.
         let mut state = settle_market(6);
+        // The world runs the deal layer. With it off, the independent pricing
+        // path has no book, so a short good's price cannot rise.
+        state.factuals.config.deal.enabled = true;
         let mut prices = Vec::new();
         let mut trade_days = 0;
         for day in 1..=1000 {
@@ -4627,9 +4630,12 @@ mod labor_market_should {
         let mut state = labor_market(1);
         let (_, hired, _) = run(&mut state, 60);
         // The worker makes more labor than the bakery buys, but a good gone
-        // by night is never scaled back, so it keeps no offer record.
+        // by night is offered whole. Its record is kept for the visualizer,
+        // and its scale is not applied.
         assert!(hired > 0.0);
-        assert!(!state.actors.pop(4).offer_records.contains_key(&LABOR));
+        let record = &state.actors.pop(4).offer_records[&LABOR];
+        assert!(record.scale < 1.0, "{record:?}");
+        assert!(record.last_offered > 0.0, "{record:?}");
     }
 }
 
