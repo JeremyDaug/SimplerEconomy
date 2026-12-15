@@ -645,11 +645,12 @@ impl Pop {
         // Basic desires first, then production inputs, then the rest.
         // A crafter can keep yesterday's stock (including subsistence)
         // for its line after the household has eaten.
-        self.fill_tier(factuals, DesireFill::Reserve, 0, 1.0, market);
+        let basic_met = self.fill_tier(factuals, DesireFill::Reserve, 0, 1.0, market);
         self.reserve_production(factuals);
-        self.fill_tier(factuals, DesireFill::Reserve, 1, 1.0, market);
+        let common_met = self.fill_tier(factuals, DesireFill::Reserve, 1, 1.0, market);
+        // Luxury is reserved only once basic and common are covered.
         let mut level = 1.0;
-        while self.tier_len(2) > 0 {
+        while basic_met && common_met && self.tier_len(2) > 0 {
             if !self.fill_tier(factuals, DesireFill::Reserve, 2, level, market) {
                 break;
             }
@@ -7025,19 +7026,23 @@ fn satisfaction_buy(needed: f64, held: f64, step: f64) -> f64 {
 /// Truncates `amount` down to a multiple of `step`.
 ///
 /// A non-positive amount is 0. The multiple is
-/// `(amount / step + 1e-9).floor() * step`. When that multiple sits above
-/// `amount`, the previous step is used. The result is not above `amount`.
+/// `(amount / step + 1e-9).floor() * step`. When that multiple sits more
+/// than a hair above `amount`, the previous step is used. A multiple a
+/// hair above `amount` from float rounding is kept as `amount`. The result
+/// is not above `amount`.
 pub(crate) fn grid_down(amount: f64, step: f64) -> f64 {
     if amount <= 0.0 || step <= 0.0 {
         return 0.0;
     }
     let n = (amount / step + 1e-9).floor();
     let out = n * step;
-    // n * step can sit above amount. That step is not on hand.
-    if out > amount {
+    // n * step can sit a hair above amount from float rounding. That is
+    // still this step. A larger gap means the step is not on hand.
+    if out > amount + 1e-9 * step {
         ((n - 1.0).max(0.0) * step).min(amount).max(0.0)
     } else {
-        out.max(0.0)
+        // The step can sit a hair above amount. Never return more than amount.
+        out.min(amount).max(0.0)
     }
 }
 
@@ -8875,19 +8880,24 @@ mod split_goods_sale_reserve_should {
     }
 
     #[test]
-    fn an_unfinished_basic_tier_stops_before_savings_and_common() {
+    fn an_unfinished_basic_tier_still_reserves_common_but_not_luxury() {
         let mut pop = Pop::new(1);
         stock(&mut pop, 1, 4.0);
         stock(&mut pop, 4, 10.0);
         stock(&mut pop, 9, 5.0);
         pop.desires[0].push(desire(10.0, vec![target(1, 1.0)]));
         pop.desires[1].push(desire(3.0, vec![target(4, 1.0)]));
+        pop.desires[2].push(desire(4.0, vec![target(6, 1.0)]));
+        stock(&mut pop, 6, 8.0);
         let offers = pop.split_goods_sale_reserve(&world(vec![]));
+        // Basic and common both reserve. The luxury good is offered.
         near(reserved(&pop, 1), 4.0);
-        near(reserved(&pop, 4), 0.0);
+        near(reserved(&pop, 4), 3.0);
+        near(reserved(&pop, 6), 0.0);
+        near(offered(&offers, 6), 8.0);
         near(saved(&pop, 9), 0.0);
         near(quantity(&pop, 9), 5.0);
-        near(offered(&offers, 4), 10.0);
+        near(offered(&offers, 4), 7.0);
         near(offered(&offers, 9), 5.0);
         near(offered(&offers, 1), 0.0);
     }
@@ -11335,7 +11345,9 @@ mod planning_should {
         pop.sol_samples.push_back(6.0);
         let mut factuals = world(&[(TIME, 0.0), (1, 0.0)]);
         factuals.processes.insert(1, process(1, vec![input(TIME, 1.0)], 1, 4.0));
-        let market = band(&[1]);
+        // Unmet bids, so the step is not blocked as thin.
+        let mut market = band(&[1]);
+        market.goods.get_mut(&1).unwrap().sought = 10.0;
         pop.planning(&factuals, Some(&market));
         near(pop.job.lines[0].target.unwrap(), 0.25);
         assert_eq!(pop.line_votes[0].direction, 1);
@@ -11372,7 +11384,8 @@ mod planning_should {
         pop.job.lines[0].completed = 1.0;
         pop.line_made[0] = 4.0;
         // The finished run rotted, so decay nays with the cold market and the living drop.
-        // It sold none, so it shrinks the most steps a day, five of 0.25.
+        // It sold none, so it closes a quarter of the 16-step gap to its
+        // sales, four of 0.25.
         pop.property.insert(1, PopPRow::new(0.0).with_lost(4.0));
         pop.sol_samples.push_back(6.0);
         pop.sol_samples.push_back(5.0);
@@ -11384,7 +11397,7 @@ mod planning_should {
         let mut market = Market::new(1);
         market.goods.insert(1, MarketGood::new().with_salability(0.2));
         pop.planning(&factuals, Some(&market));
-        near(pop.job.lines[0].target.unwrap(), 2.75);
+        near(pop.job.lines[0].target.unwrap(), 3.0);
         assert_eq!(pop.line_votes[0].direction, -1);
     }
 
@@ -11412,8 +11425,9 @@ mod planning_should {
             1,
             process(1, vec![input(TIME, 1.0), input(2, 2.0)], 1, 1.0),
         );
+        // Unmet bids, so the step is not blocked as thin.
         let mut market = Market::new(1);
-        market.goods.insert(1, MarketGood::new().with_salability(1.0));
+        market.goods.insert(1, MarketGood { sought: 10.0, ..MarketGood::new().with_salability(1.0) });
         pop.planning(&factuals, Some(&market));
         near(pop.job.lines[0].target.unwrap(), 0.25);
     }
@@ -11709,8 +11723,10 @@ mod planning_should {
         factuals.processes.insert(2, labor);
         let market = band(&[5]);
         pop.planning(&factuals, Some(&market));
-        // Nothing sold, so every step goes, and the line is held down.
-        near(pop.job.lines[1].target.unwrap(), 0.0);
+        // Nothing sold, so the cut trims a quarter of the 16 steps, and labor
+        // that does not sell works one step less: 11 of 0.25. The line is
+        // held down.
+        near(pop.job.lines[1].target.unwrap(), 2.75);
         assert!(pop.craft_held[1]);
         assert!(pop.craft_window[1].is_empty());
     }
@@ -12868,8 +12884,9 @@ mod buy_should {
     }
 
     #[test]
-    fn a_job_reserve_is_not_a_meal() {
-        // The plan holds the four loaves as an input. The desire still buys its basket.
+    fn a_meal_is_reserved_before_a_job_input() {
+        // Basic desires reserve before production, so the meal holds the
+        // four loaves and the desire has nothing left to buy.
         let mut factuals = world(&[]);
         factuals.processes.insert(1, bake(vec![destroyed(BREAD, 4.0, false)]));
         let market = market();
@@ -12879,14 +12896,14 @@ mod buy_should {
         plan(&mut buyer, vec![]);
         buyer.split_goods_sale_reserve(&factuals);
         near(buyer.property[&BREAD].reserved, 4.0);
-        near(buyer.desire_hold_at(0, 0, 1.0), 0.0);
+        near(buyer.desire_hold_at(0, 0, 1.0), 4.0);
         let mut seller = Pop::new(2);
         seller.property.insert(BREAD, PopPRow::new(8.0));
         let mut pops = [buyer, seller];
         let mut offers = vec![offer(2, BREAD, 8.0)];
         let sought = shop(&mut pops, &market, &factuals, &mut offers);
-        near(sought[&BREAD], 5.0);
-        near(qty(&pops[0], BREAD), 9.0);
+        assert!(!sought.contains_key(&BREAD));
+        near(qty(&pops[0], BREAD), 4.0);
     }
 
     fn covered(amount: f64, targets: Vec<(usize, f64)>) -> Desire {
@@ -14881,7 +14898,8 @@ mod offer_scale_should {
         near(offers[1].amount, 5.0);
         near(offers[2].amount, 10.0);
         near(pop.offer_records[&GRAIN].last_offered, 5.0);
-        near(pop.offer_records[&COIN].last_offered, 0.0);
+        // An exempt offer is recorded whole, for the visualizer.
+        near(pop.offer_records[&COIN].last_offered, 10.0);
     }
 }
 
@@ -14902,23 +14920,17 @@ mod judge_craft_should {
     }
 
     #[test]
-    fn cut_to_the_share_that_sold_after_a_window_that_sold_under_half() {
+    fn trim_a_quarter_of_the_gap_to_sales_after_a_window_that_sold_under_half() {
         let mut window = Vec::new();
         // Two days are not a full window.
         assert_eq!(run(&mut window, 2, 10.0, 1.0, 0), (8, 0, CraftVerdict::Open));
-        // The third day judges 3 sold of 30 made: 90% did not sell, so 7 of
-        // 8 steps go.
-        assert_eq!(run(&mut window, 1, 10.0, 1.0, 0), (1, 0, CraftVerdict::Cut));
+        // The third day judges 3 sold of 30 made: none of the 8 steps sold,
+        // so a quarter of the gap of 8 goes.
+        assert_eq!(run(&mut window, 1, 10.0, 1.0, 0), (6, 0, CraftVerdict::Cut));
         assert!(window.is_empty());
-        // Selling 40% leaves 60% unsold, so 4 of 8 steps go, and with the
-        // unsold weight off the cut is half.
-        assert_eq!(run(&mut window, 3, 10.0, 4.0, 0), (4, 0, CraftVerdict::Cut));
-        let config = PopConfig { craft_unsold_cut: 0.0, ..PopConfig::default() };
-        let mut last = (8, 0, CraftVerdict::Open);
-        for _ in 0..3 {
-            last = judge_craft(&mut window, &config, (10.0, 1.0, 100.0), false, (8, 0), 0);
-        }
-        assert_eq!(last, (4, 0, CraftVerdict::Cut));
+        // Selling 40% sold 3 of 8 steps. A quarter of the gap of 5 rounds up
+        // to 2 steps.
+        assert_eq!(run(&mut window, 3, 10.0, 4.0, 0), (6, 0, CraftVerdict::Cut));
     }
 
     #[test]
