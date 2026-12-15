@@ -2042,7 +2042,8 @@ impl Pop {
     ///
     /// `factuals` supplies each good. `used` returns to `quantity`, less
     /// the good's [`crate::game::good::Good::working_decay`] of it, its wear,
-    /// or its decay rate when it has no wear. Then the aging part of
+    /// or its decay rate when it has no wear, and none for an Exposure good
+    /// with no wear. Then the aging part of
     /// `quantity` that was not used today decays by the good's rate, so a
     /// used unit wears and does not also rot. [`PopPRow::fresh`]
     /// stays. [`GoodTag::Exposure`] skips decay while the good is owned.
@@ -4122,12 +4123,25 @@ fn funded_iterations(
     lo
 }
 
+/// # Firm Slot Units
+///
+/// Units of the slot `input` that `firm` holds, every member of a bucket
+/// slot counted, see [`ProcessInput::slot_units`]. With `cover`, the units
+/// its other lines make the same day, see [`Firm::own_cover`], are added
+/// member by member. Returns those units.
+fn firm_slot_units(firm: &Firm, input: &ProcessInput, cover: Option<&HashMap<usize, f64>>) -> f64 {
+    input.units_by(|good| {
+        firm.property.get(&good).map_or(0.0, |row| row.quantity)
+            + cover.and_then(|cover| cover.get(&good)).copied().unwrap_or(0.0)
+    })
+}
+
 /// # Stock Iterations
 ///
 /// Iterations `process` can run from quantity on hand.
 ///
-/// Only required inputs that are not factors limit the run. Returns 0 when
-/// no such input exists.
+/// Only required inputs that are not factors limit the run. A bucket slot
+/// counts every member on hand. Returns 0 when no such input exists.
 fn stock_iterations(firm: &Firm, process: &Process) -> f64 {
     let mut cap = None;
     for input in &process.inputs {
@@ -4135,7 +4149,7 @@ fn stock_iterations(firm: &Firm, process: &Process) -> f64 {
             continue;
         }
         debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0);
+        let have = firm_slot_units(firm, input, None);
         let runs = have / input.amount;
         cap = Some(cap.map(|held: f64| held.min(runs)).unwrap_or(runs));
     }
@@ -4185,8 +4199,7 @@ fn buy_gap_cost(
         } else {
             runs * input.amount
         };
-        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0)
-            + cover.get(&input.good).copied().unwrap_or(0.0);
+        let have = firm_slot_units(firm, input, Some(&cover));
         let gap = grid_down((need - have).max(0.0), buy_step(market, factuals, input.good));
         if gap <= 0.0 {
             continue;
@@ -4230,18 +4243,15 @@ pub(crate) fn can_fund_one(
         return true;
     }
     let cover = firm.own_cover(factuals, process.id);
-    let held = |good: usize| {
-        firm.property.get(&good).map_or(0.0, |row| row.quantity)
-            + cover.get(&good).copied().unwrap_or(0.0)
-    };
+    let held = |input: &ProcessInput| firm_slot_units(firm, input, Some(&cover));
     let Some(market) = market else {
         // No market buys nothing, so every input has to be on hand.
-        return physical.iter().all(|input| held(input.good) > 1e-9);
+        return physical.iter().all(|input| held(input) > 1e-9);
     };
     let mut cost = buy_gap_cost(firm, process, market, factuals, runs);
     for input in physical {
         debug_assert!(input.amount.is_finite() && input.amount > 0.0);
-        let have = held(input.good);
+        let have = held(input);
         let step = buy_step(market, factuals, input.good);
         let gap = (input.amount * runs - have).max(0.0);
         if have + grid_down(gap, step) > 1e-9 {
@@ -4312,8 +4322,7 @@ pub(crate) fn purchase_cost(
         } else {
             runs * input.amount
         };
-        let have = firm.property.get(&input.good).map(|row| row.quantity).unwrap_or(0.0)
-            + cover.get(&input.good).copied().unwrap_or(0.0);
+        let have = firm_slot_units(firm, input, Some(&cover));
         let gap = grid_up((need - have).max(0.0), buy_step(market, factuals, input.good));
         let price = market.price(input.good);
         if gap > 0.0 && price.is_finite() && price > 0.0 {
@@ -4935,7 +4944,12 @@ fn buy_subsistence(
     gaps: &[(usize, f64)],
 ) -> Walk {
     let (market, factuals) = (ctx.market, ctx.factuals);
-    let splits = slot_splits(subsistence_options(factuals));
+    // The pop shop's cache already holds the options, so they are not
+    // collected and sorted again for every buyer.
+    let splits = match &ctx.subsistence {
+        Some(cache) => slot_splits(cache.options().iter().copied()),
+        None => slot_splits(subsistence_options(factuals)),
+    };
     for &(good, gap) in gaps {
         let price = market.price(good);
         let mut gap = gap;
@@ -4975,13 +4989,18 @@ fn buy_subsistence(
 /// The day's demand split of each bucket slot among the inputs of
 /// `processes`, keyed by its current good, see
 /// [`ProcessInput::split`]. A slot with an empty split is left out. When
-/// two buckets share a current good the first one found stays. Returns
-/// that map.
-fn slot_splits<'a>(processes: impl IntoIterator<Item = &'a Process>) -> HashMap<usize, Vec<(usize, f64)>> {
-    let mut splits = HashMap::new();
+/// two buckets share a current good the first one found stays. The splits
+/// are borrowed from the processes, not copied. Returns that map.
+///
+/// The split and the claims are kept by good, so a good that is the current
+/// good of a bucket slot should not also be a plain input of another line
+/// of the same buyer: that line's need would be split over the members too.
+/// No world data does this, and nothing checks it.
+fn slot_splits<'a>(processes: impl IntoIterator<Item = &'a Process>) -> HashMap<usize, &'a [(usize, f64)]> {
+    let mut splits: HashMap<usize, &'a [(usize, f64)]> = HashMap::new();
     for process in processes {
         for input in process.inputs.iter().filter(|input| !input.split.is_empty()) {
-            splits.entry(input.good).or_insert_with(|| input.split.clone());
+            splits.entry(input.good).or_insert(input.split.as_slice());
         }
     }
     splits
@@ -5001,7 +5020,7 @@ fn slot_splits<'a>(processes: impl IntoIterator<Item = &'a Process>) -> HashMap<
 /// same day. Returns the last [`Walk`].
 fn buy_firm_slot(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, claimed: &mut HashMap<usize, f64>,
-    splits: &HashMap<usize, Vec<(usize, f64)>>, good: usize, need: f64,
+    splits: &HashMap<usize, &[(usize, f64)]>, good: usize, need: f64,
 ) -> Walk {
     if let Some(split) = splits.get(&good) {
         let gap = need - claimed.get(&good).copied().unwrap_or(0.0);
@@ -10123,6 +10142,36 @@ mod decay_should {
     }
 
     #[test]
+    fn wear_each_used_member_of_a_bucket_by_its_own_wear() {
+        // Wood wears 0.10 and iron 0.04. A used unit is left out of the
+        // night's rot, so only the idle wood rots, 2% of 1.
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(1, good(1, 0.02).with_wear_rate(0.10));
+        factuals.goods.insert(2, good(2, 0.02).with_wear_rate(0.04));
+        let mut pop = Pop::new(1);
+        pop.property.insert(1, PopPRow::new(1.0).with_used(1.0));
+        pop.property.insert(2, PopPRow::new(0.0).with_used(1.0));
+        pop.decay_goods(&factuals);
+        near(pop.property[&1].quantity, 1.88);
+        near(pop.property[&1].lost, 0.12);
+        near(pop.property[&2].quantity, 0.96);
+        near(pop.property[&2].lost, 0.04);
+    }
+
+    #[test]
+    fn a_used_exposure_good_with_no_wear_does_not_wear_or_rot() {
+        let mut factuals = Factuals::new();
+        let mut kind = good(1, 0.5);
+        kind.tags.insert(GoodTag::Exposure);
+        factuals.goods.insert(1, kind);
+        let mut pop = Pop::new(1);
+        pop.property.insert(1, PopPRow::new(1.0).with_used(1.0));
+        pop.decay_goods(&factuals);
+        near(pop.property[&1].quantity, 2.0);
+        near(pop.property[&1].lost, 0.0);
+    }
+
+    #[test]
     fn aging_stock_rots_and_fresh_stays() {
         let mut factuals = Factuals::new();
         factuals.goods.insert(1, good(1, 0.25));
@@ -13367,6 +13416,81 @@ mod buy_should {
         near(qty(&pops[0], BEER), 1.0);
         near(pops[0].property[&BEER].reserved, 1.0);
         near(qty(&pops[0], GRAIN), 8.0);
+    }
+
+    /// A pop whose one job line needs one tool of a bucket of WOOD and CABIN,
+    /// WOOD current, with `split` the day's demand split.
+    fn bucket_world(split: Vec<(usize, f64)>, amount: f64) -> Factuals {
+        let mut factuals = world(&[]);
+        let mut slot = ProcessInput::new(WOOD, amount, false, InputType::Capital, false).with_bucket(vec![WOOD, CABIN]);
+        slot.split = split;
+        factuals.processes.insert(1, bake(vec![slot]).with_output(ProcessOutput::new(5, 1.0, false)));
+        factuals
+    }
+
+    fn bucket_pops(offered: &[(usize, f64)], purse: f64) -> ([Pop; 2], Vec<SellOffer>) {
+        let mut buyer = with_grain(1, purse);
+        plan(&mut buyer, vec![]);
+        let mut seller = Pop::new(2);
+        let mut offers = Vec::new();
+        for &(good, amount) in offered {
+            seller.property.insert(good, PopPRow::new(amount));
+            offers.push(offer(2, good, amount));
+        }
+        ([buyer, seller], offers)
+    }
+
+    #[test]
+    fn a_bucket_slot_buys_its_split_member_first() {
+        // The split sends the whole gap to cabins, which are offered.
+        let factuals = bucket_world(vec![(CABIN, 1.0)], 1.0);
+        let (mut pops, mut offers) = bucket_pops(&[(WOOD, 5.0), (CABIN, 5.0)], 10.0);
+        let sought = shop(&mut pops, &market(), &factuals, &mut offers);
+        near(qty(&pops[0], CABIN), 1.0);
+        near(qty(&pops[0], WOOD), 0.0);
+        near(sought.get(&CABIN).copied().unwrap_or(0.0), 1.0);
+    }
+
+    #[test]
+    fn a_bucket_slot_falls_back_to_its_current_good_when_a_member_has_no_seller() {
+        // Nobody sells cabins, so the same buy takes the wood instead.
+        let factuals = bucket_world(vec![(CABIN, 1.0)], 1.0);
+        let (mut pops, mut offers) = bucket_pops(&[(WOOD, 5.0)], 10.0);
+        shop(&mut pops, &market(), &factuals, &mut offers);
+        near(qty(&pops[0], CABIN), 0.0);
+        near(qty(&pops[0], WOOD), 1.0);
+    }
+
+    #[test]
+    fn a_bucket_slot_counts_what_a_member_brings_in_toward_its_need() {
+        // Two tools are needed and half the gap goes to cabins: one cabin
+        // and one wood, not a second set of two.
+        let factuals = bucket_world(vec![(CABIN, 0.5)], 2.0);
+        let (mut pops, mut offers) = bucket_pops(&[(WOOD, 5.0), (CABIN, 5.0)], 10.0);
+        shop(&mut pops, &market(), &factuals, &mut offers);
+        near(qty(&pops[0], CABIN), 1.0);
+        near(qty(&pops[0], WOOD), 1.0);
+    }
+
+    #[test]
+    fn a_bucket_slot_with_no_split_buys_only_its_current_good() {
+        let factuals = bucket_world(Vec::new(), 1.0);
+        let (mut pops, mut offers) = bucket_pops(&[(WOOD, 5.0), (CABIN, 5.0)], 10.0);
+        shop(&mut pops, &market(), &factuals, &mut offers);
+        near(qty(&pops[0], WOOD), 1.0);
+        near(qty(&pops[0], CABIN), 0.0);
+    }
+
+    #[test]
+    fn a_bucket_slot_held_in_another_member_needs_no_purchase() {
+        // A cabin held and reserved for the slot covers its need.
+        let factuals = bucket_world(vec![(CABIN, 1.0)], 1.0);
+        let (mut pops, mut offers) = bucket_pops(&[(WOOD, 5.0), (CABIN, 5.0)], 10.0);
+        pops[0].property.insert(CABIN, PopPRow::new(1.0));
+        pops[0].reserve_production(&factuals);
+        shop(&mut pops, &market(), &factuals, &mut offers);
+        near(qty(&pops[0], CABIN), 1.0);
+        near(qty(&pops[0], WOOD), 0.0);
     }
 
     #[test]

@@ -119,10 +119,17 @@ impl Good {
     /// process's capital or a desire's used good.
     ///
     /// [`Self::wear_rate`] when it is above 0, else [`Self::decay_rate`],
-    /// at most 1. Anything that values or wears a used good reads this.
-    /// Returns that share.
+    /// at most 1. A [`GoodTag::Exposure`] good does not decay while owned,
+    /// so with no wear rate it does not wear either: 0. Anything that
+    /// values or wears a used good reads this. Returns that share.
     pub fn working_decay(&self) -> f64 {
-        let rate = if self.wear_rate > 0.0 { self.wear_rate } else { self.decay_rate };
+        let rate = if self.wear_rate > 0.0 {
+            self.wear_rate
+        } else if self.tags.contains(&GoodTag::Exposure) {
+            0.0
+        } else {
+            self.decay_rate
+        };
         rate.clamp(0.0, 1.0)
     }
 

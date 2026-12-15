@@ -261,10 +261,12 @@ impl Process {
 
     /// # Listed Optionals
     ///
-    /// The optional inputs of this process a line that lists the goods in
-    /// `listed` may draw: each optional slot with any member in
-    /// `listed`, see [`ProcessInput::members`], once, in recipe order.
-    /// Returns those slots.
+    /// The optional slots of this process that a line may draw, given the
+    /// goods `listed` on that line.
+    ///
+    /// A slot is included when any of its members, see
+    /// [`ProcessInput::members`], is in `listed`. Each slot appears once,
+    /// in recipe order. Returns those slots.
     pub fn listed_optionals(&self, listed: &[usize]) -> Vec<&ProcessInput> {
         self.inputs
             .iter()
@@ -1010,11 +1012,10 @@ impl ProcessInput {
     /// # Draw Order
     ///
     /// The order a run takes this slot's members from stock: [`Self::good`]
-    /// first, then the other members in data order. Returns the goods.
-    pub fn draw_order(&self) -> Vec<usize> {
-        let mut order = vec![self.good];
-        order.extend(self.bucket.iter().copied().filter(|&good| good != self.good));
-        order
+    /// first, then the other members in data order. Returns the goods, as
+    /// an iterator that does not allocate.
+    pub fn draw_order(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.good).chain(self.bucket.iter().copied().filter(move |&good| good != self.good))
     }
 
     /// # Slot Units
@@ -3027,7 +3028,7 @@ mod bucket_should {
         let input = ProcessInput::new(WOOD, 1.0, false, InputType::Capital, false);
         assert!(!input.is_bucket());
         assert_eq!(input.members(), &[WOOD]);
-        assert_eq!(input.draw_order(), vec![WOOD]);
+        assert_eq!(input.draw_order().collect::<Vec<_>>(), vec![WOOD]);
         assert_eq!(input.pick_member(|_| Some(1.0), 0.0), WOOD);
         // A bucket of one is a plain slot.
         let input = ProcessInput::new(IRON, 1.0, false, InputType::Capital, false).with_bucket(vec![WOOD]);
@@ -3168,6 +3169,87 @@ mod bucket_should {
         }
         assert!(split_units(&split, 0.0, 1.0, 1, 1).is_empty());
         assert!(split_units(&[], 5.0, 1.0, 1, 1).is_empty());
+    }
+
+    #[test]
+    fn draw_a_slot_from_its_current_good_then_the_rest_in_data_order() {
+        let mut slot = tools(false);
+        assert_eq!(slot.draw_order().collect::<Vec<_>>(), vec![WOOD, IRON, BRONZE]);
+        slot.good = IRON;
+        assert_eq!(slot.draw_order().collect::<Vec<_>>(), vec![IRON, WOOD, BRONZE]);
+        slot.good = BRONZE;
+        assert_eq!(slot.draw_order().collect::<Vec<_>>(), vec![BRONZE, WOOD, IRON]);
+    }
+
+    #[test]
+    fn give_way_when_the_current_good_has_no_supply() {
+        // Wood costs 0.01 a run but no one offers or trades it, so the slot
+        // moves to the cheapest member that is supplied: iron at 0.04.
+        let mut factuals = world();
+        factuals.processes.insert(1, tooled());
+        let mut market = tool_market();
+        market.set_amv(WOOD, 0.1);
+        market.goods.get_mut(&WOOD).unwrap().offered = 0.0;
+        factuals.pick_bucket_goods(&market, 1);
+        assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
+    }
+
+    #[test]
+    fn ask_for_nothing_extra_when_nothing_was_sought() {
+        // Iron is cheapest and unsupplied, but with no demand there is
+        // nothing to split.
+        let mut factuals = world();
+        factuals.processes.insert(1, tooled());
+        let mut market = tool_market();
+        market.goods.get_mut(&IRON).unwrap().offered = 0.0;
+        factuals.pick_bucket_goods(&market, 1);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, BRONZE);
+        assert!(slot.split.is_empty(), "{:?}", slot.split);
+    }
+
+    #[test]
+    fn pick_the_same_good_for_every_slot_whatever_order_they_were_added() {
+        let mut ascending = world();
+        let mut descending = world();
+        for id in 1..=8 {
+            let process = |id: usize| {
+                Process::new(id, "tooled", 0)
+                    .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                    .with_input(tools(false))
+                    .with_output(ProcessOutput::new(MADE, 1.0, false))
+            };
+            ascending.processes.insert(id, process(id));
+            descending.processes.insert(9 - id, process(9 - id));
+        }
+        let mut market = tool_market();
+        market.goods.get_mut(&BRONZE).unwrap().sought = 40.0;
+        ascending.pick_bucket_goods(&market, 3);
+        descending.pick_bucket_goods(&market, 3);
+        for id in 1..=8 {
+            // Neither cheaper member's cap covers 40, so wood stays and both get a share.
+            assert_eq!(ascending.processes[&id].inputs[1].good, WOOD);
+            assert_eq!(ascending.processes[&id].inputs[1].split.len(), 2);
+            assert_eq!(ascending.processes[&id].inputs[1].good, descending.processes[&id].inputs[1].good);
+            assert_eq!(ascending.processes[&id].inputs[1].split, descending.processes[&id].inputs[1].split);
+        }
+    }
+
+    #[test]
+    fn reject_process_config_values_out_of_bounds() {
+        use crate::game::config::GameConfig;
+        assert!(GameConfig::default().validate().is_ok());
+        for edit in [
+            (|config: &mut ProcessConfig| config.bucket_switch_margin = 1.0) as fn(&mut ProcessConfig),
+            |config| config.bucket_switch_margin = -0.1,
+            |config| config.bucket_switch_margin = f64::NAN,
+            |config| config.bucket_probe_units = -1.0,
+            |config| config.bucket_probe_share = f64::INFINITY,
+        ] {
+            let mut config = GameConfig::default();
+            edit(&mut config.process);
+            assert!(config.validate().is_err(), "{:?}", config.process);
+        }
     }
 
     #[test]
