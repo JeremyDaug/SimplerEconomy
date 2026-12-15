@@ -215,3 +215,8 @@ enabled = true
 # the raise, and its ceiling for the input lifts by the same factor.
 # reserve_bid_rate = 0.5
 # reserve_bid_max = 1.0
+
+# [tech]
+# Days a tech one firm knows takes to spread to the market. Each firm that
+# knows it adds 1 / spread_days of progress a day. See data/world/techs.toml.
+# spread_days = 1000.0

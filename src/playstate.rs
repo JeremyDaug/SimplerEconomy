@@ -13,6 +13,11 @@ use crate::game::job::{Job, JobLine};
 use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnerReinvestment, OwnershipSubject};
 use crate::game::pop::{firm_purse, line_value, purchase_cost, Pop};
 use crate::game::process::{InputType, Process, ProcessTag};
+use crate::game::techtree::TechUnlock;
+
+/// Salt on [`Market::day_seed`] for the rng that splits a day's tech
+/// experience, see [`PlayState::learn_by_experience`].
+pub const TECH_SALT: u64 = 0x7EC4_0000_5EED;
 
 /// # Play State
 ///
@@ -51,7 +56,8 @@ impl PlayState {
     /// 3. Apply player demographic changes and bonuses.
     /// 4. Market day.
     /// 5. Release holds.
-    /// 6. Production.
+    /// 6. Production, then learning by experience and tech spread, see
+    ///    [`Self::learn_by_experience`] and [`Self::spread_tech`].
     /// 7. Consumption.
     /// 8. Sentiments.
     /// 9. Growth.
@@ -83,6 +89,8 @@ impl PlayState {
         self.market_day();
         self.release_holds();
         self.production();
+        self.learn_by_experience();
+        self.spread_tech();
         self.consumption();
         self.sentiments();
         self.migrate();
@@ -426,6 +434,9 @@ impl PlayState {
     ///
     /// Runs production for every pop and firm.
     ///
+    /// A line whose process the market's tech, or a firm's own, has not
+    /// opened does not run, see [`Pop::produce_in`] and [`Firm::produce`].
+    ///
     /// Each actor runs on a worker thread, see [`crate::game::par`]. They share `factuals` and do not
     /// share their own goods. A pop runs its job. A firm runs its lines,
     /// and that run is priced from the market.
@@ -434,7 +445,7 @@ impl PlayState {
         let market = &self.market;
         let pops = &mut self.actors.pops;
         let firms = &mut self.actors.firms;
-        crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.produce(factuals));
+        crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.produce_in(factuals, Some(&market.tech)));
         crate::game::par::for_each_mut(crate::game::par::by_id(firms), |firm| firm.produce(factuals, Some(market)));
         // Subsistence after the market so it can spend non-fresh land-use
         // bought today, before decay. Fresh production from the baseline
@@ -455,6 +466,101 @@ impl PlayState {
         // Private auction streams from today's sold + used. Capital cost 0.
         crate::game::auction_note::note_streams(market, factuals, pops, firms);
         crate::game::share::note_share_values(market, factuals, pops, firms);
+    }
+
+    /// # Learn By Experience
+    ///
+    /// Turns today's completed runs into tech experience, see
+    /// [`crate::game::techtree::TechTree::learn`].
+    ///
+    /// Pops hold no tech, so the runs listed pops finished on their craft
+    /// lines, see [`Process::is_craft`], are pooled per process and teach
+    /// the market. Then each live listed firm learns from its own lines'
+    /// runs, on top of the market's tech, and drops its experience toward
+    /// techs the market already knows. The pops' pool goes first, in
+    /// process id order, then firms in ascending id order, each firm's
+    /// processes in id order. Every split draws from one rng seeded from
+    /// [`Market::day_seed`] and [`TECH_SALT`], so a seed gives the same
+    /// splits. Each unlock is pushed onto [`Market::tech_unlocks`].
+    fn learn_by_experience(&mut self) {
+        let tree = &self.factuals.tech_tree;
+        if tree.is_empty() {
+            return;
+        }
+        let mut rng = StdRng::seed_from_u64(self.market.day_seed ^ TECH_SALT);
+        let turn = self.turn;
+        // Pool the pops' craft runs per process.
+        let mut pop_ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        pop_ids.sort_unstable();
+        let mut pop_runs: BTreeMap<usize, f64> = BTreeMap::new();
+        for id in pop_ids {
+            let Some(pop) = self.actors.pops.get(&id) else { continue };
+            for line in &pop.job.lines {
+                let craft = self.factuals.get_process(line.process).is_some_and(|process| process.is_craft());
+                if craft && line.completed > 0.0 {
+                    *pop_runs.entry(line.process).or_insert(0.0) += line.completed;
+                }
+            }
+        }
+        for (id, runs) in pop_runs {
+            let Some(process) = self.factuals.get_process(id) else { continue };
+            for tech in tree.learn(&mut self.market.tech, None, process, runs, &mut rng) {
+                self.market.tech_unlocks.push(TechUnlock { turn, tech, firm: None, by_spread: false });
+            }
+        }
+        // Each firm learns from its own lines.
+        let mut firm_ids: Vec<usize> = self.market.firms.iter().copied().collect();
+        firm_ids.sort_unstable();
+        for id in firm_ids {
+            let Some(firm) = self.actors.firms.get_mut(&id) else { continue };
+            if firm.is_dead() {
+                continue;
+            }
+            // Experience toward a tech the market now knows is spent.
+            firm.tech.experience.retain(|&tech, _| !tree.is_known(tech, &[&self.market.tech]));
+            let mut runs: BTreeMap<usize, f64> = BTreeMap::new();
+            for line in &firm.production_line {
+                if line.completed > 0.0 {
+                    *runs.entry(line.process).or_insert(0.0) += line.completed;
+                }
+            }
+            for (process, count) in runs {
+                let Some(process) = self.factuals.get_process(process) else { continue };
+                for tech in tree.learn(&mut firm.tech, Some(&self.market.tech), process, count, &mut rng) {
+                    self.market.tech_unlocks.push(TechUnlock { turn, tech, firm: Some(id), by_spread: false });
+                }
+            }
+        }
+    }
+
+    /// # Spread Tech
+    ///
+    /// Moves the techs live listed firms know one day closer to the market,
+    /// see [`crate::game::techtree::TechTree::spread_day`] with
+    /// `tech.spread_days`. Each firm that knows a tech the market does not
+    /// counts once. Each tech the market gets is pushed onto
+    /// [`Market::tech_unlocks`].
+    fn spread_tech(&mut self) {
+        let tree = &self.factuals.tech_tree;
+        if tree.is_empty() {
+            return;
+        }
+        let mut holders: BTreeMap<usize, usize> = BTreeMap::new();
+        for id in &self.market.firms {
+            let Some(firm) = self.actors.firms.get(id) else { continue };
+            if firm.is_dead() {
+                continue;
+            }
+            for &tech in &firm.tech.unlocked {
+                *holders.entry(tech).or_insert(0) += 1;
+            }
+        }
+        let days = self.factuals.config.tech.spread_days;
+        let reached = tree.spread_day(&mut self.market.tech, &mut self.market.tech_spread, &holders, days);
+        let turn = self.turn;
+        for tech in reached {
+            self.market.tech_unlocks.push(TechUnlock { turn, tech, firm: None, by_spread: true });
+        }
     }
 
     /// # Consumption
@@ -1043,8 +1149,10 @@ impl PlayState {
     ///
     /// Tries one founding at chance `base`, see [`Self::found_firm`].
     ///
-    /// The candidates are the [`ProcessTag::Industrial`] processes whose
-    /// first output is not flooded (offered past twice what was sought and
+    /// The candidates are the [`ProcessTag::Industrial`] processes the
+    /// market's tech has opened, see
+    /// [`crate::game::techtree::TechTree::is_process_open`], since a new firm
+    /// knows no tech of its own, whose first output is not flooded (offered past twice what was sought and
     /// past 1), whose spent inputs can be had, see [`inputs_reachable`], and
     /// whose good no firm was founded for on an earlier day within
     /// `firm.found_good_cooldown_days` over the good's pressure factor, see
@@ -1111,7 +1219,9 @@ impl PlayState {
         let mut goods: Vec<(usize, usize, crate::game::market::SelectTerms)> = Vec::new();
         for id in ids {
             let process = &self.factuals.processes[&id];
-            if !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial)) {
+            if !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+                || !self.factuals.tech_tree.is_process_open(process, &[&self.market.tech])
+            {
                 continue;
             }
             let Some(output) = process.outputs.first() else { continue };
@@ -2246,7 +2356,9 @@ fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target
 ///
 /// `factuals` supplies the processes and the `firm` config, and `market`
 /// the prices, offers and unmet demand. A candidate is an industrial
-/// process the firm does not run with an output, whose first output is not
+/// process the firm does not run with an output, that the firm or its
+/// market has unlocked, see [`crate::game::techtree::TechTree::is_process_open`],
+/// whose first output is not
 /// flooded (offered past twice what was sought and past 1), and whose
 /// required destroyed or consumed inputs, at least one, are each on offer
 /// on `market` or made by the firm. The managerial cost a day is
@@ -2326,6 +2438,7 @@ pub(crate) fn line_candidates_worked(
         let process = &factuals.processes[&id];
         if running.contains(&id)
             || !process.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+            || !factuals.tech_tree.is_process_open(process, &[&firm.tech, &market.tech])
         {
             continue;
         }
@@ -3114,6 +3227,21 @@ mod coin_ledger_should {
         assert_eq!(split_households(0.1, 1.5, 0.0), None);
         assert_eq!(split_households(0.9, 1.5, 0.0), None);
         assert_eq!(split_households(0.0, 3.0, 0.0), Some(1.0));
+    }
+
+    #[test]
+    fn not_found_a_firm_for_a_process_its_market_has_not_unlocked() {
+        // Bread is short and the oven makes it, but the oven is locked
+        // behind tech 7. A new firm knows no tech, so none founds until the
+        // market knows tech 7.
+        const OVEN: usize = 5;
+        let mut state = founding_market(4.0);
+        crate::game::techtree::lock_behind(&mut state.factuals, 7, &[OVEN], &[]);
+        state.found_firm();
+        assert!(state.market.foundings.is_empty());
+        state.market.tech.unlocked.insert(7);
+        state.found_firm();
+        assert_eq!(state.market.foundings.len(), 1);
     }
 
     #[test]
@@ -4697,6 +4825,74 @@ mod add_lines_should {
         market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), 1, 1.0);
         actors.firms.insert(firm.id, firm);
         PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false }
+    }
+
+    #[test]
+    fn not_offer_a_line_neither_the_firm_nor_its_market_has_unlocked() {
+        // The brewery is locked behind tech 7, so only the mill is offered
+        // until the firm, or its market, knows tech 7.
+        let mut state = bakery_market();
+        crate::game::techtree::lock_behind(&mut state.factuals, 7, &[BREW], &[]);
+        let offered = |state: &PlayState| -> Vec<usize> {
+            line_candidates(&state.actors.firms[&1], &state.factuals, &state.market).iter().map(|row| row.process).collect()
+        };
+        assert_eq!(offered(&state), vec![MILL]);
+        state.actors.firms.get_mut(&1).unwrap().tech.unlocked.insert(7);
+        assert_eq!(offered(&state), vec![MILL, BREW]);
+        state.actors.firms.get_mut(&1).unwrap().tech.unlocked.clear();
+        state.market.tech.unlocked.insert(7);
+        assert_eq!(offered(&state), vec![MILL, BREW]);
+    }
+
+    #[test]
+    fn learn_from_today_s_runs_and_spread_a_firm_s_tech_to_the_market() {
+        use crate::game::job::{Job, JobLine};
+        use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+        use crate::game::tech::Technology;
+        use std::collections::BTreeMap;
+        const WHITTLE: usize = 50;
+        let mut state = bakery_market();
+        // A pop craft of category wood, and the bakery's line of category baking.
+        let mut whittle = Process::new(WHITTLE, "whittle", 0)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(GRAIN, 1.0, false));
+        whittle.categories = vec!["wood".into()];
+        state.factuals.processes.insert(WHITTLE, whittle);
+        state.factuals.processes.get_mut(&BAKE).unwrap().categories = vec!["baking".into()];
+        state.factuals.tech_tree.insert_techs(BTreeMap::from([
+            (7, Technology::new(7, "carving", 1000.0, &["wood"])),
+            (8, Technology::new(8, "ovens", 6.0, &["baking"])),
+        ]))
+        .unwrap();
+        state.factuals.link_techs().unwrap();
+        let mut craft = JobLine::new(WHITTLE, Some(3.0), Vec::new());
+        craft.completed = 3.0;
+        state.actors.pops.get_mut(&1).unwrap().job = Job::new([craft, JobLine::new(0, None, Vec::new())]);
+        state.actors.firms.get_mut(&1).unwrap().production_line[0].completed = 4.0;
+        // The pop's runs teach the market; the bakery's teach the bakery.
+        state.learn_by_experience();
+        assert!((state.market.tech.experience_toward(7) - 3.0).abs() < 1e-9);
+        let firm = &state.actors.firms[&1];
+        assert!((firm.tech.experience_toward(8) - 4.0).abs() < 1e-9);
+        assert_eq!(state.market.tech.experience_toward(8), 0.0);
+        // Two more runs pay for ovens, which the bakery alone knows.
+        state.actors.firms.get_mut(&1).unwrap().production_line[0].completed = 2.0;
+        state.actors.pops.get_mut(&1).unwrap().job.lines[0].completed = 0.0;
+        state.turn = 5;
+        state.learn_by_experience();
+        assert!(state.actors.firms[&1].tech.knows(8));
+        assert!(!state.market.tech.knows(8));
+        let unlock = crate::game::techtree::TechUnlock { turn: 5, tech: 8, firm: Some(1), by_spread: false };
+        assert_eq!(state.market.tech_unlocks, vec![unlock]);
+        // One holder spreads it to the market in spread_days days.
+        state.factuals.config.tech.spread_days = 10.0;
+        for _ in 0..9 {
+            state.spread_tech();
+        }
+        assert!(!state.market.tech.knows(8));
+        state.spread_tech();
+        assert!(state.market.tech.knows(8));
+        assert!(state.market.tech_unlocks.last().unwrap().by_spread);
     }
 
     #[test]

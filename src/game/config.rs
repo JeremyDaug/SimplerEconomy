@@ -50,6 +50,7 @@ pub struct GameConfig {
     pub labor: LaborConfig,
     pub firm: FirmConfig,
     pub process: ProcessConfig,
+    pub tech: TechConfig,
 }
 
 impl GameConfig {
@@ -86,6 +87,7 @@ impl GameConfig {
         self.labor.validate(&mut problems);
         self.firm.validate(&mut problems);
         self.process.validate(&mut problems);
+        self.tech.validate(&mut problems);
         if problems.is_empty() {
             Ok(())
         } else {
@@ -2146,6 +2148,41 @@ impl ProcessConfig {
             if !(value.is_finite() && value >= 0.0) {
                 problems.push(format!("{name} must be finite and >= 0, got {value}"));
             }
+        }
+    }
+}
+
+/// Days a tech one firm knows takes to spread to its market.
+pub const TECH_SPREAD_DAYS: f64 = 1000.0;
+
+/// Technology tunables, see [`crate::game::techtree::TechTree`].
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TechConfig {
+    /// Days a tech one firm knows takes to reach its market. Each firm
+    /// that knows it adds `1 / spread_days` of progress a day, see
+    /// [`crate::game::techtree::TechTree::spread_day`]. Must be finite and
+    /// `> 0`.
+    pub spread_days: f64,
+}
+
+impl Default for TechConfig {
+    /// # Default
+    ///
+    /// [`TECH_SPREAD_DAYS`] is 1000.
+    fn default() -> Self {
+        Self { spread_days: TECH_SPREAD_DAYS }
+    }
+}
+
+impl TechConfig {
+    /// # Validate
+    ///
+    /// Appends a problem when `spread_days` is not finite or not above 0.
+    fn validate(&self, problems: &mut Vec<String>) {
+        let days = self.spread_days;
+        if !(days.is_finite() && days > 0.0) {
+            problems.push(format!("tech.spread_days must be finite and > 0, got {days}"));
         }
     }
 }

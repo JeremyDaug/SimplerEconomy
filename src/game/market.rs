@@ -176,6 +176,15 @@ pub struct Market {
     pub auction_records: std::collections::HashMap<usize, crate::game::auction_record::AuctionRecord>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
+    /// Tech shared by everyone in this market, see
+    /// [`crate::game::techtree::TechTree`]. A firm uses it on top of its
+    /// own, and pops' craft runs teach it.
+    pub tech: crate::game::techtree::TechState,
+    /// Spread progress toward this market of techs firms here know, see
+    /// [`crate::game::techtree::TechTree::spread_day`].
+    pub tech_spread: std::collections::BTreeMap<usize, f64>,
+    /// Techs unlocked here, by the market or a firm, oldest first.
+    pub tech_unlocks: Vec<crate::game::techtree::TechUnlock>,
     /// Coin owners paid into their own firms for new lines, oldest first.
     pub reinvestments: Vec<OwnerReinvestment>,
     /// Labor splits here, oldest first.
@@ -375,6 +384,9 @@ impl Market {
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
+            tech: crate::game::techtree::TechState::default(),
+            tech_spread: std::collections::BTreeMap::new(),
+            tech_unlocks: Vec::new(),
             reinvestments: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),

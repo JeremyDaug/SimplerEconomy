@@ -1,0 +1,74 @@
+# World data: technologies (factuals).
+# Human-editable. What each market and firm has unlocked is game state, not here.
+#
+# A tech locks the goods it lists and the processes it lists. A process
+# can also name its tech with tech_source, as the firm tester's do. Every
+# good a tech lists needs one of its processes to make it, and a process
+# open from the start may not make or need a locked good as a single-good
+# input. A tool bucket may list a locked good: buyers skip it until it opens.
+#
+# Tech is held by the market, shared by everyone in it, and by each firm on
+# top of that. Pops hold none. A start tech is known everywhere from day 1.
+#
+# Learning by experience: each completed run of a process gives 1
+# experience, split at random over the techs it can teach. A run can teach
+# a tech the holder has not unlocked, that shares one of the process's
+# categories, and that has no parents or at least one parent the holder
+# knows (a firm counts its own tech and its market's). A tech counts its
+# share times (parents known / all parents). Firms learn from their own
+# lines. Pops' craft lines teach the market. At cost the holder unlocks it.
+#
+# Spread: each firm that knows a tech its market does not adds
+# 1 / tech.spread_days (config, 1000) of progress a day. At 1 the market
+# has it and everyone can use it.
+#
+# id 0 is none. cost is the experience needed.
+
+[[techs]]
+id = 1
+name = "ironworking"
+description = "Smelting and forging iron. Known from the start."
+start = true
+categories = ["metallurgy", "smithing"]
+goods = [11, 12, 17]
+processes = [11, 12, 17]
+
+[[techs]]
+id = 2
+name = "steelmaking"
+description = "Carburizing iron with coal or charcoal into steel."
+categories = ["metallurgy"]
+cost = 100000.0
+parents = [1]
+goods = [101]
+processes = [101, 106]
+
+[[techs]]
+id = 3
+name = "steel toolmaking"
+description = "Forging hard-wearing steel tools."
+categories = ["smithing", "tools"]
+cost = 80000.0
+parents = [2]
+goods = [102]
+processes = [102]
+
+[[techs]]
+id = 4
+name = "fine steelwork"
+description = "Thin steel goods for the household: cutlery and cookware."
+categories = ["smithing"]
+cost = 60000.0
+parents = [2]
+goods = [104, 105]
+processes = [104, 105]
+
+[[techs]]
+id = 5
+name = "machining"
+description = "Shaping steel with steel tools into machine tools, a better tool tier for any process with a tool slot. Wood and bronze have no machine tier."
+categories = ["tools", "machinery"]
+cost = 150000.0
+parents = [3, 4]
+goods = [103]
+processes = [103]

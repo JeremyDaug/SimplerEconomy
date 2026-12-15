@@ -12,6 +12,8 @@ use crate::game::{
     pop_property::DemoRow,
     process::{Process, ProcessLoadError},
     species::Species,
+    tech::{TechLoadError, Technology},
+    techtree::{TechState, TechTree},
 };
 
 /// Failed to load factuals from a world-data file.
@@ -23,6 +25,8 @@ pub enum FactualsLoadError {
     DuplicateProcess(usize),
     DuplicateProcessInput { process: usize, good: usize },
     InvalidProcess(String),
+    DuplicateTech(usize),
+    InvalidTech(String),
     Config(ConfigLoadError),
 }
 
@@ -35,6 +39,8 @@ impl fmt::Display for FactualsLoadError {
             Self::DuplicateProcess(id) => write!(f, "duplicate process id {id} in world data"),
             Self::DuplicateProcessInput { process, good } => write!(f, "process {process} repeats input good {good}"),
             Self::InvalidProcess(msg) => write!(f, "{msg}"),
+            Self::DuplicateTech(id) => write!(f, "duplicate tech id {id} in world data"),
+            Self::InvalidTech(msg) => write!(f, "{msg}"),
             Self::Config(err) => write!(f, "{err}"),
         }
     }
@@ -66,6 +72,17 @@ impl From<ProcessLoadError> for FactualsLoadError {
     }
 }
 
+impl From<TechLoadError> for FactualsLoadError {
+    fn from(err: TechLoadError) -> Self {
+        match err {
+            TechLoadError::Io(err) => Self::Io(err),
+            TechLoadError::Toml(err) => Self::Toml(err),
+            TechLoadError::Duplicate(id) => Self::DuplicateTech(id),
+            TechLoadError::Invalid(msg) => Self::InvalidTech(msg),
+        }
+    }
+}
+
 /// # Factuals
 ///
 /// This is where all the 'facts' of the world are stored, such as what goods and
@@ -82,6 +99,9 @@ pub struct Factuals {
     pub processes: HashMap<usize, Process>,
     pub species: HashMap<usize, Species>,
     pub cultures: HashMap<usize, Culture>,
+    /// Every technology, and which goods and processes each locks. Loaded
+    /// from `techs.toml` when reading a world folder.
+    pub tech_tree: TechTree,
     /// Gameplay tunables. Loaded from `config.toml` when reading a world folder.
     pub config: GameConfig,
     /// Auctioned good -> processes that can use it as capital, with their outputs.
@@ -118,6 +138,7 @@ impl Factuals {
             processes: HashMap::new(),
             cultures: HashMap::new(),
             species: HashMap::new(),
+            tech_tree: TechTree::new(),
             config: GameConfig::default(),
             auction_uses: HashMap::new(),
             bucket_salt: 0,
@@ -147,8 +168,10 @@ impl Factuals {
     ///
     /// Reads `goods.toml` through [`Good::load_from_path`], then
     /// `processes.toml` through [`Process::load_from_path`] when that file
-    /// is present, then `config.toml` when present. `config.toml` replaces
-    /// [`Self::config`]. Returns the [`Factuals`], or the first error.
+    /// is present, then `techs.toml` through [`Technology::load_from_path`]
+    /// when present, then `config.toml` when present. `config.toml`
+    /// replaces [`Self::config`]. The techs are linked by
+    /// [`Self::link_techs`]. Returns the [`Factuals`], or the first error.
     fn load_from_dir(dir: &Path) -> Result<Self, FactualsLoadError> {
         let mut factuals = Self::new();
         factuals.goods = Good::load_from_path(dir.join("goods.toml"))?;
@@ -156,12 +179,17 @@ impl Factuals {
         if processes_path.exists() {
             factuals.processes = Process::load_from_path(&processes_path, &factuals.goods)?;
         }
+        let techs_path = dir.join("techs.toml");
+        if techs_path.exists() {
+            factuals.tech_tree.insert_techs(Technology::load_from_path(&techs_path)?)?;
+        }
         let config_path = dir.join("config.toml");
         if config_path.exists() {
             factuals.config =
                 GameConfig::load_from_path(&config_path).map_err(FactualsLoadError::Config)?;
         }
         factuals.check_buckets()?;
+        factuals.link_techs()?;
         factuals.rebuild_auction_uses();
         Ok(factuals)
     }
@@ -183,8 +211,10 @@ impl Factuals {
     /// `text` is one TOML document merged into these factuals.
     ///
     /// Loads goods through [`Good::load_from_toml`], then processes through
-    /// [`Process::load_from_toml`]. A duplicate against goods or processes
-    /// already stored here is an error. Returns the first error.
+    /// [`Process::load_from_toml`], then techs through
+    /// [`Technology::load_from_toml`]. A duplicate against goods, processes,
+    /// or techs already stored here is an error. The techs are then linked
+    /// by [`Self::link_techs`]. Returns the first error.
     fn insert_world_file(&mut self, text: &str) -> Result<(), FactualsLoadError> {
         let goods = Good::load_from_toml(text)?;
         for id in goods.keys() {
@@ -205,10 +235,41 @@ impl Factuals {
         for process in processes.values() {
             process.check_buckets(&self.config.process).map_err(FactualsLoadError::from)?;
         }
+        let techs = Technology::load_from_toml(text)?;
         self.goods.extend(goods);
         self.processes.extend(processes);
+        self.tech_tree.insert_techs(techs)?;
+        self.link_techs()?;
         self.rebuild_auction_uses();
         Ok(())
+    }
+
+    /// # Link Techs
+    ///
+    /// Checks [`Self::tech_tree`] against the goods and processes loaded,
+    /// and sets each locked process's
+    /// [`crate::game::process::Process::tech_source`], see
+    /// [`TechTree::link`]. Call it again after adding processes. Returns the
+    /// first error.
+    pub fn link_techs(&mut self) -> Result<(), FactualsLoadError> {
+        self.tech_tree.link(&self.goods, &mut self.processes)?;
+        Ok(())
+    }
+
+    /// # Is Process Open
+    ///
+    /// Whether process `id` is loaded and open to `holders`, see
+    /// [`TechTree::is_process_open`]. Returns that check.
+    pub fn is_process_open(&self, id: usize, holders: &[&TechState]) -> bool {
+        self.get_process(id).is_some_and(|process| self.tech_tree.is_process_open(process, holders))
+    }
+
+    /// # Is Good Open
+    ///
+    /// Whether `good` is open to `holders`, see [`TechTree::is_good_open`].
+    /// Returns that check.
+    pub fn is_good_open(&self, good: usize, holders: &[&TechState]) -> bool {
+        self.tech_tree.is_good_open(good, holders)
     }
 
     /// # Check Buckets
@@ -253,8 +314,9 @@ impl Factuals {
     /// So a member no one sells yet is asked for a few units, not the
     /// whole slot, and its ask grows with its supply until it can take the
     /// slot. The current good
-    /// keeps the rest. `turn` becomes [`Self::bucket_salt`]. Called once
-    /// a day.
+    /// keeps the rest. A member the market's tech has not opened, see
+    /// [`Self::is_good_open`], is never picked or sought. `turn` becomes
+    /// [`Self::bucket_salt`]. Called once a day.
     pub fn pick_bucket_goods(&mut self, market: &crate::game::market::Market, turn: u64) {
         let config = &self.config.process;
         let (margin, probe_share, probe_units) =
@@ -282,14 +344,16 @@ impl Factuals {
                 // Only a member whose cap covers the slot's whole demand may
                 // take all of it. The current good keeps its place while it
                 // is supplied, so a thin supply does not send it back.
-                let deep = |good: usize| supplied(good) && (good == input.good || cap(good) >= demand);
+                // A member still locked in the market is never sought.
+                let open = |good: usize| self.tech_tree.is_good_open(good, &[&market.tech]);
+                let deep = |good: usize| open(good) && supplied(good) && (good == input.good || cap(good) >= demand);
                 let base = input.pick_member(|good| deep(good).then(|| cost(good)), margin);
                 let base_cost = cost(base);
                 let mut cheaper: Vec<(usize, f64)> = input
                     .bucket
                     .iter()
                     .copied()
-                    .filter(|&good| good != base)
+                    .filter(|&good| good != base && open(good))
                     .map(|good| (good, cost(good)))
                     .filter(|&(_, unit)| unit < base_cost)
                     .collect();
@@ -810,13 +874,13 @@ tags = [{ credit = { institution = 2 } }]
     #[test]
     fn the_tool_shop_makes_tools_without_one_and_twice_as_many_with_one() {
         // A shop that lost its last wood tool still makes two by hand. Its
-        // tool slot takes wood, iron or bronze tools.
+        // tool slot takes wood, iron, bronze, steel or machine tools.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/firm_tester/processes.toml");
         let processes = Process::load_from_path(path, &HashMap::new()).expect("firm tester processes");
         let factuals = Factuals::new();
         let shop = processes.get(&54).expect("tool shop");
         assert!(shop.requirements().iter().all(|input| input.good != 9));
-        assert_eq!(crate::game::firm::optional_goods(shop), vec![9, 12, 16]);
+        assert_eq!(crate::game::firm::optional_goods(shop), vec![9, 12, 16, 102, 103]);
         let mut inputs = HashMap::from([(51, 50.0), (7, 2.0)]);
         let bare = shop.do_process(&inputs, Some(1.0), &factuals);
         assert!((bare.iterations - 1.0).abs() < 1e-9);

@@ -1,6 +1,12 @@
 # Processes added by the firm tester. World processes stay in data/world.
-# Tool slots are buckets of wood (9), iron (12) and bronze (16) tools, see
-# the bucket note in data/world/processes.toml.
+# Tool slots are buckets of wood (9), iron (12), bronze (16), steel (102)
+# and machine (103) tools, see the bucket note in data/world/processes.toml.
+# Steel and machine tools are locked behind tech until the market has them.
+#
+# categories are industry tags for learning by experience, see
+# data/world/techs.toml. A firm's runs teach the firm. The steel firms at
+# the end name their tech with tech_source and stay locked until a firm or
+# the market unlocks it.
 #
 # A firm needs enough labor that its wages are real income: each recipe
 # takes twice the labor it first did. Its runs still beat subsistence on
@@ -133,10 +139,11 @@ outputs = [
 [[processes]]
 id = 48
 name = "agribusiness"
+categories = ["farming"]
 tags = ["industrial"]
 inputs = [
     { good = 47, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 1, amount = 400.0 },
@@ -158,11 +165,12 @@ outputs = [
 [[processes]]
 id = 50
 name = "clothes mill"
+categories = ["clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 48, amount = 16.0 },
     { good = 39, amount = 4.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 42, amount = 5.0 },
@@ -171,10 +179,11 @@ outputs = [
 [[processes]]
 id = 51
 name = "cotton farm"
+categories = ["farming", "clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 53, amount = 12.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 39, amount = 30.0 },
@@ -183,11 +192,12 @@ outputs = [
 [[processes]]
 id = 52
 name = "thread mill"
+categories = ["clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 54, amount = 8.0 },
     { good = 39, amount = 2.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 40, amount = 5.0 },
@@ -196,11 +206,12 @@ outputs = [
 [[processes]]
 id = 53
 name = "fabric mill"
+categories = ["clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 55, amount = 8.0 },
     { good = 40, amount = 2.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 41, amount = 10.0 },
@@ -209,6 +220,7 @@ outputs = [
 [[processes]]
 id = 54
 name = "tool shop"
+categories = ["woodworking", "tools"]
 tags = ["industrial"]
 # A wood tool is optional capital: a shop with none still makes two tools a
 # run by hand, and one in hand doubles that to four, so a shop that lost its
@@ -216,7 +228,7 @@ tags = ["industrial"]
 inputs = [
     { good = 51, amount = 50.0 },
     { good = 7, amount = 2.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
 ]
 outputs = [
     { good = 9, amount = 2.0 },
@@ -225,11 +237,12 @@ outputs = [
 [[processes]]
 id = 55
 name = "granary"
+categories = ["baking"]
 tags = ["industrial"]
 inputs = [
     { good = 52, amount = 4.0 },
     { good = 1, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 49, amount = 20.0 },
@@ -240,6 +253,7 @@ outputs = [
 [[processes]]
 id = 56
 name = "make bronze_jewelry"
+categories = ["metalworking"]
 inputs = [
     { good = 0, amount = 4.0 },
     { good = 15, amount = 1.0 },
@@ -253,13 +267,14 @@ outputs = [
 [[processes]]
 id = 57
 name = "bakery"
+categories = ["baking"]
 tags = ["industrial"]
 inputs = [
     { good = 56, amount = 8.0 },
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
     { good = 7, amount = 2.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 3, amount = 120.0 },
@@ -268,12 +283,13 @@ outputs = [
 [[processes]]
 id = 58
 name = "brewery"
+categories = ["brewing"]
 tags = ["industrial"]
 inputs = [
     { good = 57, amount = 8.0 },
     { good = 1, amount = 10.0 },
     { good = 2, amount = 10.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 25, amount = 80.0 },
@@ -386,11 +402,12 @@ outputs = [
 [[processes]]
 id = 67
 name = "joinery"
+categories = ["woodworking"]
 tags = ["industrial"]
 inputs = [
     { good = 58, amount = 16.0 },
     { good = 7, amount = 4.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 59, amount = 4.0 },
@@ -437,10 +454,11 @@ outputs = [
 [[processes]]
 id = 71
 name = "coal mine"
+categories = ["mining", "fuel"]
 tags = ["industrial"]
 inputs = [
     { good = 62, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 23, amount = 50.0 },
@@ -449,10 +467,11 @@ outputs = [
 [[processes]]
 id = 72
 name = "water works"
+categories = ["watering"]
 tags = ["industrial"]
 inputs = [
     { good = 63, amount = 8.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 2, amount = 80.0 },
@@ -513,10 +532,11 @@ outputs = [
 [[processes]]
 id = 77
 name = "lumber camp"
+categories = ["woodworking", "forestry"]
 tags = ["industrial"]
 inputs = [
     { good = 51, amount = 10.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 7, amount = 40.0 },
@@ -525,11 +545,12 @@ outputs = [
 [[processes]]
 id = 78
 name = "cabin builder"
+categories = ["woodworking", "building"]
 tags = ["industrial"]
 inputs = [
     { good = 51, amount = 8.0 },
     { good = 7, amount = 12.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 8, amount = 4.0 },
@@ -538,11 +559,12 @@ outputs = [
 [[processes]]
 id = 79
 name = "hut builder"
+categories = ["woodworking", "building"]
 tags = ["industrial"]
 inputs = [
     { good = 51, amount = 12.0 },
     { good = 7, amount = 10.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 44, amount = 10.0 },
@@ -551,11 +573,12 @@ outputs = [
 [[processes]]
 id = 80
 name = "cooperage"
+categories = ["woodworking"]
 tags = ["industrial"]
 inputs = [
     { good = 51, amount = 16.0 },
     { good = 7, amount = 10.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 10, amount = 10.0 },
@@ -564,10 +587,11 @@ outputs = [
 [[processes]]
 id = 81
 name = "clay pit"
+categories = ["pottery"]
 tags = ["industrial"]
 inputs = [
     { good = 64, amount = 16.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 26, amount = 20.0 },
@@ -576,12 +600,13 @@ outputs = [
 [[processes]]
 id = 82
 name = "pottery"
+categories = ["pottery"]
 tags = ["industrial"]
 inputs = [
     { good = 64, amount = 16.0 },
     { good = 26, amount = 10.0 },
     { good = 23, amount = 10.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 27, amount = 10.0 },
@@ -590,10 +615,11 @@ outputs = [
 [[processes]]
 id = 83
 name = "ironworks"
+categories = ["metallurgy", "smithing"]
 tags = ["industrial"]
 inputs = [
     { good = 65, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 11, amount = 10.0 },
@@ -602,12 +628,13 @@ outputs = [
 [[processes]]
 id = 84
 name = "tool forge"
+categories = ["smithing", "tools"]
 tags = ["industrial"]
 inputs = [
     { good = 65, amount = 16.0 },
     { good = 11, amount = 5.0 },
     { good = 7, amount = 5.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 12, amount = 5.0 },
@@ -616,11 +643,12 @@ outputs = [
 [[processes]]
 id = 85
 name = "bladesmith"
+categories = ["smithing"]
 tags = ["industrial"]
 inputs = [
     { good = 65, amount = 16.0 },
     { good = 11, amount = 5.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 17, amount = 5.0 },
@@ -629,10 +657,11 @@ outputs = [
 [[processes]]
 id = 86
 name = "copper mine"
+categories = ["metallurgy", "mining"]
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 13, amount = 10.0 },
@@ -641,10 +670,11 @@ outputs = [
 [[processes]]
 id = 87
 name = "tin mine"
+categories = ["metallurgy", "mining"]
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 14, amount = 10.0 },
@@ -653,10 +683,11 @@ outputs = [
 [[processes]]
 id = 88
 name = "bronze foundry"
+categories = ["metallurgy", "metalworking"]
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 15, amount = 10.0 },
@@ -665,12 +696,13 @@ outputs = [
 [[processes]]
 id = 89
 name = "bronze forge"
+categories = ["metalworking", "tools"]
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 16.0 },
     { good = 15, amount = 5.0 },
     { good = 7, amount = 5.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 16, amount = 5.0 },
@@ -679,11 +711,12 @@ outputs = [
 [[processes]]
 id = 90
 name = "mirror works"
+categories = ["metalworking"]
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 16.0 },
     { good = 15, amount = 5.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 18, amount = 5.0 },
@@ -692,11 +725,12 @@ outputs = [
 [[processes]]
 id = 91
 name = "bronze jeweler"
+categories = ["metalworking"]
 tags = ["industrial"]
 inputs = [
     { good = 66, amount = 16.0 },
     { good = 15, amount = 10.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 50, amount = 10.0 },
@@ -705,10 +739,11 @@ outputs = [
 [[processes]]
 id = 92
 name = "gold mine"
+categories = ["mining", "goldsmithing"]
 tags = ["industrial"]
 inputs = [
     { good = 67, amount = 20.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 4, amount = 10.0 },
@@ -717,11 +752,12 @@ outputs = [
 [[processes]]
 id = 93
 name = "token works"
+categories = ["goldsmithing", "minting"]
 tags = ["industrial"]
 inputs = [
     { good = 67, amount = 16.0 },
     { good = 4, amount = 10.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 5, amount = 10.0 },
@@ -730,12 +766,96 @@ outputs = [
 [[processes]]
 id = 94
 name = "jeweler"
+categories = ["goldsmithing"]
 tags = ["industrial"]
 inputs = [
     { good = 67, amount = 10.0 },
     { good = 4, amount = 5.0 },
-    { bucket = [9, 12, 16], amount = 1.0, type = "capital" },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 6, amount = 5.0 },
+]
+
+# Steel firms, locked behind techs in data/world/techs.toml: steelmaking
+# (2) for the steelworks, steel toolmaking (3) for the steel tool forge,
+# fine steelwork (4) for the cutler, and machining (5) for the machine shop.
+# The machine shop's tool slot takes only steel or machine tools.
+
+[[processes]]
+id = 111
+name = "steelworks"
+tags = ["industrial"]
+categories = ["metallurgy", "smithing"]
+tech_source = 2
+inputs = [
+    { good = 65, amount = 20.0 },
+    { good = 11, amount = 10.0 },
+    { good = 23, amount = 5.0 },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 101, amount = 5.0 },
+]
+
+[[processes]]
+id = 112
+name = "charcoal steelworks"
+tags = ["industrial"]
+categories = ["metallurgy", "smithing"]
+tech_source = 2
+inputs = [
+    { good = 65, amount = 20.0 },
+    { good = 11, amount = 10.0 },
+    { good = 24, amount = 10.0 },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 101, amount = 5.0 },
+]
+
+[[processes]]
+id = 113
+name = "steel tool forge"
+tags = ["industrial"]
+categories = ["smithing", "tools"]
+tech_source = 3
+inputs = [
+    { good = 65, amount = 16.0 },
+    { good = 101, amount = 5.0 },
+    { good = 7, amount = 5.0 },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 102, amount = 5.0 },
+]
+
+[[processes]]
+id = 114
+name = "cutler"
+tags = ["industrial"]
+categories = ["smithing"]
+tech_source = 4
+inputs = [
+    { good = 65, amount = 12.0 },
+    { good = 101, amount = 4.0 },
+    { bucket = [9, 12, 16, 102, 103], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 104, amount = 12.0 },
+]
+
+[[processes]]
+id = 115
+name = "machine shop"
+tags = ["industrial"]
+categories = ["tools", "machinery"]
+tech_source = 5
+inputs = [
+    { good = 66, amount = 24.0 },
+    { good = 101, amount = 10.0 },
+    { bucket = [102, 103], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 103, amount = 4.0 },
 ]

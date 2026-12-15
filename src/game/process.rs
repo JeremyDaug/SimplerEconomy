@@ -48,6 +48,11 @@ pub struct Process {
     /// a subsistence process.
     pub complexity: f64,
     pub process_tags: Vec<ProcessTag>,
+    /// String tags that sort the process into industries, such as
+    /// "smithing" or "tools". A completed run gives experience toward the
+    /// techs that share one, see [`crate::game::techtree::TechTree::learn`].
+    /// [`ProcessTag`] stays the fixed kind of process.
+    pub categories: Vec<String>,
 }
 
 impl Process {
@@ -65,6 +70,7 @@ impl Process {
             tech_source,
             complexity: 1.0,
             process_tags: Vec::new(),
+            categories: Vec::new(),
         }
     }
 
@@ -1276,6 +1282,9 @@ struct ProcessFile {
     /// [`ProcessTag`] names. An omitted list is empty.
     #[serde(default)]
     tags: Vec<ProcessTag>,
+    /// Industry tags, see [`Process::categories`]. An omitted list is empty.
+    #[serde(default)]
+    categories: Vec<String>,
 }
 
 /// # Default Process Complexity
@@ -1368,7 +1377,9 @@ impl Process {
     /// Complexity and amounts must be finite and greater than 0.
     /// `tags` are [`ProcessTag`] names. An omitted list is empty. A
     /// process tagged `subsistence` needs a required time input and may not
-    /// also be tagged `labor` or `industrial`.
+    /// also be tagged `labor` or `industrial`. `categories` are industry
+    /// tags, see [`Process::categories`]. An omitted list is empty, and a
+    /// blank or repeated tag is an error.
     ///
     /// Returns the processes keyed by id, or the first error.
     pub fn load_from_toml(
@@ -1412,9 +1423,28 @@ impl ProcessFile {
             process = process.with_effect(effect.into());
         }
         process.process_tags = self.tags;
+        process.categories = check_categories(id, self.categories)?;
         check_subsistence(&process)?;
         Ok(process)
     }
+}
+
+/// # Check Categories
+///
+/// `categories` are the industry tags of process `process`, see
+/// [`Process::categories`]. Each is trimmed. A blank tag or a repeat is an
+/// invalid process. Returns the trimmed tags.
+fn check_categories(process: usize, categories: Vec<String>) -> Result<Vec<String>, ProcessLoadError> {
+    let mut seen = HashSet::new();
+    let mut tags = Vec::with_capacity(categories.len());
+    for tag in categories {
+        let tag = tag.trim().to_string();
+        if tag.is_empty() || !seen.insert(tag.clone()) {
+            return Err(ProcessLoadError::Invalid(format!("process {process} has a blank or repeated category")));
+        }
+        tags.push(tag);
+    }
+    Ok(tags)
 }
 
 /// # Check Subsistence
@@ -3091,6 +3121,29 @@ mod bucket_should {
             market.goods.insert(good, row);
         }
         market
+    }
+
+    #[test]
+    fn never_pick_or_seek_a_member_the_market_has_not_unlocked() {
+        // Iron wears least a run, but it is locked behind tech 7, so the
+        // slot takes bronze and asks nothing of iron.
+        let mut factuals = world();
+        factuals.processes.insert(1, tooled());
+        let smelt = Process::new(20, "smelt", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(IRON, 1.0, false));
+        factuals.processes.insert(20, smelt);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20], &[IRON]);
+        let mut market = tool_market();
+        market.goods.get_mut(&WOOD).unwrap().sought = 4.0;
+        factuals.pick_bucket_goods(&market, 1);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, BRONZE);
+        assert!(slot.split.iter().all(|&(good, _)| good != IRON), "{:?}", slot.split);
+        // Once the market knows tech 7, iron wins.
+        market.tech.unlocked.insert(7);
+        factuals.pick_bucket_goods(&market, 2);
+        assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
     }
 
     #[test]

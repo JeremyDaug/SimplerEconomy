@@ -1475,8 +1475,19 @@ impl Pop {
     /// `factuals` supplies the processes. The lines run in order. A missing
     /// process is skipped. `Some(0)` does not run. Each line records the
     /// iterations it was asked for and the iterations it finished.
-    /// Subsistence is not run.
+    /// Subsistence is not run. No tech is checked, see
+    /// [`Self::produce_in`].
     pub fn produce(&mut self, factuals: &Factuals) {
+        self.produce_in(factuals, None);
+    }
+
+    /// # Produce In
+    ///
+    /// [`Self::produce`], with `market_tech` the tech of the pop's market.
+    /// A pop holds no tech, so with `Some` a line whose process that tech
+    /// has not opened is skipped like a missing one, see
+    /// [`crate::game::techtree::TechTree::is_process_open`].
+    pub fn produce_in(&mut self, factuals: &Factuals, market_tech: Option<&crate::game::techtree::TechState>) {
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
             .job
             .lines
@@ -1488,6 +1499,10 @@ impl Pop {
                 self.record_run(index, 0.0, 0.0, 0.0);
                 continue;
             };
+            if market_tech.is_some_and(|tech| !factuals.tech_tree.is_process_open(process, &[tech])) {
+                self.record_run(index, 0.0, 0.0, 0.0);
+                continue;
+            }
             // The ask is measured before the run spends inputs.
             let attempted = self.planned_iterations(process, target);
             let run_target = match target {
@@ -3053,7 +3068,9 @@ impl Pop {
     /// [`Self::best_option_next_hour`], or the [`Self::line_per_time`]
     /// of either job line when that is more. The candidates are the
     /// [`Process::is_labor`] and [`Process::is_craft`] processes this pop
-    /// does not already run and that are not in `full`. A candidate's pay
+    /// does not already run, that are not in `full`, and that `market`'s
+    /// tech has opened, see
+    /// [`crate::game::techtree::TechTree::is_process_open`]. A candidate's pay
     /// per time is its output at [`line_value`] times the salability of its
     /// first output on `market` (the share of what is offered that sells),
     /// less its input cost, over its required time. A process whose
@@ -3094,6 +3111,10 @@ impl Pop {
         for id in ids {
             let process = &factuals.processes[&id];
             if !(process.is_labor() || process.is_craft()) || full.contains(&id) || own.contains(&id) {
+                continue;
+            }
+            // A pop holds no tech: only what its market has unlocked.
+            if !factuals.tech_tree.is_process_open(process, &[&market.tech]) {
                 continue;
             }
             let row = process.outputs.first().and_then(|output| market.goods.get(&output.good));
@@ -9064,6 +9085,25 @@ mod produce_should {
 
     fn row(pop: &Pop, good: usize) -> PopPRow {
         pop.property.get(&good).copied().unwrap_or_default()
+    }
+
+    #[test]
+    fn skip_a_line_its_market_has_not_unlocked() {
+        // Process 1 is locked behind tech 7. A pop holds no tech, so it
+        // runs only once its market knows tech 7.
+        let mut pop = Pop::new(1);
+        pop.job = Job::new([line(1, Some(3.0), Vec::new()), line(0, Some(0.0), Vec::new())]);
+        pop.property.insert(1, PopPRow::new(10.0));
+        let mut factuals = world(vec![work(1, vec![input(1, 2.0, InputType::Destroyed, false)], Some((2, 5.0)))]);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[1], &[]);
+        let mut market_tech = crate::game::techtree::TechState::default();
+        pop.produce_in(&factuals, Some(&market_tech));
+        near(pop.job.lines[0].completed, 0.0);
+        near(row(&pop, 1).quantity, 10.0);
+        market_tech.unlocked.insert(7);
+        pop.produce_in(&factuals, Some(&market_tech));
+        near(pop.job.lines[0].completed, 3.0);
+        near(row(&pop, 2).quantity, 15.0);
     }
 
     #[test]

@@ -267,6 +267,9 @@ impl Default for FirmStrategy {
 pub struct Firm {
     pub id: usize,
     pub name: String,
+    /// Tech this firm unlocked on top of its market's, see
+    /// [`crate::game::techtree::TechTree`]. Its own lines' runs teach it.
+    pub tech: crate::game::techtree::TechState,
     pub property: HashMap<usize, FirmPRow>,
     pub production_line: Vec<ProductionLine>,
     /// Today's costs and receipts. [`Market::pay_owners`] starts it over.
@@ -735,6 +738,7 @@ impl Firm {
         Self {
             id,
             name,
+            tech: crate::game::techtree::TechState::default(),
             property: HashMap::new(),
             production_line: vec![],
             budget: FirmBudget::default(),
@@ -1674,7 +1678,9 @@ impl Firm {
     /// split by need: each line's run is cut to its share of what is on hand
     /// when its turn comes, see [`Self::shared_share`], so 50 labor for two
     /// lines that each need 50 runs both at half. A missing process is
-    /// skipped. `Some(0)` does not run. `None` runs
+    /// skipped, and so is one neither this firm's tech nor `market`'s has
+    /// opened, see [`crate::game::techtree::TechTree::is_process_open`].
+    /// `Some(0)` does not run. `None` runs
     /// as many iterations as the required inputs on hand allow. Each line
     /// records the iterations it was asked for and the iterations it
     /// finished. A line that finished some runs moves its entry in
@@ -1709,6 +1715,13 @@ impl Firm {
                 self.record_run(index, 0.0, 0.0);
                 continue;
             };
+            // A process neither this firm nor its market has unlocked does not run.
+            let mut holders = vec![&self.tech];
+            holders.extend(market.map(|market| &market.tech));
+            if !factuals.tech_tree.is_process_open(process, &holders) {
+                self.record_run(index, 0.0, 0.0);
+                continue;
+            }
             // The ask is measured before the run spends inputs.
             let attempted = self.planned_iterations(process, target);
             let run_target = match target {
@@ -5305,6 +5318,26 @@ mod day_should {
         near(firm.budget.rot_cost, 0.28);
         near(firm.budget.depreciation, 0.21);
         near(firm.own_capital[&OUTPUT], 1.0);
+    }
+
+    #[test]
+    fn not_run_a_line_neither_the_firm_nor_its_market_has_unlocked() {
+        // The mill is locked behind tech 7. Known by neither, it does not run.
+        let (mut firm, mut factuals) = firm_with(Some(1.0), 5.0);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[1], &[]);
+        let mut market = Market::new(1);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 0.0);
+        near(firm.property[&INPUT].quantity, 5.0);
+        // The firm's own tech opens it.
+        firm.tech.unlocked.insert(7);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 1.0);
+        // So does its market's.
+        let (mut other, _) = firm_with(Some(1.0), 5.0);
+        market.tech.unlocked.insert(7);
+        other.produce(&factuals, Some(&market));
+        near(other.production_line[0].completed, 1.0);
     }
 
     #[test]
