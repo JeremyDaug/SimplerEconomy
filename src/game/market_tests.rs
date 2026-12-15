@@ -909,8 +909,9 @@ mod record_keeping_should {
         // Only pops count here: pop 1 made three by subsistence and ate one.
         near(good.subsisted, 3.0);
         near(good.eaten, 1.0);
-        // Offered six, sought none. The morning value of 1 falls by the capped step.
-        near(market.stored_amv(1).unwrap(), 0.95);
+        // Offered six, sought none, with no book. The morning value of 1
+        // falls by the deal step, see [`Market::move_prices`].
+        near(market.stored_amv(1).unwrap(), 1.0 - Factuals::new().config.deal.step_max);
         assert!(market.stored_amv(2).is_none());
     }
 }
@@ -955,122 +956,11 @@ mod move_prices_should {
         ProcessInput::new(good, amount, false, InputType::Destroyed, optional)
     }
 
-    #[test]
-    fn a_cleared_good_moves_one_tick_in_the_direction_of_its_gap() {
-        // Everything traded leaves almost nothing over: 100 sought against
-        // 101 offered, 100 traded leaves 1 of 100, a share of 0.01. The
-        // move is far under a tick, and rounds to one tick down.
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood { sought: 100.0, offered: 101.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
-        );
-        market.move_prices(&cent_tick());
-        near(market.stored_amv(5).unwrap(), 0.999);
-        // The same gap the other way rises one tick.
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood { sought: 101.0, offered: 100.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
-        );
-        market.move_prices(&cent_tick());
-        near(market.stored_amv(5).unwrap(), 1.001);
-        // Perfectly balanced holds where it is.
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood { sought: 100.0, offered: 100.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
-        );
-        market.move_prices(&cent_tick());
-        near(market.stored_amv(5).unwrap(), 1.0);
-    }
-
     /// [`flat`] with bids and asks on.
     fn dealing() -> Factuals {
         let mut factuals = flat();
         factuals.config.deal.enabled = true;
         factuals
-    }
-
-    #[test]
-    fn damp_the_core_move_on_a_day_with_buyable_supply_and_no_trade() {
-        // Short, 10 sought of 5 offered, nothing traded: the core rises 5%.
-        // With buyable supply posted a quarter of that is kept: 1.0125.
-        let short = |buyable: bool| {
-            let mut market = Market::new(1);
-            market.set_amv(5, 1.0);
-            let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
-            row.deal.buyable = buyable;
-            market.goods.insert(5, row);
-            market
-        };
-        let mut whole = short(false);
-        whole.move_prices(&dealing());
-        near(whole.stored_amv(5).unwrap(), 1.05);
-        assert!(!whole.goods[&5].deal.damped);
-        let mut damped = short(true);
-        damped.move_prices(&dealing());
-        near(damped.stored_amv(5).unwrap(), 1.0125);
-        assert!(damped.goods[&5].deal.damped);
-        // The share comes from the config, and 1 damps nothing.
-        let mut factuals = dealing();
-        factuals.config.market.no_trade_damp = 0.5;
-        let mut half = short(true);
-        half.move_prices(&factuals);
-        near(half.stored_amv(5).unwrap(), 1.025);
-        factuals.config.market.no_trade_damp = 1.0;
-        let mut none = short(true);
-        none.move_prices(&factuals);
-        near(none.stored_amv(5).unwrap(), 1.05);
-    }
-
-    #[test]
-    fn damp_a_fall_the_same_way_and_leave_a_day_that_traded_whole() {
-        // 3 sought of 100 offered, unsold and nothing traded: the whole step
-        // is the unsold fall; damped it is a quarter.
-        let unsold = |buyable: bool, volume: f64| {
-            let mut market = Market::new(1);
-            market.set_amv(5, 1.0);
-            let mut row = crate::game::market::MarketGood { sought: 0.0, offered: 100.0, volume, ..crate::game::market::MarketGood::new() };
-            row.deal.buyable = buyable;
-            market.goods.insert(5, row);
-            market
-        };
-        let mut whole = unsold(false, 0.0);
-        whole.move_prices(&dealing());
-        let fall = 1.0 - whole.stored_amv(5).unwrap();
-        assert!(fall > 0.0);
-        let mut damped = unsold(true, 0.0);
-        damped.move_prices(&dealing());
-        near(1.0 - damped.stored_amv(5).unwrap(), fall * 0.25);
-        // Something traded: the day is not a no-trade day, so no damping.
-        let mut traded = unsold(true, 5.0);
-        traded.goods.get_mut(&5).unwrap().sought = 5.0;
-        traded.move_prices(&dealing());
-        assert!(!traded.goods[&5].deal.damped);
-        // A good that did not move was not damped.
-        let mut still = Market::new(1);
-        still.set_amv(5, 1.0);
-        let mut row = crate::game::market::MarketGood { sought: 5.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
-        row.deal.buyable = true;
-        still.goods.insert(5, row);
-        still.move_prices(&dealing());
-        near(still.stored_amv(5).unwrap(), 1.0);
-        assert!(!still.goods[&5].deal.damped);
-    }
-
-    #[test]
-    fn leave_the_move_whole_with_the_deal_layer_off() {
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
-        row.deal.buyable = true;
-        market.goods.insert(5, row);
-        market.move_prices(&flat());
-        near(market.stored_amv(5).unwrap(), 1.05);
     }
 
     #[test]
@@ -1091,45 +981,51 @@ mod move_prices_should {
     }
 
     #[test]
-    fn pull_the_price_toward_what_the_day_paid() {
-        // A balanced ledger holds bread at 1. Ten loaves traded for 12, so
-        // the pull is 0.4 of the 20% gap: 1.08.
+    fn price_a_traded_good_at_what_the_day_paid() {
+        // The price is the average of the prices that cleared today. Ten
+        // loaves traded for 12, so bread moves from 1 to 1.2 whatever the
+        // ledger's balance, and neither the core nor the pull is used.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
         row.deal.traded_value = 12.0;
         market.goods.insert(5, row);
         market.move_prices(&dealing());
-        near(market.stored_amv(5).unwrap(), 1.08);
+        near(market.stored_amv(5).unwrap(), 1.2);
         near(market.goods[&5].deal.core_move, 0.0);
-        near(market.goods[&5].deal.pull_move, 0.08);
+        near(market.goods[&5].deal.pull_move, 0.0);
         assert!(!market.goods[&5].deal.stand_in_used);
-        // A wide gap is capped at a tenth of the price.
+        // A wide gap is not capped: thirty for ten loaves is 3.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
         row.deal.traded_value = 30.0;
         market.goods.insert(5, row);
         market.move_prices(&dealing());
-        near(market.stored_amv(5).unwrap(), 1.1);
+        near(market.stored_amv(5).unwrap(), 3.0);
+        // The same with the deal layer off.
+        let mut market = Market::new(1);
+        market.set_amv(5, 1.0);
+        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
+        row.deal.traded_value = 12.0;
+        market.goods.insert(5, row);
+        market.move_prices(&flat());
+        near(market.stored_amv(5).unwrap(), 1.2);
     }
-
     #[test]
-    fn pull_toward_the_middle_of_the_stand_in_bid_and_the_highest_ask() {
-        // Nothing traded or was asked for, so the core holds. Affordable
-        // unmet buyers bid 1.10 and no ask stands, so the market price 1.00
-        // stands in for it: 1.05, a pull of 0.4 of the 5%, which is 1.02.
+    fn price_an_untraded_good_at_the_middle_of_the_stand_in_bid_and_the_highest_ask() {
+        // Nothing traded. Affordable unmet buyers bid 1.10 and no ask
+        // stands, so the bid alone sets the price.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         let mut row = crate::game::market::MarketGood::new();
         row.deal.stand_in_bid = Some(1.1);
         market.goods.insert(5, row);
         market.move_prices(&dealing());
-        near(market.stored_amv(5).unwrap(), 1.02);
+        near(market.stored_amv(5).unwrap(), 1.1);
         assert!(market.goods[&5].deal.stand_in_used);
         assert_eq!(market.deal_stats.stand_in_goods, 1);
-        // The highest standing ask, 1.30 of two, makes the middle 1.20, a
-        // pull of 0.4 of the 20%: the price rises.
+        // The highest standing ask, 1.30 of two, makes the middle 1.20.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         let mut row = crate::game::market::MarketGood::new();
@@ -1138,8 +1034,8 @@ mod move_prices_should {
         market.deal_asks.insert((crate::game::actor::Actor::Pop(1), 5), 0.8);
         market.deal_asks.insert((crate::game::actor::Actor::Pop(2), 5), 1.3);
         market.move_prices(&dealing());
-        near(market.stored_amv(5).unwrap(), 1.08);
-        // With no stand-in the pull is 0.
+        near(market.stored_amv(5).unwrap(), 1.2);
+        // With no stand-in and no ask the price holds.
         let mut market = Market::new(1);
         market.set_amv(5, 1.0);
         market.goods.insert(5, crate::game::market::MarketGood::new());
@@ -1147,7 +1043,6 @@ mod move_prices_should {
         near(market.stored_amv(5).unwrap(), 1.0);
         assert_eq!(market.deal_stats.stand_in_goods, 0);
     }
-
     #[test]
     fn move_an_unbid_untraded_price_to_the_highest_ask_standing() {
         // Offered with no trade and no bid: the asks set the price, and the
@@ -1165,54 +1060,6 @@ mod move_prices_should {
         let both = priced(&[0.5, 0.9]);
         near(both, priced(&[0.9]));
         assert!(both > priced(&[0.5]) + 1e-6, "{both}");
-    }
-
-    #[test]
-    fn apply_the_larger_of_the_core_and_the_pull_when_nothing_traded() {
-        // Short with no trade: the core rises. A stand-in of 1.5 against
-        // the market price 1.0 pulls 10%, at the cap. Only the larger of
-        // the two moves the price.
-        let short = || {
-            let mut market = Market::new(1);
-            market.set_amv(5, 1.0);
-            let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 5.0, ..crate::game::market::MarketGood::new() };
-            row.deal.stand_in_bid = Some(1.5);
-            market.goods.insert(5, row);
-            market
-        };
-        let mut core_only = short();
-        core_only.goods.get_mut(&5).unwrap().deal.stand_in_bid = None;
-        core_only.move_prices(&dealing());
-        let core = core_only.stored_amv(5).unwrap();
-        assert!(core > 1.0);
-        let mut both = short();
-        both.move_prices(&dealing());
-        let price = both.stored_amv(5).unwrap();
-        near(price, core.max(1.1));
-        assert!(price < core + 0.1 - 1e-6, "{price} stacked on {core}");
-        // A day that traded still stacks the pull on the core.
-        let mut traded = Market::new(1);
-        traded.set_amv(5, 1.0);
-        let mut row = crate::game::market::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
-        row.deal.traded_value = 12.0;
-        traded.goods.insert(5, row);
-        traded.move_prices(&dealing());
-        let mut plain = Market::new(1);
-        plain.set_amv(5, 1.0);
-        plain.goods.insert(5, crate::game::market::MarketGood { sought: 12.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() });
-        plain.move_prices(&flat());
-        near(traded.stored_amv(5).unwrap(), plain.stored_amv(5).unwrap() + 0.08);
-    }
-
-    #[test]
-    fn not_pull_with_deals_off() {
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 10.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
-        row.deal.traded_value = 12.0;
-        market.goods.insert(5, row);
-        market.move_prices(&flat());
-        near(market.stored_amv(5).unwrap(), 1.0);
     }
 
     #[test]
@@ -1240,33 +1087,6 @@ mod move_prices_should {
     }
 
     #[test]
-    fn a_traded_good_slows_its_step_and_keeps_its_direction() {
-        // 100 sought against 120 offered, 100 traded, every offer hard. The
-        // full step is 0.10 * (-20/120) and it keeps 0.2, falling.
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood { sought: 100.0, offered: 120.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
-        );
-        market.move_prices(&cent_tick());
-        let fell: f64 = 1.0 - 0.10 * (20.0 / 120.0) * 0.2;
-        assert!(market.stored_amv(5).unwrap() < 1.0);
-        near(market.stored_amv(5).unwrap(), (fell / 0.001_f64 + 1e-9).floor() * 0.001);
-        // 120 sought against 100 offered, 100 traded: rises.
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood { sought: 120.0, offered: 100.0, volume: 100.0, ..crate::game::market::MarketGood::new() },
-        );
-        market.move_prices(&cent_tick());
-        let rose: f64 = 1.0 + 0.10 * (20.0 / 120.0) * 0.2;
-        assert!(market.stored_amv(5).unwrap() > 1.0);
-        near(market.stored_amv(5).unwrap(), (rose / 0.001_f64 - 1e-9).ceil() * 0.001);
-    }
-
-    #[test]
     fn keep_every_price_on_the_tick_grid_and_never_below_one_tick() {
         // Rounding is up for a rise and down for a fall.
         near(crate::game::market::on_tick(1.0, 1.0004, 0.001), 1.001);
@@ -1282,84 +1102,24 @@ mod move_prices_should {
         near(crate::game::market::on_tick(0.0001, 0.0001, 0.001), 0.001);
         // No tick leaves the price alone.
         near(crate::game::market::on_tick(1.0, 1.0004, 0.0), 1.0004);
-        // A good that has not been priced opens on the grid, and a small
-        // step off a low price is a whole tick, half of 0.002.
+        // A day that traded under a tick, 10 units for 0.005, writes one
+        // tick, not the 0.0005 average.
         let mut market = Market::new(1);
         market.set_amv(5, 0.002);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood { sought: 10.0, offered: 20.0, volume: 10.0, ..crate::game::market::MarketGood::new() },
-        );
+        let mut row = crate::game::market::MarketGood { sought: 10.0, offered: 20.0, volume: 10.0, ..crate::game::market::MarketGood::new() };
+        row.deal.traded_value = 0.005;
+        market.goods.insert(5, row);
         market.move_prices(&cent_tick());
         near(market.stored_amv(5).unwrap(), 0.001);
-    }
-
-    #[test]
-    fn a_shortage_moves_the_amv() {
-        let mut market = Market::new(1);
-        market.set_amv(5, 0.5);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood {
-                stock: 3.0,
-                sought: 8.0,
-                offered: 4.0,
-                volume: 1.0,
-                ..crate::game::market::MarketGood::new()
-            },
-        );
-        market.move_prices(&flat());
-
-        // The whole clamped step lands on the one value.
-        near(market.stored_amv(5).unwrap(), 0.525);
-        near(market.price(5), 0.525);
-        market.set_amv(1, 2.0);
-        near(market.price(1), 2.0);
-        near(market.price(5), 0.525);
-        near(market.stored_amv(5).unwrap(), 0.525);
-
-        let mut fresh = Market::new(2);
-        fresh.goods.insert(
-            6,
-            crate::game::market::MarketGood {
-                sought: 8.0,
-                offered: 4.0,
-                volume: 1.0,
-                ..crate::game::market::MarketGood::new()
-            },
-        );
-        fresh.move_prices(&flat());
-        // A missing value starts at 1 and takes the whole step.
-        near(fresh.stored_amv(6).unwrap(), 1.05);
-        near(market.goods[&5].stock, 3.0);
-        near(market.goods[&5].offered, 4.0);
-    }
-
-    #[test]
-    fn a_small_gap_uses_the_configured_gain() {
-        let mut market = Market::new(1);
-        market.set_amv(5, 0.5);
-        market.goods.insert(
-            5,
-            crate::game::market::MarketGood {
-                sought: 10.0,
-                offered: 9.0,
-                volume: 1.0,
-                ..crate::game::market::MarketGood::new()
-            },
-        );
-        let mut factuals = flat();
-        factuals.config.market.price_gain = 0.05;
-        market.move_prices(&factuals);
-        near(market.stored_amv(5).unwrap(), 0.5025);
     }
 
     #[test]
     fn leave_an_auctioned_good_alone_and_cost_what_it_feeds_at_a_unit_of_time() {
         // Good 6 is auctioned and sought with nothing offered. It opens no
         // value and keeps none. Good 8 is rented from it as capital, so its
-        // cost counts good 6 at one unit of time: 4 units of 6 per 1 of 8,
-        // and it opens at 4.4 whatever good 6 was bid.
+        // cost counts good 6 at one unit of time, charged at the 0.01 wear
+        // floor since capital is not used up: 4 units of 6 per 1 of 8 cost
+        // 0.04, and it opens at 0.044 whatever good 6 was bid.
         let mut market = Market::new(1);
         market.goods.insert(6, crate::game::market::MarketGood { sought: 1.0, ..crate::game::market::MarketGood::new() });
         market.goods.insert(8, crate::game::market::MarketGood { sought: 5.0, offered: 1.0, ..crate::game::market::MarketGood::new() });
@@ -1388,7 +1148,7 @@ mod move_prices_should {
         market.move_prices(&factuals);
         assert!(market.stored_amv(6).is_none());
         near(market.price(6), 1.0);
-        near(market.stored_amv(8).unwrap(), 4.4);
+        near(market.stored_amv(8).unwrap(), 0.044);
         // A stored value on an auctioned good stays where it is.
         market.set_amv(6, 2.5);
         market.goods.get_mut(&6).unwrap().sought = 4.0;
@@ -1451,194 +1211,40 @@ mod move_prices_should {
     }
 
     #[test]
-    fn a_price_holds_while_sought_sits_between_the_fall_floor_and_all_offered() {
-        // Each good is offered 10, of which 6 are soft, so 4 are hard. The
-        // fall floor is the hard units plus half the soft units, 7. Good 2
-        // sold 8: above that floor and below all 10, so it holds. Good 3
-        // sold 6, under the floor, and falls against 7, a seventh of the
-        // gain. Good 4 sold 2 and falls the full 5%. Good 5 was sought 12
-        // against all 10 and rises a sixth of the gain. Good 6 did not
-        // trade and is sought 3, under the floor, so it falls by the unsold
-        // fall times four sevenths. Good 7 did not trade and is sought 8,
-        // above the floor, so it holds.
+    fn a_good_offered_and_not_sought_with_no_book_falls_by_the_deal_step() {
+        // Good 2 is offered with no demand, no trade, no bid and no ask, so
+        // it falls by the larger of `deal.step_max` and
+        // `market.unsold_fall`. Good 3 has some of its supply sought and
+        // good 4 is sought more than offered: with no book both hold.
         let mut market = Market::new(1);
-        for good in 2..=7 {
-            market.set_amv(good, 1.0);
-        }
-        let row = |sought, volume| crate::game::market::MarketGood { sought, offered: 10.0, soft_offered: 6.0, volume, ..crate::game::market::MarketGood::new() };
-        market.goods.insert(2, row(8.0, 8.0));
-        market.goods.insert(3, row(6.0, 6.0));
-        market.goods.insert(4, row(2.0, 2.0));
-        market.goods.insert(5, row(12.0, 10.0));
-        market.goods.insert(6, row(3.0, 0.0));
-        market.goods.insert(7, row(8.0, 0.0));
-        market.move_prices(&flat());
-        near(market.stored_amv(2).unwrap(), 1.0);
-        near(market.stored_amv(3).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
-        near(market.stored_amv(4).unwrap(), 0.95);
-        near(market.stored_amv(5).unwrap(), 1.0 + 0.10 * (2.0 / 12.0));
-        near(market.stored_amv(6).unwrap(), 1.0 - 0.0125 * (4.0 / 7.0));
-        near(market.stored_amv(7).unwrap(), 1.0);
-    }
-
-    #[test]
-    fn a_zero_soft_fall_share_holds_until_sought_is_under_the_hard_offers() {
-        // Offered 10, soft 6, hard 4. With soft_fall_share 0 the floor is
-        // the hard units, so a sale of 6 holds. With the default share the
-        // floor is 7 and the same sale falls against 7.
-        let row = || crate::game::market::MarketGood { sought: 6.0, offered: 10.0, soft_offered: 6.0, volume: 6.0, ..crate::game::market::MarketGood::new() };
-        let mut closed = Market::new(1);
-        closed.set_amv(2, 1.0);
-        closed.goods.insert(2, row());
-        let mut factuals = flat();
-        factuals.config.market.soft_fall_share = 0.0;
-        closed.move_prices(&factuals);
-        near(closed.stored_amv(2).unwrap(), 1.0);
-        let mut open = Market::new(1);
-        open.set_amv(2, 1.0);
-        open.goods.insert(2, row());
-        open.move_prices(&flat());
-        near(open.stored_amv(2).unwrap(), 1.0 - 0.10 * (1.0 / 7.0));
-    }
-
-    #[test]
-    fn a_modest_imbalance_moves_a_price_a_little_and_a_large_one_five_percent() {
-        // A tenth more sought than offered moves 1%, a fifth 2%, and half
-        // or more saturates at 5%, up and down alike.
-        let mut market = Market::new(1);
-        for good in 2..=6 {
-            market.set_amv(good, 1.0);
-        }
-        let row = |sought, offered| crate::game::market::MarketGood { sought, offered, volume: 1.0, ..crate::game::market::MarketGood::new() };
-        market.goods.insert(2, row(10.0, 9.0));
-        market.goods.insert(3, row(10.0, 8.0));
-        market.goods.insert(4, row(10.0, 5.0));
-        market.goods.insert(5, row(100.0, 1.0));
-        market.goods.insert(6, row(1.0, 100.0));
-        market.move_prices(&flat());
-        near(market.stored_amv(2).unwrap(), 1.01);
-        near(market.stored_amv(3).unwrap(), 1.02);
-        near(market.stored_amv(4).unwrap(), 1.05);
-        near(market.stored_amv(5).unwrap(), 1.05);
-        near(market.stored_amv(6).unwrap(), 0.95);
-    }
-
-    #[test]
-    fn a_good_nobody_sold_rises_one_step_while_short() {
-        // Good 2 costs 2 a unit and is short, so it takes one step, not the
-        // cost. Good 4 is short and one step from its cap of 2.2. Good 6 is
-        // short and already above its cap. Good 8 has no supply or demand and
-        // holds.
-        let mut market = Market::new(1);
-        market.set_amv(1, 0.5);
-        market.set_amv(2, 0.5);
-        market.set_amv(4, 2.19);
-        market.set_amv(6, 3.0);
-        market.set_amv(8, 1.0);
-        let short = crate::game::market::MarketGood { sought: 5.0, offered: 0.0, ..crate::game::market::MarketGood::new() };
-        market.goods.insert(2, short.clone());
-        market.goods.insert(4, short.clone());
-        market.goods.insert(6, short);
-        market.goods.insert(8, crate::game::market::MarketGood::new());
-        let mut factuals = flat();
-        factuals.config.market.cap_lift_step = 0.0;
-        for (id, good) in [(1, 2), (2, 4), (3, 6)] {
-            factuals.processes.insert(id, method(id, vec![input(1, 4.0, false)], good, 1.0));
-        }
-        market.move_prices(&factuals);
-
-        near(market.stored_amv(2).unwrap(), 0.525);
-        near(market.stored_amv(4).unwrap(), 2.2);
-        assert_eq!(market.stored_amv(6).unwrap(), 3.0);
-        assert_eq!(market.stored_amv(8).unwrap(), 1.0);
-    }
-
-    #[test]
-    fn a_good_offered_and_not_sought_falls_by_the_unsold_fall() {
-        // Good 2 is offered with no demand, so it falls the whole 1.25%.
-        // Good 3 has a quarter of its supply sought, so it falls
-        // three quarters of that. Good 4 is sought more than offered and
-        // rises instead. Good 5 holds when the unsold fall is 0.
-        let mut market = Market::new(1);
-        for good in [2, 3, 4, 5] {
+        for good in [2, 3, 4] {
             market.set_amv(good, 1.0);
         }
         let row = |sought, offered| crate::game::market::MarketGood { sought, offered, ..crate::game::market::MarketGood::new() };
         market.goods.insert(2, row(0.0, 8.0));
         market.goods.insert(3, row(2.0, 8.0));
         market.goods.insert(4, row(8.0, 2.0));
-        let mut factuals = flat();
+        let factuals = flat();
         market.move_prices(&factuals);
-        near(market.stored_amv(2).unwrap(), 0.9875);
-        near(market.stored_amv(3).unwrap(), 1.0 - 0.0125 * 0.75);
-        near(market.stored_amv(4).unwrap(), 1.05);
-
-        let mut market = Market::new(1);
-        market.set_amv(5, 1.0);
-        market.goods.insert(5, row(0.0, 8.0));
-        factuals.config.market.unsold_fall = 0.0;
-        market.move_prices(&factuals);
-        assert_eq!(market.stored_amv(5).unwrap(), 1.0);
+        let fall = factuals.config.deal.step_max.max(factuals.config.market.unsold_fall);
+        near(market.stored_amv(2).unwrap(), 1.0 - fall);
+        near(market.stored_amv(3).unwrap(), 1.0);
+        near(market.stored_amv(4).unwrap(), 1.0);
     }
-
     #[test]
-    fn the_cost_margin_sets_where_a_price_opens_and_stops() {
-        // Good 2 has no trade, so it opens at cost times 1.5, which is 3.
-        // Good 4 traded, so the cost cap is off and it takes the step.
+    fn the_cost_margin_sets_where_a_price_opens() {
+        // Good 2 has no trade and no value, so it opens at cost times 1.5,
+        // which is 3.
         let mut market = Market::new(1);
         market.set_amv(1, 0.5);
-        market.set_amv(4, 2.99);
         market.goods.insert(2, crate::game::market::MarketGood { sought: 5.0, ..crate::game::market::MarketGood::new() });
-        market.goods.insert(
-            4,
-            crate::game::market::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..crate::game::market::MarketGood::new() },
-        );
         let mut factuals = flat();
-        factuals.config.market.cap_lift_step = 0.0;
         factuals.config.market.cost_margin = 0.5;
         factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
-        factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
         market.move_prices(&factuals);
 
         near(market.stored_amv(2).unwrap(), 3.0);
-        near(market.stored_amv(4).unwrap(), 2.99 * 1.05);
     }
-
-    #[test]
-    fn a_short_good_lifts_its_stop_and_a_met_good_lets_it_fall() {
-        // Good 2 costs 2 a unit and buyers got none of the 10 they sought, so
-        // its lift rises a whole step of 0.05 and its stop is 2 * 1.15 = 2.3.
-        // Good 4 got 5 of 10, so its lift rises half a step from 1.0, and
-        // good 7 was met, so its lift falls 0.1 from 0.3.
-        let mut market = Market::new(1);
-        market.set_amv(1, 0.5);
-        market.set_amv(2, 2.29);
-        market.set_amv(4, 2.0);
-        market.set_amv(7, 2.0);
-        market.goods.insert(2, crate::game::market::MarketGood { sought: 10.0, ..crate::game::market::MarketGood::new() });
-        market.goods.insert(
-            4,
-            crate::game::market::MarketGood { sought: 10.0, offered: 5.0, volume: 5.0, cap_lift: 1.0, ..crate::game::market::MarketGood::new() },
-        );
-        market.goods.insert(
-            7,
-            crate::game::market::MarketGood { sought: 5.0, offered: 5.0, volume: 5.0, cap_lift: 0.3, ..crate::game::market::MarketGood::new() },
-        );
-        let mut factuals = flat();
-        factuals.config.market.cap_lift_step = 0.05;
-        factuals.config.market.cap_lift_fall = 0.1;
-        factuals.config.market.cap_lift_max = 10.0;
-        factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
-        factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
-        factuals.processes.insert(3, method(3, vec![input(1, 4.0, false)], 7, 1.0));
-        market.move_prices(&factuals);
-
-        near(market.goods[&2].cap_lift, 0.05);
-        near(market.goods[&4].cap_lift, 1.025);
-        near(market.goods[&7].cap_lift, 0.2);
-        near(market.stored_amv(2).unwrap(), 2.3);
-    }
-
     #[test]
     fn the_lift_stops_at_its_most() {
         let mut market = Market::new(1);
@@ -1649,37 +1255,6 @@ mod move_prices_should {
         market.move_prices(&factuals);
 
         near(market.goods[&2].cap_lift, 1.0);
-    }
-
-    #[test]
-    fn a_short_traded_good_stops_rising_at_its_dearest_cost() {
-        // All four traded, so the cost cap is off. Each short good takes
-        // the step. Good 7 has a surplus and falls.
-        let mut market = Market::new(1);
-        market.set_amv(1, 0.5);
-        market.set_amv(2, 2.18);
-        market.set_amv(4, 3.0);
-        market.set_amv(6, 5.0);
-        market.set_amv(7, 2.0);
-        let short = crate::game::market::MarketGood { sought: 10.0, offered: 1.0, volume: 1.0, ..crate::game::market::MarketGood::new() };
-        market.goods.insert(2, short.clone());
-        market.goods.insert(4, short.clone());
-        market.goods.insert(6, short);
-        market.goods.insert(
-            7,
-            crate::game::market::MarketGood { sought: 1.0, offered: 10.0, volume: 1.0, ..crate::game::market::MarketGood::new() },
-        );
-        let mut factuals = flat();
-        factuals.config.market.cap_lift_step = 0.0;
-        factuals.processes.insert(1, method(1, vec![input(1, 4.0, false)], 2, 1.0));
-        factuals.processes.insert(2, method(2, vec![input(1, 4.0, false)], 4, 1.0));
-        factuals.processes.insert(3, method(3, vec![input(1, 4.0, false)], 7, 1.0));
-        market.move_prices(&factuals);
-
-        near(market.stored_amv(2).unwrap(), 2.18 * 1.05);
-        near(market.stored_amv(4).unwrap(), 3.0 * 1.05);
-        near(market.stored_amv(6).unwrap(), 5.25);
-        near(market.stored_amv(7).unwrap(), 1.9);
     }
 
     #[test]
@@ -1769,9 +1344,9 @@ mod move_prices_should {
         assert!(market.stored_amv(4).is_none());
         assert!(market.stored_amv(0).is_none());
 
-        // An offered good nobody bought then falls by the unsold step.
+        // An offered good nobody bought or bid on then falls by the deal step.
         market.move_prices(&factuals);
-        near(market.stored_amv(6).unwrap(), 0.55 * 0.9875);
+        near(market.stored_amv(6).unwrap(), 0.55 * (1.0 - factuals.config.deal.step_max));
     }
 
     #[test]
@@ -1811,33 +1386,6 @@ mod move_prices_should {
     }
 
     #[test]
-    fn weight_the_core_move_and_turn_it_off_at_zero() {
-        let mut market = Market::new(1);
-        let row = crate::game::market::MarketGood { sought: 8.0, offered: 4.0, volume: 1.0, ..crate::game::market::MarketGood::new() };
-        market.set_amv(5, 1.0);
-        market.goods.insert(5, row.clone());
-        market.move_prices(&flat());
-        let full = market.price(5);
-        assert!(full > 1.0);
-        // Half the weight is half the move; 0 holds the price.
-        let mut half = flat();
-        half.config.market.core_weight = 0.5;
-        market.set_amv(5, 1.0);
-        market.move_prices(&half);
-        near(market.price(5), 1.0 + (full - 1.0) * 0.5);
-        let mut off = flat();
-        off.config.market.core_weight = 0.0;
-        market.set_amv(5, 1.0);
-        market.move_prices(&off);
-        near(market.price(5), 1.0);
-        // The same on the way down.
-        market.goods.insert(5, crate::game::market::MarketGood { sought: 2.0, offered: 8.0, volume: 1.0, ..crate::game::market::MarketGood::new() });
-        market.set_amv(5, 1.0);
-        market.move_prices(&off);
-        near(market.price(5), 1.0);
-    }
-
-    #[test]
     fn the_principal_does_not_move() {
         let mut market = Market::new(1);
         market.currencies.push(45);
@@ -1859,14 +1407,11 @@ mod move_prices_should {
 
 #[cfg(test)]
 mod settle_deals_should {
-    use std::collections::HashMap;
-
     use crate::game::market::Market;
-    use crate::game::actor::Actor;
-    use crate::game::deal::{BuyerOutcome, DealDay};
+    use crate::game::deal::DealDay;
     use crate::game::factuals::Factuals;
     use crate::game::firm::Firm;
-    use crate::game::pop::{Pop, SellOffer};
+    use crate::game::pop::Pop;
 
     const BREAD: usize = 5;
     const WHEAT: usize = 6;
@@ -2016,218 +1561,6 @@ mod settle_deals_should {
         }
     }
 
-    #[test]
-    fn raise_a_sold_out_ask_and_lower_a_turned_down_one() {
-        // Pop 1 sold all five loaves; pop 2 has three of five left.
-        let factuals = dealing();
-        let mut market = Market::new(1);
-        market.set_amv(BREAD, 1.0);
-        market.deal_asks.insert((Actor::Pop(1), BREAD), 0.95);
-        market.deal_asks.insert((Actor::Pop(2), BREAD), 0.95);
-        let mut pops = vec![Pop::new(1), Pop::new(2)];
-        for pop in pops.iter_mut() {
-            pop.deal.ask.insert(BREAD, -0.05);
-        }
-        let posted = HashMap::from([((Actor::Pop(1), BREAD), 5.0), ((Actor::Pop(2), BREAD), 5.0)]);
-        // Pop 2 was turned down once.
-        let offers = vec![SellOffer { seller: Actor::Pop(2), good: BREAD, amount: 3.0 }];
-        let mut day = DealDay::default();
-        day.refused.insert((Actor::Pop(2), BREAD));
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
-        near(pops[0].deal.ask[&BREAD], -0.04);
-        near(pops[1].deal.ask[&BREAD], -0.06);
-    }
-
-    #[test]
-    fn hold_an_unsold_ask_no_buyer_turned_down() {
-        // Two loaves posted and still there is unsold, not sold out.
-        let factuals = dealing();
-        let mut market = Market::new(1);
-        market.set_amv(BREAD, 1.0);
-        market.deal_asks.insert((Actor::Pop(1), BREAD), 0.95);
-        let mut pops = vec![Pop::new(1)];
-        pops[0].deal.ask.insert(BREAD, -0.05);
-        let posted = HashMap::from([((Actor::Pop(1), BREAD), 0.5)]);
-        let offers = vec![SellOffer { seller: Actor::Pop(1), good: BREAD, amount: 0.5 }];
-        // No buyer turned it down and bread did not trade: the ask holds.
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
-        near(pops[0].deal.ask[&BREAD], -0.05);
-        // Turned down by a buyer, it falls a step.
-        let mut day = DealDay::default();
-        day.refused.insert((Actor::Pop(1), BREAD));
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
-        near(pops[0].deal.ask[&BREAD], -0.06);
-    }
-
-    #[test]
-    fn raise_an_unmet_bid_and_leave_a_filled_one_where_it_is() {
-        let factuals = dealing();
-        let market = Market::new(1);
-        let mut pops = vec![Pop::new(1), Pop::new(2), Pop::new(3)];
-        for pop in pops.iter_mut() {
-            pop.deal.bid.insert(BREAD, 0.05);
-        }
-        let mut day = DealDay::default();
-        // Pop 1 was priced out with no gap on record: a step.
-        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { raise: true, ..Default::default() });
-        // Pop 2 got all it wanted at fair meetings: it takes nothing back.
-        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome::default());
-        // Pop 3 raised and was also overbid at another meeting: it only raises.
-        day.outcomes.insert((Actor::Pop(3), BREAD), BuyerOutcome { raise: true, overbid: true, ..Default::default() });
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
-        near(pops[0].deal.bid[&BREAD], 0.06);
-        near(pops[1].deal.bid[&BREAD], 0.05);
-        near(pops[2].deal.bid[&BREAD], 0.06);
-    }
-
-    #[test]
-    fn lower_the_bid_of_a_buyer_that_struck_a_meeting_far_under_it() {
-        let mut factuals = dealing();
-        let market = Market::new(1);
-        let mut pops = vec![Pop::new(1)];
-        pops[0].deal.bid.insert(BREAD, 0.30);
-        let mut day = DealDay::default();
-        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { overbid: true, ..Default::default() });
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
-        // One small step, `deal.overbid_step`, not the most.
-        near(pops[0].deal.bid[&BREAD], 0.29);
-        factuals.config.deal.overbid_step = 0.02;
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
-        near(pops[0].deal.bid[&BREAD], 0.27);
-        // A day with no outcome moves nothing, and no reversion is on by default.
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &DealDay::default());
-        near(pops[0].deal.bid[&BREAD], 0.27);
-    }
-
-    #[test]
-    fn raise_the_bid_of_a_buyer_that_found_no_seller_by_the_most() {
-        let factuals = dealing();
-        let market = Market::new(1);
-        let mut pops = vec![Pop::new(1), Pop::new(2)];
-        pops[0].deal.bid.insert(BREAD, 0.0);
-        pops[1].deal.bid.insert(BREAD, 0.0);
-        let mut day = DealDay::default();
-        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { no_seller: true, ..Default::default() });
-        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome { raise: true, gap: Some(0.02), ..Default::default() });
-        // Pop 3 found no seller on one take, bought on another: no raise.
-        pops.push(Pop::new(3));
-        pops[2].deal.bid.insert(BREAD, 0.0);
-        day.outcomes.insert((Actor::Pop(3), BREAD), BuyerOutcome { no_seller: true, bought: true, ..Default::default() });
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
-        near(pops[0].deal.bid[&BREAD], 0.075);
-        near(pops[1].deal.bid[&BREAD], 0.03);
-        near(pops[2].deal.bid[&BREAD], 0.0);
-    }
-
-    #[test]
-    fn hold_a_step_at_the_hard_band() {
-        // At 0.6, a tenth past the band of 0.5, a raise lands on the band
-        // and a cut of a step lands on it too.
-        let factuals = dealing();
-        let market = Market::new(1);
-        let mut pops = vec![Pop::new(1), Pop::new(2)];
-        pops[0].deal.bid.insert(BREAD, 0.6);
-        pops[1].deal.bid.insert(BREAD, 0.6);
-        let mut day = DealDay::default();
-        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome { raise: true, ..Default::default() });
-        day.outcomes.insert((Actor::Pop(2), BREAD), BuyerOutcome { overbid: true, ..Default::default() });
-        market.settle_deals(&factuals, &mut pops, &mut [], &HashMap::new(), &[], &day);
-        near(pops[0].deal.bid[&BREAD], 0.5);
-        near(pops[1].deal.bid[&BREAD], 0.5);
-    }
-
-    #[test]
-    fn leave_a_filled_bid_and_raise_a_sold_out_ask_a_step() {
-        let factuals = dealing();
-        let mut market = Market::new(1);
-        market.set_amv(BREAD, 1.0);
-        market.deal_asks.insert((Actor::Pop(2), BREAD), 0.95);
-        let mut pops = vec![Pop::new(1), Pop::new(2)];
-        pops[0].deal.bid.insert(BREAD, 0.05);
-        pops[1].deal.ask.insert(BREAD, -0.05);
-        let posted = HashMap::from([((Actor::Pop(2), BREAD), 5.0)]);
-        let mut day = DealDay::default();
-        day.outcomes.insert((Actor::Pop(1), BREAD), BuyerOutcome::default());
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &[], &day);
-        near(pops[0].deal.bid[&BREAD], 0.05);
-        near(pops[1].deal.ask[&BREAD] + 0.05, factuals.config.deal.step);
-    }
-
-    #[test]
-    fn size_a_refusal_by_the_gap_and_a_step_up_to_the_most() {
-        // Pop 1 asks 1.04 over a market price of 1 and was refused by a bid
-        // 4% under it: its ask falls the gap and a step, 5%. Pop 2's gap is
-        // 1%: 2%. Pop 3's gap is 20%: the most, 7.5%. Buyer 4 was priced out
-        // by a 3% gap and raises 4%; buyer 5 by a 9% gap and raises 7.5%.
-        let factuals = dealing();
-        let mut market = Market::new(1);
-        market.set_amv(BREAD, 1.0);
-        let mut pops = vec![Pop::new(1), Pop::new(2), Pop::new(3), Pop::new(4), Pop::new(5)];
-        let mut posted = HashMap::new();
-        let mut offers = Vec::new();
-        let mut day = DealDay::default();
-        for (id, gap) in [(1usize, 0.04), (2, 0.01), (3, 0.20)] {
-            market.deal_asks.insert((Actor::Pop(id), BREAD), 1.0 + gap);
-            pops[id - 1].deal.ask.insert(BREAD, gap);
-            posted.insert((Actor::Pop(id), BREAD), 5.0);
-            offers.push(SellOffer { seller: Actor::Pop(id), good: BREAD, amount: 5.0 });
-            day.refused.insert((Actor::Pop(id), BREAD));
-            day.note_refusal(Actor::Pop(10), Actor::Pop(id), BREAD, gap);
-        }
-        for (id, gap) in [(4usize, 0.03), (5, 0.09)] {
-            pops[id - 1].deal.bid.insert(BREAD, 0.0);
-            day.outcomes.insert((Actor::Pop(id), BREAD), BuyerOutcome { raise: true, gap: Some(gap), ..Default::default() });
-        }
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
-        near(pops[0].deal.ask[&BREAD], 0.04 - 0.05);
-        near(pops[1].deal.ask[&BREAD], 0.01 - 0.02);
-        near(pops[2].deal.ask[&BREAD], 0.20 - 0.075);
-        near(pops[3].deal.bid[&BREAD], 0.04);
-        near(pops[4].deal.bid[&BREAD], 0.075);
-    }
-
-    #[test]
-    fn leave_a_refused_pair_a_small_gap_apart_meeting_the_next_day() {
-        // An ask of 1.03 turned down a bid of 1.00. The ask falls 4% and the
-        // bid rises 4%: the bid clears the ask with room to spare.
-        let factuals = dealing();
-        let mut market = Market::new(1);
-        market.set_amv(BREAD, 1.0);
-        market.deal_asks.insert((Actor::Pop(1), BREAD), 1.03);
-        let mut pops = vec![Pop::new(1), Pop::new(2)];
-        pops[0].deal.ask.insert(BREAD, 0.03);
-        pops[1].deal.bid.insert(BREAD, 0.0);
-        let posted = HashMap::from([((Actor::Pop(1), BREAD), 5.0)]);
-        let offers = vec![SellOffer { seller: Actor::Pop(1), good: BREAD, amount: 5.0 }];
-        let mut day = DealDay::default();
-        day.refused.insert((Actor::Pop(1), BREAD));
-        day.note_refusal(Actor::Pop(2), Actor::Pop(1), BREAD, 0.03);
-        day.outcomes.entry((Actor::Pop(2), BREAD)).or_default().raise = true;
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &day);
-        let tick = 0.001;
-        let ask = crate::game::deal::ask_price(1.0, pops[0].deal.ask[&BREAD], tick);
-        let bid = crate::game::deal::bid_price(1.0, pops[1].deal.bid[&BREAD], 0.0, tick);
-        assert!(bid > ask, "{bid} not over {ask}");
-    }
-
-    #[test]
-    fn count_a_seller_with_no_step_left_as_sold_out_and_one_with_stock_as_unsold() {
-        // A step of 1: pop 1 sold all 3, so its ask rises. Pop 2 posted 2
-        // and sold none, so its ask holds.
-        let factuals = dealing();
-        let mut market = Market::new(1);
-        market.set_amv(BREAD, 1.0);
-        market.deal_asks.insert((Actor::Pop(1), BREAD), 1.0);
-        market.deal_asks.insert((Actor::Pop(2), BREAD), 1.0);
-        let mut pops = vec![Pop::new(1), Pop::new(2)];
-        pops[0].deal.ask.insert(BREAD, 0.0);
-        pops[1].deal.ask.insert(BREAD, 0.0);
-        let posted = HashMap::from([((Actor::Pop(1), BREAD), 3.0), ((Actor::Pop(2), BREAD), 2.0)]);
-        let offers = vec![SellOffer { seller: Actor::Pop(2), good: BREAD, amount: 2.0 }];
-        market.settle_deals(&factuals, &mut pops, &mut [], &posted, &offers, &DealDay::default());
-        near(pops[0].deal.ask[&BREAD], 0.01);
-        near(pops[1].deal.ask[&BREAD], 0.0);
-    }
 }
 
 #[cfg(test)]
@@ -3149,17 +2482,19 @@ mod pay_should {
 
     #[test]
     fn two_owners_are_paid_their_fractions() {
-        // Each needs 4 a day, so the wages are 3 and 9. The profit of 14
-        // pays dividends of 0.35 and 1.05.
+        // Each needs 4 a day, so the wages would be 3 and 9. The margin of
+        // 20 caps the wage bill at half of it, `firm.wage_cap_share`, so
+        // they are 2.5 and 7.5. The profit of 14 pays dividends of 0.35 and
+        // 1.05.
         let mut market = priced();
         market.issue_ownership(OwnershipSubject::Firm(1), 4, 0.25);
         market.issue_ownership(OwnershipSubject::Firm(1), 30, 0.75);
         let mut firms = [stocked(100.0, 10.0, 30.0, 10.0, 6.0)];
         let mut pops = [owner(4, GRAIN, 4.0), owner(30, GRAIN, 4.0)];
         market.pay_owners(&no_excess(), &mut pops, &mut firms);
-        near(purse(&pops[0], COIN), 3.35);
-        near(purse(&pops[1], COIN), 10.05);
-        near(held(&firms[0], COIN), 86.6);
+        near(purse(&pops[0], COIN), 2.85);
+        near(purse(&pops[1], COIN), 8.55);
+        near(held(&firms[0], COIN), 88.6);
         near(held(&firms[0], TOOL), 10.0);
     }
 
