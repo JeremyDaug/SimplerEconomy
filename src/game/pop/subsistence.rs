@@ -27,6 +27,7 @@ use crate::game::desire::{Desire, DesireTargetType};
 use crate::game::factuals::Factuals;
 use crate::game::good::TIME;
 use crate::game::market::Market;
+use crate::game::personality::pop_savings_days;
 use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessResult};
 
 use super::{market_price, Pop};
@@ -277,43 +278,113 @@ impl Pop {
     ///
     /// Share of a unit of `good` that goes to this pop's own need.
     ///
-    /// The highest [`desire_share`] among this pop's desires that take
-    /// `good`, with `extra` counted as held. An industrial good, or one no
-    /// desire takes, is 0. Returns that share, from 0 to 1.
+    /// The larger of the two shares [`Self::need_weights`] gives. Returns
+    /// that share, from 0 to 1.
     pub fn need_weight(&self, factuals: &Factuals, good: usize, extra: &HashMap<usize, f64>) -> f64 {
+        let (basic, above) = self.need_weights(factuals, good, extra);
+        basic.max(above)
+    }
+
+    /// # Need Weights
+    ///
+    /// Share of a unit of `good` that goes to this pop's basic desires, and
+    /// share that goes to its desires above the basic tier.
+    ///
+    /// Each is the highest [`desire_share`] among the desires of that part
+    /// that take `good`, with `extra` counted as held. An industrial good,
+    /// or one no desire takes, is 0 for both. Returns the basic share, then
+    /// the share above basic, each from 0 to 1.
+    pub fn need_weights(&self, factuals: &Factuals, good: usize, extra: &HashMap<usize, f64>) -> (f64, f64) {
         if factuals.get_good(good).is_none_or(|spec| spec.is_industrial()) {
+            return (0.0, 0.0);
+        }
+        let mut basic: f64 = 0.0;
+        let mut above: f64 = 0.0;
+        for (tier, desires) in self.desires.iter().enumerate() {
+            for desire in desires {
+                if !(desire.amount > 0.0) {
+                    continue;
+                }
+                let Some(target) = desire.target.iter().find(|target| target.good == good) else {
+                    continue;
+                };
+                let share = desire_share(self, factuals, desire, target.desire_type, extra);
+                if tier == 0 {
+                    basic = basic.max(share);
+                } else {
+                    above = above.max(share);
+                }
+            }
+        }
+        (basic, above)
+    }
+
+    /// # Coin Hunger
+    ///
+    /// How far this pop is from its savings, from 0 to 1.
+    ///
+    /// 1 less the coin it holds in `market`'s principal currency over its
+    /// savings target, [`pop_savings_days`] of its personality times
+    /// [`Self::day_savings`]. A market with no principal, or a target that
+    /// is not above 0, is 0. Returns that share, clamped to 0 to 1.
+    pub fn coin_hunger(&self, market: &Market) -> f64 {
+        let Some(principal) = market.principal() else {
+            return 0.0;
+        };
+        let target = pop_savings_days(&self.personality) * self.day_savings(market);
+        if !(target.is_finite() && target > 0.0) {
             return 0.0;
         }
-        let mut best: f64 = 0.0;
-        for desire in self.desires.iter().flatten() {
-            if !(desire.amount > 0.0) {
-                continue;
-            }
-            let Some(target) = desire.target.iter().find(|target| target.good == good) else {
-                continue;
-            };
-            best = best.max(desire_share(self, factuals, desire, target.desire_type, extra));
+        let hunger = 1.0 - self.holding(principal) / target;
+        if hunger.is_finite() { hunger.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// # Own Use Keep
+    ///
+    /// Share of the own-use value of goods above the basic tier this pop
+    /// keeps when it weighs subsistence against work.
+    ///
+    /// `1 - pop.coin_hunger * hunger`, with hunger from
+    /// [`Self::coin_hunger`]. With no market it is 1. Returns that share,
+    /// from 0 to 1.
+    pub fn own_use_keep(&self, factuals: &Factuals, market: Option<&Market>) -> f64 {
+        let Some(market) = market else {
+            return 1.0;
+        };
+        let weight = factuals.config.pop.coin_hunger.clamp(0.0, 1.0);
+        if weight == 0.0 {
+            return 1.0;
         }
-        best
+        (1.0 - weight * self.coin_hunger(market)).clamp(0.0, 1.0)
     }
 
     /// # Output Worth
     ///
     /// What `amount` units of `good` from a subsistence run are worth to
-    /// this pop: the [`Self::need_weight`] share at [`good_value`] and the
-    /// rest at [`sell_value`].
+    /// this pop.
+    ///
+    /// [`Self::need_weights`] splits a unit into its basic share and its
+    /// share above basic. The own-use share is the larger of the basic
+    /// share and the share above basic times `keep`, see
+    /// [`Self::own_use_keep`], at [`good_value`]. The part no desire takes,
+    /// 1 less the larger of the two shares, is at [`sell_value`]. Basic
+    /// shares are never scaled.
     fn output_worth(
         &self, factuals: &Factuals, market: Option<&Market>, good: usize, amount: f64, extra: &HashMap<usize, f64>,
+        keep: f64,
     ) -> f64 {
-        let weight = self.need_weight(factuals, good, extra);
-        amount * (weight * good_value(factuals, market, good) + (1.0 - weight) * sell_value(factuals, market, good))
+        let (basic, above) = self.need_weights(factuals, good, extra);
+        let weight = basic.max(above);
+        let own = basic.max(above * keep);
+        amount * (own * good_value(factuals, market, good) + (1.0 - weight) * sell_value(factuals, market, good))
     }
 
     /// # Run Value
     ///
     /// Net worth of one iteration of `process` with `optionals` held.
     ///
-    /// The outputs, see [`run_outputs`], at [`Self::output_worth`], less
+    /// The outputs, see [`run_outputs`], at [`Self::output_worth`] with
+    /// [`Self::own_use_keep`], less
     /// every required input other than time and every optional in
     /// `optionals` at [`input_charge`]. Returns that value, which may be 0
     /// or less.
@@ -321,9 +392,10 @@ impl Pop {
         &self, process: &Process, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
         optionals: &[&ProcessInput],
     ) -> f64 {
+        let keep = self.own_use_keep(factuals, market);
         let mut value = 0.0;
         for (good, amount) in run_outputs(process, optionals) {
-            value += self.output_worth(factuals, market, good, amount, extra);
+            value += self.output_worth(factuals, market, good, amount, extra, keep);
         }
         for input in &process.inputs {
             if input.good == TIME || input.is_optional() {
@@ -617,10 +689,15 @@ impl Pop {
     ///
     /// [`Self::plan_subsistence`] plans [`Self::subsistence_days`] with
     /// inputs on sale at `market` in reach. Required inputs are every
-    /// planned iteration's amount. An optional input on sale is sought for
-    /// up to one run per household of each option it is worth to, see
-    /// [`Self::worth_optional`], so tools and buckets are bought the way a
-    /// job line buys its optionals. Skills are never bought. Units held are
+    /// planned iteration's amount. An optional input on sale is sought only
+    /// while it is worth its cost at today's price, see
+    /// [`Self::worth_optional`], so a pop does not ask for it above the
+    /// price where its gain no longer covers its use. A capital or factor
+    /// optional, such as a tool or a bucket, serves one run per household
+    /// at a time, so it is sought for the most any one option asks: up to
+    /// one run per household of that option. A destroyed or consumed
+    /// optional is spent by each run, so it is sought for every option it
+    /// is worth to, added up. Skills are never bought. Units held are
     /// taken off. Returns the required and the optional shortfalls, by
     /// good, lowest id first.
     pub(crate) fn subsistence_buys(
@@ -645,7 +722,13 @@ impl Pop {
                     && market.goods.contains_key(&input.good)
                     && self.worth_optional(process, input, factuals, Some(market), &extra)
                 {
-                    *optional.entry(input.good).or_insert(0.0) += run.iterations.min(households) * input.amount;
+                    let ask = run.iterations.min(households) * input.amount;
+                    let entry = optional.entry(input.good).or_insert(0.0);
+                    if matches!(input.input_type, InputType::Capital | InputType::Factor) {
+                        *entry = entry.max(ask);
+                    } else {
+                        *entry += ask;
+                    }
                 }
             }
         }

@@ -8125,6 +8125,74 @@ mod run_subsistence_should {
         near(pop.best_option_next_hour(&factuals, None), 0.0);
         let _ = HashMap::<usize, f64>::new();
     }
+
+    #[test]
+    fn ask_one_tool_per_household_for_options_that_share_it() {
+        // Options 101 and 104 both take the tool, one run each for the one
+        // household. A tool serves one run at a time, so the ask is one
+        // tool, not two. Above the price where its gain no longer covers
+        // its wear, the pop asks for none.
+        let mut factuals = world();
+        factuals.processes.insert(104, option(104, 0.25, vec![tool_optional()], 2, 5.0));
+        factuals.processes.remove(&103);
+        let pop = hungry();
+        let mut market = Market::new(1);
+        for good in [1, 2, LAND, TOOL] {
+            market.set_amv(good, 1.0);
+        }
+        for good in [LAND, TOOL] {
+            market.goods.insert(good, crate::game::market::MarketGood::new());
+        }
+        let plan = pop.plan_subsistence(&factuals, Some(&market), pop.subsistence_days(), InputSource::Market);
+        for id in [101, 104] {
+            assert!(plan.iter().any(|run| run.process == id && run.iterations > 0.0), "{plan:?}");
+        }
+        let (_, optional) = pop.subsistence_buys(&factuals, &market);
+        assert_eq!(optional.len(), 1, "{optional:?}");
+        assert_eq!(optional[0].0, TOOL);
+        near(optional[0].1, 1.0);
+        market.set_amv(TOOL, 1.0e6);
+        let (_, optional) = pop.subsistence_buys(&factuals, &market);
+        assert!(optional.is_empty(), "{optional:?}");
+    }
+
+    #[test]
+    fn value_goods_above_basic_less_when_short_of_coin() {
+        // Good 1 is basic and good 2 is common. With no coin toward its
+        // savings, the pop keeps half the own-use value of good 2, so
+        // option 103 is worth half as much. Option 101 makes a basic good
+        // and is never scaled. A pop at its savings, or a hunger weight of
+        // 0, keeps it all.
+        const COIN: usize = 10;
+        let mut factuals = world();
+        factuals.goods.insert(COIN, plain_good(COIN, false));
+        let mut market = Market::new(1);
+        market.currencies.push(COIN);
+        for good in [1, 2, COIN] {
+            market.set_amv(good, 1.0);
+        }
+        let mut poor = Pop::new(7);
+        poor.subsistence_rate = 1.0;
+        poor.property.insert(TIME, PopPRow::new(10.0));
+        poor.desires[0].push(desire(100.0, vec![target(1, 1.0)]));
+        poor.desires[1].push(desire(100.0, vec![target(2, 1.0)]));
+        let mut rich = poor.clone();
+        let savings = crate::game::personality::pop_savings_days(&rich.personality) * rich.day_savings(&market);
+        assert!(savings > 0.0);
+        rich.property.insert(COIN, PopPRow::new(savings));
+        near(poor.coin_hunger(&market), 1.0);
+        near(rich.coin_hunger(&market), 0.0);
+        let extra = HashMap::new();
+        let value = |pop: &Pop, factuals: &Factuals, id: usize| {
+            pop.run_value(&factuals.processes[&id], factuals, Some(&market), &extra, &[])
+        };
+        let common = value(&rich, &factuals, 103);
+        assert!(common > 0.0);
+        near(value(&poor, &factuals, 103), 0.5 * common);
+        near(value(&poor, &factuals, 101), value(&rich, &factuals, 101));
+        factuals.config.pop.coin_hunger = 0.0;
+        near(value(&poor, &factuals, 103), common);
+    }
 }
 
 #[cfg(test)]

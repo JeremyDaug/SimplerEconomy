@@ -93,6 +93,10 @@ impl GameConfig {
 /// Days of a desire's need held in stock at which subsistence stops making goods for it.
 pub const SUBSISTENCE_STOCK_DAYS: f64 = 5.0;
 
+/// Share of the own-use value of goods above the basic tier a pop with no
+/// coin toward its savings gives up when it weighs subsistence against work.
+pub const COIN_HUNGER: f64 = 0.5;
+
 /// Days in a row a good must trade for subsistence to value it at its
 /// market price instead of the lower of that price and its cost to make.
 pub const SUBSISTENCE_TRADE_DAYS: u32 = 5;
@@ -983,6 +987,15 @@ pub struct PopConfig {
     /// [`crate::game::pop::Pop::run_subsistence`] reads this. The default
     /// is [`SUBSISTENCE_STOCK_DAYS`].
     pub subsistence_stock_days: f64,
+    /// How far a pop short of its savings turns from making goods above the
+    /// basic tier for itself toward earning coin. Must be from 0 to 1. 0
+    /// turns nothing.
+    ///
+    /// [`crate::game::pop::Pop::coin_hunger`] gives a pop's hunger, from 0
+    /// to 1. The own-use value of a good above the basic tier, when a pop
+    /// weighs subsistence and crafts against work, is scaled by
+    /// `1 - coin_hunger * hunger`. The default is [`COIN_HUNGER`].
+    pub coin_hunger: f64,
     /// Days in a row a good must trade for subsistence to value it at its
     /// market price. Before that it is valued at the lower of its price and
     /// its cost to make by subsistence.
@@ -1122,6 +1135,7 @@ impl Default for PopConfig {
             plan_max_steps: PLAN_MAX_STEPS,
             swap_price_share: SWAP_PRICE_SHARE,
             subsistence_stock_days: SUBSISTENCE_STOCK_DAYS,
+            coin_hunger: COIN_HUNGER,
             subsistence_trade_days: SUBSISTENCE_TRADE_DAYS,
             switch_share: SWITCH_SHARE,
             luxury_save_step_days: LUXURY_SAVE_STEP_DAYS,
@@ -1149,7 +1163,7 @@ impl PopConfig {
     /// `offer_window_days` or `craft_window_days` is 0, when `offer_cut`
     /// or `offer_scale_min` is not above 0 and at most 1, when
     /// `plan_step_share` is not above 0 and at most 1, when
-    /// `plan_max_steps` is 0, when a craft share, `swap_price_share`,
+    /// `plan_max_steps` is 0, when a craft share, `swap_price_share`, `coin_hunger`,
     /// `switch_share` or `labor_split_share` is outside 0 to 1, when
     /// `split_min_households` is not finite or below 0, or when
     /// `craft_sales_weight` is not above 0 and at most 1.
@@ -1168,6 +1182,7 @@ impl PopConfig {
         );
         at_least(problems, "pop.starting_coin_days", self.starting_coin_days, 0.0);
         at_least(problems, "pop.subsistence_stock_days", self.subsistence_stock_days, 0.0);
+        unit_share(problems, "pop.coin_hunger", self.coin_hunger);
         at_least(problems, "pop.luxury_save_step_days", self.luxury_save_step_days, 0.0);
         at_least(
             problems,

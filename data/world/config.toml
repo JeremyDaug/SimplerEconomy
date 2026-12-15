@@ -24,6 +24,7 @@
 # plan_max_steps = 5
 # swap_price_share = 0.8
 # subsistence_stock_days = 5.0
+# coin_hunger = 0.5
 # subsistence_trade_days = 5
 # switch_share = 0.5
 # luxury_save_step_days = 2.0
