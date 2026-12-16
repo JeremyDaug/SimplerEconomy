@@ -67,10 +67,11 @@ goods = [101]
 processes = [101, 106]
 
 # Steel joins the trinkets, the desire that holds iron, so it has buyers.
+# Trinkets are consumed, so steel is consumed there, as iron is.
 [[techs.desire_changes]]
 change = "add_good"
 to = 11
-good = { good = 101 }
+good = { good = 101, type = "consume" }
 
 [[techs]]
 id = 3

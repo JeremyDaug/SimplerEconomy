@@ -311,6 +311,9 @@ impl Factuals {
     /// [`crate::game::process::ProcessInput::pick_member`] with
     /// `process.bucket_switch_margin`. The current good stays eligible
     /// while it is on offer or traded. With no such member it stays.
+    /// A current good the market's tech has not opened gives way to an
+    /// open member, the cheapest by cost per unit of benefit when no open
+    /// member qualifies.
     ///
     /// Every member that costs less than the current good, supplied or
     /// not, then takes a share of the slot's demand up to its cap,
@@ -354,7 +357,21 @@ impl Factuals {
                 // A member still locked in the market is never sought.
                 let open = |good: usize| self.tech_tree.is_good_open(good, &[&market.tech]);
                 let deep = |good: usize| open(good) && supplied(good) && (good == input.good || cap(good) >= demand);
-                let base = input.pick_member(|good| deep(good).then(|| cost(good)), margin);
+                let mut base = input.pick_member(|good| deep(good).then(|| cost(good)), margin);
+                // A locked current good gives way to an open member, the
+                // cheapest by cost per unit of benefit, when none of them
+                // qualified above.
+                if !open(base) {
+                    let cheapest = input
+                        .bucket
+                        .iter()
+                        .copied()
+                        .filter(|&good| open(good))
+                        .min_by(|&a, &b| cost(a).total_cmp(&cost(b)));
+                    if let Some(good) = cheapest {
+                        base = good;
+                    }
+                }
                 let base_cost = cost(base);
                 let mut cheaper: Vec<(usize, f64)> = input
                     .bucket

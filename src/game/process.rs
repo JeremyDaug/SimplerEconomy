@@ -3416,6 +3416,64 @@ mod bucket_should {
         assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
     }
 
+    /// A tool slot of iron and bronze tools only, as the machine shop's
+    /// slot takes only steel and machine tools.
+    fn iron_or_bronze() -> Process {
+        Process::new(1, "machine shop", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(ProcessInput::new(IRON, 1.0, false, InputType::Capital, false).with_bucket(vec![IRON, BRONZE]))
+            .with_output(ProcessOutput::new(MADE, 1.0, false))
+    }
+
+    #[test]
+    fn move_a_locked_current_good_to_an_open_member() {
+        // Iron, the current good, is locked behind tech 7 and bronze is
+        // open. No one offers bronze, so it does not qualify, but the slot
+        // still moves to it rather than keep locked iron.
+        let mut factuals = world();
+        factuals.processes.insert(1, iron_or_bronze());
+        let smelt = Process::new(20, "smelt", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(IRON, 1.0, false));
+        factuals.processes.insert(20, smelt);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20], &[IRON]);
+        let mut market = tool_market();
+        market.goods.get_mut(&BRONZE).unwrap().offered = 0.0;
+        factuals.pick_bucket_goods(&market, 1);
+        assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+        // With bronze offered, it qualifies and takes the slot as well.
+        market.goods.get_mut(&BRONZE).unwrap().offered = 5.0;
+        factuals.processes.get_mut(&1).unwrap().inputs[1].good = IRON;
+        factuals.pick_bucket_goods(&market, 2);
+        assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+    }
+
+    #[test]
+    fn keep_a_locked_current_good_only_when_every_member_is_locked() {
+        // Iron and bronze are both locked, so the current good stays iron,
+        // and no locked member is split any demand.
+        let mut factuals = world();
+        factuals.processes.insert(1, iron_or_bronze());
+        for (id, made) in [(20, IRON), (21, BRONZE)] {
+            let make = Process::new(id, "make", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(made, 1.0, false));
+            factuals.processes.insert(id, make);
+        }
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20, 21], &[IRON, BRONZE]);
+        let mut market = tool_market();
+        market.goods.get_mut(&IRON).unwrap().sought = 4.0;
+        factuals.pick_bucket_goods(&market, 1);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, IRON);
+        assert!(slot.split.is_empty(), "{:?}", slot.split);
+        assert!(crate::game::pop::is_locked_bucket_current(&factuals, &market, IRON));
+        // Once the market knows tech 7, the slot seeks its members again.
+        market.tech.unlocked.insert(7);
+        factuals.pick_bucket_goods(&market, 2);
+        assert!(!crate::game::pop::is_locked_bucket_current(&factuals, &market, factuals.processes[&1].inputs[1].good));
+    }
+
     #[test]
     fn pick_the_member_with_the_lowest_wear_a_run_each_day() {
         // Per run: wood 0.10, iron 0.04, bronze 0.06. Iron wins.

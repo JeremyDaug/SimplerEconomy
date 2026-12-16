@@ -4432,11 +4432,12 @@ impl Firm {
     /// `market` prices, see [`optional_keeps_value_by`], adds its
     /// [`InputEffect::Output`] share to the recipe's amount, as a run that
     /// gets them all would. The share is scaled by the efficiency of the
-    /// slot's lead member among the listed goods the firm holds, as a run
-    /// scales it, see [`crate::game::process::ProcessInput::lead_by`]. With
-    /// none held it is the slot's current good. A fixed output takes no
-    /// share. The firm may not buy them all, so it can make less than this,
-    /// but not more. Returns that, or 1 for a process with no output.
+    /// slot's lead member among the members the firm holds, as a run
+    /// scales it, see [`crate::game::process::ProcessInput::lead_by`]. A
+    /// listed bucket draws every member held, listed or not. With none
+    /// held it is the slot's current good. A fixed output takes no share.
+    /// The firm may not buy them all, so it can make less than this, but
+    /// not more. Returns that, or 1 for a process with no output.
     fn planned_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
         let Some(output) = process.outputs.first() else {
             return 1.0;
@@ -4447,8 +4448,8 @@ impl Firm {
         let mut mult = 1.0;
         let listed = &self.production_line[at].inputs;
         for input in process.listed_optionals(listed) {
-            // The lead member among the listed goods the firm holds.
-            let member = input.lead_by(|good| if listed.contains(&good) { self.holding(good) } else { 0.0 });
+            // The lead member among the members the firm holds, as the run draws it.
+            let member = input.lead_by(|good| self.holding(good));
             if !optional_keeps_value_by(process, input, member, market) {
                 continue;
             }
@@ -8494,5 +8495,21 @@ mod optional_efficiency_should {
         let mut steel = firm_holding(Some(STEEL));
         steel.reserve_inputs(&factuals);
         near(steel.property[&STEEL].reserve, 0.0);
+    }
+
+    #[test]
+    fn plan_a_run_on_an_unlisted_member_the_firm_holds() {
+        // The line lists only steel tools, but the firm holds only machine
+        // tools. The run draws the machine tools the listed slot admits, at
+        // efficiency 1.5, so the plan counts 3.5 a run, as the run makes.
+        let factuals = world(InputType::Capital, 1.0);
+        let process = &factuals.processes[&1];
+        let mut firm = firm_holding(Some(MACHINE));
+        firm.production_line[0].inputs = vec![STEEL];
+        let inputs = firm.line_inputs(process, &firm.production_line[0].inputs);
+        let result = process.do_process(&inputs, Some(1.0), &factuals);
+        near(result.iterations, 1.0);
+        near(result.changes[&OUTPUT], 3.5);
+        near(firm.planned_per_run(0, process, None), result.changes[&OUTPUT] / result.iterations);
     }
 }

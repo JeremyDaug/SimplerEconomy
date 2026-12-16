@@ -750,6 +750,13 @@ outputs = [{ good = 2, amount = 1.0 }]
         assert_eq!(tree.targets(&factuals.processes[&11], &[&none]), vec![(2, 1.0)]);
         assert_eq!(tree.get_tech(2).unwrap().processes, vec![101, 106]);
         assert_eq!(tree.get_tech(5).unwrap().parents, vec![3, 4]);
+        // Steel joins the trinkets consumed, as iron is there.
+        use crate::game::tech::{DesireChange, DesireUse};
+        let steel = tree.get_tech(2).unwrap().desire_changes.clone();
+        assert!(matches!(
+            steel.as_slice(),
+            [DesireChange::AddGood { to: 11, good }] if good.good == 101 && good.kind == DesireUse::Consume
+        ), "{steel:?}");
     }
 
     #[test]

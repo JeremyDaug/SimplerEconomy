@@ -4999,6 +4999,10 @@ fn buy_subsistence(
         if gap <= 0.0 {
             continue;
         }
+        // A locked current good is not sought. Its split names no locked member.
+        if is_locked_bucket_current(factuals, market, good) {
+            continue;
+        }
         let covered = claimed.get(&good).copied().unwrap_or(0.0);
         let walk = buy_input(pops, buyer_at, claimed, ctx, good, covered + gap);
         if walk.is_broke() {
@@ -5028,6 +5032,24 @@ fn slot_splits<'a>(processes: impl IntoIterator<Item = &'a Process>) -> HashMap<
         }
     }
     splits
+}
+
+/// # Locked Bucket Current
+///
+/// Whether `good` is the current good of a bucket slot in `factuals`
+/// that the market's tech has not opened, see
+/// [`crate::game::techtree::TechTree::is_good_open`].
+///
+/// A bucket's current good is locked only when every member is, since
+/// [`crate::game::factuals::Factuals::pick_bucket_goods`] moves it to an
+/// open member otherwise. Buyers of a slot do not seek such a good.
+/// Returns that check.
+pub(crate) fn is_locked_bucket_current(factuals: &Factuals, market: &Market, good: usize) -> bool {
+    !factuals.is_good_open(good, &[&market.tech])
+        && factuals
+            .processes
+            .values()
+            .any(|process| process.inputs.iter().any(|input| input.is_bucket() && input.good == good))
 }
 
 /// # Buy Firm Slot
@@ -5063,6 +5085,10 @@ fn buy_firm_slot(
             }
         }
     }
+    // A locked current good is not sought. Its split names no locked member.
+    if is_locked_bucket_current(ctx.factuals, ctx.market, good) {
+        return Walk::Done;
+    }
     buy_firm_input(firm, pops, ctx, claimed, good, need, true)
 }
 
@@ -5092,6 +5118,10 @@ fn buy_pop_slot(
                 return walk;
             }
         }
+    }
+    // A locked current good is not sought. Its split names no locked member.
+    if is_locked_bucket_current(ctx.factuals, ctx.market, good) {
+        return Walk::Done;
     }
     buy_input(pops, buyer_at, claimed, ctx, good, need)
 }
@@ -13619,6 +13649,27 @@ mod buy_should {
         shop(&mut pops, &market(), &factuals, &mut offers);
         near(qty(&pops[0], WOOD), 1.0);
         near(qty(&pops[0], CABIN), 0.0);
+    }
+
+    #[test]
+    fn a_bucket_slot_whose_members_are_all_locked_seeks_nothing() {
+        // Wood and cabins are both locked behind tech 7, so wood stays the
+        // current good, and the slot asks for neither.
+        let mut factuals = bucket_world(Vec::new(), 1.0);
+        for (id, made) in [(20, WOOD), (21, CABIN)] {
+            let mut make = bake(vec![]).with_output(ProcessOutput::new(made, 1.0, false));
+            make.id = id;
+            factuals.processes.insert(id, make);
+        }
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20, 21], &[WOOD, CABIN]);
+        let market = market();
+        assert!(super::is_locked_bucket_current(&factuals, &market, WOOD));
+        let (mut pops, mut offers) = bucket_pops(&[(WOOD, 5.0), (CABIN, 5.0)], 10.0);
+        let sought = shop(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], WOOD), 0.0);
+        near(qty(&pops[0], CABIN), 0.0);
+        near(sought.get(&WOOD).copied().unwrap_or(0.0), 0.0);
+        near(sought.get(&CABIN).copied().unwrap_or(0.0), 0.0);
     }
 
     #[test]
