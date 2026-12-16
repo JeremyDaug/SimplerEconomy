@@ -298,6 +298,86 @@ pub struct Institution {
     pub last_day: InstitutionDay,
 }
 
+/// # Move Coin
+///
+/// Moves coin between this institution and a set of pops.
+///
+/// `candidates` are pop ids already listed on the market, in ascending
+/// order. `filter` decides which of them take part. `amount_of` is the
+/// coin each selected pop should give or receive, before any budget.
+/// `from_pop` is true when the pop pays the institution (a tithe or tax)
+/// and false when the institution pays the pop (a gift or charity).
+/// `budget_share` is the most of the paying side's coin that may move,
+/// `0..=1`. When the total wanted exceeds that budget the amounts are
+/// scaled down together. `on_paid` runs on each pop that actually moves
+/// coin, after the move. Returns the total coin moved.
+fn move_coin(
+    institution: &mut Institution,
+    pops: &mut HashMap<usize, Pop>,
+    coin: usize,
+    candidates: &[usize],
+    filter: impl Fn(&Pop) -> bool,
+    amount_of: impl Fn(&Pop) -> f64,
+    from_pop: bool,
+    budget_share: f64,
+    mut on_paid: impl FnMut(&mut Pop),
+) -> f64 {
+    let selected: Vec<(usize, f64)> = candidates
+        .iter()
+        .filter_map(|&id| {
+            let pop = pops.get(&id)?;
+            if !filter(pop) {
+                return None;
+            }
+            let want = amount_of(pop).max(0.0);
+            if want <= 0.0 {
+                return None;
+            }
+            Some((id, want))
+        })
+        .collect();
+    if selected.is_empty() {
+        return 0.0;
+    }
+    let wanted: f64 = selected.iter().map(|&(_, want)| want).sum();
+    let budget = if from_pop {
+        // Each pop pays from its own holding; the budget is applied per pop
+        // by pay_up_to, so the share here is 1.
+        f64::INFINITY
+    } else {
+        institution.holding(coin) * budget_share.clamp(0.0, 1.0)
+    };
+    if wanted <= 0.0 || budget <= 0.0 {
+        return 0.0;
+    }
+    let scale = if from_pop { 1.0 } else { (budget / wanted).min(1.0) };
+    let mut moved = 0.0;
+    for (id, want) in selected {
+        let amount = want * scale;
+        if amount <= 0.0 {
+            continue;
+        }
+        let pop = pops.get_mut(&id).expect("listed pop");
+        let paid = if from_pop {
+            let paid = pop.pay_up_to(coin, amount);
+            institution.receive(coin, paid);
+            paid
+        } else {
+            let paid = institution.pay_out(coin, amount);
+            if paid > 0.0 {
+                pop.receive_payment(coin, paid);
+            }
+            paid
+        };
+        if paid > 0.0 {
+            on_paid(pop);
+            moved += paid;
+        }
+    }
+    moved
+}
+
+
 impl Institution {
     /// # New
     ///
@@ -336,6 +416,7 @@ impl Institution {
         *held -= take;
         take
     }
+
 
     /// # Run Day
     ///
@@ -398,13 +479,17 @@ impl Institution {
         day.believer_households = believers.iter().map(|id| pops[id].demographics.household.count).sum();
 
         // 1. Tithe from every believer.
-        for id in &believers {
-            let pop = pops.get_mut(id).expect("listed believer");
-            let due = data.tithe_rate * pop.holding(coin);
-            let paid = pop.pay_up_to(coin, due);
-            self.receive(coin, paid);
-            day.tithe += paid;
-        }
+        day.tithe = move_coin(
+            self,
+            pops,
+            coin,
+            &believers,
+            |_| true,
+            |pop| data.tithe_rate * pop.holding(coin),
+            true,
+            1.0,
+            |_| {},
+        );
 
         // 2. Charity for the wealthy believers.
         if let Some(charity) = data.charity_good {
@@ -480,27 +565,20 @@ impl Institution {
         day.research = (hired * data.research_per_time).max(0.0);
 
         // 6. A flat gift to each pop with no coin.
-        let poor: Vec<(usize, f64)> = listed
-            .iter()
-            .map(|id| (*id, &pops[id]))
-            .filter(|(_, pop)| pop.demographics.household.count > 0.0 && pop.holding(coin) <= NO_COIN)
-            .map(|(id, pop)| (id, data.poor_gift_per_household * pop.demographics.household.count))
-            .collect();
-        let wanted: f64 = poor.iter().map(|&(_, want)| want).sum();
-        let budget = self.holding(coin) * data.poor_share;
-        if wanted > 0.0 && budget > 0.0 {
-            let scale = (budget / wanted).min(1.0);
-            for (id, want) in poor {
-                let gift = self.pay_out(coin, want * scale);
-                if gift > 0.0 {
-                    let pop = pops.get_mut(&id).expect("listed pop");
-                    pop.receive_payment(coin, gift);
-                    // Double attraction pull toward this church's religion on the next reconsider.
-                    pop.charity_pull = Some(data.religion);
-                    day.poor_gifts += gift;
-                }
-            }
-        }
+        day.poor_gifts = move_coin(
+            self,
+            pops,
+            coin,
+            &listed,
+            |pop| pop.demographics.household.count > 0.0 && pop.holding(coin) <= NO_COIN,
+            |pop| data.poor_gift_per_household * pop.demographics.household.count,
+            false,
+            data.poor_share,
+            |pop| {
+                // Double attraction pull toward this church's religion on the next reconsider.
+                pop.charity_pull = Some(data.religion);
+            },
+        );
 
         // 7. A festival with the coin above the reserve.
         let reserve = data.festival_reserve_per_household * day.believer_households;
