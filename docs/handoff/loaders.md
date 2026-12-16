@@ -1,6 +1,6 @@
 # Loaders
 
-How world data enters the library. The files are `data/world/goods.toml`, `data/world/processes.toml`, `data/world/techs.toml`, and `data/world/config.toml`.
+How world data enters the library. The files are `data/world/goods.toml`, `data/world/processes.toml`, `data/world/techs.toml`, and `data/world/config.toml`. A world folder may also hold `religions.toml`.
 
 ## Goods
 
@@ -50,13 +50,21 @@ Errors are `TechLoadError`, which converts into `FactualsLoadError::DuplicateTec
 
 `Factuals::load_from_path` accepts a file or a directory.
 
-A directory reads `goods.toml` (required), then `processes.toml` when present, then `techs.toml` when present, then `config.toml` when present. Goods, processes, and techs go through the loaders above, and `Factuals::link_techs` links the tree. Config goes through `GameConfig::load_from_path` and replaces `Factuals.config`.
+A directory reads `goods.toml` (required), then `processes.toml` when present, then `techs.toml` when present, then `config.toml` when present, then `religions.toml` when present. Goods, processes, and techs go through the loaders above, and `Factuals::link_techs` links the tree. Config goes through `GameConfig::load_from_path` and replaces `Factuals.config`. Religions go through the loader in Religions below.
 
 A file is one TOML document. `Factuals::load_from_toml` reads the goods array, then the processes array, then the techs array, from that document. Processes are checked against the goods already stored plus the goods in the document. A duplicate against either map already stored is `FactualsLoadError::DuplicateGood` or `DuplicateProcess`. The goods and process errors convert into `FactualsLoadError`.
 
 A scenario that adds processes after the world loads calls `Factuals::link_techs` again, as the testers' `load_processes` do.
 
-Species and cultures are not read. Those maps stay empty. There is no stratum or religion map.
+Species and cultures are not read. Those maps stay empty. There is no stratum map.
+
+## Religions
+
+`ReligionSet::load_from_path` and `ReligionSet::load_from_toml` live in `src/game/religion.rs`.
+
+The document's `religions` and `institutions` arrays are read. A religion row has `id`, `name`, `attraction` (default 1, finite and at least 0), and `desires`. A desire is `{ id, good, amount = 1.0, tier }`: one good, consumed at efficiency 1, amount at least 1, tier 0, 1, or 2. Religion id 0 is the placeholder for holding none and may have no desires. An institution row is an `InstitutionData`: `id`, `name`, `kind` (`church`, the default), `religion`, and the church's numbers, each with a default. Its religion must be in the same file and may not be the placeholder, and the institution is listed on that religion. A repeated religion or institution id is rejected.
+
+`Factuals::insert_religions` then checks that every good a religion desire or an institution names is loaded. Errors become `FactualsLoadError::InvalidReligion`. See `docs/handoff/religion.md`.
 
 ## Config
 

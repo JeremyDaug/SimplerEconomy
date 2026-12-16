@@ -1,26 +1,33 @@
 use std::collections::HashMap;
 
-use crate::game::{factuals::Factuals, firm::Firm, market::Market, par, pop::Pop, scalingfactor::ScalingFactor};
+use crate::game::{
+    factuals::Factuals, firm::Firm, institution::Institution, market::Market, par, pop::Pop,
+    scalingfactor::ScalingFactor,
+};
 
 /// # Actors
 ///
-/// Common storage for active game actors (pops and firms).
+/// Common storage for active game actors (pops, firms, and institutions).
 /// The market and other systems should hold membership ids / indexes, not
 /// duplicate ownership of these entities.
 #[derive(Debug)]
 pub struct Actors {
     pub pops: HashMap<usize, Pop>,
     pub firms: HashMap<usize, Firm>,
+    /// Live institutions, keyed by id. Each one's definition is in
+    /// [`Factuals::institutions`].
+    pub institutions: HashMap<usize, Institution>,
 }
 
 impl Actors {
     /// # New
     ///
-    /// Empty pop and firm maps.
+    /// Empty pop, firm, and institution maps.
     pub fn new() -> Self {
         Self {
             pops: HashMap::new(),
             firms: HashMap::new(),
+            institutions: HashMap::new(),
         }
     }
 
@@ -66,6 +73,28 @@ impl Actors {
         self.firms
             .get_mut(&id)
             .unwrap_or_else(|| panic!("firm {id} is not in Actors"))
+    }
+
+    /// # Institution
+    ///
+    /// The institution stored under `id`.
+    ///
+    /// Panics if that institution is missing.
+    pub fn institution(&self, id: usize) -> &Institution {
+        self.institutions
+            .get(&id)
+            .unwrap_or_else(|| panic!("institution {id} is not in Actors"))
+    }
+
+    /// # Institution Mut
+    ///
+    /// Mutable access to the institution stored under `id`.
+    ///
+    /// Panics if that institution is missing.
+    pub fn institution_mut(&mut self, id: usize) -> &mut Institution {
+        self.institutions
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("institution {id} is not in Actors"))
     }
 
     /// # Day Start

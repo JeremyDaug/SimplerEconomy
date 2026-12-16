@@ -51,6 +51,7 @@ pub struct GameConfig {
     pub firm: FirmConfig,
     pub process: ProcessConfig,
     pub tech: TechConfig,
+    pub religion: ReligionConfig,
 }
 
 impl GameConfig {
@@ -88,6 +89,7 @@ impl GameConfig {
         self.firm.validate(&mut problems);
         self.process.validate(&mut problems);
         self.tech.validate(&mut problems);
+        self.religion.validate(&mut problems);
         if problems.is_empty() {
             Ok(())
         } else {
@@ -2197,6 +2199,43 @@ impl TechConfig {
         let rate = self.pop_experience_rate;
         if !(rate.is_finite() && rate >= 0.0) {
             problems.push(format!("tech.pop_experience_rate must be finite and >= 0, got {rate}"));
+        }
+    }
+}
+
+/// Default [`ReligionConfig::reconsider_chance`].
+pub const RELIGION_RECONSIDER_CHANCE: f64 = 0.01;
+
+/// Religion tunables, see [`crate::game::religion`].
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReligionConfig {
+    /// Chance each day that a listed pop reconsiders its religion, before
+    /// its culture's [`crate::game::culture::Culture::assimilation`] scales
+    /// it. A pop that reconsiders draws a religion by attraction, see
+    /// [`crate::playstate::PlayState::drift_religions`]. `0..=1`. `0`
+    /// stops every conversion.
+    pub reconsider_chance: f64,
+}
+
+impl Default for ReligionConfig {
+    /// # Default
+    ///
+    /// [`RELIGION_RECONSIDER_CHANCE`] is 0.01.
+    fn default() -> Self {
+        Self { reconsider_chance: RELIGION_RECONSIDER_CHANCE }
+    }
+}
+
+impl ReligionConfig {
+    /// # Validate
+    ///
+    /// Appends a problem when `reconsider_chance` is not finite or not in
+    /// `0..=1`.
+    fn validate(&self, problems: &mut Vec<String>) {
+        let chance = self.reconsider_chance;
+        if !(chance.is_finite() && (0.0..=1.0).contains(&chance)) {
+            problems.push(format!("religion.reconsider_chance must be in 0..=1, got {chance}"));
         }
     }
 }

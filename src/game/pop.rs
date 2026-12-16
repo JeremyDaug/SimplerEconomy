@@ -30,6 +30,7 @@ use crate::game::process::{
 use crate::game::util::whole_units_up;
 use crate::game::scalingfactor::ScalingFactor;
 use crate::game::sentiment::{Sentiment, SentimentKind, SentimentMod};
+use crate::game::demographic_source::DemographicSource;
 use crate::game::{
     desire::{Desire, DesireTargetType},
     household::Household,
@@ -370,6 +371,7 @@ impl Pop {
                 household,
                 species: 0,
                 culture: 0,
+                religion: 0,
             },
             pre_growth_population,
             population_cap: None,
@@ -1078,6 +1080,104 @@ impl Pop {
     pub fn holding(&self, good: usize) -> f64 {
         let row = self.property.get(&good).map(PopPRow::holding).unwrap_or(0.0);
         row + self.savings.get(&good).copied().unwrap_or(0.0)
+    }
+
+    /// # Pay Up To
+    ///
+    /// Takes up to `amount` of `good` out of this pop to pay another
+    /// actor, short when it holds less.
+    ///
+    /// Unlike [`Self::pay_out`], reserved units stay: unreserved property
+    /// goes first, aged units before fresh, then currency savings. Capital
+    /// in use stays too. The caller hands the units to the payee, so nothing
+    /// is booked as spent. `amount` is finite and `>= 0`. Returns the
+    /// units taken.
+    pub fn pay_up_to(&mut self, good: usize, amount: f64) -> f64 {
+        debug_assert!(amount.is_finite() && amount >= 0.0);
+        if amount <= 0.0 {
+            return 0.0;
+        }
+        let mut taken = 0.0;
+        if let Some(row) = self.property.get_mut(&good) {
+            let take = amount.min(row.available()).max(0.0);
+            if take > 0.0 {
+                row.spend_aged_first(take);
+                row.quantity -= take;
+                row.reserved = row.reserved.min(row.quantity);
+                taken += take;
+            }
+        }
+        let rest = amount - taken;
+        if rest > 0.0 {
+            if let Some(saved) = self.savings.get_mut(&good) {
+                let take = rest.min(*saved).max(0.0);
+                *saved -= take;
+                taken += take;
+            }
+        }
+        taken
+    }
+
+    /// # Spare
+    ///
+    /// Units of `good` on hand and not reserved, see [`PopPRow::available`].
+    /// Savings are left out. Returns that amount.
+    pub fn spare(&self, good: usize) -> f64 {
+        self.available(good)
+    }
+
+    /// # Desire Level For
+    ///
+    /// Units of `good` that one level of every desire naming it asks for:
+    /// the sum of those desires' amounts over the good's efficiency in each.
+    /// Returns that sum, 0 when no desire names it.
+    pub fn desire_level_for(&self, good: usize) -> f64 {
+        self.desires
+            .iter()
+            .flatten()
+            .filter_map(|desire| {
+                desire
+                    .target
+                    .iter()
+                    .find(|target| target.good == good)
+                    .map(|target| desire.amount / target.efficiency)
+            })
+            .sum()
+    }
+
+    /// # Set Religion
+    ///
+    /// Moves this pop to religion `religion`, converting or falling away.
+    ///
+    /// The same religion changes nothing. Otherwise every desire from the
+    /// old religion goes, and each desire of the new religion in
+    /// `factuals` is created at the end of its tier, in desire id order,
+    /// scaled to this pop through [`DemoDesire::create_desire`]. A religion
+    /// not stored, such as the placeholder, adds no desires. The pop's
+    /// [`DemoRow::religion`] becomes `religion`.
+    ///
+    /// [`DemoDesire::create_desire`]: crate::game::desire::DemoDesire::create_desire
+    pub fn set_religion(&mut self, religion: usize, factuals: &Factuals) {
+        let old = self.demographics.religion;
+        if old == religion {
+            return;
+        }
+        let old_source = DemographicSource::Religion(old);
+        for tier in self.desires.iter_mut() {
+            tier.retain(|desire| desire.source != old_source);
+        }
+        self.demographics.religion = religion;
+        let Some(record) = factuals.religions.get(&religion) else {
+            return;
+        };
+        let mut ids: Vec<usize> = record.desires.keys().copied().collect();
+        ids.sort_unstable();
+        let source = DemographicSource::Religion(religion);
+        for id in ids {
+            let demo = &record.desires[&id];
+            let desire = demo.create_desire(self, source);
+            self.desires[demo.tier].push(desire);
+        }
     }
 
     /// # Absorb Property

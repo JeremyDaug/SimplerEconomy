@@ -2,7 +2,8 @@
 
 use crate::game::household::Household;
 
-/// Demographic breakdown of a pop (one row for now).
+/// Demographic breakdown of a pop (one row for now): its households,
+/// species, culture, and religion.
 #[derive(Debug, Clone, Copy)]
 pub struct DemoRow {
     /// Living household block (count, average composition, sex, labor, partnership).
@@ -11,6 +12,10 @@ pub struct DemoRow {
     pub species: usize,
     /// Culture ID. `0` means none.
     pub culture: usize,
+    /// Religion ID. `0` is [`crate::game::religion::NO_RELIGION`], no
+    /// religion. Change it through [`crate::game::pop::Pop::set_religion`] so
+    /// the religion's desires follow.
+    pub religion: usize,
 }
 
 /// # Pop Property Row

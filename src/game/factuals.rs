@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 
@@ -9,8 +9,10 @@ use crate::game::{
     desire::{DemoDesire, Desire},
     good::{Good, GoodLoadError},
     household::{BirthSentiment, DemographicRates},
+    institution::InstitutionData,
     pop_property::DemoRow,
     process::{Process, ProcessLoadError},
+    religion::{Religion, ReligionSet, NO_RELIGION},
     species::Species,
     tech::{TechLoadError, Technology},
     techtree::{TechState, TechTree},
@@ -27,6 +29,8 @@ pub enum FactualsLoadError {
     InvalidProcess(String),
     DuplicateTech(usize),
     InvalidTech(String),
+    /// A religion or institution failed to load or does not match the world.
+    InvalidReligion(String),
     Config(ConfigLoadError),
 }
 
@@ -41,6 +45,7 @@ impl fmt::Display for FactualsLoadError {
             Self::InvalidProcess(msg) => write!(f, "{msg}"),
             Self::DuplicateTech(id) => write!(f, "duplicate tech id {id} in world data"),
             Self::InvalidTech(msg) => write!(f, "{msg}"),
+            Self::InvalidReligion(msg) => write!(f, "{msg}"),
             Self::Config(err) => write!(f, "{err}"),
         }
     }
@@ -99,6 +104,13 @@ pub struct Factuals {
     pub processes: HashMap<usize, Process>,
     pub species: HashMap<usize, Species>,
     pub cultures: HashMap<usize, Culture>,
+    /// Every religion, keyed by id. Id [`NO_RELIGION`] is the placeholder
+    /// for holding none. Loaded from `religions.toml` when reading a world
+    /// folder, see [`Self::insert_religions`].
+    pub religions: HashMap<usize, Religion>,
+    /// Every institution's fixed definition, keyed by id. Loaded with the
+    /// religions. The live state is in [`crate::game::actors::Actors`].
+    pub institutions: BTreeMap<usize, InstitutionData>,
     /// Every technology, and which goods and processes each locks. Loaded
     /// from `techs.toml` when reading a world folder.
     pub tech_tree: TechTree,
@@ -138,6 +150,8 @@ impl Factuals {
             processes: HashMap::new(),
             cultures: HashMap::new(),
             species: HashMap::new(),
+            religions: HashMap::new(),
+            institutions: BTreeMap::new(),
             tech_tree: TechTree::new(),
             config: GameConfig::default(),
             auction_uses: HashMap::new(),
@@ -169,9 +183,12 @@ impl Factuals {
     /// Reads `goods.toml` through [`Good::load_from_path`], then
     /// `processes.toml` through [`Process::load_from_path`] when that file
     /// is present, then `techs.toml` through [`Technology::load_from_path`]
-    /// when present, then `config.toml` when present. `config.toml`
+    /// when present, then `config.toml` when present, then `religions.toml`
+    /// through [`ReligionSet::load_from_path`] when present. `config.toml`
     /// replaces [`Self::config`]. The techs are linked by
-    /// [`Self::link_techs`]. Returns the [`Factuals`], or the first error.
+    /// [`Self::link_techs`]. The religions go in through
+    /// [`Self::insert_religions`]. Returns the [`Factuals`], or the first
+    /// error.
     fn load_from_dir(dir: &Path) -> Result<Self, FactualsLoadError> {
         let mut factuals = Self::new();
         factuals.goods = Good::load_from_path(dir.join("goods.toml"))?;
@@ -187,6 +204,12 @@ impl Factuals {
         if config_path.exists() {
             factuals.config =
                 GameConfig::load_from_path(&config_path).map_err(FactualsLoadError::Config)?;
+        }
+        let religions_path = dir.join("religions.toml");
+        if religions_path.exists() {
+            let set = ReligionSet::load_from_path(&religions_path)
+                .map_err(|err| FactualsLoadError::InvalidReligion(err.to_string()))?;
+            factuals.insert_religions(set)?;
         }
         factuals.check_buckets()?;
         factuals.link_techs()?;
@@ -451,6 +474,115 @@ impl Factuals {
         }
         self.cultures.insert(id, culture);
         self
+    }
+
+    /// # Insert Religions
+    ///
+    /// Stores the religions and institutions of `set`.
+    ///
+    /// Every good a religion desire or an institution names must already be
+    /// stored here, and no id may repeat one already stored. Nothing is
+    /// stored on an error. Returns the first error.
+    pub fn insert_religions(&mut self, set: ReligionSet) -> Result<(), FactualsLoadError> {
+        for religion in set.religions.values() {
+            if self.religions.contains_key(&religion.id) {
+                return Err(FactualsLoadError::InvalidReligion(format!("religion id {} is repeated", religion.id)));
+            }
+            for desire in religion.desires.values() {
+                for target in &desire.bucket {
+                    if !self.goods.contains_key(&target.good) {
+                        return Err(FactualsLoadError::InvalidReligion(format!(
+                            "religion {} desire {} names good {}, which is not loaded",
+                            religion.id, desire.id, target.good
+                        )));
+                    }
+                }
+            }
+        }
+        for data in set.institutions.values() {
+            if self.institutions.contains_key(&data.id) {
+                return Err(FactualsLoadError::InvalidReligion(format!("institution id {} is repeated", data.id)));
+            }
+            for good in data.goods() {
+                if !self.goods.contains_key(&good) {
+                    return Err(FactualsLoadError::InvalidReligion(format!(
+                        "institution {} names good {good}, which is not loaded",
+                        data.id
+                    )));
+                }
+            }
+        }
+        self.religions.extend(set.religions);
+        self.institutions.extend(set.institutions);
+        Ok(())
+    }
+
+    /// # With Religion
+    ///
+    /// Stores `religion` and returns these factuals.
+    ///
+    /// Panics if that id is already stored.
+    pub fn with_religion(mut self, religion: Religion) -> Self {
+        let id = religion.id;
+        if self.religions.contains_key(&id) {
+            panic!("Religion {id} already exists.");
+        }
+        self.religions.insert(id, religion);
+        self
+    }
+
+    /// # With Institution
+    ///
+    /// Stores `data` and lists it on its religion, then returns these
+    /// factuals.
+    ///
+    /// Panics if that id is already stored, or its religion is not.
+    pub fn with_institution(mut self, data: InstitutionData) -> Self {
+        let id = data.id;
+        if self.institutions.contains_key(&id) {
+            panic!("Institution {id} already exists.");
+        }
+        let religion = self
+            .religions
+            .get_mut(&data.religion)
+            .unwrap_or_else(|| panic!("institution {id} names religion {}, which is not stored", data.religion));
+        if !religion.institutions.contains(&id) {
+            religion.institutions.push(id);
+        }
+        self.institutions.insert(id, data);
+        self
+    }
+
+    /// # Get Religion
+    ///
+    /// The religion stored under `id`, if any.
+    pub fn get_religion(&self, id: usize) -> Option<&Religion> {
+        self.religions.get(&id)
+    }
+
+    /// # Get Institution
+    ///
+    /// The institution definition stored under `id`, if any.
+    pub fn get_institution(&self, id: usize) -> Option<&InstitutionData> {
+        self.institutions.get(&id)
+    }
+
+    /// # Religion Attractions
+    ///
+    /// Every stored religion as `(id, attraction)`, in ascending id order,
+    /// for [`crate::game::religion::pick_religion`]. Returns that list.
+    pub fn religion_attractions(&self) -> Vec<(usize, f64)> {
+        let mut list: Vec<(usize, f64)> = self.religions.values().map(|religion| (religion.id, religion.attraction)).collect();
+        list.sort_unstable_by_key(|&(id, _)| id);
+        list
+    }
+
+    /// # Has Religion Choice
+    ///
+    /// Whether religion can change here: the placeholder [`NO_RELIGION`]
+    /// and at least one real religion are stored. Returns that check.
+    pub fn has_religion_choice(&self) -> bool {
+        self.religions.contains_key(&NO_RELIGION) && self.religions.len() > 1
     }
 
     /// # Get Good
@@ -724,8 +856,10 @@ impl Factuals {
                 .cultures
                 .get(&source_id)
                 .and_then(|culture| culture.find_desire(demo_id)),
-            // Religion records are not loaded.
-            DemographicSource::Religion(_) => None,
+            DemographicSource::Religion(source_id) => self
+                .religions
+                .get(&source_id)
+                .and_then(|religion| religion.find_desire(demo_id)),
         }
     }
 

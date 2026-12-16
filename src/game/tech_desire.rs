@@ -219,12 +219,13 @@ impl Factuals {
 impl Pop {
     /// # Is From
     ///
-    /// Whether `source` is this pop's species or culture. Returns that check.
+    /// Whether `source` is this pop's species, culture, or religion. Returns
+    /// that check.
     pub fn is_from(&self, source: DemographicSource) -> bool {
         match source {
             DemographicSource::Species(id) => self.demographics.species == id,
             DemographicSource::Culture(id) => self.demographics.culture == id,
-            DemographicSource::Religion(_) => false,
+            DemographicSource::Religion(id) => self.demographics.religion == id,
         }
     }
 
@@ -277,7 +278,7 @@ impl Pop {
             let demo = match source {
                 DemographicSource::Species(at) => factuals.species.get(&at).and_then(|species| species.find_desire(id)),
                 DemographicSource::Culture(at) => factuals.cultures.get(&at).and_then(|culture| culture.find_desire(id)),
-                DemographicSource::Religion(_) => None,
+                DemographicSource::Religion(at) => factuals.religions.get(&at).and_then(|religion| religion.find_desire(id)),
             };
             if let (false, Some(demo)) = (held, demo) {
                 let desire = demo.create_desire(self, source);

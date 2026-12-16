@@ -19,6 +19,10 @@ use crate::game::techtree::{TechState, TechUnlock};
 /// experience, see [`PlayState::learn_by_experience`].
 pub const TECH_SALT: u64 = 0x7EC4_0000_5EED;
 
+/// Salt on [`Market::day_seed`] for the rng that draws religion changes,
+/// see [`PlayState::drift_religions`].
+pub const RELIGION_SALT: u64 = 0x5E11_6100_5EED;
+
 /// # Play State
 ///
 /// This is the highest level of our game, overseeing a the state of the current game.
@@ -53,11 +57,13 @@ impl PlayState {
     ///
     /// 1. Start of day.
     /// 2. Player action phase.
-    /// 3. Apply player demographic changes and bonuses.
+    /// 3. Apply player demographic changes and bonuses, then religion
+    ///    changes, see [`Self::drift_religions`].
     /// 4. Market day.
     /// 5. Release holds.
-    /// 6. Production, then research, learning by experience and tech
-    ///    spread, see [`Self::convert_research`],
+    /// 6. Production, then the institutions' day, see
+    ///    [`Self::institutions_day`], then research, learning by experience
+    ///    and tech spread, see [`Self::convert_research`],
     ///    [`Self::learn_by_experience`] and [`Self::spread_tech`].
     /// 7. Consumption.
     /// 8. Sentiments.
@@ -87,9 +93,11 @@ impl PlayState {
         self.start_of_day();
         self.player_action_phase();
         self.apply_player_demographic_changes();
+        self.drift_religions();
         self.market_day();
         self.release_holds();
         self.production();
+        self.institutions_day(&mut day);
         self.convert_research();
         self.learn_by_experience();
         self.spread_tech();
@@ -309,15 +317,18 @@ impl PlayState {
     /// the market.
     ///
     /// Each actor's units are [`crate::game::pop::Pop::holding`] or
-    /// [`crate::game::firm::Firm::holding`]. Pops are summed lowest id
-    /// first, then firms, so the same state always gives the same sum. A
-    /// listed id with no actor is skipped. Returns the sums, keyed by
-    /// currency good.
+    /// [`crate::game::firm::Firm::holding`], and each institution's
+    /// [`crate::game::institution::Institution::holding`]. Pops are summed
+    /// lowest id first, then firms, then institutions, so the same state
+    /// always gives the same sum. A listed id with no actor is skipped.
+    /// Returns the sums, keyed by currency good.
     fn coin_holdings(&self) -> BTreeMap<usize, f64> {
         let mut pop_ids: Vec<usize> = self.market.pops.iter().copied().collect();
         pop_ids.sort_unstable();
         let mut firm_ids: Vec<usize> = self.market.firms.iter().copied().collect();
         firm_ids.sort_unstable();
+        let mut institution_ids: Vec<usize> = self.actors.institutions.keys().copied().collect();
+        institution_ids.sort_unstable();
         let mut held = BTreeMap::new();
         for &coin in &self.market.currencies {
             let pops = pop_ids
@@ -328,7 +339,10 @@ impl PlayState {
                 .iter()
                 .filter_map(|id| self.actors.firms.get(id))
                 .map(|firm| firm.holding(coin));
-            held.insert(coin, pops.chain(firms).sum());
+            let institutions = institution_ids
+                .iter()
+                .map(|id| self.actors.institutions[id].holding(coin));
+            held.insert(coin, pops.chain(firms).chain(institutions).sum());
         }
         held
     }
@@ -397,6 +411,91 @@ impl PlayState {
         let factuals = &self.factuals;
         for pop in self.actors.pops.values_mut() {
             pop.apply_demographic_changes(factuals);
+        }
+    }
+
+    /// # Drift Religions
+    ///
+    /// Lets listed pops convert to a religion or fall away from one.
+    ///
+    /// Runs only when [`Factuals::has_religion_choice`]: the placeholder
+    /// for no religion and at least one real religion are stored. Each
+    /// listed pop, in ascending id order, reconsiders with chance
+    /// [`crate::game::config::ReligionConfig::reconsider_chance`]. One that
+    /// does draws a religion with odds in proportion to each religion's
+    /// attraction, its own and the placeholder's included, see
+    /// [`crate::game::religion::pick_religion`]. Drawing another religion
+    /// converts it, and drawing the placeholder is falling away, see
+    /// [`Pop::set_religion`]. Both draws come from one rng seeded from
+    /// [`Market::day_seed`] and [`RELIGION_SALT`]. A pop of a religion
+    /// that is not stored keeps it until it reconsiders.
+    pub fn drift_religions(&mut self) {
+        if !self.factuals.has_religion_choice() {
+            return;
+        }
+        let chance = self.factuals.config.religion.reconsider_chance;
+        if chance <= 0.0 {
+            return;
+        }
+        let attractions = self.factuals.religion_attractions();
+        let seed = (self.turn ^ (self.market.id as u64)) ^ RELIGION_SALT;
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let Some(pop) = self.actors.pops.get_mut(&id) else { continue };
+            if rng.r#gen::<f64>() >= chance {
+                continue;
+            }
+            let roll = rng.r#gen::<f64>();
+            if let Some(religion) = crate::game::religion::pick_religion(&attractions, roll) {
+                pop.set_religion(religion, &self.factuals);
+            }
+        }
+    }
+
+    /// # Seed Institutions
+    ///
+    /// Opens a live [`crate::game::institution::Institution`], holding
+    /// nothing, for each institution in [`Factuals::institutions`] that
+    /// [`Actors`] does not hold yet.
+    fn seed_institutions(&mut self) {
+        for &id in self.factuals.institutions.keys() {
+            self.actors
+                .institutions
+                .entry(id)
+                .or_insert_with(|| crate::game::institution::Institution::new(id));
+        }
+    }
+
+    /// # Institutions Day
+    ///
+    /// Runs each institution's day, see
+    /// [`crate::game::institution::Institution::run_day`], lowest id first.
+    ///
+    /// Missing institutions are opened first by [`Self::seed_institutions`].
+    /// Every coin it moves is a transfer between it and a pop, and is added
+    /// to `day`'s transfers for the market's principal currency.
+    pub fn institutions_day(&mut self, day: &mut LedgerDay) {
+        if self.factuals.institutions.is_empty() {
+            return;
+        }
+        self.seed_institutions();
+        let ids: Vec<usize> = self.factuals.institutions.keys().copied().collect();
+        for id in ids {
+            let data = &self.factuals.institutions[&id];
+            let mut institution = self.actors.institutions.remove(&id).expect("seeded institution");
+            let done = institution.run_day(
+                data,
+                &mut self.actors.pops,
+                &mut self.actors.firms,
+                &self.market,
+                &self.factuals,
+            );
+            self.actors.institutions.insert(id, institution);
+            if let Some(coin) = self.market.principal() {
+                day.coins.entry(coin).or_default().transfers += done.coin_moved();
+            }
         }
     }
 
@@ -1087,7 +1186,7 @@ impl PlayState {
     /// the same kind.
     ///
     /// Owners and anyone holding a firm share stay put. A kind is the same
-    /// species, culture, and primary job process. The score is recorded
+    /// species, culture, religion, and primary job process. The score is recorded
     /// living plus happiness, less anger and fear. Only a gap moves anyone.
     /// The move is at most a tenth of the sender and a tenth of the
     /// receiver. If that would leave the sender under one household, the
@@ -1097,7 +1196,7 @@ impl PlayState {
     fn migrate(&mut self) {
         let currencies = self.market.currencies.clone();
         let ids: Vec<usize> = self.market.pops.iter().copied().collect();
-        let mut groups: std::collections::HashMap<(usize, usize, usize), Vec<usize>> =
+        let mut groups: std::collections::HashMap<(usize, usize, usize, usize), Vec<usize>> =
             std::collections::HashMap::new();
         for id in ids {
             let Some(pop) = self.actors.pops.get(&id) else { continue };
@@ -1110,7 +1209,7 @@ impl PlayState {
             let process = pop.job.lines.iter().find_map(|line| {
                 self.factuals.get_process(line.process).map(|_| line.process)
             }).unwrap_or(0);
-            groups.entry((pop.demographics.species, pop.demographics.culture, process))
+            groups.entry((pop.demographics.species, pop.demographics.culture, pop.demographics.religion, process))
                 .or_default()
                 .push(id);
         }
@@ -2240,7 +2339,8 @@ fn split_households(share: f64, count: f64, min: f64) -> Option<f64> {
 ///
 /// The pop that pop `id` matches, so the two can be one pop.
 ///
-/// Two pops match when they share species, culture, and subsistence type,
+/// Two pops match when they share species, culture, religion, and
+/// subsistence type,
 /// both or neither have a population cap, both are listed on `market` or
 /// neither is, neither holds a firm share on `market`, and their job lines
 /// run the same set of processes, in any order. A line whose process is not
@@ -2276,6 +2376,7 @@ fn matching_pop(
                 && other.demographics.household.count >= 1.0
                 && other.demographics.species == pop.demographics.species
                 && other.demographics.culture == pop.demographics.culture
+                && other.demographics.religion == pop.demographics.religion
                 && other.subsistence_type == pop.subsistence_type
                 && other.population_cap.is_some() == pop.population_cap.is_some()
                 && market.pops.contains(&other.id) == listed
@@ -5664,6 +5765,142 @@ mod add_lines_should {
         let firm = &state.actors.firms[&1];
         assert_eq!(firm.production_line.len(), 2);
         assert_eq!(firm.line_age.get(&firm.production_line[1].process), Some(&0));
+    }
+}
+
+
+#[cfg(test)]
+mod religion_should {
+    use super::coin_ledger_should::{closed_market, DUCKATS};
+    use crate::game::demographic_source::DemographicSource;
+    use crate::game::desire::{DemoDesire, DesireTarget, DesireTargetType};
+    use crate::game::factuals::Factuals;
+    use crate::game::good::Good;
+    use crate::game::institution::InstitutionData;
+    use crate::game::religion::{Religion, NO_RELIGION};
+
+    const FAITH: usize = 1;
+    const SERVICES: usize = 109;
+
+    /// A religion whose believers want services, at common tier.
+    fn faith(attraction: f64) -> Religion {
+        let mut demo = DemoDesire::new(7)
+            .with_good(DesireTarget::new(SERVICES, DesireTargetType::Consume, 1.0))
+            .with_amount(1.0);
+        demo.tier = 1;
+        Religion::new(FAITH, "faith").with_attraction(attraction).with_desire(demo)
+    }
+
+    fn religious_desires(state: &super::PlayState, id: usize) -> usize {
+        state.actors.pop(id).desires.iter().flatten().filter(|desire| desire.source == DemographicSource::Religion(FAITH)).count()
+    }
+
+    #[test]
+    fn give_a_convert_its_religion_s_desires_and_take_them_when_it_falls_away() {
+        let mut state = closed_market();
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new()).with_religion(Religion::new(NO_RELIGION, "none")).with_religion(faith(1.0));
+        let factuals = std::mem::replace(&mut state.factuals, Factuals::new());
+        let pop = state.actors.pop_mut(2);
+        pop.set_religion(FAITH, &factuals);
+        assert_eq!(pop.demographics.religion, FAITH);
+        let desire = pop.desires[1].iter().find(|desire| desire.source == DemographicSource::Religion(FAITH)).unwrap();
+        // Scaled to the pop's ten households.
+        assert_eq!(desire.amount, 10.0);
+        pop.set_religion(NO_RELIGION, &factuals);
+        assert_eq!(pop.demographics.religion, NO_RELIGION);
+        assert!(pop.desires.iter().flatten().all(|desire| desire.source != DemographicSource::Religion(FAITH)));
+        state.factuals = factuals;
+    }
+
+    #[test]
+    fn convert_every_reconsidering_pop_when_the_placeholder_draws_no_one() {
+        let mut state = closed_market();
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new()).with_religion(Religion::new(NO_RELIGION, "none").with_attraction(0.0)).with_religion(faith(1.0));
+        state.factuals.config.religion.reconsider_chance = 1.0;
+        state.drift_religions();
+        for id in [1, 2, 3] {
+            assert_eq!(state.actors.pop(id).demographics.religion, FAITH);
+            assert_eq!(religious_desires(&state, id), 1);
+        }
+    }
+
+    #[test]
+    fn let_every_believer_fall_away_when_only_the_placeholder_draws() {
+        let mut state = closed_market();
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new()).with_religion(Religion::new(NO_RELIGION, "none")).with_religion(faith(0.0));
+        let factuals = std::mem::replace(&mut state.factuals, Factuals::new());
+        for id in [1, 2, 3] {
+            state.actors.pop_mut(id).set_religion(FAITH, &factuals);
+        }
+        state.factuals = factuals;
+        state.factuals.config.religion.reconsider_chance = 1.0;
+        state.drift_religions();
+        for id in [1, 2, 3] {
+            assert_eq!(state.actors.pop(id).demographics.religion, NO_RELIGION);
+            assert_eq!(religious_desires(&state, id), 0);
+        }
+    }
+
+    #[test]
+    fn change_no_one_without_the_placeholder_or_when_the_chance_is_zero() {
+        let mut state = closed_market();
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new()).with_religion(faith(1.0));
+        state.factuals.config.religion.reconsider_chance = 1.0;
+        state.drift_religions();
+        assert!([1, 2, 3].iter().all(|&id| state.actors.pop(id).demographics.religion == NO_RELIGION));
+        let mut state = closed_market();
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new()).with_religion(Religion::new(NO_RELIGION, "none").with_attraction(0.0)).with_religion(faith(1.0));
+        state.factuals.config.religion.reconsider_chance = 0.0;
+        state.drift_religions();
+        assert!([1, 2, 3].iter().all(|&id| state.actors.pop(id).demographics.religion == NO_RELIGION));
+    }
+
+    #[test]
+    fn balance_the_coin_ledger_every_day_with_a_church() {
+        let mut state = closed_market();
+        let services = Good {
+            id: SERVICES,
+            name: "religious services".into(),
+            class: None,
+            decay_rate: 1.0,
+            wear_rate: 0.0,
+            decay_result: Default::default(),
+            mass: 0.0,
+            volume: 0.0,
+            tags: Default::default(),
+            categories: vec![],
+        };
+        state.factuals.goods.insert(SERVICES, services);
+        let mut church = InstitutionData::church(1, "church", FAITH);
+        church.services_good = Some(SERVICES);
+        church.poor_gift_per_household = 0.5;
+        church.festival_reserve_per_household = 2.0;
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new())
+            .with_religion(Religion::new(NO_RELIGION, "none").with_attraction(0.0))
+            .with_religion(faith(1.0))
+            .with_institution(church);
+        state.factuals.config.religion.reconsider_chance = 1.0;
+        let start: f64 = state.coin_holdings().values().sum();
+        let mut tithe = 0.0;
+        let mut moved = 0.0;
+        for _ in 0..30 {
+            state.advance_turn();
+            let day = &state.actors.institution(1).last_day;
+            tithe += day.tithe;
+            moved += day.coin_moved();
+        }
+        assert!(tithe > 0.0);
+        assert!(moved > tithe);
+        let mut minted = 0.0;
+        let mut sinks = 0.0;
+        for day in &state.ledger.days {
+            let flows = day.coins[&DUCKATS];
+            assert!(flows.balances(), "turn {} is off by {}", day.turn, flows.imbalance());
+            minted += flows.sources();
+            sinks += flows.sinks();
+        }
+        let end: f64 = state.coin_holdings().values().sum();
+        assert!((end - (start + minted - sinks)).abs() <= 1e-9 * start.max(end), "{end} != {}", start + minted - sinks);
     }
 }
 

@@ -1,0 +1,37 @@
+# Religion and institutions
+
+Religion, the placeholder for holding none, conversion and falling away, and the church, the first institution. Taboos, restrictions, swaps, priest styles, the church buying goods to expand, festival goods, the legal system, and the research club are not built.
+
+## Where it lives
+
+`Religion` (`src/game/religion.rs`) is cribbed from `Culture`: an id, a name, demographic desires keyed by id, an `attraction`, and the ids of the institutions tied to it. `Factuals::religions` holds every religion. `InstitutionData` (`src/game/institution.rs`) is an institution's fixed definition, on `Factuals::institutions`. `Institution` is its live state, the goods and coin it holds and its last day, on `Actors::institutions`. `Actor::Institution` names one.
+
+World data is `religions.toml` in a world folder, read when present, see `docs/handoff/loaders.md`. `data/world` has none, so religion is off in the default world. `data/samples/religions.toml` is a working sample: copy it to `data/world/religions.toml` to turn it on. Goods 108 (charity) and 109 (religious services) are in `data/world/goods.toml`. Both are untradeable and gone by night.
+
+## Belief
+
+A pop's religion is `DemoRow::religion`. Id 0, `NO_RELIGION`, is holding none, and every pop starts there. `Pop::set_religion` moves a pop: the old religion's desires go, and the new religion's desires are created at the end of their tiers, scaled to the pop. `Factuals::source_demo_desire` reads religion desires, so amounts follow the pop's size the way species and culture desires do.
+
+The religion stored under id 0 is the placeholder. It may hold no desires and no institutions. Its attraction is how strongly holding none competes with the real religions.
+
+`PlayState::drift_religions` runs after the demographic changes each day, and only when the placeholder and at least one real religion are stored. Each listed pop, in id order, reconsiders with chance `religion.reconsider_chance` (config, default 0.01). One that reconsiders draws a religion with odds in proportion to each religion's attraction, its own and the placeholder's included (`pick_religion`). Drawing a real religion converts it. Drawing the placeholder is falling away. The draws use one `StdRng` seeded from `Market::day_seed ^ RELIGION_SALT`.
+
+A whole pop changes at once. Pops that merge or move households need the same religion, see `PlayState::migrate` and `matching_pop`. A pop pruned under one household still merges into the most similar pop by species and culture, `merge_target`, and its households take that pop's religion.
+
+## The church
+
+`Institution::run_day` runs after production and before research conversion each day, from `PlayState::institutions_day`. Only pops and firms listed on the market take part, in id order. Coin is the market's principal currency.
+
+1. Tithe. Each believer pays `tithe_rate` (default 0.1) of the coin it holds, savings included. There is no threshold, so a poor believer pays too.
+2. Charity. A believer with more than `charity_wealth_per_household` coin per household buys charity at `charity_price`, up to one level of its charity desires less the charity it already holds, paid only from coin above that line. The church makes the charity it sells.
+3. Priests. The church needs `services_per_household` services per believer household at `services_per_time` services per unit of time, plus `bureaucracy_time_per_household` per believer household. It hires that time from believers' unreserved time, each giving the same share of its spare time, at the market price of time, as far as its coin pays. Priests work in time their job did not use.
+4. Services. The services share of the hired time makes services, given free to every listed pop by households. Believers want them.
+5. Research. The hired time makes `research_per_time` research a unit, given equally to the live listed firms with a research target the good suits. With no such firm, none is made. `research_good` unset is the world's general research good.
+6. The poor. Each listed pop with no coin gets `poor_gift_per_household` per household, from at most `poor_share` of the church's coin, scaled down together when that is short.
+7. Festival. Coin above `festival_reserve_per_household` per believer household goes to the listed pops under the average coin per household, by households.
+
+What is left stays with the church as its reserve.
+
+## Coin
+
+The church never makes or destroys coin. The tithe, charity, wages, gifts, and festival each move coin between it and a pop, and `PlayState::institutions_day` adds them to the day's transfers. `PlayState::coin_holdings` counts institutions after pops and firms, so the ledger balances with a church. Church coin does not decay.

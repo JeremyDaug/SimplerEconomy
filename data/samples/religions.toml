@@ -1,0 +1,47 @@
+# Sample religions and institutions. Not loaded by default.
+#
+# Copy this file to data/world/religions.toml to turn religion and the
+# church on. Factuals::load_from_dir reads religions.toml from a world folder
+# when it is present. See docs/handoff/religion.md.
+#
+# Religion id 0 is the placeholder for holding no religion. It carries no
+# desires and no institutions; its attraction is how strongly holding none
+# competes with the real religions.
+#
+# Every number below except the church's tithe_rate is a first-pass default.
+
+[[religions]]
+id = 0
+name = "none"
+attraction = 1.0
+
+[[religions]]
+id = 1
+name = "temple"
+attraction = 1.0
+# Believers want religious services (good 109) as a common desire, and
+# charity (good 108) as a luxury. Amounts are per household.
+desires = [
+    { id = 1, good = 109, amount = 1.0, tier = 1 },
+    { id = 2, good = 108, amount = 1.0, tier = 2 },
+]
+
+[[institutions]]
+id = 1
+name = "temple church"
+kind = "church"
+religion = 1
+# 10% of each believer's coin, savings included, every day. No threshold.
+tithe_rate = 0.1
+charity_good = 108
+charity_price = 1.0
+charity_wealth_per_household = 10.0
+services_good = 109
+services_per_household = 1.0
+services_per_time = 1.0
+bureaucracy_time_per_household = 0.1
+poor_share = 0.5
+poor_gift_per_household = 1.0
+festival_reserve_per_household = 10.0
+# Unset research_good uses the world's general research good (107).
+research_per_time = 0.05

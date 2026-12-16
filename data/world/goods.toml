@@ -479,3 +479,24 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["research"]
+
+# Charity. A church sells it to its wealthy believers at a fixed price, and
+# believers want it as a luxury. Nobody makes or trades it on the market.
+# See docs/handoff/religion.md.
+[[goods]]
+id = 108
+name = "charity"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["untradeable"]
+
+# Religious services. A church's priests make them and give them to every
+# pop. Believers want them. Gone by night.
+[[goods]]
+id = 109
+name = "religious_services"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["untradeable"]
