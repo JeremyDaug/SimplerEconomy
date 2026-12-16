@@ -7,7 +7,7 @@ use crate::game::factuals::Factuals;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
 use crate::game::pop::{
-    affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value, purchase_cost,
+    affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value_by, purchase_cost,
     Pop, SellOffer, ShopBook,
 };
 use crate::game::process::{fit_removal, InputEffect, InputType, Process, ProcessResult};
@@ -2092,7 +2092,9 @@ impl Firm {
                 continue;
             }
             for input in process.listed_optionals(listed) {
-                if !optional_keeps_value(process, input, None) {
+                // The member the run takes first, by what the firm holds.
+                let member = input.lead_by(|good| self.holding(good));
+                if !optional_keeps_value_by(process, input, member, None) {
                     continue;
                 }
                 let need = if matches!(input.input_type, InputType::Factor) {
@@ -4426,12 +4428,15 @@ impl Firm {
     /// Units of its first output one run of line `at`, running `process`,
     /// makes with the optional inputs the line lists.
     ///
-    /// Each listed optional of `process` that keeps its value at `market`
-    /// prices, see [`optional_keeps_value`], adds its
+    /// Each optional slot of `process` the line lists that keeps its value at
+    /// `market` prices, see [`optional_keeps_value_by`], adds its
     /// [`InputEffect::Output`] share to the recipe's amount, as a run that
-    /// gets them all would. A fixed output takes no share. The firm may not
-    /// buy them all, so it can make less than this, but not more. Returns
-    /// that, or 1 for a process with no output.
+    /// gets them all would. The share is scaled by the efficiency of the
+    /// slot's lead member among the listed goods the firm holds, as a run
+    /// scales it, see [`crate::game::process::ProcessInput::lead_by`]. With
+    /// none held it is the slot's current good. A fixed output takes no
+    /// share. The firm may not buy them all, so it can make less than this,
+    /// but not more. Returns that, or 1 for a process with no output.
     fn planned_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
         let Some(output) = process.outputs.first() else {
             return 1.0;
@@ -4440,16 +4445,16 @@ impl Firm {
             return output.amount;
         }
         let mut mult = 1.0;
-        for good in &self.production_line[at].inputs {
-            let Some(input) = process.inputs.iter().find(|input| input.good == *good && input.is_optional()) else {
-                continue;
-            };
-            if !optional_keeps_value(process, input, market) {
+        let listed = &self.production_line[at].inputs;
+        for input in process.listed_optionals(listed) {
+            // The lead member among the listed goods the firm holds.
+            let member = input.lead_by(|good| if listed.contains(&good) { self.holding(good) } else { 0.0 });
+            if !optional_keeps_value_by(process, input, member, market) {
                 continue;
             }
             for effect in input.optional_effects().into_iter().flatten() {
                 if let InputEffect::Output(share) = effect {
-                    mult += share;
+                    mult += share * input.effect_scale(member);
                 }
             }
         }
@@ -8403,5 +8408,91 @@ mod margin_cut_should {
         firm.below_cost.insert(OUTPUT);
         firm.margin_cut(&[0], &factuals);
         near(firm.production_line[0].target.unwrap(), 4.0);
+    }
+}
+
+#[cfg(test)]
+mod optional_efficiency_should {
+    use super::{Firm, FirmPRow, ProductionLine};
+    use crate::game::factuals::Factuals;
+    use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessOutput};
+
+    const STEEL: usize = 20;
+    const MACHINE: usize = 21;
+    const INPUT: usize = 2;
+    const OUTPUT: usize = 3;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    /// One input makes two output. The optional slot is steel tools at
+    /// efficiency 1 or machine tools at 1.5, with an output bonus of 0.5.
+    fn world(kind: InputType, amount: f64) -> Factuals {
+        let tools = ProcessInput::new(STEEL, amount, false, kind, true)
+            .with_bucket(vec![STEEL, MACHINE])
+            .with_efficiency(vec![1.0, 1.5])
+            .with_optional(InputEffect::Output(0.5));
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "make", 0)
+                .with_input(ProcessInput::new(INPUT, 1.0, false, InputType::Destroyed, false))
+                .with_input(tools)
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, false)),
+        );
+        factuals
+    }
+
+    fn firm_holding(held: Option<usize>) -> Firm {
+        let mut firm = Firm::new(1, "maker".into());
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(2.0),
+            inputs: vec![STEEL, MACHINE],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.property.insert(INPUT, FirmPRow::new().with_quantity(10.0));
+        if let Some(good) = held {
+            firm.property.insert(good, FirmPRow::new().with_quantity(10.0));
+        }
+        firm
+    }
+
+    #[test]
+    fn plan_a_run_at_the_efficiency_of_the_lead_member_held() {
+        // An output bonus of 0.5 counts 0.75 at efficiency 1.5: 2 a run
+        // becomes 3.5 on machine tools and 3 on steel or none held.
+        let factuals = world(InputType::Capital, 1.0);
+        let process = &factuals.processes[&1];
+        near(firm_holding(Some(MACHINE)).planned_per_run(0, process, None), 3.5);
+        near(firm_holding(Some(STEEL)).planned_per_run(0, process, None), 3.0);
+        near(firm_holding(None).planned_per_run(0, process, None), 3.0);
+        // With both held, the current good, steel, leads.
+        let mut both = firm_holding(Some(MACHINE));
+        both.property.insert(STEEL, FirmPRow::new().with_quantity(1.0));
+        near(both.planned_per_run(0, process, None), 3.0);
+    }
+
+    #[test]
+    fn judge_whether_the_optional_keeps_its_value_by_the_lead_member() {
+        // A spent tool costs 1.2 a use. Steel adds 1 and does not keep its
+        // value. Machine tools add 1.5 and do.
+        let factuals = world(InputType::Destroyed, 1.2);
+        let process = &factuals.processes[&1];
+        near(firm_holding(Some(STEEL)).planned_per_run(0, process, None), 2.0);
+        near(firm_holding(Some(MACHINE)).planned_per_run(0, process, None), 3.5);
+    }
+
+    #[test]
+    fn reserve_the_optional_by_the_lead_member_held() {
+        let factuals = world(InputType::Destroyed, 1.2);
+        let mut machine = firm_holding(Some(MACHINE));
+        machine.reserve_inputs(&factuals);
+        near(machine.property[&MACHINE].reserve, 2.4);
+        let mut steel = firm_holding(Some(STEEL));
+        steel.reserve_inputs(&factuals);
+        near(steel.property[&STEEL].reserve, 0.0);
     }
 }

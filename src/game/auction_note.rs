@@ -73,7 +73,8 @@ pub fn baseline_of(process: &Process, capital: usize, output: usize, market: &Ma
         }
         if let Some(effects) = input.optional_effects() {
             for effect in effects {
-                if let InputEffect::Output(share) = effect {
+                // Holdings are unknown, so the slot's current good serves it.
+                if let InputEffect::Output(share) = effect.scaled(input.effect_scale(input.good)) {
                     extra += base * share;
                 }
             }
@@ -250,6 +251,32 @@ mod tests {
         // Pure baseline (share 1.0) has no loss.
         let base = realized_profit(1.0, 1.0, 2.0, 1.0, 0.0, 1.0);
         assert!((base - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn baseline_counts_the_optional_at_its_current_goods_efficiency() {
+        // The slot's current good is steel at efficiency 2, so an output
+        // bonus of 0.5 on a base of 1 counts 1.0. A slot with no effect
+        // ignores efficiency.
+        let slot = |efficiency: Vec<f64>| {
+            ProcessInput::new(9, 1.0, true, InputType::Destroyed, true)
+                .with_bucket(vec![9, 10])
+                .with_efficiency(efficiency)
+                .with_optional(InputEffect::Output(0.5))
+        };
+        let build = |input: ProcessInput| {
+            Process::new(48, "land use", 0)
+                .with_input(ProcessInput::new(47, 1.0, true, InputType::Capital, false))
+                .with_input(input)
+                .with_output(ProcessOutput::new(48, 1.0, false))
+        };
+        let market = Market::new(1);
+        near(baseline_of(&build(slot(vec![2.0, 1.0])), 47, 48, &market).unwrap().extra, 1.0);
+        near(baseline_of(&build(slot(vec![1.0, 2.0])), 47, 48, &market).unwrap().extra, 0.5);
+    }
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
     }
 
     #[test]

@@ -2306,7 +2306,8 @@ fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool 
 /// the input's amount, or for capital over its amount times its wear a run,
 /// see [`deal::wear_rate`]. An optional capital input is worth what its
 /// effects add to a run instead, the margin with it over the margin without
-/// it at market prices, see [`crate::game::pop::optional_gain`], split the
+/// it at market prices, with the slot's effects scaled by the efficiency of
+/// `good`, see [`crate::game::pop::optional_gain`], split the
 /// same way over its wear. So a capital input's ceiling is the margin it
 /// enables over its working life, the runs one unit lasts. Time and factors
 /// have no ceiling. `factuals`
@@ -2330,7 +2331,7 @@ fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market
         if input.is_optional() {
             let decay = factuals.get_good(good).map_or(0.0, |spec| spec.working_decay());
             let units = input.amount * deal::wear_rate(decay, factuals.config.deal.min_wear);
-            let ceiling = crate::game::pop::optional_gain(process, input, Some(market)) / units;
+            let ceiling = crate::game::pop::optional_gain(process, input, good, Some(market)) / units;
             best = Some(best.map_or(ceiling, |high: f64| high.max(ceiling)));
             continue;
         }

@@ -1089,6 +1089,16 @@ impl ProcessInput {
             .or_else(|| self.draw_order().find(|good| held.contains_key(good)))
     }
 
+    /// # Lead By
+    ///
+    /// The member a run takes first when `held` gives each member's units:
+    /// the first member in [`Self::draw_order`] with units above 0, as
+    /// [`Self::lead_member`] picks it. With none held, [`Self::good`], the
+    /// first in draw order. Returns that member.
+    pub fn lead_by(&self, held: impl Fn(usize) -> f64) -> usize {
+        self.draw_order().find(|&good| held(good) > 0.0).unwrap_or(self.good)
+    }
+
     /// # Is Bucket
     ///
     /// Whether this slot takes more than one good. Returns that check.
@@ -3158,6 +3168,18 @@ mod bucket_should {
     /// A tool slot of wood, iron and bronze tools, one a run.
     fn tools(optional: bool) -> ProcessInput {
         ProcessInput::new(WOOD, 1.0, false, InputType::Capital, optional).with_bucket(vec![WOOD, IRON, BRONZE])
+    }
+
+    #[test]
+    fn lead_by_the_first_member_in_draw_order_with_units() {
+        let slot = tools(true);
+        // Nothing held leaves the current good, the first in draw order.
+        assert_eq!(slot.lead_by(|_| 0.0), WOOD);
+        // Iron and bronze held: iron comes first after wood.
+        assert_eq!(slot.lead_by(|good| if good == WOOD { 0.0 } else { 1.0 }), IRON);
+        assert_eq!(slot.lead_by(|good| if good == BRONZE { 1.0 } else { 0.0 }), BRONZE);
+        // The current good leads whenever it is held.
+        assert_eq!(slot.lead_by(|_| 1.0), WOOD);
     }
 
     /// One time and a required tool make one good.

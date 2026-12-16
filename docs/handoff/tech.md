@@ -64,6 +64,8 @@ A bucket input may list `efficiency`, one value per member (`ProcessInput::effic
 
 `Factuals::pick_bucket_goods` ranks members by cost per unit of benefit: `unit_cost` (price, times wear for capital) over `ProcessInput::effect_scale`. A member's benefit is the slot's effects times its efficiency, so on a slot with effects the cost is divided by efficiency. A slot with no effects ranks by `unit_cost` alone.
 
+The estimates that price an optional slot's effects scale them by the same efficiency. A run's own member is its lead member. An estimate that knows what is held uses `ProcessInput::lead_by`, the first member in draw order with units, or the slot's current good when none is held: `planned_per_run` and the reserve of a listed optional (`Firm::reserve_inputs`, `Pop::reserve_production`) read the firm's or pop's own stock, the subsistence plan and `best_option_next_hour` read the pop's, and land use reads the firm's. An estimate about one member uses that member: `optional_gain` in the input bid ceiling takes the member being bought, and `optional_keeps_value_by` takes the member named. An estimate with no holdings, such as the buy checks and `baseline_of` in `auction_note`, uses the current good. A one-good slot, efficiency 1, and a slot with no effects are unchanged.
+
 ## Content
 
 | Tech | id | Categories | Cost | Parents | Unlocks |

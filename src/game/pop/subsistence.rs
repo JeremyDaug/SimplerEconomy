@@ -277,23 +277,31 @@ fn input_charge(factuals: &Factuals, market: Option<&Market>, input: &ProcessInp
     }
 }
 
+/// # Served Optional
+///
+/// An optional slot of a process and the member good that serves it, whose
+/// efficiency scales the slot's effects, see [`ProcessInput::effect_scale`].
+type Served<'a> = (&'a ProcessInput, usize);
+
 /// # Run Outputs
 ///
 /// The goods one iteration of `process` puts out with `optionals` held.
 ///
 /// [`InputEffect::Output`] and [`InputEffect::Throughput`] scale outputs
-/// that are not fixed, and [`InputEffect::ExtraOutput`] adds its good.
-/// Time is left out. Returns each good and its units.
-fn run_outputs(process: &Process, optionals: &[&ProcessInput]) -> Vec<(usize, f64)> {
+/// that are not fixed, and [`InputEffect::ExtraOutput`] adds its good. Each
+/// effect is scaled by the efficiency of the member serving its slot, as a
+/// run scales it. Time is left out. Returns each good and its units.
+fn run_outputs(process: &Process, optionals: &[Served]) -> Vec<(usize, f64)> {
     let mut output_mult = 1.0;
     let mut throughput = 1.0;
     let mut made = Vec::new();
-    for input in optionals {
-        for effect in input.optional_effects().into_iter().flatten() {
+    for (input, member) in optionals {
+        let scale = input.effect_scale(*member);
+        for effect in input.optional_effects().into_iter().flatten().map(|effect| effect.scaled(scale)) {
             match effect {
-                InputEffect::Output(v) => output_mult += *v,
-                InputEffect::Throughput(v) => throughput += *v,
-                InputEffect::ExtraOutput(good, amount) => made.push((*good, *amount)),
+                InputEffect::Output(v) => output_mult += v,
+                InputEffect::Throughput(v) => throughput += v,
+                InputEffect::ExtraOutput(good, amount) => made.push((good, amount)),
                 InputEffect::Input(_) | InputEffect::BirthRate(_) | InputEffect::MortalityRate(_, _) => {}
             }
         }
@@ -496,11 +504,12 @@ impl Pop {
     /// The outputs, see [`run_outputs`], at [`Self::output_worth`] with
     /// [`Self::own_use_keep`], less
     /// every required input other than time and every optional in
-    /// `optionals` at [`input_charge`]. Returns that value, which may be 0
+    /// `optionals` at [`input_charge`]. Each optional is a slot and the
+    /// member serving it, see [`Served`]. Returns that value, which may be 0
     /// or less.
     pub fn run_value(
         &self, process: &Process, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
-        optionals: &[&ProcessInput],
+        optionals: &[Served],
     ) -> f64 {
         let memo = PlanMemo::new(self, factuals, market);
         self.run_value_in(&SubsistenceCache::new(factuals, market), &memo, process, factuals, market, extra, optionals)
@@ -510,7 +519,7 @@ impl Pop {
     /// and the keep share and need weights in `memo`, read for `extra`.
     fn run_value_in(
         &self, cache: &SubsistenceCache<'_>, memo: &PlanMemo, process: &Process, factuals: &Factuals,
-        market: Option<&Market>, extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
+        market: Option<&Market>, extra: &HashMap<usize, f64>, optionals: &[Served],
     ) -> f64 {
         let keep = memo.keep;
         let mut value = 0.0;
@@ -523,7 +532,7 @@ impl Pop {
             }
             value -= input_charge(factuals, market, input);
         }
-        for input in optionals {
+        for (input, _) in optionals {
             value -= input_charge(factuals, market, input);
         }
         value
@@ -536,7 +545,7 @@ impl Pop {
     /// when the run takes no time.
     pub fn option_per_time(
         &self, process: &Process, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
-        optionals: &[&ProcessInput],
+        optionals: &[Served],
     ) -> f64 {
         let memo = PlanMemo::new(self, factuals, market);
         self.option_per_time_in(&SubsistenceCache::new(factuals, market), &memo, process, factuals, market, extra, optionals)
@@ -546,7 +555,7 @@ impl Pop {
     /// and the keep share and need weights in `memo`.
     fn option_per_time_in(
         &self, cache: &SubsistenceCache<'_>, memo: &PlanMemo, process: &Process, factuals: &Factuals,
-        market: Option<&Market>, extra: &HashMap<usize, f64>, optionals: &[&ProcessInput],
+        market: Option<&Market>, extra: &HashMap<usize, f64>, optionals: &[Served],
     ) -> f64 {
         let time = process.required_time() * self.household_day(factuals);
         if !(time.is_finite() && time > 0.0) {
@@ -557,14 +566,14 @@ impl Pop {
 
     /// # Worth Optional
     ///
-    /// Whether one use of `input` adds at least its own cost to an
-    /// iteration of `process`: [`Self::run_value`] with it at least that
-    /// without it.
+    /// Whether one use of `input`, served by `member`, adds at least its own
+    /// cost to an iteration of `process`: [`Self::run_value`] with it at
+    /// least that without it.
     fn worth_optional(
         &self, cache: &SubsistenceCache<'_>, memo: &PlanMemo, process: &Process, input: &ProcessInput,
-        factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
+        member: usize, factuals: &Factuals, market: Option<&Market>, extra: &HashMap<usize, f64>,
     ) -> bool {
-        let with = self.run_value_in(cache, memo, process, factuals, market, extra, &[input]);
+        let with = self.run_value_in(cache, memo, process, factuals, market, extra, &[(input, member)]);
         let without = self.run_value_in(cache, memo, process, factuals, market, extra, &[]);
         with + 1e-12 >= without
     }
@@ -621,12 +630,14 @@ impl Pop {
             if !Self::can_start(process, factuals, market, source, &held) {
                 continue;
             }
-            let optionals: Vec<&ProcessInput> = process
+            // Each held optional is served by the member a run takes first.
+            let optionals: Vec<Served> = process
                 .inputs
                 .iter()
                 .filter(|input| input.is_optional() && input.good != TIME)
                 .filter(|input| input.slot_units(&held) > 1e-9)
-                .filter(|input| self.worth_optional(cache, &memo, process, input, factuals, market, &extra))
+                .map(|input| (input, input.lead_by(|good| held.get(&good).copied().unwrap_or(0.0))))
+                .filter(|&(input, member)| self.worth_optional(cache, &memo, process, input, member, factuals, market, &extra))
                 .collect();
             best = best.max(self.option_per_time_in(cache, &memo, process, factuals, market, &extra, &optionals));
         }
@@ -704,11 +715,15 @@ impl Pop {
             if !Self::can_start(process, factuals, market, source, &held) {
                 continue;
             }
+            // A lane is judged by the member a run takes first at the start.
             let optionals: Vec<&ProcessInput> = process
                 .inputs
                 .iter()
                 .filter(|input| input.is_optional() && input.good != TIME)
-                .filter(|input| self.worth_optional(cache, &memo, process, input, factuals, market, &extra))
+                .filter(|input| {
+                    let member = input.lead_by(|good| held.get(&good).copied().unwrap_or(0.0));
+                    self.worth_optional(cache, &memo, process, input, member, factuals, market, &extra)
+                })
                 .collect();
             lanes.push(Lane { process, optionals, done: 0.0 });
         }
@@ -746,7 +761,7 @@ impl Pop {
             for input in lane.process.inputs.iter().filter(|input| input.good != TIME && !input.is_optional()) {
                 draw_slot(&mut held, input, input.amount * iterations);
             }
-            for input in &active {
+            for (input, _) in &active {
                 draw_slot(&mut held, input, input.amount * iterations);
             }
             lane.done += iterations;
@@ -900,7 +915,7 @@ impl Pop {
                     *required.entry(input.good).or_insert(0.0) += run.iterations * input.amount;
                 } else if factuals.is_for_sale(input.good)
                     && market.goods.contains_key(&input.good)
-                    && self.worth_optional(cache, &memo, process, input, factuals, Some(market), &extra)
+                    && self.worth_optional(cache, &memo, process, input, input.good, factuals, Some(market), &extra)
                 {
                     let ask = run.iterations.min(households) * input.amount;
                     let entry = optional.entry(input.good).or_insert(0.0);
@@ -925,13 +940,14 @@ impl Pop {
 
 /// # Active Optionals
 ///
-/// The optionals of `lane` with units still held. A unit covers the share
+/// The optionals of `lane` with units still held, each with the member a
+/// run takes first, see [`ProcessInput::lead_by`]. A unit covers the share
 /// of a run it holds, as [`Process::do_process_leg`] counts it.
-fn active_optionals<'a>(lane: &Lane<'a>, held: &HashMap<usize, f64>) -> Vec<&'a ProcessInput> {
+fn active_optionals<'a>(lane: &Lane<'a>, held: &HashMap<usize, f64>) -> Vec<Served<'a>> {
     lane.optionals
         .iter()
         .filter(|input| input.slot_units(held) > 1e-9)
-        .copied()
+        .map(|&input| (input, input.lead_by(|good| held.get(&good).copied().unwrap_or(0.0))))
         .collect()
 }
 
