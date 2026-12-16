@@ -124,6 +124,11 @@ pub enum FirmGoal {
     /// Buy shares of `firm`, a peer in the same industry. Investor firms
     /// only. The industry gate is not wired.
     Acquire { firm: usize },
+    /// Grow the research budget by [`RESEARCH_GOAL_SHARE`] of the firm's
+    /// average profit, once, when picked. Met at once. The budget stays
+    /// after the goal ends, see
+    /// [`crate::game::firm::Firm::research_budget`].
+    Research,
     /// Take share from peers: expand into a better alternative, buy a
     /// competitor, raise output, or undercut. Placeholder, does nothing yet.
     HorizontalIntegrate,
@@ -166,8 +171,8 @@ pub struct FirmPlan {
 /// their lines.
 #[derive(Debug, Clone, Default)]
 pub struct GoalStats {
-    pub finished: [u32; 11],
-    pub abandoned: [u32; 11],
+    pub finished: [u32; 12],
+    pub abandoned: [u32; 12],
     pub closes: u32,
     pub trims: u32,
 }
@@ -202,6 +207,13 @@ pub const FAIL_PROGRESS: f64 = 0.5;
 pub const FAIL_BEHIND: f64 = 0.5;
 /// Repeat of the same goal kind is divided by this.
 pub const REPEAT_DIVISOR: f64 = 5.0;
+/// Share of its average profit a research goal adds to a firm's research
+/// budget.
+pub const RESEARCH_GOAL_SHARE: f64 = 0.2;
+/// Lean of the research goal toward aggressive. It has no floor.
+pub const RESEARCH_LEAN_AGGRESSION: f64 = 0.25;
+/// Lean of the research goal toward cutting-edge. It has no floor.
+pub const RESEARCH_LEAN_NOVELTY: f64 = 1.0;
 
 /// Days the active step is allowed, from the personality.
 pub fn plan_days(p: &Personality) -> u64 {
@@ -251,7 +263,8 @@ pub fn step_kind(step: &FirmGoal) -> u8 {
         FirmGoal::Buyback => 7,
         FirmGoal::Reissue => 8,
         FirmGoal::Acquire { .. } => 9,
-        FirmGoal::HorizontalIntegrate => 10,
+        FirmGoal::Research => 10,
+        FirmGoal::HorizontalIntegrate => 11,
     }
 }
 
@@ -323,8 +336,14 @@ pub fn pop_goal_weights(p: &Personality) -> [f64; 5] {
 /// How likely a firm is to pick each step kind.
 ///
 /// Order: save, add line, drop line, gather, price, sales, reduce cost,
-/// buyback, reissue, acquire.
-pub fn firm_step_weights(p: &Personality) -> [f64; 10] {
+/// buyback, reissue, acquire, research.
+///
+/// Every goal but research keeps a floor of 1 and the axes add a lean.
+/// Research has no floor: [`RESEARCH_LEAN_AGGRESSION`] times aggression
+/// plus [`RESEARCH_LEAN_NOVELTY`] times cutting-edge, each from 0 up. So a
+/// passive, hidebound firm never picks it, and it stays rare beside the
+/// floored goals for any firm.
+pub fn firm_step_weights(p: &Personality) -> [f64; 11] {
     let agg = p.aggression;
     let nov = p.novelty;
     let floor = 1.0;
@@ -350,6 +369,8 @@ pub fn firm_step_weights(p: &Personality) -> [f64; 10] {
         floor + lean * (-agg).max(0.0),
         // Acquire: leans aggressive.
         floor + lean * agg.max(0.0),
+        // Research: no floor, a little aggressive and mostly cutting-edge.
+        RESEARCH_LEAN_AGGRESSION * agg.max(0.0) + RESEARCH_LEAN_NOVELTY * nov.max(0.0),
     ]
 }
 
@@ -358,7 +379,7 @@ pub fn firm_step_weights(p: &Personality) -> [f64; 10] {
 /// `all_profitable` raises add-line and sales. `any_weak` raises drop,
 /// price, sales, and reduce-cost. `repeat` is the kind just finished; its
 /// weight is divided by [`REPEAT_DIVISOR`].
-pub fn leaned_weights(base: [f64; 10], all_profitable: bool, any_weak: bool, repeat: Option<u8>) -> [f64; 10] {
+pub fn leaned_weights(base: [f64; 11], all_profitable: bool, any_weak: bool, repeat: Option<u8>) -> [f64; 11] {
     let mut w = base;
     if all_profitable {
         w[1] += 1.0; // add line
@@ -476,6 +497,25 @@ mod tests {
             assert!((-1.0..=1.0).contains(&p.aggression) && (-1.0..=1.0).contains(&p.novelty));
         }
         assert!((0..200).any(|seed| Personality::drawn(seed).aggression > 0.3), "aggressive branch reachable");
+    }
+
+    #[test]
+    fn research_weight_has_no_floor_and_leans_cutting_edge_over_aggressive() {
+        let weight = |aggression: f64, novelty: f64| firm_step_weights(&Personality { aggression, novelty })[10];
+        // No floor: a passive or hidebound firm, or a middling one, never picks it.
+        assert_eq!(weight(0.0, 0.0), 0.0);
+        assert_eq!(weight(-1.0, -1.0), 0.0);
+        // It rises with both axes, more with cutting-edge than aggressive.
+        assert!(weight(0.5, 0.0) > 0.0 && weight(0.0, 0.5) > 0.0);
+        assert!(weight(0.0, 1.0) > weight(1.0, 0.0));
+        assert!((weight(1.0, 0.0) - RESEARCH_LEAN_AGGRESSION).abs() < 1e-12);
+        assert!((weight(1.0, 1.0) - RESEARCH_LEAN_AGGRESSION - RESEARCH_LEAN_NOVELTY).abs() < 1e-12);
+        // Every other goal keeps its floor of 1.
+        let all = firm_step_weights(&Personality { aggression: 0.0, novelty: 0.0 });
+        assert!(all[..10].iter().all(|&w| w >= 1.0));
+        // A finished research goal is divided by the repeat penalty, like any other.
+        let leaned = leaned_weights(firm_step_weights(&Personality { aggression: 0.0, novelty: 1.0 }), false, false, Some(10));
+        assert!((leaned[10] - RESEARCH_LEAN_NOVELTY / REPEAT_DIVISOR).abs() < 1e-12);
     }
 
     #[test]

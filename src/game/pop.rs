@@ -713,7 +713,9 @@ impl Pop {
                 continue;
             }
             for input in process.listed_optionals(listed) {
-                if !optional_keeps_value(process, input, None) {
+                // The member the run takes first, by what the pop holds.
+                let member = input.lead_by(|good| self.holding(good));
+                if !optional_keeps_value_by(process, input, member, None) {
                     continue;
                 }
                 let need = if matches!(input.input_type, InputType::Factor) {
@@ -1475,8 +1477,19 @@ impl Pop {
     /// `factuals` supplies the processes. The lines run in order. A missing
     /// process is skipped. `Some(0)` does not run. Each line records the
     /// iterations it was asked for and the iterations it finished.
-    /// Subsistence is not run.
+    /// Subsistence is not run. No tech is checked, see
+    /// [`Self::produce_in`].
     pub fn produce(&mut self, factuals: &Factuals) {
+        self.produce_in(factuals, None);
+    }
+
+    /// # Produce In
+    ///
+    /// [`Self::produce`], with `market_tech` the tech of the pop's market.
+    /// A pop holds no tech, so with `Some` a line whose process that tech
+    /// has not opened is skipped like a missing one, see
+    /// [`crate::game::techtree::TechTree::is_process_open`].
+    pub fn produce_in(&mut self, factuals: &Factuals, market_tech: Option<&crate::game::techtree::TechState>) {
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
             .job
             .lines
@@ -1488,6 +1501,10 @@ impl Pop {
                 self.record_run(index, 0.0, 0.0, 0.0);
                 continue;
             };
+            if market_tech.is_some_and(|tech| !factuals.tech_tree.is_process_open(process, &[tech])) {
+                self.record_run(index, 0.0, 0.0, 0.0);
+                continue;
+            }
             // The ask is measured before the run spends inputs.
             let attempted = self.planned_iterations(process, target);
             let run_target = match target {
@@ -3053,7 +3070,9 @@ impl Pop {
     /// [`Self::best_option_next_hour`], or the [`Self::line_per_time`]
     /// of either job line when that is more. The candidates are the
     /// [`Process::is_labor`] and [`Process::is_craft`] processes this pop
-    /// does not already run and that are not in `full`. A candidate's pay
+    /// does not already run, that are not in `full`, and that `market`'s
+    /// tech has opened, see
+    /// [`crate::game::techtree::TechTree::is_process_open`]. A candidate's pay
     /// per time is its output at [`line_value`] times the salability of its
     /// first output on `market` (the share of what is offered that sells),
     /// less its input cost, over its required time. A process whose
@@ -3094,6 +3113,10 @@ impl Pop {
         for id in ids {
             let process = &factuals.processes[&id];
             if !(process.is_labor() || process.is_craft()) || full.contains(&id) || own.contains(&id) {
+                continue;
+            }
+            // A pop holds no tech: only what its market has unlocked.
+            if !factuals.tech_tree.is_process_open(process, &[&market.tech]) {
                 continue;
             }
             let row = process.outputs.first().and_then(|output| market.goods.get(&output.good));
@@ -3941,6 +3964,8 @@ pub(crate) fn shop_firm_with(
     for &(good, need) in &optional {
         let _ = buy_firm_slot(firm, pops, &mut ctx, &mut claimed, &splits, good, need);
     }
+    // Research is a running cost, after the runs' inputs and before the buffer.
+    let _ = buy_research(firm, pops, &mut ctx);
     // The buffer is spare. A short purse leaves it and shops the next
     // input. A good two or more lines share that was short on the market
     // gets no buffer, so it does not stack on a summed need that others
@@ -3970,6 +3995,80 @@ pub(crate) fn shop_firm_with(
         let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, target, false);
     }
     ctx.book
+}
+
+/// # Buy Research
+///
+/// Buys the research `firm`'s budget pays for today.
+///
+/// A firm with no [`Firm::research_budget`], a world with no research
+/// good, see [`Factuals::research_goods`], or a firm with nothing left to
+/// research, see [`Firm::research_targets`] over the market's tech, buys
+/// none. Of the research goods for sale, the firm may buy general research
+/// and specialized research that suits at least one of its targets, see
+/// [`Factuals::research_suits`]. It does not buy specialized research that
+/// suits none of them.
+///
+/// The budget is one budget, in coin. The research the firm already holds,
+/// each research good at its market price, comes off it first. The goods it
+/// may buy go in ascending id order, and each takes as much of the coin
+/// left as it can: the coin left over its market price, rounded down to the
+/// good's [`buy_step`], so the firm never spends past its budget in total.
+/// What it buys comes off the coin left at the market price. Each good is
+/// bid through [`note_bid`] and bought at the market price from any seller,
+/// never through the firm's deal bid, so the firm pays no more than the
+/// normal price. The purse caps the take, so a short day buys less and the
+/// budget stays as it is. With one research good this is the budget over
+/// the price, less what it holds, as before. The research held is turned
+/// into experience later in the day, see
+/// [`crate::game::techtree::TechTree::research`]. Returns how the last take
+/// ended.
+fn buy_research(firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>) -> Walk {
+    let goods = ctx.factuals.research_goods();
+    if goods.is_empty() || firm.research_budget <= 0.0 {
+        return Walk::Done;
+    }
+    let targets = firm.research_targets(ctx.factuals, &ctx.market.tech);
+    if targets.is_empty() {
+        return Walk::Done;
+    }
+    let priced = |good: usize| {
+        let price = ctx.market.price(good);
+        (price.is_finite() && price > 0.0).then_some(price)
+    };
+    let held: f64 = goods
+        .iter()
+        .filter_map(|&good| priced(good).map(|price| firm.holding(good).max(0.0) * price))
+        .sum();
+    let mut left = firm.research_budget - held;
+    let mut walk = Walk::Done;
+    for good in goods {
+        if !ctx.factuals.is_for_sale(good) {
+            continue;
+        }
+        let suited = ctx.factuals.get_good(good).is_some_and(|spec| spec.categories.is_empty())
+            || targets.iter().any(|&tech| ctx.factuals.research_suits(good, tech));
+        if !suited {
+            continue;
+        }
+        let Some(price) = priced(good) else {
+            continue;
+        };
+        let step = buy_step(ctx.market, ctx.factuals, good);
+        let want = grid_down((left / price).max(0.0), step);
+        if want <= 0.0 {
+            continue;
+        }
+        note_bid(ctx, &*firm, good, want, None);
+        firm.note_sought(good, want);
+        let take = take_firm_meetings(firm, pops, ctx, good, want, None, &mut None);
+        left -= take.units.max(0.0) * price;
+        walk = take.walk;
+        if matches!(walk, Walk::Broke { .. }) {
+            break;
+        }
+    }
+    walk
 }
 
 /// # Buffer Target
@@ -4976,6 +5075,10 @@ fn buy_subsistence(
         if gap <= 0.0 {
             continue;
         }
+        // A locked current good is not sought. Its split names no locked member.
+        if is_locked_bucket_current(factuals, market, good) {
+            continue;
+        }
         let covered = claimed.get(&good).copied().unwrap_or(0.0);
         let walk = buy_input(pops, buyer_at, claimed, ctx, good, covered + gap);
         if walk.is_broke() {
@@ -5005,6 +5108,24 @@ fn slot_splits<'a>(processes: impl IntoIterator<Item = &'a Process>) -> HashMap<
         }
     }
     splits
+}
+
+/// # Locked Bucket Current
+///
+/// Whether `good` is the current good of a bucket slot in `factuals`
+/// that the market's tech has not opened, see
+/// [`crate::game::techtree::TechTree::is_good_open`].
+///
+/// A bucket's current good is locked only when every member is, since
+/// [`crate::game::factuals::Factuals::pick_bucket_goods`] moves it to an
+/// open member otherwise. Buyers of a slot do not seek such a good.
+/// Returns that check.
+pub(crate) fn is_locked_bucket_current(factuals: &Factuals, market: &Market, good: usize) -> bool {
+    !factuals.is_good_open(good, &[&market.tech])
+        && factuals
+            .processes
+            .values()
+            .any(|process| process.inputs.iter().any(|input| input.is_bucket() && input.good == good))
 }
 
 /// # Buy Firm Slot
@@ -5040,6 +5161,10 @@ fn buy_firm_slot(
             }
         }
     }
+    // A locked current good is not sought. Its split names no locked member.
+    if is_locked_bucket_current(ctx.factuals, ctx.market, good) {
+        return Walk::Done;
+    }
     buy_firm_input(firm, pops, ctx, claimed, good, need, true)
 }
 
@@ -5069,6 +5194,10 @@ fn buy_pop_slot(
                 return walk;
             }
         }
+    }
+    // A locked current good is not sought. Its split names no locked member.
+    if is_locked_bucket_current(ctx.factuals, ctx.market, good) {
+        return Walk::Done;
     }
     buy_input(pops, buyer_at, claimed, ctx, good, need)
 }
@@ -7916,37 +8045,57 @@ pub fn market_price(market: Option<&Market>, good: usize) -> f64 {
 
 /// # Optional Keeps Value
 ///
-/// Whether one use of `input` keeps [`iteration_margin`].
-///
-/// `process` is the recipe. `market` prices the goods. No market prices
-/// every good at 1. The optional is judged alone, against the recipe
-/// without it. Returns whether its margin is at least that base.
+/// Whether one use of `input` keeps [`iteration_margin`], served by its
+/// current good, see [`optional_keeps_value_by`].
 pub(crate) fn optional_keeps_value(
     process: &Process, input: &ProcessInput, market: Option<&Market>,
 ) -> bool {
+    optional_keeps_value_by(process, input, input.good, market)
+}
+
+/// # Optional Keeps Value By
+///
+/// Whether one use of `input`, served by `member`, keeps
+/// [`iteration_margin`].
+///
+/// `process` is the recipe. `member` is the good of the slot that serves
+/// the run, and its efficiency scales the slot's effects, see
+/// [`ProcessInput::effect_scale`]. `market` prices the goods. No market
+/// prices every good at 1. The optional is judged alone, against the recipe
+/// without it. Returns whether its margin is at least that base.
+pub(crate) fn optional_keeps_value_by(
+    process: &Process, input: &ProcessInput, member: usize, market: Option<&Market>,
+) -> bool {
     let without = iteration_margin(process, market, None);
-    let with = iteration_margin(process, market, Some(input));
+    let with = iteration_margin(process, market, Some((input, member)));
     with + 1e-9 >= without
 }
 
 /// # Optional Gain
 ///
-/// What one use of `input` adds to one iteration of `process`: its
-/// [`iteration_margin`] with the optional less the margin without it.
+/// What one use of `input`, served by `member`, adds to one iteration of
+/// `process`: its [`iteration_margin`] with the optional less the margin
+/// without it.
 ///
-/// `market` prices the goods. No market prices every good at 1. The gain of
-/// an optional capital input is the value its effects add to a run, before
-/// its own wear. Returns that gain, which can be 0 or less.
-pub(crate) fn optional_gain(process: &Process, input: &ProcessInput, market: Option<&Market>) -> f64 {
-    iteration_margin(process, market, Some(input)) - iteration_margin(process, market, None)
+/// `member` is the good of the slot that serves the run, and its efficiency
+/// scales the slot's effects, see [`ProcessInput::effect_scale`]. `market`
+/// prices the goods. No market prices every good at 1. The gain of an
+/// optional capital input is the value its effects add to a run, before its
+/// own wear. Returns that gain, which can be 0 or less.
+pub(crate) fn optional_gain(
+    process: &Process, input: &ProcessInput, member: usize, market: Option<&Market>,
+) -> f64 {
+    iteration_margin(process, market, Some((input, member))) - iteration_margin(process, market, None)
 }
 
 /// # Iteration Margin
 ///
 /// Output value of one iteration, minus the input value.
 ///
-/// `optional` is included when it is `Some`. No market prices every good
-/// at 1. Good [`TIME`] is left out. Required destroyed or consumed inputs
+/// `optional` is the slot included and the member that serves it, when it
+/// is `Some`. Each effect of the slot is scaled by that member's
+/// [`ProcessInput::effect_scale`], as a run scales it. No market prices
+/// every good at 1. Good [`TIME`] is left out. Required destroyed or consumed inputs
 /// are the base cost. Capital and factors are not. A destroyed or consumed
 /// optional adds its listed cost. Its [`InputEffect::Output`] multiplies
 /// non-fixed output, starting from 1. [`InputEffect::Throughput`] scales
@@ -7955,20 +8104,23 @@ pub(crate) fn optional_gain(process: &Process, input: &ProcessInput, market: Opt
 /// [`InputEffect::ExtraOutput`] adds its amount at the good's price. Birth
 /// and mortality are ignored. Fixed outputs are not multiplied. Returns
 /// that margin.
-fn iteration_margin(process: &Process, market: Option<&Market>, optional: Option<&ProcessInput>) -> f64 {
+fn iteration_margin(
+    process: &Process, market: Option<&Market>, optional: Option<(&ProcessInput, usize)>,
+) -> f64 {
     let mut output_mult = 1.0;
     let mut throughput = 1.0;
     let mut input_mult = 1.0;
     let mut extra = 0.0;
-    if let Some(input) = optional {
+    if let Some((input, member)) = optional {
         if let Some(effects) = input.optional_effects() {
-            for effect in effects {
+            let scale = input.effect_scale(member);
+            for effect in effects.iter().map(|effect| effect.scaled(scale)) {
                 match effect {
-                    InputEffect::Throughput(v) => throughput += *v,
-                    InputEffect::Input(v) => input_mult -= *v,
-                    InputEffect::Output(v) => output_mult += *v,
+                    InputEffect::Throughput(v) => throughput += v,
+                    InputEffect::Input(v) => input_mult -= v,
+                    InputEffect::Output(v) => output_mult += v,
                     InputEffect::ExtraOutput(good, amount) => {
-                        extra += *amount * market_price(market, *good);
+                        extra += amount * market_price(market, good);
                     }
                     InputEffect::BirthRate(_) | InputEffect::MortalityRate(_, _) => {}
                 }
@@ -7996,7 +8148,7 @@ fn iteration_margin(process: &Process, market: Option<&Market>, optional: Option
         let amount = if input.fixed { input.amount } else { input.amount * input_mod };
         value -= amount * market_price(market, input.good);
     }
-    if let Some(input) = optional {
+    if let Some((input, _)) = optional {
         if matches!(input.input_type, InputType::Destroyed | InputType::Consumed) {
             value -= input.amount * market_price(market, input.good);
         }
@@ -8279,6 +8431,25 @@ mod run_subsistence_should {
         near(pop.property[&TOOL].used, 3.0);
         pop.decay_goods(&factuals);
         near(quantity(&pop, TOOL), 3.0 - 3.0 * 0.03);
+    }
+
+    #[test]
+    fn plan_only_on_the_tools_on_hand() {
+        // Three tools, two of them in use from the day's job and one saved
+        // aside: only the one on hand serves a run, so the plan and the run
+        // both take option 101 once, with that tool.
+        let factuals = world();
+        let mut pop = hungry();
+        let mut row = PopPRow::new(1.0);
+        row.used = 2.0;
+        pop.property.insert(TOOL, row);
+        pop.savings.insert(TOOL, 1.0);
+        let plan = pop.plan_subsistence(&factuals, None, 1.0, InputSource::Held);
+        let runs = plan.iter().find(|run| run.process == 101).expect("option 101");
+        near(runs.iterations, 1.0);
+        pop.run_subsistence(&factuals, None);
+        near(quantity(&pop, 1), 7.5);
+        near(pop.property[&TOOL].used, 3.0);
     }
 
     #[test]
@@ -8594,6 +8765,64 @@ mod run_subsistence_should {
         near(value(&poor, &factuals, 101), value(&rich, &factuals, 101));
         factuals.config.pop.coin_hunger = 0.0;
         near(value(&poor, &factuals, 103), common);
+    }
+
+    /// Option 101 alone, with its tool slot a bucket of the tool and a
+    /// second tool at efficiency 1.5.
+    const TOOL2: usize = 10;
+
+    fn bucket_world() -> Factuals {
+        let mut factuals = world();
+        let mut tool2 = plain_good(TOOL2, false);
+        tool2.wear_rate = 0.03;
+        factuals.goods.insert(TOOL2, tool2);
+        let tools = ProcessInput::new(TOOL, 1.0, false, InputType::Capital, true)
+            .with_bucket(vec![TOOL, TOOL2])
+            .with_efficiency(vec![1.0, 1.5])
+            .with_optional(InputEffect::Output(0.5));
+        factuals.processes.insert(101, option(101, 0.25, vec![tools], 1, 5.0));
+        factuals.processes.remove(&102);
+        factuals.processes.remove(&103);
+        factuals
+    }
+
+    #[test]
+    fn value_a_subsistence_run_at_the_efficiency_of_the_member_serving_it() {
+        // The run makes 5, 7.5 with the tool and 8.75 with the better tool.
+        // The two tools wear the same, so the better one is worth a quarter
+        // of the untooled run more.
+        let factuals = bucket_world();
+        let process = &factuals.processes[&101];
+        let slot = process.get_input(TOOL).unwrap();
+        let pop = hungry();
+        let extra = HashMap::new();
+        let value = |optionals: &[(&ProcessInput, usize)]| pop.run_value(process, &factuals, None, &extra, optionals);
+        let bare = value(&[]);
+        assert!(bare > 0.0);
+        near(value(&[(slot, TOOL2)]) - value(&[(slot, TOOL)]), 0.25 * bare);
+    }
+
+    #[test]
+    fn plan_a_subsistence_run_with_the_member_the_pop_holds() {
+        // The next hour is valued with the member a run takes first, and the
+        // run itself makes what that value counts.
+        let factuals = bucket_world();
+        let process = &factuals.processes[&101];
+        let slot = process.get_input(TOOL).unwrap();
+        let extra = HashMap::new();
+        let time = process.required_time() * hungry().household_day(&factuals);
+        let by = |member: usize| hungry().run_value(process, &factuals, None, &extra, &[(slot, member)]) / time;
+        let mut steel = hungry();
+        steel.property.insert(TOOL, PopPRow::new(1.0));
+        let mut machine = hungry();
+        machine.property.insert(TOOL2, PopPRow::new(1.0));
+        near(steel.best_option_next_hour(&factuals, None), by(TOOL));
+        near(machine.best_option_next_hour(&factuals, None), by(TOOL2));
+        assert!(by(TOOL2) > by(TOOL));
+        steel.run_subsistence(&factuals, None);
+        machine.run_subsistence(&factuals, None);
+        near(quantity(&steel, 1), 7.5);
+        near(quantity(&machine, 1), 8.75);
     }
 }
 
@@ -9064,6 +9293,25 @@ mod produce_should {
 
     fn row(pop: &Pop, good: usize) -> PopPRow {
         pop.property.get(&good).copied().unwrap_or_default()
+    }
+
+    #[test]
+    fn skip_a_line_its_market_has_not_unlocked() {
+        // Process 1 is locked behind tech 7. A pop holds no tech, so it
+        // runs only once its market knows tech 7.
+        let mut pop = Pop::new(1);
+        pop.job = Job::new([line(1, Some(3.0), Vec::new()), line(0, Some(0.0), Vec::new())]);
+        pop.property.insert(1, PopPRow::new(10.0));
+        let mut factuals = world(vec![work(1, vec![input(1, 2.0, InputType::Destroyed, false)], Some((2, 5.0)))]);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[1], &[]);
+        let mut market_tech = crate::game::techtree::TechState::default();
+        pop.produce_in(&factuals, Some(&market_tech));
+        near(pop.job.lines[0].completed, 0.0);
+        near(row(&pop, 1).quantity, 10.0);
+        market_tech.unlocked.insert(7);
+        pop.produce_in(&factuals, Some(&market_tech));
+        near(pop.job.lines[0].completed, 3.0);
+        near(row(&pop, 2).quantity, 15.0);
     }
 
     #[test]
@@ -13499,6 +13747,27 @@ mod buy_should {
     }
 
     #[test]
+    fn a_bucket_slot_whose_members_are_all_locked_seeks_nothing() {
+        // Wood and cabins are both locked behind tech 7, so wood stays the
+        // current good, and the slot asks for neither.
+        let mut factuals = bucket_world(Vec::new(), 1.0);
+        for (id, made) in [(20, WOOD), (21, CABIN)] {
+            let mut make = bake(vec![]).with_output(ProcessOutput::new(made, 1.0, false));
+            make.id = id;
+            factuals.processes.insert(id, make);
+        }
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20, 21], &[WOOD, CABIN]);
+        let market = market();
+        assert!(super::is_locked_bucket_current(&factuals, &market, WOOD));
+        let (mut pops, mut offers) = bucket_pops(&[(WOOD, 5.0), (CABIN, 5.0)], 10.0);
+        let sought = shop(&mut pops, &market, &factuals, &mut offers);
+        near(qty(&pops[0], WOOD), 0.0);
+        near(qty(&pops[0], CABIN), 0.0);
+        near(sought.get(&WOOD).copied().unwrap_or(0.0), 0.0);
+        near(sought.get(&CABIN).copied().unwrap_or(0.0), 0.0);
+    }
+
+    #[test]
     fn a_bucket_slot_held_in_another_member_needs_no_purchase() {
         // A cabin held and reserved for the slot covers its need.
         let factuals = bucket_world(vec![(CABIN, 1.0)], 1.0);
@@ -15228,5 +15497,121 @@ mod durable_inputs_should {
         // A currency step does not round.
         near(buffer_target(1.0, 0.51, 0.001, true), 1.51);
         near(buffer_target(2.0, -1.0, 1.0, true), 2.0);
+    }
+}
+
+#[cfg(test)]
+mod optional_efficiency_should {
+    use super::*;
+    use crate::game::job::{Job, JobLine};
+    use crate::game::pop_property::PopPRow;
+    use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessOutput};
+
+    /// A tool of efficiency 1.
+    const STEEL: usize = 20;
+    /// A tool of efficiency 1.5.
+    const MACHINE: usize = 21;
+    /// Good the recipe spends.
+    const INPUT: usize = 10;
+    /// Good the recipe makes.
+    const OUTPUT: usize = 1;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    /// One input makes two output, so an iteration's margin is 1 at price 1.
+    fn recipe() -> Process {
+        Process::new(1, "make", 0)
+            .with_input(ProcessInput::new(INPUT, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(OUTPUT, 2.0, false))
+    }
+
+    /// An optional tool slot of steel at 1 and machine tools at 1.5, with
+    /// `effect`.
+    fn tools(kind: InputType, amount: f64, effect: InputEffect) -> ProcessInput {
+        ProcessInput::new(STEEL, amount, false, kind, true)
+            .with_bucket(vec![STEEL, MACHINE])
+            .with_efficiency(vec![1.0, 1.5])
+            .with_optional(effect)
+    }
+
+    #[test]
+    fn scale_an_output_bonus_by_the_serving_members_efficiency() {
+        // An output bonus of 0.5 on a run of 2 adds 1 at efficiency 1 and
+        // 0.75 of the run, 1.5, at efficiency 1.5.
+        let process = recipe().with_input(tools(InputType::Capital, 1.0, InputEffect::Output(0.5)));
+        let slot = process.get_input(STEEL).unwrap();
+        near(optional_gain(&process, slot, STEEL, None), 1.0);
+        near(optional_gain(&process, slot, MACHINE, None), 1.5);
+    }
+
+    #[test]
+    fn scale_throughput_input_and_extra_output_the_same_way() {
+        // Throughput 0.2 lifts output and input cost together: a run of 2
+        // for 1 gains 0.2 at efficiency 1 and 0.3 at 1.5.
+        let process = recipe().with_input(tools(InputType::Capital, 1.0, InputEffect::Throughput(0.2)));
+        let slot = process.get_input(STEEL).unwrap();
+        near(optional_gain(&process, slot, STEEL, None), 0.2);
+        near(optional_gain(&process, slot, MACHINE, None), 0.3);
+        // An input cut of 0.2 saves 0.2 of the 1 spent, and 0.3 at 1.5.
+        let process = recipe().with_input(tools(InputType::Capital, 1.0, InputEffect::Input(0.2)));
+        let slot = process.get_input(STEEL).unwrap();
+        near(optional_gain(&process, slot, STEEL, None), 0.2);
+        near(optional_gain(&process, slot, MACHINE, None), 0.3);
+        // Extra output of 2 at price 1 is worth 2, and 3 at 1.5.
+        let process = recipe().with_input(tools(InputType::Capital, 1.0, InputEffect::ExtraOutput(OUTPUT, 2.0)));
+        let slot = process.get_input(STEEL).unwrap();
+        near(optional_gain(&process, slot, STEEL, None), 2.0);
+        near(optional_gain(&process, slot, MACHINE, None), 3.0);
+    }
+
+    #[test]
+    fn leave_one_good_slots_and_slots_with_no_effect_unscaled() {
+        // A one-good slot has no efficiency to scale by.
+        let single = recipe().with_input(
+            ProcessInput::new(STEEL, 1.0, false, InputType::Capital, true).with_optional(InputEffect::Output(0.5)),
+        );
+        near(optional_gain(&single, single.get_input(STEEL).unwrap(), STEEL, None), 1.0);
+        // A bucket with no effect gives no gain at either member, only its cost.
+        let idle = recipe().with_input(
+            ProcessInput::new(STEEL, 0.4, false, InputType::Destroyed, true)
+                .with_bucket(vec![STEEL, MACHINE])
+                .with_efficiency(vec![1.0, 1.5]),
+        );
+        let slot = idle.get_input(STEEL).unwrap();
+        near(optional_gain(&idle, slot, STEEL, None), -0.4);
+        near(optional_gain(&idle, slot, MACHINE, None), -0.4);
+    }
+
+    #[test]
+    fn keep_an_optional_when_the_serving_member_earns_its_cost() {
+        // The tool is spent: 1.2 a use. Steel adds 1, so it does not keep
+        // its value. Machine tools add 1.5, so they do. With no member
+        // named the slot is judged by its current good, steel.
+        let process = recipe().with_input(tools(InputType::Destroyed, 1.2, InputEffect::Output(0.5)));
+        let slot = process.get_input(STEEL).unwrap();
+        assert!(!optional_keeps_value_by(&process, slot, STEEL, None));
+        assert!(optional_keeps_value_by(&process, slot, MACHINE, None));
+        assert!(!optional_keeps_value(&process, slot, None));
+    }
+
+    #[test]
+    fn reserve_the_optional_by_the_member_the_pop_holds() {
+        // Same recipe. A pop holding only machine tools reserves them for
+        // two iterations, and one holding only steel reserves none.
+        let process = recipe().with_input(tools(InputType::Destroyed, 1.2, InputEffect::Output(0.5)));
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(1, process);
+        let reserved = |held: usize| {
+            let mut pop = Pop::new(1);
+            pop.job = Job::new([JobLine::new(1, Some(2.0), vec![STEEL, MACHINE]), JobLine::new(0, Some(0.0), Vec::new())]);
+            pop.property.insert(INPUT, PopPRow::new(10.0));
+            pop.property.insert(held, PopPRow::new(10.0));
+            pop.split_goods_sale_reserve(&factuals);
+            pop.property[&held].reserved
+        };
+        near(reserved(MACHINE), 2.4);
+        near(reserved(STEEL), 0.0);
     }
 }

@@ -48,6 +48,11 @@ pub struct Process {
     /// a subsistence process.
     pub complexity: f64,
     pub process_tags: Vec<ProcessTag>,
+    /// String tags that sort the process into industries, such as
+    /// "smithing" or "tools". A completed run gives experience toward the
+    /// techs that share one, see [`crate::game::techtree::TechTree::learn`].
+    /// [`ProcessTag`] stays the fixed kind of process.
+    pub categories: Vec<String>,
 }
 
 impl Process {
@@ -65,6 +70,7 @@ impl Process {
             tech_source,
             complexity: 1.0,
             process_tags: Vec::new(),
+            categories: Vec::new(),
         }
     }
 
@@ -327,10 +333,12 @@ impl Process {
             // add up our input reduction factors.
             let mut input_mult: f64 = 1.0;
             for factor in self.factors() {
+                // A bucket factor may reduce input by its strongest member.
+                let most = factor.members().iter().map(|&good| factor.member_efficiency(good)).fold(1.0, f64::max);
                 if let Some(effects) = factor.optional_effects() {
                     for effect in effects {
                         match effect {
-                            InputEffect::Input(v) => input_mult -= v,
+                            InputEffect::Input(v) => input_mult -= v * most,
                             _ => {}
                         }
                     }
@@ -495,6 +503,9 @@ impl Process {
     ///
     /// Takes the inputs and returns the bonuses the facotrs give.
     ///
+    /// A bucket factor's effects are scaled by the efficiency of its lead
+    /// member, see [`ProcessInput::lead_member`].
+    ///
     /// Result is Some(Input, Throughput, Output).
     ///
     /// If None is returned, then it is missing a required factor.
@@ -512,7 +523,8 @@ impl Process {
             if factor.members().iter().any(|good| inputs.contains_key(good)) {
                 // if contained, check if it's optional, add optinoal effect if it's there.
                 if let Some(effects) = factor.optional_effects() {
-                    for effect in effects {
+                    let scale = factor.lead_member(inputs).map_or(1.0, |good| factor.member_efficiency(good));
+                    for effect in effects.iter().map(|effect| effect.scaled(scale)) {
                         match effect {
                             InputEffect::Throughput(v) => throughput_mult += v,
                             InputEffect::Input(v) => input_mult -= v,
@@ -542,6 +554,16 @@ impl Process {
     /// the inputs (minus prior legs), a target it will stop at, and the bonuses
     /// gained from factuals (we don't recalculate them for each step)
     ///
+    /// Each bucket slot draws its units in draw order. A member's
+    /// [`ProcessInput::member_efficiency`] scales only the slot's own
+    /// effects, see [`InputEffect::scaled`]: a 0.2 throughput bonus served
+    /// at efficiency 1.5 is 0.3. A slot with no effects ignores efficiency.
+    /// An optional bucket slot with effects draws only from its lead member,
+    /// see [`ProcessInput::lead_member`], and caps the leg at that member's
+    /// units, so its throughput and input bonuses are known before the
+    /// iteration count is set. [`Self::do_process`] runs the next member in
+    /// the next leg.
+    ///
     /// This is public for testing purposes, but should not actually be called.
     pub fn do_process_leg(
         &self,
@@ -560,24 +582,36 @@ impl Process {
         // the way.
         let mut optional_iters = HashMap::new();
         let mut shortest = target.unwrap_or(f64::INFINITY);
-        let mut other_bonuses = vec![];
-        for optional in self.optional_inputs() {
-            let available = optional.slot_units(inputs);
+        // The one member each optional bucket slot with effects draws this
+        // leg, by the slot's place in the recipe.
+        let mut leads: HashMap<usize, usize> = HashMap::new();
+        for (at, optional) in self.inputs.iter().enumerate() {
+            if !optional.is_optional() || matches!(optional.input_type, InputType::Factor) {
+                continue;
+            }
+            // An optional bucket with effects runs one member a leg, at
+            // that member's efficiency.
+            let lead = if optional.is_bucket() && optional.has_effects() { optional.lead_member(inputs) } else { None };
+            let (available, scale) = match lead {
+                Some(good) => (inputs.get(&good).copied().unwrap_or(0.0), optional.member_efficiency(good)),
+                None => (optional.slot_units(inputs), 1.0),
+            };
             if available > 0.0 {
                 // Skip if none available, otherwise, add and check.
+                if let Some(good) = lead {
+                    leads.insert(at, good);
+                }
                 let iters = available / optional.amount;
                 optional_iters.insert(optional.good, iters);
                 shortest = shortest.min(iters);
-                let effects = optional.optional_and_effects.unwrap();
-                for effect in effects {
-                    match effect {
+                for effect in optional.optional_effects().into_iter().flatten() {
+                    match effect.scaled(scale) {
                         // Add bonuses for our future calculation needs.
                         InputEffect::Throughput(v) => throughput_bonus += v,
                         InputEffect::Input(v) => input_bonus -= v,
                         InputEffect::Output(v) => output_bonus += v,
-                        InputEffect::ExtraOutput(..)
-                        | InputEffect::BirthRate(_)
-                        | InputEffect::MortalityRate(_, _) => other_bonuses.push(effect),
+                        // Applied as the slot's units are drawn, below.
+                        InputEffect::ExtraOutput(..) | InputEffect::BirthRate(_) | InputEffect::MortalityRate(_, _) => {}
                     }
                 }
             } // if not available, skip, optional goods don't matter.
@@ -621,7 +655,7 @@ impl Process {
         };
 
         // record all input effects.
-        for input in self.inputs.iter() {
+        for (at, input) in self.inputs.iter().enumerate() {
             // get how much we are moving.
             let change = if input.is_optional() || input.fixed {
                 input.amount * shortest
@@ -635,8 +669,15 @@ impl Process {
             }
             // A bucket slot takes its members in draw order, see
             // [`ProcessInput::draw_order`]. A one-good slot takes its good.
+            // An optional bucket with effects takes only its lead member.
+            let order: Vec<usize> = match leads.get(&at) {
+                Some(&lead) => vec![lead],
+                None => input.draw_order().collect(),
+            };
             let mut left = change;
-            for good in input.draw_order() {
+            // Units drawn, and those units times their member's efficiency.
+            let (mut drawn, mut weighted) = (0.0, 0.0);
+            for good in order {
                 if left <= 0.0 {
                     break;
                 }
@@ -645,6 +686,8 @@ impl Process {
                     continue;
                 }
                 left -= take;
+                drawn += take;
+                weighted += take * input.member_efficiency(good);
                 // then record the change to where it belongs
                 match input.input_type {
                     InputType::Factor => {} // skip factors
@@ -676,10 +719,13 @@ impl Process {
                     }
                 }
             }
+            // The slot's effects scale by the mean efficiency of the units
+            // it drew.
+            let scale = if input.is_bucket() && drawn > 0.0 { weighted / drawn } else { 1.0 };
             // lastly, add any extra effects from the input to the process result.
             if let Some(effects) = input.optional_effects() {
-                for effect in effects {
-                    match effect {
+                for effect in effects.iter().map(|effect| effect.scaled(scale)) {
+                    match &effect {
                         InputEffect::ExtraOutput(good_id, amt) => {
                             *result.changes.entry(*good_id).or_insert(0.0) += amt * shortest;
                         }
@@ -927,6 +973,12 @@ pub struct ProcessInput {
     /// [`crate::game::factuals::Factuals::pick_bucket_goods`] sets it, and
     /// buyers turn it into whole units with [`split_units`].
     pub split: Vec<(usize, f64)>,
+    /// Efficiency of each [`Self::bucket`] member, in bucket order. It
+    /// scales the slot's own effects for the runs a member serves, so a 0.2
+    /// throughput bonus at efficiency 1.5 is 0.3, see
+    /// [`Process::do_process_leg`]. A slot with no effects ignores it.
+    /// Empty is 1 for every member, see [`Self::member_efficiency`].
+    pub efficiency: Vec<f64>,
     /// The Amount needed per iteration.
     pub amount: f64,
     /// Whether the input is effected by Throughput or input bonuses.
@@ -962,6 +1014,7 @@ impl ProcessInput {
             input_type,
             bucket: Vec::new(),
             split: Vec::new(),
+            efficiency: Vec::new(),
             optional_and_effects: if optional { Some(Vec::new()) } else { None },
         }
     }
@@ -985,6 +1038,65 @@ impl ProcessInput {
         self.good = members[0];
         self.bucket = if members.len() > 1 { members } else { Vec::new() };
         self
+    }
+
+    /// # With Efficiency
+    ///
+    /// Sets the efficiency of each bucket member, in bucket order,
+    /// see [`Self::efficiency`]. Returns the slot.
+    ///
+    /// ## Asserts
+    ///
+    /// The slot is a bucket, `efficiency` has one entry per member, and
+    /// each is finite and above 0.
+    pub fn with_efficiency(mut self, efficiency: Vec<f64>) -> Self {
+        debug_assert!(self.is_bucket() && efficiency.len() == self.bucket.len(), "one efficiency per bucket member");
+        debug_assert!(efficiency.iter().all(|value| value.is_finite() && *value > 0.0));
+        self.efficiency = efficiency;
+        self
+    }
+
+    /// # Member Efficiency
+    ///
+    /// The efficiency of member `good`, see [`Self::efficiency`]: 1
+    /// when the slot lists none or `good` is not a member. Returns it.
+    pub fn member_efficiency(&self, good: usize) -> f64 {
+        self.bucket
+            .iter()
+            .position(|&member| member == good)
+            .and_then(|at| self.efficiency.get(at).copied())
+            .unwrap_or(1.0)
+    }
+
+    /// # Effect Scale
+    ///
+    /// How much member `good` multiplies this slot's benefit: its
+    /// [`Self::member_efficiency`] when the slot has effects, see
+    /// [`Self::has_effects`], and 1 when it has none, since efficiency
+    /// only scales effects. Returns it.
+    pub fn effect_scale(&self, good: usize) -> f64 {
+        if self.has_effects() { self.member_efficiency(good) } else { 1.0 }
+    }
+
+    /// # Lead Member
+    ///
+    /// The member a run takes from `held` first: the first member in
+    /// [`Self::draw_order`] with units above 0, or else the first one
+    /// `held` lists at all. None when `held` lists no member. Returns it.
+    pub fn lead_member(&self, held: &HashMap<usize, f64>) -> Option<usize> {
+        self.draw_order()
+            .find(|good| held.get(good).is_some_and(|&units| units > 0.0))
+            .or_else(|| self.draw_order().find(|good| held.contains_key(good)))
+    }
+
+    /// # Lead By
+    ///
+    /// The member a run takes first when `held` gives each member's units:
+    /// the first member in [`Self::draw_order`] with units above 0, as
+    /// [`Self::lead_member`] picks it. With none held, [`Self::good`], the
+    /// first in draw order. Returns that member.
+    pub fn lead_by(&self, held: impl Fn(usize) -> f64) -> usize {
+        self.draw_order().find(|&good| held(good) > 0.0).unwrap_or(self.good)
     }
 
     /// # Is Bucket
@@ -1110,6 +1222,13 @@ impl ProcessInput {
     pub fn optional_effects(&self) -> Option<&Vec<InputEffect>> {
         self.optional_and_effects.as_ref()
     }
+
+    /// # Has Effects
+    ///
+    /// Whether this slot lists at least one [`InputEffect`]. Returns it.
+    pub fn has_effects(&self) -> bool {
+        self.optional_and_effects.as_ref().is_some_and(|effects| !effects.is_empty())
+    }
 }
 
 /// # Input Type
@@ -1153,6 +1272,25 @@ pub enum InputEffect {
     BirthRate(f64),
     /// Additional mortality rate for workers, targeted by household subgroup.
     MortalityRate(HouseholdTarget, f64),
+}
+
+impl InputEffect {
+    /// # Scaled
+    ///
+    /// This effect with its value times `by`, a bucket member's
+    /// efficiency, see [`ProcessInput::efficiency`]. A 0.2 throughput
+    /// bonus scaled by 1.5 is 0.3, and an extra output's amount is scaled
+    /// the same way. 1 leaves it as it is. Returns the scaled effect.
+    pub fn scaled(&self, by: f64) -> InputEffect {
+        match *self {
+            InputEffect::Throughput(v) => InputEffect::Throughput(v * by),
+            InputEffect::Input(v) => InputEffect::Input(v * by),
+            InputEffect::Output(v) => InputEffect::Output(v * by),
+            InputEffect::ExtraOutput(good, amount) => InputEffect::ExtraOutput(good, amount * by),
+            InputEffect::BirthRate(v) => InputEffect::BirthRate(v * by),
+            InputEffect::MortalityRate(target, v) => InputEffect::MortalityRate(target, v * by),
+        }
+    }
 }
 
 /// # Process Output
@@ -1276,6 +1414,9 @@ struct ProcessFile {
     /// [`ProcessTag`] names. An omitted list is empty.
     #[serde(default)]
     tags: Vec<ProcessTag>,
+    /// Industry tags, see [`Process::categories`]. An omitted list is empty.
+    #[serde(default)]
+    categories: Vec<String>,
 }
 
 /// # Default Process Complexity
@@ -1293,6 +1434,10 @@ struct ProcessInputFile {
     good: Option<usize>,
     #[serde(default)]
     bucket: Vec<usize>,
+    /// Output efficiency of each bucket member, see
+    /// [`ProcessInput::efficiency`]. An omitted list is 1 for every member.
+    #[serde(default)]
+    efficiency: Vec<f64>,
     amount: f64,
     #[serde(default)]
     fixed: bool,
@@ -1368,7 +1513,9 @@ impl Process {
     /// Complexity and amounts must be finite and greater than 0.
     /// `tags` are [`ProcessTag`] names. An omitted list is empty. A
     /// process tagged `subsistence` needs a required time input and may not
-    /// also be tagged `labor` or `industrial`.
+    /// also be tagged `labor` or `industrial`. `categories` are industry
+    /// tags, see [`Process::categories`]. An omitted list is empty, and a
+    /// blank or repeated tag is an error.
     ///
     /// Returns the processes keyed by id, or the first error.
     pub fn load_from_toml(
@@ -1412,9 +1559,28 @@ impl ProcessFile {
             process = process.with_effect(effect.into());
         }
         process.process_tags = self.tags;
+        process.categories = check_categories(id, self.categories)?;
         check_subsistence(&process)?;
         Ok(process)
     }
+}
+
+/// # Check Categories
+///
+/// `categories` are the industry tags of process `process`, see
+/// [`Process::categories`]. Each is trimmed. A blank tag or a repeat is an
+/// invalid process. Returns the trimmed tags.
+fn check_categories(process: usize, categories: Vec<String>) -> Result<Vec<String>, ProcessLoadError> {
+    let mut seen = HashSet::new();
+    let mut tags = Vec::with_capacity(categories.len());
+    for tag in categories {
+        let tag = tag.trim().to_string();
+        if tag.is_empty() || !seen.insert(tag.clone()) {
+            return Err(ProcessLoadError::Invalid(format!("process {process} has a blank or repeated category")));
+        }
+        tags.push(tag);
+    }
+    Ok(tags)
 }
 
 /// # Check Subsistence
@@ -1485,6 +1651,15 @@ impl ProcessInputFile {
             optional,
         )
         .with_bucket(members);
+        if !self.efficiency.is_empty() {
+            let fits = input.is_bucket() && self.efficiency.len() == input.bucket.len();
+            if !fits || self.efficiency.iter().any(|value| !(value.is_finite() && *value > 0.0)) {
+                return Err(ProcessLoadError::Invalid(format!(
+                    "process {process} input efficiency needs one finite value above 0 per bucket member"
+                )));
+            }
+            input = input.with_efficiency(self.efficiency);
+        }
         for effect in self.optional_effects {
             input = input.with_optional(effect.into());
         }
@@ -2995,6 +3170,18 @@ mod bucket_should {
         ProcessInput::new(WOOD, 1.0, false, InputType::Capital, optional).with_bucket(vec![WOOD, IRON, BRONZE])
     }
 
+    #[test]
+    fn lead_by_the_first_member_in_draw_order_with_units() {
+        let slot = tools(true);
+        // Nothing held leaves the current good, the first in draw order.
+        assert_eq!(slot.lead_by(|_| 0.0), WOOD);
+        // Iron and bronze held: iron comes first after wood.
+        assert_eq!(slot.lead_by(|good| if good == WOOD { 0.0 } else { 1.0 }), IRON);
+        assert_eq!(slot.lead_by(|good| if good == BRONZE { 1.0 } else { 0.0 }), BRONZE);
+        // The current good leads whenever it is held.
+        assert_eq!(slot.lead_by(|_| 1.0), WOOD);
+    }
+
     /// One time and a required tool make one good.
     fn tooled() -> Process {
         Process::new(1, "tooled", 0)
@@ -3091,6 +3278,200 @@ mod bucket_should {
             market.goods.insert(good, row);
         }
         market
+    }
+
+    #[test]
+    fn leave_output_alone_for_a_required_bucket_with_efficiency_and_no_effect() {
+        // Bronze has efficiency 2, but the required slot has no effect for
+        // it to scale, so every run puts out 1.
+        let factuals = world();
+        let mut process = tooled();
+        process.inputs[1] = tools(false).with_efficiency(vec![1.0, 1.0, 2.0]);
+        let inputs = HashMap::from([(TIME, 10.0), (WOOD, 2.0), (BRONZE, 2.0)]);
+        let result = process.do_process(&inputs, Some(4.0), &factuals);
+        near(result.iterations, 4.0);
+        near(result.changes[&MADE], 4.0);
+        let result = process.do_process(&HashMap::from([(TIME, 10.0), (BRONZE, 3.0)]), None, &factuals);
+        near(result.iterations, 3.0);
+        near(result.changes[&MADE], 3.0);
+        // With no efficiency given every member is 1.
+        assert_eq!(tooled().inputs[1].member_efficiency(BRONZE), 1.0);
+    }
+
+    #[test]
+    fn scale_an_optional_tool_s_bonus_by_its_efficiency() {
+        // The optional tool adds half again. Bronze at 1.5 adds 0.75, so a
+        // run on it puts out 1.75.
+        let factuals = world();
+        let process = Process::new(1, "helped", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(tools(true).with_efficiency(vec![1.0, 1.0, 1.5]).with_optional(super::InputEffect::Output(0.5)))
+            .with_output(ProcessOutput::new(MADE, 1.0, false));
+        let result = process.do_process(&HashMap::from([(TIME, 1.0), (BRONZE, 1.0)]), None, &factuals);
+        near(result.changes[&MADE], 1.75);
+        let result = process.do_process(&HashMap::from([(TIME, 1.0), (WOOD, 1.0)]), None, &factuals);
+        near(result.changes[&MADE], 1.5);
+        // A wood and a bronze tool serve one run each, in draw order.
+        let result = process.do_process(&HashMap::from([(TIME, 2.0), (WOOD, 1.0), (BRONZE, 1.0)]), None, &factuals);
+        near(result.iterations, 2.0);
+        near(result.changes[&MADE], 3.25);
+        near(result.used_inputs[&WOOD], 1.0);
+        near(result.used_inputs[&BRONZE], 1.0);
+    }
+
+    #[test]
+    fn scale_a_throughput_bonus_by_the_member_s_efficiency() {
+        // A 0.2 throughput bonus on bronze at 1.5 is 0.3: a run takes 1.3
+        // time and puts out 1.3.
+        near(match super::InputEffect::Throughput(0.2).scaled(1.5) {
+            super::InputEffect::Throughput(v) => v,
+            _ => f64::NAN,
+        }, 0.3);
+        let factuals = world();
+        let process = Process::new(1, "faster", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(tools(true).with_efficiency(vec![1.0, 1.0, 1.5]).with_optional(super::InputEffect::Throughput(0.2)))
+            .with_output(ProcessOutput::new(MADE, 1.0, false));
+        let result = process.do_process(&HashMap::from([(TIME, 1.3), (BRONZE, 1.0)]), None, &factuals);
+        near(result.iterations, 1.0);
+        near(result.changes[&MADE], 1.3);
+        near(result.changes[&TIME], -1.3);
+        // Wood at 1 keeps the bonus at 0.2.
+        let result = process.do_process(&HashMap::from([(TIME, 1.2), (WOOD, 1.0)]), None, &factuals);
+        near(result.iterations, 1.0);
+        near(result.changes[&MADE], 1.2);
+    }
+
+    #[test]
+    fn pick_the_member_with_the_lowest_cost_per_unit_of_benefit() {
+        // Per run: wood 0.10, iron 0.04, bronze 0.06. On a slot whose
+        // effect bronze doubles, bronze costs 0.03 per unit of benefit and
+        // beats iron.
+        let mut factuals = world();
+        let mut process = tooled();
+        process.inputs[1] = tools(true).with_efficiency(vec![1.0, 1.0, 2.0]).with_optional(super::InputEffect::Output(0.5));
+        factuals.processes.insert(1, process);
+        let mut market = tool_market();
+        factuals.pick_bucket_goods(&market, 1);
+        assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+        // At 1.8 bronze costs 0.045 per unit of benefit, and iron wins.
+        market.set_amv(BRONZE, 1.8);
+        factuals.pick_bucket_goods(&market, 2);
+        assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
+        // A required slot has no effect for efficiency to scale, so it
+        // ranks by cost alone and iron wins at bronze's 1.2.
+        let mut factuals = world();
+        let mut process = tooled();
+        process.inputs[1] = tools(false).with_efficiency(vec![1.0, 1.0, 2.0]);
+        factuals.processes.insert(1, process);
+        factuals.pick_bucket_goods(&tool_market(), 1);
+        assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
+    }
+
+    #[test]
+    fn load_member_efficiency_and_reject_a_list_that_does_not_fit() {
+        let goods = world().goods;
+        let load = |slot: &str| {
+            Process::load_from_toml(
+                &format!("[[processes]]\nid = 1\nname = \"tooled\"\ninputs = [{{ good = 0, amount = 1.0 }}, {slot}]\noutputs = [{{ good = 4, amount = 1.0 }}]\n"),
+                &goods,
+            )
+        };
+        let loaded = load("{ bucket = [1, 2, 3], efficiency = [1.0, 1.25, 1.5], amount = 1.0, type = \"capital\" }").expect("efficiency");
+        let slot = &loaded[&1].inputs[1];
+        assert_eq!(slot.efficiency, vec![1.0, 1.25, 1.5]);
+        assert_eq!(slot.member_efficiency(IRON), 1.25);
+        assert_eq!(slot.member_efficiency(MADE), 1.0);
+        let plain = load("{ bucket = [1, 2, 3], amount = 1.0, type = \"capital\" }").expect("plain");
+        assert!(plain[&1].inputs[1].efficiency.is_empty());
+        for slot in [
+            "{ bucket = [1, 2, 3], efficiency = [1.0, 2.0], amount = 1.0, type = \"capital\" }",
+            "{ bucket = [1, 2, 3], efficiency = [1.0, 0.0, 1.0], amount = 1.0, type = \"capital\" }",
+            "{ good = 1, efficiency = [2.0], amount = 1.0, type = \"capital\" }",
+        ] {
+            assert!(matches!(load(slot), Err(ProcessLoadError::Invalid(_))), "{slot}");
+        }
+    }
+
+    #[test]
+    fn never_pick_or_seek_a_member_the_market_has_not_unlocked() {
+        // Iron wears least a run, but it is locked behind tech 7, so the
+        // slot takes bronze and asks nothing of iron.
+        let mut factuals = world();
+        factuals.processes.insert(1, tooled());
+        let smelt = Process::new(20, "smelt", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(IRON, 1.0, false));
+        factuals.processes.insert(20, smelt);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20], &[IRON]);
+        let mut market = tool_market();
+        market.goods.get_mut(&WOOD).unwrap().sought = 4.0;
+        factuals.pick_bucket_goods(&market, 1);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, BRONZE);
+        assert!(slot.split.iter().all(|&(good, _)| good != IRON), "{:?}", slot.split);
+        // Once the market knows tech 7, iron wins.
+        market.tech.unlocked.insert(7);
+        factuals.pick_bucket_goods(&market, 2);
+        assert_eq!(factuals.processes[&1].inputs[1].good, IRON);
+    }
+
+    /// A tool slot of iron and bronze tools only, as the machine shop's
+    /// slot takes only steel and machine tools.
+    fn iron_or_bronze() -> Process {
+        Process::new(1, "machine shop", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_input(ProcessInput::new(IRON, 1.0, false, InputType::Capital, false).with_bucket(vec![IRON, BRONZE]))
+            .with_output(ProcessOutput::new(MADE, 1.0, false))
+    }
+
+    #[test]
+    fn move_a_locked_current_good_to_an_open_member() {
+        // Iron, the current good, is locked behind tech 7 and bronze is
+        // open. No one offers bronze, so it does not qualify, but the slot
+        // still moves to it rather than keep locked iron.
+        let mut factuals = world();
+        factuals.processes.insert(1, iron_or_bronze());
+        let smelt = Process::new(20, "smelt", 0)
+            .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(IRON, 1.0, false));
+        factuals.processes.insert(20, smelt);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20], &[IRON]);
+        let mut market = tool_market();
+        market.goods.get_mut(&BRONZE).unwrap().offered = 0.0;
+        factuals.pick_bucket_goods(&market, 1);
+        assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+        // With bronze offered, it qualifies and takes the slot as well.
+        market.goods.get_mut(&BRONZE).unwrap().offered = 5.0;
+        factuals.processes.get_mut(&1).unwrap().inputs[1].good = IRON;
+        factuals.pick_bucket_goods(&market, 2);
+        assert_eq!(factuals.processes[&1].inputs[1].good, BRONZE);
+    }
+
+    #[test]
+    fn keep_a_locked_current_good_only_when_every_member_is_locked() {
+        // Iron and bronze are both locked, so the current good stays iron,
+        // and no locked member is split any demand.
+        let mut factuals = world();
+        factuals.processes.insert(1, iron_or_bronze());
+        for (id, made) in [(20, IRON), (21, BRONZE)] {
+            let make = Process::new(id, "make", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(made, 1.0, false));
+            factuals.processes.insert(id, make);
+        }
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[20, 21], &[IRON, BRONZE]);
+        let mut market = tool_market();
+        market.goods.get_mut(&IRON).unwrap().sought = 4.0;
+        factuals.pick_bucket_goods(&market, 1);
+        let slot = &factuals.processes[&1].inputs[1];
+        assert_eq!(slot.good, IRON);
+        assert!(slot.split.is_empty(), "{:?}", slot.split);
+        assert!(crate::game::pop::is_locked_bucket_current(&factuals, &market, IRON));
+        // Once the market knows tech 7, the slot seeks its members again.
+        market.tech.unlocked.insert(7);
+        factuals.pick_bucket_goods(&market, 2);
+        assert!(!crate::game::pop::is_locked_bucket_current(&factuals, &market, factuals.processes[&1].inputs[1].good));
     }
 
     #[test]

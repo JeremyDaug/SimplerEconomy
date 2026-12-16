@@ -14,9 +14,9 @@ Do not invent a milestone. The milestones are the ones in the design doc's Build
 
 Rust 2024 library, crate `simpler_economy`. No library binary. No Bevy in simulation code. Use `std` collections. V1 has one market and no map. Bring Bevy back with a client.
 
-World data is `data/world/goods.toml`, `processes.toml`, and `config.toml`. Goods and processes are the live systems. Their loaders are `Good::load_from_toml` and `Process::load_from_toml`. `Factuals` loads a world folder from those, then config. The load note is `docs/handoff/loaders.md`.
+World data is `data/world/goods.toml`, `processes.toml`, `techs.toml`, and `config.toml`. Goods and processes are the live systems. Their loaders are `Good::load_from_toml` and `Process::load_from_toml`. `Factuals` loads a world folder from those, then config. The load note is `docs/handoff/loaders.md`.
 
-`Household` stays whole. Other game types keep their fields and stay method stubs. Do not fill a stub unless asked. `TechTree` stays empty until its build step.
+`Household` stays whole. Other game types keep their fields and stay method stubs. Do not fill a stub unless asked. `TechTree` holds the techs from `data/world/techs.toml`. The tech note is `docs/handoff/tech.md`.
 
 The pop tester is `examples/pop_tester`. It runs one pop through the turn.
 

@@ -291,7 +291,9 @@ fn load_goods(path: &Path, factuals: &mut Factuals) -> Result<(), ScenarioError>
 /// Inserts the processes in `path` into `factuals`.
 ///
 /// Good ids are checked against the goods already stored. A repeated id or
-/// name is an error. Returns once those processes are stored.
+/// name is an error. The tech tree then links again, see
+/// [`Factuals::link_techs`], so a process may name a tech. Returns once
+/// those processes are stored.
 fn load_processes(path: &Path, factuals: &mut Factuals) -> Result<(), ScenarioError> {
     let loaded = Process::load_from_path(path, &factuals.goods).map_err(|err| {
         ScenarioError::new(format!("{}: {err}", path.display()))
@@ -311,6 +313,8 @@ fn load_processes(path: &Path, factuals: &mut Factuals) -> Result<(), ScenarioEr
         }
         factuals.processes.insert(id, process);
     }
+    // A process may name a tech, so the tree links again.
+    factuals.link_techs().map_err(|err| ScenarioError::new(format!("{}: {err}", path.display())))?;
     Ok(())
 }
 

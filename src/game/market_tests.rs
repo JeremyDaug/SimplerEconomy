@@ -3066,8 +3066,36 @@ mod producer_quotes_should {
         factuals.processes.insert(1, process);
         market.set_amv(PEEL, 1.0);
         let book = DealBook::default();
-        near(crate::game::pop::optional_gain(&factuals.processes[&1], factuals.processes[&1].get_input(PEEL).unwrap(), Some(&market)), 2.0);
+        near(crate::game::pop::optional_gain(&factuals.processes[&1], factuals.processes[&1].get_input(PEEL).unwrap(), PEEL, Some(&market)), 2.0);
         near(input_ceiling(&baker(), PEEL, &book, &market, &factuals).unwrap(), 2.0 / 0.01);
+    }
+
+    #[test]
+    fn hold_an_optional_tool_bid_under_the_value_its_own_efficiency_adds() {
+        // Peels of efficiency 1 and 1.5 add 2 and 3 loaves a run, so the
+        // better peel's ceiling is 1.5 times the first's.
+        use crate::game::process::InputEffect;
+        const PEEL: usize = 77;
+        const BIG_PEEL: usize = 78;
+        let (mut factuals, mut market) = bakery(0.0);
+        factuals.goods.insert(PEEL, good(PEEL, 0.0));
+        factuals.goods.insert(BIG_PEEL, good(BIG_PEEL, 0.0));
+        let process = factuals.processes.remove(&1).unwrap().with_input(
+            ProcessInput::new(PEEL, 1.0, true, InputType::Capital, true)
+                .with_bucket(vec![PEEL, BIG_PEEL])
+                .with_efficiency(vec![1.0, 1.5])
+                .with_optional(InputEffect::ExtraOutput(BREAD, 2.0)),
+        );
+        factuals.processes.insert(1, process);
+        market.set_amv(PEEL, 1.0);
+        market.set_amv(BIG_PEEL, 1.0);
+        let book = DealBook::default();
+        let process = &factuals.processes[&1];
+        let slot = process.get_input(PEEL).unwrap();
+        near(crate::game::pop::optional_gain(process, slot, PEEL, Some(&market)), 2.0);
+        near(crate::game::pop::optional_gain(process, slot, BIG_PEEL, Some(&market)), 3.0);
+        near(input_ceiling(&baker(), PEEL, &book, &market, &factuals).unwrap(), 2.0 / 0.01);
+        near(input_ceiling(&baker(), BIG_PEEL, &book, &market, &factuals).unwrap(), 3.0 / 0.01);
     }
 
     /// Settles one buyer day for the bakery firm with a bid of `bid` on wheat.

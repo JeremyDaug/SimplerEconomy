@@ -2,7 +2,7 @@
 # Human-editable. Starting prices, pops, and firms are initialization data, not here.
 #
 # Tags (optional): "restricted", "immobile", "exposure", "untradeable", "skill",
-# "industrial", "money", "auctioned", or { transport = 1.0 }.
+# "industrial", "research", "money", "auctioned", or { transport = 1.0 }.
 # Restricted stays in its market. A trade on that tile can still move it.
 # Immobile keeps bulk and leaves that bulk out of a transaction's haul.
 # Auctioned clears only on the end-of-day highest-bid walk, not the open market.
@@ -119,7 +119,7 @@ name = "iron_tools"
 mass = 2.0
 volume = 0.002
 # Idle loses 2% a day. A day of use wears 4% instead, about 25 days of
-# daily use, the longest lasting tool.
+# daily use, the longest lasting tool open from the start.
 decay_rate = 0.02
 wear_rate = 0.04
 
@@ -422,3 +422,60 @@ mass = 0.0
 volume = 0.0
 decay_rate = 0.0
 tags = ["share", "auctioned"]
+
+# Steel and its goods, ids 101 to 105. Each is locked behind a tech in
+# data/world/techs.toml, so no one makes or seeks it until a holder
+# unlocks that tech. Desires ask for them only through tech desire
+# changes in data/world/techs.toml: steel joins the trinkets, steel tools
+# join the household tools desire, and cutlery and steel cookware get
+# desires of their own.
+[[goods]]
+id = 101
+name = "steel"
+mass = 1.0
+volume = 0.00013
+decay_rate = 0.003
+
+# Idle loses 1.5% a day. A day of use wears 3%, about 33 days of daily use.
+[[goods]]
+id = 102
+name = "steel_tools"
+mass = 2.0
+volume = 0.002
+decay_rate = 0.015
+wear_rate = 0.03
+
+# Heavy shop tools. Idle loses 1% a day, and a day of use wears 2%, about
+# 50 days of daily use, the longest lasting tool.
+[[goods]]
+id = 103
+name = "machine_tools"
+mass = 6.0
+volume = 0.006
+decay_rate = 0.01
+wear_rate = 0.02
+
+[[goods]]
+id = 104
+name = "cutlery"
+mass = 0.3
+volume = 0.0004
+decay_rate = 0.01
+
+[[goods]]
+id = 105
+name = "steel_cookware"
+mass = 2.0
+volume = 0.006
+decay_rate = 0.01
+
+# Research. Pops make it by labor (process 107) and firms buy it to turn
+# into tech experience, see docs/handoff/tech.md. Like labor it is gone by
+# night if nobody buys it.
+[[goods]]
+id = 107
+name = "research"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["research"]

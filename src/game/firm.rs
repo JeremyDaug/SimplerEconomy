@@ -7,7 +7,7 @@ use crate::game::factuals::Factuals;
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
 use crate::game::pop::{
-    affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value, purchase_cost,
+    affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value_by, purchase_cost,
     Pop, SellOffer, ShopBook,
 };
 use crate::game::process::{fit_removal, InputEffect, InputType, Process, ProcessResult};
@@ -51,6 +51,9 @@ pub struct FirmBudget {
     ///
     /// [`Firm::book_rot`] adds it after decay.
     pub depreciation: f64,
+    /// Research the firm turned into tech experience today, at the market
+    /// price. A running cost like its inputs, see [`Firm::research_budget`].
+    pub research: f64,
 }
 
 /// What some capital cost, still to be spread over the days left of its life.
@@ -267,6 +270,9 @@ impl Default for FirmStrategy {
 pub struct Firm {
     pub id: usize,
     pub name: String,
+    /// Tech this firm unlocked on top of its market's, see
+    /// [`crate::game::techtree::TechTree`]. Its own lines' runs teach it.
+    pub tech: crate::game::techtree::TechState,
     pub property: HashMap<usize, FirmPRow>,
     pub production_line: Vec<ProductionLine>,
     /// Today's costs and receipts. [`Market::pay_owners`] starts it over.
@@ -450,6 +456,19 @@ pub struct Firm {
     /// surplus only, see [`Self::is_new_line`]. A line with no entry is a
     /// normal one.
     pub line_age: HashMap<usize, u32>,
+    /// Coin a day this firm spends on research, see
+    /// [`crate::game::techtree::TechTree::research`].
+    ///
+    /// A firm starts with none. Only a research goal grows it, see
+    /// [`crate::game::personality::FirmGoal::Research`], and it stays when
+    /// the goal ends. The firm buys research up to it each market day, at
+    /// the market price and never over it. A day its purse cannot pay it
+    /// all, it buys less and keeps the budget. [`Self::hold_research_budget`]
+    /// shrinks it only when the firm cannot carry it.
+    pub research_budget: f64,
+    /// How many techs the firm's research aims at, split equally, see
+    /// [`Self::research_targets`]. 1 by default.
+    pub research_focus: usize,
     /// Smoothed profit a day of the firm without its new lines, over
     /// `firm.growth_window_days`, see [`Self::note_base_profit`]. `None`
     /// until planning first writes it.
@@ -735,6 +754,7 @@ impl Firm {
         Self {
             id,
             name,
+            tech: crate::game::techtree::TechState::default(),
             property: HashMap::new(),
             production_line: vec![],
             budget: FirmBudget::default(),
@@ -773,6 +793,8 @@ impl Firm {
             line_fund: 0.0,
             owner_funded: 0.0,
             line_age: HashMap::new(),
+            research_budget: 0.0,
+            research_focus: 1,
             profit_avg: None,
             auction_notes: std::collections::HashMap::new(),
             auction_intent: Vec::new(),
@@ -799,10 +821,10 @@ impl Firm {
     /// Adds the day [`Self::budget`] closed on to [`Self::costs`].
     ///
     /// The day's cost is [`FirmBudget::input_cost`] plus
-    /// [`FirmBudget::wage`]. Only the last `days` costs are kept, and
-    /// `days` of 0 keeps none.
+    /// [`FirmBudget::wage`] and [`FirmBudget::research`]. Only the last
+    /// `days` costs are kept, and `days` of 0 keeps none.
     pub fn record_cost(&mut self, days: usize) {
-        self.costs.push(self.budget.input_cost + self.budget.wage);
+        self.costs.push(self.budget.input_cost + self.budget.wage + self.budget.research);
         if self.costs.len() > days {
             let extra = self.costs.len() - days;
             self.costs.drain(..extra);
@@ -1615,7 +1637,9 @@ impl Firm {
     /// in either slice. `rng` draws the seller. Lines that spend the same
     /// good bid for the sum of their needs, see [`shop_firm`]. Required
     /// inputs are bought before listed optionals. An optional is bought only when it keeps
-    /// the iteration's margin. Time is not bought. An open line buys the
+    /// the iteration's margin. Research the firm's budget pays for comes
+    /// after the inputs and before the buffer, at the market price, see
+    /// [`Self::research_budget`]. Time is not bought. An open line buys the
     /// iterations its coins can pay for, on top of the inputs already in
     /// stock. A line with a target buys the gap up to that target. A target
     /// of 0 buys nothing. This firm does not buy its own offer. A dead firm
@@ -1674,7 +1698,9 @@ impl Firm {
     /// split by need: each line's run is cut to its share of what is on hand
     /// when its turn comes, see [`Self::shared_share`], so 50 labor for two
     /// lines that each need 50 runs both at half. A missing process is
-    /// skipped. `Some(0)` does not run. `None` runs
+    /// skipped, and so is one neither this firm's tech nor `market`'s has
+    /// opened, see [`crate::game::techtree::TechTree::is_process_open`].
+    /// `Some(0)` does not run. `None` runs
     /// as many iterations as the required inputs on hand allow. Each line
     /// records the iterations it was asked for and the iterations it
     /// finished. A line that finished some runs moves its entry in
@@ -1709,6 +1735,13 @@ impl Firm {
                 self.record_run(index, 0.0, 0.0);
                 continue;
             };
+            // A process neither this firm nor its market has unlocked does not run.
+            let mut holders = vec![&self.tech];
+            holders.extend(market.map(|market| &market.tech));
+            if !factuals.tech_tree.is_process_open(process, &holders) {
+                self.record_run(index, 0.0, 0.0);
+                continue;
+            }
             // The ask is measured before the run spends inputs.
             let attempted = self.planned_iterations(process, target);
             let run_target = match target {
@@ -1943,7 +1976,7 @@ impl Firm {
     /// Today's profit is [`FirmBudget::sold_value`] less
     /// [`FirmBudget::input_cost`], [`FirmBudget::rot_cost`],
     /// [`FirmBudget::depreciation`] and [`FirmBudget::wage`], as in
-    /// [`Self::made_a_profit`]. The inputs the new lines bought today (their
+    /// [`Self::made_a_profit`], and less [`FirmBudget::research`]. The inputs the new lines bought today (their
     /// [`LineBook::bought`]) are added back, and the value of what they sold,
     /// see [`Self::line_sold_value`], is taken off, so the figure is what the
     /// firm's other lines earned after their own costs and the owner wage. The
@@ -1952,8 +1985,12 @@ impl Firm {
     fn note_base_profit(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let ramp = factuals.config.firm.line_ramp_days;
         let budget = &self.budget;
-        let mut today =
-            budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage;
+        let mut today = budget.sold_value
+            - budget.input_cost
+            - budget.rot_cost
+            - budget.depreciation
+            - budget.wage
+            - budget.research;
         for line in &self.production_line {
             if !self.is_new_line(line.process, ramp) {
                 continue;
@@ -1968,6 +2005,66 @@ impl Firm {
             Some(average) => average + (today - average) / window,
             None => today,
         });
+    }
+
+    /// # Research Targets
+    ///
+    /// The techs this firm's research aims at today.
+    ///
+    /// The industry is every category on the processes of the firm's lines.
+    /// `market` is its market's tech, which counts as known. The targets
+    /// are the first [`Self::research_focus`] techs of
+    /// [`crate::game::techtree::TechTree::research_targets`]: the lowest
+    /// tier unknown tech in the industry, the lowest id on a tie. Returns
+    /// them, empty when the firm has nothing left to research.
+    pub fn research_targets(&self, factuals: &Factuals, market: &crate::game::techtree::TechState) -> Vec<usize> {
+        let mut categories: Vec<String> = Vec::new();
+        for line in &self.production_line {
+            let Some(process) = factuals.get_process(line.process) else { continue };
+            for tag in &process.categories {
+                if !categories.contains(tag) {
+                    categories.push(tag.clone());
+                }
+            }
+        }
+        factuals.tech_tree.research_targets(&categories, &[&self.tech, market], self.research_focus)
+    }
+
+    /// # Grow Research Budget
+    ///
+    /// Adds [`crate::game::personality::RESEARCH_GOAL_SHARE`] of
+    /// [`Self::profit_surplus`], the firm's average profit at least 0, to
+    /// [`Self::research_budget`]. A research goal calls it once when
+    /// picked, so each pick adds another share. Returns the coin added.
+    pub fn grow_research_budget(&mut self) -> f64 {
+        let added = crate::game::personality::RESEARCH_GOAL_SHARE * self.profit_surplus();
+        self.research_budget += added;
+        added
+    }
+
+    /// # Hold Research Budget
+    ///
+    /// Shrinks [`Self::research_budget`] only when the firm cannot carry it,
+    /// and holds it otherwise.
+    ///
+    /// A starving firm, see [`Self::starve_days`], halves it each day it
+    /// starves. A firm whose average profit, [`Self::profit_avg`], is under
+    /// 0 cuts it by that loss, to at least 0, since research is one of the
+    /// costs in that figure. Any other firm keeps it as it is. It never grows
+    /// here, see [`Self::grow_research_budget`]. A budget under a
+    /// billionth is cleared.
+    pub fn hold_research_budget(&mut self) {
+        if self.research_budget <= 0.0 {
+            return;
+        }
+        if self.starve_days > 0 {
+            self.research_budget *= 0.5;
+        } else if let Some(average) = self.profit_avg.filter(|average| *average < 0.0) {
+            self.research_budget = (self.research_budget + average).max(0.0);
+        }
+        if self.research_budget < 1e-9 {
+            self.research_budget = 0.0;
+        }
     }
 
     /// # Profit Surplus
@@ -2079,7 +2176,9 @@ impl Firm {
                 continue;
             }
             for input in process.listed_optionals(listed) {
-                if !optional_keeps_value(process, input, None) {
+                // The member the run takes first, by what the firm holds.
+                let member = input.lead_by(|good| self.holding(good));
+                if !optional_keeps_value_by(process, input, member, None) {
                     continue;
                 }
                 let need = if matches!(input.input_type, InputType::Factor) {
@@ -2808,7 +2907,8 @@ impl Firm {
     /// goal on a day the output sold with its ask at least 95% of the aim, a
     /// sales goal when today's sales reach `per_day`, and reduce-cost when
     /// return on cost, see [`Self::return_on_cost`], is up 5% on where it
-    /// started, 15% for the most aggressive. Returns that.
+    /// started, 15% for the most aggressive. A research goal is met at once,
+    /// since it acts when picked. Returns that.
     fn goal_met(&self) -> bool {
         use crate::game::personality::FirmGoal;
         match self.plan.active() {
@@ -2840,6 +2940,7 @@ impl Firm {
                 self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= 5.0
             }
             Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
+            Some(FirmGoal::Research) => true,
             Some(FirmGoal::ReduceCost { .. }) => {
                 let lift = 0.05 + 0.10 * self.personality.aggression.max(0.0);
                 self.plan.base > 0.0 && self.return_on_cost() + 1e-9 >= self.plan.base * (1.0 + lift)
@@ -2863,7 +2964,8 @@ impl Firm {
     /// most aggressive. Reduce-cost keeps today's return on cost, see
     /// [`Self::return_on_cost`], and cuts the bid on its input 3%, up to 10%.
     /// A reissue aims to keep the treasury less the larger of half of it or
-    /// a tenth of all shares. After this the deal layer moves the asks and
+    /// a tenth of all shares. A research goal grows the research budget, see
+    /// [`Self::grow_research_budget`]. After this the deal layer moves the asks and
     /// bids; the goal does not override them each day. `market` prices the
     /// moves; with none, they are skipped. `factuals` supplies the processes.
     ///
@@ -2931,6 +3033,9 @@ impl Firm {
                 let total = crate::game::good::SHARES_PER_FIRM;
                 let sell = (treasury / 2.0).ceil().max((total * 0.1).ceil()).min(treasury);
                 self.plan.aim = (treasury - sell).max(0.0);
+            }
+            FirmGoal::Research => {
+                self.grow_research_budget();
             }
             _ => {}
         }
@@ -3135,7 +3240,9 @@ impl Firm {
     /// from the personality weights leaned by the firm's state, see
     /// [`crate::game::personality::leaned_weights`]; after a finished save,
     /// only add, reduce-cost, buyback or acquire, and the saved fund carries
-    /// into that goal. Add, price, gather and sales work the line with the
+    /// into that goal. Research is drawn only with a market, a tech left to
+    /// aim at, see [`Self::research_targets`], and a profit surplus, and
+    /// never while settling or right after a save. Add, price, gather and sales work the line with the
     /// best margin, drop and reduce-cost the worst, see [`Self::goal_line`].
     /// The draw uses `market`'s day rng. Then [`Self::start_goal`] sets it up
     /// and [`Self::fund_goal`] funds it. `factuals` supplies the processes.
@@ -3176,6 +3283,12 @@ impl Firm {
             let any_weak = self.starve_days > 0;
             let base = firm_step_weights(&self.personality);
             let mut w = leaned_weights(base, all_ok, any_weak, self.plan.last_kind);
+            // Research needs a tech left to aim at and a profit to fund it.
+            let can_research = self.profit_surplus() > 0.0
+                && market.is_some_and(|market| !self.research_targets(factuals, &market.tech).is_empty());
+            if !can_research {
+                w[10] = 0.0;
+            }
             let after_save = self.plan.last_kind == Some(255);
             if after_save && !self.settling {
                 // After a save, only expansion: add, reduce-cost, buyback, acquire.
@@ -3228,6 +3341,7 @@ impl Firm {
                 6 => FirmGoal::ReduceCost { process: weak, input },
                 7 => FirmGoal::Buyback,
                 8 => FirmGoal::Reissue,
+                10 => FirmGoal::Research,
                 _ => {
                     let own = crate::game::share::share_id(self.id);
                     let target = market.and_then(|m| {
@@ -3266,7 +3380,9 @@ impl Firm {
     /// `factuals` supplies the processes and the `firm` config, and `market`
     /// the prices and demand; no market buys nothing. A dead firm, or one
     /// with no first line or a missing first process, plans nothing. A firm
-    /// that cannot fund one run of its first line dies. The firm's goal is
+    /// that cannot fund one run of its first line dies. The research budget
+    /// is held or shrunk after the profit is noted, see
+    /// [`Self::hold_research_budget`], starving days included. The firm's goal is
     /// reviewed and worked first, see [`Self::review_plan`] and
     /// [`Self::execute_plan`]. The first line steps by its strategy and day
     /// marks. Growth outside a goal is
@@ -3313,6 +3429,7 @@ impl Firm {
         let funded = self.production_line[0].target.map_or(1.0, |target| target.clamp(FIRM_MIN_TARGET, 1.0));
         if !can_fund_one(self, process, market, factuals, funded) {
             self.starve_days = self.starve_days.saturating_add(1);
+            self.hold_research_budget();
             if self.starve_days >= STARVE_DAYS {
                 self.dead = true;
                 self.death = Some(self.death_record(process, market, factuals));
@@ -3335,6 +3452,7 @@ impl Firm {
             *age = age.saturating_add(1);
         }
         self.note_base_profit(factuals, market);
+        self.hold_research_budget();
         // A batch line between runs earned no marks today, and is held
         // as it is, not stepped down for a day it was meant to idle.
         let resting = self.is_resting(0);
@@ -4413,12 +4531,16 @@ impl Firm {
     /// Units of its first output one run of line `at`, running `process`,
     /// makes with the optional inputs the line lists.
     ///
-    /// Each listed optional of `process` that keeps its value at `market`
-    /// prices, see [`optional_keeps_value`], adds its
+    /// Each optional slot of `process` the line lists that keeps its value at
+    /// `market` prices, see [`optional_keeps_value_by`], adds its
     /// [`InputEffect::Output`] share to the recipe's amount, as a run that
-    /// gets them all would. A fixed output takes no share. The firm may not
-    /// buy them all, so it can make less than this, but not more. Returns
-    /// that, or 1 for a process with no output.
+    /// gets them all would. The share is scaled by the efficiency of the
+    /// slot's lead member among the members the firm holds, as a run
+    /// scales it, see [`crate::game::process::ProcessInput::lead_by`]. A
+    /// listed bucket draws every member held, listed or not. With none
+    /// held it is the slot's current good. A fixed output takes no share.
+    /// The firm may not buy them all, so it can make less than this, but
+    /// not more. Returns that, or 1 for a process with no output.
     fn planned_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
         let Some(output) = process.outputs.first() else {
             return 1.0;
@@ -4427,16 +4549,16 @@ impl Firm {
             return output.amount;
         }
         let mut mult = 1.0;
-        for good in &self.production_line[at].inputs {
-            let Some(input) = process.inputs.iter().find(|input| input.good == *good && input.is_optional()) else {
-                continue;
-            };
-            if !optional_keeps_value(process, input, market) {
+        let listed = &self.production_line[at].inputs;
+        for input in process.listed_optionals(listed) {
+            // The lead member among the members the firm holds, as the run draws it.
+            let member = input.lead_by(|good| self.holding(good));
+            if !optional_keeps_value_by(process, input, member, market) {
                 continue;
             }
             for effect in input.optional_effects().into_iter().flatten() {
                 if let InputEffect::Output(share) = effect {
-                    mult += share;
+                    mult += share * input.effect_scale(member);
                 }
             }
         }
@@ -5308,6 +5430,26 @@ mod day_should {
     }
 
     #[test]
+    fn not_run_a_line_neither_the_firm_nor_its_market_has_unlocked() {
+        // The mill is locked behind tech 7. Known by neither, it does not run.
+        let (mut firm, mut factuals) = firm_with(Some(1.0), 5.0);
+        crate::game::techtree::lock_behind(&mut factuals, 7, &[1], &[]);
+        let mut market = Market::new(1);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 0.0);
+        near(firm.property[&INPUT].quantity, 5.0);
+        // The firm's own tech opens it.
+        firm.tech.unlocked.insert(7);
+        firm.produce(&factuals, Some(&market));
+        near(firm.production_line[0].completed, 1.0);
+        // So does its market's.
+        let (mut other, _) = firm_with(Some(1.0), 5.0);
+        market.tech.unlocked.insert(7);
+        other.produce(&factuals, Some(&market));
+        near(other.production_line[0].completed, 1.0);
+    }
+
+    #[test]
     fn a_target_under_one_runs_that_fraction_of_the_process() {
         // A target of a quarter takes a quarter of the one input and makes a
         // quarter of the 3 output, and the line finishes the whole ask.
@@ -5836,6 +5978,62 @@ mod plan_should {
     }
 
     #[test]
+    fn start_with_no_research_budget_grow_it_only_on_a_research_goal_and_hold_it() {
+        use crate::game::personality::{FirmGoal, RESEARCH_GOAL_SHARE};
+        let (mut firm, factuals, market) = goal_workshop(FirmGoal::Research);
+        assert_eq!(Firm::new(9, "new".into()).research_budget, 0.0);
+        assert_eq!(firm.research_budget, 0.0);
+        assert_eq!(firm.research_focus, 1);
+        // A research goal adds a fifth of the average profit, and is met at once.
+        firm.profit_avg = Some(50.0);
+        firm.start_goal(&factuals, Some(&market));
+        near(firm.research_budget, RESEARCH_GOAL_SHARE * 50.0);
+        near(firm.research_budget, 10.0);
+        assert!(firm.goal_met());
+        // Held from day to day while the firm can carry it.
+        for _ in 0..5 {
+            firm.hold_research_budget();
+        }
+        near(firm.research_budget, 10.0);
+        // Another goal grows nothing.
+        firm.plan.steps = vec![FirmGoal::SaveFor { days: 15.0 }];
+        firm.start_goal(&factuals, Some(&market));
+        near(firm.research_budget, 10.0);
+        // Each research pick adds another fifth of the profit then.
+        firm.plan.steps = vec![FirmGoal::Research];
+        firm.profit_avg = Some(40.0);
+        firm.start_goal(&factuals, Some(&market));
+        near(firm.research_budget, 18.0);
+        // No profit adds nothing.
+        firm.profit_avg = Some(-3.0);
+        near(firm.grow_research_budget(), 0.0);
+        firm.profit_avg = None;
+        near(firm.grow_research_budget(), 0.0);
+        // A loss cuts it by the loss, and starving halves it.
+        firm.profit_avg = Some(-3.0);
+        firm.hold_research_budget();
+        near(firm.research_budget, 15.0);
+        firm.starve_days = 1;
+        firm.hold_research_budget();
+        near(firm.research_budget, 7.5);
+        // A loss larger than the budget clears it.
+        firm.starve_days = 0;
+        firm.profit_avg = Some(-100.0);
+        firm.hold_research_budget();
+        assert_eq!(firm.research_budget, 0.0);
+    }
+
+    #[test]
+    fn spend_research_as_a_cost_in_the_day_s_profit_and_running_cost() {
+        let (mut firm, factuals, market) = goal_workshop(crate::game::personality::FirmGoal::Research);
+        firm.budget = super::FirmBudget { sold_value: 10.0, research: 4.0, ..Default::default() };
+        firm.note_base_profit(&factuals, Some(&market));
+        near(firm.profit_avg.expect("noted"), 6.0);
+        firm.record_cost(5);
+        near(*firm.costs.last().expect("recorded"), 4.0);
+    }
+
+    #[test]
     fn a_drop_goal_picks_the_least_efficient_line() {
         // The first line returns 2 per coin of input; the second 0.8.
         let (firm, factuals, market) = two_line_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate, 0.4);
@@ -5998,6 +6196,49 @@ mod plan_should {
         assert!(free_kinds.iter().any(|kind| !matches!(kind, 0 | 2 | 4 | 6)), "{free_kinds:?}");
         // A save drawn while settling is the settling save.
         assert!(settling_kinds.contains(&0));
+    }
+
+    #[test]
+    fn draw_research_only_for_a_leaning_firm_with_a_target_and_never_while_settling() {
+        use crate::game::personality::{step_kind, Personality};
+        use crate::game::tech::Technology;
+        let draws = |personality: Personality, settling: bool, with_tech: bool| -> (usize, f64) {
+            let mut market = Market::new(7);
+            market.currencies.push(1);
+            market.set_amv(INPUT, 1.0);
+            market.set_amv(OUTPUT, 1.0);
+            let mut research = 0;
+            let mut budget = 0.0;
+            for _ in 0..300 {
+                let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
+                factuals.config.firm.settle_save_days = 10.0;
+                if with_tech {
+                    let process = firm.production_line[0].process;
+                    factuals.processes.get_mut(&process).expect("process").categories = vec!["test".into()];
+                    let tech = Technology::new(7, "tech 7", 10.0, &["test"]);
+                    factuals.tech_tree.insert_techs(std::collections::BTreeMap::from([(7, tech)])).expect("tree");
+                }
+                firm.personality = personality;
+                firm.settling = settling;
+                firm.profit_avg = Some(50.0);
+                firm.plan.steps.clear();
+                firm.review_plan(&factuals, Some(&market));
+                if step_kind(firm.plan.active().expect("a goal")) == 10 {
+                    research += 1;
+                    budget = firm.research_budget;
+                }
+            }
+            (research, budget)
+        };
+        let keen = Personality { aggression: 1.0, novelty: 1.0 };
+        let (count, budget) = draws(keen, false, true);
+        assert!(count > 0, "a keen firm draws research now and then");
+        assert!(count < 150, "research stays rare beside the floored goals: {count}");
+        near(budget, 10.0);
+        // Never while settling, with nothing to research, or with no lean.
+        assert_eq!(draws(keen, true, true).0, 0);
+        assert_eq!(draws(keen, false, false).0, 0);
+        assert_eq!(draws(Personality { aggression: -1.0, novelty: -1.0 }, false, true).0, 0);
     }
 
     #[test]
@@ -8370,5 +8611,107 @@ mod margin_cut_should {
         firm.below_cost.insert(OUTPUT);
         firm.margin_cut(&[0], &factuals);
         near(firm.production_line[0].target.unwrap(), 4.0);
+    }
+}
+
+#[cfg(test)]
+mod optional_efficiency_should {
+    use super::{Firm, FirmPRow, ProductionLine};
+    use crate::game::factuals::Factuals;
+    use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessOutput};
+
+    const STEEL: usize = 20;
+    const MACHINE: usize = 21;
+    const INPUT: usize = 2;
+    const OUTPUT: usize = 3;
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    /// One input makes two output. The optional slot is steel tools at
+    /// efficiency 1 or machine tools at 1.5, with an output bonus of 0.5.
+    fn world(kind: InputType, amount: f64) -> Factuals {
+        let tools = ProcessInput::new(STEEL, amount, false, kind, true)
+            .with_bucket(vec![STEEL, MACHINE])
+            .with_efficiency(vec![1.0, 1.5])
+            .with_optional(InputEffect::Output(0.5));
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "make", 0)
+                .with_input(ProcessInput::new(INPUT, 1.0, false, InputType::Destroyed, false))
+                .with_input(tools)
+                .with_output(ProcessOutput::new(OUTPUT, 2.0, false)),
+        );
+        factuals
+    }
+
+    fn firm_holding(held: Option<usize>) -> Firm {
+        let mut firm = Firm::new(1, "maker".into());
+        firm.production_line.push(ProductionLine {
+            process: 1,
+            target: Some(2.0),
+            inputs: vec![STEEL, MACHINE],
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        firm.property.insert(INPUT, FirmPRow::new().with_quantity(10.0));
+        if let Some(good) = held {
+            firm.property.insert(good, FirmPRow::new().with_quantity(10.0));
+        }
+        firm
+    }
+
+    #[test]
+    fn plan_a_run_at_the_efficiency_of_the_lead_member_held() {
+        // An output bonus of 0.5 counts 0.75 at efficiency 1.5: 2 a run
+        // becomes 3.5 on machine tools and 3 on steel or none held.
+        let factuals = world(InputType::Capital, 1.0);
+        let process = &factuals.processes[&1];
+        near(firm_holding(Some(MACHINE)).planned_per_run(0, process, None), 3.5);
+        near(firm_holding(Some(STEEL)).planned_per_run(0, process, None), 3.0);
+        near(firm_holding(None).planned_per_run(0, process, None), 3.0);
+        // With both held, the current good, steel, leads.
+        let mut both = firm_holding(Some(MACHINE));
+        both.property.insert(STEEL, FirmPRow::new().with_quantity(1.0));
+        near(both.planned_per_run(0, process, None), 3.0);
+    }
+
+    #[test]
+    fn judge_whether_the_optional_keeps_its_value_by_the_lead_member() {
+        // A spent tool costs 1.2 a use. Steel adds 1 and does not keep its
+        // value. Machine tools add 1.5 and do.
+        let factuals = world(InputType::Destroyed, 1.2);
+        let process = &factuals.processes[&1];
+        near(firm_holding(Some(STEEL)).planned_per_run(0, process, None), 2.0);
+        near(firm_holding(Some(MACHINE)).planned_per_run(0, process, None), 3.5);
+    }
+
+    #[test]
+    fn reserve_the_optional_by_the_lead_member_held() {
+        let factuals = world(InputType::Destroyed, 1.2);
+        let mut machine = firm_holding(Some(MACHINE));
+        machine.reserve_inputs(&factuals);
+        near(machine.property[&MACHINE].reserve, 2.4);
+        let mut steel = firm_holding(Some(STEEL));
+        steel.reserve_inputs(&factuals);
+        near(steel.property[&STEEL].reserve, 0.0);
+    }
+
+    #[test]
+    fn plan_a_run_on_an_unlisted_member_the_firm_holds() {
+        // The line lists only steel tools, but the firm holds only machine
+        // tools. The run draws the machine tools the listed slot admits, at
+        // efficiency 1.5, so the plan counts 3.5 a run, as the run makes.
+        let factuals = world(InputType::Capital, 1.0);
+        let process = &factuals.processes[&1];
+        let mut firm = firm_holding(Some(MACHINE));
+        firm.production_line[0].inputs = vec![STEEL];
+        let inputs = firm.line_inputs(process, &firm.production_line[0].inputs);
+        let result = process.do_process(&inputs, Some(1.0), &factuals);
+        near(result.iterations, 1.0);
+        near(result.changes[&OUTPUT], 3.5);
+        near(firm.planned_per_run(0, process, None), result.changes[&OUTPUT] / result.iterations);
     }
 }

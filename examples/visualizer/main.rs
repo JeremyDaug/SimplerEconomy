@@ -2107,7 +2107,7 @@ impl Visualizer {
         };
         let base = simpler_economy::game::personality::firm_step_weights(&f.personality);
         let w = simpler_economy::game::personality::leaned_weights(base, true, f.starve_days > 0, f.plan.last_kind);
-        let names = ["save", "add", "drop", "gather", "price", "sales", "cut-cost", "buyback", "reissue", "acquire"];
+        let names = ["save", "add", "drop", "gather", "price", "sales", "cut-cost", "buyback", "reissue", "acquire", "research"];
         let weights: String = names.iter().zip(w.iter()).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>().join(", ");
         let detail = format!(
             "{}Strategy mode {mode}; intent {:?}.\n{plan}Aggression {:.2}  novelty {:.2}\nNext: {weights}\nPlan capped by purse: {:.2} runs cut last planning.\nDividend buffer {:.0} ({} days of running cost {:.1}) plus unreleased founding capital {:.0}. Coin above that, {excess:.0}, pays out up to {:.1}x the recent margin a day, or a share of it from {:.0}% that grows with the purse and its {} days over, as a dividend.\nOther flow last turn is the change in coin that trades do not explain: owner pay out is negative, minted coin and capital positive.",
@@ -4192,11 +4192,12 @@ fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
         ui.label("No active goal.");
     }
     ui.label(format!("Aggression {:.2}    Novelty {:.2}", firm.personality.aggression, firm.personality.novelty));
+    ui.label(format!("Research budget {:.2} a day", firm.research_budget));
     ui.separator();
     ui.label("Next draw weights:");
     let base = simpler_economy::game::personality::firm_step_weights(&firm.personality);
     let w = simpler_economy::game::personality::leaned_weights(base, true, firm.starve_days > 0, firm.plan.last_kind);
-    let names = ["save", "add line", "drop line", "gather", "price", "sales", "cut cost", "buyback", "reissue", "acquire"];
+    let names = ["save", "add line", "drop line", "gather", "price", "sales", "cut cost", "buyback", "reissue", "acquire", "research"];
     for (name, weight) in names.iter().zip(w.iter()) {
         ui.label(format!("  {name}: {weight:.2}"));
     }
@@ -4349,6 +4350,7 @@ fn tag_name(tag: &GoodTag) -> String {
         GoodTag::Auctioned => "Auctioned".into(),
         GoodTag::Skill => "Skill".into(),
         GoodTag::Industrial => "Industrial".into(),
+        GoodTag::Research => "Research".into(),
         GoodTag::LandUse => "LandUse".into(),
         GoodTag::Share => "Share".into(),
         GoodTag::Money => "Money".into(),

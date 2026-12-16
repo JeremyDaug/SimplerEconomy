@@ -72,7 +72,10 @@ pub fn run_baseline(
                 if input.good == crate::game::good::TIME || input.good == LAND {
                     continue;
                 }
-                let have = firm.holding(input.good);
+                // The member a run takes first, as do_process does: its
+                // efficiency scales the slot's effects.
+                let member = input.lead_by(|good| firm.holding(good));
+                let have = firm.holding(member);
                 if have + 1e-9 < input.amount {
                     continue;
                 }
@@ -80,8 +83,8 @@ pub fn run_baseline(
                 // Capital is priced at 0. We use a unit price of 1 here as a
                 // stand-in; the note carries the real check after the day.
                 let extra = input.optional_effects().map(|effects| {
-                    effects.iter().filter_map(|e| match e {
-                        crate::game::process::InputEffect::Output(s) => Some(*s),
+                    effects.iter().map(|e| e.scaled(input.effect_scale(member))).filter_map(|e| match e {
+                        crate::game::process::InputEffect::Output(s) => Some(s),
                         _ => None,
                     }).sum::<f64>()
                 }).unwrap_or(0.0);
@@ -90,13 +93,13 @@ pub fn run_baseline(
                 }
                 // Ex-ante: extra output value must beat the optional cost.
                 let opt_cost = if matches!(input.input_type, crate::game::process::InputType::Destroyed | crate::game::process::InputType::Consumed) {
-                    input.amount * market.price(input.good)
+                    input.amount * market.price(member)
                 } else { 0.0 };
                 if extra * yield_per * out_price <= opt_cost + 1e-9 {
                     continue;
                 }
                 // Spend the optional and take the boost.
-                if let Some(row) = firm.property.get_mut(&input.good) {
+                if let Some(row) = firm.property.get_mut(&member) {
                     let take = input.amount.min(row.quantity);
                     row.quantity -= take;
                     row.consumed += take;
@@ -206,6 +209,39 @@ mod tests {
         let left = pop.holding(69);
         assert!((left - 1.0).abs() < 1e-9, "subsistence should have spent non-fresh land-use, left {left}");
         assert!((pop.holding(1) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn land_use_scales_the_bonus_by_the_lead_members_efficiency() {
+        use crate::game::firm::FirmPRow;
+        use crate::game::market::Market;
+        use crate::game::process::{InputEffect, InputType, ProcessInput};
+        const TOOL: usize = 70;
+        const BIG_TOOL: usize = 71;
+        let mut factuals = world_with_land_use();
+        let process = factuals.processes.remove(&LAND_USE_PROCESS).unwrap().with_input(
+            ProcessInput::new(TOOL, 1.0, true, InputType::Capital, true)
+                .with_bucket(vec![TOOL, BIG_TOOL])
+                .with_efficiency(vec![1.0, 1.5])
+                .with_optional(InputEffect::Output(0.5)),
+        );
+        factuals.processes.insert(LAND_USE_PROCESS, process);
+        let mut market = Market::new(1);
+        market.set_amv(69, 1.0);
+        let made = |held: Option<usize>| {
+            let mut firm = Firm::new(1, "owner".into());
+            firm.property.insert(LAND, FirmPRow::new().with_quantity(4.0));
+            if let Some(good) = held {
+                firm.property.insert(good, FirmPRow::new().with_quantity(1.0));
+            }
+            let mut firms = vec![&mut firm];
+            run_baseline(&factuals, &market, &mut [], &mut firms);
+            firm.property[&69].quantity
+        };
+        // An output bonus of 0.5 counts 0.75 at efficiency 1.5, as a run does.
+        assert!((made(None) - 4.0).abs() < 1e-9);
+        assert!((made(Some(TOOL)) - 6.0).abs() < 1e-9);
+        assert!((made(Some(BIG_TOOL)) - 7.0).abs() < 1e-9);
     }
 
     #[test]

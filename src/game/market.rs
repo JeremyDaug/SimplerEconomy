@@ -176,6 +176,18 @@ pub struct Market {
     pub auction_records: std::collections::HashMap<usize, crate::game::auction_record::AuctionRecord>,
     /// Firms founded here, oldest first.
     pub foundings: Vec<FirmFounding>,
+    /// Tech shared by everyone in this market, see
+    /// [`crate::game::techtree::TechTree`]. A firm uses it on top of its
+    /// own, and pops' craft runs teach it.
+    pub tech: crate::game::techtree::TechState,
+    /// Spread progress toward this market of techs firms here know, see
+    /// [`crate::game::techtree::TechTree::spread_day`].
+    pub tech_spread: std::collections::BTreeMap<usize, f64>,
+    /// Techs unlocked here, by the market or a firm, oldest first.
+    pub tech_unlocks: Vec<crate::game::techtree::TechUnlock>,
+    /// Techs whose desire changes this market has made, see
+    /// [`crate::playstate::PlayState::apply_tech_desires`].
+    pub desire_techs: std::collections::BTreeSet<usize>,
     /// Coin owners paid into their own firms for new lines, oldest first.
     pub reinvestments: Vec<OwnerReinvestment>,
     /// Labor splits here, oldest first.
@@ -375,6 +387,10 @@ impl Market {
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
+            tech: crate::game::techtree::TechState::default(),
+            tech_spread: std::collections::BTreeMap::new(),
+            tech_unlocks: Vec::new(),
+            desire_techs: std::collections::BTreeSet::new(),
             reinvestments: Vec::new(),
             labor_splits: Vec::new(),
             craft_drops: Vec::new(),
@@ -2290,7 +2306,8 @@ fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool 
 /// the input's amount, or for capital over its amount times its wear a run,
 /// see [`deal::wear_rate`]. An optional capital input is worth what its
 /// effects add to a run instead, the margin with it over the margin without
-/// it at market prices, see [`crate::game::pop::optional_gain`], split the
+/// it at market prices, with the slot's effects scaled by the efficiency of
+/// `good`, see [`crate::game::pop::optional_gain`], split the
 /// same way over its wear. So a capital input's ceiling is the margin it
 /// enables over its working life, the runs one unit lasts. Time and factors
 /// have no ceiling. `factuals`
@@ -2314,7 +2331,7 @@ fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market
         if input.is_optional() {
             let decay = factuals.get_good(good).map_or(0.0, |spec| spec.working_decay());
             let units = input.amount * deal::wear_rate(decay, factuals.config.deal.min_wear);
-            let ceiling = crate::game::pop::optional_gain(process, input, Some(market)) / units;
+            let ceiling = crate::game::pop::optional_gain(process, input, good, Some(market)) / units;
             best = Some(best.map_or(ceiling, |high: f64| high.max(ceiling)));
             continue;
         }

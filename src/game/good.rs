@@ -219,6 +219,27 @@ impl Good {
 
     /// # Is Land Use
     ///
+    /// # Is Research
+    ///
+    /// True when this good is tagged [`GoodTag::Research`].
+    pub fn is_research(&self) -> bool {
+        self.tags.contains(&GoodTag::Research)
+    }
+
+    /// # Research Suits
+    ///
+    /// Whether this research good can teach a tech with `categories`.
+    ///
+    /// A good that is not research suits none. A research good with no
+    /// [`Self::categories`] is general research and suits any tech, even one
+    /// with no categories. A research good with categories is specialized
+    /// and suits a tech only when one of its categories is one of
+    /// `categories`. Returns that check.
+    pub fn research_suits(&self, categories: &[String]) -> bool {
+        self.is_research()
+            && (self.categories.is_empty() || self.categories.iter().any(|tag| categories.contains(tag)))
+    }
+
     /// True when this good is tagged [`GoodTag::LandUse`].
     pub fn is_land_use(&self) -> bool {
         self.tags.contains(&GoodTag::LandUse)
@@ -340,6 +361,9 @@ pub enum GoodTag {
     Skill,
     /// An industrial good. Capital-intensive, and not made by subsistence.
     Industrial,
+    /// Research. Pops make it by labor and firms buy it to turn into tech
+    /// experience, see [`crate::game::techtree::TechTree::research`].
+    Research,
     /// A day's use of land, rented from the land's owner. The subsistence
     /// options "on land" take it as an ordinary input.
     LandUse,
@@ -417,6 +441,7 @@ impl PartialEq for GoodTag {
             | (Self::Auctioned, Self::Auctioned)
             | (Self::Skill, Self::Skill)
             | (Self::Industrial, Self::Industrial)
+            | (Self::Research, Self::Research)
             | (Self::LandUse, Self::LandUse)
             | (Self::Share, Self::Share)
             | (Self::Money, Self::Money) => true,
