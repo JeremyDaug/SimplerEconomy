@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Deserialize;
 
 use crate::game::factuals::Factuals;
-use crate::game::firm::Firm;
 use crate::game::good::TIME;
 use crate::game::market::Market;
 use crate::game::pop::Pop;
@@ -91,11 +90,12 @@ pub struct InstitutionData {
     /// it, the rest goes out as a festival. Finite and `>= 0`.
     #[serde(default = "default_festival_reserve")]
     pub festival_reserve_per_household: f64,
-    /// The research good the institution makes. `None` uses the world's
-    /// general research good, see [`Factuals::research_good`].
+    /// A research good named by the institution. The church's research goes
+    /// to the market as experience, so its day does not read this.
     #[serde(default)]
     pub research_good: Option<usize>,
-    /// Units of research one unit of priest time makes on the side.
+    /// Experience on the market's tech one unit of priest time makes on the
+    /// side.
     /// Finite and `>= 0`. `0` makes none.
     #[serde(default = "default_research_per_time")]
     pub research_per_time: f64,
@@ -259,7 +259,7 @@ pub struct InstitutionDay {
     pub wages: f64,
     /// Units of services made and given away.
     pub services: f64,
-    /// Units of research made and given to firms.
+    /// Units of research made, put on the market's tech as experience.
     pub research: f64,
     /// Coin given to pops that held none.
     pub poor_gifts: f64,
@@ -355,9 +355,12 @@ impl Institution {
     ///    pays each the market price of time, as far as its coin covers.
     /// 4. **Services.** The services share of the hired time makes services,
     ///    given free to every listed pop by households.
-    /// 5. **Research.** The hired time also makes a little research, given
-    ///    equally to every live listed firm that has a research target the
-    ///    good suits. With no such firm, none is made.
+    /// 5. **Research.** The hired time also makes a little research,
+    ///    recorded on [`InstitutionDay::research`]. It goes to the market's
+    ///    tech as unfocused experience, see
+    ///    [`crate::playstate::PlayState::institutions_day`] and
+    ///    [`crate::game::techtree::TechTree::learn_unfocused`]. No research
+    ///    good is made or handed to a firm.
     /// 6. **The poor.** Each listed pop with no coin is given
     ///    [`InstitutionData::poor_gift_per_household`] per household, from at
     ///    most [`InstitutionData::poor_share`] of the church's coin, scaled
@@ -366,18 +369,16 @@ impl Institution {
     ///    to the listed pops under the average coin per household, by
     ///    households.
     ///
-    /// Coin left after that stays as the church's reserve. Pops and firms
-    /// go in ascending id order. `pops` and `firms` hold the actors; only
-    /// ids listed on `market` take part. A market with no principal
+    /// Coin left after that stays as the church's reserve. Pops go in
+    /// ascending id order. `pops` holds the actors; only ids listed on
+    /// `market` take part. A market with no principal
     /// currency runs nothing. The day is stored on [`Self::last_day`] and
     /// returned.
     pub fn run_day(
         &mut self,
         data: &InstitutionData,
         pops: &mut HashMap<usize, Pop>,
-        firms: &mut HashMap<usize, Firm>,
         market: &Market,
-        factuals: &Factuals,
     ) -> InstitutionDay {
         let mut day = InstitutionDay::default();
         let Some(coin) = market.principal() else {
@@ -472,34 +473,11 @@ impl Institution {
             }
         }
 
-        // 5. Research for the firms that can use it.
-        let research_good = data.research_good.or_else(|| factuals.research_good());
-        if let Some(research) = research_good {
-            let made = hired * data.research_per_time;
-            if made > 0.0 {
-                let mut firm_ids: Vec<usize> = market.firms.iter().copied().collect();
-                firm_ids.sort_unstable();
-                let takers: Vec<usize> = firm_ids
-                    .into_iter()
-                    .filter(|id| {
-                        firms.get(id).is_some_and(|firm| {
-                            !firm.is_dead()
-                                && firm
-                                    .research_targets(factuals, &market.tech)
-                                    .iter()
-                                    .any(|&tech| factuals.research_suits(research, tech))
-                        })
-                    })
-                    .collect();
-                if !takers.is_empty() {
-                    let part = made / takers.len() as f64;
-                    for id in &takers {
-                        firms.get_mut(id).expect("listed taker").receive_good(research, part);
-                    }
-                    day.research = made;
-                }
-            }
-        }
+        // 5. Research for the market. The amount is recorded here and put on
+        // the market's tech as unfocused experience by
+        // [`crate::playstate::PlayState::institutions_day`]. No research good
+        // is made or handed to a firm.
+        day.research = (hired * data.research_per_time).max(0.0);
 
         // 6. A flat gift to each pop with no coin.
         let poor: Vec<(usize, f64)> = listed
@@ -556,7 +534,6 @@ mod church_should {
     use crate::game::desire::DemoDesire;
     use crate::game::desire::{DesireTarget, DesireTargetType};
     use crate::game::factuals::Factuals;
-    use crate::game::firm::Firm;
     use crate::game::good::TIME;
     use crate::game::household::Household;
     use crate::game::market::Market;
@@ -616,7 +593,7 @@ mod church_should {
         let mut pops = pops(vec![pop(1, FAITH, 10.0, 50.0), pop(2, FAITH, 5.0, 8.0)]);
         let market = market(&[1, 2]);
         let mut church = Institution::new(1);
-        let day = church.run_day(&tithe_only(), &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        let day = church.run_day(&tithe_only(), &mut pops, &market);
         near(pops[&1].holding(COIN), 45.0);
         near(pops[&2].holding(COIN), 7.2);
         near(day.tithe, 5.8);
@@ -629,7 +606,7 @@ mod church_should {
         let mut pops = pops(vec![pop(1, FAITH, 10.0, 1.0)]);
         let market = market(&[1]);
         let mut church = Institution::new(1);
-        church.run_day(&tithe_only(), &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        church.run_day(&tithe_only(), &mut pops, &market);
         near(pops[&1].holding(COIN), 0.9);
         near(church.holding(COIN), 0.1);
     }
@@ -641,7 +618,7 @@ mod church_should {
         let mut pops = pops(vec![believer]);
         let market = market(&[1]);
         let mut church = Institution::new(1);
-        church.run_day(&tithe_only(), &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        church.run_day(&tithe_only(), &mut pops, &market);
         near(church.holding(COIN), 1.0);
         near(pops[&1].holding(COIN), 9.0);
     }
@@ -651,7 +628,7 @@ mod church_should {
         let mut pops = pops(vec![pop(1, 0, 10.0, 50.0), pop(2, 2, 10.0, 50.0)]);
         let market = market(&[1, 2]);
         let mut church = Institution::new(1);
-        let day = church.run_day(&tithe_only(), &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        let day = church.run_day(&tithe_only(), &mut pops, &market);
         near(day.tithe, 0.0);
         near(pops[&1].holding(COIN), 50.0);
         near(pops[&2].holding(COIN), 50.0);
@@ -664,7 +641,7 @@ mod church_should {
         let mut church = Institution::new(1);
         church.receive(COIN, 2.5);
         let before = total_coin(&pops, &church);
-        let day = church.run_day(&tithe_only(), &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        let day = church.run_day(&tithe_only(), &mut pops, &market);
         near(total_coin(&pops, &church), before);
         near(church.holding(COIN), 2.5 + day.tithe);
     }
@@ -687,7 +664,7 @@ mod church_should {
         data.charity_good = Some(CHARITY);
         data.charity_price = 3.0;
         let mut church = Institution::new(1);
-        let day = church.run_day(&data, &mut pops, &mut HashMap::new(), &market, &factuals);
+        let day = church.run_day(&data, &mut pops, &market);
         // One level of the desire is 2 units, at 3 coin each.
         near(pops[&1].holding(CHARITY), 2.0);
         near(pops[&1].holding(COIN), 94.0);
@@ -712,7 +689,7 @@ mod church_should {
         data.bureaucracy_time_per_household = 0.5;
         let mut church = Institution::new(1);
         church.receive(COIN, 100.0);
-        let day = church.run_day(&data, &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        let day = church.run_day(&data, &mut pops, &market);
         // Services need 10 * 2 / 4 = 5 time, and the bureaucracy 10 * 0.5 = 5.
         near(day.priest_time(), 10.0);
         near(pops[&1].holding(TIME), 90.0);
@@ -736,7 +713,7 @@ mod church_should {
         data.bureaucracy_time_per_household = 1.0;
         let mut church = Institution::new(1);
         church.receive(COIN, 4.0);
-        let day = church.run_day(&data, &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        let day = church.run_day(&data, &mut pops, &market);
         near(day.priest_time(), 4.0);
         near(church.holding(COIN), 0.0);
     }
@@ -750,7 +727,7 @@ mod church_should {
         data.poor_gift_per_household = 0.5;
         let mut church = Institution::new(1);
         church.receive(COIN, 100.0);
-        let day = church.run_day(&data, &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        let day = church.run_day(&data, &mut pops, &market);
         near(pops[&1].holding(COIN), 2.0);
         near(pops[&2].holding(COIN), 1.0);
         near(pops[&3].holding(COIN), 30.0);
@@ -767,7 +744,7 @@ mod church_should {
         data.poor_gift_per_household = 1.0;
         let mut church = Institution::new(1);
         church.receive(COIN, 4.0);
-        church.run_day(&data, &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        church.run_day(&data, &mut pops, &market);
         near(pops[&1].holding(COIN), 2.0);
         near(church.holding(COIN), 2.0);
     }
@@ -781,7 +758,7 @@ mod church_should {
         data.festival_reserve_per_household = 5.0;
         let mut church = Institution::new(1);
         church.receive(COIN, 26.0);
-        let day = church.run_day(&data, &mut pops, &mut HashMap::new(), &market, &Factuals::new());
+        let day = church.run_day(&data, &mut pops, &market);
         // Reserve is 2 believer households at 5. The 16 above it goes to pops 1 and 3,
         // under the average of 4.8 a household, by households.
         near(day.festival, 16.0);
@@ -792,19 +769,21 @@ mod church_should {
     }
 
     #[test]
-    fn give_no_research_without_a_firm_to_use_it() {
+    fn record_research_for_the_market_with_no_firm_at_all() {
         let mut believer = pop(1, FAITH, 10.0, 0.0);
         believer.property.insert(TIME, PopPRow::new(100.0));
         let mut pops = pops(vec![believer]);
         let market = market(&[1]);
-        let mut firms: HashMap<usize, Firm> = HashMap::new();
         let mut church = Institution::new(1);
         let mut data = tithe_only();
         data.bureaucracy_time_per_household = 1.0;
         data.research_per_time = 0.5;
         data.research_good = Some(107);
-        let day = church.run_day(&data, &mut pops, &mut firms, &market, &Factuals::new());
-        near(day.research, 0.0);
+        // The church pays for the priests: all 10 units of bureaucracy time are hired.
+        church.receive(COIN, 100.0);
+        let day = church.run_day(&data, &mut pops, &market);
+        near(day.priest_time(), 10.0);
+        near(day.research, 5.0);
+        assert_eq!(pops[&1].holding(107), 0.0);
     }
 }
-

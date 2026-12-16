@@ -23,6 +23,10 @@ pub const TECH_SALT: u64 = 0x7EC4_0000_5EED;
 /// see [`PlayState::drift_religions`].
 pub const RELIGION_SALT: u64 = 0x5E11_6100_5EED;
 
+/// Salt on [`Market::day_seed`] for the rng that splits the church's
+/// research over the market's techs, see [`PlayState::institutions_day`].
+pub const CHURCH_RESEARCH_SALT: u64 = 0xC407_2C40_5EED;
+
 /// # Play State
 ///
 /// This is the highest level of our game, overseeing a the state of the current game.
@@ -476,25 +480,42 @@ impl PlayState {
     /// Missing institutions are opened first by [`Self::seed_institutions`].
     /// Every coin it moves is a transfer between it and a pop, and is added
     /// to `day`'s transfers for the market's principal currency.
+    ///
+    /// Each institution's research, [`crate::game::institution::InstitutionDay::research`], then goes
+    /// to the market's shared tech as unfocused experience, see
+    /// [`crate::game::techtree::TechTree::learn_unfocused`]: split at random over every tech the
+    /// market does not know and can learn, across categories, with no log2
+    /// and no firm needed. The splits draw from one rng seeded from
+    /// [`Market::day_seed`] and [`CHURCH_RESEARCH_SALT`], so a seed gives
+    /// the same splits. Each unlock is pushed onto [`Market::tech_unlocks`]
+    /// with no firm and not by spread. This runs before
+    /// [`Self::convert_research`] and [`Self::learn_by_experience`], so
+    /// they and the later desire changes see what it unlocks.
     pub fn institutions_day(&mut self, day: &mut LedgerDay) {
         if self.factuals.institutions.is_empty() {
             return;
         }
         self.seed_institutions();
         let ids: Vec<usize> = self.factuals.institutions.keys().copied().collect();
+        let mut research_rng = StdRng::seed_from_u64(self.market.day_seed ^ CHURCH_RESEARCH_SALT);
         for id in ids {
             let data = &self.factuals.institutions[&id];
             let mut institution = self.actors.institutions.remove(&id).expect("seeded institution");
             let done = institution.run_day(
                 data,
                 &mut self.actors.pops,
-                &mut self.actors.firms,
                 &self.market,
-                &self.factuals,
             );
             self.actors.institutions.insert(id, institution);
             if let Some(coin) = self.market.principal() {
                 day.coins.entry(coin).or_default().transfers += done.coin_moved();
+            }
+            let tree = &self.factuals.tech_tree;
+            if done.research > 0.0 && !tree.is_empty() {
+                let turn = self.turn;
+                for tech in tree.learn_unfocused(&mut self.market.tech, done.research, &mut research_rng) {
+                    self.market.tech_unlocks.push(TechUnlock { turn, tech, firm: None, by_spread: false });
+                }
             }
         }
     }
@@ -5901,6 +5922,109 @@ mod religion_should {
         }
         let end: f64 = state.coin_holdings().values().sum();
         assert!((end - (start + minted - sinks)).abs() <= 1e-9 * start.max(end), "{end} != {}", start + minted - sinks);
+    }
+
+    #[test]
+    fn put_church_research_on_the_market_spread_over_techs_and_not_on_firms() {
+        use std::collections::BTreeMap;
+
+        use rand::rngs::StdRng;
+        use rand::{RngCore, SeedableRng};
+
+        use crate::game::good::TIME;
+        use crate::game::pop_property::PopPRow;
+        use crate::game::tech::Technology;
+        use crate::playstate::CHURCH_RESEARCH_SALT;
+
+        let mut state = closed_market();
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new())
+            .with_religion(Religion::new(NO_RELIGION, "none").with_attraction(0.0))
+            .with_religion(faith(1.0))
+            .with_institution(InstitutionData::church(1, "church", FAITH));
+        let factuals = std::mem::replace(&mut state.factuals, Factuals::new());
+        for id in [1, 2, 3] {
+            let pop = state.actors.pop_mut(id);
+            pop.set_religion(FAITH, &factuals);
+            pop.property.insert(TIME, PopPRow::new(100.0));
+        }
+        state.factuals = factuals;
+        // Techs 1, 2, and 3 are of different categories and can be learned.
+        // Tech 4 needs 5, which is unknown, so it cannot be learned yet.
+        let mut blocked = Technology::new(4, "later", 1000.0, &["stone"]);
+        blocked.parents = vec![5];
+        state
+            .factuals
+            .tech_tree
+            .insert_techs(BTreeMap::from([
+                (1, Technology::new(1, "a", 1000.0, &["metal"])),
+                (2, Technology::new(2, "b", 1000.0, &["cloth"])),
+                (3, Technology::new(3, "c", 1000.0, &["wood"])),
+                (blocked.id, blocked),
+                (5, Technology::new(5, "stone", 1000.0, &["stone"])),
+            ]))
+            .unwrap();
+        state.factuals.link_techs().unwrap();
+        // No firm aims at any research.
+        state.market.firms.clear();
+        state.market.day_seed = 3;
+        state.turn = 7;
+        let mut day = crate::game::ledger::LedgerDay::default();
+        state.institutions_day(&mut day);
+        let made = state.actors.institution(1).last_day.research;
+        assert!(made > 0.0, "the church made research");
+
+        // The same split as learn: a weight per target in id order.
+        let mut rng = StdRng::seed_from_u64(3 ^ CHURCH_RESEARCH_SALT);
+        let weights: Vec<f64> = (0..4).map(|_| rng.next_u64() as f64 / u64::MAX as f64).collect();
+        let total: f64 = weights.iter().sum();
+        let market = &state.market.tech;
+        let mut reached = 0;
+        for (k, tech) in [1, 2, 3, 5].into_iter().enumerate() {
+            let want = made * weights[k] / total;
+            assert!((market.experience_toward(tech) - want).abs() < 1e-9, "tech {tech}");
+            if market.experience_toward(tech) > 0.0 {
+                reached += 1;
+            }
+        }
+        assert!(reached > 1, "spread over more than one tech");
+        assert_eq!(market.experience_toward(4), 0.0);
+        assert!(state.market.tech_unlocks.is_empty());
+        for firm in state.actors.firms.values() {
+            assert_eq!(firm.holding(107), 0.0);
+            assert!(firm.tech.experience.is_empty());
+        }
+    }
+
+    #[test]
+    fn record_a_market_unlock_from_church_research() {
+        use std::collections::BTreeMap;
+
+        use crate::game::good::TIME;
+        use crate::game::pop_property::PopPRow;
+        use crate::game::tech::Technology;
+        use crate::game::techtree::TechUnlock;
+
+        let mut state = closed_market();
+        let mut church = InstitutionData::church(1, "church", FAITH);
+        church.research_per_time = 10.0;
+        state.factuals = std::mem::replace(&mut state.factuals, Factuals::new())
+            .with_religion(Religion::new(NO_RELIGION, "none").with_attraction(0.0))
+            .with_religion(faith(1.0))
+            .with_institution(church);
+        let factuals = std::mem::replace(&mut state.factuals, Factuals::new());
+        for id in [1, 2, 3] {
+            let pop = state.actors.pop_mut(id);
+            pop.set_religion(FAITH, &factuals);
+            pop.property.insert(TIME, PopPRow::new(100.0));
+        }
+        state.factuals = factuals;
+        state.factuals.tech_tree.insert_techs(BTreeMap::from([(1, Technology::new(1, "a", 0.001, &["metal"]))])).unwrap();
+        state.factuals.link_techs().unwrap();
+        state.turn = 4;
+        let mut day = crate::game::ledger::LedgerDay::default();
+        state.institutions_day(&mut day);
+        assert!(state.market.tech.knows(1));
+        assert_eq!(state.market.tech_unlocks, vec![TechUnlock { turn: 4, tech: 1, firm: None, by_spread: false }]);
     }
 }
 

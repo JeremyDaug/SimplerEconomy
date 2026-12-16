@@ -404,6 +404,52 @@ impl TechTree {
         unlocked
     }
 
+    /// # Learn Unfocused
+    ///
+    /// Gives `learner` `amount` experience that is not tied to any
+    /// process or category, such as a church's research, and unlocks what
+    /// it pays for.
+    ///
+    /// The targets are every tech `learner` does not know whose
+    /// [`Self::learn_speed`] is above 0, across categories, in id order.
+    /// Each target draws a weight from `rng` in id order, and the amount
+    /// is split by those weights, as [`Self::learn`] splits runs. Each
+    /// target keeps its share times its learn speed. A target whose
+    /// experience reaches its [`Technology::cost`] is unlocked for the
+    /// learner and its experience is cleared. With no target, nothing is
+    /// added and no draw is made.
+    ///
+    /// Returns the techs unlocked, in id order.
+    pub fn learn_unfocused(&self, learner: &mut TechState, amount: f64, rng: &mut dyn RngCore) -> Vec<usize> {
+        if !(amount.is_finite() && amount > 0.0) {
+            return Vec::new();
+        }
+        let targets: Vec<(usize, f64)> = self
+            .techs
+            .values()
+            .filter(|tech| !self.is_known(tech.id, &[learner]))
+            .map(|tech| (tech.id, self.learn_speed(tech.id, &[learner])))
+            .filter(|&(_, speed)| speed > 0.0)
+            .collect();
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let weights: Vec<f64> = targets.iter().map(|_| unit_draw(rng)).collect();
+        let total: f64 = weights.iter().sum();
+        let mut unlocked = Vec::new();
+        for (&(tech, speed), &weight) in targets.iter().zip(&weights) {
+            let share = if total > 0.0 { weight / total } else { 1.0 / targets.len() as f64 };
+            let gathered = learner.experience.entry(tech).or_insert(0.0);
+            *gathered += amount * share * speed;
+            if *gathered >= self.techs[&tech].cost {
+                learner.experience.remove(&tech);
+                learner.unlocked.insert(tech);
+                unlocked.push(tech);
+            }
+        }
+        unlocked
+    }
+
     /// # Research Targets
     ///
     /// The techs a researcher in an industry aims its bought research at,
