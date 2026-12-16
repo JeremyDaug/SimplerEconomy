@@ -8358,6 +8358,25 @@ mod run_subsistence_should {
     }
 
     #[test]
+    fn plan_only_on_the_tools_on_hand() {
+        // Three tools, two of them in use from the day's job and one saved
+        // aside: only the one on hand serves a run, so the plan and the run
+        // both take option 101 once, with that tool.
+        let factuals = world();
+        let mut pop = hungry();
+        let mut row = PopPRow::new(1.0);
+        row.used = 2.0;
+        pop.property.insert(TOOL, row);
+        pop.savings.insert(TOOL, 1.0);
+        let plan = pop.plan_subsistence(&factuals, None, 1.0, InputSource::Held);
+        let runs = plan.iter().find(|run| run.process == 101).expect("option 101");
+        near(runs.iterations, 1.0);
+        pop.run_subsistence(&factuals, None);
+        near(quantity(&pop, 1), 7.5);
+        near(pop.property[&TOOL].used, 3.0);
+    }
+
+    #[test]
     fn hold_off_when_every_need_is_stocked() {
         // Five days of each need is the stock rule's full mark.
         let mut pop = hungry();

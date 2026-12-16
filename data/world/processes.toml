@@ -749,9 +749,10 @@ outputs = [
 # process id equals its output good id, except make steel with charcoal
 # (106), the second way to make steel. Steel takes iron and coal, or iron
 # and charcoal. Machine tools take a steel tool as capital, used and kept.
-# No desire asks for these goods yet: they are bought as tools (steel and
-# machine tools sit in the tool buckets) or as inputs of the other steel
-# processes.
+# They are bought as tools (steel and machine tools sit in the tool
+# buckets), as inputs of the other steel processes, and by the desires
+# that tech desire changes in data/world/techs.toml add: steel, steel
+# tools, cutlery, and steel cookware.
 
 [[processes]]
 id = 101

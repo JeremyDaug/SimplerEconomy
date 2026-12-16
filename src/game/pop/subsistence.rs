@@ -646,16 +646,28 @@ impl Pop {
 
     /// # Option Stock
     ///
-    /// Units this pop holds of each input of `process` other than time,
-    /// every member of a bucket slot included.
+    /// Units on hand, see [`Self::on_hand`], of each input of `process`
+    /// other than time, every member of a bucket slot included.
     fn option_stock(&self, process: &Process) -> HashMap<usize, f64> {
         process
             .inputs
             .iter()
             .filter(|input| input.good != TIME)
             .flat_map(|input| input.members().iter().copied())
-            .map(|good| (good, self.holding(good)))
+            .map(|good| (good, self.on_hand(good)))
             .collect()
+    }
+
+    /// # On Hand
+    ///
+    /// Units of `good` a subsistence run can draw: the row's quantity.
+    ///
+    /// Capital in use and currency savings are left out, since a run
+    /// takes neither. Subsistence runs after the pop's job, before decay
+    /// returns its used capital, so a tool the job used that day is not on
+    /// hand. A good the pop has never held is 0.
+    pub(crate) fn on_hand(&self, good: usize) -> f64 {
+        self.property.get(&good).map_or(0.0, |row| row.quantity)
     }
 
     /// # Plan Subsistence
@@ -667,9 +679,10 @@ impl Pop {
     /// goes to the option with the highest [`Self::option_per_time`] above
     /// 0, at the stock the pop holds plus what earlier steps made, so a
     /// need the plan has filled stops counting and the next option takes
-    /// over. An option starts only when [`Self::can_start`] passes for
-    /// `source`. With [`InputSource::Held`] the held units of each required
-    /// input also limit its iterations.
+    /// over. Inputs are counted on hand, see [`Self::on_hand`], the units
+    /// a run can draw. An option starts only when [`Self::can_start`]
+    /// passes for `source`. With [`InputSource::Held`] the units on hand
+    /// of each required input also limit its iterations.
     ///
     /// The repeat rule: an option runs up to once per household with no
     /// optional input. Past that, each iteration needs a unit of every
@@ -709,7 +722,7 @@ impl Pop {
         for &process in cache.options() {
             for input in process.inputs.iter().filter(|input| input.good != TIME) {
                 for &good in input.members() {
-                    held.entry(good).or_insert_with(|| self.holding(good));
+                    held.entry(good).or_insert_with(|| self.on_hand(good));
                 }
             }
             if !Self::can_start(process, factuals, market, source, &held) {
@@ -832,7 +845,7 @@ impl Pop {
                 }
                 // A bucket slot runs on every member held.
                 for &good in input.members() {
-                    let units = self.property.get(&good).map_or(0.0, |row| row.quantity);
+                    let units = self.on_hand(good);
                     if units > 0.0 {
                         inputs.insert(good, units);
                     }

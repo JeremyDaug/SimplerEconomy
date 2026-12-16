@@ -425,7 +425,10 @@ tags = ["share", "auctioned"]
 
 # Steel and its goods, ids 101 to 105. Each is locked behind a tech in
 # data/world/techs.toml, so no one makes or seeks it until a holder
-# unlocks that tech. No desire asks for them yet.
+# unlocks that tech. Desires ask for them only through tech desire
+# changes in data/world/techs.toml: steel joins the trinkets, steel tools
+# join the household tools desire, and cutlery and steel cookware get
+# desires of their own.
 [[goods]]
 id = 101
 name = "steel"

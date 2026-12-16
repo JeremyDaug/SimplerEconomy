@@ -19,7 +19,7 @@ A locked process is kept out at each place it could start:
 - Adding lines: `line_candidates_worked` takes only processes the firm or its market has opened.
 - Pops taking up a craft or labor: `Pop::labor_to_split_for` takes only processes the market has opened.
 
-A locked good is made only by locked processes, which the loader checks. A tool bucket may list a locked good. `Factuals::pick_bucket_goods` never picks a member the market has not opened and never gives it a share of the slot's demand. No desire asks for a locked good.
+A locked good is made only by locked processes, which the loader checks. A tool bucket may list a locked good. `Factuals::pick_bucket_goods` never picks a member the market has not opened and never gives it a share of the slot's demand. Base desires never ask for a locked good. A tech's desire changes can add one, see [Desire changes](#desire-changes), and they are made as soon as the market or any of its firms holds the tech, so pops can ask for a good before the market has opened it.
 
 ## Learning by experience
 
