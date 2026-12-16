@@ -298,21 +298,86 @@ pub struct Institution {
     pub last_day: InstitutionDay,
 }
 
+
+/// Something that can hold coin and move it.
+///
+/// Implemented for pops, firms, and institutions so a transfer can run
+/// between any pair of actors. Nation is not wired yet.
+pub trait CoinHolder {
+    /// Units of `good` held.
+    fn coin_holding(&self, good: usize) -> f64;
+    /// Removes up to `amount` of `good`. Returns the units removed.
+    fn coin_pay(&mut self, good: usize, amount: f64) -> f64;
+    /// Adds `amount` of `good`.
+    fn coin_receive(&mut self, good: usize, amount: f64);
+}
+
+impl CoinHolder for Pop {
+    fn coin_holding(&self, good: usize) -> f64 {
+        self.holding(good)
+    }
+    fn coin_pay(&mut self, good: usize, amount: f64) -> f64 {
+        self.pay_up_to(good, amount)
+    }
+    fn coin_receive(&mut self, good: usize, amount: f64) {
+        self.receive_payment(good, amount);
+    }
+}
+
+impl CoinHolder for Institution {
+    fn coin_holding(&self, good: usize) -> f64 {
+        self.holding(good)
+    }
+    fn coin_pay(&mut self, good: usize, amount: f64) -> f64 {
+        self.pay_out(good, amount)
+    }
+    fn coin_receive(&mut self, good: usize, amount: f64) {
+        self.receive(good, amount);
+    }
+}
+
+impl CoinHolder for crate::game::firm::Firm {
+    fn coin_holding(&self, good: usize) -> f64 {
+        self.holding(good)
+    }
+    fn coin_pay(&mut self, good: usize, amount: f64) -> f64 {
+        self.release_good(good, amount)
+    }
+    fn coin_receive(&mut self, good: usize, amount: f64) {
+        self.receive_good(good, amount);
+    }
+}
+
+
+/// # Transfer Coin
+///
+/// Moves up to `amount` of `coin` from `from` to `to`.
+///
+/// Both sides are any [`CoinHolder`]. Returns the units that actually moved.
+pub fn transfer_coin(from: &mut impl CoinHolder, to: &mut impl CoinHolder, coin: usize, amount: f64) -> f64 {
+    let paid = from.coin_pay(coin, amount.max(0.0));
+    if paid > 0.0 {
+        to.coin_receive(coin, paid);
+    }
+    paid
+}
+
 /// # Move Coin
 ///
-/// Moves coin between this institution and a set of pops.
+/// Moves coin between one actor and a set of pops.
 ///
+/// The single side is any [`CoinHolder`] (pop, firm, or institution).
 /// `candidates` are pop ids already listed on the market, in ascending
-/// order. `filter` decides which of them take part. `amount_of` is the
-/// coin each selected pop should give or receive, before any budget.
-/// `from_pop` is true when the pop pays the institution (a tithe or tax)
-/// and false when the institution pays the pop (a gift or charity).
-/// `budget_share` is the most of the paying side's coin that may move,
-/// `0..=1`. When the total wanted exceeds that budget the amounts are
-/// scaled down together. `on_paid` runs on each pop that actually moves
-/// coin, after the move. Returns the total coin moved.
+/// order. `filter` and `amount_of` select and size the pop side; both
+/// can be widened later to other actor kinds. `from_pop` is true when
+/// the pop pays the single side (a tithe or tax) and false when the
+/// single side pays the pop (a gift or charity). `budget_share` is the
+/// most of the paying side's coin that may move, `0..=1`. When the total
+/// wanted exceeds that budget the amounts are scaled down together.
+/// `on_paid` runs on each pop that actually moves coin, after the move.
+/// Returns the total coin moved.
 fn move_coin(
-    institution: &mut Institution,
+    single: &mut impl CoinHolder,
     pops: &mut HashMap<usize, Pop>,
     coin: usize,
     candidates: &[usize],
@@ -345,7 +410,7 @@ fn move_coin(
         // by pay_up_to, so the share here is 1.
         f64::INFINITY
     } else {
-        institution.holding(coin) * budget_share.clamp(0.0, 1.0)
+        single.coin_holding(coin) * budget_share.clamp(0.0, 1.0)
     };
     if wanted <= 0.0 || budget <= 0.0 {
         return 0.0;
@@ -359,15 +424,9 @@ fn move_coin(
         }
         let pop = pops.get_mut(&id).expect("listed pop");
         let paid = if from_pop {
-            let paid = pop.pay_up_to(coin, amount);
-            institution.receive(coin, paid);
-            paid
+            transfer_coin(pop, single, coin, amount)
         } else {
-            let paid = institution.pay_out(coin, amount);
-            if paid > 0.0 {
-                pop.receive_payment(coin, paid);
-            }
-            paid
+            transfer_coin(single, pop, coin, amount)
         };
         if paid > 0.0 {
             on_paid(pop);
