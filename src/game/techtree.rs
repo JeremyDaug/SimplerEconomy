@@ -453,8 +453,27 @@ impl TechTree {
         targets: &[usize],
         bought: f64,
     ) -> Vec<usize> {
-        let experience = research_experience(bought);
-        if targets.is_empty() || experience <= 0.0 {
+        self.research_experience_for(learner, shared, targets, research_experience(bought))
+    }
+
+    /// # Research Experience For
+    ///
+    /// Gives `learner` `experience` toward `targets`, split as
+    /// [`Self::research`] splits a day's research.
+    ///
+    /// The experience is split equally over `targets`, and each target keeps
+    /// its share times its [`Self::learn_speed`]. A caller that turns several
+    /// research goods into experience on one day passes each good's part of
+    /// the day's experience, see [`research_experience`]. Returns the techs
+    /// unlocked, in `targets` order.
+    pub fn research_experience_for(
+        &self,
+        learner: &mut TechState,
+        shared: Option<&TechState>,
+        targets: &[usize],
+        experience: f64,
+    ) -> Vec<usize> {
+        if targets.is_empty() || !(experience.is_finite() && experience > 0.0) {
             return Vec::new();
         }
         let share = experience / targets.len() as f64;

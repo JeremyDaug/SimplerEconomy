@@ -4002,39 +4002,73 @@ pub(crate) fn shop_firm_with(
 /// Buys the research `firm`'s budget pays for today.
 ///
 /// A firm with no [`Firm::research_budget`], a world with no research
-/// good, see [`Factuals::research_good`], or a firm with nothing left to
+/// good, see [`Factuals::research_goods`], or a firm with nothing left to
 /// research, see [`Firm::research_targets`] over the market's tech, buys
-/// none. The want is the budget over the market price, rounded down to the
-/// good's [`buy_step`] so the firm never spends past its budget, less the
-/// research it already holds. It is bid through [`note_bid`] and bought at
-/// the market price from any seller, never through the firm's deal bid, so
-/// the firm pays no more than the normal price. The purse caps the take, so
-/// a short day buys less and the budget stays as it is. The research held
-/// is turned into experience later in the day, see
-/// [`crate::game::techtree::TechTree::research`]. Returns how the take
+/// none. Of the research goods for sale, the firm may buy general research
+/// and specialized research that suits at least one of its targets, see
+/// [`Factuals::research_suits`]. It does not buy specialized research that
+/// suits none of them.
+///
+/// The budget is one budget, in coin. The research the firm already holds,
+/// each research good at its market price, comes off it first. The goods it
+/// may buy go in ascending id order, and each takes as much of the coin
+/// left as it can: the coin left over its market price, rounded down to the
+/// good's [`buy_step`], so the firm never spends past its budget in total.
+/// What it buys comes off the coin left at the market price. Each good is
+/// bid through [`note_bid`] and bought at the market price from any seller,
+/// never through the firm's deal bid, so the firm pays no more than the
+/// normal price. The purse caps the take, so a short day buys less and the
+/// budget stays as it is. With one research good this is the budget over
+/// the price, less what it holds, as before. The research held is turned
+/// into experience later in the day, see
+/// [`crate::game::techtree::TechTree::research`]. Returns how the last take
 /// ended.
 fn buy_research(firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>) -> Walk {
-    let Some(good) = ctx.factuals.research_good() else {
+    let goods = ctx.factuals.research_goods();
+    if goods.is_empty() || firm.research_budget <= 0.0 {
         return Walk::Done;
+    }
+    let targets = firm.research_targets(ctx.factuals, &ctx.market.tech);
+    if targets.is_empty() {
+        return Walk::Done;
+    }
+    let priced = |good: usize| {
+        let price = ctx.market.price(good);
+        (price.is_finite() && price > 0.0).then_some(price)
     };
-    if firm.research_budget <= 0.0 || !ctx.factuals.is_for_sale(good) {
-        return Walk::Done;
+    let held: f64 = goods
+        .iter()
+        .filter_map(|&good| priced(good).map(|price| firm.holding(good).max(0.0) * price))
+        .sum();
+    let mut left = firm.research_budget - held;
+    let mut walk = Walk::Done;
+    for good in goods {
+        if !ctx.factuals.is_for_sale(good) {
+            continue;
+        }
+        let suited = ctx.factuals.get_good(good).is_some_and(|spec| spec.categories.is_empty())
+            || targets.iter().any(|&tech| ctx.factuals.research_suits(good, tech));
+        if !suited {
+            continue;
+        }
+        let Some(price) = priced(good) else {
+            continue;
+        };
+        let step = buy_step(ctx.market, ctx.factuals, good);
+        let want = grid_down((left / price).max(0.0), step);
+        if want <= 0.0 {
+            continue;
+        }
+        note_bid(ctx, &*firm, good, want, None);
+        firm.note_sought(good, want);
+        let take = take_firm_meetings(firm, pops, ctx, good, want, None, &mut None);
+        left -= take.units.max(0.0) * price;
+        walk = take.walk;
+        if matches!(walk, Walk::Broke { .. }) {
+            break;
+        }
     }
-    if firm.research_targets(ctx.factuals, &ctx.market.tech).is_empty() {
-        return Walk::Done;
-    }
-    let price = ctx.market.price(good);
-    if !(price.is_finite() && price > 0.0) {
-        return Walk::Done;
-    }
-    let step = buy_step(ctx.market, ctx.factuals, good);
-    let want = grid_down((firm.research_budget / price - firm.holding(good)).max(0.0), step);
-    if want <= 0.0 {
-        return Walk::Done;
-    }
-    note_bid(ctx, &*firm, good, want, None);
-    firm.note_sought(good, want);
-    take_firm_meetings(firm, pops, ctx, good, want, None, &mut None).walk
+    walk
 }
 
 /// # Buffer Target

@@ -226,6 +226,20 @@ impl Good {
         self.tags.contains(&GoodTag::Research)
     }
 
+    /// # Research Suits
+    ///
+    /// Whether this research good can teach a tech with `categories`.
+    ///
+    /// A good that is not research suits none. A research good with no
+    /// [`Self::categories`] is general research and suits any tech, even one
+    /// with no categories. A research good with categories is specialized
+    /// and suits a tech only when one of its categories is one of
+    /// `categories`. Returns that check.
+    pub fn research_suits(&self, categories: &[String]) -> bool {
+        self.is_research()
+            && (self.categories.is_empty() || self.categories.iter().any(|tag| categories.contains(tag)))
+    }
+
     /// True when this good is tagged [`GoodTag::LandUse`].
     pub fn is_land_use(&self) -> bool {
         self.tags.contains(&GoodTag::LandUse)

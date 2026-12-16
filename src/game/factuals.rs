@@ -542,12 +542,40 @@ impl Factuals {
 
     /// # Research Good
     ///
-    /// The good firms buy as research.
+    /// The first good firms buy as research.
     ///
-    /// Returns the lowest id of a good [`Good::is_research`] takes, or
-    /// `None` when no good is.
+    /// Returns the lowest id of [`Self::research_goods`], or `None` when
+    /// no good is research.
     pub fn research_good(&self) -> Option<usize> {
-        self.goods.iter().filter(|(_, good)| good.is_research()).map(|(&id, _)| id).min()
+        self.research_goods().first().copied()
+    }
+
+    /// # Research Goods
+    ///
+    /// Every good firms can buy as research, see [`Good::is_research`].
+    ///
+    /// A research good with no [`Good::categories`] is general research. One
+    /// with categories is specialized, see [`Good::research_suits`]. Returns
+    /// the ids in ascending order.
+    pub fn research_goods(&self) -> Vec<usize> {
+        let mut ids: Vec<usize> = self.goods.iter().filter(|(_, good)| good.is_research()).map(|(&id, _)| id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// # Suits Research
+    ///
+    /// Whether research good `good` can teach tech `tech`.
+    ///
+    /// General research suits any tech. Specialized research suits a tech
+    /// only when the two share a category, see [`Good::research_suits`]. A
+    /// good that is not research, or a missing good or tech, suits none.
+    /// Returns that check.
+    pub fn research_suits(&self, good: usize, tech: usize) -> bool {
+        let (Some(spec), Some(row)) = (self.get_good(good), self.tech_tree.get_tech(tech)) else {
+            return false;
+        };
+        spec.research_suits(&row.categories)
     }
 
     /// # Rebuild Auction Uses
@@ -1151,5 +1179,99 @@ volume = 1.0
             FactualsLoadError::DuplicateGood(1) => {}
             other => panic!("expected DuplicateGood(1), got {other}"),
         }
+    }
+
+    fn research_good(id: usize, categories: &[&str], research: bool) -> Good {
+        let mut tags = std::collections::HashSet::new();
+        if research {
+            tags.insert(crate::game::good::GoodTag::Research);
+        }
+        Good {
+            id,
+            name: format!("good {id}"),
+            class: None,
+            decay_rate: 1.0,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 0.0,
+            volume: 0.0,
+            tags,
+            categories: categories.iter().map(|tag| tag.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn list_every_research_good_and_load_its_categories() {
+        // Categories load from goods TOML, beside the research tag.
+        let mut factuals = Factuals::load_from_toml(
+            r#"
+[[goods]]
+id = 107
+name = "research"
+mass = 0.0
+volume = 0.0
+tags = ["research"]
+
+[[goods]]
+id = 108
+name = "metal research"
+mass = 0.0
+volume = 0.0
+tags = ["research"]
+categories = ["metal"]
+
+[[goods]]
+id = 3
+name = "grain"
+mass = 1.0
+volume = 1.0
+categories = ["metal"]
+"#,
+        )
+        .expect("goods");
+        assert_eq!(factuals.goods[&107].categories, Vec::<String>::new());
+        assert_eq!(factuals.goods[&108].categories, vec!["metal".to_string()]);
+        assert_eq!(factuals.research_goods(), vec![107, 108]);
+        assert_eq!(factuals.research_good(), Some(107));
+        // A later research good is listed too, in id order.
+        factuals.goods.insert(50, research_good(50, &["cloth"], true));
+        assert_eq!(factuals.research_goods(), vec![50, 107, 108]);
+        assert_eq!(factuals.research_good(), Some(50));
+        factuals.goods.retain(|_, good| !good.is_research());
+        assert!(factuals.research_goods().is_empty());
+        assert_eq!(factuals.research_good(), None);
+    }
+
+    #[test]
+    fn general_research_suits_any_tech_and_specialized_only_shared_categories() {
+        let mut factuals = Factuals::load_from_toml("").expect("empty");
+        factuals.goods.insert(107, research_good(107, &[], true));
+        factuals.goods.insert(108, research_good(108, &["metal"], true));
+        factuals.goods.insert(109, research_good(109, &["cloth", "dye"], true));
+        factuals.goods.insert(3, research_good(3, &[], false));
+        factuals
+            .tech_tree
+            .insert_techs(std::collections::BTreeMap::from([
+                (1, Technology::new(1, "smelting", 10.0, &["metal"])),
+                (2, Technology::new(2, "weaving", 10.0, &["cloth"])),
+                (3, Technology::new(3, "plain", 10.0, &[])),
+            ]))
+            .unwrap();
+        for tech in [1, 2, 3] {
+            assert!(factuals.research_suits(107, tech), "general suits tech {tech}");
+        }
+        assert!(factuals.research_suits(108, 1));
+        assert!(!factuals.research_suits(108, 2));
+        assert!(!factuals.research_suits(108, 3));
+        assert!(factuals.research_suits(109, 2));
+        assert!(!factuals.research_suits(109, 1));
+        // A good that is not research suits none, and neither does a missing one.
+        assert!(!factuals.research_suits(3, 1));
+        assert!(!factuals.research_suits(999, 1));
+        assert!(!factuals.research_suits(107, 999));
+        // The world keeps good 107 general.
+        let world = Factuals::load_from_path(repo_world_dir()).expect("world");
+        assert_eq!(world.research_goods(), vec![107]);
+        assert!(world.goods[&107].categories.is_empty());
     }
 }
