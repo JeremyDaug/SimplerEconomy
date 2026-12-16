@@ -259,6 +259,11 @@ pub struct Pop {
     pub goal_span: u64,
     /// This pop's bid and ask differentials, see [`crate::game::deal`].
     pub deal: crate::game::deal::DealBook,
+    /// Religion whose attraction is doubled on the next reconsider, if any.
+    ///
+    /// Set when this pop receives the church's poor gift. Cleared when the
+    /// pop reconsiders, so the pull lasts one draw.
+    pub charity_pull: Option<usize>,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -406,6 +411,7 @@ impl Pop {
             goal_elapsed: 0,
             goal_span: 0,
             deal: crate::game::deal::DealBook::default(),
+            charity_pull: None,
         }
     }
 

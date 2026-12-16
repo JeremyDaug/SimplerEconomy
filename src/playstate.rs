@@ -452,7 +452,15 @@ impl PlayState {
                 continue;
             }
             let roll = rng.r#gen::<f64>();
-            if let Some(religion) = crate::game::religion::pick_religion(&attractions, roll) {
+            let mut draw = attractions.clone();
+            // Double the attraction of a religion that gave this pop charity
+            // yesterday. The mark is cleared so it lasts one draw.
+            if let Some(pull) = pop.charity_pull.take() {
+                if let Some(entry) = draw.iter_mut().find(|(rid, _)| *rid == pull) {
+                    entry.1 *= 2.0;
+                }
+            }
+            if let Some(religion) = crate::game::religion::pick_religion(&draw, roll) {
                 pop.set_religion(religion, &self.factuals);
             }
         }
