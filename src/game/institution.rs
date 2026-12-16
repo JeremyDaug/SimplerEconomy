@@ -348,6 +348,19 @@ impl CoinHolder for crate::game::firm::Firm {
     }
 }
 
+impl CoinHolder for crate::game::nation::Nation {
+    fn coin_holding(&self, good: usize) -> f64 {
+        self.holding(good)
+    }
+    fn coin_pay(&mut self, good: usize, amount: f64) -> f64 {
+        self.pay_out(good, amount)
+    }
+    fn coin_receive(&mut self, good: usize, amount: f64) {
+        self.receive(good, amount);
+    }
+}
+
+
 
 /// # Transfer Coin
 ///
@@ -362,11 +375,22 @@ pub fn transfer_coin(from: &mut impl CoinHolder, to: &mut impl CoinHolder, coin:
     paid
 }
 
+/// # Tithe
+///
+/// Takes `rate` of `from`'s holding of `coin` and moves it to `to`.
+///
+/// `rate` is `0..=1`. Works for any [`CoinHolder`], so a pop, firm, or
+/// nation can be taxed later with the same call. Returns the units moved.
+pub fn tithe(from: &mut impl CoinHolder, to: &mut impl CoinHolder, coin: usize, rate: f64) -> f64 {
+    let due = rate.clamp(0.0, 1.0) * from.coin_holding(coin);
+    transfer_coin(from, to, coin, due)
+}
+
 /// # Move Coin
 ///
 /// Moves coin between one actor and a set of pops.
 ///
-/// The single side is any [`CoinHolder`] (pop, firm, or institution).
+/// The single side is any [`CoinHolder`] (pop, firm, institution, or nation).
 /// `candidates` are pop ids already listed on the market, in ascending
 /// order. `filter` and `amount_of` select and size the pop side; both
 /// can be widened later to other actor kinds. `from_pop` is true when
