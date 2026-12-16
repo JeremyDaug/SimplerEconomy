@@ -219,6 +219,13 @@ impl Good {
 
     /// # Is Land Use
     ///
+    /// # Is Research
+    ///
+    /// True when this good is tagged [`GoodTag::Research`].
+    pub fn is_research(&self) -> bool {
+        self.tags.contains(&GoodTag::Research)
+    }
+
     /// True when this good is tagged [`GoodTag::LandUse`].
     pub fn is_land_use(&self) -> bool {
         self.tags.contains(&GoodTag::LandUse)
@@ -340,6 +347,9 @@ pub enum GoodTag {
     Skill,
     /// An industrial good. Capital-intensive, and not made by subsistence.
     Industrial,
+    /// Research. Pops make it by labor and firms buy it to turn into tech
+    /// experience, see [`crate::game::techtree::TechTree::research`].
+    Research,
     /// A day's use of land, rented from the land's owner. The subsistence
     /// options "on land" take it as an ordinary input.
     LandUse,
@@ -417,6 +427,7 @@ impl PartialEq for GoodTag {
             | (Self::Auctioned, Self::Auctioned)
             | (Self::Skill, Self::Skill)
             | (Self::Industrial, Self::Industrial)
+            | (Self::Research, Self::Research)
             | (Self::LandUse, Self::LandUse)
             | (Self::Share, Self::Share)
             | (Self::Money, Self::Money) => true,

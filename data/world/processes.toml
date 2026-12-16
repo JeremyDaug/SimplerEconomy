@@ -842,3 +842,17 @@ outputs = [
     { good = 105, amount = 1.0 },
     { good = 34, amount = 0.01, fixed = true },
 ]
+
+# Research labor. A pop that takes it up sells research to the firms that
+# buy it, see docs/handoff/tech.md. 4 time makes 1 research, and it takes
+# no skill. Labor runs teach no tech, so it has no category.
+[[processes]]
+id = 107
+name = "do research"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 4.0 },
+]
+outputs = [
+    { good = 107, amount = 1.0 },
+]

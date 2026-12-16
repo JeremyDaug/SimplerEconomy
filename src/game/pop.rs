@@ -3964,6 +3964,8 @@ pub(crate) fn shop_firm_with(
     for &(good, need) in &optional {
         let _ = buy_firm_slot(firm, pops, &mut ctx, &mut claimed, &splits, good, need);
     }
+    // Research is a running cost, after the runs' inputs and before the buffer.
+    let _ = buy_research(firm, pops, &mut ctx);
     // The buffer is spare. A short purse leaves it and shops the next
     // input. A good two or more lines share that was short on the market
     // gets no buffer, so it does not stack on a summed need that others
@@ -3993,6 +3995,46 @@ pub(crate) fn shop_firm_with(
         let _ = buy_firm_input(firm, pops, &mut ctx, &mut claimed, good, target, false);
     }
     ctx.book
+}
+
+/// # Buy Research
+///
+/// Buys the research `firm`'s budget pays for today.
+///
+/// A firm with no [`Firm::research_budget`], a world with no research
+/// good, see [`Factuals::research_good`], or a firm with nothing left to
+/// research, see [`Firm::research_targets`] over the market's tech, buys
+/// none. The want is the budget over the market price, rounded down to the
+/// good's [`buy_step`] so the firm never spends past its budget, less the
+/// research it already holds. It is bid through [`note_bid`] and bought at
+/// the market price from any seller, never through the firm's deal bid, so
+/// the firm pays no more than the normal price. The purse caps the take, so
+/// a short day buys less and the budget stays as it is. The research held
+/// is turned into experience later in the day, see
+/// [`crate::game::techtree::TechTree::research`]. Returns how the take
+/// ended.
+fn buy_research(firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>) -> Walk {
+    let Some(good) = ctx.factuals.research_good() else {
+        return Walk::Done;
+    };
+    if firm.research_budget <= 0.0 || !ctx.factuals.is_for_sale(good) {
+        return Walk::Done;
+    }
+    if firm.research_targets(ctx.factuals, &ctx.market.tech).is_empty() {
+        return Walk::Done;
+    }
+    let price = ctx.market.price(good);
+    if !(price.is_finite() && price > 0.0) {
+        return Walk::Done;
+    }
+    let step = buy_step(ctx.market, ctx.factuals, good);
+    let want = grid_down((firm.research_budget / price - firm.holding(good)).max(0.0), step);
+    if want <= 0.0 {
+        return Walk::Done;
+    }
+    note_bid(ctx, &*firm, good, want, None);
+    firm.note_sought(good, want);
+    take_firm_meetings(firm, pops, ctx, good, want, None, &mut None).walk
 }
 
 /// # Buffer Target

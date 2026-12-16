@@ -1,6 +1,6 @@
 # Technology
 
-Technology: tech data, categories, locks and unlocks, new goods and processes, learning by experience, desire changes, and tool efficiency. Share increases, direct research, and secondary industries are not built.
+Technology: tech data, categories, locks and unlocks, new goods and processes, learning by experience, research, desire changes, and tool efficiency. Share increases, buying a tech from another firm, reverse engineering, a research discount for a tech already known, and secondary industries are not built.
 
 ## Where tech lives
 
@@ -33,6 +33,49 @@ A locked good is made only by locked processes, which the loader checks. A tool 
 - Each firm learns from its own lines' completed runs, and drops experience toward techs the market already knows.
 
 Order: the pops' pool first in process id order, then firms in ascending id order, each firm's processes in id order. All splits draw from one `StdRng` seeded from `Market::day_seed ^ TECH_SALT`, so a seed gives the same splits. The day's shared `Market::day_rng` is not used, because planning draws from it during the parallel production step.
+
+## Research
+
+Research is a purchased labor. Pops make it, firms buy it, and a firm turns what it bought into focused experience toward the tech it chose. Experience from runs stays as it is, so research is on top of it.
+
+### The research good
+
+The research good is the good tagged `research` (`GoodTag::Research`), read through `Factuals::research_good`. In the world it is good 107. Like labor it has no mass and decays at 1.0, so research nobody buys is gone by night.
+
+Pops make it by the labor process "do research" (process 107, tagged `labor`): 4 time makes 1 research. It takes no skill and has no category, so its runs teach no tech. Pops do no research themselves. They take the labor up the way they take up any labor, see `Pop::labor_to_split_for` and `PlayState::split_for_labor`: when its pay a time beats what the households earn where they are, and research has traded, or stayed short, long enough. Firm demand is what makes it short. A firm's bid for research counts as sought on the market, and sought over offered builds its shortage pressure, so households split off to work it once firms ask for it. With no firm demand nobody makes it. The price opens at the labor's cost plus the market margin, like any good with a method.
+
+### Buying research
+
+`Firm::research_budget` is the coin a day a firm spends on research. It is a standing amount, held from day to day.
+
+- A firm starts with none.
+- Only a research goal grows it, see [Research goal](#research-goal). Each pick adds `RESEARCH_GOAL_SHARE` (0.2) of `Firm::profit_surplus`, which is `Firm::profit_avg` held at 0 or more. The budget stays when the goal ends.
+- On market day, after the inputs its runs spend and before its buffer, a firm buys research up to its budget, see `buy_research` in `src/game/pop.rs`. It wants the budget over the market price, rounded down to whole units, so it never spends past the budget. It buys at the market price from any seller and never through its deal bid, so it pays no more than the normal price. A day its purse cannot pay it all, it buys less and the budget stays.
+- A firm with nothing left to research buys none.
+- Research is a running cost. What a firm turns into experience goes on `FirmBudget::research` at the market price. That figure comes off the day's profit in `Firm::note_base_profit`, so it lowers `profit_avg`, and it is part of the day's cost in `Firm::record_cost`. It is not in the margin that sets the owner wage.
+- `Firm::hold_research_budget` runs each planning day. It shrinks the budget only when the firm cannot carry it. A starving firm halves it each day it starves. A firm whose `profit_avg` is under 0 cuts it by that loss, to at least 0. Any other firm keeps it as it is.
+
+### Targets
+
+The firm's industry is every category on the processes of its lines. `Firm::research_targets` takes the first `Firm::research_focus` techs of `TechTree::research_targets`: techs neither the firm nor its market knows, that share a category with the industry, and whose learn speed is above 0, lowest `Technology::tier` first and the lowest id on a tie. Tech the market knows counts as known to the firm. A tech with no known parent is passed over, since research toward it would be lost. `research_focus` is 1, so a firm aims at one tech. With more, the research is split equally.
+
+### Turning research into experience
+
+`PlayState::convert_research` runs after production and before learning by experience, so the experience counts the same day, before the research rots at night. For each live listed firm in ascending id order, all the research it holds leaves its stock and goes to `TechTree::research`:
+
+- A day's research is worth `log2(1 + units)` experience, see `research_experience`. It grows without end, but each doubling adds only one more unit.
+- The experience is split equally over the targets. Each target keeps its share times its learn speed, `known parents / all parents` (1 with no parents), counting the firm's tech and its market's.
+- At `cost` the firm unlocks the tech, its experience is cleared, and the unlock is pushed onto `Market::tech_unlocks`.
+
+A firm with no target keeps its research, and it rots.
+
+### Research goal
+
+`FirmGoal::Research` (step kind 10) grows the research budget once when it is picked, see `Firm::start_goal`, and is met at once. In `firm_step_weights` it has no floor of 1, unlike every other goal. Its weight is
+
+`0.25 * max(aggression, 0) + 1.0 * max(novelty, 0)`
+
+(`RESEARCH_LEAN_AGGRESSION` and `RESEARCH_LEAN_NOVELTY`). A passive, hidebound firm never picks it, and for a keen firm it stays rare beside the floored goals. The repeat penalty divides it like any other goal. `Firm::review_plan` sets it to 0 with no market, no target, or no profit surplus. Settling firms and the draw after a finished save leave it out, as they leave out every goal but their own lists.
 
 ## Spread
 

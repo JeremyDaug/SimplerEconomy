@@ -19,8 +19,9 @@ use crate::game::tech::{TechLoadError, Technology};
 /// market uses, and each firm's own [`TechState`] on top of it. Pops hold
 /// none.
 ///
-/// Techs are learned by experience, see [`Self::learn`], and a tech a firm
-/// knows spreads to its market over time, see [`Self::spread_day`].
+/// Techs are learned by experience, see [`Self::learn`], and by the
+/// research a firm buys, see [`Self::research`], and a tech a firm knows
+/// spreads to its market over time, see [`Self::spread_day`].
 #[derive(Debug, Clone, Default)]
 pub struct TechTree {
     /// Every tech, keyed by id.
@@ -403,6 +404,81 @@ impl TechTree {
         unlocked
     }
 
+    /// # Research Targets
+    ///
+    /// The techs a researcher in an industry aims its bought research at,
+    /// at most `count` of them.
+    ///
+    /// `categories` is the industry: every category on the researcher's
+    /// lines. A candidate is a tech none of `holders` knows, a firm passing
+    /// its own state and its market's, that shares a category with the
+    /// industry, see [`Technology::shares_category`], and whose
+    /// [`Self::learn_speed`] is above 0, so research toward it is not lost.
+    /// The candidates go lowest [`Technology::tier`] first, and the lowest
+    /// id breaks a tie. Returns the first `count` of them.
+    pub fn research_targets(&self, categories: &[String], holders: &[&TechState], count: usize) -> Vec<usize> {
+        if categories.is_empty() || count == 0 {
+            return Vec::new();
+        }
+        let mut candidates: Vec<(usize, usize)> = self
+            .techs
+            .values()
+            .filter(|tech| !self.is_known(tech.id, holders) && tech.shares_category(categories))
+            .filter(|tech| self.learn_speed(tech.id, holders) > 0.0)
+            .map(|tech| (tech.tier, tech.id))
+            .collect();
+        candidates.sort_unstable();
+        candidates.into_iter().take(count).map(|(_, id)| id).collect()
+    }
+
+    /// # Research
+    ///
+    /// Turns `bought` units of research into experience for `learner`, and
+    /// unlocks what it pays for.
+    ///
+    /// `shared` is tech the learner also uses, the market's for a firm.
+    /// The day's research is worth [`research_experience`] of `bought`,
+    /// split equally over `targets`. Each target keeps its share times its
+    /// [`Self::learn_speed`] over the learner and `shared`, so a tech
+    /// missing parents learns slower. A target already known, or not in the
+    /// tree, keeps none of its share. A target whose experience reaches its
+    /// [`Technology::cost`] is unlocked for the learner and its experience
+    /// is cleared.
+    ///
+    /// Returns the techs unlocked, in `targets` order.
+    pub fn research(
+        &self,
+        learner: &mut TechState,
+        shared: Option<&TechState>,
+        targets: &[usize],
+        bought: f64,
+    ) -> Vec<usize> {
+        let experience = research_experience(bought);
+        if targets.is_empty() || experience <= 0.0 {
+            return Vec::new();
+        }
+        let share = experience / targets.len() as f64;
+        let mut unlocked = Vec::new();
+        for &tech in targets {
+            let speed = {
+                let mut holders: Vec<&TechState> = vec![&*learner];
+                holders.extend(shared);
+                if self.is_known(tech, &holders) { 0.0 } else { self.learn_speed(tech, &holders) }
+            };
+            if speed <= 0.0 {
+                continue;
+            }
+            let gathered = learner.experience.entry(tech).or_insert(0.0);
+            *gathered += share * speed;
+            if *gathered >= self.techs[&tech].cost {
+                learner.experience.remove(&tech);
+                learner.unlocked.insert(tech);
+                unlocked.push(tech);
+            }
+        }
+        unlocked
+    }
+
     /// # Spread Day
     ///
     /// Moves techs firms know one day closer to their `market`.
@@ -439,6 +515,19 @@ impl TechTree {
         }
         reached
     }
+}
+
+/// # Research Experience
+///
+/// Experience one day's `bought` research is worth: `log2(1 + bought)`.
+/// It grows without end, but each doubling of what is bought adds only one
+/// more unit. Nothing bought, or a value that is not finite, is worth 0.
+/// Returns that experience.
+pub fn research_experience(bought: f64) -> f64 {
+    if !(bought.is_finite() && bought > 0.0) {
+        return 0.0;
+    }
+    (1.0 + bought).log2()
 }
 
 /// # Unit Draw
@@ -680,6 +769,115 @@ outputs = [{ good = 2, amount = 1.0 }]
         firm.unlocked.insert(1);
         tree.learn(&mut firm, Some(&market), &process, 10.0, &mut StdRng::seed_from_u64(3));
         near(firm.experience_toward(3), 10.0);
+    }
+
+    #[test]
+    fn turn_bought_research_into_log2_of_one_plus_the_units() {
+        use super::research_experience;
+        near(research_experience(0.0), 0.0);
+        near(research_experience(-2.0), 0.0);
+        near(research_experience(f64::NAN), 0.0);
+        near(research_experience(1.0), 1.0);
+        near(research_experience(3.0), 2.0);
+        near(research_experience(7.0), 3.0);
+        // Each doubling adds one more unit, without end.
+        near(research_experience(1023.0), 10.0);
+        // A tech with no parents keeps all of it.
+        let (tree, _) = split_tree();
+        let mut state = TechState::default();
+        assert!(tree.research(&mut state, None, &[1], 3.0).is_empty());
+        near(state.experience_toward(1), 2.0);
+        // Two targets split it equally.
+        let mut both = TechState::default();
+        tree.research(&mut both, None, &[1, 2], 7.0);
+        near(both.experience_toward(1), 1.5);
+        near(both.experience_toward(2), 1.5);
+        // Nothing bought, or no target, teaches nothing.
+        let mut none = TechState::default();
+        assert!(tree.research(&mut none, None, &[1], 0.0).is_empty());
+        assert!(tree.research(&mut none, None, &[], 5.0).is_empty());
+        assert!(none.experience.is_empty());
+        // Research that reaches the cost unlocks the tech and clears it.
+        let mut rich = TechState::default();
+        rich.experience.insert(1, 99.0);
+        assert_eq!(tree.research(&mut rich, None, &[1], 1.0), vec![1]);
+        assert!(rich.knows(1));
+        assert_eq!(rich.experience_toward(1), 0.0);
+    }
+
+    #[test]
+    fn slow_research_toward_a_tech_by_the_share_of_its_parents_known() {
+        // Tech 3 needs 1 and 2. Each day's research is 2 experience.
+        let mut tree = TechTree::new();
+        let mut child = Technology::new(3, "child", 100.0, &["metal"]);
+        child.parents = vec![1, 2];
+        tree.insert_techs(BTreeMap::from([
+            (1, Technology::new(1, "p1", 100.0, &["cloth"])),
+            (2, Technology::new(2, "p2", 100.0, &["cloth"])),
+            (3, child),
+        ]))
+        .unwrap();
+        // No parent known: the research is lost.
+        let mut state = TechState::default();
+        tree.research(&mut state, None, &[3], 3.0);
+        assert_eq!(state.experience_toward(3), 0.0);
+        // One of two parents known: half speed.
+        state.unlocked.insert(1);
+        tree.research(&mut state, None, &[3], 3.0);
+        near(state.experience_toward(3), 1.0);
+        // A firm counts the parent its market knows: full speed.
+        let mut market = TechState::default();
+        market.unlocked.insert(2);
+        let mut firm = TechState::default();
+        firm.unlocked.insert(1);
+        tree.research(&mut firm, Some(&market), &[3], 3.0);
+        near(firm.experience_toward(3), 2.0);
+        // A target the market already knows keeps nothing.
+        let mut known = TechState::default();
+        tree.research(&mut known, Some(&market), &[2], 3.0);
+        assert_eq!(known.experience_toward(2), 0.0);
+    }
+
+    #[test]
+    fn aim_research_at_the_lowest_tier_unknown_tech_in_the_industry() {
+        // Metal: 1 and 2 are tier 0, 3 is tier 1 under 1, and 5 is tier 2
+        // under 3. Cloth: 4 is tier 0, out of the industry.
+        let mut tree = TechTree::new();
+        let mut three = Technology::new(3, "three", 10.0, &["metal"]);
+        three.parents = vec![1];
+        let mut five = Technology::new(5, "five", 10.0, &["metal"]);
+        five.parents = vec![3];
+        tree.insert_techs(BTreeMap::from([
+            (1, Technology::new(1, "one", 10.0, &["metal"])),
+            (2, Technology::new(2, "two", 10.0, &["metal", "tools"])),
+            (3, three),
+            (4, Technology::new(4, "four", 10.0, &["cloth"])),
+            (5, five),
+        ]))
+        .unwrap();
+        let metal = vec!["metal".to_string()];
+        let none = TechState::default();
+        // Lowest tier first, lowest id on the tie.
+        assert_eq!(tree.research_targets(&metal, &[&none], 1), vec![1]);
+        // More focus takes the next by tier then id. Research toward 3 and
+        // 5 would be lost while none of their parents is known.
+        assert_eq!(tree.research_targets(&metal, &[&none], 3), vec![1, 2]);
+        // A tech the market knows counts as known to the firm.
+        let mut market = TechState::default();
+        market.unlocked.insert(1);
+        let firm = TechState::default();
+        assert_eq!(tree.research_targets(&metal, &[&firm, &market], 1), vec![2]);
+        // With every tier 0 metal tech known, tier 1 comes next.
+        market.unlocked.insert(2);
+        assert_eq!(tree.research_targets(&metal, &[&firm, &market], 2), vec![3]);
+        // The firm's own tech counts too, and a known industry leaves nothing.
+        let mut own = TechState::default();
+        own.unlocked.extend([3, 5]);
+        assert!(tree.research_targets(&metal, &[&own, &market], 1).is_empty());
+        // Another industry aims elsewhere, and no industry aims nowhere.
+        assert_eq!(tree.research_targets(&["cloth".to_string()], &[&none], 1), vec![4]);
+        assert!(tree.research_targets(&[], &[&none], 1).is_empty());
+        assert!(tree.research_targets(&metal, &[&none], 0).is_empty());
     }
 
     #[test]

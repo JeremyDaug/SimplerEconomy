@@ -2,7 +2,7 @@
 # Human-editable. Starting prices, pops, and firms are initialization data, not here.
 #
 # Tags (optional): "restricted", "immobile", "exposure", "untradeable", "skill",
-# "industrial", "money", "auctioned", or { transport = 1.0 }.
+# "industrial", "research", "money", "auctioned", or { transport = 1.0 }.
 # Restricted stays in its market. A trade on that tile can still move it.
 # Immobile keeps bulk and leaves that bulk out of a transaction's haul.
 # Auctioned clears only on the end-of-day highest-bid walk, not the open market.
@@ -468,3 +468,14 @@ name = "steel_cookware"
 mass = 2.0
 volume = 0.006
 decay_rate = 0.01
+
+# Research. Pops make it by labor (process 107) and firms buy it to turn
+# into tech experience, see docs/handoff/tech.md. Like labor it is gone by
+# night if nobody buys it.
+[[goods]]
+id = 107
+name = "research"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["research"]

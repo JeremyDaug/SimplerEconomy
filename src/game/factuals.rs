@@ -540,6 +540,16 @@ impl Factuals {
         self.goods.iter().filter(|(_, good)| good.is_land_use()).map(|(&id, _)| id).min()
     }
 
+    /// # Research Good
+    ///
+    /// The good firms buy as research.
+    ///
+    /// Returns the lowest id of a good [`Good::is_research`] takes, or
+    /// `None` when no good is.
+    pub fn research_good(&self) -> Option<usize> {
+        self.goods.iter().filter(|(_, good)| good.is_research()).map(|(&id, _)| id).min()
+    }
+
     /// # Rebuild Auction Uses
     ///
     /// Scans loaded processes and maps each auctioned capital good to the

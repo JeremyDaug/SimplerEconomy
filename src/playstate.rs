@@ -56,7 +56,8 @@ impl PlayState {
     /// 3. Apply player demographic changes and bonuses.
     /// 4. Market day.
     /// 5. Release holds.
-    /// 6. Production, then learning by experience and tech spread, see
+    /// 6. Production, then research, learning by experience and tech
+    ///    spread, see [`Self::convert_research`],
     ///    [`Self::learn_by_experience`] and [`Self::spread_tech`].
     /// 7. Consumption.
     /// 8. Sentiments.
@@ -89,6 +90,7 @@ impl PlayState {
         self.market_day();
         self.release_holds();
         self.production();
+        self.convert_research();
         self.learn_by_experience();
         self.spread_tech();
         self.apply_tech_desires();
@@ -467,6 +469,53 @@ impl PlayState {
         // Private auction streams from today's sold + used. Capital cost 0.
         crate::game::auction_note::note_streams(market, factuals, pops, firms);
         crate::game::share::note_share_values(market, factuals, pops, firms);
+    }
+
+    /// # Convert Research
+    ///
+    /// Turns the research each firm bought this market day into tech
+    /// experience, see [`crate::game::techtree::TechTree::research`].
+    ///
+    /// Runs after production and before [`Self::learn_by_experience`], so
+    /// the experience counts the same day and before the research would rot
+    /// at night. Each live listed firm, in ascending id order, aims at its
+    /// [`Firm::research_targets`] over the market's tech. All the research
+    /// it holds, see [`Factuals::research_good`], leaves its stock and is
+    /// worth `log2(1 + units)` experience, split equally over the targets.
+    /// The units at the market price go on [`crate::game::firm::FirmBudget::research`].
+    /// A firm with no target keeps its research, and it rots. Each unlock is
+    /// pushed onto [`Market::tech_unlocks`].
+    fn convert_research(&mut self) {
+        let tree = &self.factuals.tech_tree;
+        let Some(good) = self.factuals.research_good() else {
+            return;
+        };
+        if tree.is_empty() {
+            return;
+        }
+        let turn = self.turn;
+        let price = self.market.price(good);
+        let mut firm_ids: Vec<usize> = self.market.firms.iter().copied().collect();
+        firm_ids.sort_unstable();
+        for id in firm_ids {
+            let Some(firm) = self.actors.firms.get_mut(&id) else { continue };
+            if firm.is_dead() {
+                continue;
+            }
+            let units = firm.holding(good);
+            if units <= 0.0 {
+                continue;
+            }
+            let targets = firm.research_targets(&self.factuals, &self.market.tech);
+            if targets.is_empty() {
+                continue;
+            }
+            let spent = firm.release_good(good, units);
+            firm.budget.research += spent * price;
+            for tech in tree.research(&mut firm.tech, Some(&self.market.tech), &targets, spent) {
+                self.market.tech_unlocks.push(TechUnlock { turn, tech, firm: Some(id), by_spread: false });
+            }
+        }
     }
 
     /// # Learn By Experience
@@ -4998,6 +5047,93 @@ mod add_lines_should {
         state.spread_tech();
         assert!(state.market.tech.knows(8));
         assert!(state.market.tech_unlocks.last().unwrap().by_spread);
+    }
+
+    #[test]
+    fn buy_research_at_the_market_price_up_to_the_budget_and_turn_it_into_experience() {
+        use crate::game::actor::Actor;
+        use crate::game::good::{Good, GoodTag};
+        use crate::game::pop::SellOffer;
+        use crate::game::pop_property::PopPRow;
+        use crate::game::tech::Technology;
+        use rand::SeedableRng;
+        use std::collections::{BTreeMap, HashSet};
+        const RESEARCH: usize = 60;
+        let mut state = bakery_market();
+        state.factuals.goods.insert(
+            RESEARCH,
+            Good {
+                id: RESEARCH,
+                name: "research".into(),
+                class: None,
+                decay_rate: 1.0,
+                wear_rate: 0.0,
+                decay_result: HashMap::new(),
+                mass: 0.0,
+                volume: 0.0,
+                tags: HashSet::from([GoodTag::Research]),
+                categories: vec![],
+            },
+        );
+        assert_eq!(state.factuals.research_good(), Some(RESEARCH));
+        state.market.set_amv(RESEARCH, 2.0);
+        // The bakery's industry is baking. Kilns, tier 0, the market knows.
+        // Ovens and hearths are tier 0 too; fine ovens, tier 1, need ovens.
+        state.factuals.processes.get_mut(&BAKE).unwrap().categories = vec!["baking".into()];
+        let mut fine = Technology::new(9, "fine ovens", 100.0, &["baking"]);
+        fine.parents = vec![8];
+        state.factuals.tech_tree.insert_techs(BTreeMap::from([
+            (7, Technology::new(7, "kilns", 100.0, &["baking"])),
+            (8, Technology::new(8, "ovens", 100.0, &["baking"])),
+            (9, fine),
+            (10, Technology::new(10, "hearths", 100.0, &["baking"])),
+            (11, Technology::new(11, "brewing", 100.0, &["brewing"])),
+        ]))
+        .unwrap();
+        state.market.tech.unlocked.insert(7);
+        assert_eq!(state.actors.firms[&1].research_targets(&state.factuals, &state.market.tech), vec![8]);
+        // A pop offers ten research. A budget of 7 at a price of 2 buys 3.
+        state.actors.pops.get_mut(&1).unwrap().property.insert(RESEARCH, PopPRow::new(10.0));
+        let shop = |state: &mut PlayState, budget: f64| -> (f64, f64) {
+            let mut firm = state.actors.firms.remove(&1).unwrap();
+            firm.research_budget = budget;
+            let coin = firm.holding(COIN);
+            let mut pops = vec![state.actors.pops.remove(&1).unwrap()];
+            let mut offers = vec![SellOffer { seller: Actor::Pop(1), good: RESEARCH, amount: 10.0 }];
+            let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+            crate::game::pop::shop_firm(&mut firm, &mut [], &mut [], &mut pops, &state.market, &state.factuals, &mut offers, &mut rng);
+            let bought = (firm.holding(RESEARCH), coin - firm.holding(COIN));
+            state.actors.pops.insert(1, pops.pop().unwrap());
+            state.actors.firms.insert(1, firm);
+            bought
+        };
+        let (units, paid) = shop(&mut state, 7.0);
+        assert!((units - 3.0).abs() < 1e-9, "{units}");
+        assert!((paid - 6.0).abs() < 1e-9, "{paid}");
+        assert_eq!(state.actors.firms[&1].research_budget, 7.0);
+        // Turned into log2(1 + 3) = 2 experience toward ovens, spent, and booked.
+        state.turn = 4;
+        state.convert_research();
+        let firm = &state.actors.firms[&1];
+        assert!((firm.tech.experience_toward(8) - 2.0).abs() < 1e-9);
+        assert_eq!(firm.tech.experience_toward(10), 0.0);
+        assert_eq!(firm.holding(RESEARCH), 0.0);
+        assert!((firm.budget.research - 6.0).abs() < 1e-9);
+        // A second focus splits it equally with hearths, the next tier 0 tech.
+        state.actors.firms.get_mut(&1).unwrap().research_focus = 2;
+        state.actors.firms.get_mut(&1).unwrap().property.insert(RESEARCH, FirmPRow::new().with_quantity(7.0));
+        state.convert_research();
+        let firm = &state.actors.firms[&1];
+        assert!((firm.tech.experience_toward(8) - 3.5).abs() < 1e-9);
+        assert!((firm.tech.experience_toward(10) - 1.5).abs() < 1e-9);
+        // With nothing left to research in its industry, the firm buys none.
+        state.market.tech.unlocked.extend([8, 9, 10]);
+        let (units, paid) = shop(&mut state, 7.0);
+        assert_eq!((units, paid), (0.0, 0.0));
+        // No budget buys none either.
+        state.market.tech.unlocked.remove(&10);
+        let (units, _) = shop(&mut state, 0.0);
+        assert_eq!(units, 0.0);
     }
 
     #[test]
