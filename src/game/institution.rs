@@ -392,6 +392,32 @@ pub fn tithe(from: &mut impl CoinHolder, to: &mut impl CoinHolder, coin: usize, 
     transfer_coin(from, to, coin, due)
 }
 
+/// # Sell
+///
+/// Sells up to `units` of `good` to `buyer` at `price` per unit.
+///
+/// The good is created for the buyer; the seller does not hold it. Coin
+/// moves from the buyer to the seller through [`transfer_coin`]. Returns
+/// the units bought.
+pub fn sell(
+    buyer: &mut impl CoinHolder,
+    seller: &mut impl CoinHolder,
+    coin: usize,
+    good: usize,
+    price: f64,
+    units: f64,
+) -> f64 {
+    if price <= 0.0 || units <= 0.0 {
+        return 0.0;
+    }
+    let paid = transfer_coin(buyer, seller, coin, units * price);
+    let bought = paid / price;
+    if bought > 0.0 {
+        buyer.coin_receive(good, bought);
+    }
+    bought
+}
+
 /// # Move Coin
 ///
 /// Moves coin between one actor and a set of actors of one kind.
@@ -597,11 +623,8 @@ impl Institution {
                 if units <= 0.0 {
                     continue;
                 }
-                let paid = pop.pay_up_to(coin, units * data.charity_price);
-                let bought = paid / data.charity_price;
-                self.receive(coin, paid);
-                pop.receive_payment(charity, bought);
-                day.charity_income += paid;
+                let bought = sell(pop, self, coin, charity, data.charity_price, units);
+                day.charity_income += bought * data.charity_price;
                 day.charity_sold += bought;
             }
         }
@@ -817,7 +840,22 @@ mod church_should {
 
     #[test]
     fn sell_charity_to_a_wealthy_believer() {
-        let mut pops = pops(vec![pop(1, FAITH, 2.0, 30.0)]);
+        let mut buyer = pop(1, FAITH, 2.0, 30.0);
+        buyer.desires[2].push(crate::game::desire::Desire {
+            source: crate::game::demographic_source::DemographicSource::Religion(FAITH),
+            demo_desire_id: 1,
+            priority: 0,
+            target: vec![crate::game::desire::DesireTarget::new(CHARITY, crate::game::desire::DesireTargetType::Consume, 1.0)],
+            amount: 1.0,
+            satisfaction: 0.0,
+            last_fill: vec![],
+            category: None,
+            effect: vec![],
+            scalar: crate::game::scalingfactor::ScalingFactor::Household(1.0),
+            decay: 0.0,
+            tier: 2,
+        });
+        let mut pops = pops(vec![buyer]);
         let market = market(&[1]);
         let mut data = InstitutionData::church(1, "church", FAITH);
         data.charity_good = Some(CHARITY);
