@@ -64,6 +64,25 @@ pub struct PricedOutput {
     pub price: Option<Price>,
 }
 
+/// Who a tax or ban applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppliesTo {
+    #[default]
+    Both,
+    Pops,
+    Firms,
+}
+
+/// Whether a sales tax is a flat amount or a percent of the sale value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaxKind {
+    #[default]
+    Percent,
+    Flat,
+}
+
 /// A piece an institution or a government can carry.
 ///
 /// Add one to give the host that function. Remove it to take the function
@@ -112,6 +131,37 @@ pub enum Module {
         #[serde(default = "ten")]
         per_household: f64,
     },
+    /// A targeted sales tax on one good.
+    ///
+    /// Collected from sellers after the market day into a tax bag.
+    /// Enforcement cost is stubbed for later (bureaucracy + legitimacy).
+    SalesTax {
+        /// The good taxed.
+        good: usize,
+        /// Rate. For Percent this is a share (0.1 = 10%). For Flat this is
+        /// coin per unit sold. Resolved via [`Price::resolve`] when a unit
+        /// price is used.
+        rate: Price,
+        /// Flat amount per unit or percent of sale value.
+        #[serde(default)]
+        kind: TaxKind,
+        /// Who pays: pops, firms, or both.
+        #[serde(default)]
+        applies_to: AppliesTo,
+        /// Stub: bureaucracy / enforcement cost in time or coin. Currently
+        /// recorded but not applied. Later scaled by legitimacy/stability.
+        #[serde(default)]
+        bureaucracy_cost: f64,
+    },
+    /// Bans a good from being sold or bought. Stub for now: matching may
+    /// refuse it later. Enforcement cost stubbed.
+    Ban {
+        /// The good banned.
+        good: usize,
+        /// Stub enforcement cost.
+        #[serde(default)]
+        bureaucracy_cost: f64,
+    },
 }
 
 fn one() -> f64 {
@@ -159,6 +209,24 @@ impl Module {
             Self::Festival { reserve_per_household, per_household } => {
                 Some((*reserve_per_household, *per_household))
             }
+            _ => None,
+        }
+    }
+
+    /// The sales tax module, if this is one.
+    pub fn sales_tax(&self) -> Option<(&Price, TaxKind, AppliesTo, f64)> {
+        match self {
+            Self::SalesTax { rate, kind, applies_to, bureaucracy_cost, .. } => {
+                Some((rate, *kind, *applies_to, *bureaucracy_cost))
+            }
+            _ => None,
+        }
+    }
+
+    /// The ban module, if this is one.
+    pub fn ban(&self) -> Option<(usize, f64)> {
+        match self {
+            Self::Ban { good, bureaucracy_cost } => Some((*good, *bureaucracy_cost)),
             _ => None,
         }
     }
