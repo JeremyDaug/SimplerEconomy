@@ -629,52 +629,60 @@ impl Institution {
             day.tithe += tithe(pop, self, coin, data.tithe_rate);
         }
 
-        // 2. Charity for the wealthy believers. A Charity module supplies
-        // the good and the price; the flat fields are the fallback.
-        let charity_mod = data.modules.iter().find_map(|module| module.charity());
-        let charity_on = charity_mod.is_some() || data.charity_good.is_some();
-        if charity_on {
-            let (charity, charity_price, charity_line) = charity_mod.unwrap_or((
-                data.charity_good.unwrap(),
-                data.charity_price,
-                data.charity_wealth_per_household,
-            ));
+        // 2. Produce. A Produce module makes any good. No price means free.
+        // A static price sells. A dynamic label is stored and treated as
+        // free until something resolves it. The flat fields are the fallback.
+        let produce_mod = data.modules.iter().find_map(|module| module.produce());
+        let produce_on = produce_mod.is_some() || data.charity_good.is_some();
+        if produce_on {
+            let (good, price, line_per) = match produce_mod {
+                Some((good, price, line)) => (good, price.and_then(|p| p.static_amount()), line),
+                None => (
+                    data.charity_good.unwrap(),
+                    Some(data.charity_price).filter(|p| *p > 0.0),
+                    data.charity_wealth_per_household,
+                ),
+            };
             for id in &believers {
                 let pop = pops.get_mut(id).expect("listed believer");
-                let line = charity_line * pop.demographics.household.count;
-                let spare = pop.holding(coin) - line;
-                if spare <= 0.0 {
+                let need = (pop.desire_level_for(good) - pop.holding(good)).max(0.0);
+                if need <= 0.0 {
                     continue;
                 }
-                let need = (pop.desire_level_for(charity) - pop.holding(charity)).max(0.0);
-                let units = need.min(spare / charity_price);
-                if units <= 0.0 {
-                    continue;
+                if let Some(price) = price {
+                    let line = line_per * pop.demographics.household.count;
+                    let spare = pop.holding(coin) - line;
+                    if spare <= 0.0 {
+                        continue;
+                    }
+                    let units = need.min(spare / price);
+                    if units <= 0.0 {
+                        continue;
+                    }
+                    let bought = sell(pop, self, coin, good, price, units);
+                    day.charity_income += bought * price;
+                    day.charity_sold += bought;
+                } else {
+                    pop.receive_payment(good, need);
+                    day.charity_sold += need;
                 }
-                let bought = sell(pop, self, coin, charity, charity_price, units);
-                day.charity_income += bought * charity_price;
-                day.charity_sold += bought;
             }
         }
 
         // 3. Priests: the time the services and the bureaucracy need.
-        // A Services module supplies the good, the price, and the rate.
-        // An Institution process it names, or one in processes, overrides
-        // the rate. The flat fields are the fallback.
+        // A Services module attaches a process. Its outputs carry prices.
+        // The flat fields are the fallback when no module is present.
         let services_mod = data.modules.iter().find_map(|module| module.services());
-        let services_good = services_mod.map(|(good, ..)| good).or(data.services_good);
-        let services_per_household = services_mod.map(|(_, _, per, ..)| per).unwrap_or(data.services_per_household);
-        let named_process = services_mod.and_then(|(.., process)| process);
-        let process_rate = named_process
-            .or_else(|| data.processes.first().copied())
+        let named_process = services_mod.map(|(process, ..)| process).or_else(|| data.processes.first().copied());
+        let services_process = named_process
             .and_then(|id| factuals.processes.get(&id))
-            .filter(|process| process.is_institution())
-            .and_then(|process| {
-                process.outputs.iter().find(|output| Some(output.good) == services_good)
-            })
-            .map(|output| output.amount);
-        let services_per_time = process_rate
-            .or_else(|| services_mod.map(|(.., per_time, _)| per_time))
+            .filter(|process| process.is_institution());
+        let services_good = services_process
+            .and_then(|process| process.outputs.first().map(|output| output.good))
+            .or(data.services_good);
+        let services_per_household = services_mod.map(|(.., per)| per).unwrap_or(data.services_per_household);
+        let services_per_time = services_process
+            .and_then(|process| process.outputs.first().map(|output| output.amount))
             .unwrap_or(data.services_per_time);
         let service_time = if services_good.is_some() {
             services_per_household * day.believer_households / services_per_time

@@ -30,7 +30,7 @@ A whole pop changes at once. Pops that merge or move households need the same re
 6. The poor. Listed pops under `POOR_LINE` (2) coin per household are drawn at random from `market.day_seed`. Each gets `poor_gift_per_household` per household, from at most `poor_share` of the church's coin. A gift that does not fit is skipped. Recipients get the double attraction pull.
 7. Festival. Once the church holds 10 coin per recipient household above `festival_reserve_per_household` times believer households, it pays 10 per household to every listed pop and keeps the reserve. It is a `move_coin` call with a reserve floor and all-or-nothing.
 
-Charity, services, and research are pluggable modules (`Module`) an institution carries. Their prices live on the module, not the good and not the host. A host with no module of a kind falls back to the flat fields. The same modules can be plugged into a government later. `charity_price`, `poor_gift_per_household`, and the festival amount are flat for now and may later track the price of a day's needs.
+Produce, services, and research are pluggable modules (`Module`) an institution carries. Produce makes any good: no price is free, a number is a static price, a string is a dynamic label resolved later. Services attaches an Institution process; each output may carry a price the same way. A host with no module of a kind falls back to the flat fields. The same modules can be plugged into a government later.
 
 What is left stays with the church as its reserve.
 
