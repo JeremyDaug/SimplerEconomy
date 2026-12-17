@@ -27,6 +27,7 @@ pub mod pop;
 pub mod pop_property;
 pub mod process;
 pub mod religion;
+pub mod research;
 pub mod scalingfactor;
 pub mod sentiment;
 pub mod species;

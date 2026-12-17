@@ -513,6 +513,7 @@ impl PlayState {
                 data,
                 &mut self.actors.pops,
                 &self.market,
+                &self.factuals,
             );
             self.actors.institutions.insert(id, institution);
             if let Some(coin) = self.market.principal() {
