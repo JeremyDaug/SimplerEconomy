@@ -223,3 +223,9 @@ enabled = true
 # Experience one pop craft run gives the market, where a firm run gives its
 # firm 1. Pops pool over the whole market, so they stay a slow background.
 # pop_experience_rate = 0.001
+
+# [religion]
+# Chance each day that a listed pop reconsiders its religion and draws one
+# by attraction. Runs only when religions.toml is loaded. See
+# docs/handoff/religion.md.
+# reconsider_chance = 0.01

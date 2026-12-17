@@ -127,6 +127,16 @@ impl Process {
 
     /// # Is Craft
     ///
+    /// Whether this process carries [`ProcessTag::Institution`].
+    ///
+    /// An institution process is special. Only an institution that lists
+    /// it may run it.
+    pub fn is_institution(&self) -> bool {
+        self.process_tags
+            .iter()
+            .any(|tag| matches!(tag, ProcessTag::Institution))
+    }
+
     /// Whether a pop can run this process as a cottage craft.
     ///
     /// A craft is not subsistence, see [`Self::is_subsistence`], and not
@@ -1363,6 +1373,9 @@ pub enum ProcessTag {
     /// run. A subsistence process needs a required time input and is never
     /// labor or industrial.
     Subsistence,
+    /// Institution processes are special. Only an institution that lists
+    /// the process may run it. A church's services are one.
+    Institution,
 }
 
 /// Failed to load processes from a world-data file.

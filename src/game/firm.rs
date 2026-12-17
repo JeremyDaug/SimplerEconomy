@@ -1484,6 +1484,21 @@ impl Firm {
         }
     }
 
+    /// # Receive Good
+    ///
+    /// Adds `units` of `good` that this firm was given, such as research
+    /// from an institution.
+    ///
+    /// `quantity` gains `units`. `fresh` and `produced` stay put, because
+    /// this firm did not make the units. `units` is finite and `>= 0`.
+    pub fn receive_good(&mut self, good: usize, units: f64) {
+        debug_assert!(units.is_finite() && units >= 0.0);
+        if units <= 0.0 {
+            return;
+        }
+        self.property.entry(good).or_default().quantity += units;
+    }
+
     /// # Release Good
     ///
     /// Removes up to `units` of `good` from on-hand stock.
