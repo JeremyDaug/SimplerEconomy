@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 
 use crate::game::{
-    factuals::Factuals, firm::Firm, institution::Institution, market::Market, par, pop::Pop,
+    factuals::Factuals, firm::Firm, institution::Institution, market::Market, nation::Nation, par, pop::Pop,
     scalingfactor::ScalingFactor,
 };
 
 /// # Actors
 ///
-/// Common storage for active game actors (pops, firms, and institutions).
+/// Common storage for active game actors (pops, firms, institutions, and nations).
 /// The market and other systems should hold membership ids / indexes, not
 /// duplicate ownership of these entities.
 #[derive(Debug)]
@@ -17,17 +17,20 @@ pub struct Actors {
     /// Live institutions, keyed by id. Each one's definition is in
     /// [`Factuals::institutions`].
     pub institutions: HashMap<usize, Institution>,
+    /// Live nations (governments), keyed by id.
+    pub nations: HashMap<usize, Nation>,
 }
 
 impl Actors {
     /// # New
     ///
-    /// Empty pop, firm, and institution maps.
+    /// Empty pop, firm, institution, and nation maps.
     pub fn new() -> Self {
         Self {
             pops: HashMap::new(),
             firms: HashMap::new(),
             institutions: HashMap::new(),
+            nations: HashMap::new(),
         }
     }
 
@@ -95,6 +98,28 @@ impl Actors {
         self.institutions
             .get_mut(&id)
             .unwrap_or_else(|| panic!("institution {id} is not in Actors"))
+    }
+
+    /// # Nation
+    ///
+    /// The nation stored under `id`.
+    ///
+    /// Panics if that nation is missing.
+    pub fn nation(&self, id: usize) -> &Nation {
+        self.nations
+            .get(&id)
+            .unwrap_or_else(|| panic!("nation {id} is not in Actors"))
+    }
+
+    /// # Nation Mut
+    ///
+    /// Mutable access to the nation stored under `id`.
+    ///
+    /// Panics if that nation is missing.
+    pub fn nation_mut(&mut self, id: usize) -> &mut Nation {
+        self.nations
+            .get_mut(&id)
+            .unwrap_or_else(|| panic!("nation {id} is not in Actors"))
     }
 
     /// # Day Start
