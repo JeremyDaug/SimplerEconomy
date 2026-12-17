@@ -301,8 +301,8 @@ pub struct Institution {
 
 /// Something that can hold coin and move it.
 ///
-/// Implemented for pops, firms, and institutions so a transfer can run
-/// between any pair of actors. Nation is not wired yet.
+/// Implemented for pops, firms, institutions, and nations so a transfer
+/// can run between any pair of actors.
 pub trait CoinHolder {
     /// Units of `good` held.
     fn coin_holding(&self, good: usize) -> f64;
@@ -388,37 +388,37 @@ pub fn tithe(from: &mut impl CoinHolder, to: &mut impl CoinHolder, coin: usize, 
 
 /// # Move Coin
 ///
-/// Moves coin between one actor and a set of pops.
+/// Moves coin between one actor and a set of actors of one kind.
 ///
-/// The single side is any [`CoinHolder`] (pop, firm, institution, or nation).
-/// `candidates` are pop ids already listed on the market, in ascending
-/// order. `filter` and `amount_of` select and size the pop side; both
-/// can be widened later to other actor kinds. `from_pop` is true when
-/// the pop pays the single side (a tithe or tax) and false when the
-/// single side pays the pop (a gift or charity). `budget_share` is the
-/// most of the paying side's coin that may move, `0..=1`. When the total
-/// wanted exceeds that budget the amounts are scaled down together.
-/// `on_paid` runs on each pop that actually moves coin, after the move.
-/// Returns the total coin moved.
-fn move_coin(
+/// Both sides are any [`CoinHolder`]. `multi` is the map of the many
+/// side (pops, firms, institutions, or nations). `candidates` are ids
+/// already listed, in ascending order. `filter` and `amount_of` select
+/// and size that side; they see the concrete actor. `from_multi` is true
+/// when the many side pays the single side (a tithe or tax) and false
+/// when the single side pays the many side (a gift or charity).
+/// `budget_share` is the most of the paying side's coin that may move,
+/// `0..=1`. When the total wanted exceeds that budget the amounts are
+/// scaled down together. `on_paid` runs on each actor that actually
+/// moves coin, after the move. Returns the total coin moved.
+fn move_coin<T: CoinHolder>(
     single: &mut impl CoinHolder,
-    pops: &mut HashMap<usize, Pop>,
+    multi: &mut HashMap<usize, T>,
     coin: usize,
     candidates: &[usize],
-    filter: impl Fn(&Pop) -> bool,
-    amount_of: impl Fn(&Pop) -> f64,
-    from_pop: bool,
+    filter: impl Fn(&T) -> bool,
+    amount_of: impl Fn(&T) -> f64,
+    from_multi: bool,
     budget_share: f64,
-    mut on_paid: impl FnMut(&mut Pop),
+    mut on_paid: impl FnMut(&mut T),
 ) -> f64 {
     let selected: Vec<(usize, f64)> = candidates
         .iter()
         .filter_map(|&id| {
-            let pop = pops.get(&id)?;
-            if !filter(pop) {
+            let actor = multi.get(&id)?;
+            if !filter(actor) {
                 return None;
             }
-            let want = amount_of(pop).max(0.0);
+            let want = amount_of(actor).max(0.0);
             if want <= 0.0 {
                 return None;
             }
@@ -429,9 +429,9 @@ fn move_coin(
         return 0.0;
     }
     let wanted: f64 = selected.iter().map(|&(_, want)| want).sum();
-    let budget = if from_pop {
-        // Each pop pays from its own holding; the budget is applied per pop
-        // by pay_up_to, so the share here is 1.
+    let budget = if from_multi {
+        // Each actor pays from its own holding; the budget is applied per
+        // actor by coin_pay, so the share here is 1.
         f64::INFINITY
     } else {
         single.coin_holding(coin) * budget_share.clamp(0.0, 1.0)
@@ -439,21 +439,21 @@ fn move_coin(
     if wanted <= 0.0 || budget <= 0.0 {
         return 0.0;
     }
-    let scale = if from_pop { 1.0 } else { (budget / wanted).min(1.0) };
+    let scale = if from_multi { 1.0 } else { (budget / wanted).min(1.0) };
     let mut moved = 0.0;
     for (id, want) in selected {
         let amount = want * scale;
         if amount <= 0.0 {
             continue;
         }
-        let pop = pops.get_mut(&id).expect("listed pop");
-        let paid = if from_pop {
-            transfer_coin(pop, single, coin, amount)
+        let actor = multi.get_mut(&id).expect("listed actor");
+        let paid = if from_multi {
+            transfer_coin(actor, single, coin, amount)
         } else {
-            transfer_coin(single, pop, coin, amount)
+            transfer_coin(single, actor, coin, amount)
         };
         if paid > 0.0 {
-            on_paid(pop);
+            on_paid(actor);
             moved += paid;
         }
     }
