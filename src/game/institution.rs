@@ -76,6 +76,11 @@ pub struct InstitutionData {
     /// church uses its built-in services rate.
     #[serde(default)]
     pub processes: Vec<usize>,
+    /// Pluggable pieces. Charity, services, and research live here when
+    /// present; their prices are on the module. A host with none of them
+    /// falls back to the flat fields below.
+    #[serde(default)]
+    pub modules: Vec<crate::game::module::Module>,
     /// The religious services good this institution gives away, if any.
     #[serde(default)]
     pub services_good: Option<usize>,
@@ -196,6 +201,7 @@ impl InstitutionData {
             charity_price: 1.0,
             charity_wealth_per_household: CHARITY_WEALTH_PER_HOUSEHOLD,
             processes: Vec::new(),
+            modules: Vec::new(),
             services_good: None,
             services_price: 0.0,
             services_per_household: 1.0,
@@ -623,46 +629,55 @@ impl Institution {
             day.tithe += tithe(pop, self, coin, data.tithe_rate);
         }
 
-        // 2. Charity for the wealthy believers.
-        if let Some(charity) = data.charity_good {
+        // 2. Charity for the wealthy believers. A Charity module supplies
+        // the good and the price; the flat fields are the fallback.
+        let charity_mod = data.modules.iter().find_map(|module| module.charity());
+        let charity_on = charity_mod.is_some() || data.charity_good.is_some();
+        if charity_on {
+            let (charity, charity_price, charity_line) = charity_mod.unwrap_or((
+                data.charity_good.unwrap(),
+                data.charity_price,
+                data.charity_wealth_per_household,
+            ));
             for id in &believers {
                 let pop = pops.get_mut(id).expect("listed believer");
-                let line = data.charity_wealth_per_household * pop.demographics.household.count;
+                let line = charity_line * pop.demographics.household.count;
                 let spare = pop.holding(coin) - line;
                 if spare <= 0.0 {
                     continue;
                 }
                 let need = (pop.desire_level_for(charity) - pop.holding(charity)).max(0.0);
-                let units = need.min(spare / data.charity_price);
+                let units = need.min(spare / charity_price);
                 if units <= 0.0 {
                     continue;
                 }
-                let bought = sell(pop, self, coin, charity, data.charity_price, units);
-                day.charity_income += bought * data.charity_price;
+                let bought = sell(pop, self, coin, charity, charity_price, units);
+                day.charity_income += bought * charity_price;
                 day.charity_sold += bought;
             }
         }
 
         // 3. Priests: the time the services and the bureaucracy need.
-        // Services come from an allowed Institution process when one is
-        // named and outputs the services good; otherwise the built-in rate.
-        let services_per_time = data
-            .processes
-            .iter()
-            .filter_map(|id| factuals.processes.get(id))
-            .find(|process| {
-                process.is_institution()
-                    && data.services_good.is_some_and(|good| {
-                        process.outputs.iter().any(|output| output.good == good)
-                    })
-            })
+        // A Services module supplies the good, the price, and the rate.
+        // An Institution process it names, or one in processes, overrides
+        // the rate. The flat fields are the fallback.
+        let services_mod = data.modules.iter().find_map(|module| module.services());
+        let services_good = services_mod.map(|(good, ..)| good).or(data.services_good);
+        let services_per_household = services_mod.map(|(_, _, per, ..)| per).unwrap_or(data.services_per_household);
+        let named_process = services_mod.and_then(|(.., process)| process);
+        let process_rate = named_process
+            .or_else(|| data.processes.first().copied())
+            .and_then(|id| factuals.processes.get(&id))
+            .filter(|process| process.is_institution())
             .and_then(|process| {
-                process.outputs.iter().find(|output| Some(output.good) == data.services_good)
+                process.outputs.iter().find(|output| Some(output.good) == services_good)
             })
-            .map(|output| output.amount)
+            .map(|output| output.amount);
+        let services_per_time = process_rate
+            .or_else(|| services_mod.map(|(.., per_time, _)| per_time))
             .unwrap_or(data.services_per_time);
-        let service_time = if data.services_good.is_some() {
-            data.services_per_household * day.believer_households / services_per_time
+        let service_time = if services_good.is_some() {
+            services_per_household * day.believer_households / services_per_time
         } else {
             0.0
         };
@@ -691,7 +706,7 @@ impl Institution {
         let hired = day.priest_time();
 
         // 4. Services, free to every listed pop.
-        if let (Some(services), true) = (data.services_good, need_time > 0.0) {
+        if let (Some(services), true) = (services_good, need_time > 0.0) {
             let made = hired * (service_time / need_time) * services_per_time;
             let households: f64 = listed.iter().map(|id| pops[id].demographics.household.count.max(0.0)).sum();
             if made > 0.0 && households > 0.0 {
@@ -708,7 +723,12 @@ impl Institution {
         // the market's tech as unfocused experience by
         // [`crate::playstate::PlayState::institutions_day`]. No research good
         // is made or handed to a firm.
-        day.research = crate::game::research::from_time(hired, data.research_per_time);
+        let research_per_time = data
+            .modules
+            .iter()
+            .find_map(|module| module.research())
+            .unwrap_or(data.research_per_time);
+        day.research = crate::game::research::from_time(hired, research_per_time);
 
         // 6. A gift to poor pops. Eligible pops hold under POOR_LINE coin
         // per household. Recipients are drawn at random from market.day_seed

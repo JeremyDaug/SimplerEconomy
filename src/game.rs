@@ -19,6 +19,7 @@ pub mod institution;
 pub mod job;
 pub mod ledger;
 pub mod market;
+pub mod module;
 pub mod market_ownership;
 pub mod market_prices;
 pub mod market_day;

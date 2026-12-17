@@ -33,16 +33,13 @@ kind = "church"
 religion = 1
 # 10% of each believer's coin, savings included, every day. No threshold.
 tithe_rate = 0.1
-charity_good = 108
-charity_price = 1.0
-charity_wealth_per_household = 10.0
-services_good = 109
-services_per_household = 1.0
-services_per_time = 1.0
 bureaucracy_time_per_household = 0.1
 poor_share = 0.5
 poor_gift_per_household = 1.0
 festival_reserve_per_household = 10.0
-# Experience on the market's tech per unit of priest time, split at random over
-# every tech the market does not know and can learn, across categories.
-research_per_time = 0.05
+# Pluggable modules. Prices live on the module. Remove one to drop that function.
+modules = [
+    { kind = "charity", good = 108, price = 1.0, wealth_per_household = 10.0 },
+    { kind = "services", good = 109, price = 0.0, per_household = 1.0, per_time = 1.0 },
+    { kind = "research", per_time = 0.05 },
+]
