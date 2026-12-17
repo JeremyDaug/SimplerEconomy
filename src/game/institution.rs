@@ -562,17 +562,10 @@ impl Institution {
         day.believer_households = believers.iter().map(|id| pops[id].demographics.household.count).sum();
 
         // 1. Tithe from every believer.
-        day.tithe = move_coin(
-            self,
-            pops,
-            coin,
-            &believers,
-            |_| true,
-            |pop| data.tithe_rate * pop.holding(coin),
-            true,
-            1.0,
-            |_| {},
-        );
+        for id in &believers {
+            let pop = pops.get_mut(id).expect("listed believer");
+            day.tithe += tithe(pop, self, coin, data.tithe_rate);
+        }
 
         // 2. Charity for the wealthy believers.
         if let Some(charity) = data.charity_good {
