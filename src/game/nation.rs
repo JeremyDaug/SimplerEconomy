@@ -1,19 +1,34 @@
+use std::collections::{BTreeMap, HashMap};
 
-use std::collections::BTreeMap;
-
+use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
+use crate::game::module::{AppliesTo, Module, Price, TaxKind};
 use crate::game::pop::SellOffer;
 
 /// # Nation
 ///
-/// A Nation is the interface for players in the game.
+/// A Nation is the interface for players in the game. It is also the
+/// government: an involuntary organization that can tax and spend.
+///
+/// V1 has one market and one nation. The ruler is a fixed pop (king and
+/// court) that receives a share of collected taxes and does not migrate
+/// on its own.
 #[derive(Debug, Clone)]
 pub struct Nation {
     pub id: usize,
     pub name: String,
     /// Coin and other goods held by the nation.
     pub property: BTreeMap<usize, f64>,
+    /// Pluggable law and function modules (taxes, bans, etc.).
+    pub modules: Vec<Module>,
+    /// Pending tax owed by each actor, filled from the day's sales and
+    /// collected at day end. The dodge hook: shortfall stays unpaid.
+    pub pending_tax: HashMap<Actor, f64>,
+    /// Pop id of the ruler (king + court). None until seeded.
+    pub ruler: Option<usize>,
+    /// Share of collected tax given to the ruler pop each day. `0..=1`.
+    pub ruler_share: f64,
 }
 
 impl Nation {
@@ -21,7 +36,15 @@ impl Nation {
     ///
     /// A nation with this id and name, holding nothing.
     pub fn new(id: usize, name: impl Into<String>) -> Self {
-        Self { id, name: name.into(), property: BTreeMap::new() }
+        Self {
+            id,
+            name: name.into(),
+            property: BTreeMap::new(),
+            modules: Vec::new(),
+            pending_tax: HashMap::new(),
+            ruler: None,
+            ruler_share: 0.1,
+        }
     }
 
     /// # Holding
@@ -52,6 +75,101 @@ impl Nation {
         let take = units.min(*held).max(0.0);
         *held -= take;
         take
+    }
+
+    /// # Fill Tax Bag
+    ///
+    /// Walks the day's sales and adds owed tax to `pending_tax`.
+    ///
+    /// `sold` is `DealDay::sold`: (seller, good) -> (units, value).
+    /// Only matching SalesTax modules contribute. Enforcement cost is
+    /// recorded but not applied yet.
+    pub fn fill_tax_bag(&mut self, sold: &HashMap<(Actor, usize), (f64, f64)>, days_needs: f64) {
+        for module in &self.modules {
+            let Some((rate, kind, applies_to, _cost)) = module.sales_tax() else {
+                continue;
+            };
+            let Some(good) = match module {
+                Module::SalesTax { good, .. } => Some(*good),
+                _ => None,
+            } else {
+                continue;
+            };
+            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
+            if rate_val <= 0.0 {
+                continue;
+            }
+            for (&(seller, sale_good), &(units, value)) in sold {
+                if sale_good != good {
+                    continue;
+                }
+                let matches = match applies_to {
+                    AppliesTo::Both => true,
+                    AppliesTo::Pops => matches!(seller, Actor::Pop(_)),
+                    AppliesTo::Firms => matches!(seller, Actor::Firm(_)),
+                };
+                if !matches {
+                    continue;
+                }
+                let owed = match kind {
+                    TaxKind::Percent => value * rate_val,
+                    TaxKind::Flat => units * rate_val,
+                };
+                if owed > 0.0 {
+                    *self.pending_tax.entry(seller).or_insert(0.0) += owed;
+                }
+            }
+        }
+    }
+
+    /// # Collect Taxes
+    ///
+    /// Pulls coin from each actor in `pending_tax` up to the owed amount.
+    ///
+    /// Partial collection is allowed (dodge hook). Returns the total coin
+    /// collected. The ruler share is paid to the ruler pop when set.
+    /// `actors` must be able to pay from the matching pop or firm.
+    pub fn collect_taxes(&mut self, coin: usize, actors: &mut crate::game::actors::Actors) -> f64 {
+        let mut collected = 0.0;
+        let pending = std::mem::take(&mut self.pending_tax);
+        for (actor, owed) in pending {
+            if owed <= 0.0 {
+                continue;
+            }
+            let paid = match actor {
+                Actor::Pop(id) => {
+                    if let Some(pop) = actors.pops.get_mut(&id) {
+                        pop.pay_up_to(coin, owed)
+                    } else {
+                        0.0
+                    }
+                }
+                Actor::Firm(id) => {
+                    if let Some(firm) = actors.firms.get_mut(&id) {
+                        firm.release_good(coin, owed)
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            };
+            if paid > 0.0 {
+                self.receive(coin, paid);
+                collected += paid;
+            }
+            // Unpaid stays out of the bag for now (dodge). Later we can
+            // re-queue a fraction or apply a penalty.
+        }
+        if let Some(ruler_id) = self.ruler {
+            let cut = collected * self.ruler_share.clamp(0.0, 1.0);
+            if cut > 0.0 {
+                let paid = self.pay_out(coin, cut);
+                if let Some(pop) = actors.pops.get_mut(&ruler_id) {
+                    pop.receive_payment(coin, paid);
+                }
+            }
+        }
+        collected
     }
 
     /// # Early Market Day
