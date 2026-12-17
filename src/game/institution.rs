@@ -629,14 +629,20 @@ impl Institution {
             day.tithe += tithe(pop, self, coin, data.tithe_rate);
         }
 
+        // One day's basic needs, averaged over the listed pops. A unit
+        // price multiplies its amount by this.
+        let days_needs = {
+            let costs: Vec<f64> = listed.iter().map(|&id| pops[&id].day_savings(market)).filter(|c| *c > 0.0).collect();
+            if costs.is_empty() { 0.0 } else { costs.iter().sum::<f64>() / costs.len() as f64 }
+        };
+
         // 2. Produce. A Produce module makes any good. No price means free.
-        // A static price sells. A dynamic label is stored and treated as
-        // free until something resolves it. The flat fields are the fallback.
+        // A number is static. A unit price is its amount times the unit.
         let produce_mod = data.modules.iter().find_map(|module| module.produce());
         let produce_on = produce_mod.is_some() || data.charity_good.is_some();
         if produce_on {
             let (good, price, line_per) = match produce_mod {
-                Some((good, price, line)) => (good, price.and_then(|p| p.static_amount()), line),
+                Some((good, price, line)) => (good, price.and_then(|p| p.resolve(days_needs)), line),
                 None => (
                     data.charity_good.unwrap(),
                     Some(data.charity_price).filter(|p| *p > 0.0),

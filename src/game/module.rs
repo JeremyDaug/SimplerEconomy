@@ -7,33 +7,47 @@
 
 use serde::Deserialize;
 
+/// A unit a price can be counted in.
+///
+/// The final price is the amount times the value of the unit.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriceUnit {
+    /// The coin cost of one day's basic needs, see [`crate::game::pop::Pop::day_savings`].
+    DaysNeeds,
+}
+
 /// How a module prices a good.
 ///
-/// Absent on the module means free. A number is a static price. A string
-/// is a dynamic label, resolved later (for example `days_needs`).
+/// Absent on the module means free. A number is a static price. A table is
+/// an amount times a unit: `{ amount = 0.5, unit = "days_needs" }`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum Price {
     /// A fixed coin amount per unit.
     Static(f64),
-    /// A label resolved later. The day treats an unresolved label as free.
-    Dynamic(String),
+    /// An amount times a unit. `amount` defaults to 1.
+    Unit {
+        #[serde(default = "one")]
+        amount: f64,
+        unit: PriceUnit,
+    },
 }
 
 impl Price {
-    /// The static amount, if this price is static and positive.
-    pub fn static_amount(&self) -> Option<f64> {
-        match self {
-            Self::Static(amount) if *amount > 0.0 => Some(*amount),
-            _ => None,
-        }
-    }
-
-    /// The dynamic label, if this price is one.
-    pub fn label(&self) -> Option<&str> {
-        match self {
-            Self::Dynamic(label) => Some(label.as_str()),
-            _ => None,
+    /// The coin price, given the value of one day's needs.
+    ///
+    /// A static price returns itself. A unit price is `amount` times the
+    /// unit's value. A non-positive result is `None`.
+    pub fn resolve(&self, days_needs: f64) -> Option<f64> {
+        let price = match self {
+            Self::Static(amount) => *amount,
+            Self::Unit { amount, unit: PriceUnit::DaysNeeds } => amount * days_needs,
+        };
+        if price > 0.0 && price.is_finite() {
+            Some(price)
+        } else {
+            None
         }
     }
 }
@@ -45,7 +59,7 @@ impl Price {
 pub struct PricedOutput {
     /// The good.
     pub good: usize,
-    /// Absent means free. A number is static. A string is a dynamic label.
+    /// Absent means free. A number is static. A table is an amount times a unit.
     #[serde(default)]
     pub price: Option<Price>,
 }
@@ -64,7 +78,7 @@ pub enum Module {
     Produce {
         /// The good made.
         good: usize,
-        /// Absent means free. A number is static. A string is a dynamic label.
+        /// Absent means free. A number is static. A table is an amount times a unit.
         #[serde(default)]
         price: Option<Price>,
         /// Coin per household the buyer keeps before it spends on a priced good.
