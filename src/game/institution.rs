@@ -529,9 +529,9 @@ impl Institution {
     ///    [`InstitutionData::poor_gift_per_household`] per household, from at
     ///    most [`InstitutionData::poor_share`] of the church's coin, scaled
     ///    down together when that is short.
-    /// 7. **Festival.** Coin above the reserve per believer household goes
-    ///    to the listed pops under the average coin per household, by
-    ///    households.
+    /// 7. **Festival.** Once the church holds 10 coin per recipient household
+    ///    above [`InstitutionData::festival_reserve_per_household`] times believer
+    ///    households, it pays 10 per household to every listed pop and keeps the reserve.
     ///
     /// Coin left after that stays as the church's reserve. Pops go in
     /// ascending id order. `pops` holds the actors; only ids listed on
@@ -656,23 +656,24 @@ impl Institution {
             },
         );
 
-        // 7. A festival with the coin above the reserve.
+        // 7. A festival. Once the church holds 10 coin per recipient
+        // household above its reserve, it pays 10 per household to every
+        // listed pop and keeps the reserve. It does not dip the reserve.
         let reserve = data.festival_reserve_per_household * day.believer_households;
-        let excess = self.holding(coin) - reserve;
-        if excess > 0.0 && day.believer_households > 0.0 {
-            let households: f64 = listed.iter().map(|id| pops[id].demographics.household.count.max(0.0)).sum();
-            let held: f64 = listed.iter().map(|id| pops[id].holding(coin)).sum();
-            if households > 0.0 {
-                let average = held / households;
-                let under: Vec<(usize, f64)> = listed
-                    .iter()
-                    .map(|id| (*id, pops[id].demographics.household.count))
-                    .filter(|&(id, count)| count > 0.0 && pops[&id].holding(coin) / count < average)
-                    .collect();
-                let under_households: f64 = under.iter().map(|&(_, count)| count).sum();
-                if under_households > 0.0 {
-                    for (id, count) in under {
-                        let gift = self.pay_out(coin, excess * count / under_households);
+        let recipients: Vec<(usize, f64)> = listed
+            .iter()
+            .map(|&id| (id, pops[&id].demographics.household.count.max(0.0)))
+            .filter(|&(_, count)| count > 0.0)
+            .collect();
+        let recipient_households: f64 = recipients.iter().map(|&(_, count)| count).sum();
+        if recipient_households > 0.0 {
+            let per = 10.0;
+            let needed = per * recipient_households;
+            let available = (self.holding(coin) - reserve).max(0.0);
+            if available >= needed {
+                for (id, count) in recipients {
+                    let gift = self.pay_out(coin, per * count);
+                    if gift > 0.0 {
                         pops.get_mut(&id).expect("listed pop").receive_payment(coin, gift);
                         day.festival += gift;
                     }
@@ -818,15 +819,34 @@ mod church_should {
     }
 
     #[test]
-    fn throw_a_festival_with_the_excess() {
+    fn throw_a_festival_once_ten_above_reserve() {
         let mut pops = pops(vec![pop(1, FAITH, 10.0, 0.0), pop(2, FAITH, 10.0, 100.0)]);
         let market = market(&[1, 2]);
+        let mut data = InstitutionData::church(1, "church", FAITH);
+        data.poor_gift_per_household = 0.0;
+        data.tithe_rate = 0.0;
+        let mut church = Institution::new(1);
+        // 20 households, reserve 200, festival needs 200 above that.
+        church.receive(COIN, 400.0);
+        let day = church.run_day(&data, &mut pops, &market);
+        near(day.festival, 200.0);
+        near(church.holding(COIN), 200.0);
+        near(pops[&1].holding(COIN), 100.0);
+        near(pops[&2].holding(COIN), 200.0);
+    }
+
+    #[test]
+    fn hold_the_reserve_when_the_festival_is_short() {
+        let mut pops = pops(vec![pop(1, FAITH, 10.0, 0.0), pop(2, FAITH, 10.0, 100.0)]);
+        let market = market(&[1, 2]);
+        let mut data = InstitutionData::church(1, "church", FAITH);
+        data.poor_gift_per_household = 0.0;
+        data.tithe_rate = 0.0;
         let mut church = Institution::new(1);
         church.receive(COIN, 300.0);
-        let day = church.run_day(&InstitutionData::church(1, "church", FAITH), &mut pops, &market);
-        near(day.festival, 100.0);
-        near(pops[&1].holding(COIN), 50.0);
-        near(pops[&2].holding(COIN), 150.0);
+        let day = church.run_day(&data, &mut pops, &market);
+        near(day.festival, 0.0);
+        near(church.holding(COIN), 300.0);
     }
 
     #[test]

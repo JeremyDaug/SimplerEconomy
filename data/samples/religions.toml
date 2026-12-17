@@ -20,10 +20,10 @@ id = 1
 name = "temple"
 attraction = 1.0
 # Believers want religious services (good 109) as a common desire, and
-# charity (good 108) as a luxury. Amounts are per household.
+# a unique charity luxury of 10 per household (good 108).
 desires = [
     { id = 1, good = 109, amount = 1.0, tier = 1 },
-    { id = 2, good = 108, amount = 1.0, tier = 2 },
+    { id = 2, good = 108, amount = 10.0, tier = 2 },
 ]
 
 [[institutions]]
