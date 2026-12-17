@@ -102,6 +102,16 @@ pub enum Module {
         #[serde(default = "research_rate")]
         per_time: f64,
     },
+    /// Pays out coin above a reserve so the host does not pool wealth.
+    /// Absent means no festival.
+    Festival {
+        /// Coin per believer household the host keeps. Finite and `>= 0`.
+        #[serde(default = "ten")]
+        reserve_per_household: f64,
+        /// Coin paid per recipient household when the festival fires.
+        #[serde(default = "ten")]
+        per_household: f64,
+    },
 }
 
 fn one() -> f64 {
@@ -139,6 +149,16 @@ impl Module {
     pub fn research(&self) -> Option<f64> {
         match self {
             Self::Research { per_time } => Some(*per_time),
+            _ => None,
+        }
+    }
+
+    /// The festival module, if this is one: reserve per household, pay per household.
+    pub fn festival(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::Festival { reserve_per_household, per_household } => {
+                Some((*reserve_per_household, *per_household))
+            }
             _ => None,
         }
     }

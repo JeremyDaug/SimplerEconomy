@@ -36,7 +36,6 @@ tithe_rate = 0.1
 bureaucracy_time_per_household = 0.1
 poor_share = 0.5
 poor_gift_per_household = 1.0
-festival_reserve_per_household = 10.0
 # Pluggable modules. Prices live on the module. Remove one to drop that function.
 # Produce any good. No price is free. A number is static. A table is an
 # amount times a unit: final price is amount * unit. days_needs is the

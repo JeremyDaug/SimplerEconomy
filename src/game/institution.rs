@@ -796,23 +796,25 @@ impl Institution {
             },
         );
 
-        // 7. A festival. Once the church holds 10 coin per recipient
-        // household above its reserve, it pays 10 per household to every
-        // listed pop and keeps the reserve. All or nothing.
-        let reserve = data.festival_reserve_per_household * day.believer_households;
-        day.festival = move_coin(
-            self,
-            pops,
-            coin,
-            &listed,
-            |pop| pop.demographics.household.count > 0.0,
-            |pop| 10.0 * pop.demographics.household.count,
-            false,
-            1.0,
-            reserve,
-            true,
-            |_| {},
-        );
+        // 7. A festival, only when a Festival module is loaded. Once the
+        // church holds `per_household` coin per recipient household above
+        // its reserve, it pays that and keeps the reserve. All or nothing.
+        if let Some((reserve_per, per)) = data.modules.iter().find_map(|module| module.festival()) {
+            let reserve = reserve_per * day.believer_households;
+            day.festival = move_coin(
+                self,
+                pops,
+                coin,
+                &listed,
+                |pop| pop.demographics.household.count > 0.0,
+                |pop| per * pop.demographics.household.count,
+                false,
+                1.0,
+                reserve,
+                true,
+                |_| {},
+            );
+        }
 
         self.last_day = day;
         self.last_day.clone()
@@ -977,6 +979,7 @@ mod church_should {
         let mut data = InstitutionData::church(1, "church", FAITH);
         data.poor_gift_per_household = 0.0;
         data.tithe_rate = 0.0;
+        data.modules.push(crate::game::module::Module::Festival { reserve_per_household: 10.0, per_household: 10.0 });
         let mut church = Institution::new(1);
         // 20 households, reserve 200, festival needs 200 above that.
         church.receive(COIN, 400.0);
@@ -994,6 +997,7 @@ mod church_should {
         let mut data = InstitutionData::church(1, "church", FAITH);
         data.poor_gift_per_household = 0.0;
         data.tithe_rate = 0.0;
+        data.modules.push(crate::game::module::Module::Festival { reserve_per_household: 10.0, per_household: 10.0 });
         let mut church = Institution::new(1);
         church.receive(COIN, 300.0);
         let day = church.run_day(&data, &mut pops, &market, &Factuals::new());
