@@ -6,6 +6,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use rand::seq::SliceRandom;
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
 use serde::Deserialize;
 
 use crate::game::factuals::Factuals;
@@ -16,6 +20,8 @@ use crate::game::pop::Pop;
 /// Coin at or under this many units counts as none, for the gift to the
 /// poor in [`Institution::run_day`].
 pub const NO_COIN: f64 = 1e-9;
+/// Coin per household below which a pop is poor enough for the gift.
+pub const POOR_LINE: f64 = 2.0;
 
 /// # Institution Kind
 ///
@@ -535,10 +541,10 @@ impl Institution {
     ///    [`crate::playstate::PlayState::institutions_day`] and
     ///    [`crate::game::techtree::TechTree::learn_unfocused`]. No research
     ///    good is made or handed to a firm.
-    /// 6. **The poor.** Each listed pop with no coin is given
-    ///    [`InstitutionData::poor_gift_per_household`] per household, from at
-    ///    most [`InstitutionData::poor_share`] of the church's coin, scaled
-    ///    down together when that is short.
+    /// 6. **The poor.** Listed pops under [`POOR_LINE`] coin per household
+    ///    are drawn at random. Each gets [`InstitutionData::poor_gift_per_household`]
+    ///    per household, from at most [`InstitutionData::poor_share`] of the
+    ///    church's coin. A gift that does not fit is skipped.
     /// 7. **Festival.** Once the church holds 10 coin per recipient household
     ///    above [`InstitutionData::festival_reserve_per_household`] times believer
     ///    households, it pays 10 per household to every listed pop and keeps the reserve.
@@ -650,18 +656,52 @@ impl Institution {
         // is made or handed to a firm.
         day.research = (hired * data.research_per_time).max(0.0);
 
-        // 6. A flat gift to each pop with no coin.
+        // 6. A gift to poor pops. Eligible pops hold under POOR_LINE coin
+        // per household. Recipients are drawn at random from market.day_seed
+        // and taken in that order until the budget is full. Each gets
+        // poor_gift_per_household per household. The budget is poor_share of
+        // the church's coin; a gift that does not fit is skipped.
+        let budget = self.holding(coin) * data.poor_share;
+        let mut eligible: Vec<(usize, f64)> = listed
+            .iter()
+            .filter_map(|&id| {
+                let pop = pops.get(&id)?;
+                let count = pop.demographics.household.count;
+                if count <= 0.0 {
+                    return None;
+                }
+                if pop.holding(coin) / count >= POOR_LINE {
+                    return None;
+                }
+                let want = data.poor_gift_per_household * count;
+                if want <= 0.0 {
+                    return None;
+                }
+                Some((id, want))
+            })
+            .collect();
+        let mut rng = StdRng::seed_from_u64(market.day_seed);
+        eligible.shuffle(&mut rng);
+        let mut chosen: Vec<usize> = Vec::new();
+        let mut spent = 0.0;
+        for (id, want) in eligible {
+            if spent + want > budget {
+                continue;
+            }
+            chosen.push(id);
+            spent += want;
+        }
         day.poor_gifts = move_coin(
             self,
             pops,
             coin,
-            &listed,
-            |pop| pop.demographics.household.count > 0.0 && pop.holding(coin) <= NO_COIN,
+            &chosen,
+            |_| true,
             |pop| data.poor_gift_per_household * pop.demographics.household.count,
             false,
-            data.poor_share,
+            1.0,
             0.0,
-            false,
+            true,
             |pop| {
                 // Double attraction pull toward this church's religion on the next reconsider.
                 pop.charity_pull = Some(data.religion);
@@ -812,15 +852,19 @@ mod church_should {
     }
 
     #[test]
-    fn give_a_gift_to_a_pop_with_no_coin() {
-        let mut pops = pops(vec![pop(1, FAITH, 4.0, 0.0), pop(2, 0, 2.0, 0.0)]);
-        let market = market(&[1, 2]);
+    fn give_a_gift_to_pops_under_two_coin_per_household() {
+        // Pop 1: 0/4 = 0, under the line. Pop 2: 1/2 = 0.5, under. Pop 3: 20/2 = 10, over.
+        let mut pops = pops(vec![pop(1, FAITH, 4.0, 0.0), pop(2, 0, 2.0, 1.0), pop(3, FAITH, 2.0, 20.0)]);
+        let market = market(&[1, 2, 3]);
+        let mut data = InstitutionData::church(1, "church", FAITH);
+        data.tithe_rate = 0.0;
         let mut church = Institution::new(1);
         church.receive(COIN, 100.0);
-        let day = church.run_day(&InstitutionData::church(1, "church", FAITH), &mut pops, &market);
+        let day = church.run_day(&data, &mut pops, &market);
         near(day.poor_gifts, 6.0);
         near(pops[&1].holding(COIN), 4.0);
-        near(pops[&2].holding(COIN), 2.0);
+        near(pops[&2].holding(COIN), 3.0);
+        near(pops[&3].holding(COIN), 20.0);
     }
 
     #[test]
