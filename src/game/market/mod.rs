@@ -684,6 +684,7 @@ impl Market {
         firms: &mut [Firm],
         rng: &mut dyn RngCore,
         banned: &std::collections::HashSet<usize>,
+        nation: Option<&mut crate::game::nation::Nation>,
     ) {
         // Yesterday's sales have already been planned. Review and clear them before the new day.
         for pop in pops.iter_mut() {
@@ -721,6 +722,9 @@ impl Market {
                 && !factuals.is_untradeable(offer.good)
                 && !banned.contains(&offer.good)
         });
+        if let Some(nation) = nation {
+            nation.early_market_day(self, factuals, &mut offers, pops, firms);
+        }
         // Only whole buy steps exist to the market: a fraction stays with its
         // holder.
         let raw_offered = posted_offers(&offers);
