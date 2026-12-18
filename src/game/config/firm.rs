@@ -4,6 +4,15 @@
 
 use super::*;
 
+
+/// Firm tunables.
+///
+/// `owner_wage_basic_days` and `owner_profit_share` set what a firm pays
+/// its owner pops each morning, read by
+/// [`crate::game::market::Market::pay_owners`]. `stock_offer_share` sets
+/// how much held stock [`crate::game::firm::Firm::post_sale_offers`] lists.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct FirmConfig {
     /// Owner wage, in days of the owner pop's basic desires. Must be `>= 0`.
     ///

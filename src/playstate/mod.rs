@@ -1418,6 +1418,7 @@ impl PlayState {
             self.market.firms.remove(&id);
         }
     }
+}
 
 mod found;
 #[cfg(test)]

@@ -377,15 +377,3 @@ impl PopConfig {
         }
     }
 }
-
-/// Market tunables.
-///
-/// `salability_default` is the salability of a good with no record.
-/// `amv_epsilon` is the half-width of the stored-AMV dead zone.
-/// `price_gain` and `price_cap` scale the daily surplus and shortage step.
-/// `cost_margin` is the share above a good's cost where a price opens and a
-/// rise stops. `cap_lift_step`, `cap_lift_fall` and `cap_lift_max` lift
-/// that stop while a good stays short. `unsold_fall` is the largest daily
-/// fall of a good that was offered and did not trade.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(default)]

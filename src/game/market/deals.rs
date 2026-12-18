@@ -161,7 +161,7 @@ impl Market {
     /// posted units that sold times that weight, so a partial sale slows
     /// the count. One that sold out, and any row not posted today, is
     /// dropped.
-    fn age_soft_offers(
+    pub(crate) fn age_soft_offers(
         &mut self, factuals: &Factuals, posted: &HashMap<(Actor, usize), f64>, left: &[SellOffer],
     ) {
         let weight = factuals.config.market.soft_age_sale_weight;
@@ -203,7 +203,7 @@ impl Market {
     /// was sought that was not offered to [`MarketGood::shortage_pressure`],
     /// any other day multiplies it by the decay, and each chronically short
     /// firm adds its share either way.
-    fn consolidate(
+    pub(crate) fn consolidate(
         &mut self, offered: &HashMap<usize, f64>, pop_offered: &HashMap<usize, f64>,
         firm_offered: &HashMap<usize, f64>, book: &ShopBook, window: f64, pressure: (f64, f64),
     ) {

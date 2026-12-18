@@ -4,6 +4,18 @@
 
 use super::*;
 
+
+/// Market tunables.
+///
+/// `salability_default` is the salability of a good with no record.
+/// `amv_epsilon` is the half-width of the stored-AMV dead zone.
+/// `price_gain` and `price_cap` scale the daily surplus and shortage step.
+/// `cost_margin` is the share above a good's cost where a price opens and a
+/// rise stops. `cap_lift_step`, `cap_lift_fall` and `cap_lift_max` lift
+/// that stop while a good stays short. `unsold_fall` is the largest daily
+/// fall of a good that was offered and did not trade.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct MarketConfig {
     /// Half-width of the AMV dead zone around zero. Must be `> 0`.
     ///
@@ -1027,12 +1039,3 @@ impl LaborConfig {
         above(problems, "labor.time_per_labor", self.time_per_labor, 0.0);
     }
 }
-
-/// Firm tunables.
-///
-/// `owner_wage_basic_days` and `owner_profit_share` set what a firm pays
-/// its owner pops each morning, read by
-/// [`crate::game::market::Market::pay_owners`]. `stock_offer_share` sets
-/// how much held stock [`crate::game::firm::Firm::post_sale_offers`] lists.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(default)]

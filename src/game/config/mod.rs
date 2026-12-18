@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::game::process::InputType;
+use crate::game::{config::market::{LaborConfig, ProcessConfig, ReligionConfig, TechConfig}, process::InputType};
 
 /// Failed to load gameplay config from a world-data file.
 #[derive(Debug)]
