@@ -16,7 +16,7 @@ use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,
 };
 use crate::game::factuals::Factuals;
-pub use crate::game::market_ownership::{OwnershipSubject, OwnershipRight};
+pub use ownership::{OwnershipSubject, OwnershipRight};
 
 /// # Posted Offers
 ///
@@ -169,7 +169,7 @@ pub struct Market {
     /// Pops removed today. [`Self::reset_day`] clears them.
     pop_removals: Vec<PopRemoval>,
     /// Rights in special goods. Empty means none are issued.
-    pub(crate) ownership: Vec<crate::game::market_ownership::OwnershipRight>,
+    pub(crate) ownership: Vec<OwnershipRight>,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
@@ -1325,5 +1325,4 @@ mod prices;
 pub use ownership::{OwnershipSubject, OwnershipRight};
 
 #[cfg(test)]
-#[path = "../market/tests.rs"]
 mod tests;
