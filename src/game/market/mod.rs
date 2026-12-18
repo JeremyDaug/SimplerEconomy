@@ -739,7 +739,7 @@ impl Market {
                     continue;
                 }
                 let pricing = nation.modules.iter().find_map(|m| {
-                    m.public_provision().filter(|(g, _, _, _)| *g == offer.good).map(|(_, _, p, _)| p)
+                    m.public_provision().filter(|(g, _, _, _, _)| *g == offer.good).map(|(_, _, p, _, _)| p)
                 });
                 let Some(pricing) = pricing else { continue; };
                 let market_price = self.price(offer.good).unwrap_or(1.0);
