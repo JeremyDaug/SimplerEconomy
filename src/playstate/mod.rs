@@ -543,8 +543,17 @@ impl PlayState {
         self.market.day_seed = self.turn ^ (self.market.id as u64);
         *self.market.day_rng.lock().unwrap() = StdRng::seed_from_u64(self.market.day_seed);
         let mut rng = StdRng::seed_from_u64(self.market.day_seed);
+        // Banned goods from the nation's Ban modules (V1 has one nation).
+        let mut banned = std::collections::HashSet::new();
+        if let Some(nation) = self.actors.nations.values().next() {
+            for (id, good) in &self.factuals.goods {
+                if nation.is_banned(*id, &good.categories) {
+                    banned.insert(*id);
+                }
+            }
+        }
         self.market
-            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng);
+            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng, &banned);
         for pop in pops {
             self.actors.pops.insert(pop.id, pop);
         }
@@ -572,9 +581,6 @@ impl PlayState {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.collect_taxes(coin, &mut self.actors);
-            // Simple drift toward 0.5 for now. Later target will include
-            // average common-desire satisfaction and tax burden.
-            nation.drift_legitimacy(0.5);
             self.actors.nations.insert(id, nation);
         }
     }
