@@ -80,3 +80,7 @@ Central bank comes later. The printer and the two thresholds are enough for the 
 8. Military meter (hire time + buy supplies).
 
 Bureaucracy cost, full authority production, central bank, tariffs, and land taxes stay later.
+
+## Later hooks
+
+- **Forced sales.** The government can compel a sale. Examples: forcibly buying a firm off its current owners, or forcing a speculator to sell hoarded goods into the market. Not for the first cut; record so it is not lost.
