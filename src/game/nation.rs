@@ -224,6 +224,41 @@ impl Nation {
         collected
     }
 
+    /// # Cover Firm Losses
+    ///
+    /// If the nation owns a firm for a PublicProvision (majority stake),
+    /// any negative cash on that firm is instantly covered from treasury
+    /// or printed when `allow_debt` is set. The firm itself never goes
+    /// negative.
+    pub fn cover_firm_losses(
+        &mut self,
+        firms: &mut [crate::game::firm::Firm],
+        coin: usize,
+    ) {
+        for module in &self.modules {
+            let Some((_, _, _, allow_debt, owned)) = module.public_provision() else {
+                continue;
+            };
+            let Some(firm_id) = owned else { continue; };
+            let Some(firm) = firms.iter_mut().find(|f| f.id == firm_id) else {
+                continue;
+            };
+            let held = firm.holding(coin);
+            if held >= 0.0 {
+                continue;
+            }
+            let short = -held;
+            let have = self.holding(coin);
+            if short > have && allow_debt {
+                self.receive(coin, short - have);
+            }
+            let paid = self.pay_out(coin, short);
+            if paid > 0.0 {
+                firm.receive(coin, paid);
+            }
+        }
+    }
+
     /// # Early Market Day
     ///
     /// Buy-first pass. For each PublicProvision module, takes up to
@@ -243,7 +278,7 @@ impl Nation {
     ) {
         let Some(coin) = market.principal() else { return; };
         for module in &self.modules {
-            let Some((good, target, _pricing, allow_debt, _owned)) = module.public_provision() else {
+            let Some((good, target, _pricing, allow_debt)) = module.public_provision() else {
                 continue;
             };
             if target <= 0.0 {
