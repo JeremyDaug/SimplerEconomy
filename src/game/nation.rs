@@ -80,26 +80,29 @@ impl Nation {
     /// `sold` is `DealDay::sold`: (seller, good) -> (units, value).
     /// Only matching SalesTax modules contribute. The bag lives on the
     /// seller (pop or firm). Enforcement cost is recorded but not applied.
+    /// `factuals` supplies goods so category matching can run.
     pub fn fill_tax_bags(
         &self,
         sold: &HashMap<(Actor, usize), (f64, f64)>,
         days_needs: f64,
         actors: &mut crate::game::actors::Actors,
+        factuals: &Factuals,
     ) {
         for module in &self.modules {
-            let Some((rate, kind, applies_to, _cost)) = module.sales_tax() else {
+            let Some((target, rate, kind, applies_to, _cost)) = module.sales_tax() else {
                 continue;
-            };
-            let good = match module {
-                Module::SalesTax { good, .. } => *good,
-                _ => continue,
             };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 {
                 continue;
             }
             for (&(seller, sale_good), &(units, value)) in sold {
-                if sale_good != good {
+                let categories = factuals
+                    .goods
+                    .get(&sale_good)
+                    .map(|g| g.categories.as_slice())
+                    .unwrap_or(&[]);
+                if !target.matches(sale_good, categories) {
                     continue;
                 }
                 let matches = match applies_to {
