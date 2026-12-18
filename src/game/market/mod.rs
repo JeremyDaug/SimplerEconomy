@@ -10,7 +10,7 @@ use crate::game::actor::Actor;
 use crate::game::firm::{buffer_days, Firm, FirmBudget};
 use crate::game::good::TIME;
 use crate::game::deal::{self, DealDay, DealGood, DealStats};
-use crate::game::pop::{buy_step, grid_down, Pop, SellOffer, ShopBook};
+use crate::game::pop::{Pop, SellOffer};
 use crate::game::process::{InputType, Process};
 use crate::game::config::{
     CURRENCY_STEP, MIN_PRICE, MarketConfig,

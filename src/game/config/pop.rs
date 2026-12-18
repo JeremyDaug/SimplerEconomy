@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// Pop-day tunables.
+///
+/// [`crate::game::household::Household::update`] reads the age lengths, the
+/// birth sex ratio, the partnership step, and [`Self::turn_length`].
+/// [`crate::game::pop::Pop::run_subsistence`] reads the subsistence stock
+/// days and trade days. [`crate::game::pop::Pop::consume`] reads the
+/// desire share minimum divisor.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct PopConfig {
     /// Years in childhood before aging into adulthood. Must be `> 0`.
     pub childhood_years: f64,
@@ -325,7 +334,7 @@ impl PopConfig {
     /// `switch_share` or `labor_split_share` is outside 0 to 1, when
     /// `split_min_households` is not finite or below 0, or when
     /// `craft_sales_weight` is not above 0 and at most 1.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "pop.childhood_years", self.childhood_years, 0.0);
         at_least(problems, "pop.keeper_sought_share", self.keeper_sought_share, 0.0);
         above(problems, "pop.adulthood_years", self.adulthood_years, 0.0);

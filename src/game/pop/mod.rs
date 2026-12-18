@@ -8,6 +8,8 @@ use rand::RngCore;
 use rand::SeedableRng;
 
 use crate::game::actor::Actor;
+use crate::game::pop::shop::PlanVotes;
+use crate::game::pop::shop::ShopStop;
 
 mod subsistence;
 pub use subsistence::{good_value, subsistence_cost_price, subsistence_options, InputSource, SubsistenceCache, SubsistenceRun};

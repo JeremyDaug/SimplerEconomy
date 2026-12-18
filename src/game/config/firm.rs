@@ -773,7 +773,7 @@ impl FirmConfig {
     /// `below_cost_offer_days` is not finite or below 0, or when
     /// `margin_push_margin`, `margin_push_weight` or `margin_push_max` is not
     /// finite or below 0.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         at_least(
             problems,
             "firm.owner_wage_basic_days",

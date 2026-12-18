@@ -253,7 +253,7 @@ impl MarketConfig {
     /// when `soft_age_sale_weight` or `soft_fall_share` is outside 0 to 1,
     /// or when `price_stab_weight` or `price_tick` is not finite or is
     /// below 0.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "market.amv_epsilon", self.amv_epsilon, 0.0);
         unit_share(problems, "market.pressure_decay", self.pressure_decay);
         at_least(problems, "market.chronic_pressure_per_firm", self.chronic_pressure_per_firm, 0.0);
@@ -299,70 +299,6 @@ impl MarketConfig {
 /// Whether `value` is finite.
 ///
 /// Appends a problem for `name` when it is not. Returns that check.
-fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
-    if value.is_finite() {
-        true
-    } else {
-        problems.push(format!("{name} must be finite"));
-        false
-    }
-}
-
-/// # Unit Share
-///
-/// Appends a problem when `value` is not a finite share from 0 to 1.
-///
-/// `name` is the key in the message. Nothing is returned.
-fn unit_share(problems: &mut Vec<String>, name: &str, value: f64) {
-    if !finite(problems, name, value) {
-        return;
-    }
-    if !(0.0..=1.0).contains(&value) {
-        problems.push(format!("{name} must be from 0 to 1, got {value}"));
-    }
-}
-
-/// # At Least
-///
-/// Appends a problem when `value` is not finite or is below `min`.
-///
-/// `name` is the key in the message. Nothing is returned.
-fn at_least(problems: &mut Vec<String>, name: &str, value: f64, min: f64) {
-    if !finite(problems, name, value) {
-        return;
-    }
-    if value < min {
-        problems.push(format!("{name} must be >= {min}, got {value}"));
-    }
-}
-
-/// # Zero Or At Least
-///
-/// Appends a problem when `value` is not finite, or when it is neither 0 nor at least `min`.
-///
-/// `name` is the key in the message. Nothing is returned.
-fn zero_or_at_least(problems: &mut Vec<String>, name: &str, value: f64, min: f64) {
-    if !finite(problems, name, value) {
-        return;
-    }
-    if value != 0.0 && value < min {
-        problems.push(format!("{name} must be 0 or >= {min}, got {value}"));
-    }
-}
-
-/// # Above
-///
-/// Appends a problem when `value` is not finite or is not above `min`.
-///
-/// `name` is the key in the message. Nothing is returned.
-fn above(problems: &mut Vec<String>, name: &str, value: f64, min: f64) {
-    if !finite(problems, name, value) {
-        return;
-    }
-    if value <= min {
-        problems.push(format!("{name} must be > {min}, got {value}"));
-    }
-}
 
 /// Default for `deal.enabled`: whether trades meet on each agent's own bid
 /// and ask instead of all at the market price.
@@ -759,7 +695,7 @@ impl DealConfig {
     /// `fill_pull_max`, `reserve_bid_rate` or `reserve_bid_max` is below 0,
     /// when `quote_pull_strength` is not from 0 to 1, or when
     /// `quote_pull_scale` is not above 0.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "deal.bid_start_max", self.bid_start_max, 0.0);
         at_least(problems, "deal.labor_ask_floor", self.labor_ask_floor, 0.0);
         at_least(problems, "deal.ask_start_max", self.ask_start_max, 0.0);

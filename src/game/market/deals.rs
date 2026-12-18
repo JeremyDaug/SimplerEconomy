@@ -2,9 +2,13 @@
 //!
 //! Split from market.rs.
 
+use std::collections::HashMap;
+
 use super::Market;
 use crate::game::deal::DealDay;
 use crate::game::actor::Actor;
+use crate::game::factuals::Factuals;
+use crate::game::pop::{Pop, SellOffer};
 
 impl Market {
     /// # Hard Offers

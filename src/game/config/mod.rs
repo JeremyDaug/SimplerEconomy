@@ -10,7 +10,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::game::{config::market::{LaborConfig, ProcessConfig, ReligionConfig, TechConfig}, process::InputType};
+use crate::game::process::InputType;
 
 /// Failed to load gameplay config from a world-data file.
 #[derive(Debug)]
@@ -861,15 +861,6 @@ pub const MIN_PRICE: f64 = 0.001;
 /// Turns in one year. One V1 turn is one day.
 pub const TURNS_PER_YEAR: f64 = 365.0;
 
-/// Pop-day tunables.
-///
-/// [`crate::game::household::Household::update`] reads the age lengths, the
-/// birth sex ratio, the partnership step, and [`Self::turn_length`].
-/// [`crate::game::pop::Pop::run_subsistence`] reads the subsistence stock
-/// days and trade days. [`crate::game::pop::Pop::consume`] reads the
-/// desire share minimum divisor.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(default)]
 
 mod pop;
 mod market;
@@ -878,3 +869,80 @@ mod firm;
 pub use pop::PopConfig;
 pub use market::{MarketConfig, DealConfig, MarketPriorityConfig};
 pub use firm::FirmConfig;
+
+fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
+    if value.is_finite() {
+        true
+    } else {
+        problems.push(format!("{name} must be finite"));
+        false
+    }
+}
+
+/// # Unit Share
+///
+/// Appends a problem when `value` is not a finite share from 0 to 1.
+///
+/// `name` is the key in the message. Nothing is returned.
+fn unit_share(problems: &mut Vec<String>, name: &str, value: f64) {
+    if !finite(problems, name, value) {
+        return;
+    }
+    if !(0.0..=1.0).contains(&value) {
+        problems.push(format!("{name} must be from 0 to 1, got {value}"));
+    }
+}
+
+/// # At Least
+///
+/// Appends a problem when `value` is not finite or is below `min`.
+///
+/// `name` is the key in the message. Nothing is returned.
+fn at_least(problems: &mut Vec<String>, name: &str, value: f64, min: f64) {
+    if !finite(problems, name, value) {
+        return;
+    }
+    if value < min {
+        problems.push(format!("{name} must be >= {min}, got {value}"));
+    }
+}
+
+/// # Zero Or At Least
+///
+/// Appends a problem when `value` is not finite, or when it is neither 0 nor at least `min`.
+///
+/// `name` is the key in the message. Nothing is returned.
+fn zero_or_at_least(problems: &mut Vec<String>, name: &str, value: f64, min: f64) {
+    if !finite(problems, name, value) {
+        return;
+    }
+    if value != 0.0 && value < min {
+        problems.push(format!("{name} must be 0 or >= {min}, got {value}"));
+    }
+}
+
+/// # Above
+///
+/// Appends a problem when `value` is not finite or is not above `min`.
+///
+/// `name` is the key in the message. Nothing is returned.
+fn above(problems: &mut Vec<String>, name: &str, value: f64, min: f64) {
+    if !finite(problems, name, value) {
+        return;
+    }
+    if value <= min {
+        problems.push(format!("{name} must be > {min}, got {value}"));
+    }
+}
+
+pub use market::{
+    DEAL_ENABLED, DEAL_BID_START_MAX, DEAL_ASK_START_MAX, DEAL_WEALTH_BONUS_RATE,
+    DEAL_WEALTH_BONUS_MAX, DEAL_RANDOM_TRIES, DEAL_PICK_PRICE_SLOPE, DEAL_PICK_PRICE_FLOOR,
+    DEAL_ZERO_SALE_DAYS, DEAL_LABOR_ASK_FLOOR, DEAL_STEP, DEAL_STEP_MAX, DEAL_OVERBID_MARGIN,
+    DEAL_OVERBID_STEP, CORE_WEIGHT, DEAL_RECENTER_RATE, DEAL_BAND, DEAL_PULL_RATE, DEAL_PULL_CAP,
+    DEAL_REALIZED_RATE, DEAL_QUOTE_MARGIN, DEAL_TAPER_SPAN, DEAL_TAPER_FLOOR, DEAL_MIN_WEAR,
+    DEAL_MARGIN_WINDOW_DAYS, DEAL_PROBE_STEP, DEAL_PRODUCER_PULL, DEAL_FILL_BALANCE, DEAL_FILL_RATE,
+    DEAL_FILL_PULL_MAX, DEAL_RESERVE_BID_RATE, DEAL_RESERVE_BID_MAX, DEAL_QUOTE_PULL_STRENGTH,
+    DEAL_QUOTE_PULL_SCALE, BUCKET_SWITCH_MARGIN, BUCKET_PROBE_UNITS, BUCKET_PROBE_SHARE,
+    TECH_SPREAD_DAYS, POP_EXPERIENCE_RATE, RELIGION_RECONSIDER_CHANCE, TIME_PER_LABOR,
+};
