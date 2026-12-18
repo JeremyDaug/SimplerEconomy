@@ -12,7 +12,7 @@ pub mod demographic_source;
 pub mod desire;
 pub mod effects;
 pub mod factuals;
-pub mod firms;
+pub mod firm;
 pub mod good;
 pub mod household;
 pub mod institution;
