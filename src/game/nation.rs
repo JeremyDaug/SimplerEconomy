@@ -247,7 +247,7 @@ impl Nation {
             }
             let id = *next_id;
             *next_id += 1;
-            let mut firm = crate::game::firm::Firm::new(id);
+            let mut firm = crate::game::firm::Firm::new(id, format!("public firm {}", id));
             // Simple: one line that produces the provisioned good if we can.
             // For now just create the firm; production setup can follow.
             let share = crate::game::share::share_id(id);
