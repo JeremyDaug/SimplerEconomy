@@ -1317,7 +1317,13 @@ impl Market {
 
 }
 
+mod day;
 mod deals;
+mod ownership;
+mod prices;
+
+pub use ownership::{OwnershipSubject, OwnershipRight};
+
 #[cfg(test)]
-#[path = "../market_tests.rs"]
+#[path = "../market/tests.rs"]
 mod tests;

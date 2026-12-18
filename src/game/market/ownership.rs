@@ -3,8 +3,8 @@
 //! Shares of firms (and later other special goods) are tracked here rather
 //! than in the main market file. Methods live in a separate `impl Market`.
 
+use super::Market;
 use crate::game::actor::Actor;
-use crate::game::market::Market;
 
 /// A special good whose holders this market records.
 ///
@@ -206,5 +206,4 @@ impl Market {
             self.issued_ownership(subject)
         );
     }
-
 }
