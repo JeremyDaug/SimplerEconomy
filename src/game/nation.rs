@@ -226,12 +226,69 @@ impl Nation {
 
     /// # Early Market Day
     ///
-    /// This nation's buy-first pass in `market`.
+    /// Buy-first pass. For each PublicProvision module, takes up to
+    /// `target_units` from the posted offers, paying the sellers from
+    /// treasury (or printing if `allow_debt`). The good lands in this
+    /// nation's property for later resale.
     ///
-    /// `factuals` supplies the world. `offers` are the sell offers already
-    /// posted. The pass is not written yet.
-    pub fn early_market_day(&self, market: &Market, factuals: &Factuals, offers: &[SellOffer]) {
-        let _ = (self, market, factuals, offers);
+    /// Price-insensitive: it pays the current market price (or a high
+    /// floor) and stops only when the target is met or offers run out.
+    pub fn early_market_day(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        offers: &mut [SellOffer],
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+    ) {
+        let Some(coin) = market.principal() else { return; };
+        for module in &self.modules {
+            let Some((good, target, _pricing, allow_debt)) = module.public_provision() else {
+                continue;
+            };
+            if target <= 0.0 {
+                continue;
+            }
+            let price = market.price(good).unwrap_or(1.0).max(0.01);
+            let mut still = target;
+            for offer in offers.iter_mut() {
+                if offer.good != good || offer.amount <= 0.0 || still <= 0.0 {
+                    continue;
+                }
+                let take = still.min(offer.amount);
+                let cost = take * price;
+                let have = self.holding(coin);
+                let short = (cost - have).max(0.0);
+                if short > 0.0 {
+                    if allow_debt {
+                        self.receive(coin, short); // print debt obligation
+                    } else {
+                        continue;
+                    }
+                }
+                let paid = self.pay_out(coin, cost);
+                if paid <= 0.0 {
+                    continue;
+                }
+                // Pay the seller
+                match offer.seller {
+                    crate::game::actor::Actor::Pop(id) => {
+                        if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                            pop.receive_payment(coin, paid);
+                        }
+                    }
+                    crate::game::actor::Actor::Firm(id) => {
+                        if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
+                            firm.receive(coin, paid);
+                        }
+                    }
+                    _ => {}
+                }
+                self.receive(good, take);
+                offer.amount -= take;
+                still -= take;
+            }
+        }
     }
 
     /// # Late Market Day
