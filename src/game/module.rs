@@ -143,7 +143,9 @@ pub enum Module {
         /// price is used.
         rate: Price,
         /// Flat amount per unit or percent of sale value.
-        #[serde(default)]
+        ///
+        /// The module tag is already `kind`, so the tax form serializes as `tax_kind`.
+        #[serde(default, rename = "tax_kind")]
         kind: TaxKind,
         /// Who pays: pops, firms, or both.
         #[serde(default)]

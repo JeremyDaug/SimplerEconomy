@@ -90,11 +90,9 @@ impl Nation {
             let Some((rate, kind, applies_to, _cost)) = module.sales_tax() else {
                 continue;
             };
-            let Some(good) = match module {
-                Module::SalesTax { good, .. } => Some(*good),
-                _ => None,
-            } else {
-                continue;
+            let good = match module {
+                Module::SalesTax { good, .. } => *good,
+                _ => continue,
             };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 {

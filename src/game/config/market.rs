@@ -294,12 +294,6 @@ impl MarketConfig {
     }
 }
 
-/// # Finite
-///
-/// Whether `value` is finite.
-///
-/// Appends a problem for `name` when it is not. Returns that check.
-
 /// Default for `deal.enabled`: whether trades meet on each agent's own bid
 /// and ask instead of all at the market price.
 pub const DEAL_ENABLED: bool = false;
@@ -838,7 +832,7 @@ impl ProcessConfig {
     ///
     /// Appends a problem when `bucket_switch_margin` is not finite or
     /// not in `[0, 1)`, or a probe is not finite or under 0.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         let margin = self.bucket_switch_margin;
         if !(margin.is_finite() && (0.0..1.0).contains(&margin)) {
             problems.push(format!("process.bucket_switch_margin must be in [0, 1), got {margin}"));
@@ -888,7 +882,7 @@ impl TechConfig {
     ///
     /// Appends a problem when `spread_days` is not finite or not above 0,
     /// or `pop_experience_rate` is not finite or under 0.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         let days = self.spread_days;
         if !(days.is_finite() && days > 0.0) {
             problems.push(format!("tech.spread_days must be finite and > 0, got {days}"));
@@ -929,7 +923,7 @@ impl ReligionConfig {
     ///
     /// Appends a problem when `reconsider_chance` is not finite or not in
     /// `0..=1`.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         let chance = self.reconsider_chance;
         if !(chance.is_finite() && (0.0..=1.0).contains(&chance)) {
             problems.push(format!("religion.reconsider_chance must be in 0..=1, got {chance}"));
@@ -971,7 +965,7 @@ impl LaborConfig {
     /// # Validate
     ///
     /// Appends a problem when `time_per_labor` is not finite or not above 0.
-    fn validate(&self, problems: &mut Vec<String>) {
+    pub(crate) fn validate(&self, problems: &mut Vec<String>) {
         above(problems, "labor.time_per_labor", self.time_per_labor, 0.0);
     }
 }

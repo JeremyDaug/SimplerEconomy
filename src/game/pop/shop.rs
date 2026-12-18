@@ -13,6 +13,31 @@ use crate::game::config::PopConfig;
 use crate::game::desire::Desire;
 use crate::game::job::JobLine;
 use std::collections::{HashMap, VecDeque};
+use crate::game::config::{
+    BULK_HAUL_SHARE,
+    BUY_OVERSHOOT,
+    CURRENCY_STEP,
+    PLAN_OFFER_DWARF,
+    PLAN_RUN_NEAR,
+    PLAN_SALABILITY_NAY,
+    PLAN_SALABILITY_YAY,
+    PLAN_SELL_NAY,
+    PLAN_SELL_YAY,
+    PLAN_SOL_NAY_CAP,
+    PLAN_SOL_VOTE,
+    PLAN_STOCK_COVER,
+    TRANSACTION_COST,
+};
+use crate::game::desire::DesireTargetType;
+use crate::game::good::TIME;
+use crate::game::market::MarketGood;
+use crate::game::process::{InputType, fold_bucket_claims, split_units};
+use crate::game::util::whole_units_up;
+use rand::RngCore;
+use rand::seq::SliceRandom;
+use super::SellOffer;
+use super::plan::{line_value, market_price, optional_keeps_value, spent_input_value};
+use super::subsistence::{SubsistenceCache, subsistence_options};
 
 
 /// Why a pop stopped buying.
@@ -116,8 +141,8 @@ enum Halt {
 }
 
 /// Units moved by one buy, and how that buy ended.
-struct Take {
-    units: f64,
+pub(crate) struct Take {
+    pub(crate) units: f64,
     walk: Walk,
 }
 
@@ -175,33 +200,33 @@ impl Stock for Firm {
 }
 
 /// The market, the open offers, the book, and the seller draws for one market day.
-struct ShopCtx<'a> {
+pub(crate) struct ShopCtx<'a> {
     /// Prices the goods and supplies the tender.
-    market: &'a Market,
+    pub(crate) market: &'a Market,
     /// Supplies processes and goods.
-    factuals: &'a Factuals,
+    pub(crate) factuals: &'a Factuals,
     /// Offers still open. Purchases lower them and coins paid raise them.
-    offers: &'a mut Vec<SellOffer>,
+    pub(crate) offers: &'a mut Vec<SellOffer>,
     /// Where each good's and each seller's offers sit in `offers`.
-    index: &'a mut OfferIndex,
+    pub(crate) index: &'a mut OfferIndex,
     /// The subsistence options and cost prices on `market`, built once for
     /// a pop shop. A firm shop has none.
-    subsistence: Option<SubsistenceCache<'a>>,
+    pub(crate) subsistence: Option<SubsistenceCache<'a>>,
     /// Bids, completed exchanges, later listings, and payments so far.
-    book: ShopBook,
+    pub(crate) book: ShopBook,
     /// Draws for [`pick_seller`].
-    rng: &'a mut dyn RngCore,
+    pub(crate) rng: &'a mut dyn RngCore,
     /// True when the buyer filling this book is a firm.
-    buyer_firm: bool,
+    pub(crate) buyer_firm: bool,
     /// The actor filling this book. Bids land on its `day_sought`.
-    buyer: Actor,
+    pub(crate) buyer: Actor,
     /// Firms that can sell, listed before the firm now shopping.
     ///
     /// A pop shop passes every firm here. The firm that is shopping is in
     /// neither slice.
-    firms_before: &'a mut [Firm],
+    pub(crate) firms_before: &'a mut [Firm],
     /// Firms that can sell, listed after the firm now shopping.
-    firms_after: &'a mut [Firm],
+    pub(crate) firms_after: &'a mut [Firm],
 }
 
 /// # Offer Index
@@ -230,7 +255,7 @@ pub(crate) struct OfferIndex {
 
 impl OfferIndex {
     /// Indexes the offers appended to `offers` since the last call.
-    fn sync(&mut self, offers: &[SellOffer]) {
+    pub(crate) fn sync(&mut self, offers: &[SellOffer]) {
         if offers.len() < self.seen {
             *self = OfferIndex::default();
         }
@@ -272,12 +297,12 @@ impl OfferIndex {
     }
 
     /// Positions of the offers of `good`, ascending.
-    fn of_good(&self, good: usize) -> &[usize] {
+    pub(crate) fn of_good(&self, good: usize) -> &[usize] {
         self.by_good.get(&good).map_or(&[], |at| at.as_slice())
     }
 
     /// Positions of `seller`'s offers of `good`, ascending.
-    fn of_seller(&self, seller: Actor, good: usize) -> &[usize] {
+    pub(crate) fn of_seller(&self, seller: Actor, good: usize) -> &[usize] {
         self.by_seller.get(&(seller, good)).map_or(&[], |at| at.as_slice())
     }
 }
@@ -834,7 +859,7 @@ fn buy_research(firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>) -> Wal
 /// buys no extra tool. Any other input keeps the target as it is, and the
 /// buy rounds it up. The target is never under `recipe`. Returns that
 /// target.
-fn buffer_target(recipe: f64, share: f64, step: f64, lasting: bool) -> f64 {
+pub(crate) fn buffer_target(recipe: f64, share: f64, step: f64, lasting: bool) -> f64 {
     let target = recipe * (1.0 + share.max(0.0));
     if lasting && step >= 1.0 { recipe.max(target.floor()) } else { target }
 }
@@ -846,7 +871,7 @@ fn buffer_target(recipe: f64, share: f64, step: f64, lasting: bool) -> f64 {
 /// `factuals` supplies each good's durability, see [`Factuals::durability`],
 /// and a missing good is the least durable. Equal durability keeps the
 /// order the lines first named the goods.
-fn sort_durable_first(needs: &mut [(usize, f64)], factuals: &Factuals) {
+pub(crate) fn sort_durable_first(needs: &mut [(usize, f64)], factuals: &Factuals) {
     needs.sort_by(|a, b| factuals.durability(b.0).total_cmp(&factuals.durability(a.0)));
 }
 
@@ -863,7 +888,7 @@ fn sort_durable_first(needs: &mut [(usize, f64)], factuals: &Factuals) {
 /// `iterations`. The capital the runs use comes off `held`, so the next
 /// line counts only what is left, and a factor stays for every line.
 /// Returns those runs.
-fn durable_runs(process: &Process, iterations: f64, held: &mut HashMap<usize, f64>) -> f64 {
+pub(crate) fn durable_runs(process: &Process, iterations: f64, held: &mut HashMap<usize, f64>) -> f64 {
     let mut runs = iterations.max(0.0);
     for input in &process.inputs {
         if input.good == TIME || input.is_optional() {
@@ -1281,7 +1306,7 @@ fn take_owner_labor(
 /// it can pay its own flat fee. Coins go to the seller. Capital bought is
 /// noted with [`Firm::note_capital`] at `price`. Returns the units moved.
 /// [`Walk::Broke`] means the next step could not be paid.
-fn take_for_firm(
+pub(crate) fn take_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
     prefer: Option<Actor>,
 ) -> Take {
@@ -1562,7 +1587,7 @@ fn spend_transport_units_firm(firm: &mut Firm, offers: &mut [SellOffer], good: u
 /// `config.luxury_save_step_days`, or `config.owner_luxury_save_step_days`
 /// when the pop holds a firm share on `market`, since an owner lives off
 /// its firm. Returns that total.
-fn luxury_save_days(market: &Market, config: &PopConfig, pop: usize, level: f64) -> f64 {
+pub(crate) fn luxury_save_days(market: &Market, config: &PopConfig, pop: usize, level: f64) -> f64 {
     let step = if market.holds_shares(pop) {
         config.owner_luxury_save_step_days
     } else {
@@ -2060,7 +2085,7 @@ fn later_floor_room(
 /// and a lower good id breaks what remains. Shopping and eating both walk a
 /// desire in this order, with the shares of [`price_shares`]. Returns the
 /// ranked goods.
-fn desire_ranked(
+pub(crate) fn desire_ranked(
     desire: &Desire, factuals: &Factuals, market: Option<&Market>, skip: &[bool],
 ) -> Vec<(usize, usize, f64, f64)> {
     let config = &factuals.config.pop;
@@ -2194,7 +2219,7 @@ fn price_shares(
 /// skipped when summing declined floors, matching the first walk in
 /// [`shop_desire`]. Shares are empty when `desire_share_by_price` is off.
 /// Returns the ranked list, the shares, and the total declined satisfaction.
-fn desire_walk_setup(
+pub(crate) fn desire_walk_setup(
     desire: &Desire, amount: f64, factuals: &Factuals, market: Option<&Market>, skip: &[bool],
     buyable_only: bool,
 ) -> (Vec<(usize, usize, f64, f64)>, Vec<f64>, f64) {
@@ -2305,7 +2330,7 @@ fn execute_aim(
 /// # Smooth Rate
 ///
 /// Blends `today` into the optional rate at `slot` with `weight`.
-fn smooth_rate(slot: &mut Option<f64>, today: f64, weight: f64) {
+pub(crate) fn smooth_rate(slot: &mut Option<f64>, today: f64, weight: f64) {
     *slot = Some(slot.map_or(today, |prior| prior + weight * (today - prior)));
 }
 
@@ -2715,7 +2740,7 @@ fn take_pop_meetings(
 /// `step` left are left out. The weight is the remaining amount. `rng` draws
 /// the roll. Returns the seller and the units of that offer on the grid,
 /// or nothing when no offer qualifies.
-fn pick_seller<'o>(
+pub(crate) fn pick_seller<'o>(
     offers: impl IntoIterator<Item = &'o SellOffer>, good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
     prefer: Option<Actor>,
 ) -> Option<(Actor, f64)> {
@@ -3862,7 +3887,7 @@ fn tender_order(market: &Market, factuals: &Factuals) -> Vec<usize> {
 /// Whether `good` is a currency of `market`, see [`Market::is_currency`].
 ///
 /// No market has no currency. Returns that check.
-fn is_currency(market: Option<&Market>, factuals: &Factuals, good: usize) -> bool {
+pub(crate) fn is_currency(market: Option<&Market>, factuals: &Factuals, good: usize) -> bool {
     market.is_some_and(|market| market.is_currency(factuals, good))
 }
 
@@ -4019,29 +4044,29 @@ fn raise_offer(offers: &mut Vec<SellOffer>, seller: Actor, good: usize, units: f
 }
 
 /// One job line while its next target is chosen.
-struct LinePlan {
-    index: usize,
+pub(crate) struct LinePlan {
+    pub(crate) index: usize,
     /// Profit per time of the line's recipe, see [`line_value`].
-    value: f64,
+    pub(crate) value: f64,
     /// Profit per time at what the line sells, see [`Pop::line_per_time`].
-    earned: f64,
+    pub(crate) earned: f64,
     /// Whether the line may take more time: it is not held and the bar did not hold it.
-    open: bool,
+    pub(crate) open: bool,
     /// Whether more of the line's output is sought than offered.
-    short: bool,
+    pub(crate) short: bool,
     /// Whole steps of the morning grant. Never a fraction of a step.
-    steps: i32,
-    time_per: f64,
-    direction: i32,
+    pub(crate) steps: i32,
+    pub(crate) time_per: f64,
+    pub(crate) direction: i32,
     /// Whole steps the line moves in `direction`, from [`sized_steps`].
-    size: i32,
+    pub(crate) size: i32,
     /// Whole steps the line never goes under, see [`Pop::labor_keep`]. 0 sets
     /// no floor.
-    floor: i32,
+    pub(crate) floor: i32,
     /// What the line's time is worth elsewhere, [`Pop::time_price`] with the
     /// line left out. Growth must beat it and a step down follows from a
     /// line that pays far less than it.
-    bar: f64,
+    pub(crate) bar: f64,
 }
 
 /// # Household Floor Steps
@@ -4053,7 +4078,7 @@ struct LinePlan {
 /// household is the grant over the count: the grant's whole steps over the
 /// count, rounded up, at least 1 and at most every step. A count under 1
 /// counts as 1. Returns those steps.
-fn household_floor_steps(step_share: f64, households: f64) -> i32 {
+pub(crate) fn household_floor_steps(step_share: f64, households: f64) -> i32 {
     let cap = (1.0 / step_share).round() as i32;
     let per = (cap as f64 / households.max(1.0)).ceil() as i32;
     per.clamp(1, cap.max(1))
@@ -4069,7 +4094,7 @@ fn household_floor_steps(step_share: f64, households: f64) -> i32 {
 /// `per_step` the units one step makes, see [`step_units`]. The floor is the
 /// steps that make `units`, at least one, and never more than `household`.
 /// A step that makes nothing keeps the household floor. Returns that.
-fn keeper_floor_steps(household: i32, units: f64, per_step: f64) -> i32 {
+pub(crate) fn keeper_floor_steps(household: i32, units: f64, per_step: f64) -> i32 {
     if !(per_step > 0.0) || !units.is_finite() {
         return household;
     }
@@ -4089,7 +4114,7 @@ fn keeper_floor_steps(household: i32, units: f64, per_step: f64) -> i32 {
 /// and at least `min_steps` (`pop.craft_min_steps`), at most `cap`, every step
 /// of the grant. A line with no step units gets `min_steps`. Returns those
 /// steps.
-fn owner_floor_steps(
+pub(crate) fn owner_floor_steps(
     step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>, units: f64, min_steps: i32, cap: i32,
 ) -> i32 {
     let per_step = step_units(step, time_per, amount, made_per_time);
@@ -4108,7 +4133,7 @@ fn owner_floor_steps(
 /// `step` times that rate. Otherwise the recipe gives `step / time_per`
 /// runs of `amount`. A run that takes no time makes no step units.
 /// Returns that count.
-fn step_units(step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>) -> f64 {
+pub(crate) fn step_units(step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>) -> f64 {
     if time_per <= 0.0 {
         return 0.0;
     }
@@ -4135,7 +4160,7 @@ fn step_units(step: f64, time_per: f64, amount: f64, made_per_time: Option<f64>)
 /// at least 1, and never more than `max_steps`. A hold, no market row,
 /// no output per step, or a line growing from no steps moves 1. Returns
 /// that count.
-fn sized_steps(
+pub(crate) fn sized_steps(
     steps: i32, direction: i32, units_per_step: f64, sold: f64, row: Option<&MarketGood>, max_steps: i32,
 ) -> i32 {
     let Some(row) = row else {
@@ -4371,7 +4396,7 @@ pub fn plan_votes(
 /// time, and was offered on `market` yesterday costs at most
 /// `swap_price_share` of it. Time is never dear. Returns one flag per
 /// target, in stored order.
-fn dear_targets(desire: &Desire, factuals: &Factuals, market: &Market) -> Vec<bool> {
+pub(crate) fn dear_targets(desire: &Desire, factuals: &Factuals, market: &Market) -> Vec<bool> {
     let share = factuals.config.pop.swap_price_share;
     let cost = |target: &crate::game::desire::DesireTarget| market.price(target.good) / target.efficiency;
     let cheapest = desire
@@ -4416,7 +4441,7 @@ fn dear_targets(desire: &Desire, factuals: &Factuals, market: &Market) -> Vec<bo
 /// steps the line had, whichever is lower, and the vote becomes a hold. Sales of at least `craft_recover_share` of
 /// what was made turn a hold or a cut into a step up, unless `barred`.
 /// Returns the steps, the vote, and the [`CraftVerdict`].
-fn judge_craft(
+pub(crate) fn judge_craft(
     window: &mut Vec<(f64, f64)>,
     config: &PopConfig,
     day: (f64, f64, f64),
@@ -4466,7 +4491,7 @@ fn judge_craft(
 
 /// What [`judge_craft`] decided about a job line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CraftVerdict {
+pub(crate) enum CraftVerdict {
     /// No full window, or one that neither cut nor sold well.
     Open,
     /// A window that sold too little cut the line.

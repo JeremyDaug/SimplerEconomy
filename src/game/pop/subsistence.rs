@@ -30,7 +30,8 @@ use crate::game::market::Market;
 use crate::game::personality::pop_savings_days;
 use crate::game::process::{InputEffect, InputType, Process, ProcessInput, ProcessResult};
 
-use super::{market_price, Pop};
+use super::plan::market_price;
+use super::Pop;
 
 /// # Input Source
 ///

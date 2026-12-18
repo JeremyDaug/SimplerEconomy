@@ -2,7 +2,8 @@
 //!
 //! Split from firm.rs.
 
-use super::Firm;
+use super::*;
+use super::row::{output_short, recipe_pays};
 
 #[cfg(test)]
 mod day_should {

@@ -2491,3 +2491,7 @@ mod plan;
 mod row;
 #[cfg(test)]
 mod tests;
+use row::{made_goods, output_price_trend, shared_needs, spent_goods, splits_by_runs};
+pub use row::HeldLine;
+#[cfg(test)]
+pub(crate) use tests::lines_should;

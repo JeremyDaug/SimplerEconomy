@@ -2,7 +2,11 @@
 //!
 //! Split from pop.rs so the test bulk stays out of the main module.
 
-use super::Pop;
+use super::*;
+use super::shop::{
+    buffer_target, buy_from_offers, desire_ranked, durable_runs, luxury_save_days, pick_seller, sort_durable_first,
+    take_for_firm, ShopCtx,
+};
 
 #[cfg(test)]
 mod pay_out_should {

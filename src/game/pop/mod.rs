@@ -8,8 +8,6 @@ use rand::RngCore;
 use rand::SeedableRng;
 
 use crate::game::actor::Actor;
-use crate::game::pop::shop::PlanVotes;
-use crate::game::pop::shop::ShopStop;
 
 mod subsistence;
 pub use subsistence::{good_value, subsistence_cost_price, subsistence_options, InputSource, SubsistenceCache, SubsistenceRun};
@@ -3379,3 +3377,44 @@ mod shop;
 mod plan;
 #[cfg(test)]
 mod tests;
+use plan::{
+    line_time,
+    materials_on_offer,
+    rise_or_step_down,
+    spent_input_value,
+    time_steps,
+    weighted_process,
+};
+use shop::{
+    CraftVerdict,
+    LinePlan,
+    dear_targets,
+    desire_walk_setup,
+    is_currency,
+    judge_craft,
+    plan_votes,
+    sized_steps,
+    smooth_rate,
+    step_units,
+};
+pub use plan::{LineValue, line_value, market_price};
+pub use shop::{PlanVotes, ShopStop};
+pub(crate) use plan::{optional_gain, optional_keeps_value, optional_keeps_value_by};
+pub(crate) use shop::{
+    OfferIndex,
+    ShopBook,
+    affordable_runs,
+    buy_from_offers_with,
+    buy_step,
+    can_fund_one,
+    firm_purse,
+    grid_down,
+    household_floor_steps,
+    input_buffer_share,
+    is_locked_bucket_current,
+    keeper_floor_steps,
+    owner_floor_steps,
+    purchase_cost,
+    shop_firm,
+    shop_firm_with,
+};

@@ -6,6 +6,42 @@ use super::Firm;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 use crate::game::process::Process;
+use crate::game::config::{
+    FIRM_FINISH_GRACE,
+    FIRM_GAP_STEP,
+    FIRM_MIN_MARGIN,
+    FIRM_MIN_TARGET,
+    FIRM_SELL_SHARE,
+};
+use crate::game::good::TIME;
+use crate::game::pop::{
+    affordable_runs,
+    can_fund_one,
+    firm_purse,
+    line_value,
+    market_price,
+    optional_keeps_value_by,
+    purchase_cost,
+};
+use crate::game::process::{InputEffect, InputType};
+use super::{
+    CapitalCost,
+    DeathRecord,
+    LineEvent,
+    LineEventKind,
+    LineReason,
+    LineStatus,
+    STARVE_DAYS,
+    StrategyMode,
+    buffer_days,
+    capital_life_days,
+    inputs_obtainable,
+    needs_daily_input,
+    run_step,
+    trend_step,
+};
+use super::row::{bump, gap_toward, output_price_trend, output_short, recipe_pays};
+use rand::RngCore;
 
 impl Firm {
     /// # Planning
@@ -214,7 +250,7 @@ impl Firm {
     /// efficient line: the lowest return on cost, see [`Self::line_return`].
     /// Lines whose process `factuals` lacks, or whose measure cannot be
     /// read, are passed over. Returns its index, or 0 when none is read.
-    fn goal_line(&self, factuals: &Factuals, market: Option<&Market>, best: bool) -> usize {
+    pub(crate) fn goal_line(&self, factuals: &Factuals, market: Option<&Market>, best: bool) -> usize {
         let mut pick: Option<(usize, f64)> = None;
         for (at, line) in self.production_line.iter().enumerate() {
             let Some(process) = factuals.get_process(line.process) else { continue; };
@@ -451,7 +487,7 @@ impl Firm {
     /// return on cost, see [`Self::return_on_cost`], is up 5% on where it
     /// started, 15% for the most aggressive. A research goal is met at once,
     /// since it acts when picked. Returns that.
-    fn goal_met(&self) -> bool {
+    pub(crate) fn goal_met(&self) -> bool {
         use crate::game::personality::FirmGoal;
         match self.plan.active() {
             Some(FirmGoal::AddLine { process }) => {
@@ -512,7 +548,7 @@ impl Firm {
     /// moves; with none, they are skipped. `factuals` supplies the processes.
     ///
     /// [`FirmPlan::stats`]: crate::game::personality::FirmPlan::stats
-    fn start_goal(&mut self, factuals: &Factuals, market: Option<&Market>) {
+    pub(crate) fn start_goal(&mut self, factuals: &Factuals, market: Option<&Market>) {
         use crate::game::personality::FirmGoal;
         let Some(step) = self.plan.active().cloned() else { return; };
         let aggressive = self.personality.aggression.max(0.0);
@@ -1271,7 +1307,7 @@ impl Firm {
     /// or sales goal grows, see [`Self::goal_line_at`], are left for this day.
     /// A drop goal only takes its line lower, so this does not fight it.
     /// `factuals` supplies the processes and the window.
-    fn margin_cut(&mut self, open: &[usize], factuals: &Factuals) {
+    pub(crate) fn margin_cut(&mut self, open: &[usize], factuals: &Factuals) {
         use crate::game::personality::FirmGoal;
         let window = factuals.config.deal.margin_window_days;
         let growing = match self.plan.active() {
@@ -1750,7 +1786,7 @@ impl Firm {
     /// may chase `firm.line_ramp_gap_share` of its part of the gap whatever
     /// it sells, so a big gap is filled faster. `factuals` supplies the keys.
     /// No market or no output chases nothing. Returns that.
-    fn chase_gap(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
+    pub(crate) fn chase_gap(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
         let config = &factuals.config.firm;
         let Some(split) = self.gap_split(process, market, factuals) else {
             return 0.0;
@@ -1806,7 +1842,7 @@ impl Firm {
     /// `firm.gap_step_fast` when its gap ratio, see [`Self::gap_ratio`], is
     /// over `firm.line_ramp_gap_ratio`, or [`FIRM_GAP_STEP`] otherwise, never
     /// less than that. Returns that fraction.
-    fn ramp_step(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
+    pub(crate) fn ramp_step(&self, at: usize, process: &Process, market: Option<&Market>, factuals: &Factuals) -> f64 {
         let config = &factuals.config.firm;
         if self.gap_ratio(at, process, market, factuals) > config.line_ramp_gap_ratio {
             config.gap_step_fast.max(FIRM_GAP_STEP)
@@ -2061,7 +2097,7 @@ impl Firm {
     /// The line's entry in [`Self::yields`], what its runs have made, when
     /// it has one. Otherwise [`Self::planned_per_run`], what a run with
     /// the line's listed optional inputs makes. Returns that.
-    fn realized_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
+    pub(crate) fn realized_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
         match self.yields.get(&at) {
             Some(&made) => made,
             None => self.planned_per_run(at, process, market),
@@ -2083,7 +2119,7 @@ impl Firm {
     /// held it is the slot's current good. A fixed output takes no share.
     /// The firm may not buy them all, so it can make less than this, but
     /// not more. Returns that, or 1 for a process with no output.
-    fn planned_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
+    pub(crate) fn planned_per_run(&self, at: usize, process: &Process, market: Option<&Market>) -> f64 {
         let Some(output) = process.outputs.first() else {
             return 1.0;
         };
@@ -2154,7 +2190,7 @@ impl Firm {
     /// lines that came first. A firm that grows only while it can still pay
     /// for its inputs and its wage does not plan itself into a day it cannot
     /// buy for.
-    fn cap_to_purse(&mut self, factuals: &Factuals, market: &Market, open: &[usize]) {
+    pub(crate) fn cap_to_purse(&mut self, factuals: &Factuals, market: &Market, open: &[usize]) {
         let reserve = factuals.config.firm.wage_reserve_days * self.budget.wage;
         let ramp = factuals.config.firm.line_ramp_days;
         let mut budget = firm_purse(self, market, factuals) - reserve;

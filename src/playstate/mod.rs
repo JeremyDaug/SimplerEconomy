@@ -1423,3 +1423,5 @@ impl PlayState {
 mod found;
 #[cfg(test)]
 mod tests;
+use found::{largest_pop, merge_target, take_listed};
+pub(crate) use found::{LineCandidate, give_owner_labor, line_relation, split_households};

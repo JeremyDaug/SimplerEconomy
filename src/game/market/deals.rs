@@ -9,6 +9,15 @@ use crate::game::deal::DealDay;
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
 use crate::game::pop::{Pop, SellOffer};
+use crate::game::deal;
+use crate::game::config::{CURRENCY_STEP, MIN_PRICE, MarketConfig};
+use crate::game::deal::DealGood;
+use crate::game::firm::{Firm, buffer_days};
+use crate::game::good::TIME;
+use crate::game::pop::{ShopBook, grid_down};
+use crate::game::process::{InputType, Process};
+use std::collections::HashSet;
+use super::{MarketGood, PopExit, PopRemoval};
 
 impl Market {
     /// # Hard Offers
@@ -126,7 +135,7 @@ impl Market {
     /// The coin `seller` needs from today's sales, see [`Self::hard_offers`].
     ///
     /// Returns that coin, at least 0.
-    fn seller_need(&self, factuals: &Factuals, pops: &[Pop], firms: &[Firm], seller: Actor) -> f64 {
+    pub(crate) fn seller_need(&self, factuals: &Factuals, pops: &[Pop], firms: &[Firm], seller: Actor) -> f64 {
         let tender = |held: &dyn Fn(usize) -> f64| -> f64 {
             self.currencies.iter().map(|&good| held(good) * self.price(good)).sum()
         };
@@ -431,7 +440,7 @@ impl Market {
     /// the highest ask standing, or the market price when none stands, and
     /// the larger of the core move and the pull moves the price, never
     /// both. With no such bid the pull is 0.
-    fn move_prices(&mut self, factuals: &Factuals) {
+    pub(crate) fn move_prices(&mut self, factuals: &Factuals) {
         let gain = factuals.config.market.price_gain;
         let cap = factuals.config.market.price_cap;
         let margin = factuals.config.market.cost_margin;
@@ -777,30 +786,30 @@ impl Market {
 }
 
 /// What deal settling reads of a producer beside its book.
-struct Producer {
+pub(crate) struct Producer {
     /// The processes of its lines.
-    processes: Vec<usize>,
+    pub(crate) processes: Vec<usize>,
     /// Inputs it is chronically short of, see [`Firm::chronic`]. A pop has
     /// none.
-    chronic: HashSet<usize>,
+    pub(crate) chronic: HashSet<usize>,
     /// Its aggression, from -1 to 1, which leans its margin.
-    aggression: f64,
+    pub(crate) aggression: f64,
     /// Whether it could not fund a run today and sells its stock off with
     /// whole cuts.
-    fire_sale: bool,
+    pub(crate) fire_sale: bool,
     /// The internal price of one unit of time for each of its processes, see
     /// [`Pop::time_price`], priced without that process's own line. A firm
     /// holds no time and has none, so its time costs nothing.
-    time_price: HashMap<usize, f64>,
+    pub(crate) time_price: HashMap<usize, f64>,
     /// Units a pop's labor process makes per unit of time, see
     /// [`Pop::labor_yield`], by process. [`break_even`] spreads a labor
     /// run's cost over this many units a unit of time, not the recipe's
     /// static output. A firm and a pop's other lines have none.
-    labor_yield: HashMap<usize, f64>,
+    pub(crate) labor_yield: HashMap<usize, f64>,
     /// How much harder it raises a short input bid from coin over its
     /// reserve, see [`deal::reserve_boost`]. 1 is no boost, and a pop has
     /// none.
-    reserve_boost: f64,
+    pub(crate) reserve_boost: f64,
 }
 
 impl Producer {
@@ -827,7 +836,7 @@ impl Producer {
 /// over [`Firm::reserve_target`]. `pop_at` and
 /// `firm_at` find the actor in `pops` and `firms`. Returns that, or `None`
 /// for an actor in neither.
-fn producer_of(
+pub(crate) fn producer_of(
     pops: &[Pop], firms: &[Firm], pop_at: &HashMap<usize, usize>, firm_at: &HashMap<usize, usize>, actor: Actor,
     market: &Market, factuals: &Factuals,
 ) -> Option<Producer> {
@@ -884,7 +893,7 @@ fn producer_of(
 ///
 /// The deal book of `actor`, found in `pops` or `firms` through `pop_at`
 /// and `firm_at`. Returns it, or `None` for an actor in neither.
-fn deal_book<'a>(
+pub(crate) fn deal_book<'a>(
     pops: &'a mut [Pop], firms: &'a mut [Firm], pop_at: &HashMap<usize, usize>, firm_at: &HashMap<usize, usize>,
     actor: Actor,
 ) -> Option<&'a mut deal::DealBook> {
@@ -957,7 +966,7 @@ fn run_cost(
 /// price for the line is [`Pop::ask_time_price`]. Returns the lowest such
 /// cost, or `None` when no line makes the good or the cost is not above 0,
 /// as for a labor line of a pop whose time has no other use.
-fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
+pub(crate) fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
     let mut best: Option<f64> = None;
     for &id in &producer.processes {
         let Some(process) = factuals.get_process(id) else {
@@ -984,7 +993,7 @@ fn break_even(producer: &Producer, good: usize, book: &deal::DealBook, market: &
 /// Whether `good` is a capital or factor input, required or optional, of
 /// any of `producer`'s processes, any member of a bucket slot included. `factuals` supplies the processes.
 /// Returns that.
-fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool {
+pub(crate) fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool {
     producer.processes.iter().filter_map(|&id| factuals.get_process(id)).any(|process| {
         process.inputs.iter().any(|input| {
             input.holds_good(good) && matches!(input.input_type, InputType::Capital | InputType::Factor)
@@ -1014,7 +1023,7 @@ fn durable_input(producer: &Producer, good: usize, factuals: &Factuals) -> bool 
 /// have no ceiling. `factuals`
 /// supplies the processes and goods. Returns the highest such ceiling, which
 /// can be 0 or less, or `None` when no line needs the good.
-fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
+pub(crate) fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market: &Market, factuals: &Factuals) -> Option<f64> {
     let mut best: Option<f64> = None;
     for &id in &producer.processes {
         let Some(process) = factuals.get_process(id) else {
@@ -1063,7 +1072,7 @@ fn input_ceiling(producer: &Producer, good: usize, book: &deal::DealBook, market
 /// `tender` is each currency and its price, from
 /// [`Market::payment_tender`]. Each currency's quantity on the firm, 0 when
 /// it holds none, times its price. Returns the sum.
-fn tender_value(firm: &Firm, tender: &[(usize, f64)]) -> f64 {
+pub(crate) fn tender_value(firm: &Firm, tender: &[(usize, f64)]) -> f64 {
     tender
         .iter()
         .map(|(good, price)| firm.property.get(good).map_or(0.0, |row| row.quantity) * price)
@@ -1100,7 +1109,7 @@ pub(crate) fn firm_profit(firm: &Firm) -> f64 {
 /// `tender` is each currency and its price, from
 /// [`Market::payment_tender`]. Dead firms count, since their coin is still
 /// on the market until they are wound up. Returns that sum.
-fn coin_total(pops: &[Pop], firms: &[Firm], tender: &[(usize, f64)]) -> f64 {
+pub(crate) fn coin_total(pops: &[Pop], firms: &[Firm], tender: &[(usize, f64)]) -> f64 {
     let in_pops: f64 = pops
         .iter()
         .map(|pop| {
@@ -1167,7 +1176,7 @@ fn own_price(firm: &Firm, market: &Market, good: usize) -> f64 {
 /// each other, see [`Firm::own_supply`], are not bought, so they come off
 /// at the same prices. `factuals` supplies the processes and goods.
 /// Returns that cost, at least 0.
-fn reserve_day_cost(firm: &Firm, factuals: &Factuals, market: &Market, floor: f64) -> f64 {
+pub(crate) fn reserve_day_cost(firm: &Firm, factuals: &Factuals, market: &Market, floor: f64) -> f64 {
     let min_wear = factuals.config.deal.min_wear;
     let mut cost = 0.0;
     for (process, runs) in planned_runs(firm, factuals, floor) {
@@ -1200,7 +1209,7 @@ fn reserve_day_cost(firm: &Firm, factuals: &Factuals, market: &Market, floor: f6
 /// once. What the firm holds comes off, and the units still missing are
 /// priced at [`own_price`]. A good that is not for sale adds nothing.
 /// Returns the sum.
-fn capital_gap_cost(firm: &Firm, factuals: &Factuals, market: &Market, floor: f64) -> f64 {
+pub(crate) fn capital_gap_cost(firm: &Firm, factuals: &Factuals, market: &Market, floor: f64) -> f64 {
     let mut need: HashMap<usize, f64> = HashMap::new();
     for (process, runs) in planned_runs(firm, factuals, floor) {
         if runs <= 0.0 {
@@ -1376,7 +1385,7 @@ pub(crate) fn selection_weight(score: f64) -> f64 {
 /// A rise is taken in full, so dearer inputs raise the reserve at once. A
 /// fall closes a tenth of the gap, so a cut in iterations barely releases
 /// the reserve. Returns that cost.
-fn lag_buffer(buffer: f64, current: f64) -> f64 {
+pub(crate) fn lag_buffer(buffer: f64, current: f64) -> f64 {
     if current >= buffer {
         current
     } else {
@@ -1384,7 +1393,7 @@ fn lag_buffer(buffer: f64, current: f64) -> f64 {
     }
 }
 
-fn pay_tender(
+pub(crate) fn pay_tender(
     firm: &mut Firm, pop: &mut Pop, tender: &[(usize, f64)], bill: f64,
     paid_units: &mut HashMap<usize, f64>,
 ) -> f64 {

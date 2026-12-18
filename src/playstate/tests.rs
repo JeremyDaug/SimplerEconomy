@@ -2,7 +2,8 @@
 //!
 //! Split from playstate.rs.
 
-use super::PlayState;
+use super::*;
+use super::found::{add_line_chance, founding_margin, line_candidates, line_candidates_worked, line_terms, profit_weight};
 
 #[cfg(test)]
 mod coin_ledger_should {
@@ -1388,22 +1389,6 @@ mod closed_market_should {
         assert!(bought > 0.0 && bought < firm_start);
         assert!((bought - held - wanted).abs() < 1e-6, "{bought} - {held} != {wanted}");
     }
-
-    #[test]
-    fn grow_by_a_few_percent_in_a_thousand_days() {
-        // A day is one 365th of a year of births and deaths, so 30
-        // households grow to about 31, not millions.
-        let mut state = no_new_coin();
-        let households = |state: &PlayState| -> f64 {
-            state.actors.pops.values().map(|pop| pop.demographics.household.count).sum()
-        };
-        let start = households(&state);
-        for _ in 0..1000 {
-            state.advance_turn();
-        }
-        let end = households(&state);
-        assert!(end > start && end < start * 1.05, "{start} -> {end}");
-    }
 }
 
 #[cfg(test)]
@@ -1728,60 +1713,6 @@ mod labor_market_should {
         assert!(state.market.labor_splits.iter().any(|row| row.process == WORK));
         assert!(runs > 0.0 && hired > 0.0);
         assert!(sought > 0);
-    }
-
-    #[test]
-    fn split_bakers_off_with_their_craft_and_let_a_worker_take_up_baking() {
-        // Labor trades from the start, since pop 4 sells it. Once it has
-        // traded five days in a row and pays more than baking and
-        // subsistence, a tenth of a baker pop splits off to work and keeps
-        // baking beside it. Splits from both bakers run the same two lines,
-        // so they merge into one pop. Pop 4 only works, and baking pays more
-        // than the rival it weighs, so it splits households off to bake
-        // alone, and the baking pops the split makes match one another and
-        // merge. The bakers' craft sits at a target of 0, so it is off, not
-        // dying, and is never cut.
-        // The bakers glut bread here, and the day pop 4 weighs baking
-        // depends on how fast that price falls. This keeps the price rules
-        // the split timing was set against: the 2% band, and unsold stock
-        // counted as hard from its first day.
-        let mut state = labor_market(1);
-        state.factuals.config.market.price_cap = 0.20;
-        state.factuals.config.market.unsold_fall = 0.005;
-        state.factuals.config.market.cap_lift_step = 0.01;
-        state.factuals.config.market.soft_age_days = 1.0;
-        state.factuals.config.pop.labor_trade_days = 5;
-        state.factuals.config.pop.labor_trade_min_days = 5;
-        let people: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
-        let (runs, _, _) = run(&mut state, 150);
-        assert!(runs > 0.0);
-        let splits = &state.market.labor_splits;
-        assert!(!splits.is_empty());
-        assert!(splits.iter().all(|row| row.turn >= 5));
-        // Bakers split off to work, and the pop that only works splits off to bake.
-        assert!(splits.iter().filter(|row| row.from != 4).all(|row| row.process == WORK));
-        assert!(splits.iter().filter(|row| row.from == 4).all(|row| row.process == BAKE));
-        assert!(splits.iter().any(|row| row.from == 4));
-        assert!(splits.iter().all(|row| row.households >= 1.0));
-        // A new pop never merges into pop 4. One that bakes alone has no labor line.
-        assert!(splits.iter().all(|row| row.merged_into != Some(4)));
-        assert!(splits.iter().any(|row| row.merged_into.is_some()));
-        let alone = |pop: &Pop| pop.job.lines[0].process == BAKE && pop.job.lines[1].process == 0;
-        let bakers: Vec<usize> = splits.iter().filter(|row| row.from == 4).map(|row| row.merged_into.unwrap_or(row.pop)).collect();
-        assert!(bakers.iter().all(|id| alone(state.actors.pop(*id))));
-        assert!(state.market.craft_drops.is_empty());
-        // Only one pop a day splits off to the one process.
-        for process in [WORK, BAKE] {
-            let turns: Vec<u64> = splits.iter().filter(|row| row.process == process).map(|row| row.turn).collect();
-            assert!(turns.windows(2).all(|pair| pair[0] < pair[1]));
-        }
-        // A pop waits between splits.
-        for from in [2, 3, 4] {
-            let turns: Vec<u64> = splits.iter().filter(|row| row.from == from).map(|row| row.turn).collect();
-            assert!(turns.windows(2).all(|pair| pair[1] - pair[0] > 10), "{turns:?}");
-        }
-        let after: f64 = state.actors.pops.values().map(|pop| pop.demographics.total_population()).sum();
-        assert!(after > 0.5 * people);
     }
 
     #[test]

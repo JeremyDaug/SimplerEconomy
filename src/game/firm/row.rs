@@ -3,6 +3,13 @@
 //! Split from firm.rs.
 
 use super::FirmPRow;
+use crate::game::factuals::Factuals;
+use crate::game::good::TIME;
+use crate::game::market::Market;
+use crate::game::pop::line_value;
+use crate::game::process::{InputType, Process};
+use std::collections::{HashMap, HashSet};
+use super::run_step;
 
 impl FirmPRow {
     /// # New
@@ -145,7 +152,7 @@ pub struct HeldLine {
 ///
 /// Counts one more day in `days` for `key` when `holds`, else clears it.
 /// Returns the count after.
-fn bump(days: &mut HashMap<usize, u32>, key: usize, holds: bool) -> u32 {
+pub(crate) fn bump(days: &mut HashMap<usize, u32>, key: usize, holds: bool) -> u32 {
     if !holds {
         days.remove(&key);
         return 0;
@@ -159,7 +166,7 @@ fn bump(days: &mut HashMap<usize, u32>, key: usize, holds: bool) -> u32 {
 ///
 /// Whether `input` is a required good a line uses up in proportion to its
 /// runs: destroyed or consumed, not optional, and not time. Returns that.
-fn splits_by_runs(input: &crate::game::process::ProcessInput) -> bool {
+pub(crate) fn splits_by_runs(input: &crate::game::process::ProcessInput) -> bool {
     !input.is_optional()
         && input.good != TIME
         && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
@@ -174,7 +181,7 @@ fn splits_by_runs(input: &crate::game::process::ProcessInput) -> bool {
 /// above 0 needs its target times the amount of each input that
 /// [`splits_by_runs`]. Only goods two or more such lines need are kept.
 /// Returns the summed need of each kept good.
-fn shared_needs(lines: &[(usize, Option<f64>, Vec<usize>)], factuals: &Factuals) -> HashMap<usize, f64> {
+pub(crate) fn shared_needs(lines: &[(usize, Option<f64>, Vec<usize>)], factuals: &Factuals) -> HashMap<usize, f64> {
     let mut need: HashMap<usize, (f64, u32)> = HashMap::new();
     for (process_id, target, _) in lines {
         let (Some(process), Some(n)) = (factuals.get_process(*process_id), *target) else {
@@ -205,7 +212,7 @@ fn shared_needs(lines: &[(usize, Option<f64>, Vec<usize>)], factuals: &Factuals)
 /// sought more than was offered on the last market day. It clears the
 /// first day offers cover the bids. No market, no output, or no row for
 /// the good is not short. Returns that.
-fn output_short(process: &Process, market: Option<&Market>) -> bool {
+pub(crate) fn output_short(process: &Process, market: Option<&Market>) -> bool {
     process
         .outputs
         .first()
@@ -220,12 +227,12 @@ fn output_short(process: &Process, market: Option<&Market>) -> bool {
 ///
 /// The worth and the spend are [`line_value`]'s output and cost. No
 /// market prices every good at 1. Returns that.
-fn recipe_pays(process: &Process, market: Option<&Market>, factuals: &Factuals) -> bool {
+pub(crate) fn recipe_pays(process: &Process, market: Option<&Market>, factuals: &Factuals) -> bool {
     let value = line_value(process, market, factuals);
     value.output > value.cost + 1e-12
 }
 
-fn gap_toward(current: f64, aim: f64, fraction: f64) -> f64 {
+pub(crate) fn gap_toward(current: f64, aim: f64, fraction: f64) -> f64 {
     let gap = aim - current;
     if gap.abs() < 1e-9 {
         return current;
@@ -237,7 +244,7 @@ fn gap_toward(current: f64, aim: f64, fraction: f64) -> f64 {
 /// # Made Goods
 ///
 /// The goods `process` puts out, time aside. Returns them.
-fn made_goods(process: &Process) -> HashSet<usize> {
+pub(crate) fn made_goods(process: &Process) -> HashSet<usize> {
     process
         .outputs
         .iter()
@@ -250,7 +257,7 @@ fn made_goods(process: &Process) -> HashSet<usize> {
 ///
 /// The goods `process` spends as required destroyed or consumed inputs,
 /// time aside. Returns them.
-fn spent_goods(process: &Process) -> HashSet<usize> {
+pub(crate) fn spent_goods(process: &Process) -> HashSet<usize> {
     process
         .inputs
         .iter()
@@ -268,7 +275,7 @@ fn spent_goods(process: &Process) -> HashSet<usize> {
 /// The smoothed daily price change of `process`'s first output on `market`.
 ///
 /// No market, or a good the market does not list, is 0. Positive is rising.
-fn output_price_trend(process: &Process, market: Option<&Market>) -> f64 {
+pub(crate) fn output_price_trend(process: &Process, market: Option<&Market>) -> f64 {
     let Some(market) = market else { return 0.0 };
     let Some(output) = process.outputs.first() else { return 0.0 };
     market.goods.get(&output.good).map(|row| row.price_trend).unwrap_or(0.0)

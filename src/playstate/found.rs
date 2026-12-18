@@ -7,6 +7,23 @@ use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 use crate::game::pop::Pop;
 use crate::game::firm::Firm;
+use crate::game::firm::{
+    FirmPRow,
+    LineEvent,
+    LineEventKind,
+    LineReason,
+    ProductionLine,
+    inputs_obtainable,
+};
+use crate::game::good::TIME;
+use crate::game::job::{Job, JobLine};
+use crate::game::market::{FirmFounding, LaborSplit, OwnerReinvestment, OwnershipSubject};
+use crate::game::pop::{firm_purse, line_value, purchase_cost};
+use crate::game::process::{InputType, Process, ProcessTag};
+use rand::Rng;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+use std::collections::{HashMap, HashSet};
 
 impl PlayState {
     /// # Found Firm
@@ -20,7 +37,7 @@ impl PlayState {
     /// already founded for the same good that day. The day stops at the first
     /// roll that fails or when no founder has a viable candidate, see
     /// [`Self::found_once`]. A generator seeded by the turn draws every roll.
-    fn found_firm(&mut self) {
+    pub(crate) fn found_firm(&mut self) {
         let config = &self.factuals.config.firm;
         let (chance, repeat) = (config.found_chance.clamp(0.0, 1.0), config.found_repeat_factor.clamp(0.0, 1.0));
         if chance <= 0.0 || self.market.principal().is_none() {
@@ -341,7 +358,7 @@ impl PlayState {
     /// pushed onto [`Market::foundings`] with `owner_split` marking the
     /// owner split route. Returns the
     /// firm id.
-    fn open_firm(&mut self, founder: usize, owner: usize, good: usize, process: usize, capital: f64, owner_split: bool) -> usize {
+    pub(crate) fn open_firm(&mut self, founder: usize, owner: usize, good: usize, process: usize, capital: f64, owner_split: bool) -> usize {
         let Some(principal) = self.market.principal() else {
             return 0;
         };
@@ -438,7 +455,7 @@ impl PlayState {
     /// `market.pressure_select_min`, an [`ProcessTag::Industrial`] process
     /// puts it out first, and it is not in the first set of
     /// [`Self::supplied_goods`]. Returns those goods.
-    fn idle_short_goods(&self) -> HashSet<usize> {
+    pub(crate) fn idle_short_goods(&self) -> HashSet<usize> {
         let least = self.factuals.config.market.pressure_select_min;
         let (served, _) = self.supplied_goods();
         self.market
@@ -731,7 +748,7 @@ impl PlayState {
     /// on the list and tries again the next day. A pop that still holds a
     /// live firm never merges. Coin only moves between listed pops, so the
     /// ledger books nothing.
-    fn merge_idle_owners(&mut self) {
+    pub(crate) fn merge_idle_owners(&mut self) {
         let grace = u64::from(self.factuals.config.firm.owner_grace_days);
         let turn = self.turn;
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
@@ -808,7 +825,7 @@ impl PlayState {
     /// one. The market unlists the merged pop with [`Market::unlist_merged`],
     /// and the actor is dropped. Coin only moves between listed pops, so
     /// the ledger books nothing.
-    fn split_for_labor(&mut self) {
+    pub(crate) fn split_for_labor(&mut self) {
         let share = self.factuals.config.pop.labor_split_share;
         let wait = self.factuals.config.pop.labor_split_wait_days;
         let per_day = self.factuals.config.pop.labor_splits_per_day;
@@ -1001,7 +1018,7 @@ fn weighted_good(items: &[(f64, usize, usize)], rng: &mut impl Rng) -> Option<(f
     items.last().copied()
 }
 
-fn split_households(share: f64, count: f64, min: f64) -> Option<f64> {
+pub(crate) fn split_households(share: f64, count: f64, min: f64) -> Option<f64> {
     if count < min {
         return None;
     }
@@ -1072,7 +1089,7 @@ fn matching_pop(
 /// plus `firm.line_gap_boost` times it, so a big gap is answered sooner. The
 /// chance is never over `firm.add_line_chance_max`, or the base when that
 /// is higher. Returns that chance.
-fn add_line_chance(factuals: &Factuals, lines: usize, gap_ratio: f64) -> f64 {
+pub(crate) fn add_line_chance(factuals: &Factuals, lines: usize, gap_ratio: f64) -> f64 {
     let config = &factuals.config.firm;
     let base = config.add_line_chance * config.add_line_factor.powi(lines.saturating_sub(1).min(i32::MAX as usize) as i32);
     let boosted = base * (1.0 + config.line_gap_boost.max(0.0) * gap_ratio.clamp(0.0, 1.0));
@@ -1185,7 +1202,7 @@ fn pick_line(candidates: &[LineCandidate], rng: &mut impl Rng) -> Option<LinePic
 /// records start over. An owner that already works that labor, or a
 /// process with no labor input, is left alone. The owner offers what it
 /// makes, and the firm buys it before the open market.
-fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target: f64) {
+pub(crate) fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: usize, target: f64) {
     let Some(named) = factuals.get_process(process) else {
         return;
     };
@@ -1628,7 +1645,7 @@ fn founding_cost(
 /// the rates, and a good it lacks or that does not rot does not depreciate.
 /// The margin is the expected revenue less `target` times the cost, that
 /// depreciation and `wage`. Returns that margin.
-fn founding_margin(
+pub(crate) fn founding_margin(
     process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64, floors: &HashMap<usize, f64>,
 ) -> f64 {
     line_margin(process, target, market, factuals, wage, &HashMap::new(), floors)
@@ -1696,7 +1713,7 @@ fn select_terms(
 /// its good's working decay, its use wear, at least `deal.min_wear`: the
 /// same wear deal settling charges a run, so lasting capital such as tools
 /// is never free. Returns `(revenue, spend)`.
-fn line_terms(
+pub(crate) fn line_terms(
     process: &Process, target: f64, market: &Market, factuals: &Factuals, wage: f64,
     own_use: &HashMap<usize, f64>, floors: &HashMap<usize, f64>,
 ) -> (f64, f64) {
@@ -1746,7 +1763,7 @@ fn line_terms(
 /// species and culture, then same species, then same culture, then any.
 /// A lower id breaks a tie. Returns that pop's id, or `None` when there is
 /// no candidate.
-fn merge_target(pops: &HashMap<usize, Pop>, market: &Market, id: usize) -> Option<usize> {
+pub(crate) fn merge_target(pops: &HashMap<usize, Pop>, market: &Market, id: usize) -> Option<usize> {
     let dying = &pops[&id];
     let listed = market.pops.contains(&id);
     let species = dying.demographics.species;
@@ -1778,7 +1795,7 @@ fn merge_target(pops: &HashMap<usize, Pop>, market: &Market, id: usize) -> Optio
 ///
 /// A pop under one household is left out. A tie goes to the lowest id.
 /// Returns that pop, or `None` when no listed pop is left.
-fn largest_pop(pops: &HashMap<usize, Pop>, market: &Market, except: usize) -> Option<usize> {
+pub(crate) fn largest_pop(pops: &HashMap<usize, Pop>, market: &Market, except: usize) -> Option<usize> {
     let mut best: Option<(f64, usize)> = None;
     for pop in pops.values() {
         let count = pop.demographics.household.count;
@@ -1801,7 +1818,7 @@ fn largest_pop(pops: &HashMap<usize, Pop>, market: &Market, except: usize) -> Op
 /// Removes each id in `listed` from `all` and returns those values.
 ///
 /// Ids are taken in ascending order. An id already absent is skipped.
-fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize>) -> Vec<T> {
+pub(crate) fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize>) -> Vec<T> {
     let mut ids: Vec<usize> = listed.iter().copied().collect();
     ids.sort_unstable();
     let mut taken = Vec::with_capacity(ids.len());

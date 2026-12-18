@@ -8,6 +8,8 @@ use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 use crate::game::process::Process;
 use crate::game::job::JobLine;
+use crate::game::good::TIME;
+use crate::game::process::{InputEffect, InputType, ProcessInput};
 
 impl Pop {
     /// # Idle Shares
@@ -17,7 +19,7 @@ impl Pop {
     /// `line` and `process` are the line being judged, counted once. A job
     /// line whose process is not loaded adds no time. Returns whether craft
     /// time is 0, then whether labor time is 0.
-    fn idle_shares(&self, factuals: &Factuals, line: &JobLine, process: &Process) -> (bool, bool) {
+    pub(crate) fn idle_shares(&self, factuals: &Factuals, line: &JobLine, process: &Process) -> (bool, bool) {
         let mut craft = 0.0;
         let mut labor = 0.0;
         for existing in &self.job.lines {
@@ -50,7 +52,7 @@ impl Pop {
 ///
 /// A hold below `goal` becomes `goal`. A hold above `goal` falls by
 /// `step` and not past `goal`. Returns the new hold.
-fn rise_or_step_down(held: f64, goal: f64, step: f64) -> f64 {
+pub(crate) fn rise_or_step_down(held: f64, goal: f64, step: f64) -> f64 {
     debug_assert!(held.is_finite() && held >= 0.0);
     debug_assert!(goal.is_finite() && goal >= 0.0);
     debug_assert!(step.is_finite() && step >= 0.0);
@@ -120,7 +122,7 @@ pub fn line_value(process: &Process, market: Option<&Market>, factuals: &Factual
 /// [`TIME`]. A good `market` has no row for is not on offer. Returns false
 /// when any is not offered, and true for a process that spends none.
 
-fn weighted_process(items: &[(f64, usize)], rng: &mut impl rand::Rng) -> Option<usize> {
+pub(crate) fn weighted_process(items: &[(f64, usize)], rng: &mut impl rand::Rng) -> Option<usize> {
     let total: f64 = items.iter().map(|(weight, _)| weight.max(0.0)).sum();
     if total <= 0.0 {
         return None;
@@ -135,7 +137,7 @@ fn weighted_process(items: &[(f64, usize)], rng: &mut impl rand::Rng) -> Option<
     items.last().map(|(_, id)| *id)
 }
 
-fn materials_on_offer(process: &Process, market: &Market) -> bool {
+pub(crate) fn materials_on_offer(process: &Process, market: &Market) -> bool {
     process
         .inputs
         .iter()
@@ -174,7 +176,7 @@ pub(crate) fn spent_input_value(process: &Process, market: Option<&Market>, iter
 /// `step` is one step of the morning grant. The count is `time / step`,
 /// rounded to the nearest whole step, and not below 0. A step of 0 is 0.
 /// Returns that count.
-fn time_steps(time: f64, step: f64) -> i32 {
+pub(crate) fn time_steps(time: f64, step: f64) -> i32 {
     debug_assert!(time.is_finite() && time >= 0.0);
     debug_assert!(step.is_finite() && step >= 0.0);
     if step == 0.0 {
@@ -197,7 +199,7 @@ fn time_steps(time: f64, step: f64) -> i32 {
 /// `target` is the line's iterations. `None` is no time. `time_per` is
 /// the required time of one iteration. No required time treats the target
 /// as time already. Returns that time.
-fn line_time(target: Option<f64>, time_per: f64) -> f64 {
+pub(crate) fn line_time(target: Option<f64>, time_per: f64) -> f64 {
     let iterations = target.unwrap_or(0.0);
     debug_assert!(iterations.is_finite() && iterations >= 0.0);
     debug_assert!(time_per.is_finite() && time_per >= 0.0);

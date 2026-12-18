@@ -768,7 +768,7 @@ impl Market {
         // Each buyer and seller moves its differential on how the day went.
         self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
         // Auctioned goods clear once at the end of the day.
-        crate::game::market_day::run_day_phase(self, factuals, pops, firms, rng);
+        day::run_day_phase(self, factuals, pops, firms, rng);
         // Keep auction volume across consolidate, which resets the row.
         // Only auctioned goods. A regular good still holds yesterday's
         // volume here, and saving that would overwrite today's trades.
@@ -1322,7 +1322,32 @@ mod deals;
 mod ownership;
 mod prices;
 
-pub use ownership::{OwnershipSubject, OwnershipRight};
-
 #[cfg(test)]
 mod tests;
+use crate::game::pop::{ShopBook, buy_step, grid_down};
+use deals::{
+    capital_gap_cost,
+    coin_total,
+    deal_book,
+    durable_input,
+    lag_buffer,
+    pay_tender,
+    producer_of,
+    reserve_day_cost,
+    tender_value,
+};
+pub(crate) use deals::{
+    Producer,
+    SelectTerms,
+    break_even,
+    buffer_reserve,
+    excess_payout,
+    excess_share,
+    firm_profit,
+    input_ceiling,
+    on_tick,
+    pressure_factor,
+    selection_scores,
+    selection_weight,
+    stability,
+};

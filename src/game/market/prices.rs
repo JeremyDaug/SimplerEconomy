@@ -3,7 +3,8 @@
 //! Extracted so the main market file stays smaller. Methods live in a
 //! separate `impl Market`.
 
-use super::{opening_price, time_cost, Market};
+use super::deals::{opening_price, time_cost};
+use super::Market;
 use crate::game::config::MIN_PRICE;
 use crate::game::factuals::Factuals;
 use crate::game::good::TIME;
