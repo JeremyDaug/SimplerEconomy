@@ -14,6 +14,10 @@ use crate::game::pop::SellOffer;
 /// V1 has one market and one nation. The ruler is a fixed pop (king and
 /// court) that receives a share of collected taxes and does not migrate
 /// on its own.
+///
+/// Legitimacy is soft compliance (people pay and obey willingly).
+/// Authority is hard compliance (they obey even when unhappy).
+/// Both are meters in `0..=1` the government uses; they are not player resources.
 #[derive(Debug, Clone)]
 pub struct Nation {
     pub id: usize,
@@ -26,12 +30,19 @@ pub struct Nation {
     pub ruler: Option<usize>,
     /// Share of collected tax given to the ruler pop each day. `0..=1`.
     pub ruler_share: f64,
+    /// Soft power. High improves tax compliance and lowers the cost of policy changes.
+    /// Low raises dodge and unrest. `0..=1`.
+    pub legitimacy: f64,
+    /// Hard power. High suppresses unrest and improves collection/enforcement.
+    /// `0..=1`.
+    pub authority: f64,
 }
 
 impl Nation {
     /// # New
     ///
     /// A nation with this id and name, holding nothing.
+    /// Starts at moderate legitimacy and lower authority.
     pub fn new(id: usize, name: impl Into<String>) -> Self {
         Self {
             id,
@@ -40,6 +51,8 @@ impl Nation {
             modules: Vec::new(),
             ruler: None,
             ruler_share: 0.1,
+            legitimacy: 0.6,
+            authority: 0.3,
         }
     }
 
@@ -73,6 +86,29 @@ impl Nation {
         take
     }
 
+    /// # Drift Legitimacy
+    ///
+    /// Moves legitimacy 10% of the way toward `target`.
+    ///
+    /// `target` is clamped to `0..=1`. Later this target will come from
+    /// average common-desire satisfaction, tax burden, and other factors.
+    /// Authority is left for modules and military meter to raise.
+    pub fn drift_legitimacy(&mut self, target: f64) {
+        let target = target.clamp(0.0, 1.0);
+        self.legitimacy += 0.1 * (target - self.legitimacy);
+        self.legitimacy = self.legitimacy.clamp(0.0, 1.0);
+    }
+
+    /// # Is Banned
+    ///
+    /// Whether any Ban module on this nation matches `good` with the given
+    /// categories. Used to drop offers before they reach the open market.
+    pub fn is_banned(&self, good: usize, categories: &[String]) -> bool {
+        self.modules.iter().any(|module| {
+            module.ban().is_some_and(|(target, _)| target.matches(good, categories))
+        })
+    }
+
     /// # Fill Tax Bags
     ///
     /// Walks the day's sales and adds owed tax to each seller's own bag.
@@ -80,26 +116,29 @@ impl Nation {
     /// `sold` is `DealDay::sold`: (seller, good) -> (units, value).
     /// Only matching SalesTax modules contribute. The bag lives on the
     /// seller (pop or firm). Enforcement cost is recorded but not applied.
+    /// `factuals` supplies goods so category matching can run.
     pub fn fill_tax_bags(
         &self,
         sold: &HashMap<(Actor, usize), (f64, f64)>,
         days_needs: f64,
         actors: &mut crate::game::actors::Actors,
+        factuals: &Factuals,
     ) {
         for module in &self.modules {
-            let Some((rate, kind, applies_to, _cost)) = module.sales_tax() else {
+            let Some((target, rate, kind, applies_to, _cost)) = module.sales_tax() else {
                 continue;
-            };
-            let good = match module {
-                Module::SalesTax { good, .. } => *good,
-                _ => continue,
             };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 {
                 continue;
             }
             for (&(seller, sale_good), &(units, value)) in sold {
-                if sale_good != good {
+                let categories = factuals
+                    .goods
+                    .get(&sale_good)
+                    .map(|g| g.categories.as_slice())
+                    .unwrap_or(&[]);
+                if !target.matches(sale_good, categories) {
                     continue;
                 }
                 let matches = match applies_to {
@@ -136,24 +175,28 @@ impl Nation {
 
     /// # Collect Taxes
     ///
-    /// Pulls coin from each seller's tax bag up to the amount in the bag.
+    /// Pulls coin from each seller's tax bag up to the amount in the bag,
+    /// scaled by legitimacy.
     ///
-    /// The collected coin goes into the nation's property. Partial
-    /// collection is allowed (dodge hook). Returns the total coin
-    /// collected. The ruler share is paid to the ruler pop when set.
+    /// The fraction actually demanded is `legitimacy` (clamped 0.2..=1.0)
+    /// so low legitimacy raises dodge. Partial collection is still allowed
+    /// if the seller lacks coin. The collected coin goes into the nation's
+    /// property. The ruler share is paid to the ruler pop when set.
+    /// Returns the total coin collected.
     pub fn collect_taxes(&mut self, coin: usize, actors: &mut crate::game::actors::Actors) -> f64 {
+        let compliance = self.legitimacy.clamp(0.2, 1.0);
         let mut collected = 0.0;
         // Collect from pops
         for pop in actors.pops.values_mut() {
             if pop.pending_tax <= 0.0 {
                 continue;
             }
-            let owed = pop.pending_tax;
+            let owed = pop.pending_tax * compliance;
             let paid = pop.pay_up_to(coin, owed);
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
-                pop.pending_tax = (owed - paid).max(0.0);
+                pop.pending_tax = (pop.pending_tax - paid).max(0.0);
             }
         }
         // Collect from firms
@@ -161,12 +204,12 @@ impl Nation {
             if firm.pending_tax <= 0.0 {
                 continue;
             }
-            let owed = firm.pending_tax;
+            let owed = firm.pending_tax * compliance;
             let paid = firm.release_good(coin, owed);
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
-                firm.pending_tax = (owed - paid).max(0.0);
+                firm.pending_tax = (firm.pending_tax - paid).max(0.0);
             }
         }
         if let Some(ruler_id) = self.ruler {
@@ -183,12 +226,78 @@ impl Nation {
 
     /// # Early Market Day
     ///
-    /// This nation's buy-first pass in `market`.
+    /// Buy-first pass. For each PublicProvision module, takes up to
+    /// `target_units` from the posted offers, paying the sellers from
+    /// treasury (or printing if `allow_debt`). The good lands in this
+    /// nation's property for later resale.
     ///
-    /// `factuals` supplies the world. `offers` are the sell offers already
-    /// posted. The pass is not written yet.
-    pub fn early_market_day(&self, market: &Market, factuals: &Factuals, offers: &[SellOffer]) {
-        let _ = (self, market, factuals, offers);
+    /// Price-insensitive: it pays the current market price (or a high
+    /// floor) and stops only when the target is met or offers run out.
+    pub fn early_market_day(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        offers: &mut Vec<SellOffer>,
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+    ) {
+        let Some(coin) = market.principal() else { return; };
+        for module in &self.modules {
+            let Some((good, target, _pricing, allow_debt)) = module.public_provision() else {
+                continue;
+            };
+            if target <= 0.0 {
+                continue;
+            }
+            let price = market.price(good).unwrap_or(1.0).max(0.01);
+            let mut still = target;
+            for offer in offers.iter_mut() {
+                if offer.good != good || offer.amount <= 0.0 || still <= 0.0 {
+                    continue;
+                }
+                let take = still.min(offer.amount);
+                let cost = take * price;
+                let have = self.holding(coin);
+                let short = (cost - have).max(0.0);
+                if short > 0.0 {
+                    if allow_debt {
+                        self.receive(coin, short); // print debt obligation
+                    } else {
+                        continue;
+                    }
+                }
+                let paid = self.pay_out(coin, cost);
+                if paid <= 0.0 {
+                    continue;
+                }
+                // Pay the seller
+                match offer.seller {
+                    crate::game::actor::Actor::Pop(id) => {
+                        if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                            pop.receive_payment(coin, paid);
+                        }
+                    }
+                    crate::game::actor::Actor::Firm(id) => {
+                        if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
+                            firm.receive(coin, paid);
+                        }
+                    }
+                    _ => {}
+                }
+                self.receive(good, take);
+                offer.amount -= take;
+                still -= take;
+            }
+            // Post a resale offer for what we acquired of this good.
+            let held = self.holding(good);
+            if held > 0.0 {
+                offers.push(SellOffer {
+                    seller: crate::game::actor::Actor::Nation(self.id),
+                    good,
+                    amount: held,
+                });
+            }
+        }
     }
 
     /// # Late Market Day

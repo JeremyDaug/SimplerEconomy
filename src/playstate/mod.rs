@@ -543,8 +543,18 @@ impl PlayState {
         self.market.day_seed = self.turn ^ (self.market.id as u64);
         *self.market.day_rng.lock().unwrap() = StdRng::seed_from_u64(self.market.day_seed);
         let mut rng = StdRng::seed_from_u64(self.market.day_seed);
+        // Banned goods from the nation's Ban modules (V1 has one nation).
+        let mut banned = std::collections::HashSet::new();
+        if let Some(nation) = self.actors.nations.values().next() {
+            for (id, good) in &self.factuals.goods {
+                if nation.is_banned(*id, &good.categories) {
+                    banned.insert(*id);
+                }
+            }
+        }
+        let mut nation = self.actors.nations.values_mut().next();
         self.market
-            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng);
+            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng, &banned, nation.as_deref_mut());
         for pop in pops {
             self.actors.pops.insert(pop.id, pop);
         }
@@ -570,7 +580,7 @@ impl PlayState {
         let ids: Vec<usize> = self.actors.nations.keys().copied().collect();
         for id in ids {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
-            nation.fill_tax_bags(sold, days_needs, &mut self.actors);
+            nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.collect_taxes(coin, &mut self.actors);
             self.actors.nations.insert(id, nation);
         }
@@ -588,7 +598,10 @@ impl PlayState {
         let mut nation = crate::game::nation::Nation::new(1, "Kingdom");
         // Example vice tax on good 1 at 10%, both actors.
         nation.modules.push(crate::game::module::Module::SalesTax {
-            good: 1,
+            target: crate::game::module::GoodTarget {
+                goods: vec![1],
+                ..Default::default()
+            },
             rate: crate::game::module::Price::Static(0.1),
             kind: crate::game::module::TaxKind::Percent,
             applies_to: crate::game::module::AppliesTo::Both,
