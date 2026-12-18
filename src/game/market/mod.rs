@@ -731,6 +731,29 @@ impl Market {
         self.whole_offers(factuals, &mut offers);
         // Each seller's ask for the day, from its own differential.
         self.post_asks(factuals, pops, firms, &offers);
+        // Nation resale asks from PublicProvision pricing.
+        if let Some(nation) = nation.as_ref() {
+            let tick = factuals.config.market.price_tick;
+            for offer in &offers {
+                if !matches!(offer.seller, crate::game::actor::Actor::Nation(_)) {
+                    continue;
+                }
+                let Some((_, _, pricing, _)) = nation.modules.iter().find_map(|m| m.public_provision()) else {
+                    continue;
+                };
+                if offer.good != nation.modules.iter().find_map(|m| m.public_provision()).map(|(g,_,_,_)| g).unwrap_or(0) {
+                    continue;
+                }
+                let market_price = self.price(offer.good).unwrap_or(1.0);
+                let ask = match pricing {
+                    crate::game::module::PublicPricing::Free => 0.0,
+                    crate::game::module::PublicPricing::Fixed(p) => p.resolve(1.0).unwrap_or(market_price),
+                    crate::game::module::PublicPricing::Margin(m) => market_price * (1.0 + m),
+                    crate::game::module::PublicPricing::Competitive => market_price,
+                };
+                self.deal_asks.insert((offer.seller, offer.good), crate::game::deal::on_grid(ask, tick, false));
+            }
+        }
         // The book is the offers as posted. Later takes reduce what is left.
         let offered = posted_offers(&offers);
         // Each seller's need splits its offers into hard and soft.
