@@ -119,6 +119,20 @@ impl GoodTarget {
     }
 }
 
+/// How a public provision prices its resale.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicPricing {
+    /// Quote like a normal firm.
+    Competitive,
+    /// Fixed margin over cost (positive or negative).
+    Margin(f64),
+    /// Specific price.
+    Fixed(Price),
+    /// Given free.
+    Free,
+}
+
 /// A piece an institution or a government can carry.
 ///
 /// Add one to give the host that function. Remove it to take the function
@@ -201,6 +215,22 @@ pub enum Module {
         #[serde(default)]
         bureaucracy_cost: f64,
     },
+    /// Buys a good from the market early in the day and resells it.
+    ///
+    /// Price-insensitive on the buy side (meets a quantity target).
+    /// Resale pricing is set by `pricing`. If `allow_debt` the nation
+    /// can print coin to cover a shortfall.
+    PublicProvision {
+        /// The good provided.
+        good: usize,
+        /// Units the nation tries to have available today.
+        target_units: f64,
+        /// How the resale is priced.
+        pricing: PublicPricing,
+        /// Whether shortfalls can be covered by printing debt.
+        #[serde(default)]
+        allow_debt: bool,
+    },
 }
 
 fn one() -> f64 {
@@ -266,6 +296,16 @@ impl Module {
     pub fn ban(&self) -> Option<(&GoodTarget, f64)> {
         match self {
             Self::Ban { target, bureaucracy_cost } => Some((target, *bureaucracy_cost)),
+            _ => None,
+        }
+    }
+
+    /// The public provision module, if this is one.
+    pub fn public_provision(&self) -> Option<(usize, f64, &PublicPricing, bool)> {
+        match self {
+            Self::PublicProvision { good, target_units, pricing, allow_debt } => {
+                Some((*good, *target_units, pricing, *allow_debt))
+            }
             _ => None,
         }
     }
