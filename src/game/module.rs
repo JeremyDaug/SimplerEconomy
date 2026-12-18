@@ -230,6 +230,11 @@ pub enum Module {
         /// Whether shortfalls can be covered by printing debt.
         #[serde(default)]
         allow_debt: bool,
+        /// Firm the nation owns and controls for this provision.
+        /// `None` means buy-from-private and resell. `Some` means the
+        /// nation creates or already owns that firm and covers its losses.
+        #[serde(default)]
+        owned_firm: Option<usize>,
     },
 }
 
@@ -301,10 +306,10 @@ impl Module {
     }
 
     /// The public provision module, if this is one.
-    pub fn public_provision(&self) -> Option<(usize, f64, &PublicPricing, bool)> {
+    pub fn public_provision(&self) -> Option<(usize, f64, &PublicPricing, bool, Option<usize>)> {
         match self {
-            Self::PublicProvision { good, target_units, pricing, allow_debt } => {
-                Some((*good, *target_units, pricing, *allow_debt))
+            Self::PublicProvision { good, target_units, pricing, allow_debt, owned_firm } => {
+                Some((*good, *target_units, pricing, *allow_debt, *owned_firm))
             }
             _ => None,
         }
