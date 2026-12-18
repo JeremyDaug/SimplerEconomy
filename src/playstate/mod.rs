@@ -582,6 +582,9 @@ impl PlayState {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.collect_taxes(coin, &mut self.actors);
+            // Cover losses on any government-owned firms.
+            let mut firm_list: Vec<_> = self.actors.firms.values_mut().collect();
+            nation.cover_firm_losses(&mut firm_list, coin);
             self.actors.nations.insert(id, nation);
         }
     }
