@@ -580,6 +580,9 @@ impl PlayState {
         let ids: Vec<usize> = self.actors.nations.keys().copied().collect();
         for id in ids {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
+            // Create any missing owned firms for PublicProvision modules.
+            let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
+            nation.ensure_owned_firms(&mut self.factuals, &mut self.actors.firms, &mut next_id);
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.collect_taxes(coin, &mut self.actors);
             // Cover losses on any government-owned firms.
