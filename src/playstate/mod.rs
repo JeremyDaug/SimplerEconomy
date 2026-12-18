@@ -570,7 +570,7 @@ impl PlayState {
         let ids: Vec<usize> = self.actors.nations.keys().copied().collect();
         for id in ids {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
-            nation.fill_tax_bags(sold, days_needs, &mut self.actors);
+            nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.collect_taxes(coin, &mut self.actors);
             self.actors.nations.insert(id, nation);
         }
@@ -588,7 +588,10 @@ impl PlayState {
         let mut nation = crate::game::nation::Nation::new(1, "Kingdom");
         // Example vice tax on good 1 at 10%, both actors.
         nation.modules.push(crate::game::module::Module::SalesTax {
-            good: 1,
+            target: crate::game::module::GoodTarget {
+                goods: vec![1],
+                ..Default::default()
+            },
             rate: crate::game::module::Price::Static(0.1),
             kind: crate::game::module::TaxKind::Percent,
             applies_to: crate::game::module::AppliesTo::Both,
