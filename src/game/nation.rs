@@ -99,6 +99,16 @@ impl Nation {
         self.legitimacy = self.legitimacy.clamp(0.0, 1.0);
     }
 
+    /// # Is Banned
+    ///
+    /// Whether any Ban module on this nation matches `good` with the given
+    /// categories. Used to drop offers before they reach the open market.
+    pub fn is_banned(&self, good: usize, categories: &[String]) -> bool {
+        self.modules.iter().any(|module| {
+            module.ban().is_some_and(|(target, _)| target.matches(good, categories))
+        })
+    }
+
     /// # Fill Tax Bags
     ///
     /// Walks the day's sales and adds owed tax to each seller's own bag.
