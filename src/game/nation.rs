@@ -14,6 +14,10 @@ use crate::game::pop::SellOffer;
 /// V1 has one market and one nation. The ruler is a fixed pop (king and
 /// court) that receives a share of collected taxes and does not migrate
 /// on its own.
+///
+/// Legitimacy is soft compliance (people pay and obey willingly).
+/// Authority is hard compliance (they obey even when unhappy).
+/// Both are meters in `0..=1` the government uses; they are not player resources.
 #[derive(Debug, Clone)]
 pub struct Nation {
     pub id: usize,
@@ -26,12 +30,19 @@ pub struct Nation {
     pub ruler: Option<usize>,
     /// Share of collected tax given to the ruler pop each day. `0..=1`.
     pub ruler_share: f64,
+    /// Soft power. High improves tax compliance and lowers the cost of policy changes.
+    /// Low raises dodge and unrest. `0..=1`.
+    pub legitimacy: f64,
+    /// Hard power. High suppresses unrest and improves collection/enforcement.
+    /// `0..=1`.
+    pub authority: f64,
 }
 
 impl Nation {
     /// # New
     ///
     /// A nation with this id and name, holding nothing.
+    /// Starts at moderate legitimacy and lower authority.
     pub fn new(id: usize, name: impl Into<String>) -> Self {
         Self {
             id,
@@ -40,6 +51,8 @@ impl Nation {
             modules: Vec::new(),
             ruler: None,
             ruler_share: 0.1,
+            legitimacy: 0.6,
+            authority: 0.3,
         }
     }
 
@@ -71,6 +84,19 @@ impl Nation {
         let take = units.min(*held).max(0.0);
         *held -= take;
         take
+    }
+
+    /// # Drift Legitimacy
+    ///
+    /// Moves legitimacy 10% of the way toward `target`.
+    ///
+    /// `target` is clamped to `0..=1`. Later this target will come from
+    /// average common-desire satisfaction, tax burden, and other factors.
+    /// Authority is left for modules and military meter to raise.
+    pub fn drift_legitimacy(&mut self, target: f64) {
+        let target = target.clamp(0.0, 1.0);
+        self.legitimacy += 0.1 * (target - self.legitimacy);
+        self.legitimacy = self.legitimacy.clamp(0.0, 1.0);
     }
 
     /// # Fill Tax Bags
@@ -139,24 +165,28 @@ impl Nation {
 
     /// # Collect Taxes
     ///
-    /// Pulls coin from each seller's tax bag up to the amount in the bag.
+    /// Pulls coin from each seller's tax bag up to the amount in the bag,
+    /// scaled by legitimacy.
     ///
-    /// The collected coin goes into the nation's property. Partial
-    /// collection is allowed (dodge hook). Returns the total coin
-    /// collected. The ruler share is paid to the ruler pop when set.
+    /// The fraction actually demanded is `legitimacy` (clamped 0.2..=1.0)
+    /// so low legitimacy raises dodge. Partial collection is still allowed
+    /// if the seller lacks coin. The collected coin goes into the nation's
+    /// property. The ruler share is paid to the ruler pop when set.
+    /// Returns the total coin collected.
     pub fn collect_taxes(&mut self, coin: usize, actors: &mut crate::game::actors::Actors) -> f64 {
+        let compliance = self.legitimacy.clamp(0.2, 1.0);
         let mut collected = 0.0;
         // Collect from pops
         for pop in actors.pops.values_mut() {
             if pop.pending_tax <= 0.0 {
                 continue;
             }
-            let owed = pop.pending_tax;
+            let owed = pop.pending_tax * compliance;
             let paid = pop.pay_up_to(coin, owed);
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
-                pop.pending_tax = (owed - paid).max(0.0);
+                pop.pending_tax = (pop.pending_tax - paid).max(0.0);
             }
         }
         // Collect from firms
@@ -164,12 +194,12 @@ impl Nation {
             if firm.pending_tax <= 0.0 {
                 continue;
             }
-            let owed = firm.pending_tax;
+            let owed = firm.pending_tax * compliance;
             let paid = firm.release_good(coin, owed);
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
-                firm.pending_tax = (owed - paid).max(0.0);
+                firm.pending_tax = (firm.pending_tax - paid).max(0.0);
             }
         }
         if let Some(ruler_id) = self.ruler {
