@@ -243,7 +243,7 @@ impl Nation {
     ) {
         let Some(coin) = market.principal() else { return; };
         for module in &self.modules {
-            let Some((good, target, _pricing, allow_debt)) = module.public_provision() else {
+            let Some((good, target, _pricing, allow_debt, _owned)) = module.public_provision() else {
                 continue;
             };
             if target <= 0.0 {
