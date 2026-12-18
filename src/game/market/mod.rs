@@ -738,12 +738,10 @@ impl Market {
                 if !matches!(offer.seller, crate::game::actor::Actor::Nation(_)) {
                     continue;
                 }
-                let Some((_, _, pricing, _)) = nation.modules.iter().find_map(|m| m.public_provision()) else {
-                    continue;
-                };
-                if offer.good != nation.modules.iter().find_map(|m| m.public_provision()).map(|(g,_,_,_)| g).unwrap_or(0) {
-                    continue;
-                }
+                let pricing = nation.modules.iter().find_map(|m| {
+                    m.public_provision().filter(|(g, _, _, _)| *g == offer.good).map(|(_, _, p, _)| p)
+                });
+                let Some(pricing) = pricing else { continue; };
                 let market_price = self.price(offer.good).unwrap_or(1.0);
                 let ask = match pricing {
                     crate::game::module::PublicPricing::Free => 0.0,
