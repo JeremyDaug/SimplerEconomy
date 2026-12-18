@@ -334,6 +334,8 @@ impl PlayState {
         firm_ids.sort_unstable();
         let mut institution_ids: Vec<usize> = self.actors.institutions.keys().copied().collect();
         institution_ids.sort_unstable();
+        let mut nation_ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        nation_ids.sort_unstable();
         let mut held = BTreeMap::new();
         for &coin in &self.market.currencies {
             let pops = pop_ids
@@ -347,7 +349,10 @@ impl PlayState {
             let institutions = institution_ids
                 .iter()
                 .map(|id| self.actors.institutions[id].holding(coin));
-            held.insert(coin, pops.chain(firms).chain(institutions).sum());
+            let nations = nation_ids
+                .iter()
+                .map(|id| self.actors.nations[id].holding(coin));
+            held.insert(coin, pops.chain(firms).chain(institutions).chain(nations).sum());
         }
         held
     }
@@ -582,12 +587,15 @@ impl PlayState {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
             // Create any missing owned firms for PublicProvision modules.
             let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
-            nation.ensure_owned_firms(&mut self.factuals, &mut self.actors.firms, &mut next_id);
+            // nation.ensure_owned_firms(&mut self.factuals, &mut self.actors.firms, &mut next_id);
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
-            nation.collect_taxes(coin, &mut self.actors);
+            let collected = nation.collect_taxes(coin, &mut self.actors);
             // Cover losses on any government-owned firms.
-            let mut firm_list: Vec<_> = self.actors.firms.values_mut().collect();
-            nation.cover_firm_losses(&mut firm_list, coin);
+            // nation.cover_firm_losses(&mut self.actors.firms, coin);
+            nation.accrue_interest();
+            // Rough GDP: sum of today's traded value across goods.
+            let gdp: f64 = self.market.sold.values().map(|(_, v)| *v).sum();
+            nation.check_crises(gdp, collected);
             self.actors.nations.insert(id, nation);
         }
     }
