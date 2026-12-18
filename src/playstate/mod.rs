@@ -552,8 +552,9 @@ impl PlayState {
                 }
             }
         }
+        let mut nation = self.actors.nations.values_mut().next();
         self.market
-            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng, &banned);
+            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng, &banned, nation.as_deref_mut());
         for pop in pops {
             self.actors.pops.insert(pop.id, pop);
         }
