@@ -224,56 +224,6 @@ impl Nation {
         collected
     }
 
-    /// # Ensure Owned Firms
-    ///
-    /// For each PublicProvision that wants an owned firm but has none yet,
-    /// creates a firm, mints shares with this nation holding the majority,
-    /// and writes the firm id back into the module.
-    ///
-    /// Default path for government provision. Buying or seizing an existing
-    /// firm is a later hook.
-    pub fn ensure_owned_firms(
-        &mut self,
-        factuals: &mut crate::game::factuals::Factuals,
-        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
-        next_id: &mut usize,
-    ) {
-        for module in &mut self.modules {
-            let Some((good, _, _, _, owned)) = module.public_provision() else {
-                continue;
-            };
-            if owned.is_some() {
-                continue;
-            }
-            let id = *next_id;
-            *next_id += 1;
-            let mut firm = crate::game::firm::Firm::new(id, format!("public firm {}", id));
-            // Simple: one line that produces the provisioned good if we can.
-            // For now just create the firm; production setup can follow.
-            let share = crate::game::share::share_id(id);
-            crate::game::share::ensure_abstract(factuals);
-            if !factuals.goods.contains_key(&share) {
-                let mut s = crate::game::share::abstract_share();
-                s.id = share;
-                s.name = format!("share of firm {}", id);
-                s.class = Some(crate::game::good::SHARE_BASE);
-                factuals.goods.insert(share, s);
-            }
-            // Nation holds majority (6 of 10). Rest in firm treasury.
-            let whole = crate::game::good::SHARES_PER_FIRM.floor();
-            let nation_shares = (whole * 0.6).floor().max(1.0);
-            self.receive(share, nation_shares);
-            firm.property.entry(share).or_default().quantity += (whole - nation_shares).max(0.0);
-            firm.shares_outstanding = nation_shares;
-            firms.insert(id, firm);
-            // Write the id back into the module.
-            if let crate::game::module::Module::PublicProvision { owned_firm, .. } = module {
-                *owned_firm = Some(id);
-            }
-            let _ = good; // used later for line setup
-        }
-    }
-
     /// # Cover Firm Losses
     ///
     /// If the nation owns a firm for a PublicProvision (majority stake),
@@ -393,5 +343,59 @@ impl Nation {
     /// posted. The pass is not written yet.
     pub fn late_market_day(&self, market: &Market, factuals: &Factuals, offers: &[SellOffer]) {
         let _ = (self, market, factuals, offers);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::module::{GoodTarget, Module, PublicPricing};
+
+    #[test]
+    fn good_target_matching() {
+        let all = GoodTarget::default();
+        assert!(all.matches(1, &[]));
+
+        let or = GoodTarget {
+            goods: vec![1],
+            categories: vec!["vice".into()],
+            require_categories: vec![],
+        };
+        assert!(or.matches(1, &[]));
+        assert!(or.matches(2, &["vice".into()]));
+        assert!(!or.matches(2, &[]));
+
+        let and = GoodTarget {
+            goods: vec![],
+            categories: vec!["service".into()],
+            require_categories: vec!["vice".into()],
+        };
+        assert!(and.matches(3, &["service".into(), "vice".into()]));
+        assert!(!and.matches(3, &["service".into()]));
+    }
+
+    #[test]
+    fn legitimacy_drift() {
+        let mut n = Nation::new(1, "T");
+        n.legitimacy = 0.4;
+        n.drift_legitimacy(0.8);
+        assert!(n.legitimacy > 0.4 && n.legitimacy < 0.8);
+    }
+
+    #[test]
+    fn public_provision_helper() {
+        let m = Module::PublicProvision {
+            good: 7,
+            target_units: 5.0,
+            pricing: PublicPricing::Margin(0.1),
+            allow_debt: false,
+            owned_firm: None,
+        };
+        let (g, t, p, d, o) = m.public_provision().unwrap();
+        assert_eq!(g, 7);
+        assert_eq!(t, 5.0);
+        assert!(matches!(p, PublicPricing::Margin(m) if (*m - 0.1).abs() < 1e-9));
+        assert!(!d);
+        assert!(o.is_none());
     }
 }
