@@ -237,7 +237,7 @@ impl Nation {
         &mut self,
         market: &Market,
         factuals: &Factuals,
-        offers: &mut [SellOffer],
+        offers: &mut Vec<SellOffer>,
         pops: &mut [crate::game::pop::Pop],
         firms: &mut [crate::game::firm::Firm],
     ) {
@@ -287,6 +287,15 @@ impl Nation {
                 self.receive(good, take);
                 offer.amount -= take;
                 still -= take;
+            }
+            // Post a resale offer for what we acquired of this good.
+            let held = self.holding(good);
+            if held > 0.0 {
+                offers.push(SellOffer {
+                    seller: crate::game::actor::Actor::Nation(self.id),
+                    good,
+                    amount: held,
+                });
             }
         }
     }
