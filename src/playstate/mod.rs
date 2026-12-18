@@ -572,6 +572,9 @@ impl PlayState {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.collect_taxes(coin, &mut self.actors);
+            // Simple drift toward 0.5 for now. Later target will include
+            // average common-desire satisfaction and tax burden.
+            nation.drift_legitimacy(0.5);
             self.actors.nations.insert(id, nation);
         }
     }
