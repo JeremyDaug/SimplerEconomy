@@ -398,4 +398,47 @@ mod tests {
         assert!(!d);
         assert!(o.is_none());
     }
+
+    #[test]
+    fn early_buy_and_firm_creation() {
+        use crate::game::pop::SellOffer;
+        use crate::game::market::Market;
+        use crate::game::factuals::Factuals;
+        use std::collections::HashMap;
+
+        let mut nation = Nation::new(1, "Test");
+        nation.modules.push(Module::PublicProvision {
+            good: 1,
+            target_units: 4.0,
+            pricing: PublicPricing::Free,
+            allow_debt: true,
+            owned_firm: None,
+        });
+        nation.receive(0, 100.0); // coin
+
+        let mut market = Market::new(1);
+        market.currencies.push(0);
+        // minimal price
+        market.goods.insert(1, crate::game::market::MarketGood::default());
+
+        let mut offers = vec![
+            SellOffer { seller: crate::game::actor::Actor::Pop(10), good: 1, amount: 5.0 },
+            SellOffer { seller: crate::game::actor::Actor::Pop(11), good: 1, amount: 3.0 },
+        ];
+        let mut pops = vec![];
+        let mut firms = vec![];
+        let factuals = Factuals::default();
+
+        nation.early_market_day(&market, &factuals, &mut offers, &mut pops, &mut firms);
+        assert!(nation.holding(1) > 0.0, "nation should have bought some of the good");
+        assert!(offers.iter().any(|o| matches!(o.seller, crate::game::actor::Actor::Nation(1))));
+
+        // Firm creation
+        let mut factuals = Factuals::default();
+        let mut firms_map = HashMap::new();
+        let mut next = 100;
+        nation.ensure_owned_firms(&mut factuals, &mut firms_map, &mut next);
+        assert!(nation.modules.iter().any(|m| m.public_provision().and_then(|(_,_,_,_,o)| o).is_some()));
+        assert!(!firms_map.is_empty());
+    }
 }
