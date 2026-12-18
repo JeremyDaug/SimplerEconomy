@@ -683,6 +683,7 @@ impl Market {
         pops: &mut [Pop],
         firms: &mut [Firm],
         rng: &mut dyn RngCore,
+        banned: &std::collections::HashSet<usize>,
     ) {
         // Yesterday's sales have already been planned. Review and clear them before the new day.
         for pop in pops.iter_mut() {
@@ -715,7 +716,11 @@ impl Market {
         // An auctioned good never reaches the open market, and neither does an
         // untradeable good, such as a skill: its holders keep it, and it has no
         // offer, row or hard share in the book.
-        offers.retain(|offer| !factuals.is_auctioned(offer.good) && !factuals.is_untradeable(offer.good));
+        offers.retain(|offer| {
+            !factuals.is_auctioned(offer.good)
+                && !factuals.is_untradeable(offer.good)
+                && !banned.contains(&offer.good)
+        });
         // Only whole buy steps exist to the market: a fraction stays with its
         // holder.
         let raw_offered = posted_offers(&offers);
