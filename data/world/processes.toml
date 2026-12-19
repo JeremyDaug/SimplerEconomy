@@ -856,3 +856,41 @@ inputs = [
 outputs = [
     { good = 107, amount = 1.0 },
 ]
+
+# Clerical work. Labor that feeds bureaucracy.
+[[processes]]
+id = 110
+name = "make clerical_work"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 110, amount = 1.0 },
+]
+
+# Bureaucracy. Secondary step: clerical work plus time.
+# Other goods can be added later.
+[[processes]]
+id = 111
+name = "make bureaucracy"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 0.5 },
+    { good = 110, amount = 1.0 },
+]
+outputs = [
+    { good = 111, amount = 1.0 },
+]
+
+# Enforcement. Direct labor good for now.
+[[processes]]
+id = 112
+name = "make enforcement"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 112, amount = 1.0 },
+]
