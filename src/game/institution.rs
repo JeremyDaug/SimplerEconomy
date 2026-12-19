@@ -321,6 +321,8 @@ pub struct Institution {
     property: BTreeMap<usize, f64>,
     /// What it did on its last day.
     pub last_day: InstitutionDay,
+    /// Nation this institution is joined to, if any.
+    pub nation_id: Option<usize>,
 }
 
 
@@ -527,7 +529,7 @@ impl Institution {
     ///
     /// An institution with this id, holding nothing.
     pub fn new(id: usize) -> Self {
-        Self { id, property: BTreeMap::new(), last_day: InstitutionDay::default() }
+        Self { id, property: BTreeMap::new(), last_day: InstitutionDay::default(), nation_id: None }
     }
 
     /// # Holding
@@ -779,6 +781,7 @@ impl Institution {
             chosen.push(id);
             spent += want;
         }
+        let joined = self.nation_id.is_some();
         day.poor_gifts = move_coin(
             self,
             pops,
@@ -793,6 +796,9 @@ impl Institution {
             |pop| {
                 // Double attraction pull toward this church's religion on the next reconsider.
                 pop.charity_pull = Some(data.religion);
+                if joined {
+                    pop.government_pull = Some(data.religion);
+                }
             },
         );
 
