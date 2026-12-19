@@ -215,6 +215,35 @@ pub enum Module {
         #[serde(default)]
         bureaucracy_cost: f64,
     },
+    /// A wealth tax: percent of property value above a floor.
+    ///
+    /// Value is holdings at market price, excluding time and untradeables.
+    /// Floor is coin per household (pops) or a flat coin amount (firms).
+    /// Prevents starving actors out.
+    WealthTax {
+        /// Share of wealth above the floor. 0.01 = 1%.
+        rate: Price,
+        /// Coin exempt per household (pops) or flat exempt (firms).
+        #[serde(default)]
+        floor: f64,
+        /// Who pays.
+        #[serde(default)]
+        applies_to: AppliesTo,
+    },
+    /// An income tax on sales matching a target.
+    ///
+    /// Distinct from sales tax: this is meant for labor or earned income.
+    /// Uses the day's sold value. Empty target matches all sales.
+    IncomeTax {
+        /// Which sales count as income.
+        #[serde(default)]
+        target: GoodTarget,
+        /// Share of matching sale value.
+        rate: Price,
+        /// Who pays.
+        #[serde(default)]
+        applies_to: AppliesTo,
+    },
     /// A tax per live birth (survived infant mortality) in a pop.
     ///
     /// Charged on [`crate::game::household::Household::live_births`]
@@ -326,6 +355,22 @@ impl Module {
     pub fn ban(&self) -> Option<(&GoodTarget, f64)> {
         match self {
             Self::Ban { target, bureaucracy_cost } => Some((target, *bureaucracy_cost)),
+            _ => None,
+        }
+    }
+
+    /// The wealth tax module, if this is one.
+    pub fn wealth_tax(&self) -> Option<(&Price, f64, AppliesTo)> {
+        match self {
+            Self::WealthTax { rate, floor, applies_to } => Some((rate, *floor, *applies_to)),
+            _ => None,
+        }
+    }
+
+    /// The income tax module, if this is one.
+    pub fn income_tax(&self) -> Option<(&GoodTarget, &Price, AppliesTo)> {
+        match self {
+            Self::IncomeTax { target, rate, applies_to } => Some((target, rate, *applies_to)),
             _ => None,
         }
     }
