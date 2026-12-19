@@ -1250,12 +1250,25 @@ impl Firm {
     pub fn drift_personality(&mut self, owners: &[(crate::game::personality::Personality, f64)]) {
         let total: f64 = owners.iter().map(|(_, w)| *w).sum();
         if total <= 0.0 { return; }
+        // Non-linear weight: 20% share → 2x, >50% → 10x.
+        // Linear below 20%, then scales up.
+        let weight = |fraction: f64| -> f64 {
+            if fraction > 0.5 { 10.0 }
+            else if fraction >= 0.2 { 2.0 + (fraction - 0.2) / 0.3 * 8.0 }
+            else { fraction / 0.2 * 2.0 }
+        };
+        let mut wsum = 0.0;
         let mut avg = crate::game::personality::Personality::default();
         for (p, w) in owners {
-            let share = w / total;
-            avg.aggression += p.aggression * share;
-            avg.novelty += p.novelty * share;
+            let frac = w / total;
+            let wt = weight(frac);
+            avg.aggression += p.aggression * wt;
+            avg.novelty += p.novelty * wt;
+            wsum += wt;
         }
+        if wsum <= 0.0 { return; }
+        avg.aggression /= wsum;
+        avg.novelty /= wsum;
         self.personality.aggression += (avg.aggression - self.personality.aggression) * 0.1;
         self.personality.novelty += (avg.novelty - self.personality.novelty) * 0.1;
     }
