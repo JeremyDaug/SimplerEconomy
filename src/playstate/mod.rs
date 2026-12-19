@@ -587,7 +587,7 @@ impl PlayState {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
             // Create any missing owned firms for PublicProvision modules.
             let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
-            // nation.ensure_owned_firms(&mut self.factuals, &mut self.actors.firms, &mut next_id);
+            nation.ensure_owned_firms(&mut self.factuals, &mut self.actors.firms, &mut next_id);
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.fill_poll_tax(&mut self.actors, days_needs);
             nation.fill_baby_tax(&mut self.actors, days_needs);
@@ -595,7 +595,7 @@ impl PlayState {
             nation.fill_income_tax(&mut self.actors, days_needs);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             // Cover losses on any government-owned firms.
-            // nation.cover_firm_losses(&mut self.actors.firms, coin);
+            nation.cover_firm_losses(&mut self.actors.firms, coin);
             nation.accrue_interest();
             // Rough GDP: sum of today's traded value across goods.
             let gdp: f64 = self.market.sold.values().map(|(_, v)| *v).sum();
