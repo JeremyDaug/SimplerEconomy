@@ -1079,6 +1079,16 @@ impl PlayState {
         self.count_makers();
         self.mark_labor_keepers();
         self.mark_owner_labor();
+        // Soldiers and conscripts only produce enforcement (112).
+        for pop in self.actors.pops.values_mut() {
+            if matches!(pop.role, crate::game::pop::PopRole::Soldier | crate::game::pop::PopRole::Conscript) {
+                for line in &mut pop.job.lines {
+                    if line.process != 112 {
+                        line.target = Some(0.0);
+                    }
+                }
+            }
+        }
         // Charter gate on pop crafts: zero lines the pop may not sell.
         if let Some(nation) = self.actors.nations.values().next() {
             for pop in self.actors.pops.values_mut() {
