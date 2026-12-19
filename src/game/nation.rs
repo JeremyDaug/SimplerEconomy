@@ -185,6 +185,25 @@ impl Nation {
         }
     }
 
+    /// # Fill Baby Tax
+    ///
+    /// For each BabyTax module, charges rate × live births × household
+    /// count on every pop. Live births are those that survived infant
+    /// mortality this update.
+    pub fn fill_baby_tax(&self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
+        for module in &self.modules {
+            let Some(rate) = module.baby_tax() else { continue; };
+            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
+            if rate_val <= 0.0 { continue; }
+            for pop in actors.pops.values_mut() {
+                let births = pop.demographics.household.live_births * pop.demographics.household.count.max(0.0);
+                if births > 0.0 {
+                    pop.pending_tax += births * rate_val;
+                }
+            }
+        }
+    }
+
     /// # Fill Poll Tax
     ///
     /// For each PollTax module, counts matching people in each pop
