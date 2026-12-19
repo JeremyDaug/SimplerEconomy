@@ -496,6 +496,14 @@ impl Nation {
             self.receive(share, nation_shares);
             firm.property.entry(share).or_default().quantity += (whole - nation_shares).max(0.0);
             firm.shares_outstanding = nation_shares;
+            // Give it a line for the provision good so it can produce.
+            if let crate::game::module::Module::PublicProvision { good, target_units, .. } = &self.modules[i] {
+                firm.strategy.lines.push(crate::game::firm::StrategyLine {
+                    process: *good,
+                    target_runs: *target_units,
+                    status: crate::game::firm::LineStatus::Active,
+                });
+            }
             firms.insert(id, firm);
             if let crate::game::module::Module::PublicProvision { owned_firm, .. } = &mut self.modules[i] {
                 *owned_firm = Some(id);
