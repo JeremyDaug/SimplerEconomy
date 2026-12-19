@@ -466,6 +466,12 @@ impl PlayState {
                     entry.1 *= 2.0;
                 }
             }
+            // Government-joined institution converts even faster.
+            if let Some(pull) = pop.government_pull.take() {
+                if let Some(entry) = draw.iter_mut().find(|(rid, _)| *rid == pull) {
+                    entry.1 *= 3.0;
+                }
+            }
             if let Some(religion) = crate::game::religion::pick_religion(&draw, roll) {
                 pop.set_religion(religion, &self.factuals);
             }
