@@ -215,6 +215,14 @@ pub enum Module {
         #[serde(default)]
         bureaucracy_cost: f64,
     },
+    /// A tax per live birth (survived infant mortality) in a pop.
+    ///
+    /// Charged on [`crate::game::household::Household::live_births`]
+    /// times household count. Population-growth tax.
+    BabyTax {
+        /// Coin per live birth.
+        rate: Price,
+    },
     /// A poll tax charged per matching person in a pop.
     ///
     /// `target` selects age and/or sex bands via [`HouseholdTarget`].
@@ -318,6 +326,14 @@ impl Module {
     pub fn ban(&self) -> Option<(&GoodTarget, f64)> {
         match self {
             Self::Ban { target, bureaucracy_cost } => Some((target, *bureaucracy_cost)),
+            _ => None,
+        }
+    }
+
+    /// The baby tax module, if this is one.
+    pub fn baby_tax(&self) -> Option<&Price> {
+        match self {
+            Self::BabyTax { rate } => Some(rate),
             _ => None,
         }
     }
