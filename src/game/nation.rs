@@ -790,6 +790,33 @@ impl Nation {
         self.military.armor += armor * men;
     }
 
+    /// # Pay Soldiers
+    ///
+    /// Hired soldiers get a wage. Conscripts get no pay; their basics
+    /// are covered by the supplies the nation already bought.
+    /// Wage is a flat coin amount per hired soldier.
+    pub fn pay_soldiers(
+        &mut self,
+        pops: &mut [crate::game::pop::Pop],
+        coin: usize,
+        wage: f64,
+    ) {
+        for pop in pops.iter_mut() {
+            match pop.role {
+                crate::game::pop::PopRole::Soldier => {
+                    let paid = self.pay_out(coin, wage);
+                    if paid > 0.0 {
+                        pop.receive_payment(coin, paid);
+                    }
+                }
+                crate::game::pop::PopRole::Conscript => {
+                    // Basics covered by supplies already purchased. No pay.
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// # Buy Military Goods
     ///
     /// Buys weapons (blades, force 1.0), armor (rating 1.0), and
