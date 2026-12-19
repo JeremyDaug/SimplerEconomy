@@ -723,6 +723,15 @@ impl Market {
                 && !banned.contains(&offer.good)
         });
         if let Some(nation) = nation.as_mut() {
+            // Drop offers the seller is not chartered to sell.
+            offers.retain(|offer| {
+                let categories = factuals
+                    .goods
+                    .get(&offer.good)
+                    .map(|g| g.categories.as_slice())
+                    .unwrap_or(&[]);
+                nation.may_sell(offer.seller, offer.good, categories)
+            });
             nation.early_market_day(self, factuals, &mut offers, pops, firms);
         }
         // Only whole buy steps exist to the market: a fraction stays with its
