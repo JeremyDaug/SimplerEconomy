@@ -585,6 +585,29 @@ impl Nation {
         self.interest_crisis = interest_due > tax_revenue.max(0.0);
     }
 
+    /// # Apply Crises
+    ///
+    /// Acts on the flags from [`Self::check_crises`].
+    ///
+    /// One flag: interest rate steps up, legitimacy and authority take a
+    /// small push down. Both flags: default. Debt is cut in half, rate
+    /// resets to the base, and the pushes are larger.
+    pub fn apply_crises(&mut self) {
+        let base = 0.05 / 50.0;
+        if self.debt_crisis && self.interest_crisis {
+            // Default.
+            self.debt *= 0.5;
+            self.interest_rate = base;
+            self.legitimacy_push -= 0.15;
+            self.authority_push -= 0.1;
+        } else if self.debt_crisis || self.interest_crisis {
+            // Budgetary crisis. Rate steps up, small mood hit.
+            self.interest_rate = (self.interest_rate * 1.1).min(base * 4.0);
+            self.legitimacy_push -= 0.05;
+            self.authority_push -= 0.03;
+        }
+    }
+
     /// # Buy Admin Goods
     ///
     /// Buys bureaucracy and enforcement up to the day's need.
