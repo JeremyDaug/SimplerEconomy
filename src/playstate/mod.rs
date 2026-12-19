@@ -1072,6 +1072,18 @@ impl PlayState {
         self.count_makers();
         self.mark_labor_keepers();
         self.mark_owner_labor();
+        // Charter gate on pop crafts: zero lines the pop may not sell.
+        if let Some(nation) = self.actors.nations.values().next() {
+            for pop in self.actors.pops.values_mut() {
+                for line in &mut pop.job.lines {
+                    let categories = self.factuals.goods.get(&line.process)
+                        .map(|g| g.categories.as_slice()).unwrap_or(&[]);
+                    if !nation.may_sell(crate::game::actor::Actor::Pop(pop.id), line.process, categories) {
+                        line.target = Some(0.0);
+                    }
+                }
+            }
+        }
         self.actors.planning(&self.factuals, &self.market);
         self.liquidate_dead_firms(day);
         // A pop split off today has not run its craft yet, so crafts are judged first.
