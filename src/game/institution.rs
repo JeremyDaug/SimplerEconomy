@@ -539,6 +539,11 @@ impl Institution {
         self.property.get(&good).copied().unwrap_or(0.0)
     }
 
+    /// Goods held, as (good id, quantity).
+    pub fn holdings(&self) -> Vec<(usize, f64)> {
+        self.property.iter().map(|(&g, &q)| (g, q)).collect()
+    }
+
     /// # Receive
     ///
     /// Adds `units` of `good`. `units` is finite and `>= 0`.
