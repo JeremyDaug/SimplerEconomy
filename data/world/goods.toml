@@ -547,3 +547,21 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = []
+
+# Armor. Per-man defensive rating when equipped.
+[[goods]]
+id = 116
+name = "armor"
+mass = 5.0
+volume = 0.01
+decay_rate = 0.01
+tags = []
+
+# Military supplies. Food and basics for soldiers.
+[[goods]]
+id = 117
+name = "military_supplies"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.05
+tags = []
