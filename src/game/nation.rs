@@ -344,19 +344,60 @@ impl Nation {
     /// negative.
     pub fn ensure_owned_firms(
         &mut self,
-        _factuals: &mut crate::game::factuals::Factuals,
-        _firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
-        _next_id: &mut usize,
+        factuals: &mut crate::game::factuals::Factuals,
+        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        next_id: &mut usize,
     ) {
-        let _ = self;
+        let need: Vec<usize> = self.modules.iter().enumerate().filter_map(|(i, m)| {
+            m.public_provision().filter(|(_, _, _, _, owned)| owned.is_none()).map(|_| i)
+        }).collect();
+        for i in need {
+            let id = *next_id;
+            *next_id += 1;
+            let mut firm = crate::game::firm::Firm::new(id, format!("public firm {}", id));
+            let share = crate::game::share::share_id(id);
+            crate::game::share::ensure_abstract(factuals);
+            if !factuals.goods.contains_key(&share) {
+                let mut s = crate::game::share::abstract_share();
+                s.id = share;
+                s.name = format!("share of firm {}", id);
+                s.class = Some(crate::game::good::SHARE_BASE);
+                factuals.goods.insert(share, s);
+            }
+            let whole = crate::game::good::SHARES_PER_FIRM.floor();
+            let nation_shares = (whole * 0.6).floor().max(1.0);
+            self.receive(share, nation_shares);
+            firm.property.entry(share).or_default().quantity += (whole - nation_shares).max(0.0);
+            firm.shares_outstanding = nation_shares;
+            firms.insert(id, firm);
+            if let crate::game::module::Module::PublicProvision { owned_firm, .. } = &mut self.modules[i] {
+                *owned_firm = Some(id);
+            }
+        }
     }
 
     pub fn cover_firm_losses(
         &mut self,
-        _firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
-        _coin: usize,
+        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        coin: usize,
     ) {
-        let _ = self;
+        let covers: Vec<(usize, bool)> = self.modules.iter().filter_map(|m| {
+            m.public_provision().and_then(|(_, _, _, allow_debt, owned)| owned.map(|id| (id, allow_debt)))
+        }).collect();
+        for (firm_id, allow_debt) in covers {
+            let Some(firm) = firms.get_mut(&firm_id) else { continue; };
+            let held = firm.holding(coin);
+            if held >= 0.0 { continue; }
+            let short = -held;
+            let have = self.holding(coin);
+            if short > have && allow_debt {
+                self.print_debt(coin, short - have);
+            }
+            let paid = self.pay_out(coin, short);
+            if paid > 0.0 {
+                firm.receive_good(coin, paid);
+            }
+        }
     }
 
     /// # Print Debt
