@@ -606,6 +606,8 @@ impl PlayState {
             nation.check_crises(gdp, collected);
             let target = nation.legitimacy_target(&self.actors);
             nation.drift_legitimacy(target);
+            let auth_target = nation.authority_target(households);
+            nation.drift_authority(auth_target);
             self.actors.nations.insert(id, nation);
         }
     }
