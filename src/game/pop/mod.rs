@@ -47,6 +47,21 @@ pub use crate::game::effects::PopEffect;
 pub use crate::game::pop_property::{DemoRow, PopPRow, PopRecords};
 
 /// A population slice: one household block, its goods, and its desires.
+/// Special role a pop can hold. Ordinary pops have none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PopRole {
+    #[default]
+    None,
+    /// Hired soldier. Paid, basics plus own purchases.
+    Soldier,
+    /// Drafted. No pay, basics covered.
+    Conscript,
+    /// Works for the government (clerk, agent).
+    GovernmentAgent,
+    /// Owns a firm.
+    Owner,
+}
+
 #[derive(Debug, Clone)]
 pub struct Pop {
     pub id: usize,
@@ -270,10 +285,8 @@ pub struct Pop {
     /// Religion whose attraction is tripled because its institution is
     /// joined to the government. Cleared after one draw.
     pub government_pull: Option<usize>,
-    /// True if this pop is in military service.
-    pub soldier: bool,
-    /// True if drafted (no pay, basics covered). False if hired.
-    pub drafted: bool,
+    /// Special role. None for ordinary pops.
+    pub role: PopRole,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -424,8 +437,7 @@ impl Pop {
             deal: crate::game::deal::DealBook::default(),
             charity_pull: None,
             government_pull: None,
-            soldier: false,
-            drafted: false,
+            role: PopRole::None,
         }
     }
 
