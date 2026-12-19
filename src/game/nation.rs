@@ -44,6 +44,10 @@ pub struct Nation {
     pub debt_crisis: bool,
     /// True when interest due > tax revenue. Crisis flag only; no behavior yet.
     pub interest_crisis: bool,
+    /// Extra enforcement consumed this day by forced actions.
+    /// Cleared after the authority update. Taxes and laws add their
+    /// own cost through [`Self::authority_target`].
+    pub enforcement_pressure: f64,
 }
 
 impl Nation {
@@ -60,11 +64,12 @@ impl Nation {
             ruler: None,
             ruler_share: 0.1,
             legitimacy: 0.6,
-            authority: 0.3,
+            authority: 0.5,
             debt: 0.0,
             interest_rate: 0.05 / 50.0,
             debt_crisis: false,
             interest_crisis: false,
+            enforcement_pressure: 0.0,
         }
     }
 
@@ -120,6 +125,33 @@ impl Nation {
             weight += h;
         }
         if weight <= 0.0 { 0.75 } else { sum / weight }
+    }
+
+    /// # Authority Target
+    ///
+    /// Surplus enforcement relative to need.
+    ///
+    /// Capacity is 1 per 100 households. Need is the enforcement from
+    /// [`Self::bureaucracy_needs`] plus any temporary pressure. At exactly
+    /// 1 per 100 with no extra cost, the target is 1.0. Less capacity
+    /// or more cost pulls it down. Drifts; does not snap.
+    pub fn authority_target(&self, households: f64) -> f64 {
+        let base = (households / 100.0).max(0.0);
+        let (_, enforcement_need) = self.bureaucracy_needs(households);
+        let need = enforcement_need + self.enforcement_pressure;
+        if need <= 0.0 {
+            return 1.0;
+        }
+        (base / need).clamp(0.0, 1.0)
+    }
+
+    /// # Drift Authority
+    ///
+    /// Moves authority 10% of the way toward `target`.
+    pub fn drift_authority(&mut self, target: f64) {
+        let target = target.clamp(0.0, 1.0);
+        self.authority += (target - self.authority) * 0.1;
+        self.enforcement_pressure = 0.0;
     }
 
     /// # Drift Legitimacy
