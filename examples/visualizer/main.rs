@@ -382,6 +382,8 @@ struct Visualizer {
     show_goods: bool,
     /// Whether the actor records window is open.
     show_actors: bool,
+    show_institutions: bool,
+    show_government: bool,
     /// Actor window rendered in its own OS window.
     actors_detached: bool,
     /// 0 = pops, 1 = firms.
@@ -527,6 +529,8 @@ impl Visualizer {
             goods_search: String::new(),
             show_goods: false,
             show_actors: false,
+            show_institutions: false,
+            show_government: false,
             actors_detached: false,
             actor_tab: 0,
             goods_tab: 0,
@@ -593,6 +597,8 @@ impl Visualizer {
         fresh.goods_search = std::mem::take(&mut self.goods_search);
         fresh.show_goods = self.show_goods;
         fresh.show_actors = self.show_actors;
+        fresh.show_institutions = self.show_institutions;
+        fresh.show_government = self.show_government;
         fresh.actors_detached = self.actors_detached;
         fresh.goods_detached = self.goods_detached;
         fresh.actor_tab = self.actor_tab;
@@ -1667,6 +1673,37 @@ impl Visualizer {
                     }
                 });
             });
+    }
+
+    fn show_institutions_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_institutions;
+        egui::Window::new("Institutions").open(&mut open).show(ctx, |ui| {
+            for inst in self.state.actors.institutions.values() {
+                ui.label(format!("Institution {} (nation: {:?})", inst.id, inst.nation_id));
+            }
+            if self.state.actors.institutions.is_empty() {
+                ui.label("No institutions.");
+            }
+        });
+        self.show_institutions = open;
+    }
+
+    fn show_government_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_government;
+        egui::Window::new("Government").open(&mut open).show(ctx, |ui| {
+            for nation in self.state.actors.nations.values() {
+                ui.label(format!("{} (id {})", nation.name, nation.id));
+                ui.label(format!("  legitimacy {:.2}  authority {:.2}", nation.legitimacy, nation.authority));
+                ui.label(format!("  debt {:.1}  crises: debt={} interest={}", nation.debt, nation.debt_crisis, nation.interest_crisis));
+                ui.label(format!("  military size {:.0} (hired {:.0}, drafted {:.0})", nation.military.size, nation.military.hired, nation.military.drafted));
+                ui.label(format!("  institutions: {:?}", nation.institutions));
+                ui.separator();
+            }
+            if self.state.actors.nations.is_empty() {
+                ui.label("No nations.");
+            }
+        });
+        self.show_government = open;
     }
 
     fn show_actors_window(&mut self, ctx: &egui::Context) {
@@ -3333,6 +3370,12 @@ impl eframe::App for Visualizer {
                 }
                 if ui.button("Actors").on_hover_text("Open or close the pop and firm records.").clicked() {
                     self.show_actors = !self.show_actors;
+                }
+                if ui.button("Institutions").on_hover_text("Open or close the institutions window.").clicked() {
+                    self.show_institutions = !self.show_institutions;
+                }
+                if ui.button("Government").on_hover_text("Open or close the government window.").clicked() {
+                    self.show_government = !self.show_government;
                 }
                 if ui.button("Pull").on_hover_text("Draw every wandering pop toward the center of the view for a moment. Firms stay put. Left plus right click on the canvas pulls toward the pointer.").clicked() {
                     self.pulse = Some((self.view_center, 8.0));
