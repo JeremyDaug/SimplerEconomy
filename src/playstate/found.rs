@@ -136,6 +136,16 @@ impl PlayState {
                 continue;
             }
             let Some(output) = process.outputs.first() else { continue };
+            // Charter gate: if a nation bans or monopolizes this good
+            // and no holder is set yet, skip founding it.
+            if let Some(nation) = self.actors.nations.values().next() {
+                let categories = self.factuals.goods.get(&output.good)
+                    .map(|g| g.categories.as_slice()).unwrap_or(&[]);
+                // Founding actor is unknown yet; treat as no holder.
+                if !nation.may_sell(crate::game::actor::Actor::Firm(0), output.good, categories) {
+                    continue;
+                }
+            }
             let row = self.market.goods.get(&output.good);
             let flooded = row.is_some_and(|row| row.offered > row.sought * 2.0 && row.offered > 1.0);
             if flooded || !inputs_reachable(process, &self.market, &worked) {
