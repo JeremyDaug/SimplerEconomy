@@ -529,3 +529,12 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["labor", "service"]
+
+# Paper. Input to bureaucracy. Made from wood.
+[[goods]]
+id = 113
+name = "paper"
+mass = 0.1
+volume = 0.001
+decay_rate = 0.02
+tags = []
