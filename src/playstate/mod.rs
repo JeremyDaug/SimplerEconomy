@@ -116,6 +116,18 @@ impl PlayState {
         self.record_keeping();
         self.planning(&mut day);
         self.found_firm();
+        // Drift firm personalities toward current owners.
+        for firm in self.actors.firms.values_mut() {
+            let owners: Vec<_> = self.market.ownership.iter()
+                .filter(|row| matches!(row.subject, crate::game::market::OwnershipSubject::Firm(id) if id == firm.id))
+                .filter_map(|row| {
+                    if let crate::game::actor::Actor::Pop(pid) = row.holder {
+                        self.actors.pops.get(&pid).map(|p| (p.personality, row.fraction))
+                    } else { None }
+                })
+                .collect();
+            firm.drift_personality(&owners);
+        }
         self.add_firm_lines();
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
