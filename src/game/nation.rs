@@ -216,15 +216,16 @@ impl Nation {
         &self,
         actors: &mut crate::game::actors::Actors,
         market: &crate::game::market::Market,
+        factuals: &crate::game::factuals::Factuals,
         days_needs: f64,
     ) {
         for module in &self.modules {
-            let Some((rate, floor, applies_to)) = module.wealth_tax() else { continue; };
+            let Some((target, rate, floor, applies_to)) = module.wealth_tax() else { continue; };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 { continue; }
             if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Pops) {
                 for pop in actors.pops.values_mut() {
-                    let value = pop_wealth(pop, market);
+                    let value = pop_wealth(pop, market, target, factuals);
                     let exempt = floor * pop.demographics.household.count.max(0.0);
                     let taxable = (value - exempt).max(0.0);
                     if taxable > 0.0 {
@@ -234,7 +235,7 @@ impl Nation {
             }
             if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Firms) {
                 for firm in actors.firms.values_mut() {
-                    let value = firm_wealth(firm, market);
+                    let value = firm_wealth(firm, market, target, factuals);
                     let taxable = (value - floor).max(0.0);
                     if taxable > 0.0 {
                         firm.pending_tax += taxable * rate_val;
@@ -606,19 +607,23 @@ fn targeted_people(h: &crate::game::household::Household, target: crate::game::h
 }
 
 
-fn pop_wealth(pop: &crate::game::pop::Pop, market: &crate::game::market::Market) -> f64 {
+fn pop_wealth(pop: &crate::game::pop::Pop, market: &crate::game::market::Market, target: &crate::game::module::GoodTarget, factuals: &crate::game::factuals::Factuals) -> f64 {
     let mut value = 0.0;
     for (&good, row) in &pop.property {
         if good == crate::game::good::TIME || row.quantity == 0.0 { continue; }
+        let categories = factuals.goods.get(&good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+        if !target.matches(good, categories) { continue; }
         value += row.quantity * market.price(good);
     }
     value
 }
 
-fn firm_wealth(firm: &crate::game::firm::Firm, market: &crate::game::market::Market) -> f64 {
+fn firm_wealth(firm: &crate::game::firm::Firm, market: &crate::game::market::Market, target: &crate::game::module::GoodTarget, factuals: &crate::game::factuals::Factuals) -> f64 {
     let mut value = 0.0;
     for (&good, row) in &firm.property {
         if good == crate::game::good::TIME || row.quantity == 0.0 { continue; }
+        let categories = factuals.goods.get(&good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+        if !target.matches(good, categories) { continue; }
         value += row.quantity * market.price(good);
     }
     value
