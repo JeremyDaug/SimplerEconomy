@@ -205,6 +205,26 @@ pub enum Module {
         #[serde(default)]
         bureaucracy_cost: f64,
     },
+    /// Only listed actors may sell goods matching the target.
+    ///
+    /// Offers from anyone else are dropped before matching.
+    /// Empty holders means no one may sell it (same as a ban).
+    Charter {
+        /// Goods that require the charter.
+        target: GoodTarget,
+        /// Actors allowed to sell them.
+        #[serde(default)]
+        holders: Vec<crate::game::actor::Actor>,
+    },
+    /// Only one actor may sell goods matching the target.
+    ///
+    /// Exclusive version of [`Self::Charter`].
+    MonopolyCharter {
+        /// Goods under the monopoly.
+        target: GoodTarget,
+        /// The sole allowed seller.
+        holder: crate::game::actor::Actor,
+    },
     /// Bans goods matching a [`GoodTarget`] from being sold or bought.
     ///
     /// Matching should refuse them. Enforcement cost stubbed.
@@ -342,6 +362,22 @@ impl Module {
             Self::SalesTax { target, rate, kind, applies_to, bureaucracy_cost } => {
                 Some((target, rate, *kind, *applies_to, *bureaucracy_cost))
             }
+            _ => None,
+        }
+    }
+
+    /// The charter module, if this is one.
+    pub fn charter(&self) -> Option<(&GoodTarget, &[crate::game::actor::Actor])> {
+        match self {
+            Self::Charter { target, holders } => Some((target, holders.as_slice())),
+            _ => None,
+        }
+    }
+
+    /// The monopoly charter module, if this is one.
+    pub fn monopoly_charter(&self) -> Option<(&GoodTarget, crate::game::actor::Actor)> {
+        match self {
+            Self::MonopolyCharter { target, holder } => Some((target, *holder)),
             _ => None,
         }
     }
