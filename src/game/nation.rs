@@ -185,6 +185,84 @@ impl Nation {
         }
     }
 
+    /// # Fill Wealth Tax
+    ///
+    /// Charges rate × max(0, property value - floor) on each matching actor.
+    /// Value is holdings at market price. Floor keeps actors from being
+    /// taxed into nothing.
+    pub fn fill_wealth_tax(
+        &self,
+        actors: &mut crate::game::actors::Actors,
+        market: &crate::game::market::Market,
+        days_needs: f64,
+    ) {
+        for module in &self.modules {
+            let Some((rate, floor, applies_to)) = module.wealth_tax() else { continue; };
+            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
+            if rate_val <= 0.0 { continue; }
+            if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Pops) {
+                for pop in actors.pops.values_mut() {
+                    let value = pop_wealth(pop, market);
+                    let exempt = floor * pop.demographics.household.count.max(0.0);
+                    let taxable = (value - exempt).max(0.0);
+                    if taxable > 0.0 {
+                        pop.pending_tax += taxable * rate_val;
+                    }
+                }
+            }
+            if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Firms) {
+                for firm in actors.firms.values_mut() {
+                    let value = firm_wealth(firm, market);
+                    let taxable = (value - floor).max(0.0);
+                    if taxable > 0.0 {
+                        firm.pending_tax += taxable * rate_val;
+                    }
+                }
+            }
+        }
+    }
+
+    /// # Fill Income Tax
+    ///
+    /// Charges rate × matching sale value from the day's sold map.
+    /// Empty target matches all sales. Meant for labor or earned income.
+    pub fn fill_income_tax(
+        &self,
+        sold: &std::collections::HashMap<(crate::game::actor::Actor, usize), (f64, f64)>,
+        actors: &mut crate::game::actors::Actors,
+        factuals: &crate::game::factuals::Factuals,
+        days_needs: f64,
+    ) {
+        for module in &self.modules {
+            let Some((target, rate, applies_to)) = module.income_tax() else { continue; };
+            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
+            if rate_val <= 0.0 { continue; }
+            for (&(seller, good), &(_, value)) in sold {
+                let categories = factuals.goods.get(&good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+                if !target.matches(good, categories) { continue; }
+                let matches = match applies_to {
+                    crate::game::module::AppliesTo::Both => true,
+                    crate::game::module::AppliesTo::Pops => matches!(seller, crate::game::actor::Actor::Pop(_)),
+                    crate::game::module::AppliesTo::Firms => matches!(seller, crate::game::actor::Actor::Firm(_)),
+                };
+                if !matches || value <= 0.0 { continue; }
+                match seller {
+                    crate::game::actor::Actor::Pop(id) => {
+                        if let Some(pop) = actors.pops.get_mut(&id) {
+                            pop.pending_tax += value * rate_val;
+                        }
+                    }
+                    crate::game::actor::Actor::Firm(id) => {
+                        if let Some(firm) = actors.firms.get_mut(&id) {
+                            firm.pending_tax += value * rate_val;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// # Fill Baby Tax
     ///
     /// For each BabyTax module, charges rate × live births × household
@@ -433,6 +511,25 @@ fn targeted_people(h: &crate::game::household::Household, target: crate::game::h
         if sexes.contains(HouseholdTarget::FEMALE) { total += female; }
     }
     total * h.count.max(0.0)
+}
+
+
+fn pop_wealth(pop: &crate::game::pop::Pop, market: &crate::game::market::Market) -> f64 {
+    let mut value = 0.0;
+    for (&good, row) in &pop.property {
+        if good == crate::game::good::TIME || row.quantity == 0.0 { continue; }
+        value += row.quantity * market.price(good);
+    }
+    value
+}
+
+fn firm_wealth(firm: &crate::game::firm::Firm, market: &crate::game::market::Market) -> f64 {
+    let mut value = 0.0;
+    for (&good, row) in &firm.property {
+        if good == crate::game::good::TIME || row.quantity == 0.0 { continue; }
+        value += row.quantity * market.price(good);
+    }
+    value
 }
 
 #[cfg(test)]
