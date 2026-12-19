@@ -790,6 +790,58 @@ impl Nation {
         self.military.armor += armor * men;
     }
 
+    /// # Buy Military Goods
+    ///
+    /// Buys weapons (blades, force 1.0), armor (rating 1.0), and
+    /// supplies up to one per soldier. Pays from treasury or prints debt.
+    pub fn buy_military_goods(
+        &mut self,
+        market: &Market,
+        offers: &mut Vec<SellOffer>,
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+    ) {
+        let Some(coin) = market.principal() else { return; };
+        let need = self.military.size;
+        if need <= 0.0 { return; }
+        // 17 blades (force 1), 116 armor (armor 1), 117 supplies
+        for (good, rating, is_force) in [(17usize, 1.0, true), (116, 1.0, false), (117, 0.0, false)] {
+            let have = self.holding(good);
+            let mut still = (need - have).max(0.0);
+            if still <= 0.0 { continue; }
+            let price = market.price(good).max(0.01);
+            for offer in offers.iter_mut() {
+                if offer.good != good || offer.amount <= 0.0 || still <= 0.0 { continue; }
+                let take = still.min(offer.amount);
+                let cost = take * price;
+                let short = (cost - self.holding(coin)).max(0.0);
+                if short > 0.0 { self.print_debt(coin, short); }
+                let paid = self.pay_out(coin, cost);
+                if paid <= 0.0 { continue; }
+                match offer.seller {
+                    crate::game::actor::Actor::Pop(id) => {
+                        if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
+                            pop.receive_payment(coin, paid);
+                        }
+                    }
+                    crate::game::actor::Actor::Firm(id) => {
+                        if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
+                            firm.receive_good(coin, paid);
+                        }
+                    }
+                    _ => {}
+                }
+                self.receive(good, take);
+                if rating > 0.0 {
+                    if is_force { self.military.force += rating * take; }
+                    else { self.military.armor += rating * take; }
+                }
+                offer.amount -= take;
+                still -= take;
+            }
+        }
+    }
+
     /// # Early Market Day
     ///
     /// Buy-first pass. For each PublicProvision module, takes up to
