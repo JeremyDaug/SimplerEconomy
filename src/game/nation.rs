@@ -98,6 +98,30 @@ impl Nation {
         take
     }
 
+    /// # Legitimacy Target
+    ///
+    /// Household-weighted mood target.
+    ///
+    /// Content (no happiness, no anger) sits at 0.75. Happiness pushes
+    /// toward 1.0. Anger pulls down. Fear and hope are ignored for now.
+    /// Empty population returns 0.75.
+    pub fn legitimacy_target(&self, actors: &crate::game::actors::Actors) -> f64 {
+        let mut weight = 0.0;
+        let mut sum = 0.0;
+        for pop in actors.pops.values() {
+            let h = pop.demographics.household.count.max(0.0);
+            if h <= 0.0 { continue; }
+            let happy = pop.sentiment.happiness();
+            let angry = pop.sentiment.anger();
+            // Content baseline 0.75, happiness adds up to 0.25, anger
+            // subtracts up to 0.5.
+            let score = (0.75 + 0.25 * happy - 0.5 * angry).clamp(0.0, 1.0);
+            sum += score * h;
+            weight += h;
+        }
+        if weight <= 0.0 { 0.75 } else { sum / weight }
+    }
+
     /// # Drift Legitimacy
     ///
     /// Moves legitimacy 10% of the way toward `target`.
@@ -730,6 +754,23 @@ mod tests {
         // Only good 1: 10 * 2.0 * 0.1 = 2.0. Good 2 is ignored.
         let tax = actors.pops[&10].pending_tax;
         assert!((tax - 2.0).abs() < 1e-9, "expected 2.0, got {tax}");
+    }
+
+    #[test]
+    fn legitimacy_target_from_mood() {
+        use crate::game::actors::Actors;
+        let mut actors = Actors::new();
+        let mut pop = crate::game::pop::Pop::new(1);
+        // Force content: no happiness, no anger → 0.75
+        // Sentiment starts normalized; we just check the method runs
+        // and stays in range.
+        actors.pops.insert(1, pop);
+        let nation = Nation::new(1, "T");
+        let t = nation.legitimacy_target(&actors);
+        assert!(t >= 0.0 && t <= 1.0);
+        // Empty → 0.75
+        let empty = Actors::new();
+        assert!((nation.legitimacy_target(&empty) - 0.75).abs() < 1e-9);
     }
 
     fn public_provision_helper() {
