@@ -48,6 +48,14 @@ pub struct Nation {
     /// Cleared after the authority update. Taxes and laws add their
     /// own cost through [`Self::authority_target`].
     pub enforcement_pressure: f64,
+    /// Temporary legitimacy push (festivals, victories). Added to the
+    /// mood target for one drift, then cleared.
+    pub legitimacy_push: f64,
+    /// Temporary authority push. Added to the enforcement target.
+    pub authority_push: f64,
+    /// Share of tax and ban that slips to a black market. 0 = none.
+    /// Hook only; no sales path yet.
+    pub black_market: f64,
 }
 
 impl Nation {
@@ -70,6 +78,9 @@ impl Nation {
             debt_crisis: false,
             interest_crisis: false,
             enforcement_pressure: 0.0,
+            legitimacy_push: 0.0,
+            authority_push: 0.0,
+            black_market: 0.0,
         }
     }
 
@@ -150,8 +161,10 @@ impl Nation {
     /// Moves authority 10% of the way toward `target`.
     pub fn drift_authority(&mut self, target: f64) {
         let target = target.clamp(0.0, 1.0);
+        let target = (target + self.authority_push).clamp(0.0, 1.0);
         self.authority += (target - self.authority) * 0.1;
         self.enforcement_pressure = 0.0;
+        self.authority_push = 0.0;
     }
 
     /// # Drift Legitimacy
@@ -163,6 +176,8 @@ impl Nation {
     /// Authority is left for modules and military meter to raise.
     pub fn drift_legitimacy(&mut self, target: f64) {
         let target = target.clamp(0.0, 1.0);
+        let target = (target + self.legitimacy_push).clamp(0.0, 1.0);
+        self.legitimacy_push = 0.0;
         self.legitimacy += 0.1 * (target - self.legitimacy);
         self.legitimacy = self.legitimacy.clamp(0.0, 1.0);
     }
