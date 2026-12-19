@@ -604,6 +604,7 @@ impl PlayState {
             // Rough GDP: sum of today's traded value across goods.
             let gdp: f64 = self.market.sold.values().map(|(_, v)| *v).sum();
             nation.check_crises(gdp, collected);
+            nation.apply_crises();
             let target = nation.legitimacy_target(&self.actors);
             nation.drift_legitimacy(target);
             let auth_target = nation.authority_target(households);
