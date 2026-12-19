@@ -230,19 +230,14 @@ pub enum Module {
         #[serde(default)]
         applies_to: AppliesTo,
     },
-    /// An income tax on sales matching a target.
+    /// An income tax on wages received.
     ///
-    /// Distinct from sales tax: this is meant for labor or earned income.
-    /// Uses the day's sold value. Empty target matches all sales.
+    /// Charges rate × `pop.records.owner_pay` (owner wage + dividend
+    /// paid that day). Distinct from sales tax, which hits goods.
+    /// Firms are not charged; this is earned income on pops.
     IncomeTax {
-        /// Which sales count as income.
-        #[serde(default)]
-        target: GoodTarget,
-        /// Share of matching sale value.
+        /// Share of wages received.
         rate: Price,
-        /// Who pays.
-        #[serde(default)]
-        applies_to: AppliesTo,
     },
     /// A tax per live birth (survived infant mortality) in a pop.
     ///
@@ -368,9 +363,9 @@ impl Module {
     }
 
     /// The income tax module, if this is one.
-    pub fn income_tax(&self) -> Option<(&GoodTarget, &Price, AppliesTo)> {
+    pub fn income_tax(&self) -> Option<&Price> {
         match self {
-            Self::IncomeTax { target, rate, applies_to } => Some((target, rate, *applies_to)),
+            Self::IncomeTax { rate } => Some(rate),
             _ => None,
         }
     }
