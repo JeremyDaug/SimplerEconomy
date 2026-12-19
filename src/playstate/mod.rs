@@ -591,7 +591,7 @@ impl PlayState {
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
             nation.fill_poll_tax(&mut self.actors, days_needs);
             nation.fill_baby_tax(&mut self.actors, days_needs);
-            nation.fill_wealth_tax(&mut self.actors, &self.market, days_needs);
+            nation.fill_wealth_tax(&mut self.actors, &self.market, &self.factuals, days_needs);
             nation.fill_income_tax(&mut self.actors, days_needs);
             nation.fill_vat(&mut self.actors, days_needs);
             // Bureaucracy and enforcement needs (tracked; spending later).
