@@ -733,6 +733,8 @@ impl Market {
                 nation.may_sell(offer.seller, offer.good, categories)
             });
             nation.early_market_day(self, factuals, &mut offers, pops, firms);
+            let households: f64 = pops.iter().map(|p| p.demographics.household.count).sum();
+            nation.buy_admin_goods(self, &mut offers, pops, firms, households);
         }
         // Only whole buy steps exist to the market: a fraction stays with its
         // holder.
