@@ -270,6 +270,10 @@ pub struct Pop {
     /// Religion whose attraction is tripled because its institution is
     /// joined to the government. Cleared after one draw.
     pub government_pull: Option<usize>,
+    /// True if this pop is in military service.
+    pub soldier: bool,
+    /// True if drafted (no pay, basics covered). False if hired.
+    pub drafted: bool,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -420,6 +424,8 @@ impl Pop {
             deal: crate::game::deal::DealBook::default(),
             charity_pull: None,
             government_pull: None,
+            soldier: false,
+            drafted: false,
         }
     }
 
