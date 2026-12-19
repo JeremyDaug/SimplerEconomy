@@ -1722,6 +1722,19 @@ impl Visualizer {
                     for module in &data.modules {
                         ui.label(format!("  {}", module_summary(module)));
                     }
+                    ui.separator();
+                    ui.label("Property");
+                    if let Some(inst) = self.state.actors.institutions.get(&id) {
+                        let holdings = inst.holdings();
+                        if holdings.is_empty() {
+                            ui.label("  (empty)");
+                        }
+                        for (good, qty) in holdings {
+                            if qty > 0.0 {
+                                ui.label(format!("  {} {:.2}", good_name(&self.state, good), qty));
+                            }
+                        }
+                    }
                 } else {
                     ui.label("No data.");
                 }
@@ -1746,6 +1759,15 @@ impl Visualizer {
                 }
                 for module in &nation.modules {
                     ui.label(format!("    {}", module_summary(module)));
+                }
+                ui.label("  Property:");
+                if nation.property.is_empty() {
+                    ui.label("    (empty)");
+                }
+                for (&good, &qty) in &nation.property {
+                    if qty > 0.0 {
+                        ui.label(format!("    {} {:.2}", good_name(&self.state, good), qty));
+                    }
                 }
                 ui.separator();
             }
