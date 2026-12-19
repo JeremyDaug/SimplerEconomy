@@ -259,6 +259,14 @@ pub enum Module {
         /// Share of wages received.
         rate: Price,
     },
+    /// A VAT on firms: rate × (output value − input cost).
+    ///
+    /// Uses the day's production value, not sales. Already scaled by
+    /// the runs the firm actually did. Only firms pay it.
+    Vat {
+        /// Share of value added.
+        rate: Price,
+    },
     /// A tax per live birth (survived infant mortality) in a pop.
     ///
     /// Charged on [`crate::game::household::Household::live_births`]
@@ -402,6 +410,14 @@ impl Module {
     pub fn income_tax(&self) -> Option<&Price> {
         match self {
             Self::IncomeTax { rate } => Some(rate),
+            _ => None,
+        }
+    }
+
+    /// The VAT module, if this is one.
+    pub fn vat(&self) -> Option<&Price> {
+        match self {
+            Self::Vat { rate } => Some(rate),
             _ => None,
         }
     }
