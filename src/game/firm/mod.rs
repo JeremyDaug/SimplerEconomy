@@ -1243,6 +1243,23 @@ impl Firm {
     /// review is noted in [`FirmStrategy::pushed`]. Does not write production
     /// line targets.
 
+    /// # Drift Personality
+    ///
+    /// Moves this firm's personality 10% of the way toward the
+    /// share-weighted average of its current owners.
+    pub fn drift_personality(&mut self, owners: &[(crate::game::personality::Personality, f64)]) {
+        let total: f64 = owners.iter().map(|(_, w)| *w).sum();
+        if total <= 0.0 { return; }
+        let mut avg = crate::game::personality::Personality::default();
+        for (p, w) in owners {
+            let share = w / total;
+            avg.aggression += p.aggression * share;
+            avg.novelty += p.novelty * share;
+        }
+        self.personality.aggression += (avg.aggression - self.personality.aggression) * 0.1;
+        self.personality.novelty += (avg.novelty - self.personality.novelty) * 0.1;
+    }
+
     pub fn review_strategy(
         &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64,
         process: &Process, market: Option<&Market>, factuals: &Factuals,
