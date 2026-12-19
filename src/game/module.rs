@@ -215,6 +215,20 @@ pub enum Module {
         #[serde(default)]
         bureaucracy_cost: f64,
     },
+    /// A poll tax charged per matching person in a pop.
+    ///
+    /// `target` selects age and/or sex bands via [`HouseholdTarget`].
+    /// Empty target matches everyone. Collected into the pop's tax bag.
+    PollTax {
+        /// Who is counted. Empty = all people.
+        #[serde(default = "default_poll_target")]
+        target: crate::game::household::HouseholdTarget,
+        /// Coin per matching person per day.
+        rate: Price,
+        /// Who pays. Firms are ignored; poll is pop-only.
+        #[serde(default)]
+        applies_to: AppliesTo,
+    },
     /// Buys a good from the market early in the day and resells it.
     ///
     /// Price-insensitive on the buy side (meets a quantity target).
@@ -246,6 +260,9 @@ fn ten() -> f64 {
 }
 fn research_rate() -> f64 {
     0.05
+}
+fn default_poll_target() -> crate::game::household::HouseholdTarget {
+    crate::game::household::HouseholdTarget::ANY
 }
 
 impl Module {
@@ -301,6 +318,14 @@ impl Module {
     pub fn ban(&self) -> Option<(&GoodTarget, f64)> {
         match self {
             Self::Ban { target, bureaucracy_cost } => Some((target, *bureaucracy_cost)),
+            _ => None,
+        }
+    }
+
+    /// The poll tax module, if this is one.
+    pub fn poll_tax(&self) -> Option<(crate::game::household::HouseholdTarget, &Price, AppliesTo)> {
+        match self {
+            Self::PollTax { target, rate, applies_to } => Some((*target, rate, *applies_to)),
             _ => None,
         }
     }
