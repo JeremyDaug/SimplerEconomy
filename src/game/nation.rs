@@ -56,6 +56,8 @@ pub struct Nation {
     /// Share of tax and ban that slips to a black market. 0 = none.
     /// Hook only; no sales path yet.
     pub black_market: f64,
+    /// Institutions joined to this nation.
+    pub institutions: Vec<usize>,
 }
 
 impl Nation {
@@ -81,6 +83,7 @@ impl Nation {
             legitimacy_push: 0.0,
             authority_push: 0.0,
             black_market: 0.0,
+            institutions: Vec::new(),
         }
     }
 
@@ -659,6 +662,27 @@ impl Nation {
                 still -= take;
             }
         }
+    }
+
+    /// # Join Institution
+    ///
+    /// Links `institution` to this nation and records the reverse
+    /// pointer. Idempotent.
+    pub fn join_institution(&mut self, institution: &mut crate::game::institution::Institution) {
+        institution.nation_id = Some(self.id);
+        if !self.institutions.contains(&institution.id) {
+            self.institutions.push(institution.id);
+        }
+    }
+
+    /// # Leave Institution
+    ///
+    /// Clears the link both ways.
+    pub fn leave_institution(&mut self, institution: &mut crate::game::institution::Institution) {
+        if institution.nation_id == Some(self.id) {
+            institution.nation_id = None;
+        }
+        self.institutions.retain(|&id| id != institution.id);
     }
 
     /// # Early Market Day
