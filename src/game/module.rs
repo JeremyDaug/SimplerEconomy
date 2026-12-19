@@ -241,6 +241,9 @@ pub enum Module {
     /// Floor is coin per household (pops) or a flat coin amount (firms).
     /// Prevents starving actors out.
     WealthTax {
+        /// Which holdings count. Empty matches all goods.
+        #[serde(default)]
+        target: GoodTarget,
         /// Share of wealth above the floor. 0.01 = 1%.
         rate: Price,
         /// Coin exempt per household (pops) or flat exempt (firms).
@@ -399,9 +402,9 @@ impl Module {
     }
 
     /// The wealth tax module, if this is one.
-    pub fn wealth_tax(&self) -> Option<(&Price, f64, AppliesTo)> {
+    pub fn wealth_tax(&self) -> Option<(&GoodTarget, &Price, f64, AppliesTo)> {
         match self {
-            Self::WealthTax { rate, floor, applies_to } => Some((rate, *floor, *applies_to)),
+            Self::WealthTax { target, rate, floor, applies_to } => Some((target, rate, *floor, *applies_to)),
             _ => None,
         }
     }
