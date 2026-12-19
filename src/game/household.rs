@@ -46,6 +46,9 @@ pub struct Household {
 
     /// The Current Partnership rate of the households (household Adults + children).
     pub partnership_rate: f64,
+    /// Live births this update (survived infant mortality), per household.
+    /// Written by [`Self::update`]. Used by the baby tax.
+    pub live_births: f64,
 }
 
 impl Household {
@@ -68,6 +71,7 @@ impl Household {
             elder_labor: 0.7,
             child_labor: 0.3,
             partnership_rate: DemographicRates::DEFAULT_PARTNERSHIP,
+            live_births: 0.0,
         }
     }
 
@@ -346,6 +350,7 @@ impl Household {
 
         // --- 1. Births ------------------------------------------------------
         let live_births = curr_adults_f * birth_per_woman * (1.0 - infant_mortality);
+        self.live_births = live_births;
         let births_m = live_births * pop.child_sex_ratio;
         let births_f = live_births - births_m;
 
