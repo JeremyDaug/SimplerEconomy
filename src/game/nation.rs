@@ -111,6 +111,28 @@ impl Nation {
         self.legitimacy = self.legitimacy.clamp(0.0, 1.0);
     }
 
+    /// # May Sell
+    ///
+    /// Whether `seller` is allowed to sell `good`.
+    ///
+    /// True if no charter or monopoly covers the good, or if the seller
+    /// holds the charter / is the monopoly holder. False otherwise.
+    pub fn may_sell(&self, seller: crate::game::actor::Actor, good: usize, categories: &[String]) -> bool {
+        for module in &self.modules {
+            if let Some((target, holders)) = module.charter() {
+                if target.matches(good, categories) && !holders.contains(&seller) {
+                    return false;
+                }
+            }
+            if let Some((target, holder)) = module.monopoly_charter() {
+                if target.matches(good, categories) && holder != seller {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// # Is Banned
     ///
     /// Whether any Ban module on this nation matches `good` with the given
