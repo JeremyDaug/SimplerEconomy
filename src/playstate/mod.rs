@@ -589,6 +589,7 @@ impl PlayState {
             let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
             // nation.ensure_owned_firms(&mut self.factuals, &mut self.actors.firms, &mut next_id);
             nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
+            nation.fill_poll_tax(&mut self.actors, days_needs);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             // Cover losses on any government-owned firms.
             // nation.cover_firm_losses(&mut self.actors.firms, coin);
