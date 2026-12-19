@@ -697,6 +697,41 @@ mod tests {
         assert!(n.modules[0].poll_tax().is_some());
     }
 
+    #[test]
+    fn wealth_tax_respects_good_target() {
+        use crate::game::module::{Module, Price, AppliesTo, GoodTarget};
+        use crate::game::actors::Actors;
+        use crate::game::market::Market;
+        use crate::game::factuals::Factuals;
+                use crate::game::pop_property::PopPRow;
+
+        let mut nation = Nation::new(1, "T");
+        nation.modules.push(Module::WealthTax {
+            target: GoodTarget { goods: vec![1], categories: vec![], require_categories: vec![] },
+            rate: Price::Static(0.1),
+            floor: 0.0,
+            applies_to: AppliesTo::Pops,
+        });
+
+        let mut pop = crate::game::pop::Pop::new(10);
+        pop.property.insert(1, PopPRow { quantity: 10.0, ..PopPRow::default() });
+        pop.property.insert(2, PopPRow { quantity: 20.0, ..PopPRow::default() });
+
+        let mut actors = Actors::new();
+        actors.pops.insert(10, pop);
+
+        let mut market = Market::new(1);
+        market.set_amv(1, 2.0);
+        market.set_amv(2, 5.0);
+
+        let factuals = Factuals::new();
+
+        nation.fill_wealth_tax(&mut actors, &market, &factuals, 1.0);
+        // Only good 1: 10 * 2.0 * 0.1 = 2.0. Good 2 is ignored.
+        let tax = actors.pops[&10].pending_tax;
+        assert!((tax - 2.0).abs() < 1e-9, "expected 2.0, got {tax}");
+    }
+
     fn public_provision_helper() {
         let m = Module::PublicProvision {
             good: 7,
