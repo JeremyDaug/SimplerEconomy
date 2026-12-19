@@ -615,6 +615,30 @@ impl PlayState {
             nation.drift_legitimacy(target);
             let auth_target = nation.authority_target(households);
             nation.drift_authority(auth_target);
+            // Agents and politicos.
+            let Some(coin) = self.market.principal() else { continue; };
+            let collected_share = collected * 0.02;
+            for pop in self.actors.pops.values_mut() {
+                match pop.role {
+                    crate::game::pop::PopRole::GovernmentAgent => {
+                        // Clerk wage. Restricted to clerical/bureaucracy in planning.
+                        let paid = nation.pay_out(coin, 1.0);
+                        if paid > 0.0 { pop.receive_payment(coin, paid); }
+                    }
+                    crate::game::pop::PopRole::Politico => {
+                        // Cut of tax revenue. Small legitimacy push.
+                        if collected_share > 0.0 {
+                            let paid = nation.pay_out(coin, collected_share);
+                            if paid > 0.0 { pop.receive_payment(coin, paid); }
+                        }
+                        nation.legitimacy_push += 0.01;
+                    }
+                    crate::game::pop::PopRole::Owner => {
+                        // Marked; ownership itself is on the market.
+                    }
+                    _ => {}
+                }
+            }
             self.actors.nations.insert(id, nation);
         }
     }
@@ -1079,11 +1103,16 @@ impl PlayState {
         self.count_makers();
         self.mark_labor_keepers();
         self.mark_owner_labor();
-        // Soldiers and conscripts only produce enforcement (112).
+        // Role production limits.
         for pop in self.actors.pops.values_mut() {
-            if matches!(pop.role, crate::game::pop::PopRole::Soldier | crate::game::pop::PopRole::Conscript) {
+            let allowed: Option<usize> = match pop.role {
+                crate::game::pop::PopRole::Soldier | crate::game::pop::PopRole::Conscript => Some(112),
+                crate::game::pop::PopRole::GovernmentAgent => Some(110), // clerical work
+                _ => None,
+            };
+            if let Some(only) = allowed {
                 for line in &mut pop.job.lines {
-                    if line.process != 112 {
+                    if line.process != only {
                         line.target = Some(0.0);
                     }
                 }
