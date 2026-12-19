@@ -508,7 +508,7 @@ name = "clerical_work"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = ["labor"]
+tags = []
 
 # Bureaucracy. Produced from clerical work (and later other goods).
 # The nation buys it to meet its bureaucracy need.
@@ -518,7 +518,7 @@ name = "bureaucracy"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = ["service"]
+tags = []
 
 # Enforcement. Direct good for now. The nation buys it to meet its
 # enforcement need. Can grow a secondary production step later.
@@ -528,7 +528,7 @@ name = "enforcement"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = ["labor", "service"]
+tags = []
 
 # Paper. Input to bureaucracy. Made from wood.
 [[goods]]
@@ -546,4 +546,4 @@ name = "craftsmanship"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = ["labor"]
+tags = []
