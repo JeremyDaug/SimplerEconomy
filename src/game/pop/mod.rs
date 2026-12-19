@@ -56,8 +56,10 @@ pub enum PopRole {
     Soldier,
     /// Drafted. No pay, basics covered.
     Conscript,
-    /// Works for the government (clerk, agent).
+    /// Works for the government (clerk, agent). Follows policy, paid a wage.
     GovernmentAgent,
+    /// Shapes policy and benefits from government action. Above an agent.
+    Politico,
     /// Owns a firm.
     Owner,
 }
