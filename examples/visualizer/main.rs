@@ -384,6 +384,8 @@ struct Visualizer {
     show_actors: bool,
     show_institutions: bool,
     show_government: bool,
+    /// Institution whose details window is open.
+    selected_institution: Option<usize>,
     /// Actor window rendered in its own OS window.
     actors_detached: bool,
     /// 0 = pops, 1 = firms.
@@ -531,6 +533,7 @@ impl Visualizer {
             show_actors: false,
             show_institutions: false,
             show_government: false,
+            selected_institution: None,
             actors_detached: false,
             actor_tab: 0,
             goods_tab: 0,
@@ -599,6 +602,7 @@ impl Visualizer {
         fresh.show_actors = self.show_actors;
         fresh.show_institutions = self.show_institutions;
         fresh.show_government = self.show_government;
+        fresh.selected_institution = self.selected_institution;
         fresh.actors_detached = self.actors_detached;
         fresh.goods_detached = self.goods_detached;
         fresh.actor_tab = self.actor_tab;
@@ -1678,14 +1682,53 @@ impl Visualizer {
     fn show_institutions_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_institutions;
         egui::Window::new("Institutions").open(&mut open).show(ctx, |ui| {
-            for inst in self.state.actors.institutions.values() {
-                ui.label(format!("Institution {} (nation: {:?})", inst.id, inst.nation_id));
-            }
-            if self.state.actors.institutions.is_empty() {
+            let mut ids: Vec<usize> = self.state.actors.institutions.keys().copied().collect();
+            ids.sort_unstable();
+            if ids.is_empty() {
                 ui.label("No institutions.");
+            }
+            for id in ids {
+                let name = self.state.factuals.institutions.get(&id)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_else(|| format!("Institution {}", id));
+                let nation = self.state.actors.institutions.get(&id)
+                    .and_then(|i| i.nation_id);
+                let label = format!("{} (id {}, nation: {:?})", name, id, nation);
+                if ui.selectable_label(self.selected_institution == Some(id), label).clicked() {
+                    self.selected_institution = Some(id);
+                }
             }
         });
         self.show_institutions = open;
+    }
+
+    fn show_institution_details(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.selected_institution else { return; };
+        let mut open = true;
+        let title = self.state.factuals.institutions.get(&id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| format!("Institution {}", id));
+        egui::Window::new(format!("{} details", title))
+            .open(&mut open)
+            .show(ctx, |ui| {
+                if let Some(data) = self.state.factuals.institutions.get(&id) {
+                    ui.label(format!("Religion: {}", data.religion));
+                    ui.label(format!("Tithe: {:.1}%", data.tithe_rate * 100.0));
+                    ui.separator();
+                    ui.label("Modules");
+                    if data.modules.is_empty() {
+                        ui.label("  (none)");
+                    }
+                    for module in &data.modules {
+                        ui.label(format!("  {}", module_summary(module)));
+                    }
+                } else {
+                    ui.label("No data.");
+                }
+            });
+        if !open {
+            self.selected_institution = None;
+        }
     }
 
     fn show_government_window(&mut self, ctx: &egui::Context) {
@@ -1697,6 +1740,13 @@ impl Visualizer {
                 ui.label(format!("  debt {:.1}  crises: debt={} interest={}", nation.debt, nation.debt_crisis, nation.interest_crisis));
                 ui.label(format!("  military size {:.0} (hired {:.0}, drafted {:.0})", nation.military.size, nation.military.hired, nation.military.drafted));
                 ui.label(format!("  institutions: {:?}", nation.institutions));
+                ui.label("  Modules:");
+                if nation.modules.is_empty() {
+                    ui.label("    (none)");
+                }
+                for module in &nation.modules {
+                    ui.label(format!("    {}", module_summary(module)));
+                }
                 ui.separator();
             }
             if self.state.actors.nations.is_empty() {
@@ -4495,4 +4545,26 @@ fn main() -> eframe::Result {
             Ok(Box::new(Visualizer::new()))
         }),
     )
+}
+
+fn module_summary(module: &simpler_economy::game::module::Module) -> String {
+    use simpler_economy::game::module::Module;
+    match module {
+        Module::Produce { good, .. } => format!("Produce good {}", good),
+        Module::Services { process, .. } => format!("Services process {}", process),
+        Module::Research { per_time } => format!("Research {:.2}/time", per_time),
+        Module::Festival { per_household, .. } => format!("Festival {:.1}/hh", per_household),
+        Module::SalesTax { rate, .. } => format!("Sales tax {:?}", rate),
+        Module::Charter { target, holders } => format!("Charter {} holders, target {:?}", holders.len(), target),
+        Module::MonopolyCharter { holder, .. } => format!("Monopoly {:?}", holder),
+        Module::Ban { .. } => "Ban".into(),
+        Module::WealthTax { rate, floor, .. } => format!("Wealth tax {:?} floor {:.1}", rate, floor),
+        Module::IncomeTax { rate } => format!("Income tax {:?}", rate),
+        Module::Vat { rate } => format!("VAT {:?}", rate),
+        Module::PollTax { rate, .. } => format!("Poll tax {:?}", rate),
+        Module::BabyTax { rate } => format!("Baby tax {:?}", rate),
+        Module::PublicProvision { good, target_units, pricing, .. } => {
+            format!("Public provision good {} target {:.0} {:?}", good, target_units, pricing)
+        }
+    }
 }
