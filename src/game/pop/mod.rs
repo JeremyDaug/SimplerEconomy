@@ -267,6 +267,9 @@ pub struct Pop {
     /// Set when this pop receives the church's poor gift. Cleared when the
     /// pop reconsiders, so the pull lasts one draw.
     pub charity_pull: Option<usize>,
+    /// Religion whose attraction is tripled because its institution is
+    /// joined to the government. Cleared after one draw.
+    pub government_pull: Option<usize>,
 }
 
 /// One pop's recent offers and sales of one good.
@@ -416,6 +419,7 @@ impl Pop {
             goal_span: 0,
             deal: crate::game::deal::DealBook::default(),
             charity_pull: None,
+            government_pull: None,
         }
     }
 
