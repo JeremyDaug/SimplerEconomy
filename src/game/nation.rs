@@ -224,40 +224,21 @@ impl Nation {
 
     /// # Fill Income Tax
     ///
-    /// Charges rate × matching sale value from the day's sold map.
-    /// Empty target matches all sales. Meant for labor or earned income.
+    /// Charges rate × wages received (`pop.records.owner_pay`) on each pop.
+    /// Owner wage and dividend paid that day. Firms are not charged.
     pub fn fill_income_tax(
         &self,
-        sold: &std::collections::HashMap<(crate::game::actor::Actor, usize), (f64, f64)>,
         actors: &mut crate::game::actors::Actors,
-        factuals: &crate::game::factuals::Factuals,
         days_needs: f64,
     ) {
         for module in &self.modules {
-            let Some((target, rate, applies_to)) = module.income_tax() else { continue; };
+            let Some(rate) = module.income_tax() else { continue; };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 { continue; }
-            for (&(seller, good), &(_, value)) in sold {
-                let categories = factuals.goods.get(&good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
-                if !target.matches(good, categories) { continue; }
-                let matches = match applies_to {
-                    crate::game::module::AppliesTo::Both => true,
-                    crate::game::module::AppliesTo::Pops => matches!(seller, crate::game::actor::Actor::Pop(_)),
-                    crate::game::module::AppliesTo::Firms => matches!(seller, crate::game::actor::Actor::Firm(_)),
-                };
-                if !matches || value <= 0.0 { continue; }
-                match seller {
-                    crate::game::actor::Actor::Pop(id) => {
-                        if let Some(pop) = actors.pops.get_mut(&id) {
-                            pop.pending_tax += value * rate_val;
-                        }
-                    }
-                    crate::game::actor::Actor::Firm(id) => {
-                        if let Some(firm) = actors.firms.get_mut(&id) {
-                            firm.pending_tax += value * rate_val;
-                        }
-                    }
-                    _ => {}
+            for pop in actors.pops.values_mut() {
+                let wages = pop.records.owner_pay;
+                if wages > 0.0 {
+                    pop.pending_tax += wages * rate_val;
                 }
             }
         }
