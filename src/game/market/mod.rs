@@ -684,7 +684,7 @@ impl Market {
         firms: &mut [Firm],
         rng: &mut dyn RngCore,
         banned: &std::collections::HashSet<usize>,
-        nation: Option<&mut crate::game::nation::Nation>,
+        mut nation: Option<&mut crate::game::nation::Nation>,
     ) {
         // Yesterday's sales have already been planned. Review and clear them before the new day.
         for pop in pops.iter_mut() {
@@ -722,7 +722,7 @@ impl Market {
                 && !factuals.is_untradeable(offer.good)
                 && !banned.contains(&offer.good)
         });
-        if let Some(nation) = nation {
+        if let Some(nation) = nation.as_mut() {
             nation.early_market_day(self, factuals, &mut offers, pops, firms);
         }
         // Only whole buy steps exist to the market: a fraction stays with its
@@ -732,7 +732,7 @@ impl Market {
         // Each seller's ask for the day, from its own differential.
         self.post_asks(factuals, pops, firms, &offers);
         // Nation resale asks from PublicProvision pricing.
-        if let Some(nation) = nation.as_ref() {
+        if let Some(nation) = nation.as_mut() {
             let tick = factuals.config.market.price_tick;
             for offer in &offers {
                 if !matches!(offer.seller, crate::game::actor::Actor::Nation(_)) {
@@ -742,7 +742,7 @@ impl Market {
                     m.public_provision().filter(|(g, _, _, _, _)| *g == offer.good).map(|(_, _, p, _, _)| p)
                 });
                 let Some(pricing) = pricing else { continue; };
-                let market_price = self.price(offer.good).unwrap_or(1.0);
+                let market_price = self.price(offer.good);
                 let ask = match pricing {
                     crate::game::module::PublicPricing::Free => 0.0,
                     crate::game::module::PublicPricing::Fixed(p) => p.resolve(1.0).unwrap_or(market_price),
