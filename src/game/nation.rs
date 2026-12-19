@@ -18,6 +18,66 @@ use crate::game::pop::SellOffer;
 /// Legitimacy is soft compliance (people pay and obey willingly).
 /// Authority is hard compliance (they obey even when unhappy).
 /// Both are meters in `0..=1` the government uses; they are not player resources.
+/// Military meter and equipment.
+///
+/// Size is an absolute measuring stick, not a percent. Manpower defaults
+/// to adult males. Weapons add force, armor adds armor, both are per-man
+/// multipliers. Training and morale are noted for later.
+#[derive(Debug, Clone)]
+pub struct Military {
+    /// Standing size (hired + drafted). Absolute count.
+    pub size: f64,
+    /// Hired soldiers (paid).
+    pub hired: f64,
+    /// Drafted soldiers (no pay, basics covered).
+    pub drafted: f64,
+    /// Total force from weapons (sum of weapon force × men equipped).
+    pub force: f64,
+    /// Total armor from armor (sum of armor rating × men equipped).
+    pub armor: f64,
+    /// Offensive efficiency modifier on size. 1.0 = neutral.
+    pub offense: f64,
+    /// Defensive efficiency modifier on size. 1.0 = neutral.
+    pub defense: f64,
+    /// Training multiplier. Noted; not applied yet.
+    pub training: f64,
+    /// Morale buffer. Noted; not applied yet. Can overfill.
+    pub morale: f64,
+    /// True when a draft is active.
+    pub drafting: bool,
+}
+
+impl Default for Military {
+    fn default() -> Self {
+        Self {
+            size: 0.0,
+            hired: 0.0,
+            drafted: 0.0,
+            force: 0.0,
+            armor: 0.0,
+            offense: 1.0,
+            defense: 1.0,
+            training: 1.0,
+            morale: 1.0,
+            drafting: false,
+        }
+    }
+}
+
+impl Military {
+    /// Offensive power: size × force-per-man × offense.
+    pub fn offensive_power(&self) -> f64 {
+        let per = if self.size > 0.0 { self.force / self.size } else { 0.0 };
+        self.size * per.max(1.0) * self.offense
+    }
+
+    /// Defensive power: size × armor-per-man × defense.
+    pub fn defensive_power(&self) -> f64 {
+        let per = if self.size > 0.0 { self.armor / self.size } else { 0.0 };
+        self.size * per.max(1.0) * self.defense
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Nation {
     pub id: usize,
@@ -58,6 +118,8 @@ pub struct Nation {
     pub black_market: f64,
     /// Institutions joined to this nation.
     pub institutions: Vec<usize>,
+    /// Military meter, manpower, and equipment.
+    pub military: Military,
 }
 
 impl Nation {
@@ -84,6 +146,7 @@ impl Nation {
             authority_push: 0.0,
             black_market: 0.0,
             institutions: Vec::new(),
+            military: Military::default(),
         }
     }
 
@@ -683,6 +746,48 @@ impl Nation {
             institution.nation_id = None;
         }
         self.institutions.retain(|&id| id != institution.id);
+    }
+
+    /// # Manpower
+    ///
+    /// Adult males available. Default law: only adult males count.
+    /// `adult * (1 - adult_mf) * household.count`, summed across pops.
+    pub fn manpower(&self, actors: &crate::game::actors::Actors) -> f64 {
+        actors.pops.values().map(|pop| {
+            let h = &pop.demographics.household;
+            h.adult * (1.0 - h.adult_mf) * h.count.max(0.0)
+        }).sum()
+    }
+
+    /// # Hire Soldiers
+    ///
+    /// Adds up to `count` hired soldiers, capped by remaining manpower.
+    pub fn hire_soldiers(&mut self, actors: &crate::game::actors::Actors, count: f64) {
+        let available = (self.manpower(actors) - self.military.size).max(0.0);
+        let add = count.min(available).max(0.0);
+        self.military.hired += add;
+        self.military.size += add;
+    }
+
+    /// # Draft
+    ///
+    /// Forces up to `count` adult males into service. No pay.
+    /// Sets the drafting flag.
+    pub fn draft(&mut self, actors: &crate::game::actors::Actors, count: f64) {
+        let available = (self.manpower(actors) - self.military.size).max(0.0);
+        let add = count.min(available).max(0.0);
+        self.military.drafted += add;
+        self.military.size += add;
+        self.military.drafting = true;
+    }
+
+    /// # Equip
+    ///
+    /// Adds force or armor from a weapon/armor purchase.
+    /// `rating` is the per-man multiplier. `men` is how many get it.
+    pub fn equip(&mut self, force: f64, armor: f64, men: f64) {
+        self.military.force += force * men;
+        self.military.armor += armor * men;
     }
 
     /// # Early Market Day
