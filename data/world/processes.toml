@@ -869,15 +869,29 @@ outputs = [
     { good = 110, amount = 1.0 },
 ]
 
-# Bureaucracy. Secondary step: clerical work plus time.
-# Other goods can be added later.
+# Paper. Wood plus time. Input to bureaucracy.
+[[processes]]
+id = 113
+name = "make paper"
+categories = ["woodworking"]
+inputs = [
+    { good = 0, amount = 2.0 },
+    { good = 7, amount = 0.5 },
+]
+outputs = [
+    { good = 113, amount = 1.0 },
+]
+
+# Bureaucracy. Clerical work plus paper. Tools as optional capital.
+# No extra time; the clerical work is the labor.
 [[processes]]
 id = 111
 name = "make bureaucracy"
 categories = ["admin"]
 inputs = [
-    { good = 0, amount = 0.5 },
     { good = 110, amount = 1.0 },
+    { good = 113, amount = 0.5 },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
 ]
 outputs = [
     { good = 111, amount = 1.0 },
