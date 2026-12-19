@@ -593,6 +593,10 @@ impl PlayState {
             nation.fill_baby_tax(&mut self.actors, days_needs);
             nation.fill_wealth_tax(&mut self.actors, &self.market, days_needs);
             nation.fill_income_tax(&mut self.actors, days_needs);
+            nation.fill_vat(&mut self.actors, days_needs);
+            // Bureaucracy and enforcement needs (tracked; spending later).
+            let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
+            let (_bureaucracy, _enforcement) = nation.bureaucracy_needs(households);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             // Cover losses on any government-owned firms.
             nation.cover_firm_losses(&mut self.actors.firms, coin);
