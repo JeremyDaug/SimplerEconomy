@@ -500,3 +500,32 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["untradeable"]
+
+# Clerical work. Labor that feeds bureaucracy. Gone by night if unused.
+[[goods]]
+id = 110
+name = "clerical_work"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["labor"]
+
+# Bureaucracy. Produced from clerical work (and later other goods).
+# The nation buys it to meet its bureaucracy need.
+[[goods]]
+id = 111
+name = "bureaucracy"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["service"]
+
+# Enforcement. Direct good for now. The nation buys it to meet its
+# enforcement need. Can grow a secondary production step later.
+[[goods]]
+id = 112
+name = "enforcement"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["labor", "service"]
