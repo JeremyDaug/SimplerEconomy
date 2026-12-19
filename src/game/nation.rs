@@ -266,6 +266,54 @@ impl Nation {
         }
     }
 
+    /// # Fill VAT
+    ///
+    /// Charges rate × max(0, output_value − input_cost) on each firm.
+    /// Production value, already scaled by the runs done. Not sales.
+    pub fn fill_vat(
+        &self,
+        actors: &mut crate::game::actors::Actors,
+        days_needs: f64,
+    ) {
+        for module in &self.modules {
+            let Some(rate) = module.vat() else { continue; };
+            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
+            if rate_val <= 0.0 { continue; }
+            for firm in actors.firms.values_mut() {
+                let added = (firm.budget.output_value - firm.budget.input_cost).max(0.0);
+                if added > 0.0 {
+                    firm.pending_tax += added * rate_val;
+                }
+            }
+        }
+    }
+
+    /// # Bureaucracy And Enforcement
+    ///
+    /// Returns (bureaucracy, enforcement) the nation needs today.
+    ///
+    /// Base is 1 of each per 100 households. Tax complexity multiplies
+    /// bureaucracy (VAT and wealth cost more than poll or baby).
+    /// Enforcement starts at the base and rises as legitimacy falls.
+    pub fn bureaucracy_needs(&self, households: f64) -> (f64, f64) {
+        let base = (households / 100.0).max(0.0);
+        let complexity: f64 = self.modules.iter().map(|m| match m {
+            crate::game::module::Module::SalesTax { .. } => 1.0,
+            crate::game::module::Module::PollTax { .. } => 0.5,
+            crate::game::module::Module::BabyTax { .. } => 0.5,
+            crate::game::module::Module::WealthTax { .. } => 1.5,
+            crate::game::module::Module::IncomeTax { .. } => 1.2,
+            crate::game::module::Module::Vat { .. } => 2.0,
+            _ => 0.0,
+        }).sum();
+        let bureaucracy = base * (1.0 + complexity);
+        // Enforcement rises as legitimacy falls. At 1.0 legitimacy it's
+        // just the base; at 0.0 it's 3× base.
+        let enforce_scale = 1.0 + 2.0 * (1.0 - self.legitimacy.clamp(0.0, 1.0));
+        let enforcement = base * enforce_scale;
+        (bureaucracy, enforcement)
+    }
+
     /// # Fill Baby Tax
     ///
     /// For each BabyTax module, charges rate × live births × household
