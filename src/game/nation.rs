@@ -1624,8 +1624,10 @@ impl Nation {
     }
 
     /// Completes a total sovereign default:
-    /// 1. Closes all spending expenses (`PublicProvision` modules, military
-    ///    target size, enforcement pressure).
+    /// 1. Closes all non-revenue / expense laws (`PublicProvision`, `Ban`,
+    ///    `Charter`, `MonopolyCharter`), clears active decrees, and zeros
+    ///    military target size and enforcement pressure while keeping revenue
+    ///    taxes intact so the post-default state can rebuild revenue.
     /// 2. Cancels all outstanding debts immediately and resets crisis flags.
     /// 3. Records the default in [`Self::law_history`].
     /// 4. Triggers radical government upheaval via [`Self::on_regime_collapse`].
@@ -1633,11 +1635,12 @@ impl Nation {
         self.ensure_module_stats();
         let mut closed_spending = 0usize;
         for idx in (0..self.modules.len()).rev() {
-            if matches!(self.modules[idx], Module::PublicProvision { .. }) {
+            if !Self::is_revenue_tax(&self.modules[idx]) {
                 self.remove_module(idx);
                 closed_spending += 1;
             }
         }
+        self.active_decrees.clear();
         self.military.target_size = 0.0;
         self.enforcement_pressure = 0.0;
 
@@ -2374,33 +2377,70 @@ impl Nation {
                 owned.is_none().then_some((idx, g, t, d))
             })
             .collect();
+        let in_crisis = self.in_budgetary_crisis();
+        // Enforce subsidy_budget whenever the nation has an active revenue baseline
+        // or is in a budgetary crisis; on Day 1 before any revenue history exists,
+        // fall back to unbounded (up to target * eff and buying_power).
+        let budget_capped = self.revenue_ema > 0.0 || in_crisis;
+        let mut rem_budget = if budget_capped {
+            subsidy_budget.max(0.0)
+        } else {
+            f64::INFINITY
+        };
         let mut minted = 0.0;
         for (mod_idx, good, target, allow_debt) in provisions {
             if target <= 0.0 { continue; }
-            let still = (target - self.holding(good)).max(0.0);
-            if still > 0.0 {
+            let eff = self
+                .module_stats
+                .get(mod_idx)
+                .map_or(1.0, |s| s.effectiveness)
+                .clamp(0.0, 1.0);
+            let effective_target = target * eff;
+            let still = (effective_target - self.holding(good)).max(0.0);
+            if still > 0.0 && rem_budget > 1e-6 {
                 let before_bought = self.last_day.goods_bought;
-                let ceiling = (subsidy_budget / still.max(1.0))
-                    .max(market.price(good) * 1.25)
-                    .min(subsidy_budget.max(5.0));
-                let (m, _) = self.nation_buy(
-                    market,
-                    factuals,
-                    offers,
-                    good,
-                    still,
-                    allow_debt,
-                    Some(ceiling),
-                    pops,
-                    firms,
-                    sales,
-                    book.as_deref_mut(),
-                );
-                let spent = (self.last_day.goods_bought - before_bought).max(0.0);
-                if let Some(stats) = self.module_stats.get_mut(mod_idx) {
-                    stats.today_cost += spent;
+                let est_px = market.price(good).max(0.01);
+                let ceiling = if rem_budget.is_finite() {
+                    (rem_budget / still.max(1.0))
+                        .max(est_px * 1.25)
+                        .min(rem_budget)
+                } else {
+                    (est_px * 1.25).max(5.0)
+                };
+                let unit_px = if factuals.config.deal.enabled {
+                    self.nation_bid(market, good).min(ceiling).max(est_px)
+                } else {
+                    est_px
+                };
+                let affordable_units = if rem_budget.is_finite() {
+                    (rem_budget / unit_px).min(still)
+                } else {
+                    still
+                };
+                let eff_allow_debt = allow_debt && !in_crisis;
+                if affordable_units > 1e-9 {
+                    let (m, _) = self.nation_buy(
+                        market,
+                        factuals,
+                        offers,
+                        good,
+                        affordable_units,
+                        eff_allow_debt,
+                        Some(ceiling),
+                        pops,
+                        firms,
+                        sales,
+                        book.as_deref_mut(),
+                    );
+                    let spent = (self.last_day.goods_bought - before_bought).max(0.0);
+                    if rem_budget.is_finite() {
+                        rem_budget = (rem_budget - spent).max(0.0);
+                    }
+                    if let Some(stats) = self.module_stats.get_mut(mod_idx) {
+                        stats.today_cost += spent;
+                    }
+                    minted += m;
                 }
-                minted += m;
             }
             let held = self.holding(good);
             if held > 0.0 {
@@ -2499,7 +2539,7 @@ impl Nation {
     /// Ticks active temporary decrees once per day:
     /// - Collects daily coin-conserving [`DecreeKind::SpecialTax`] surcharges from pops.
     /// - Executes one-shot coin-conserving [`DecreeKind::GoodwillDisbursement`] payouts
-    ///   (12% of surplus above a `30 * daily_expense` safety buffer) and pop mood bumps.
+    ///   (12% of surplus above `buffer_target`) and pop mood bumps.
     /// - Decrements `days_remaining` and drops expired decrees.
     ///
     /// Returns `(special_tax_collected, goodwill_disbursed)`.
@@ -2544,9 +2584,9 @@ impl Nation {
                     }
                 }
                 DecreeKind::GoodwillDisbursement => {
-                    let daily_exp = self.last_day.expenses().max(self.revenue_ema).max(1.0);
-                    let safety_buffer = 30.0 * daily_exp;
-                    let surplus = (self.holding(coin) - safety_buffer).max(0.0);
+                    let buffer_target =
+                        (self.revenue_ema * self.personality.gov_buffer_days()).max(10.0);
+                    let surplus = (self.holding(coin) - buffer_target).max(0.0);
                     let budget = (surplus * 0.12).min(self.holding(coin));
                     let total_hh: f64 = pop_ids
                         .iter()
@@ -2900,7 +2940,6 @@ impl Nation {
         let fiscal_stress = in_crisis || self.debt_brake < 0.90 || treasury < buffer_target * 0.5;
         let treasury_flush = !in_crisis && self.debt <= 1e-6 && treasury > buffer_target * 2.0;
         let revenue_tax_count = self.modules.iter().filter(|m| Self::is_revenue_tax(m)).count();
-        let min_days_active: u64 = if in_crisis { 0 } else { 20 };
         let cen = self.personality.centralization.clamp(-1.0, 1.0);
         let intv = self.personality.intervention.clamp(-1.0, 1.0);
         let agg = self.personality.aggression.clamp(-1.0, 1.0);
@@ -2911,8 +2950,10 @@ impl Nation {
             if !nation.is_law_locked_out(&key, day) {
                 return true;
             }
-            // Exception: net-loss laws may still be repealed during a budgetary crisis.
-            nation.in_budgetary_crisis() && nation.module_stats[idx].net_ema() < 0.0
+            // Exception: expense / non-revenue laws may still be repealed during a
+            // budgetary crisis to resolve the deficit, but never bypass the lockout
+            // to repeal a revenue tax.
+            nation.in_budgetary_crisis() && !Self::is_revenue_tax(&nation.modules[idx])
         };
 
         // 0. Full Default emergency: repeal spending PublicProvision laws immediately
@@ -2921,12 +2962,7 @@ impl Nation {
             if let Some(idx) = self
                 .modules
                 .iter()
-                .enumerate()
-                .position(|(idx, m)| {
-                    matches!(m, Module::PublicProvision { .. })
-                        && (!self.is_law_locked_out(&m.lockout_key(), day)
-                            || self.module_stats[idx].net_ema() <= 0.0)
-                })
+                .position(|m| matches!(m, Module::PublicProvision { .. }))
             {
                 let removed = self.remove_module(idx).expect("checked idx");
                 let summary = describe_module(&removed, factuals);
@@ -2937,6 +2973,53 @@ impl Nation {
                     summary,
                     "full default emergency spending repeal (authority trigger waived)".to_string(),
                     -0.02,
+                    households,
+                );
+                return true;
+            }
+        }
+
+        // 0b. Budgetary crisis expense repeal: lift lockout on expense / non-revenue
+        //     laws (PublicProvision first, then other non-revenue modules with
+        //     net_ema <= 0.0) so the state immediately cuts bleeding expenses.
+        if in_crisis
+            && self.modules.len() > 1
+            && (in_default || self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.05)
+        {
+            let expense_idx = self
+                .modules
+                .iter()
+                .enumerate()
+                .filter(|&(idx, m)| {
+                    !Self::is_revenue_tax(m)
+                        && (matches!(m, Module::PublicProvision { .. })
+                            || self.module_stats[idx].net_ema() <= 0.0)
+                })
+                .min_by(|&(ia, ma), &(ib, mb)| {
+                    let prov_a = matches!(ma, Module::PublicProvision { .. });
+                    let prov_b = matches!(mb, Module::PublicProvision { .. });
+                    prov_b
+                        .cmp(&prov_a)
+                        .then_with(|| {
+                            self.module_stats[ia]
+                                .net_ema()
+                                .partial_cmp(&self.module_stats[ib].net_ema())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .then_with(|| ia.cmp(&ib))
+                })
+                .map(|(idx, _)| idx);
+
+            if let Some(idx) = expense_idx {
+                let removed = self.remove_module(idx).expect("checked idx");
+                let summary = describe_module(&removed, factuals);
+                self.set_law_lockout(removed.lockout_key(), day);
+                self.apply_law_change(
+                    day,
+                    LawAction::Repealed,
+                    summary,
+                    "budgetary crisis expense repeal (lockout lifted)".to_string(),
+                    -0.01,
                     households,
                 );
                 return true;
@@ -2959,7 +3042,12 @@ impl Nation {
                         return false;
                     }
                     let st = &self.module_stats[idx];
-                    st.days_active >= min_days_active && (st.net_ema() < 0.0 || st.effectiveness < 0.25)
+                    // Always keep a 20-day floor for revenue taxes and require that
+                    // the tax actually ran (effectiveness > 0.10) before calling it a
+                    // negative-net-return dud, preventing crisis flip-flop loops.
+                    st.days_active >= 20
+                        && ((st.effectiveness > 0.10 && st.net_ema() < 0.0)
+                            || (!in_crisis && st.effectiveness < 0.25))
                 })
                 .min_by(|&(ia, _), &(ib, _)| {
                     let sa = &self.module_stats[ia];
@@ -3174,7 +3262,10 @@ impl Nation {
                     factuals,
                 )
                 .into_iter()
-                .filter(|c| !self.is_law_locked_out(&c.0.lockout_key(), day))
+                .filter(|c| {
+                    (in_crisis && Self::is_revenue_tax(&c.0))
+                        || !self.is_law_locked_out(&c.0.lockout_key(), day)
+                })
                 .collect();
             if let Some(best_score) = candidates
                 .iter()
@@ -3242,14 +3333,17 @@ impl Nation {
         // 5. Decrees (instant / temporary laws) as a tactical tool or holding-pattern
         //    buffer when no structural law change was needed or available.
         if !in_default && self.authority >= Self::DECREE_AUTHORITY_COST + 0.12 {
-            let (b_need, e_need) = self.bureaucracy_needs(households);
-            let admin_strained = self.module_stats.iter().any(|st| st.effectiveness < 0.70)
-                || (b_need > 0.0 && self.holding(111) < b_need * 0.80);
-            let mil_strained = (self.military.size > 0.0 && self.military.enforcement_share > 0.45)
-                || (e_need > 0.0 && self.holding(112) < e_need * 0.80);
-            let daily_exp = self.last_day.expenses().max(self.revenue_ema).max(1.0);
+            let (_, e_need) = self.bureaucracy_needs(households);
+            // Base admin_strained on actual module effectiveness rather than decayed
+            // end-of-day holding(111) (bureaucracy decays 100%/day).
+            let admin_strained = self.module_stats.iter().any(|st| st.effectiveness < 0.70);
+            let mil_strained = self.military.size > 0.0
+                && (self.military.enforcement_share > 0.45
+                    || (e_need > 0.0 && self.holding(112) < e_need * 0.80));
             let has_disbursement_surplus =
-                !fiscal_stress && self.debt <= 1e-6 && treasury > 30.0 * daily_exp;
+                !fiscal_stress && self.debt <= 1e-6 && treasury > buffer_target * 1.5;
+            let very_flush =
+                has_disbursement_surplus && treasury > buffer_target * 2.5;
 
             let mut decree_pick: Option<(DecreeKind, String)> = None;
             if fiscal_stress
@@ -3259,6 +3353,14 @@ impl Nation {
                 decree_pick = Some((
                     DecreeKind::SpecialTax { rate: 0.03 },
                     format!("temporary fiscal bridge (treasury {:.1})", treasury),
+                ));
+            } else if very_flush
+                && !self.has_active_decree("GoodwillDisbursement")
+                && !self.is_decree_locked_out("GoodwillDisbursement", day)
+            {
+                decree_pick = Some((
+                    DecreeKind::GoodwillDisbursement,
+                    format!("surplus goodwill payout (treasury {:.1})", treasury),
                 ));
             } else if admin_strained
                 && !self.has_active_decree("BureaucracyReform")
@@ -4873,7 +4975,9 @@ mod tests {
         assert!(!nation.review_laws(20, 0.6, 200.0, &market, &factuals));
         assert_eq!(nation.next_law_review_day, 30, "distant peacetime schedule pulled to day + crisis cooldown");
 
-        // Brand-new dud tax (days_active = 0) can be repealed immediately during crisis.
+        // During budgetary crisis, an expense law (PublicProvision) is repealed
+        // immediately without waiting 20 days, whereas a brand-new revenue tax keeps
+        // its 20-day floor so it does not flip-flop.
         nation.authority = 0.60;
         nation.legitimacy = 0.60;
         nation.push_module(Module::SalesTax {
@@ -4883,16 +4987,21 @@ mod tests {
             applies_to: AppliesTo::Both,
             bureaucracy_cost: 0.0,
         });
-        nation.push_module(Module::Vat { rate: Price::Static(0.06) });
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 50.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
         nation.module_stats[0].days_active = 30;
         nation.module_stats[0].revenue_ema = 40.0;
         nation.module_stats[0].cost_ema = 1.0;
-        nation.module_stats[1].days_active = 0; // below peacetime 20-day minimum
-        nation.module_stats[1].revenue_ema = 0.1;
-        nation.module_stats[1].cost_ema = 5.0; // negative net_ema
+        nation.module_stats[1].days_active = 0; // brand-new expense law
+        nation.module_stats[1].cost_ema = 5.0;
 
         assert!(nation.review_laws(30, 0.6, 200.0, &market, &factuals));
-        assert_eq!(nation.modules.len(), 1, "brand-new dud tax repealed without 20-day wait");
+        assert_eq!(nation.modules.len(), 1, "expense law repealed immediately during crisis");
         assert_eq!(nation.law_history.last().unwrap().action, LawAction::Repealed);
         assert_eq!(nation.next_law_review_day, 40, "next review scheduled with halved crisis cooldown");
     }
@@ -5404,17 +5513,30 @@ mod tests {
             "peacetime lockout must block repealing IncomeTax before day 90"
         );
 
-        // Budgetary crisis exception: net-loss IncomeTax CAN be repealed immediately on day 60.
+        // Budgetary crisis must NOT bypass lockout to repeal a revenue tax (prevents
+        // crisis flip-flop loops), but DOES lift lockout to repeal an expense law.
         nation.debt_crisis = true;
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 20.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
+        nation.law_lockouts.insert("PublicProvision:3".to_string(), 90);
         nation.next_law_review_day = 60;
         assert!(nation.review_laws(60, 0.80, 200.0, &market, &factuals));
         assert!(
-            !nation.modules.iter().any(|m| matches!(m, Module::IncomeTax { .. })),
-            "budgetary crisis must allow repealing a net-loss law even while locked out"
+            nation.modules.iter().any(|m| matches!(m, Module::IncomeTax { .. })),
+            "budgetary crisis must NOT bypass lockout to repeal a revenue tax"
         );
-        // Repealing IncomeTax re-locks it for 3 crisis cycles (3 * 10 = 30 days => until day 90).
-        assert!(nation.is_law_locked_out("IncomeTax", 70));
-        assert!(!nation.is_law_locked_out("IncomeTax", 90));
+        assert!(
+            !nation.modules.iter().any(|m| matches!(m, Module::PublicProvision { .. })),
+            "budgetary crisis must lift lockout to repeal an expense law"
+        );
+        // Repealing PublicProvision re-locks it for 3 crisis cycles (3 * 10 = 30 days => until day 90).
+        assert!(nation.is_law_locked_out("PublicProvision:3", 70));
+        assert!(!nation.is_law_locked_out("PublicProvision:3", 90));
     }
 
     #[test]
@@ -5476,5 +5598,300 @@ mod tests {
         assert!((eff_after - eff_before * 1.15).abs() < 1e-9, "MilitaryReform boosts effective_military_size by 15%");
         assert!((e_after - e_before * 0.85).abs() < 1e-9, "MilitaryReform reduces enforcement need by 15%");
         assert_eq!(nation.law_history.iter().filter(|h| h.action == LawAction::Decreed).count(), 4);
+    }
+
+    #[test]
+    fn public_provision_gates_buy_by_effectiveness_budget_and_crisis_debt() {
+        let coin = 0usize;
+        let bread = 1usize;
+        let mut market = Market::new(2);
+        market.currencies.push(coin);
+        market.time_price = 2.0;
+        let factuals = Factuals::new();
+
+        let make_seller_firm = || {
+            let mut firm = crate::game::firm::Firm::new(0, "Bakery".into());
+            firm.receive_good(bread, 500.0);
+            firm
+        };
+
+        // 1. At effectiveness == 0.0, PublicProvision buys 0 units.
+        let mut nation = Nation::new(1, "StarvedProvision");
+        nation.receive(coin, 500.0);
+        nation.revenue_ema = 50.0;
+        nation.debt_brake = 1.0;
+        nation.push_module(Module::PublicProvision {
+            good: bread,
+            pricing: PublicPricing::Competitive,
+            target_units: 100.0,
+            owned_firm: None,
+            allow_debt: true,
+        });
+        nation.module_stats[0].effectiveness = 0.0;
+
+        let mut offers = vec![SellOffer {
+            seller: Actor::Firm(0),
+            good: bread,
+            amount: 500.0,
+        }];
+        let mut pops = Vec::new();
+        let mut firms = vec![make_seller_firm()];
+        let mut sales = HashMap::new();
+        let minted = nation.early_market_day_booked(
+            &market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, None,
+        );
+        assert_eq!(minted, 0.0);
+        assert_eq!(nation.holding(bread), 0.0, "0.0 effectiveness must buy 0 units");
+        assert_eq!(nation.last_day.goods_bought, 0.0);
+
+        // 2. At effectiveness == 1.0, total spend is capped to subsidy_budget.
+        let mut nation2 = Nation::new(2, "CappedProvision");
+        nation2.receive(coin, 500.0);
+        nation2.revenue_ema = 20.0;
+        nation2.debt_brake = 1.0;
+        nation2.push_module(Module::PublicProvision {
+            good: bread,
+            pricing: PublicPricing::Competitive,
+            target_units: 200.0, // 200 * 2.0 = 400.0, far above subsidy_budget
+            owned_firm: None,
+            allow_debt: true,
+        });
+        nation2.module_stats[0].effectiveness = 1.0;
+        let (_, _, subsidy_budget) = nation2.budget_envelope(coin);
+        assert!(subsidy_budget > 0.0 && subsidy_budget < 400.0);
+
+        let mut offers2 = vec![SellOffer {
+            seller: Actor::Firm(0),
+            good: bread,
+            amount: 500.0,
+        }];
+        let mut firms2 = vec![make_seller_firm()];
+        let mut sales2 = HashMap::new();
+        let _ = nation2.early_market_day_booked(
+            &market, &factuals, &mut offers2, &mut pops, &mut firms2, &mut sales2, None,
+        );
+        assert!(
+            nation2.last_day.goods_bought <= subsidy_budget + 1e-6,
+            "PublicProvision spend ({:.2}) must not exceed subsidy_budget ({:.2})",
+            nation2.last_day.goods_bought,
+            subsidy_budget
+        );
+        assert!(nation2.holding(bread) > 0.0, "should still buy up to subsidy_budget");
+
+        // 3. During in_budgetary_crisis(), allow_debt is overridden to false so no new debt is taken.
+        let mut nation3 = Nation::new(3, "CrisisProvision");
+        nation3.receive(coin, 0.0); // empty treasury
+        nation3.revenue_ema = 40.0;
+        nation3.debt_brake = 0.8;
+        nation3.debt_crisis = true;
+        nation3.push_module(Module::PublicProvision {
+            good: bread,
+            pricing: PublicPricing::Competitive,
+            target_units: 50.0,
+            owned_firm: None,
+            allow_debt: true,
+        });
+        nation3.module_stats[0].effectiveness = 1.0;
+
+        let mut offers3 = vec![SellOffer {
+            seller: Actor::Firm(0),
+            good: bread,
+            amount: 500.0,
+        }];
+        let mut firms3 = vec![make_seller_firm()];
+        let mut sales3 = HashMap::new();
+        let debt_before = nation3.debt;
+        let minted3 = nation3.early_market_day_booked(
+            &market, &factuals, &mut offers3, &mut pops, &mut firms3, &mut sales3, None,
+        );
+        assert_eq!(minted3, 0.0, "must not mint debt for PublicProvision during budgetary crisis");
+        assert_eq!(nation3.debt, debt_before, "PublicProvision must not borrow during crisis");
+        assert_eq!(nation3.holding(bread), 0.0);
+    }
+
+    #[test]
+    fn crisis_lifts_lockout_for_expense_repeals_and_tax_enacts_but_protects_new_taxes() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+
+        // Part A: Locked-out revenue tax can be enacted during budgetary crisis, and
+        // a newly enacted (<20 days) revenue tax is NOT repealed in a 17-day loop.
+        let mut nation = Nation::new(1, "CrisisLockout");
+        nation.authority = 0.90;
+        nation.legitimacy = 0.80;
+        nation.revenue_ema = 20.0;
+        nation.debt_crisis = true;
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.25), // maxed out so Step 2 yields to Step 3
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.module_stats[0].days_active = 40;
+        nation.module_stats[0].revenue_ema = 20.0;
+
+        // Lock out all candidate revenue taxes far into the future.
+        for key in ["IncomeTax", "PollTax", "Vat", "WealthTax", "SalesTax:all"] {
+            nation.law_lockouts.insert(key.to_string(), 500);
+        }
+        nation.next_law_review_day = 50;
+        assert!(nation.review_laws(50, 0.80, 200.0, &market, &factuals));
+        assert_eq!(
+            nation.modules.len(),
+            2,
+            "budgetary crisis must lift lockout to enact a revenue tax"
+        );
+        assert_eq!(nation.law_history.last().unwrap().action, LawAction::Implemented);
+
+        // Simulate 17 days later with 0 effectiveness and negative net_ema: must NOT repeal it!
+        nation.module_stats[1].days_active = 17;
+        nation.module_stats[1].effectiveness = 0.0;
+        nation.module_stats[1].cost_ema = 5.0;
+        nation.authority = 0.90;
+        nation.next_law_review_day = 67;
+        let _ = nation.review_laws(67, 0.80, 200.0, &market, &factuals);
+        assert!(
+            nation.modules.len() >= 2,
+            "newly enacted revenue tax (<20 days / locked out / 0 eff) must not be repealed in a 17-day crisis loop"
+        );
+        assert_ne!(
+            nation.law_history.last().unwrap().action,
+            LawAction::Repealed,
+            "must not repeal the new revenue tax"
+        );
+    }
+
+    #[test]
+    fn complete_default_repeals_all_non_revenue_laws_and_clears_decrees_keeping_taxes() {
+        let mut nation = Nation::new(1, "CollapseRealm");
+        nation.debt = 500.0;
+        nation.debt_crisis = true;
+        nation.interest_crisis = true;
+
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::IncomeTax { rate: Price::Static(0.05) });
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 50.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
+        nation.push_module(Module::Ban {
+            target: crate::game::module::GoodTarget {
+                goods: vec![4],
+                ..Default::default()
+            },
+            bureaucracy_cost: 1.0,
+        });
+        nation.push_module(Module::Charter {
+            target: crate::game::module::GoodTarget {
+                goods: vec![6],
+                ..Default::default()
+            },
+            holders: vec![Actor::Firm(9)],
+        });
+        nation.push_module(Module::MonopolyCharter {
+            target: crate::game::module::GoodTarget {
+                goods: vec![7],
+                ..Default::default()
+            },
+            holder: Actor::Firm(9),
+        });
+        nation.active_decrees.push(ActiveDecree {
+            kind: DecreeKind::BureaucracyReform,
+            enacted_day: 80,
+            days_remaining: 20,
+        });
+        nation.active_decrees.push(ActiveDecree {
+            kind: DecreeKind::SpecialTax { rate: 0.03 },
+            enacted_day: 90,
+            days_remaining: 10,
+        });
+
+        nation.complete_default(100);
+
+        assert_eq!(nation.debt, 0.0);
+        assert!(nation.active_decrees.is_empty(), "complete_default must clear active_decrees");
+        assert_eq!(nation.modules.len(), 2, "only the 2 revenue taxes should remain");
+        assert!(
+            nation.modules.iter().all(Nation::is_revenue_tax),
+            "all non-revenue expense laws must be repealed on complete_default"
+        );
+        let last = nation.law_history.last().unwrap();
+        assert_eq!(last.action, LawAction::Defaulted);
+        assert!(
+            last.summary.contains("closed 4 spending law(s)"),
+            "summary should report all 4 closed non-revenue laws: {}",
+            last.summary
+        );
+    }
+
+    #[test]
+    fn goodwill_disbursement_fires_when_flush_and_decayed_bureaucracy_does_not_false_trigger_admin_strained() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+
+        let mut nation = Nation::new(1, "FlushRealm");
+        nation.authority = 0.90;
+        nation.legitimacy = 0.80;
+        nation.revenue_ema = 10.0;
+        nation.debt = 0.0;
+        nation.debt_brake = 1.0;
+        // Centralizing/interventionist = 0.0 (neutral), shrink_bias = 0.0.
+        // Fill modules to neutral max_laws (4) with min tax rates so Steps 1-4 are idle
+        // and review_laws reaches Step 5 (Decrees).
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.01),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::IncomeTax { rate: Price::Static(0.01) });
+        nation.push_module(Module::PollTax {
+            target: crate::game::household::HouseholdTarget::default(),
+            rate: Price::Static(0.05),
+            applies_to: AppliesTo::Pops,
+        });
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 10.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
+        for st in &mut nation.module_stats {
+            st.effectiveness = 1.0;
+            st.days_active = 40;
+            st.revenue_ema = 5.0;
+        }
+
+        // End-of-day holding(111) == 0.0 (bureaucracy decays 100%/day), yet effectiveness is 1.0.
+        assert_eq!(nation.holding(111), 0.0);
+        let buffer_target = (nation.revenue_ema * nation.personality.gov_buffer_days()).max(10.0);
+        nation.receive(coin, buffer_target * 1.8); // > 1.5x buffer_target
+
+        nation.next_law_review_day = 50;
+        assert!(nation.review_laws(50, 0.80, 500.0, &market, &factuals));
+        assert!(
+            nation.has_active_decree("GoodwillDisbursement"),
+            "GoodwillDisbursement should fire when flush and modules are at 1.0 effectiveness (holding(111)==0 must not false-trigger BureaucracyReform)"
+        );
+        assert!(
+            !nation.has_active_decree("BureaucracyReform"),
+            "BureaucracyReform must not false-trigger when all modules have effectiveness == 1.0"
+        );
     }
 }
