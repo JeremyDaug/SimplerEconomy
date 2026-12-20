@@ -197,12 +197,24 @@ pub fn holders(
         };
         by_pop.push((pop, weight));
     }
+    let mut by_nation: Vec<(usize, f64)> = market
+        .ownership
+        .iter()
+        .filter_map(|row| match row.holder {
+            Actor::Nation(id) if row.subject == OwnershipSubject::Firm(firm_id) && row.fraction > 0.0 => {
+                Some((id, if units { 0.0 } else { row.fraction }))
+            }
+            _ => None,
+        })
+        .collect();
     by_pop.sort_by_key(|(pop, _)| *pop);
     by_firm.sort_by_key(|(firm, _)| *firm);
+    by_nation.sort_by_key(|(nation, _)| *nation);
     by_pop
         .into_iter()
         .map(|(pop, weight)| (Actor::Pop(pop), weight))
         .chain(by_firm.into_iter().map(|(firm, weight)| (Actor::Firm(firm), weight)))
+        .chain(by_nation.into_iter().map(|(nation, weight)| (Actor::Nation(nation), weight)))
         .collect()
 }
 

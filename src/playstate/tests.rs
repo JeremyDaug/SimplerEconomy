@@ -2803,3 +2803,245 @@ mod religion_should {
     }
 }
 
+
+
+#[cfg(test)]
+mod government_should {
+    use super::coin_ledger_should::{closed_market, BREAD, DUCKATS};
+    use crate::game::actor::Actor;
+    use crate::game::good::{Good, TIME};
+    use crate::game::job::JobLine;
+    use crate::game::module::{GoodTarget, Module, Price, PublicPricing};
+    use crate::game::nation::Nation;
+    use crate::game::pop::PopRole;
+    use crate::game::pop_property::PopPRow;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+
+    #[test]
+    fn public_provision_resale_settles_without_panicking() {
+        let mut state = closed_market();
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.receive(DUCKATS, 50.0);
+        nation.modules.push(Module::PublicProvision {
+            good: BREAD,
+            target_units: 5.0,
+            pricing: PublicPricing::Fixed(Price::Static(1.0)),
+            allow_debt: false,
+            owned_firm: None,
+        });
+        state.actors.nations.insert(1, nation);
+
+        // Run a full turn: nation buys bread early and posts Actor::Nation(1) sell offer,
+        // pops buy from it without panicking, and coin ledger balances.
+        state.advance_turn();
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance");
+    }
+
+    #[test]
+    fn debt_printing_in_early_market_day_balances_coin_ledger() {
+        let mut state = closed_market();
+        let mut nation = Nation::new(1, "Kingdom");
+        // Nation starts with 0 coin, so early_market_day must print debt to buy bread.
+        nation.modules.push(Module::PublicProvision {
+            good: BREAD,
+            target_units: 5.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: true,
+            owned_firm: None,
+        });
+        state.actors.nations.insert(1, nation);
+
+        // Debug-mode advance_turn asserts flows.balances() on every currency!
+        state.advance_turn();
+        let nation = &state.actors.nations[&1];
+        assert!(nation.debt > 0.0, "early_market_day must record debt when printing coin");
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(
+            day.coins[&DUCKATS].minted + 1e-9 >= nation.debt / (1.0 + nation.interest_rate),
+            "printed debt coin must be tracked on ledger minted"
+        );
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance");
+    }
+
+    #[test]
+    fn ensure_owned_firms_creates_valid_registered_firm_only_when_configured() {
+        let mut state = closed_market();
+        // Add a custom good (id 50) produced only by process 200 (process id != good id).
+        state.factuals.goods.insert(
+            50,
+            Good {
+                id: 50,
+                name: "salt".into(),
+                class: None,
+                decay_rate: 0.0,
+                wear_rate: 0.0,
+                decay_result: Default::default(),
+                mass: 1.0,
+                volume: 0.0,
+                tags: Default::default(),
+                categories: vec![],
+            },
+        );
+        state.factuals.processes.insert(
+            200,
+            Process::new(200, "boil salt", 0)
+                .with_input(ProcessInput::new(TIME, 4.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(50, 1.0, false)),
+        );
+
+        let firms_before = state.actors.firms.len();
+        let mut nation = Nation::new(1, "Kingdom");
+        // Buy-and-resell module must NOT spawn a firm.
+        nation.modules.push(Module::PublicProvision {
+            good: BREAD,
+            target_units: 2.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: false,
+            owned_firm: None,
+        });
+        // Owned-firm module for good 50 MUST spawn a firm running process 200.
+        nation.modules.push(Module::PublicProvision {
+            good: 50,
+            target_units: 3.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: false,
+            owned_firm: Some(0),
+        });
+        // Owned-firm module for good 999 (no process exists) must be skipped.
+        nation.modules.push(Module::PublicProvision {
+            good: 999,
+            target_units: 3.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: false,
+            owned_firm: Some(0),
+        });
+        state.actors.nations.insert(1, nation);
+
+        // advance_turn runs government_day (ensure_owned_firms) and check_holders().
+        state.advance_turn();
+
+        assert_eq!(state.actors.firms.len(), firms_before + 1, "exactly one owned firm should be created");
+        let nation = &state.actors.nations[&1];
+        // Module 0 stayed None.
+        assert_eq!(nation.modules[0].public_provision().unwrap().4, None);
+        // Module 1 got a real firm id registered on the market with process 200.
+        let owned_id = nation.modules[1].public_provision().unwrap().4.expect("firm id assigned");
+        assert!(owned_id > 0);
+        assert!(state.market.firms.contains(&owned_id), "firm must be listed on market");
+        let firm = &state.actors.firms[&owned_id];
+        assert_eq!(firm.strategy.lines[0].process, 200, "line must use actual process id, not good id");
+        assert!(
+            state
+                .market
+                .ownership
+                .iter()
+                .any(|r| r.subject == crate::game::market::OwnershipSubject::Firm(owned_id) && r.holder == Actor::Nation(1)),
+            "nation ownership must be registered on market"
+        );
+    }
+
+    #[test]
+    fn vat_collects_positive_tax_after_production() {
+        let mut state = closed_market();
+        // Give the bakery time and a bread price above input cost so it produces value added.
+        state.market.set_amv(BREAD, 5.0);
+        state
+            .actors
+            .firms
+            .get_mut(&1)
+            .expect("bakery")
+            .property
+            .insert(TIME, crate::game::firm::FirmPRow::new().with_quantity(10.0));
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.legitimacy = 1.0;
+        nation.ruler = None;
+        nation.modules.push(Module::Vat {
+            rate: Price::Static(0.2),
+        });
+        state.actors.nations.insert(1, nation);
+
+        state.advance_turn();
+
+        let nation = &state.actors.nations[&1];
+        assert!(nation.last_day.tax_collected > 0.0, "VAT must collect after production");
+        assert!(nation.holding(DUCKATS) > 0.0, "nation treasury must receive VAT coin");
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after VAT");
+    }
+
+    #[test]
+    fn pop_role_limits_and_charter_gate_use_process_output_goods() {
+        let mut state = closed_market();
+        // Process 200 outputs clerical_work (110); process 201 outputs good 50.
+        for (id, name) in [(110usize, "clerical_work"), (50, "salt")] {
+            state.factuals.goods.insert(
+                id,
+                Good {
+                    id,
+                    name: name.into(),
+                    class: None,
+                    decay_rate: 0.0,
+                    wear_rate: 0.0,
+                    decay_result: Default::default(),
+                    mass: 1.0,
+                    volume: 0.0,
+                    tags: Default::default(),
+                    categories: vec![],
+                },
+            );
+        }
+        state.factuals.processes.insert(
+            200,
+            Process::new(200, "write records", 0)
+                .with_input(ProcessInput::new(TIME, 4.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(110, 1.0, false)),
+        );
+        state.factuals.processes.insert(
+            201,
+            Process::new(201, "boil salt", 0)
+                .with_input(ProcessInput::new(TIME, 4.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(50, 1.0, false)),
+        );
+
+        let mut nation = Nation::new(1, "Kingdom");
+        // Charter good 50 exclusively to Firm 99, so Pop 2 may not sell good 50.
+        nation.modules.push(Module::Charter {
+            target: GoodTarget {
+                goods: vec![50],
+                ..Default::default()
+            },
+            holders: vec![Actor::Firm(99)],
+        });
+        state.actors.nations.insert(1, nation);
+
+        // Pop 1 is a GovernmentAgent (allowed only good 110) with lines 200 (->110) and 201 (->50).
+        let pop1 = state.actors.pop_mut(1);
+        pop1.role = PopRole::GovernmentAgent;
+        pop1.job.lines = [
+            JobLine::new(200, Some(2.0), vec![]),
+            JobLine::new(201, Some(2.0), vec![]),
+        ];
+        pop1.property.insert(TIME, PopPRow::new(80.0));
+
+        // Pop 2 has no role, with line 201 (-> good 50, which is chartered to Firm 99).
+        let pop2 = state.actors.pop_mut(2);
+        pop2.role = PopRole::None;
+        pop2.job.lines = [
+            JobLine::new(201, Some(2.0), vec![]),
+            JobLine::new(200, Some(2.0), vec![]),
+        ];
+        pop2.property.insert(TIME, PopPRow::new(80.0));
+
+        let mut day = crate::game::ledger::LedgerDay::default();
+        state.planning(&mut day);
+
+        let pop1 = state.actors.pop(1);
+        assert_ne!(pop1.job.lines[0].target, Some(0.0), "GovernmentAgent line outputting 110 must stay active");
+        assert_eq!(pop1.job.lines[1].target, Some(0.0), "GovernmentAgent line outputting 50 must be zeroed");
+
+        let pop2 = state.actors.pop(2);
+        assert_eq!(pop2.job.lines[0].target, Some(0.0), "chartered output good 50 must zero process 201");
+        assert_ne!(pop2.job.lines[1].target, Some(0.0), "unchartered output good 110 must stay active");
+    }
+}

@@ -531,7 +531,7 @@ impl Nation {
     pub fn collect_taxes(&mut self, coin: usize, actors: &mut crate::game::actors::Actors) -> f64 {
         let compliance = self.legitimacy.clamp(0.2, 1.0);
         let mut collected = 0.0;
-        // Collect from pops
+        // Collect from pops. Dodged and unpaid portions do not carry over.
         for pop in actors.pops.values_mut() {
             if pop.pending_tax <= 0.0 {
                 continue;
@@ -541,10 +541,10 @@ impl Nation {
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
-                pop.pending_tax = (pop.pending_tax - paid).max(0.0);
             }
+            pop.pending_tax = 0.0;
         }
-        // Collect from firms
+        // Collect from firms. Dodged and unpaid portions do not carry over.
         for firm in actors.firms.values_mut() {
             if firm.pending_tax <= 0.0 {
                 continue;
@@ -554,15 +554,17 @@ impl Nation {
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
-                firm.pending_tax = (firm.pending_tax - paid).max(0.0);
             }
+            firm.pending_tax = 0.0;
         }
         if let Some(ruler_id) = self.ruler {
             let cut = collected * self.ruler_share.clamp(0.0, 1.0);
             if cut > 0.0 {
-                let paid = self.pay_out(coin, cut);
                 if let Some(pop) = actors.pops.get_mut(&ruler_id) {
-                    pop.receive_payment(coin, paid);
+                    let paid = self.pay_out(coin, cut);
+                    if paid > 0.0 {
+                        pop.receive_payment(coin, paid);
+                    }
                 }
             }
         }
@@ -575,18 +577,46 @@ impl Nation {
     /// any negative cash on that firm is instantly covered from treasury
     /// or printed when `allow_debt` is set. The firm itself never goes
     /// negative.
+    /// # Ensure Owned Firms
+    ///
+    /// Creates any missing owned firm for `PublicProvision` modules configured
+    /// with `owned_firm: Some(id)` (`Some(0)` allocates a fresh firm id;
+    /// `owned_firm: None` is buy-and-resell only and does not spawn a firm).
+    ///
+    /// Looks up an actual process outputting the provision good, registers
+    /// the firm in `market.firms` and `market.ownership`, and mints shares.
     pub fn ensure_owned_firms(
         &mut self,
         factuals: &mut crate::game::factuals::Factuals,
+        market: &mut Market,
         firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
         next_id: &mut usize,
     ) {
-        let need: Vec<usize> = self.modules.iter().enumerate().filter_map(|(i, m)| {
-            m.public_provision().filter(|(_, _, _, _, owned)| owned.is_none()).map(|_| i)
-        }).collect();
-        for i in need {
-            let id = *next_id;
-            *next_id += 1;
+        let need: Vec<(usize, usize, f64, usize)> = self
+            .modules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let (good, target_units, _, _, owned) = m.public_provision()?;
+                let requested = owned?;
+                if requested > 0 && firms.contains_key(&requested) {
+                    return None;
+                }
+                Some((i, good, target_units, requested))
+            })
+            .collect();
+        for (i, good, target_units, requested) in need {
+            let Some(process_id) = pick_provision_process(factuals, good) else {
+                continue;
+            };
+            let id = if requested == 0 {
+                let allocated = *next_id;
+                *next_id += 1;
+                allocated
+            } else {
+                *next_id = (*next_id).max(requested + 1);
+                requested
+            };
             let mut firm = crate::game::firm::Firm::new(id, format!("public firm {}", id));
             let share = crate::game::share::share_id(id);
             crate::game::share::ensure_abstract(factuals);
@@ -602,26 +632,34 @@ impl Nation {
             self.receive(share, nation_shares);
             firm.property.entry(share).or_default().quantity += (whole - nation_shares).max(0.0);
             firm.shares_outstanding = nation_shares;
-            // Give it a line for the provision good so it can produce.
-            if let crate::game::module::Module::PublicProvision { good, target_units, .. } = &self.modules[i] {
-                firm.strategy.lines.push(crate::game::firm::StrategyLine {
-                    process: *good,
-                    target_runs: *target_units,
-                    status: crate::game::firm::LineStatus::Active,
+            firm.strategy.lines.push(crate::game::firm::StrategyLine {
+                process: process_id,
+                target_runs: target_units,
+                status: crate::game::firm::LineStatus::Active,
+            });
+            firms.insert(id, firm);
+            market.firms.insert(id);
+            let subject = crate::game::market::OwnershipSubject::Firm(id);
+            if !market.ownership.iter().any(|row| row.subject == subject && row.holder == Actor::Nation(self.id)) {
+                market.ownership.push(crate::game::market::OwnershipRight {
+                    subject,
+                    holder: Actor::Nation(self.id),
+                    fraction: 1.0,
                 });
             }
-            firms.insert(id, firm);
             if let crate::game::module::Module::PublicProvision { owned_firm, .. } = &mut self.modules[i] {
                 *owned_firm = Some(id);
             }
         }
     }
 
+    /// Covers losses on owned firms and returns the coin minted via debt.
     pub fn cover_firm_losses(
         &mut self,
         firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
         coin: usize,
-    ) {
+    ) -> f64 {
+        let mut minted = 0.0;
         let covers: Vec<(usize, bool)> = self.modules.iter().filter_map(|m| {
             m.public_provision().and_then(|(_, _, _, allow_debt, owned)| owned.map(|id| (id, allow_debt)))
         }).collect();
@@ -632,24 +670,29 @@ impl Nation {
             let short = -held;
             let have = self.holding(coin);
             if short > have && allow_debt {
-                self.print_debt(coin, short - have);
+                minted += self.print_debt(coin, short - have);
             }
             let paid = self.pay_out(coin, short);
             if paid > 0.0 {
                 firm.receive_good(coin, paid);
+                self.last_day.losses_covered += paid;
             }
         }
+        minted
     }
 
     /// # Print Debt
     ///
     /// Adds `amount` coin to the treasury and records it as debt.
     /// Used when a PublicProvision or loss coverage is short and
-    /// `allow_debt` is set.
-    pub fn print_debt(&mut self, coin: usize, amount: f64) {
+    /// `allow_debt` is set. Returns the coin minted.
+    pub fn print_debt(&mut self, coin: usize, amount: f64) -> f64 {
         if amount > 0.0 && amount.is_finite() {
             self.receive(coin, amount);
             self.debt += amount;
+            amount
+        } else {
+            0.0
         }
     }
 
@@ -699,11 +742,104 @@ impl Nation {
         }
     }
 
+    /// Buys up to `still` units of `good` from `offer` at `price`,
+    /// deducting stock from the seller's property and updating seller/market
+    /// sales accounting. Never pays out coin if no valid seller receives it.
+    /// Returns `(units_taken, coin_minted)`.
+    fn buy_from_offer(
+        &mut self,
+        offer: &mut SellOffer,
+        good: usize,
+        still: f64,
+        price: f64,
+        coin: usize,
+        allow_debt: bool,
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+    ) -> (f64, f64) {
+        if offer.good != good || offer.amount <= 0.0 || still <= 0.0 || price <= 0.0 {
+            return (0.0, 0.0);
+        }
+        // Check seller exists and how much unreserved stock it actually holds.
+        let available = match offer.seller {
+            Actor::Pop(id) => pops
+                .iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.property.get(&good))
+                .map(|row| (row.quantity - row.reserved).max(0.0))
+                .unwrap_or(0.0),
+            Actor::Firm(id) => firms
+                .iter()
+                .find(|f| f.id == id)
+                .and_then(|f| f.property.get(&good))
+                .map(|row| (row.quantity - row.reserve).max(0.0))
+                .unwrap_or(0.0),
+            _ => 0.0,
+        };
+        let mut take = still.min(offer.amount).min(available);
+        if take <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let mut cost = take * price;
+        let have = self.holding(coin);
+        let mut minted = 0.0;
+        if cost > have {
+            if allow_debt {
+                minted = self.print_debt(coin, cost - have);
+            } else {
+                if have <= 0.0 {
+                    return (0.0, 0.0);
+                }
+                take = take.min(have / price);
+                if take <= 0.0 {
+                    return (0.0, 0.0);
+                }
+                cost = take * price;
+            }
+        }
+        let paid = self.pay_out(coin, cost);
+        if paid <= 0.0 {
+            return (0.0, minted);
+        }
+        match offer.seller {
+            Actor::Pop(id) => {
+                let pop = pops.iter_mut().find(|p| p.id == id).expect("seller checked");
+                let row = pop.property.get_mut(&good).expect("seller row checked");
+                row.spend_aged_first(take);
+                row.quantity -= take;
+                row.sold += take;
+                debug_assert!(row.quantity + 1e-9 >= row.reserved);
+                pop.receive_payment(coin, paid);
+            }
+            Actor::Firm(id) => {
+                let firm = firms.iter_mut().find(|f| f.id == id).expect("seller checked");
+                {
+                    let row = firm.property.get_mut(&good).expect("seller row checked");
+                    row.spend_aged_first(take);
+                    row.quantity -= take;
+                    row.sold += take;
+                    debug_assert!(row.quantity + 1e-9 >= row.reserve);
+                }
+                firm.budget.sold_value += paid;
+                firm.receive_good(coin, paid);
+            }
+            _ => unreachable!("seller kind checked"),
+        }
+        self.receive(good, take);
+        self.last_day.goods_bought += paid;
+        offer.amount = (offer.amount - take).max(0.0);
+        let entry = sales.entry((offer.seller, good)).or_insert((0.0, 0.0));
+        entry.0 += take;
+        entry.1 += paid;
+        (take, minted)
+    }
+
     /// # Buy Admin Goods
     ///
     /// Buys bureaucracy and enforcement up to the day's need.
     /// Pays from treasury or prints debt if short. Goods land in
-    /// this nation's property.
+    /// this nation's property. Returns the coin minted via debt.
     pub fn buy_admin_goods(
         &mut self,
         market: &Market,
@@ -711,9 +847,11 @@ impl Nation {
         pops: &mut [crate::game::pop::Pop],
         firms: &mut [crate::game::firm::Firm],
         households: f64,
-    ) {
-        let Some(coin) = market.principal() else { return; };
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+    ) -> f64 {
+        let Some(coin) = market.principal() else { return 0.0; };
         let (bureaucracy, enforcement) = self.bureaucracy_needs(households);
+        let mut minted = 0.0;
         // 111 bureaucracy, 112 enforcement
         for (good, need) in [(111usize, bureaucracy), (112, enforcement)] {
             if need <= 0.0 { continue; }
@@ -722,35 +860,13 @@ impl Nation {
             if still <= 0.0 { continue; }
             let price = market.price(good).max(0.01);
             for offer in offers.iter_mut() {
-                if offer.good != good || offer.amount <= 0.0 || still <= 0.0 { continue; }
-                let take = still.min(offer.amount);
-                let cost = take * price;
-                let held_coin = self.holding(coin);
-                let short = (cost - held_coin).max(0.0);
-                if short > 0.0 {
-                    self.print_debt(coin, short);
-                }
-                let paid = self.pay_out(coin, cost);
-                if paid <= 0.0 { continue; }
-                self.last_day.goods_bought += paid;
-                match offer.seller {
-                    crate::game::actor::Actor::Pop(id) => {
-                        if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
-                            pop.receive_payment(coin, paid);
-                        }
-                    }
-                    crate::game::actor::Actor::Firm(id) => {
-                        if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
-                            firm.receive_good(coin, paid);
-                        }
-                    }
-                    _ => {}
-                }
-                self.receive(good, take);
-                offer.amount -= take;
+                if still <= 0.0 { break; }
+                let (take, m) = self.buy_from_offer(offer, good, still, price, coin, true, pops, firms, sales);
+                minted += m;
                 still -= take;
             }
         }
+        minted
     }
 
     /// # Join Institution
@@ -847,16 +963,19 @@ impl Nation {
     ///
     /// Buys weapons (blades, force 1.0), armor (rating 1.0), and
     /// supplies up to one per soldier. Pays from treasury or prints debt.
+    /// Returns the coin minted via debt.
     pub fn buy_military_goods(
         &mut self,
         market: &Market,
         offers: &mut Vec<SellOffer>,
         pops: &mut [crate::game::pop::Pop],
         firms: &mut [crate::game::firm::Firm],
-    ) {
-        let Some(coin) = market.principal() else { return; };
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+    ) -> f64 {
+        let Some(coin) = market.principal() else { return 0.0; };
         let need = self.military.size;
-        if need <= 0.0 { return; }
+        if need <= 0.0 { return 0.0; }
+        let mut minted = 0.0;
         // 17 blades (force 1), 116 armor (armor 1), 117 supplies
         for (good, rating, is_force) in [(17usize, 1.0, true), (116, 1.0, false), (117, 0.0, false)] {
             let have = self.holding(good);
@@ -864,92 +983,56 @@ impl Nation {
             if still <= 0.0 { continue; }
             let price = market.price(good).max(0.01);
             for offer in offers.iter_mut() {
-                if offer.good != good || offer.amount <= 0.0 || still <= 0.0 { continue; }
-                let take = still.min(offer.amount);
-                let cost = take * price;
-                let short = (cost - self.holding(coin)).max(0.0);
-                if short > 0.0 { self.print_debt(coin, short); }
-                let paid = self.pay_out(coin, cost);
-                if paid <= 0.0 { continue; }
-                self.last_day.goods_bought += paid;
-                match offer.seller {
-                    crate::game::actor::Actor::Pop(id) => {
-                        if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
-                            pop.receive_payment(coin, paid);
-                        }
-                    }
-                    crate::game::actor::Actor::Firm(id) => {
-                        if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
-                            firm.receive_good(coin, paid);
-                        }
-                    }
-                    _ => {}
-                }
-                self.receive(good, take);
-                if rating > 0.0 {
+                if still <= 0.0 { break; }
+                let (take, m) = self.buy_from_offer(offer, good, still, price, coin, true, pops, firms, sales);
+                minted += m;
+                if take > 0.0 && rating > 0.0 {
                     if is_force { self.military.force += rating * take; }
                     else { self.military.armor += rating * take; }
                 }
-                offer.amount -= take;
                 still -= take;
             }
         }
+        minted
     }
 
     /// # Early Market Day
     ///
-    /// Buy-first pass. For each PublicProvision module, takes up to
-    /// `target_units` from the posted offers, paying the sellers from
-    /// treasury (or printing if `allow_debt`). The good lands in this
-    /// nation's property for later resale.
+    /// Buy-first pass. For each buy-and-resell PublicProvision module
+    /// (`owned_firm: None`), takes up to `target_units` from the posted
+    /// offers, paying the sellers from treasury (or printing debt if
+    /// `allow_debt`). The good lands in this nation's property for later
+    /// resale. Returns the coin minted via debt.
     ///
     /// Price-insensitive: it pays the current market price (or a high
     /// floor) and stops only when the target is met or offers run out.
     pub fn early_market_day(
         &mut self,
         market: &Market,
-        factuals: &Factuals,
+        _factuals: &Factuals,
         offers: &mut Vec<SellOffer>,
         pops: &mut [crate::game::pop::Pop],
         firms: &mut [crate::game::firm::Firm],
-    ) {
-        let Some(coin) = market.principal() else { return; };
-        let provisions: Vec<(usize, f64, bool)> = self.modules.iter().filter_map(|m| m.public_provision().map(|(g, t, _, d, _)| (g, t, d))).collect();
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+    ) -> f64 {
+        let Some(coin) = market.principal() else { return 0.0; };
+        let provisions: Vec<(usize, f64, bool)> = self
+            .modules
+            .iter()
+            .filter_map(|m| {
+                let (g, t, _, d, owned) = m.public_provision()?;
+                owned.is_none().then_some((g, t, d))
+            })
+            .collect();
+        let mut minted = 0.0;
         for (good, target, allow_debt) in provisions {
             if target <= 0.0 { continue; }
             let price = market.price(good).max(0.01);
             let mut still = target;
             for offer in offers.iter_mut() {
-                if offer.good != good || offer.amount <= 0.0 || still <= 0.0 { continue; }
-                let take = still.min(offer.amount);
-                let cost = take * price;
-                let have = self.holding(coin);
-                let short = (cost - have).max(0.0);
-                if short > 0.0 {
-                    if allow_debt {
-                        self.receive(coin, short);
-                    } else {
-                        continue;
-                    }
-                }
-                let paid = self.pay_out(coin, cost);
-                if paid <= 0.0 { continue; }
-                self.last_day.goods_bought += paid;
-                match offer.seller {
-                    crate::game::actor::Actor::Pop(id) => {
-                        if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
-                            pop.receive_payment(coin, paid);
-                        }
-                    }
-                    crate::game::actor::Actor::Firm(id) => {
-                        if let Some(firm) = firms.iter_mut().find(|f| f.id == id) {
-                            firm.receive_good(coin, paid);
-                        }
-                    }
-                    _ => {}
-                }
-                self.receive(good, take);
-                offer.amount -= take;
+                if still <= 0.0 { break; }
+                let (take, m) = self.buy_from_offer(offer, good, still, price, coin, allow_debt, pops, firms, sales);
+                minted += m;
                 still -= take;
             }
             let held = self.holding(good);
@@ -961,6 +1044,7 @@ impl Nation {
                 });
             }
         }
+        minted
     }
 
     pub fn late_market_day(&self, market: &Market, factuals: &Factuals, offers: &[SellOffer]) {
@@ -968,6 +1052,38 @@ impl Nation {
     }
 }
 
+
+/// Picks a process in `factuals` that produces `good`.
+/// Prefers non-subsistence, non-institution, non-labor processes (highest
+/// complexity first, lowest id tie-breaker), falling back to the lowest-id
+/// process outputting `good`. Returns `None` when no process outputs `good`.
+fn pick_provision_process(factuals: &Factuals, good: usize) -> Option<usize> {
+    let industrial = factuals
+        .processes
+        .values()
+        .filter(|p| {
+            !p.is_subsistence()
+                && !p.is_institution()
+                && !p.is_labor()
+                && p.outputs.iter().any(|o| o.good == good)
+        })
+        .max_by(|a, b| {
+            a.complexity
+                .partial_cmp(&b.complexity)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .map(|p| p.id);
+    if industrial.is_some() {
+        return industrial;
+    }
+    factuals
+        .processes
+        .values()
+        .filter(|p| p.outputs.iter().any(|o| o.good == good))
+        .map(|p| p.id)
+        .min()
+}
 
 fn targeted_people(h: &crate::game::household::Household, target: crate::game::household::HouseholdTarget) -> f64 {
     use crate::game::household::HouseholdTarget;
@@ -1057,7 +1173,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn debt_interest_and_crises() {
         let mut n = Nation::new(1, "T");
         n.print_debt(0, 100.0);
@@ -1140,6 +1255,7 @@ mod tests {
         assert!((nation.legitimacy_target(&empty) - 0.75).abs() < 1e-9);
     }
 
+    #[test]
     fn public_provision_helper() {
         let m = Module::PublicProvision {
             good: 7,
@@ -1178,24 +1294,199 @@ mod tests {
         // minimal price
         market.goods.insert(1, crate::game::market::MarketGood::default());
 
+        let mut pop10 = crate::game::pop::Pop::new(10);
+        pop10.property.insert(1, crate::game::pop_property::PopPRow { quantity: 5.0, ..Default::default() });
+        let mut pop11 = crate::game::pop::Pop::new(11);
+        pop11.property.insert(1, crate::game::pop_property::PopPRow { quantity: 3.0, ..Default::default() });
+        let mut pops = vec![pop10, pop11];
         let mut offers = vec![
             SellOffer { seller: crate::game::actor::Actor::Pop(10), good: 1, amount: 5.0 },
             SellOffer { seller: crate::game::actor::Actor::Pop(11), good: 1, amount: 3.0 },
         ];
-        let mut pops = vec![];
-        let mut firms: Vec<crate::game::firm::Firm> = vec![];
         let factuals = Factuals::new();
+        let mut sales = HashMap::new();
 
-        nation.early_market_day(&market, &factuals, &mut offers, &mut pops, &mut []);
-        assert!(nation.holding(1) > 0.0, "nation should have bought some of the good");
+        nation.early_market_day(&market, &factuals, &mut offers, &mut pops, &mut [], &mut sales);
+        assert!((nation.holding(1) - 4.0).abs() < 1e-9, "nation should have bought 4 units");
+        assert!((pops[0].holding(1) - 1.0).abs() < 1e-9, "seller stock should be deducted");
         assert!(offers.iter().any(|o| matches!(o.seller, crate::game::actor::Actor::Nation(1))));
 
-        // Firm creation
+        // Buy-and-resell (owned_firm: None) must NOT spawn a firm.
         let mut factuals = Factuals::new();
+        let mut proc = crate::game::process::Process::new(42, "make grain", 0);
+        proc.outputs.push(crate::game::process::ProcessOutput::new(1, 1.0, false));
+        factuals.processes.insert(42, proc);
         let mut firms_map = HashMap::new();
         let mut next = 100;
-        nation.ensure_owned_firms(&mut factuals, &mut firms_map, &mut next);
-        assert!(nation.modules.iter().any(|m| m.public_provision().and_then(|(_,_,_,_,o)| o).is_some()));
-        assert!(!firms_map.is_empty());
+        nation.ensure_owned_firms(&mut factuals, &mut market, &mut firms_map, &mut next);
+        assert!(firms_map.is_empty(), "buy-and-resell module should not spawn a firm");
+
+        // Owned-firm mode (owned_firm: Some(0)) spawns a firm with the actual process id.
+        nation.modules.push(Module::PublicProvision {
+            good: 1,
+            target_units: 4.0,
+            pricing: PublicPricing::Free,
+            allow_debt: true,
+            owned_firm: Some(0),
+        });
+        nation.ensure_owned_firms(&mut factuals, &mut market, &mut firms_map, &mut next);
+        assert_eq!(firms_map.len(), 1);
+        let created = firms_map.get(&100).expect("firm 100 created");
+        assert_eq!(created.strategy.lines[0].process, 42);
+        assert!(market.firms.contains(&100));
+        assert!(market.ownership.iter().any(|r| r.subject == crate::game::market::OwnershipSubject::Firm(100) && r.holder == Actor::Nation(1)));
+    }
+
+    #[test]
+    fn early_buys_deduct_seller_stock_and_do_not_duplicate() {
+        use crate::game::firm::FirmPRow;
+        use crate::game::pop::SellOffer;
+        use crate::game::pop_property::PopPRow;
+
+        let coin = 0usize;
+        let grain = 1usize;
+        let bureaucracy = 111usize;
+        let blades = 17usize;
+
+        let mut nation = Nation::new(1, "Test");
+        nation.receive(coin, 500.0);
+        nation.modules.push(Module::PublicProvision {
+            good: grain,
+            target_units: 6.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: false,
+            owned_firm: None,
+        });
+        nation.military.size = 3.0;
+
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(grain, 2.0);
+        market.set_amv(bureaucracy, 5.0);
+        market.set_amv(blades, 4.0);
+
+        // Pop 10 holds only 4 grain, even though the offer over-states 6.
+        let mut pop10 = crate::game::pop::Pop::new(10);
+        pop10.property.insert(grain, PopPRow { quantity: 4.0, ..Default::default() });
+        pop10.property.insert(bureaucracy, PopPRow { quantity: 5.0, ..Default::default() });
+
+        // Firm 20 holds 5 blades.
+        let mut firm20 = crate::game::firm::Firm::new(20, "Smithy".to_string());
+        firm20.property.insert(blades, FirmPRow { quantity: 5.0, ..Default::default() });
+
+        let mut pops = vec![pop10];
+        let mut firms = vec![firm20];
+        let mut offers = vec![
+            SellOffer { seller: Actor::Pop(10), good: grain, amount: 6.0 },
+            SellOffer { seller: Actor::Pop(10), good: bureaucracy, amount: 5.0 },
+            SellOffer { seller: Actor::Firm(20), good: blades, amount: 5.0 },
+        ];
+        let factuals = Factuals::new();
+        let mut sales = HashMap::new();
+
+        // 1. early_market_day clamps to pop's actual 4 units and deducts them.
+        nation.early_market_day(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales);
+        assert!((nation.holding(grain) - 4.0).abs() < 1e-9);
+        assert!((pops[0].holding(grain) - 0.0).abs() < 1e-9);
+        assert!((pops[0].property[&grain].sold - 4.0).abs() < 1e-9);
+        assert!((sales[&(Actor::Pop(10), grain)].0 - 4.0).abs() < 1e-9);
+
+        // 2. buy_admin_goods deducts bureaucracy from pop 10.
+        let b_before = pops[0].holding(bureaucracy) + nation.holding(bureaucracy);
+        nation.buy_admin_goods(&market, &mut offers, &mut pops, &mut firms, 200.0, &mut sales);
+        let b_after = pops[0].holding(bureaucracy) + nation.holding(bureaucracy);
+        assert!(nation.holding(bureaucracy) > 0.0);
+        assert!((b_before - b_after).abs() < 1e-9, "bureaucracy must be conserved");
+
+        // 3. buy_military_goods deducts blades from firm 20 and updates sold_value.
+        let m_before = firms[0].holding(blades) + nation.holding(blades);
+        nation.buy_military_goods(&market, &mut offers, &mut pops, &mut firms, &mut sales);
+        let m_after = firms[0].holding(blades) + nation.holding(blades);
+        assert!((nation.holding(blades) - 3.0).abs() < 1e-9);
+        assert!((firms[0].holding(blades) - 2.0).abs() < 1e-9);
+        assert!((m_before - m_after).abs() < 1e-9, "blades must be conserved");
+        assert!((firms[0].property[&blades].sold - 3.0).abs() < 1e-9);
+        assert!((firms[0].budget.sold_value - 12.0).abs() < 1e-9);
+        assert!((sales[&(Actor::Firm(20), blades)].0 - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn collect_taxes_clears_pending_tax_without_snowballing() {
+        use crate::game::actors::Actors;
+        use crate::game::firm::FirmPRow;
+        use crate::game::pop_property::PopPRow;
+
+        let coin = 0usize;
+        let mut nation = Nation::new(1, "Test");
+        nation.legitimacy = 0.5;
+        nation.ruler = None;
+
+        let mut pop = crate::game::pop::Pop::new(10);
+        pop.property.insert(coin, PopPRow::new(100.0));
+        pop.pending_tax = 10.0;
+
+        let mut firm = crate::game::firm::Firm::new(20, "Shop".to_string());
+        firm.property.insert(coin, FirmPRow { quantity: 2.0, ..Default::default() });
+        firm.pending_tax = 10.0;
+
+        let mut actors = Actors::new();
+        actors.pops.insert(10, pop);
+        actors.firms.insert(20, firm);
+
+        // Compliance 0.5 => pop owes 5 (pays 5), firm owes 5 (can only pay 2).
+        let collected = nation.collect_taxes(coin, &mut actors);
+        assert!((collected - 7.0).abs() < 1e-9);
+        assert_eq!(actors.pops[&10].pending_tax, 0.0, "dodged tax must not carry over");
+        assert_eq!(actors.firms[&20].pending_tax, 0.0, "unpaid shortfall must not carry over");
+
+        // Second collection with no new tax filled must collect 0.
+        let second = nation.collect_taxes(coin, &mut actors);
+        assert_eq!(second, 0.0);
+    }
+
+    #[test]
+    fn missing_ruler_and_invalid_seller_do_not_destroy_coin() {
+        use crate::game::actors::Actors;
+        use crate::game::pop::SellOffer;
+        use crate::game::pop_property::PopPRow;
+
+        let coin = 0usize;
+        let mut nation = Nation::new(1, "Test");
+        nation.legitimacy = 1.0;
+        nation.ruler = Some(999); // does not exist
+        nation.ruler_share = 0.25;
+
+        let mut pop = crate::game::pop::Pop::new(10);
+        pop.property.insert(coin, PopPRow::new(50.0));
+        pop.pending_tax = 20.0;
+
+        let mut actors = Actors::new();
+        actors.pops.insert(10, pop);
+
+        let collected = nation.collect_taxes(coin, &mut actors);
+        assert!((collected - 20.0).abs() < 1e-9);
+        assert!((nation.holding(coin) - 20.0).abs() < 1e-9, "missing ruler must not destroy coin");
+
+        // Early buys against an unsupported or missing seller must not spend coin or mint debt.
+        nation.modules.push(Module::PublicProvision {
+            good: 1,
+            target_units: 5.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: true,
+            owned_firm: None,
+        });
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(1, 10.0);
+        let mut offers = vec![
+            SellOffer { seller: Actor::Institution(5), good: 1, amount: 5.0 },
+            SellOffer { seller: Actor::Pop(999), good: 1, amount: 5.0 },
+        ];
+        let mut sales = HashMap::new();
+        let minted = nation.early_market_day(&market, &Factuals::new(), &mut offers, &mut [], &mut [], &mut sales);
+        assert_eq!(minted, 0.0);
+        assert_eq!(nation.debt, 0.0);
+        assert!((nation.holding(coin) - 20.0).abs() < 1e-9);
+        assert_eq!(nation.holding(1), 0.0);
     }
 }

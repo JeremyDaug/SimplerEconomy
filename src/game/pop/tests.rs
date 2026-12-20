@@ -4733,6 +4733,7 @@ mod buy_should {
             buyer: crate::game::actor::Actor::Firm(1),
             firms_before: &mut [],
             firms_after: &mut [],
+            nation: None,
         };
         let take = super::take_for_firm(&mut firm, &mut pops, &mut ctx, BREAD, 2.0, Some(owner));
         near(take.units, 2.0);

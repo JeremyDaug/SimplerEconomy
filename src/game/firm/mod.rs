@@ -1704,7 +1704,7 @@ impl Firm {
         rng: &mut dyn RngCore,
     ) -> ShopBook {
         let mut index = crate::game::pop::OfferIndex::default();
-        self.market_day_with(market, factuals, offers, &mut index, pops, firms_before, firms_after, rng)
+        self.market_day_with(market, factuals, offers, &mut index, pops, firms_before, firms_after, None, rng)
     }
 
     /// [`Firm::market_day`] with the day's offer index, which every shop of
@@ -1718,6 +1718,7 @@ impl Firm {
         pops: &mut [Pop],
         firms_before: &mut [Firm],
         firms_after: &mut [Firm],
+        nation: Option<&mut crate::game::nation::Nation>,
         rng: &mut dyn RngCore,
     ) -> ShopBook {
         if self.is_dead() {
@@ -1728,6 +1729,7 @@ impl Firm {
             firms_before,
             firms_after,
             pops,
+            nation,
             market,
             factuals,
             offers,

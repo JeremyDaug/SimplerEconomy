@@ -98,10 +98,16 @@ impl PlayState {
         self.player_action_phase();
         self.apply_player_demographic_changes();
         self.drift_religions();
-        self.market_day();
-        self.government_day();
+        let market_minted = self.market_day();
+        if market_minted > 0.0 {
+            if let Some(coin) = self.market.principal() {
+                day.coins.entry(coin).or_default().minted += market_minted;
+            }
+        }
+        self.government_day(&mut day);
         self.release_holds();
         self.production();
+        self.government_vat();
         self.institutions_day(&mut day);
         self.convert_research();
         self.learn_by_experience();
@@ -264,7 +270,17 @@ impl PlayState {
                 continue;
             };
             let holders = crate::game::share::holders(id, &self.actors.pops, &self.actors.firms, &self.market);
-            assert!(!holders.is_empty(), "turn {}: live firm {} has no holder", self.turn, firm.id);
+            let nation_holds = self
+                .actors
+                .nations
+                .values()
+                .any(|nation| nation.holding(crate::game::share::share_id(id)) > 1e-9);
+            assert!(
+                !holders.is_empty() || nation_holds,
+                "turn {}: live firm {} has no holder",
+                self.turn,
+                firm.id
+            );
         }
     }
 
@@ -560,7 +576,7 @@ impl PlayState {
     /// Pops and firms listed on the market are taken out of [`Actors`] for
     /// the day, in ascending id order, and returned after. The rng is
     /// seeded from `turn`. The day is [`Market::market_day`].
-    fn market_day(&mut self) {
+    fn market_day(&mut self) -> f64 {
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
         self.market.day_seed = self.turn ^ (self.market.id as u64);
@@ -576,7 +592,8 @@ impl PlayState {
             }
         }
         let mut nation = self.actors.nations.values_mut().next();
-        self.market
+        let minted = self
+            .market
             .market_day(&self.factuals, &mut pops, &mut firms, &mut rng, &banned, nation.as_deref_mut());
         for pop in pops {
             self.actors.pops.insert(pop.id, pop);
@@ -584,6 +601,7 @@ impl PlayState {
         for firm in firms {
             self.actors.firms.insert(firm.id, firm);
         }
+        minted
     }
 
     /// # Government Day
@@ -593,32 +611,34 @@ impl PlayState {
     /// Seeds a default nation and ruler pop on the first call if none exist.
     /// Collection is partial; unpaid tax is the dodge hook. The ruler
     /// receives `ruler_share` of what was collected.
-    fn government_day(&mut self) {
+    fn government_day(&mut self, day: &mut LedgerDay) {
         if self.actors.nations.is_empty() {
             self.seed_government();
         }
         let Some(coin) = self.market.principal() else { return; };
         let days_needs = self.actors.pops.values().next().map_or(1.0, |p| p.day_savings(&self.market));
-        let sold = &self.market.sold;
-        let ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        let mut ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        ids.sort_unstable();
         for id in ids {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
             // Create any missing owned firms for PublicProvision modules.
             let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
-            nation.ensure_owned_firms(&mut self.factuals, &mut self.actors.firms, &mut next_id);
-            nation.fill_tax_bags(sold, days_needs, &mut self.actors, &self.factuals);
+            nation.ensure_owned_firms(&mut self.factuals, &mut self.market, &mut self.actors.firms, &mut next_id);
+            nation.fill_tax_bags(&self.market.sold, days_needs, &mut self.actors, &self.factuals);
             nation.fill_poll_tax(&mut self.actors, days_needs);
             nation.fill_baby_tax(&mut self.actors, days_needs);
             nation.fill_wealth_tax(&mut self.actors, &self.market, &self.factuals, days_needs);
             nation.fill_income_tax(&mut self.actors, days_needs);
-            nation.fill_vat(&mut self.actors, days_needs);
             // Bureaucracy and enforcement needs (tracked; spending later).
             let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
             let (_bureaucracy, _enforcement) = nation.bureaucracy_needs(households);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             nation.last_day.tax_collected = collected;
             // Cover losses on any government-owned firms.
-            nation.cover_firm_losses(&mut self.actors.firms, coin);
+            let minted = nation.cover_firm_losses(&mut self.actors.firms, coin);
+            if minted > 0.0 {
+                day.coins.entry(coin).or_default().minted += minted;
+            }
             let interest = nation.debt * nation.interest_rate;
             nation.accrue_interest();
             nation.last_day.interest_paid = interest;
@@ -661,6 +681,24 @@ impl PlayState {
                     _ => {}
                 }
             }
+            self.actors.nations.insert(id, nation);
+        }
+    }
+
+    /// # Government VAT
+    ///
+    /// Fills and collects VAT after production so `firm.budget.output_value`
+    /// and `firm.budget.input_cost` reflect today's runs.
+    fn government_vat(&mut self) {
+        let Some(coin) = self.market.principal() else { return; };
+        let days_needs = self.actors.pops.values().next().map_or(1.0, |p| p.day_savings(&self.market));
+        let mut ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let mut nation = self.actors.nations.remove(&id).expect("nation");
+            nation.fill_vat(&mut self.actors, days_needs);
+            let collected = nation.collect_taxes(coin, &mut self.actors);
+            nation.last_day.tax_collected += collected;
             self.actors.nations.insert(id, nation);
         }
     }
@@ -1125,7 +1163,7 @@ impl PlayState {
         self.count_makers();
         self.mark_labor_keepers();
         self.mark_owner_labor();
-        // Role production limits.
+        // Role production limits: compare the process's actual output goods.
         for pop in self.actors.pops.values_mut() {
             let allowed: Option<usize> = match pop.role {
                 crate::game::pop::PopRole::Soldier | crate::game::pop::PopRole::Conscript => Some(112),
@@ -1134,19 +1172,34 @@ impl PlayState {
             };
             if let Some(only) = allowed {
                 for line in &mut pop.job.lines {
-                    if line.process != only {
+                    let produces_only = self
+                        .factuals
+                        .processes
+                        .get(&line.process)
+                        .is_some_and(|proc| proc.outputs.iter().any(|output| output.good == only));
+                    if !produces_only {
                         line.target = Some(0.0);
                     }
                 }
             }
         }
-        // Charter gate on pop crafts: zero lines the pop may not sell.
+        // Charter gate on pop crafts: zero lines whose output good the pop may not sell.
         if let Some(nation) = self.actors.nations.values().next() {
             for pop in self.actors.pops.values_mut() {
                 for line in &mut pop.job.lines {
-                    let categories = self.factuals.goods.get(&line.process)
-                        .map(|g| g.categories.as_slice()).unwrap_or(&[]);
-                    if !nation.may_sell(crate::game::actor::Actor::Pop(pop.id), line.process, categories) {
+                    let Some(proc) = self.factuals.processes.get(&line.process) else {
+                        continue;
+                    };
+                    let blocked = proc.outputs.iter().any(|output| {
+                        let categories = self
+                            .factuals
+                            .goods
+                            .get(&output.good)
+                            .map(|g| g.categories.as_slice())
+                            .unwrap_or(&[]);
+                        !nation.may_sell(crate::game::actor::Actor::Pop(pop.id), output.good, categories)
+                    });
+                    if blocked {
                         line.target = Some(0.0);
                     }
                 }

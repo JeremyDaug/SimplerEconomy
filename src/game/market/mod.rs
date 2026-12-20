@@ -685,7 +685,7 @@ impl Market {
         rng: &mut dyn RngCore,
         banned: &std::collections::HashSet<usize>,
         mut nation: Option<&mut crate::game::nation::Nation>,
-    ) {
+    ) -> f64 {
         // Yesterday's sales have already been planned. Review and clear them before the new day.
         for pop in pops.iter_mut() {
             pop.review_offers(&factuals.config.pop);
@@ -722,6 +722,8 @@ impl Market {
                 && !factuals.is_untradeable(offer.good)
                 && !banned.contains(&offer.good)
         });
+        let mut nation_minted = 0.0;
+        let mut early_sales: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
         if let Some(nation) = nation.as_mut() {
             // Drop offers the seller is not chartered to sell.
             offers.retain(|offer| {
@@ -732,10 +734,10 @@ impl Market {
                     .unwrap_or(&[]);
                 nation.may_sell(offer.seller, offer.good, categories)
             });
-            nation.early_market_day(self, factuals, &mut offers, pops, firms);
+            nation_minted += nation.early_market_day(self, factuals, &mut offers, pops, firms, &mut early_sales);
             let households: f64 = pops.iter().map(|p| p.demographics.household.count).sum();
-            nation.buy_admin_goods(self, &mut offers, pops, firms, households);
-            nation.buy_military_goods(self, &mut offers, pops, firms);
+            nation_minted += nation.buy_admin_goods(self, &mut offers, pops, firms, households, &mut early_sales);
+            nation_minted += nation.buy_military_goods(self, &mut offers, pops, firms, &mut early_sales);
         }
         // Only whole buy steps exist to the market: a fraction stays with its
         // holder.
@@ -795,6 +797,14 @@ impl Market {
         for (good, units) in owner_paid {
             book.note_paid(good, units);
         }
+        for ((seller, good), (units, value)) in early_sales {
+            let entry = book.deal.sold.entry((seller, good)).or_insert((0.0, 0.0));
+            entry.0 += units;
+            entry.1 += value;
+            if let Some(coin) = self.principal() {
+                book.note_paid(coin, value);
+            }
+        }
         let mut firm_order: Vec<usize> = (0..firms.len()).collect();
         firm_order.shuffle(rng);
         // One index of the offers for every shop of the day, so each meeting
@@ -803,10 +813,29 @@ impl Market {
         for index in firm_order {
             let (before, rest) = firms.split_at_mut(index);
             let (firm, after) = rest.split_first_mut().expect("firm index is in range");
-            book.absorb(firm.market_day_with(self, factuals, &mut offers, &mut offer_index, pops, before, after, rng));
+            book.absorb(firm.market_day_with(
+                self,
+                factuals,
+                &mut offers,
+                &mut offer_index,
+                pops,
+                before,
+                after,
+                nation.as_deref_mut(),
+                rng,
+            ));
         }
         // Pops shop the offers. A buy takes another actor's goods.
-        book.absorb(crate::game::pop::buy_from_offers_with(pops, firms, self, factuals, &mut offers, &mut offer_index, rng));
+        book.absorb(crate::game::pop::buy_from_offers_with(
+            pops,
+            firms,
+            nation.as_deref_mut(),
+            self,
+            factuals,
+            &mut offers,
+            &mut offer_index,
+            rng,
+        ));
         // Each buyer and seller moves its differential on how the day went.
         self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
         // Auctioned goods clear once at the end of the day.
@@ -834,6 +863,7 @@ impl Market {
         self.age_soft_offers(factuals, &posted, &offers);
         // Last, the day's trades recenter the core price and the differentials.
         self.recenter(factuals, pops, firms, &book.deal);
+        nation_minted
     }
 
     /// # Recenter

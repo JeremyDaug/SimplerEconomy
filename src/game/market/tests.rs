@@ -146,12 +146,7 @@ mod orders_should {
         let mut pops = [buyer, seller];
         let mut firms: Vec<Firm> = Vec::new();
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(market.goods[&BREAD].sought, 5.0);
         near(market.goods[&BREAD].offered, 6.0);
         near(market.goods[&BREAD].volume, 5.0);
@@ -393,12 +388,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(firms[0].property[&INPUT].quantity, 3.0);
         near(firms[0].property[&INPUT].reserve, 3.0);
         near(firms[0].property[&GRAIN].quantity, 2.0);
@@ -572,12 +562,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(firms[0].property[&INPUT_A].quantity, 1.0);
         near(firms[0].property[&INPUT_B].quantity, 1.0);
         near(firms[0].property[&GRAIN].quantity, 0.0);
@@ -797,12 +782,7 @@ mod orders_should {
         let mut pops = [buyer];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         let sold = firms[0].property[&BREAD].sold;
         assert!(sold > 0.0);
         near(firms[0].budget.sold_value, sold * 3.0);
