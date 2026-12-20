@@ -1755,8 +1755,18 @@ impl Visualizer {
             .open(&mut open)
             .show(ctx, |ui| {
                 if let Some(data) = self.state.factuals.institutions.get(&id) {
+                    ui.label(format!("Kind: {:?}", data.kind));
                     ui.label(format!("Religion: {}", data.religion));
                     ui.label(format!("Tithe: {:.1}%", data.tithe_rate * 100.0));
+                    if let Some(g) = data.charity_good {
+                        ui.label(format!("Charity: {} @ {:.2}", good_name(&self.state, g), data.charity_price));
+                    }
+                    if let Some(g) = data.services_good {
+                        ui.label(format!("Services: {} @ {:.2}", good_name(&self.state, g), data.services_price));
+                    }
+                    if !data.processes.is_empty() {
+                        ui.label(format!("Processes: {:?}", data.processes));
+                    }
                     ui.separator();
                     ui.label("Modules");
                     if data.modules.is_empty() {
@@ -1785,6 +1795,7 @@ impl Visualizer {
                         ui.label(format!("  Income {:.1} (tithe {:.1}, charity {:.1})", income, day.tithe, day.charity_income));
                         ui.label(format!("  Expenses {:.1} (wages {:.1}, gifts {:.1}, festival {:.1})", expenses, day.wages, day.poor_gifts, day.festival));
                         ui.label(format!("  Services {:.1}  research {:.1}", day.services, day.research));
+                        ui.label(format!("  Priests: {} pops, {:.1} time", day.priests.len(), day.priest_time()));
                         let budget = self.inst_history.get(&id).map(|hist| {
                             let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
                             ChartSpec::stack("institutions/detail/budget", "Budget", days, vec![
@@ -1813,13 +1824,22 @@ impl Visualizer {
             for nid in nation_ids {
             let Some(nation) = self.state.actors.nations.get(&nid) else { continue; };
                 ui.label(format!("{} (id {})", nation.name, nation.id));
-                ui.label(format!("  legitimacy {:.2}  authority {:.2}", nation.legitimacy, nation.authority));
+                let households: f64 = self.state.actors.pops.values().map(|p| p.demographics.household.count).sum();
+                let (bur_need, enf_need) = nation.bureaucracy_needs(households);
+                let bur_have = nation.holding(111);
+                let enf_have = nation.holding(112);
+                let leg_target = nation.legitimacy_target(&self.state.actors);
+                let auth_target = nation.authority_target(households);
+                ui.label(format!("  legitimacy {:.2} → {:.2}  authority {:.2} → {:.2}", nation.legitimacy, leg_target, nation.authority, auth_target));
+                ui.label(format!("  bureaucracy {:.1}/{:.1}  enforcement {:.1}/{:.1}", bur_have, bur_need, enf_have, enf_need));
+                ui.label(format!("  black market {:.0}%", nation.black_market * 100.0));
                 ui.label(format!("  debt {:.1}  crises: debt={} interest={}", nation.debt, nation.debt_crisis, nation.interest_crisis));
                 ui.label(format!("  ruler: {:?} share {:.0}%", nation.ruler, nation.ruler_share * 100.0));
                 ui.label(format!("  interest rate {:.4}", nation.interest_rate));
                 let m = &nation.military;
                 ui.label(format!("  military size {:.0} (hired {:.0}, drafted {:.0})", m.size, m.hired, m.drafted));
                 ui.label(format!("    force {:.1} armor {:.1}  off {:.0} def {:.0}", m.force, m.armor, m.offensive_power(), m.defensive_power()));
+                ui.label(format!("    drafting {}  training {:.2}  morale {:.2}", m.drafting, m.training, m.morale));
                 let day = &nation.last_day;
                 ui.label(format!("  Budget: income {:.1}  expenses {:.1}", day.income(), day.expenses()));
                 ui.label(format!("    tax {:.1}  interest {:.1}  wages {:.1}  losses {:.1}  goods {:.1}",
