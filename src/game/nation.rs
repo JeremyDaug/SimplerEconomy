@@ -1494,23 +1494,47 @@ impl Nation {
         unmet: bool,
         gap: Option<f64>,
         power: f64,
+        bid_ceiling: Option<f64>,
     ) {
         let config = &factuals.config.deal;
         let price = market.price(good).max(0.01);
+        let cap = bid_ceiling.filter(|c| c.is_finite() && *c > 0.0);
         let mut next = bid;
-        if unmet && power + 1e-12 >= bid {
-            let step = match gap {
-                Some(gap) if gap.is_finite() && gap > 0.0 => (gap + config.step).min(config.step_max),
-                _ => config.step_max,
-            };
-            next = bid * (1.0 + step.max(0.0));
-            // Never bid more than the nation could pay for one unit.
-            if next > power {
-                next = power.max(bid);
+        if let Some(c) = cap {
+            if next > c {
+                // Ease runaway bids back down to the budget/return ceiling.
+                next = c;
+            }
+        }
+        if unmet && power + 1e-12 >= next {
+            if cap.map_or(true, |c| next + 1e-12 < c) {
+                let step = match gap {
+                    Some(gap) if gap.is_finite() && gap > 0.0 => (gap + config.step).min(config.step_max),
+                    _ => config.step_max,
+                };
+                next = next * (1.0 + step.max(0.0));
+                // Never bid more than the nation could pay for one unit.
+                if next > power {
+                    next = power.max(bid);
+                }
+                if let Some(c) = cap {
+                    next = next.min(c);
+                }
+            }
+        } else if !unmet {
+            // Order filled: gently minimize cost when the bid sits near the soft ceiling.
+            if let Some(c) = cap {
+                if next > c * 0.85 {
+                    let ease = config.step.max(0.02);
+                    next = (next * (1.0 - ease)).max(price * 0.5).max(1e-9);
+                }
             }
         }
         if config.quote_pull_strength > 0.0 {
             next = crate::game::deal::market_pull(next, price, config.quote_pull_strength, config.quote_pull_scale).max(1e-9);
+        }
+        if let Some(c) = cap {
+            next = next.min(c);
         }
         self.buy_bids.insert(good, next);
     }
@@ -1539,6 +1563,7 @@ impl Nation {
         good: usize,
         want: f64,
         allow_debt: bool,
+        bid_ceiling: Option<f64>,
         pops: &mut [crate::game::pop::Pop],
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
@@ -1551,7 +1576,12 @@ impl Nation {
         let deal_on = factuals.config.deal.enabled;
         let tick = factuals.config.market.price_tick;
         let price = market.price(good).max(0.01);
-        let bid = if deal_on { self.nation_bid(market, good) } else { price };
+        let cap = bid_ceiling.filter(|c| c.is_finite() && *c > 0.0);
+        let raw_bid = if deal_on { self.nation_bid(market, good) } else { price };
+        let bid = match cap {
+            Some(c) => raw_bid.min(c),
+            None => raw_bid,
+        };
         let power = self.buying_power(coin, allow_debt);
         let affordable = if bid > 0.0 { (power / bid).max(0.0) } else { 0.0 };
         let sought = want.min(affordable);
@@ -1616,7 +1646,16 @@ impl Nation {
             }
         }
         if deal_on {
-            self.step_nation_bid(market, factuals, good, bid, unmet, if priced_out { min_gap } else { None }, power);
+            self.step_nation_bid(
+                market,
+                factuals,
+                good,
+                bid,
+                unmet,
+                if priced_out { min_gap } else { None },
+                power,
+                cap,
+            );
         }
         (minted, bought)
     }
@@ -1742,6 +1781,72 @@ impl Nation {
         self.buy_admin_goods_booked(market, &Factuals::new(), offers, pops, firms, households, sales, None)
     }
 
+    /// Return- and cost-anchored per-unit bid ceiling for bureaucracy (111)
+    /// and enforcement (112).
+    ///
+    /// Revenue-generating laws treat their return per unit of admin as a soft
+    /// cap (capped at 75% so admin never consumes 100% of tax receipts), while
+    /// negative-cost / spending laws exert downward cost pressure down to a
+    /// modest operating floor so they can still function. Before first tax
+    /// collection (Day-1 bootstrap), falls back to a safe 5.0 coin/unit cap.
+    pub fn admin_bid_ceiling(&self, good: usize, households: f64) -> f64 {
+        let base = (households / 100.0).max(0.0);
+        let (total_b_need, total_e_need) = self.bureaucracy_needs(households);
+        let good_total_need = if good == 111 {
+            total_b_need.max(1e-6)
+        } else {
+            total_e_need.max(1e-6)
+        };
+
+        let mut rev_sum = 0.0;
+        let mut tax_weight_sum = 0.0;
+        let mut spend_weight_sum = 0.0;
+        for (idx, m) in self.modules.iter().enumerate() {
+            let w = Self::module_admin_weight(m);
+            if Self::is_revenue_tax(m) {
+                tax_weight_sum += w;
+                if let Some(st) = self.module_stats.get(idx) {
+                    rev_sum += st.revenue_ema.max(0.0);
+                }
+            } else {
+                spend_weight_sum += w;
+            }
+        }
+        let total_weight = tax_weight_sum + spend_weight_sum;
+
+        // Bootstrap fallback before first tax collection.
+        if rev_sum <= 1e-6 && self.revenue_ema <= 1e-6 {
+            return 5.0;
+        }
+
+        let tax_admin_need = if good == 111 {
+            if tax_weight_sum > 0.0 {
+                (base * tax_weight_sum).max(base * 0.25).max(1e-6)
+            } else {
+                0.0
+            }
+        } else if total_weight > 0.0 && tax_weight_sum > 0.0 {
+            total_e_need * (tax_weight_sum / total_weight)
+        } else {
+            0.0
+        };
+
+        let soft_cap = if tax_admin_need > 1e-6 && rev_sum > 1e-6 {
+            0.75 * (rev_sum / tax_admin_need)
+        } else {
+            0.75 * (self.revenue_ema.max(rev_sum) / good_total_need)
+        };
+
+        let spending_share = if total_weight > 0.0 {
+            (spend_weight_sum / total_weight).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pressured = soft_cap * (1.0 - 0.35 * spending_share);
+        let operating_floor = ((self.revenue_ema.max(rev_sum) / good_total_need) * 0.25).max(0.25);
+        pressured.max(operating_floor).max(0.25)
+    }
+
     /// [`Self::buy_admin_goods`] with the day's `factuals` and the day's
     /// `book`, so unmet, affordable admin demand is logged like other buys.
     #[allow(clippy::too_many_arguments)]
@@ -1765,7 +1870,20 @@ impl Nation {
             let have = self.holding(good);
             let still = (need - have).max(0.0);
             if still <= 0.0 { continue; }
-            let (m, _) = self.nation_buy(market, factuals, offers, good, still, true, pops, firms, sales, book.as_deref_mut());
+            let ceiling = self.admin_bid_ceiling(good, households);
+            let (m, _) = self.nation_buy(
+                market,
+                factuals,
+                offers,
+                good,
+                still,
+                true,
+                Some(ceiling),
+                pops,
+                firms,
+                sales,
+                book.as_deref_mut(),
+            );
             minted += m;
         }
         minted
@@ -1929,16 +2047,31 @@ impl Nation {
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
         mut book: Option<&mut crate::game::pop::ShopBook>,
     ) -> f64 {
-        if market.principal().is_none() { return 0.0; }
+        let Some(coin) = market.principal() else { return 0.0; };
         let need = self.military.size;
         if need <= 0.0 { return 0.0; }
+        let (_, military_budget, _) = self.budget_envelope(coin);
         let mut minted = 0.0;
         // 17 blades (force 1), 116 armor (armor 1), 117 supplies
         for good in [17usize, 116, 117] {
             let have = self.holding(good);
             let still = (need - have).max(0.0);
             if still <= 0.0 { continue; }
-            let (m, _) = self.nation_buy(market, factuals, offers, good, still, true, pops, firms, sales, book.as_deref_mut());
+            let ceiling = (((military_budget / 3.0) / still.max(0.1)).max(1.0) * 2.0)
+                .min(military_budget.max(10.0));
+            let (m, _) = self.nation_buy(
+                market,
+                factuals,
+                offers,
+                good,
+                still,
+                true,
+                Some(ceiling),
+                pops,
+                firms,
+                sales,
+                book.as_deref_mut(),
+            );
             minted += m;
         }
         minted
@@ -1978,7 +2111,8 @@ impl Nation {
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
         mut book: Option<&mut crate::game::pop::ShopBook>,
     ) -> f64 {
-        if market.principal().is_none() { return 0.0; }
+        let Some(coin) = market.principal() else { return 0.0; };
+        let (_, _, subsidy_budget) = self.budget_envelope(coin);
         self.ensure_module_stats();
         let provisions: Vec<(usize, usize, f64, bool)> = self
             .modules
@@ -1995,7 +2129,22 @@ impl Nation {
             let still = (target - self.holding(good)).max(0.0);
             if still > 0.0 {
                 let before_bought = self.last_day.goods_bought;
-                let (m, _) = self.nation_buy(market, factuals, offers, good, still, allow_debt, pops, firms, sales, book.as_deref_mut());
+                let ceiling = (subsidy_budget / still.max(1.0))
+                    .max(market.price(good) * 1.25)
+                    .min(subsidy_budget.max(5.0));
+                let (m, _) = self.nation_buy(
+                    market,
+                    factuals,
+                    offers,
+                    good,
+                    still,
+                    allow_debt,
+                    Some(ceiling),
+                    pops,
+                    firms,
+                    sales,
+                    book.as_deref_mut(),
+                );
                 let spent = (self.last_day.goods_bought - before_bought).max(0.0);
                 if let Some(stats) = self.module_stats.get_mut(mod_idx) {
                     stats.today_cost += spent;
@@ -2119,9 +2268,16 @@ impl Nation {
         let weights: Vec<f64> = self.modules.iter().map(Self::module_admin_weight).collect();
         let total_weight: f64 = weights.iter().copied().sum();
         let intv01 = (self.personality.intervention.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let revenue_tax_count = self.modules.iter().filter(|m| Self::is_revenue_tax(m)).count();
+        let in_crisis = self.in_budgetary_crisis();
 
         // Build deterministic priority order: (tier, score, idx).
         // Higher tier and higher score come first; ties break by lower module index.
+        //   Tier 4: established positive-return revenue taxes, or the nation's sole revenue tax
+        //   Tier 3: untested revenue taxes (<10 days) or previously starved taxes (eff <= 0.10)
+        //   Tier 2: non-revenue modules (PublicProvision, Ban, Charter) — lowered to tier 1 if
+        //           sole revenue tax or budgetary crisis so spending never starves tax collection
+        //   Tier 1: established revenue taxes that actually ran (eff > 0.10) and still lost money
         let mut order: Vec<(u8, f64, usize)> = (0..len)
             .map(|idx| {
                 let w = weights[idx];
@@ -2131,15 +2287,23 @@ impl Nation {
                 let m = &self.modules[idx];
                 let st = &self.module_stats[idx];
                 if Self::is_revenue_tax(m) {
-                    if st.days_active >= 10 {
+                    if revenue_tax_count == 1 {
+                        (4u8, st.efficiency(w), idx)
+                    } else if st.days_active >= 10 {
                         if st.net_ema() >= 0.0 {
-                            (3u8, st.efficiency(w), idx)
+                            (4u8, st.efficiency(w), idx)
+                        } else if st.effectiveness <= 0.10 {
+                            // Previously starved tax: keep above non-revenue modules so it can recover.
+                            (3u8, 0.5, idx)
                         } else {
+                            // Actually ran (>10% effective) and still lost money: demote below non-revenue.
                             (1u8, st.efficiency(w), idx)
                         }
                     } else {
-                        (2u8, 0.5, idx)
+                        (3u8, 0.5, idx)
                     }
+                } else if revenue_tax_count == 1 || in_crisis {
+                    (1u8, intv01, idx)
                 } else {
                     (2u8, intv01, idx)
                 }
@@ -2306,6 +2470,10 @@ impl Nation {
         let treasury_flush = !in_crisis && self.debt <= 1e-6 && treasury > buffer_target * 2.0;
         let revenue_tax_count = self.modules.iter().filter(|m| Self::is_revenue_tax(m)).count();
         let min_days_active: u64 = if in_crisis { 0 } else { 20 };
+        let cen = self.personality.centralization.clamp(-1.0, 1.0);
+        let intv = self.personality.intervention.clamp(-1.0, 1.0);
+        let agg = self.personality.aggression.clamp(-1.0, 1.0);
+        let shrink_bias = (-cen - intv - agg) / 3.0;
 
         // 0. Full Default emergency: repeal spending PublicProvision laws immediately
         //    with authority triggers waived.
@@ -2396,13 +2564,62 @@ impl Nation {
                     return true;
                 }
             }
+
+            // Small-state / libertarian pole: decentralizing, non-interventionist,
+            // non-aggressive governments actively shrink the state when not under fiscal stress.
+            if !in_default
+                && !fiscal_stress
+                && shrink_bias > 0.20
+                && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.10
+            {
+                let shrink_idx = self
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| !Self::is_revenue_tax(m) || revenue_tax_count > 1)
+                    .max_by_key(|&(idx, m)| {
+                        let prio: u8 = match m {
+                            Module::Ban { .. } => 4,
+                            Module::PublicProvision { .. } => 3,
+                            Module::Vat { .. } | Module::WealthTax { .. } | Module::IncomeTax { .. } => 2,
+                            _ => 1,
+                        };
+                        (prio, usize::MAX - idx)
+                    })
+                    .map(|(idx, _)| idx);
+                if let Some(idx) = shrink_idx {
+                    let removed = self.remove_module(idx).expect("checked idx");
+                    let summary = describe_module(&removed, factuals);
+                    let reason = format!("small-state deregulation (shrink bias {:+.2})", shrink_bias);
+                    self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.02, households);
+                    return true;
+                }
+            }
         }
 
         // 2. Modify an existing tax rate up (fiscal stress) or down (flush/unpopular).
         //    In Full Default, authority and legitimacy gates are dropped so the
         //    government can adjust taxes immediately to salvage its budget.
+        //    If fiscal stress persists after a sole tax has already been nudged up
+        //    (e.g. SalesTax >= 14%), yield to Step 3 so the government diversifies
+        //    its tax base instead of cranking a single narrow levy to 25%.
+        let should_diversify_tax = fiscal_stress
+            && revenue_tax_count == 1
+            && self.modules.len() < 6
+            && (in_default
+                || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
+                    && self.legitimacy >= 0.40))
+            && self.modules.iter().any(|m| match m {
+                Module::SalesTax { kind: TaxKind::Percent, rate: Price::Static(r), .. }
+                | Module::Vat { rate: Price::Static(r) }
+                | Module::IncomeTax { rate: Price::Static(r) } => *r >= 0.14 - 1e-9,
+                Module::PollTax { rate: Price::Static(r), .. } => *r >= 0.25 - 1e-9,
+                Module::WealthTax { rate: Price::Static(r), .. } => *r >= 0.02 - 1e-9,
+                _ => false,
+            });
+
         if in_default || self.authority >= Self::MODIFY_LAW_AUTHORITY_COST + 0.15 {
-            if fiscal_stress && (in_default || self.legitimacy >= 0.45) {
+            if fiscal_stress && !should_diversify_tax && (in_default || self.legitimacy >= 0.45) {
                 let best_idx = self
                     .modules
                     .iter()
@@ -2434,7 +2651,7 @@ impl Nation {
                         return true;
                     }
                 }
-            } else if treasury_flush || self.legitimacy < 0.45 || avg_mood < 0.45 {
+            } else if !fiscal_stress && (treasury_flush || self.legitimacy < 0.45 || avg_mood < 0.45) {
                 let high_idx = self
                     .modules
                     .iter()
@@ -2462,37 +2679,63 @@ impl Nation {
             }
         }
 
-        // 3. Implement a new personality-driven law if capacity and authority allow.
+        // 3. Implement a new personality-spectrum law if capacity and authority allow.
         //    In Full Default, authority and legitimacy triggers are dropped for
         //    enacting revenue-raising taxes, while new spending laws are blocked.
-        if self.modules.len() < 6 {
+        //    Max law count scales with state-size preference: small-state rulers
+        //    resist expanding beyond essentials, neutral rulers balance around 4
+        //    laws across both sides, and centralizing/interventionist rulers grow to 6.
+        let max_laws = if in_default || fiscal_stress {
+            6
+        } else if shrink_bias > 0.20 {
+            2
+        } else if cen > 0.25 || intv > 0.25 {
+            6
+        } else {
+            4
+        };
+        let small_state_restraint =
+            !in_default && !fiscal_stress && revenue_tax_count > 0 && shrink_bias > 0.20;
+
+        if self.modules.len() < max_laws && !small_state_restraint {
             let can_enact_tax = in_default
                 || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
                     && self.legitimacy >= 0.40);
+            let can_enact_non_tax = !in_default
+                && !fiscal_stress
+                && self.debt_brake >= 0.90
+                && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
+                && self.legitimacy >= 0.40;
             let wants_tax = in_default
                 || fiscal_stress
-                || revenue_tax_count == 0
-                || self.personality.aggression > 0.20
-                || self.personality.centralization > 0.20;
-            if can_enact_tax && wants_tax {
-                if let Some((module, mut reason)) = self.pick_new_tax(fiscal_stress) {
+                || revenue_tax_count < 2
+                || cen > 0.15
+                || intv > 0.15
+                || agg > 0.15;
+
+            let candidates = self.score_law_candidates(
+                fiscal_stress,
+                in_default,
+                can_enact_tax && wants_tax,
+                can_enact_non_tax,
+                factuals,
+            );
+            if let Some(best_score) = candidates
+                .iter()
+                .map(|c| c.3)
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .reduce(f64::max)
+            {
+                let close: Vec<_> = candidates
+                    .into_iter()
+                    .filter(|c| c.3 >= best_score - 0.12 && c.3 > 0.0)
+                    .collect();
+                if !close.is_empty() {
+                    let pick = ((day / 10) + self.law_history.len() as u64) as usize % close.len();
+                    let (module, mut reason, leg_delta, _) = close.into_iter().nth(pick).unwrap();
                     if in_default {
                         reason = format!("full default emergency tax ({reason})");
                     }
-                    let summary = describe_module(&module, factuals);
-                    self.push_module(module);
-                    self.apply_law_change(day, LawAction::Implemented, summary, reason, -0.03, households);
-                    return true;
-                }
-            }
-            if !in_default
-                && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
-                && self.legitimacy >= 0.40
-                && self.personality.intervention > 0.25
-                && !fiscal_stress
-                && self.debt_brake >= 0.90
-            {
-                if let Some((module, reason, leg_delta)) = self.pick_intervention_law(factuals) {
                     let summary = describe_module(&module, factuals);
                     self.push_module(module);
                     self.apply_law_change(day, LawAction::Implemented, summary, reason, leg_delta, households);
@@ -2532,127 +2775,190 @@ impl Nation {
         false
     }
 
-    fn pick_new_tax(&self, fiscal_stress: bool) -> Option<(Module, String)> {
-        let has_vat = self.modules.iter().any(|m| matches!(m, Module::Vat { .. }));
-        let has_income = self.modules.iter().any(|m| matches!(m, Module::IncomeTax { .. }));
-        let has_wealth = self.modules.iter().any(|m| matches!(m, Module::WealthTax { .. }));
-        let has_poll = self.modules.iter().any(|m| matches!(m, Module::PollTax { .. }));
-        let has_broad_sales = self.modules.iter().any(|m| {
-            matches!(m, Module::SalesTax { target, .. } if target.goods.is_empty() && target.categories.is_empty())
-        });
+    /// Scores candidate new laws across the personality spectrum.
+    ///
+    /// - Neutral / midpoint rulers (~0.0) have neutral taxes (`SalesTax`,
+    ///   `PollTax`, `IncomeTax`) and modest buy-and-resell `PublicProvision`
+    ///   open with close scores so they balance the budget and sample both
+    ///   sides without diving into extreme laws.
+    /// - Extreme laws (`Vat`, `WealthTax`, `Ban`, state-owned `PublicProvision`)
+    ///   are soft-locked to their corresponding personality ranges.
+    /// Returns `(module, reason, legitimacy_delta, score)`.
+    fn score_law_candidates(
+        &self,
+        fiscal_stress: bool,
+        in_default: bool,
+        allow_tax: bool,
+        allow_non_tax: bool,
+        factuals: &Factuals,
+    ) -> Vec<(Module, String, f64, f64)> {
+        let cen = self.personality.centralization.clamp(-1.0, 1.0);
+        let intv = self.personality.intervention.clamp(-1.0, 1.0);
+        let agg = self.personality.aggression.clamp(-1.0, 1.0);
+        let stress_bonus = if fiscal_stress { 0.15 } else { 0.0 };
+        let why = if fiscal_stress { "fiscal need" } else { "state policy" };
+        let mut out: Vec<(Module, String, f64, f64)> = Vec::new();
 
-        let why = if fiscal_stress { "fiscal need" } else { "autocratic revenue expansion" };
-        if self.personality.centralization > 0.20 {
-            if !has_vat {
-                return Some((
-                    Module::Vat { rate: Price::Static(0.06) },
-                    format!("{why} (high centralization)"),
-                ));
-            }
-            if !has_income {
-                return Some((
-                    Module::IncomeTax { rate: Price::Static(0.06) },
-                    format!("{why} (high centralization)"),
-                ));
-            }
-        }
-        if self.personality.intervention > 0.20 && !has_wealth {
-            return Some((
-                Module::WealthTax {
-                    target: crate::game::module::GoodTarget::default(),
-                    rate: Price::Static(0.01),
-                    floor: 20.0,
-                    applies_to: AppliesTo::Both,
-                },
-                format!("{why} (high intervention)"),
-            ));
-        }
-        if !has_poll {
-            return Some((
-                Module::PollTax {
-                    target: crate::game::household::HouseholdTarget::ADULT,
-                    rate: Price::Static(0.10),
-                    applies_to: AppliesTo::Pops,
-                },
-                format!("{why} (broad poll levy)"),
-            ));
-        }
-        if !has_broad_sales {
-            return Some((
-                Module::SalesTax {
-                    target: crate::game::module::GoodTarget::default(),
-                    rate: Price::Static(0.05),
-                    kind: TaxKind::Percent,
-                    applies_to: AppliesTo::Both,
-                    bureaucracy_cost: 0.0,
-                },
-                format!("{why} (general sales levy)"),
-            ));
-        }
-        if !has_income {
-            return Some((
-                Module::IncomeTax { rate: Price::Static(0.05) },
-                format!("{why} (income levy)"),
-            ));
-        }
-        None
-    }
+        if allow_tax {
+            let has_vat = self.modules.iter().any(|m| matches!(m, Module::Vat { .. }));
+            let has_income = self.modules.iter().any(|m| matches!(m, Module::IncomeTax { .. }));
+            let has_wealth = self.modules.iter().any(|m| matches!(m, Module::WealthTax { .. }));
+            let has_poll = self.modules.iter().any(|m| matches!(m, Module::PollTax { .. }));
+            let has_broad_sales = self.modules.iter().any(|m| {
+                matches!(m, Module::SalesTax { target, .. } if target.goods.is_empty() && target.categories.is_empty())
+            });
 
-    fn pick_intervention_law(&self, factuals: &Factuals) -> Option<(Module, String, f64)> {
-        // Prefer subsidizing a basic food good (bread=3, grain=1) if not already provisioned.
-        for candidate in [3usize, 1] {
-            if !factuals.goods.contains_key(&candidate) {
-                continue;
-            }
-            let already = self.modules.iter().any(|m| {
-                m.public_provision().is_some_and(|(g, _, _, _, _)| g == candidate)
-            });
-            if !already {
-                return Some((
-                    Module::PublicProvision {
-                        good: candidate,
-                        target_units: 0.0,
-                        pricing: PublicPricing::Margin(-0.15),
-                        allow_debt: false,
-                        owned_firm: None,
-                    },
-                    format!("interventionist staple subsidy (intv {:+.2})", self.personality.intervention),
-                    0.02,
-                ));
-            }
-        }
-        // Otherwise consider banning a non-essential luxury/vice good (never survival basics).
-        const NON_ESSENTIAL: &[&str] = &["jewelry", "bronze_mirror", "beer"];
-        for &name in NON_ESSENTIAL {
-            let Some((&good_id, _)) = factuals
-                .goods
-                .iter()
-                .filter(|(_, g)| g.name == name)
-                .min_by_key(|(id, _)| **id)
-            else {
-                continue;
-            };
-            let already_banned = self.modules.iter().any(|m| {
-                m.ban().is_some_and(|(t, _)| t.goods.contains(&good_id))
-            });
-            let directly_taxed = self.modules.iter().any(|m| {
-                m.sales_tax().is_some_and(|(t, _, _, _, _)| t.goods.contains(&good_id))
-            });
-            if !already_banned && !directly_taxed {
-                return Some((
-                    Module::Ban {
-                        target: crate::game::module::GoodTarget {
-                            goods: vec![good_id],
-                            ..Default::default()
-                        },
+            if !has_broad_sales {
+                let score = 0.55 + 0.10 * (1.0 - cen.abs()) + stress_bonus;
+                out.push((
+                    Module::SalesTax {
+                        target: crate::game::module::GoodTarget::default(),
+                        rate: Price::Static(0.05),
+                        kind: TaxKind::Percent,
+                        applies_to: AppliesTo::Both,
                         bureaucracy_cost: 0.0,
                     },
-                    format!("interventionist moral ban (intv {:+.2})", self.personality.intervention),
-                    -0.02,
+                    format!("{why} (general sales levy)"),
+                    -0.03,
+                    score,
+                ));
+            }
+            if !has_poll {
+                let score = 0.58 - 0.15 * cen + 0.10 * agg + stress_bonus;
+                out.push((
+                    Module::PollTax {
+                        target: crate::game::household::HouseholdTarget::ADULT,
+                        rate: Price::Static(0.10),
+                        applies_to: AppliesTo::Pops,
+                    },
+                    format!("{why} (broad poll levy)"),
+                    -0.03,
+                    score,
+                ));
+            }
+            if !has_income && (cen >= -0.25 || in_default) {
+                let rate = if cen > 0.25 { 0.06 } else { 0.05 };
+                let score = 0.56 + 0.35 * cen + stress_bonus;
+                out.push((
+                    Module::IncomeTax { rate: Price::Static(rate) },
+                    format!("{why} (income levy, cen {cen:+.2})"),
+                    -0.03,
+                    score,
+                ));
+            }
+            // VAT is soft-locked to centralizing governments (cen >= 0.15).
+            if !has_vat && (cen >= 0.15 || (in_default && cen >= 0.0)) {
+                let score = 0.45 + 0.70 * cen + stress_bonus;
+                out.push((
+                    Module::Vat { rate: Price::Static(0.06) },
+                    format!("{why} (centralizing VAT, cen {cen:+.2})"),
+                    -0.03,
+                    score,
+                ));
+            }
+            // WealthTax is soft-locked to interventionist governments (intv >= 0.10).
+            if !has_wealth && intv >= 0.10 {
+                let score = 0.42 + 0.65 * intv + 0.15 * cen + stress_bonus;
+                out.push((
+                    Module::WealthTax {
+                        target: crate::game::module::GoodTarget::default(),
+                        rate: Price::Static(0.01),
+                        floor: 20.0,
+                        applies_to: AppliesTo::Both,
+                    },
+                    format!("{why} (interventionist wealth levy, intv {intv:+.2})"),
+                    -0.03,
+                    score,
                 ));
             }
         }
-        None
+
+        if allow_non_tax {
+            // Staple PublicProvision: neutral/moderate rulers use buy-and-resell
+            // (owned_firm: None); centralizing + interventionist rulers create a
+            // state-owned firm (owned_firm: Some(0), spawned by ensure_owned_firms).
+            // TODO(future): allow centralizing + interventionist governments to
+            // nationalize / take over an existing private firm instead of only
+            // founding a new public firm.
+            let state_owned = cen > 0.25 && intv > 0.25;
+            if intv >= -0.10 {
+                for candidate in [3usize, 1] {
+                    if !factuals.goods.contains_key(&candidate) {
+                        continue;
+                    }
+                    let already = self.modules.iter().any(|m| {
+                        m.public_provision().is_some_and(|(g, _, _, _, _)| g == candidate)
+                    });
+                    if !already {
+                        let (owned_firm, reason, score) = if state_owned {
+                            (
+                                Some(0usize),
+                                format!("state-owned staple enterprise (cen {cen:+.2}, intv {intv:+.2})"),
+                                0.60 + 0.40 * cen + 0.45 * intv,
+                            )
+                        } else {
+                            (
+                                None,
+                                format!("staple market provision (intv {intv:+.2})"),
+                                0.60 + 0.45 * intv,
+                            )
+                        };
+                        out.push((
+                            Module::PublicProvision {
+                                good: candidate,
+                                target_units: if state_owned { 1.0 } else { 0.0 },
+                                pricing: PublicPricing::Margin(-0.15),
+                                allow_debt: false,
+                                owned_firm,
+                            },
+                            reason,
+                            0.02,
+                            score,
+                        ));
+                        break;
+                    }
+                }
+            }
+
+            // Moral/luxury Ban is strongly soft-locked to interventionist governments (intv >= 0.30).
+            if intv >= 0.30 {
+                const NON_ESSENTIAL: &[&str] = &["jewelry", "bronze_mirror", "beer"];
+                for &name in NON_ESSENTIAL {
+                    let Some((&good_id, _)) = factuals
+                        .goods
+                        .iter()
+                        .filter(|(_, g)| g.name == name)
+                        .min_by_key(|(id, _)| **id)
+                    else {
+                        continue;
+                    };
+                    let already_banned = self.modules.iter().any(|m| {
+                        m.ban().is_some_and(|(t, _)| t.goods.contains(&good_id))
+                    });
+                    let directly_taxed = self.modules.iter().any(|m| {
+                        m.sales_tax().is_some_and(|(t, _, _, _, _)| t.goods.contains(&good_id))
+                    });
+                    if !already_banned && !directly_taxed {
+                        let score = 0.40 + 0.55 * intv + 0.15 * agg;
+                        out.push((
+                            Module::Ban {
+                                target: crate::game::module::GoodTarget {
+                                    goods: vec![good_id],
+                                    ..Default::default()
+                                },
+                                bureaucracy_cost: 0.0,
+                            },
+                            format!("interventionist moral ban (intv {intv:+.2})"),
+                            -0.02,
+                            score,
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+
+        out
     }
 
     pub fn late_market_day(&self, market: &Market, factuals: &Factuals, offers: &[SellOffer]) {
@@ -4194,5 +4500,249 @@ mod tests {
         assert!((nation.personality.novelty - (-0.5)).abs() < 1e-9);
         assert!((nation.legitimacy - 0.25).abs() < 1e-9);
         assert!((nation.authority - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn allocate_admin_capacity_never_lets_public_provision_starve_sole_sales_tax() {
+        let mut market = Market::new(1);
+        market.set_amv(111, 1.0);
+        market.set_amv(112, 1.0);
+
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget { goods: vec![10], ..Default::default() },
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            target_units: 10.0,
+            pricing: PublicPricing::Margin(-0.15),
+            allow_debt: false,
+            owned_firm: None,
+        });
+        // Even after an early negative net_ema day, the sole revenue tax must
+        // never be outranked or starved to 0% by PublicProvision.
+        nation.module_stats[0].days_active = 15;
+        nation.module_stats[0].revenue_ema = 0.0;
+        nation.module_stats[0].cost_ema = 2.0; // negative net_ema
+        nation.module_stats[0].effectiveness = 0.0;
+
+        // No held bureaucracy/enforcement: only the 0.25 * base informal court baseline.
+        nation.allocate_admin_capacity(100.0, &market);
+
+        assert_eq!(nation.module_stats[0].priority_rank, 0, "sole SalesTax ranks first");
+        assert_eq!(nation.module_stats[1].priority_rank, 1, "PublicProvision ranks second");
+        assert!(
+            nation.module_stats[0].effectiveness > 0.15,
+            "sole SalesTax receives the informal baseline instead of 0%, got {}",
+            nation.module_stats[0].effectiveness
+        );
+        assert!(
+            nation.module_stats[1].effectiveness < 1e-9,
+            "PublicProvision gets remaining capacity after sole SalesTax, got {}",
+            nation.module_stats[1].effectiveness
+        );
+    }
+
+    #[test]
+    fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
+        let factuals = dealing_factuals();
+        let coin = 0usize;
+        let mut market = armor_market();
+        market.set_amv(111, 200.0);
+        market.set_amv(112, 200.0);
+        market.set_amv(116, 500.0);
+
+        let mut nation = Nation::new(1, "AnchoredCrown");
+        nation.receive(coin, 100.0);
+        nation.revenue_ema = 40.0;
+        nation.debt_brake = 1.0;
+
+        // 1. Revenue tax sets a soft cap at 0.75 * return_per_admin.
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.module_stats[0].revenue_ema = 40.0;
+        // 1600 households => base = 16, tax_admin_need(111) = 16 => return_per_admin = 2.5 => soft_cap = 1.875.
+        let tax_only_cap = nation.admin_bid_ceiling(111, 1600.0);
+        assert!(
+            (tax_only_cap - 1.875).abs() < 1e-6,
+            "expected 0.75 * (40 / 16) = 1.875, got {tax_only_cap}"
+        );
+
+        // 2. Adding a spending law applies downward cost pressure on bureaucracy ceiling.
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            target_units: 10.0,
+            pricing: PublicPricing::Margin(-0.15),
+            allow_debt: false,
+            owned_firm: None,
+        });
+        let with_spending_cap = nation.admin_bid_ceiling(111, 1600.0);
+        assert!(
+            with_spending_cap < tax_only_cap && with_spending_cap >= 0.25,
+            "spending law should pull admin cap down ({with_spending_cap} < {tax_only_cap})"
+        );
+
+        // 3. Pre-seed runaway bids for bureaucracy (111) and armor (116) and verify
+        //    buy_admin_goods_booked & buy_military_goods_booked pull them down to ceiling.
+        nation.buy_bids.insert(111, 2500.0);
+        nation.buy_bids.insert(116, 3000.0);
+        nation.military.size = 5.0;
+        let mut offers = Vec::new();
+        let mut pops = Vec::new();
+        let mut firms = Vec::new();
+        let mut sales = HashMap::new();
+        let mut book = crate::game::pop::ShopBook::default();
+
+        nation.buy_admin_goods_booked(
+            &market,
+            &factuals,
+            &mut offers,
+            &mut pops,
+            &mut firms,
+            1600.0,
+            &mut sales,
+            Some(&mut book),
+        );
+        assert!(
+            nation.buy_bids[&111] <= with_spending_cap + 1e-9,
+            "bureaucracy bid clamped to ceiling {with_spending_cap}, got {}",
+            nation.buy_bids[&111]
+        );
+
+        let (_, mil_budget, _) = nation.budget_envelope(coin);
+        nation.buy_military_goods_booked(
+            &market,
+            &factuals,
+            &mut offers,
+            &mut pops,
+            &mut firms,
+            &mut sales,
+            Some(&mut book),
+        );
+        assert!(
+            nation.buy_bids[&116] <= mil_budget.max(10.0) + 1e-9,
+            "armor bid clamped to military budget ceiling {}, got {}",
+            mil_budget.max(10.0),
+            nation.buy_bids[&116]
+        );
+    }
+
+    #[test]
+    fn review_laws_personality_spectrum_neutral_small_state_and_centralizing_interventionist() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let mut factuals = Factuals::new();
+        // Add bread (3) and jewelry (50) so PublicProvision & Ban candidates exist.
+        for (id, name) in [(3usize, "bread"), (50usize, "jewelry")] {
+            factuals.goods.insert(
+                id,
+                crate::game::good::Good {
+                    id,
+                    name: name.into(),
+                    class: None,
+                    decay_rate: 0.05,
+                    wear_rate: 0.0,
+                    decay_result: HashMap::new(),
+                    mass: 1.0,
+                    volume: 0.0,
+                    tags: Default::default(),
+                    categories: vec![],
+                },
+            );
+        }
+
+        // 1. Neutral (0, 0, 0, 0): actively enacts neutral laws without diving into
+        //    extreme laws (VAT, WealthTax, Ban, or state-owned PublicProvision).
+        let mut neutral = Nation::new(1, "Midpoint");
+        neutral.authority = 0.90;
+        neutral.legitimacy = 0.80;
+        neutral.receive(coin, 500.0);
+        neutral.revenue_ema = 20.0;
+        neutral.debt_brake = 1.0;
+        for step in 0..3u64 {
+            neutral.authority = 0.90;
+            neutral.next_law_review_day = 30 + step * 30;
+            assert!(
+                neutral.review_laws(30 + step * 30, 0.80, 200.0, &market, &factuals),
+                "neutral ruler should actively enact balanced law #{step}"
+            );
+        }
+        assert_eq!(neutral.modules.len(), 3);
+        assert!(
+            !neutral.modules.iter().any(|m| matches!(
+                m,
+                Module::Vat { .. }
+                    | Module::WealthTax { .. }
+                    | Module::Ban { .. }
+                    | Module::PublicProvision { owned_firm: Some(_), .. }
+            )),
+            "neutral ruler must not enact extreme laws, got {:?}",
+            neutral.modules
+        );
+
+        // 2. Small-state (-0.7, -0.7, -0.7): prefers repealing extra laws to shrink the state.
+        let mut small = Nation::new(2, "Minarchist");
+        small.authority = 0.80;
+        small.legitimacy = 0.80;
+        small.receive(coin, 500.0);
+        small.revenue_ema = 20.0;
+        small.debt_brake = 1.0;
+        small.personality.centralization = -0.7;
+        small.personality.intervention = -0.7;
+        small.personality.aggression = -0.7;
+        small.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.05),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        small.push_module(Module::PublicProvision {
+            good: 3,
+            target_units: 10.0,
+            pricing: PublicPricing::Margin(-0.15),
+            allow_debt: false,
+            owned_firm: None,
+        });
+        small.next_law_review_day = 30;
+        assert!(small.review_laws(30, 0.80, 200.0, &market, &factuals));
+        assert_eq!(small.modules.len(), 1, "small-state ruler repealed PublicProvision");
+        assert_eq!(small.law_history.last().unwrap().action, LawAction::Repealed);
+
+        // 3. Centralizing + interventionist (+0.7, +0.7): enacts state-owned
+        //    PublicProvision / VAT / WealthTax / Ban.
+        let mut etatist = Nation::new(3, "Dirigiste");
+        etatist.authority = 0.90;
+        etatist.legitimacy = 0.80;
+        etatist.receive(coin, 500.0);
+        etatist.revenue_ema = 20.0;
+        etatist.debt_brake = 1.0;
+        etatist.personality.centralization = 0.7;
+        etatist.personality.intervention = 0.7;
+        for step in 0..4u64 {
+            etatist.authority = 0.90;
+            etatist.next_law_review_day = 30 + step * 30;
+            assert!(etatist.review_laws(30 + step * 30, 0.80, 200.0, &market, &factuals));
+        }
+        assert!(
+            etatist.modules.iter().any(|m| matches!(m, Module::PublicProvision { owned_firm: Some(_), .. })),
+            "centralizing+interventionist ruler should create state-owned PublicProvision, got {:?}",
+            etatist.modules
+        );
+        assert!(
+            etatist.modules.iter().any(|m| matches!(m, Module::Vat { .. } | Module::WealthTax { .. } | Module::Ban { .. })),
+            "centralizing+interventionist ruler should enact VAT/WealthTax/Ban, got {:?}",
+            etatist.modules
+        );
     }
 }
