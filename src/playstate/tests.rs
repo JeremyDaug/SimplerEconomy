@@ -3541,7 +3541,7 @@ mod government_should {
             state.advance_turn();
             let m = &state.actors.nations[&1].military;
             peak = peak.max(m.force);
-            assert!(m.force <= m.size + 1e-9, "force {} cannot pass the men it rests on ({})", m.force, m.size);
+            assert!(m.force <= 2.0 * m.size + 1e-9, "force {} cannot pass one arm per man ({} men)", m.force, m.size);
         }
         assert!(peak > 0.5, "an equipped garrison builds force, got {peak}");
         // Budget gone: the army demobilizes and force/offence/defence reach exactly 0.

@@ -60,7 +60,7 @@ Tax bag pattern: fill on the seller, collect into the nation, partial is the dod
 
 ## Military
 
-`Military` is an absolute size meter (hired + drafted), not a percent. Manpower defaults to adult males. `equip` adds per-man force and armor. Offensive and defensive power are size × rating-per-man × efficiency. Training and morale fields exist and are not applied. Drafting flag is set by `draft`.
+`Military` is an absolute size meter (hired + drafted), not a percent. Manpower defaults to adult males. Force and armor are rolling averages (10%/day) toward a stabilized target: manpower is the baseline (1 force and 1 armor per man), and each man with one blade (17) or one armor (116) counts 2.0x for that stat (`1.0 + rating`, rating 1.0); spares beyond one per man add nothing. Buying gear never adds rating directly, and with no men force, armor, and both powers are exactly 0. Offensive and defensive power are size × rating-per-man × efficiency. Training and morale fields exist and are not applied. Drafting flag is set by `draft`.
 
 ## Charters
 
