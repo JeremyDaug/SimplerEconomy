@@ -882,14 +882,13 @@ outputs = [
     { good = 114, amount = 1.0 },
 ]
 
-# Paper. Wood plus craftsmanship. No time, so it can be bought and
-# run by anyone who holds the inputs.
+# Paper. Artisan pop craft: time plus wood. (Firms run industrial paper, id 125.)
 [[processes]]
 id = 123
 name = "make paper"
 categories = ["woodworking"]
 inputs = [
-    { good = 114, amount = 1.0 },
+    { good = 0, amount = 1.0 },
     { good = 7, amount = 0.5 },
 ]
 outputs = [

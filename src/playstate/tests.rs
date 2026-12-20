@@ -2931,6 +2931,8 @@ mod government_should {
         assert!(state.market.firms.contains(&owned_id), "firm must be listed on market");
         let firm = &state.actors.firms[&owned_id];
         assert_eq!(firm.strategy.lines[0].process, 200, "line must use actual process id, not good id");
+        assert_eq!(firm.production_line.len(), 1, "owned firm must have a ProductionLine");
+        assert_eq!(firm.production_line[0].process, 200);
         assert!(
             state
                 .market

@@ -1025,7 +1025,7 @@ impl Nation {
             .filter_map(|(i, m)| {
                 let (good, target_units, _, _, owned) = m.public_provision()?;
                 let requested = owned?;
-                if requested > 0 && firms.contains_key(&requested) {
+                if requested > 0 && firms.get(&requested).is_some_and(|f| !f.dead) {
                     return None;
                 }
                 Some((i, good, target_units, requested))
@@ -1063,6 +1063,16 @@ impl Nation {
                 target_runs: target_units,
                 status: crate::game::firm::LineStatus::Active,
             });
+            firm.production_line.push(crate::game::firm::ProductionLine {
+                process: process_id,
+                target: Some(target_units),
+                inputs: factuals
+                    .get_process(process_id)
+                    .map(crate::game::firm::optional_goods)
+                    .unwrap_or_default(),
+                attempted: 0.0,
+                completed: 0.0,
+            });
             firms.insert(id, firm);
             market.firms.insert(id);
             let subject = crate::game::market::OwnershipSubject::Firm(id);
@@ -1082,7 +1092,7 @@ impl Nation {
         // a bureaucracy-producing process (good 111, preferring process 121) is
         // defined in the world factuals. Private firms do not spawn for it.
         let needs_bureaucracy_firm = match self.bureaucracy_firm {
-            Some(fid) => !firms.contains_key(&fid),
+            Some(fid) => firms.get(&fid).map_or(true, |f| f.dead),
             None => true,
         };
         if needs_bureaucracy_firm {
@@ -1115,6 +1125,16 @@ impl Nation {
                     target_runs: 1.0,
                     status: crate::game::firm::LineStatus::Active,
                 });
+                firm.production_line.push(crate::game::firm::ProductionLine {
+                    process: process_id,
+                    target: Some(1.0),
+                    inputs: factuals
+                        .get_process(process_id)
+                        .map(crate::game::firm::optional_goods)
+                        .unwrap_or_default(),
+                    attempted: 0.0,
+                    completed: 0.0,
+                });
                 // Modest coin-conserving operating seed from treasury if available.
                 if let Some(coin) = market.principal() {
                     let seed = (self.holding(coin) * 0.10).min(5.0);
@@ -1145,13 +1165,31 @@ impl Nation {
     pub fn sync_bureaucracy_firm_target(
         &self,
         firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        factuals: &crate::game::factuals::Factuals,
         households: f64,
     ) {
         let Some(firm_id) = self.bureaucracy_firm else { return; };
         let Some(firm) = firms.get_mut(&firm_id) else { return; };
+        if firm.dead {
+            return;
+        }
         let target = self.bureaucracy_needs(households).0.max(1.0);
         if let Some(line) = firm.strategy.lines.first_mut() {
             line.target_runs = target;
+        }
+        if let Some(pline) = firm.production_line.first_mut() {
+            pline.target = Some(target);
+        } else if let Some(sline) = firm.strategy.lines.first() {
+            firm.production_line.push(crate::game::firm::ProductionLine {
+                process: sline.process,
+                target: Some(target),
+                inputs: factuals
+                    .get_process(sline.process)
+                    .map(crate::game::firm::optional_goods)
+                    .unwrap_or_default(),
+                attempted: 0.0,
+                completed: 0.0,
+            });
         }
     }
 
@@ -1186,21 +1224,43 @@ impl Nation {
                 }
             }
         }
-        // Also cover operating losses on the internal government bureaucracy firm.
+        // Also cover operating losses (and ensure a modest operating float so a Day-1
+        // zero-treasury spawn can buy clerical_work and paper) on the internal bureaucracy firm.
         if let Some(firm_id) = self.bureaucracy_firm {
             if let Some(firm) = firms.get_mut(&firm_id) {
-                let expenses = firm.budget.input_cost + firm.budget.wage;
-                let loss = (expenses - firm.budget.sold_value).max(0.0);
-                if loss > 0.0 {
-                    let allow_debt = !self.in_full_default();
-                    let have = self.holding(coin);
-                    if loss > have && allow_debt {
-                        minted += self.print_debt_capped(coin, loss - have);
-                    }
-                    let paid = self.pay_out(coin, loss);
-                    if paid > 0.0 {
-                        firm.receive_good(coin, paid);
-                        self.last_day.losses_covered += paid;
+                if !firm.dead {
+                    let expenses = firm.budget.input_cost + firm.budget.wage;
+                    let loss = (expenses - firm.budget.sold_value).max(0.0);
+                    let min_float = 10.0;
+                    let float_top_up = if !self.in_full_default() {
+                        (min_float - (firm.holding(coin) + loss)).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let need = loss + float_top_up;
+                    if need > 0.0 {
+                        let allow_debt = !self.in_full_default();
+                        let have = self.holding(coin);
+                        if need > have && allow_debt {
+                            minted += self.print_debt_capped(coin, need - have);
+                        }
+                        let paid = self.pay_out(coin, need);
+                        if paid > 0.0 {
+                            firm.receive_good(coin, paid);
+                            self.last_day.losses_covered += paid;
+                        }
+                    } else {
+                        // Remit surplus coin above a working-capital reserve back to the state treasury
+                        // (Market::pay_dividends only pays Actor::Pop owners, so state-owned chancellery
+                        // profits would otherwise stay trapped on the firm).
+                        let reserve = 50.0;
+                        let surplus = (firm.holding(coin) - reserve).max(0.0);
+                        if surplus > 0.0 {
+                            let remitted = firm.release_good(coin, surplus);
+                            if remitted > 0.0 {
+                                self.receive(coin, remitted);
+                            }
+                        }
                     }
                 }
             }
@@ -5242,10 +5302,24 @@ mod tests {
         let total_coin_after_seed = nation.holding(coin) + firms[&b_id].holding(coin);
         assert!((total_coin_after_seed - 100.0).abs() < 1e-9, "seed transfer must conserve coin");
 
-        // Sync target_runs to bureaucracy_needs(1000.0).0 = 10 * (1 + 1) = 20.0.
-        nation.sync_bureaucracy_firm_target(&mut firms, 1000.0);
+        assert_eq!(firms[&b_id].production_line.len(), 1, "bureaucracy firm must have a ProductionLine");
+        assert_eq!(firms[&b_id].production_line[0].process, 121);
+
+        // Sync target_runs and production_line[0].target to bureaucracy_needs(1000.0).0 = 20.0.
+        nation.sync_bureaucracy_firm_target(&mut firms, &factuals, 1000.0);
         let expected_target = nation.bureaucracy_needs(1000.0).0;
         assert!((firms[&b_id].strategy.lines[0].target_runs - expected_target).abs() < 1e-9);
+        assert!(
+            (firms[&b_id].production_line[0].target.unwrap_or(0.0) - expected_target).abs() < 1e-9,
+            "ProductionLine target must sync with bureaucracy_needs"
+        );
+
+        // Clearing production_line and re-syncing must restore it.
+        firms.get_mut(&b_id).unwrap().production_line.clear();
+        nation.sync_bureaucracy_firm_target(&mut firms, &factuals, 1000.0);
+        assert_eq!(firms[&b_id].production_line.len(), 1);
+        assert_eq!(firms[&b_id].production_line[0].process, 121);
+        assert!((firms[&b_id].production_line[0].target.unwrap_or(0.0) - expected_target).abs() < 1e-9);
 
         // Operating losses on the internal bureaucracy firm are covered by the state.
         let firm = firms.get_mut(&b_id).unwrap();
@@ -5259,6 +5333,23 @@ mod tests {
         assert!((nation.holding(coin) - (nation_before - 15.0)).abs() < 1e-9);
         assert!((firms[&b_id].holding(coin) - (firm_before + 15.0)).abs() < 1e-9);
         assert!((nation.last_day.losses_covered - 15.0).abs() < 1e-9);
+
+        // Excess coin above the working-capital reserve (50.0) remits back to the state treasury.
+        {
+            let firm = firms.get_mut(&b_id).unwrap();
+            firm.budget.input_cost = 0.0;
+            firm.budget.wage = 0.0;
+            firm.budget.sold_value = 0.0;
+            firm.receive_good(coin, 100.0); // now holds 120.0
+        }
+        let total_before_remit = nation.holding(coin) + firms[&b_id].holding(coin);
+        let minted2 = nation.cover_firm_losses(&mut firms, coin);
+        assert_eq!(minted2, 0.0);
+        assert!((firms[&b_id].holding(coin) - 50.0).abs() < 1e-9, "firm keeps 50.0 reserve");
+        assert!(
+            ((nation.holding(coin) + firms[&b_id].holding(coin)) - total_before_remit).abs() < 1e-9,
+            "remittance must conserve coin"
+        );
 
         // Also check admin_bid_ceiling scales up when tax effectiveness is underfunded (0.25).
         nation.revenue_ema = 40.0;

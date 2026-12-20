@@ -698,7 +698,7 @@ impl PlayState {
             let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
             nation.ensure_owned_firms(&mut self.factuals, &mut self.market, &mut self.actors.firms, &mut next_id);
             let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
-            nation.sync_bureaucracy_firm_target(&mut self.actors.firms, households);
+            nation.sync_bureaucracy_firm_target(&mut self.actors.firms, &self.factuals, households);
             // Allocate held bureaucracy and enforcement across modules by priority before taxing.
             nation.allocate_admin_capacity(households, &self.market);
             nation.record_provision_sales(&self.market.sold);
