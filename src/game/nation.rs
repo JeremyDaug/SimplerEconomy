@@ -78,6 +78,28 @@ impl Military {
     }
 }
 
+/// One day's income and expenses for a nation.
+#[derive(Debug, Clone, Default)]
+pub struct NationDay {
+    /// Tax coin collected.
+    pub tax_collected: f64,
+    /// Interest accrued on debt.
+    pub interest_paid: f64,
+    /// Wages to agents, soldiers, and politicos.
+    pub wages_paid: f64,
+    /// Firm losses covered.
+    pub losses_covered: f64,
+    /// Coin spent buying admin and military goods.
+    pub goods_bought: f64,
+}
+
+impl NationDay {
+    pub fn income(&self) -> f64 { self.tax_collected }
+    pub fn expenses(&self) -> f64 {
+        self.interest_paid + self.wages_paid + self.losses_covered + self.goods_bought
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Nation {
     pub id: usize,
@@ -120,6 +142,8 @@ pub struct Nation {
     pub institutions: Vec<usize>,
     /// Military meter, manpower, and equipment.
     pub military: Military,
+    /// Last day's budget.
+    pub last_day: NationDay,
 }
 
 impl Nation {
@@ -147,6 +171,7 @@ impl Nation {
             black_market: 0.0,
             institutions: Vec::new(),
             military: Military::default(),
+            last_day: NationDay::default(),
         }
     }
 
@@ -707,6 +732,7 @@ impl Nation {
                 }
                 let paid = self.pay_out(coin, cost);
                 if paid <= 0.0 { continue; }
+                self.last_day.goods_bought += paid;
                 match offer.seller {
                     crate::game::actor::Actor::Pop(id) => {
                         if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
@@ -845,6 +871,7 @@ impl Nation {
                 if short > 0.0 { self.print_debt(coin, short); }
                 let paid = self.pay_out(coin, cost);
                 if paid <= 0.0 { continue; }
+                self.last_day.goods_bought += paid;
                 match offer.seller {
                     crate::game::actor::Actor::Pop(id) => {
                         if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
@@ -907,6 +934,7 @@ impl Nation {
                 }
                 let paid = self.pay_out(coin, cost);
                 if paid <= 0.0 { continue; }
+                self.last_day.goods_bought += paid;
                 match offer.seller {
                     crate::game::actor::Actor::Pop(id) => {
                         if let Some(pop) = pops.iter_mut().find(|p| p.id == id) {
