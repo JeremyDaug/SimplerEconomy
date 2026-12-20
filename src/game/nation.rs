@@ -2032,6 +2032,30 @@ mod tests {
     }
 
     #[test]
+    fn armor_and_military_supplies_are_industrial_and_valid() {
+        let factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
+            .expect("data/world loads cleanly");
+
+        // New firms and new firm lines only take industrial processes, see
+        // `found_firm` and the firm line candidates in `playstate::found`.
+        for (id, output) in [(126usize, 116usize), (127, 117)] {
+            let process = factuals.processes.get(&id).unwrap_or_else(|| panic!("process {id} exists"));
+            assert!(
+                process
+                    .process_tags
+                    .iter()
+                    .any(|tag| matches!(tag, crate::game::process::ProcessTag::Industrial)),
+                "{} must be industrial so firms can make it",
+                process.name
+            );
+            assert!(process.outputs.first().is_some_and(|o| o.good == output));
+            assert!(process.is_valid(), "{} must be valid", process.name);
+            assert!(!process.is_craft(), "{} is industrial, so no pop craft", process.name);
+            assert!(factuals.tech_tree.is_process_open(process, &[]), "{} is open at the start", process.name);
+        }
+    }
+
+    #[test]
     fn world_and_firm_tester_have_no_id_collisions() {
         let mut factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
             .expect("data/world loads cleanly");

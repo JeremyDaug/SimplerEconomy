@@ -942,6 +942,7 @@ outputs = [
 id = 126
 name = "make armor"
 categories = ["smithing"]
+tags = ["industrial"]
 inputs = [
     { good = 0, amount = 10.0 },
     { good = 11, amount = 2.0 },
@@ -957,6 +958,7 @@ outputs = [
 id = 127
 name = "make military_supplies"
 categories = ["admin"]
+tags = ["industrial"]
 inputs = [
     { good = 0, amount = 2.0 },
     { good = 3, amount = 1.0 },
