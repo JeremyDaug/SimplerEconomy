@@ -237,6 +237,13 @@ pub struct Nation {
     pub military: Military,
     /// Last day's budget.
     pub last_day: NationDay,
+    /// The nation's own bid per good for its market buys (military gear,
+    /// admin goods, buy-and-resell provision), as an absolute unit price.
+    ///
+    /// Seeded from the market price on first use, raised like any other
+    /// buyer's bid on a day the buy went unmet or was priced out, and pulled
+    /// back toward the market price by `deal.quote_pull_strength`.
+    pub buy_bids: BTreeMap<usize, f64>,
 }
 
 impl Nation {
@@ -268,6 +275,7 @@ impl Nation {
             debt_brake: 1.0,
             military: Military::default(),
             last_day: NationDay::default(),
+            buy_bids: BTreeMap::new(),
         }
     }
 
@@ -1105,6 +1113,167 @@ impl Nation {
         }
     }
 
+    /// Coin the nation can put toward a buy today: treasury coin, plus the
+    /// remaining debt headroom `(debt_cap() - debt)` when `allow_debt`.
+    pub fn buying_power(&self, coin: usize, allow_debt: bool) -> f64 {
+        let have = self.holding(coin).max(0.0);
+        if allow_debt {
+            have + (self.debt_cap() - self.debt).max(0.0)
+        } else {
+            have
+        }
+    }
+
+    /// The nation's bid for `good`, seeded from the market price (at least
+    /// 0.01, the floor its buys always paid) on first use.
+    fn nation_bid(&mut self, market: &Market, good: usize) -> f64 {
+        let seed = market.price(good).max(0.01);
+        let bid = *self.buy_bids.entry(good).or_insert(seed);
+        if bid.is_finite() && bid > 0.0 { bid } else { seed }
+    }
+
+    /// Moves the nation's bid for `good` after one buy, like other buyers:
+    /// up by `deal.step_max` when no affordable offer was found or when it was
+    /// priced out by every ask it met (by the gap plus `deal.step`, at most
+    /// `step_max`), never past what its buying power can pay for one unit;
+    /// then pulled toward the market price by `deal.quote_pull_strength`.
+    /// A buy that filled does not raise.
+    fn step_nation_bid(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        good: usize,
+        bid: f64,
+        unmet: bool,
+        gap: Option<f64>,
+        power: f64,
+    ) {
+        let config = &factuals.config.deal;
+        let price = market.price(good).max(0.01);
+        let mut next = bid;
+        if unmet && power + 1e-12 >= bid {
+            let step = match gap {
+                Some(gap) if gap.is_finite() && gap > 0.0 => (gap + config.step).min(config.step_max),
+                _ => config.step_max,
+            };
+            next = bid * (1.0 + step.max(0.0));
+            // Never bid more than the nation could pay for one unit.
+            if next > power {
+                next = power.max(bid);
+            }
+        }
+        if config.quote_pull_strength > 0.0 {
+            next = crate::game::deal::market_pull(next, price, config.quote_pull_strength, config.quote_pull_scale).max(1e-9);
+        }
+        self.buy_bids.insert(good, next);
+    }
+
+    /// One government buy of up to `want` units of `good` from the posted
+    /// offers, at the nation's own bid, recorded on the day's `ShopBook`
+    /// like any other buyer's bid.
+    ///
+    /// With `deal.enabled`, an offer is only taken when its seller's posted
+    /// ask is at or under the nation's bid, and the trade pays the midpoint
+    /// of bid and ask, as other deals do. An offer with no posted ask (the
+    /// day's asks not posted yet, or deals off) trades at the market price.
+    ///
+    /// The units sought are capped by what [`Self::buying_power`] can pay at
+    /// the bid, so a broke nation at its debt cap records no demand. Sought
+    /// units add to `book.sought`; bought units add to `book.volume` and the
+    /// day's traded value; units left unmet add to the stand-in bid (and to
+    /// priced-out units when asks were above the bid). Returns
+    /// `(coin_minted, units_bought)`.
+    #[allow(clippy::too_many_arguments)]
+    fn nation_buy(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        offers: &mut [SellOffer],
+        good: usize,
+        want: f64,
+        allow_debt: bool,
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+        book: Option<&mut crate::game::pop::ShopBook>,
+    ) -> (f64, f64) {
+        let Some(coin) = market.principal() else { return (0.0, 0.0); };
+        if want <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let deal_on = factuals.config.deal.enabled;
+        let tick = factuals.config.market.price_tick;
+        let price = market.price(good).max(0.01);
+        let bid = if deal_on { self.nation_bid(market, good) } else { price };
+        let power = self.buying_power(coin, allow_debt);
+        let affordable = if bid > 0.0 { (power / bid).max(0.0) } else { 0.0 };
+        let sought = want.min(affordable);
+
+        let mut minted = 0.0;
+        let mut bought = 0.0;
+        let mut paid_total = 0.0;
+        let mut still = want;
+        let mut priced_out = false;
+        let mut min_gap: Option<f64> = None;
+        for offer in offers.iter_mut() {
+            if still <= 1e-12 { break; }
+            if offer.good != good || offer.amount <= 0.0 {
+                continue;
+            }
+            let ask = if deal_on { market.deal_asks.get(&(offer.seller, good)).copied() } else { None };
+            let pay = match ask {
+                Some(ask) if ask > bid + 1e-12 => {
+                    priced_out = true;
+                    let gap = (ask - bid) / price;
+                    min_gap = Some(min_gap.map_or(gap, |g: f64| g.min(gap)));
+                    continue;
+                }
+                Some(ask) => crate::game::deal::meet_price(bid, ask, tick),
+                None => price,
+            };
+            let before = sales.get(&(offer.seller, good)).map(|e| e.1).unwrap_or(0.0);
+            let (take, m) = self.buy_from_offer(offer, good, still, pay, coin, allow_debt, pops, firms, sales);
+            minted += m;
+            if take > 0.0 {
+                let after = sales.get(&(offer.seller, good)).map(|e| e.1).unwrap_or(0.0);
+                paid_total += (after - before).max(0.0);
+                bought += take;
+                still -= take;
+            }
+        }
+        // Unmet for bid stepping: affordable units it sought but did not get.
+        // A shortfall only because the purse could not pay is not a reason to raise.
+        let unmet = sought > 0.0 && bought + 1e-9 < sought;
+
+        if let Some(book) = book {
+            if sought > 0.0 {
+                *book.sought.entry(good).or_insert(0.0) += sought;
+                *book.wanted.entry(good).or_insert(0.0) += want;
+            }
+            if bought > 0.0 {
+                *book.volume.entry(good).or_insert(0.0) += bought;
+                *book.deal.traded_units.entry(good).or_insert(0.0) += bought;
+                *book.deal.traded_value.entry(good).or_insert(0.0) += paid_total;
+            }
+            let unmet_sought = (sought - bought).max(0.0);
+            if unmet_sought > 1e-9 {
+                if priced_out {
+                    let row = book.deal.priced_out.entry(good).or_insert((0.0, 0.0, 0));
+                    row.0 += unmet_sought;
+                    row.1 += bid;
+                    row.2 += 1;
+                }
+                let row = book.deal.stand_in.entry(good).or_insert((0.0, 0));
+                row.0 += bid;
+                row.1 += 1;
+            }
+        }
+        if deal_on {
+            self.step_nation_bid(market, factuals, good, bid, unmet, if priced_out { min_gap } else { None }, power);
+        }
+        (minted, bought)
+    }
+
     /// Buys up to `still` units of `good` from `offer` at `price`,
     /// deducting stock from the seller's property and updating seller/market
     /// sales accounting. Never pays out coin if no valid seller receives it.
@@ -1223,22 +1392,34 @@ impl Nation {
         households: f64,
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
     ) -> f64 {
-        let Some(coin) = market.principal() else { return 0.0; };
+        self.buy_admin_goods_booked(market, &Factuals::new(), offers, pops, firms, households, sales, None)
+    }
+
+    /// [`Self::buy_admin_goods`] with the day's `factuals` and the day's
+    /// `book`, so unmet, affordable admin demand is logged like other buys.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn buy_admin_goods_booked(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        offers: &mut Vec<SellOffer>,
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+        households: f64,
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+        mut book: Option<&mut crate::game::pop::ShopBook>,
+    ) -> f64 {
+        if market.principal().is_none() { return 0.0; }
         let (bureaucracy, enforcement) = self.bureaucracy_needs(households);
         let mut minted = 0.0;
         // 111 bureaucracy, 112 enforcement
         for (good, need) in [(111usize, bureaucracy), (112, enforcement)] {
             if need <= 0.0 { continue; }
             let have = self.holding(good);
-            let mut still = (need - have).max(0.0);
+            let still = (need - have).max(0.0);
             if still <= 0.0 { continue; }
-            let price = market.price(good).max(0.01);
-            for offer in offers.iter_mut() {
-                if still <= 0.0 { break; }
-                let (take, m) = self.buy_from_offer(offer, good, still, price, coin, true, pops, firms, sales);
-                minted += m;
-                still -= take;
-            }
+            let (m, _) = self.nation_buy(market, factuals, offers, good, still, true, pops, firms, sales, book.as_deref_mut());
+            minted += m;
         }
         minted
     }
@@ -1383,22 +1564,35 @@ impl Nation {
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
     ) -> f64 {
-        let Some(coin) = market.principal() else { return 0.0; };
+        self.buy_military_goods_booked(market, &Factuals::new(), offers, pops, firms, sales, None)
+    }
+
+    /// [`Self::buy_military_goods`] with the day's `factuals` and the day's
+    /// `book`. Each good the army is short of is bid for at the nation's own
+    /// bid, and the affordable units sought and left unmet are logged on
+    /// `book`, so the market price and firm founding see government demand.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn buy_military_goods_booked(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        offers: &mut Vec<SellOffer>,
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+        mut book: Option<&mut crate::game::pop::ShopBook>,
+    ) -> f64 {
+        if market.principal().is_none() { return 0.0; }
         let need = self.military.size;
         if need <= 0.0 { return 0.0; }
         let mut minted = 0.0;
         // 17 blades (force 1), 116 armor (armor 1), 117 supplies
         for good in [17usize, 116, 117] {
             let have = self.holding(good);
-            let mut still = (need - have).max(0.0);
+            let still = (need - have).max(0.0);
             if still <= 0.0 { continue; }
-            let price = market.price(good).max(0.01);
-            for offer in offers.iter_mut() {
-                if still <= 0.0 { break; }
-                let (take, m) = self.buy_from_offer(offer, good, still, price, coin, true, pops, firms, sales);
-                minted += m;
-                still -= take;
-            }
+            let (m, _) = self.nation_buy(market, factuals, offers, good, still, true, pops, firms, sales, book.as_deref_mut());
+            minted += m;
         }
         minted
     }
@@ -1410,19 +1604,34 @@ impl Nation {
     /// offers, paying the sellers from treasury (or printing debt if
     /// `allow_debt`). The good lands in this nation's property for later
     /// resale. Returns the coin minted via debt.
-    ///
-    /// Price-insensitive: it pays the current market price (or a high
-    /// floor) and stops only when the target is met or offers run out.
     pub fn early_market_day(
         &mut self,
         market: &Market,
-        _factuals: &Factuals,
+        factuals: &Factuals,
         offers: &mut Vec<SellOffer>,
         pops: &mut [crate::game::pop::Pop],
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
     ) -> f64 {
-        let Some(coin) = market.principal() else { return 0.0; };
+        self.early_market_day_booked(market, factuals, offers, pops, firms, sales, None)
+    }
+
+    /// [`Self::early_market_day`] logging each provision buy's affordable
+    /// sought and unmet units on the day's `book`, like the military and
+    /// admin buys. What the nation buys here it re-lists for resale, so the
+    /// bought units stay on the posted book.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn early_market_day_booked(
+        &mut self,
+        market: &Market,
+        factuals: &Factuals,
+        offers: &mut Vec<SellOffer>,
+        pops: &mut [crate::game::pop::Pop],
+        firms: &mut [crate::game::firm::Firm],
+        sales: &mut HashMap<(Actor, usize), (f64, f64)>,
+        mut book: Option<&mut crate::game::pop::ShopBook>,
+    ) -> f64 {
+        if market.principal().is_none() { return 0.0; }
         let provisions: Vec<(usize, f64, bool)> = self
             .modules
             .iter()
@@ -1434,13 +1643,10 @@ impl Nation {
         let mut minted = 0.0;
         for (good, target, allow_debt) in provisions {
             if target <= 0.0 { continue; }
-            let price = market.price(good).max(0.01);
-            let mut still = (target - self.holding(good)).max(0.0);
-            for offer in offers.iter_mut() {
-                if still <= 0.0 { break; }
-                let (take, m) = self.buy_from_offer(offer, good, still, price, coin, allow_debt, pops, firms, sales);
+            let still = (target - self.holding(good)).max(0.0);
+            if still > 0.0 {
+                let (m, _) = self.nation_buy(market, factuals, offers, good, still, allow_debt, pops, firms, sales, book.as_deref_mut());
                 minted += m;
-                still -= take;
             }
             let held = self.holding(good);
             if held > 0.0 {
@@ -2403,5 +2609,128 @@ mod tests {
         assert_eq!(nation.military.defensive_power(), 0.0);
         nation.update_military_ratings();
         assert_eq!((nation.military.force, nation.military.armor), (0.0, 0.0));
+    }
+
+    /// Runs one market day with `nation` and then the day's price move.
+    fn nation_market_day(
+        market: &mut Market,
+        factuals: &Factuals,
+        nation: &mut Nation,
+        rng: &mut impl rand::RngCore,
+    ) {
+        let mut pops: Vec<crate::game::pop::Pop> = Vec::new();
+        let mut firms: Vec<crate::game::firm::Firm> = Vec::new();
+        market.market_day(factuals, &mut pops, &mut firms, rng, &std::collections::HashSet::new(), Some(nation));
+        market.move_prices(factuals);
+    }
+
+    fn dealing_factuals() -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.config.deal.enabled = true;
+        factuals
+    }
+
+    fn armor_market() -> Market {
+        let mut market = Market::new(1);
+        market.currencies.push(0);
+        market.set_amv(116, 1.0);
+        market.set_amv(117, 1.0);
+        market
+    }
+
+    #[test]
+    fn unmet_military_demand_is_logged_and_pulls_armor_and_supplies_prices_up() {
+        use rand::SeedableRng;
+        let factuals = dealing_factuals();
+        let mut market = armor_market();
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.receive(0, 1000.0);
+        nation.military.size = 5.0;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+
+        nation_market_day(&mut market, &factuals, &mut nation, &mut rng);
+        for good in [116usize, 117] {
+            let row = &market.goods[&good];
+            assert!((row.sought - 5.0).abs() < 1e-9, "good {good}: army of 5 seeks 5, got {}", row.sought);
+            assert!(row.unmet > 0.0, "good {good}: unmet demand recorded");
+            assert!(row.deal.stand_in_bid.is_some(), "good {good}: nation's unmet bid stands in");
+            assert!(market.demand_gap(good, 0.0) > 0.0, "good {good}: founders see the gap");
+        }
+        let start = (market.price(116), market.price(117));
+        let mut last = start;
+        for _ in 0..20 {
+            nation_market_day(&mut market, &factuals, &mut nation, &mut rng);
+            let now = (market.price(116), market.price(117));
+            assert!(now.0 >= last.0 - 1e-12 && now.1 >= last.1 - 1e-12, "prices do not fall while unmet: {last:?} -> {now:?}");
+            last = now;
+        }
+        assert!(last.0 > start.0 * 1.2, "armor price pulled up: {} -> {}", start.0, last.0);
+        assert!(last.1 > start.1 * 1.2, "supplies price pulled up: {} -> {}", start.1, last.1);
+        assert!(nation.buy_bids[&116] > 1.0, "nation bid stepped up: {}", nation.buy_bids[&116]);
+        assert_eq!(nation.holding(0), 1000.0, "nothing bought, nothing paid");
+    }
+
+    #[test]
+    fn broke_nation_at_debt_cap_records_no_military_demand() {
+        use rand::SeedableRng;
+        let factuals = dealing_factuals();
+        let mut market = armor_market();
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.military.size = 5.0;
+        nation.debt = nation.debt_cap();
+        assert_eq!(nation.buying_power(0, true), 0.0);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let start = (market.price(116), market.price(117));
+        for _ in 0..20 {
+            nation_market_day(&mut market, &factuals, &mut nation, &mut rng);
+        }
+        for good in [116usize, 117] {
+            let row = &market.goods.get(&good);
+            assert!(row.is_none_or(|row| row.sought <= 0.0), "good {good}: no phantom demand");
+            assert_eq!(market.demand_gap(good, 0.0), 0.0, "good {good}: no gap");
+        }
+        assert_eq!((market.price(116), market.price(117)), start, "no pull from unfunded demand");
+        assert_eq!(nation.debt, nation.debt_cap());
+    }
+
+    #[test]
+    fn nation_military_buy_respects_asks_and_logs_bought_units() {
+        let factuals = dealing_factuals();
+        let mut market = armor_market();
+        market.set_amv(17, 1.0);
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.receive(0, 1000.0);
+        nation.military.size = 3.0;
+        let mut firm = crate::game::firm::Firm::new(20, "Armory".to_string());
+        firm.property.insert(116, crate::game::firm::FirmPRow { quantity: 10.0, ..Default::default() });
+        let mut firms = vec![firm];
+        let mut pops: Vec<crate::game::pop::Pop> = Vec::new();
+        let coin_before = nation.holding(0) + firms[0].holding(0);
+
+        // Day 1: the seller asks 1.5, above the nation's bid at the market price 1.0.
+        let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: 116, amount: 10.0 }];
+        market.deal_asks.insert((Actor::Firm(20), 116), 1.25);
+        let mut sales = HashMap::new();
+        let mut book = crate::game::pop::ShopBook::default();
+        nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, Some(&mut book));
+        assert_eq!(nation.holding(116), 0.0, "priced out by an ask above its bid");
+        assert!((book.sought[&116] - 3.0).abs() < 1e-9);
+        assert!((book.deal.priced_out[&116].0 - 3.0).abs() < 1e-9, "priced-out units logged");
+        assert!(nation.buy_bids[&116] > 1.0, "bid steps up after being priced out");
+
+        // Next days: the bid climbs past the ask and the nation buys at the midpoint.
+        for _ in 0..10 {
+            if nation.holding(116) >= 3.0 { break; }
+            let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: 116, amount: 10.0 - nation.holding(116) }];
+            let mut book = crate::game::pop::ShopBook::default();
+            nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, Some(&mut book));
+        }
+        assert!((nation.holding(116) - 3.0).abs() < 1e-9, "bought one per soldier: {}", nation.holding(116));
+        let paid = 1000.0 - nation.holding(0);
+        // Midpoint of the bid (about 1.2519) and the ask, within one price tick.
+        let tick = factuals.config.market.price_tick;
+        assert!(paid / 3.0 > 1.0 && paid / 3.0 <= 1.2519 + tick + 1e-9, "paid between bid and ask: {}", paid / 3.0);
+        let coin_after = nation.holding(0) + firms[0].holding(0);
+        assert!((coin_before - coin_after).abs() < 1e-9, "coin conserved");
     }
 }
