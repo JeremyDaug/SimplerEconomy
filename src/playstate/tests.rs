@@ -3185,4 +3185,79 @@ mod government_should {
         let day = state.ledger.days.last().expect("ledger day");
         assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after soldier pay");
     }
+
+    #[test]
+    fn public_provision_fixed_days_needs_resolves_against_pop_needs() {
+        use crate::game::module::PriceUnit;
+
+        let mut state = closed_market();
+        state.market.set_amv(BREAD, 4.0);
+        let expected_days_needs = state.days_needs();
+        assert!((expected_days_needs - 1.0).abs() > 0.5, "days_needs should differ from 1.0");
+
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.receive(DUCKATS, 500.0);
+        nation.modules.push(Module::PublicProvision {
+            good: BREAD,
+            target_units: 5.0,
+            pricing: PublicPricing::Fixed(Price::Unit {
+                amount: 0.5,
+                unit: PriceUnit::DaysNeeds,
+            }),
+            allow_debt: false,
+            owned_firm: None,
+        });
+        state.actors.nations.insert(1, nation);
+
+        state.turn = 1;
+        state.market_day();
+
+        let ask = state
+            .market
+            .deal_asks
+            .get(&(Actor::Nation(1), BREAD))
+            .copied()
+            .expect("nation resale ask posted");
+        let tick = state.factuals.config.market.price_tick;
+        let expected_ask = crate::game::deal::on_grid(0.5 * expected_days_needs, tick, false);
+        assert!(
+            (ask - expected_ask).abs() < 1e-6,
+            "Fixed DaysNeeds ask {ask} must match 0.5 * days_needs ({expected_ask}), not 0.5 * 1.0"
+        );
+    }
+
+    #[test]
+    fn charity_and_government_pull_take_max_not_six_x() {
+        use crate::game::religion::{Religion, NO_RELIGION};
+
+        let mut state = closed_market();
+        state.factuals.config.religion.reconsider_chance = 1.0;
+        let faith_id = 1usize;
+        state.factuals.religions.insert(NO_RELIGION, Religion::new(NO_RELIGION, "none").with_attraction(1.0));
+        state.factuals.religions.insert(faith_id, Religion::new(faith_id, "faith").with_attraction(1.0));
+
+        // Create 200 pops all starting with NO_RELIGION and both pulls pointing at faith_id.
+        // With max(2x, 3x) = 3x, expected faith share is 3/(3+1) = 0.75 (vs 6/7 ≈ 0.857 if stacked).
+        state.actors.pops.clear();
+        state.market.pops.clear();
+        for id in 1..=200 {
+            let mut pop = crate::game::pop::Pop::new(id);
+            pop.demographics.religion = NO_RELIGION;
+            pop.charity_pull = Some(faith_id);
+            pop.government_pull = Some(faith_id);
+            state.actors.pops.insert(id, pop);
+            state.market.pops.insert(id);
+        }
+        state.turn = 42;
+        state.drift_religions();
+
+        let converted = state.actors.pops.values().filter(|p| p.demographics.religion == faith_id).count();
+        // Both marks cleared after one draw.
+        assert!(state.actors.pops.values().all(|p| p.charity_pull.is_none() && p.government_pull.is_none()));
+        // 3/4 of 200 = 150 (SD ~6.1); 6/7 of 200 = 171.4. Check it sits solidly in the 3x band.
+        assert!(
+            (130..=165).contains(&converted),
+            "expected ~150 conversions at 3x max pull, got {converted}"
+        );
+    }
 }

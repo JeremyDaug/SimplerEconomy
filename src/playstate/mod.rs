@@ -491,18 +491,20 @@ impl PlayState {
             }
             let roll = rng.r#gen::<f64>();
             let mut draw = attractions.clone();
-            // Double the attraction of a religion that gave this pop charity
-            // yesterday. The mark is cleared so it lasts one draw.
-            if let Some(pull) = pop.charity_pull.take() {
-                if let Some(entry) = draw.iter_mut().find(|(rid, _)| *rid == pull) {
-                    entry.1 *= 2.0;
+            // Apply charity pull (2x) and government pull (3x), taking the
+            // maximum when both point at the same religion instead of stacking
+            // to 6x. Both marks clear so they last one draw.
+            let charity = pop.charity_pull.take();
+            let government = pop.government_pull.take();
+            for (rid, weight) in &mut draw {
+                let mut mult = 1.0_f64;
+                if charity == Some(*rid) {
+                    mult = mult.max(2.0);
                 }
-            }
-            // Government-joined institution converts even faster.
-            if let Some(pull) = pop.government_pull.take() {
-                if let Some(entry) = draw.iter_mut().find(|(rid, _)| *rid == pull) {
-                    entry.1 *= 3.0;
+                if government == Some(*rid) {
+                    mult = mult.max(3.0);
                 }
+                *weight *= mult;
             }
             if let Some(religion) = crate::game::religion::pick_religion(&draw, roll) {
                 pop.set_religion(religion, &self.factuals);

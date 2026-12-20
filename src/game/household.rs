@@ -799,11 +799,12 @@ bitflags! {
     /// "adult females", "all children", "elders of either sex", etc.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct HouseholdTarget: u8 {
-        const CHILD  = 0b0000_0001;
-        const ADULT  = 0b0000_0010;
-        const ELDER  = 0b0000_0100;
+        const CHILD     = 0b0000_0001;
+        const ADULT     = 0b0000_0010;
+        const ELDER     = 0b0000_0100;
+        const HOUSEHOLD = 0b0000_1000;
 
-        const MALE   = 0b0001_0000;
+        const MALE      = 0b0001_0000;
         const FEMALE = 0b0010_0000;
 
         const MATERNAL = 0b0100_0000;

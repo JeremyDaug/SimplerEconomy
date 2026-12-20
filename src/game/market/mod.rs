@@ -748,6 +748,23 @@ impl Market {
         // Nation resale asks from PublicProvision pricing.
         if let Some(nation) = nation.as_mut() {
             let tick = factuals.config.market.price_tick;
+            // Household-weighted average of one day's needs across pops (sorted by id).
+            let days_needs = {
+                let mut weighted = 0.0;
+                let mut total_h = 0.0;
+                for pop in pops.iter() {
+                    let h = pop.demographics.household.count.max(0.0);
+                    if h > 0.0 {
+                        weighted += pop.day_savings(self) * h;
+                        total_h += h;
+                    }
+                }
+                if total_h > 0.0 {
+                    weighted / total_h
+                } else {
+                    pops.first().map_or(1.0, |p| p.day_savings(self))
+                }
+            };
             for offer in &offers {
                 if !matches!(offer.seller, crate::game::actor::Actor::Nation(_)) {
                     continue;
@@ -759,7 +776,7 @@ impl Market {
                 let market_price = self.price(offer.good);
                 let ask = match pricing {
                     crate::game::module::PublicPricing::Free => 0.0,
-                    crate::game::module::PublicPricing::Fixed(p) => p.resolve(1.0).unwrap_or(market_price),
+                    crate::game::module::PublicPricing::Fixed(p) => p.resolve(days_needs).unwrap_or(market_price),
                     crate::game::module::PublicPricing::Margin(m) => market_price * (1.0 + m),
                     crate::game::module::PublicPricing::Competitive => market_price,
                 };

@@ -697,7 +697,7 @@ impl Institution {
         let services_per_time = services_process
             .and_then(|process| process.outputs.first().map(|output| output.amount))
             .unwrap_or(data.services_per_time);
-        let service_time = if services_good.is_some() {
+        let service_time = if services_good.is_some() && services_per_time.is_finite() && services_per_time > 0.0 {
             services_per_household * day.believer_households / services_per_time
         } else {
             0.0
@@ -726,17 +726,59 @@ impl Institution {
         }
         let hired = day.priest_time();
 
-        // 4. Services, free to every listed pop.
-        if let (Some(services), true) = (services_good, need_time > 0.0) {
-            let made = hired * (service_time / need_time) * services_per_time;
+        // 4. Services. When a Services process is attached, distribute every
+        // output according to its PricedOutput row (free when absent or None,
+        // sold at resolved price when priced). Otherwise fall back to the
+        // flat services_good distributed free.
+        if need_time > 0.0 && service_time > 0.0 && services_per_time.is_finite() && services_per_time > 0.0 {
+            let runs = hired * (service_time / need_time);
             let households: f64 = listed.iter().map(|id| pops[id].demographics.household.count.max(0.0)).sum();
-            if made > 0.0 && households > 0.0 {
-                for id in &listed {
-                    let pop = pops.get_mut(id).expect("listed pop");
-                    let part = made * pop.demographics.household.count.max(0.0) / households;
-                    pop.receive_payment(services, part);
+            if runs > 0.0 && households > 0.0 {
+                if let Some(process) = services_process {
+                    let priced_outputs = services_mod.map(|(_, outputs, _)| outputs).unwrap_or(&[]);
+                    for output in &process.outputs {
+                        let made = runs * output.amount;
+                        if made <= 0.0 {
+                            continue;
+                        }
+                        let price = priced_outputs
+                            .iter()
+                            .find(|row| row.good == output.good)
+                            .and_then(|row| row.price.as_ref())
+                            .and_then(|p| p.resolve(days_needs));
+                        if let Some(price) = price {
+                            let mut sold_units = 0.0;
+                            for id in &listed {
+                                let pop = pops.get_mut(id).expect("listed pop");
+                                let part = made * pop.demographics.household.count.max(0.0) / households;
+                                if part <= 0.0 {
+                                    continue;
+                                }
+                                let bought = sell(pop, self, coin, output.good, price, part);
+                                day.charity_income += bought * price;
+                                sold_units += bought;
+                            }
+                            day.services += sold_units;
+                        } else {
+                            for id in &listed {
+                                let pop = pops.get_mut(id).expect("listed pop");
+                                let part = made * pop.demographics.household.count.max(0.0) / households;
+                                pop.receive_payment(output.good, part);
+                            }
+                            day.services += made;
+                        }
+                    }
+                } else if let Some(services) = services_good {
+                    let made = runs * services_per_time;
+                    if made > 0.0 {
+                        for id in &listed {
+                            let pop = pops.get_mut(id).expect("listed pop");
+                            let part = made * pop.demographics.household.count.max(0.0) / households;
+                            pop.receive_payment(services, part);
+                        }
+                        day.services = made;
+                    }
                 }
-                day.services = made;
             }
         }
 
@@ -786,7 +828,6 @@ impl Institution {
             chosen.push(id);
             spent += want;
         }
-        let joined = self.nation_id.is_some();
         day.poor_gifts = move_coin(
             self,
             pops,
@@ -801,16 +842,32 @@ impl Institution {
             |pop| {
                 // Double attraction pull toward this church's religion on the next reconsider.
                 pop.charity_pull = Some(data.religion);
-                if joined {
-                    pop.government_pull = Some(data.religion);
-                }
             },
         );
 
-        // 7. A festival, only when a Festival module is loaded. Once the
-        // church holds `per_household` coin per recipient household above
-        // its reserve, it pays that and keeps the reserve. All or nothing.
-        if let Some((reserve_per, per)) = data.modules.iter().find_map(|module| module.festival()) {
+        // A nation-joined institution grants government pull broadly across
+        // every listed pop, not only poor-gift recipients.
+        if self.nation_id.is_some() {
+            for id in &listed {
+                if let Some(pop) = pops.get_mut(id) {
+                    pop.government_pull = Some(data.religion);
+                }
+            }
+        }
+
+        // 7. A festival (anti-pooling release). Uses the Festival module when
+        // loaded; otherwise falls back to the flat `festival_reserve_per_household`
+        // at 10 coin per recipient household so default churches do not pool
+        // tithe coin indefinitely.
+        let festival = data
+            .modules
+            .iter()
+            .find_map(|module| module.festival())
+            .or_else(|| {
+                (data.festival_reserve_per_household.is_finite() && data.festival_reserve_per_household >= 0.0)
+                    .then_some((data.festival_reserve_per_household, 10.0))
+            });
+        if let Some((reserve_per, per)) = festival {
             let reserve = reserve_per * day.believer_households;
             day.festival = move_coin(
                 self,
@@ -1030,5 +1087,103 @@ mod church_should {
         let day = church.run_day(&data, &mut pops, &market, &Factuals::new());
         near(day.priest_time(), 10.0);
         near(day.research, 0.5);
+    }
+
+    #[test]
+    fn joined_church_sets_government_pull_broadly_across_all_listed_pops() {
+        // Pop 1 is poor (receives gift), Pop 2 is wealthy (does not receive gift).
+        let mut pops = pops(vec![pop(1, FAITH, 2.0, 0.0), pop(2, FAITH, 2.0, 100.0)]);
+        let market = market(&[1, 2]);
+        let mut data = InstitutionData::church(1, "church", FAITH);
+        data.tithe_rate = 0.0;
+        data.poor_gift_per_household = 1.0;
+        data.festival_reserve_per_household = 1e12;
+        let mut church = Institution::new(1);
+        church.nation_id = Some(1);
+        church.receive(COIN, 50.0);
+
+        church.run_day(&data, &mut pops, &market, &Factuals::new());
+        assert_eq!(pops[&1].charity_pull, Some(FAITH), "poor recipient gets charity_pull");
+        assert_eq!(pops[&2].charity_pull, None, "wealthy non-recipient does not get charity_pull");
+        assert_eq!(pops[&1].government_pull, Some(FAITH), "poor recipient gets government_pull");
+        assert_eq!(pops[&2].government_pull, Some(FAITH), "wealthy pop also gets government_pull");
+    }
+
+    #[test]
+    fn guard_against_non_positive_services_per_time() {
+        let mut pops = pops(vec![pop(1, FAITH, 10.0, 100.0)]);
+        pops.get_mut(&1).unwrap().property.insert(TIME, PopPRow::new(20.0));
+        let market = market(&[1]);
+        for bad in [0.0, -2.0, f64::NAN] {
+            let mut data = InstitutionData::church(1, "church", FAITH);
+            data.services_good = Some(SERVICES);
+            data.services_per_time = bad;
+            data.bureaucracy_time_per_household = 0.0;
+            data.poor_gift_per_household = 0.0;
+            data.festival_reserve_per_household = 1e12;
+            let mut church = Institution::new(1);
+            let day = church.run_day(&data, &mut pops, &market, &Factuals::new());
+            assert!(day.services.is_finite() && day.services == 0.0);
+            assert!(day.priest_time().is_finite());
+        }
+    }
+
+    #[test]
+    fn services_module_distributes_all_outputs_with_priced_outputs() {
+        use crate::game::module::{Module, Price, PricedOutput};
+        use crate::game::process::{Process, ProcessOutput, ProcessTag};
+
+        const FREE_OUT: usize = 90;
+        const PRICED_OUT: usize = 91;
+
+        let mut pops = pops(vec![pop(1, FAITH, 10.0, 100.0)]);
+        pops.get_mut(&1).unwrap().property.insert(TIME, PopPRow::new(20.0));
+        let market = market(&[1]);
+
+        let mut factuals = Factuals::new();
+        let mut proc = Process::new(77, "liturgy", 0);
+        proc.process_tags.push(ProcessTag::Institution);
+        proc.outputs.push(ProcessOutput::new(FREE_OUT, 1.0, false));
+        proc.outputs.push(ProcessOutput::new(PRICED_OUT, 0.5, false));
+        factuals.processes.insert(77, proc);
+
+        let mut data = InstitutionData::church(1, "church", FAITH);
+        data.tithe_rate = 0.0;
+        data.bureaucracy_time_per_household = 0.0;
+        data.poor_gift_per_household = 0.0;
+        data.festival_reserve_per_household = 1e12;
+        data.modules.push(Module::Services {
+            process: 77,
+            outputs: vec![PricedOutput {
+                good: PRICED_OUT,
+                price: Some(Price::Static(2.0)),
+            }],
+            per_household: 1.0,
+        });
+
+        let mut church = Institution::new(1);
+        church.receive(COIN, 100.0);
+        let day = church.run_day(&data, &mut pops, &market, &factuals);
+
+        // 10 households * 1.0 = 10 runs => 10 FREE_OUT (free) and 5 PRICED_OUT (sold at 2.0 = 10.0 coin).
+        near(pops[&1].holding(FREE_OUT), 10.0);
+        near(pops[&1].holding(PRICED_OUT), 5.0);
+        near(day.charity_income, 10.0);
+        near(day.services, 15.0);
+    }
+
+    #[test]
+    fn default_church_without_festival_module_still_releases_excess_coin() {
+        let mut pops = pops(vec![pop(1, FAITH, 10.0, 0.0), pop(2, FAITH, 10.0, 100.0)]);
+        let market = market(&[1, 2]);
+        let mut data = InstitutionData::church(1, "church", FAITH);
+        data.poor_gift_per_household = 0.0;
+        data.tithe_rate = 0.0;
+        // No Module::Festival loaded; flat festival_reserve_per_household defaults to 10.0.
+        let mut church = Institution::new(1);
+        church.receive(COIN, 400.0);
+        let day = church.run_day(&data, &mut pops, &market, &Factuals::new());
+        near(day.festival, 200.0);
+        near(church.holding(COIN), 200.0);
     }
 }

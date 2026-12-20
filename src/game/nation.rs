@@ -159,7 +159,7 @@ impl Nation {
             modules: Vec::new(),
             ruler: None,
             ruler_share: 0.1,
-            legitimacy: 0.6,
+            legitimacy: 0.5,
             authority: 0.5,
             debt: 0.0,
             interest_rate: 0.05 / 50.0,
@@ -1089,7 +1089,7 @@ impl Nation {
         for (good, target, allow_debt) in provisions {
             if target <= 0.0 { continue; }
             let price = market.price(good).max(0.01);
-            let mut still = target;
+            let mut still = (target - self.holding(good)).max(0.0);
             for offer in offers.iter_mut() {
                 if still <= 0.0 { break; }
                 let (take, m) = self.buy_from_offer(offer, good, still, price, coin, allow_debt, pops, firms, sales);
@@ -1148,6 +1148,9 @@ fn pick_provision_process(factuals: &Factuals, good: usize) -> Option<usize> {
 
 fn targeted_people(h: &crate::game::household::Household, target: crate::game::household::HouseholdTarget) -> f64 {
     use crate::game::household::HouseholdTarget;
+    if target.contains(HouseholdTarget::HOUSEHOLD) {
+        return h.count.max(0.0);
+    }
     let ages = if target.intersects(HouseholdTarget::ANY_AGE) {
         target & HouseholdTarget::ANY_AGE
     } else {
@@ -1680,5 +1683,90 @@ mod tests {
         let supplies = factuals.processes.get(&117).expect("process 117 (make military_supplies) exists");
         assert!(supplies.outputs.iter().any(|o| o.good == 117));
         assert!(supplies.is_valid());
+    }
+
+    #[test]
+    fn nation_new_defaults_legitimacy_to_half() {
+        let n = Nation::new(1, "Test");
+        assert!((n.legitimacy - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn poll_tax_household_target_counts_households_not_people() {
+        use crate::game::actors::Actors;
+        use crate::game::household::{Household, HouseholdTarget};
+
+        let mut pop = crate::game::pop::Pop::new(10);
+        pop.demographics.household = Household::with_count(4.0);
+        pop.demographics.household.adult = 2.0;
+        pop.demographics.household.child = 2.0;
+        pop.demographics.household.elder = 1.0; // 5 people per household => 20 people total, 4 households
+
+        let mut actors = Actors::new();
+        actors.pops.insert(10, pop);
+
+        let mut nation = Nation::new(1, "Test");
+        nation.modules.push(Module::PollTax {
+            target: HouseholdTarget::HOUSEHOLD,
+            rate: Price::Static(1.0),
+            applies_to: AppliesTo::Pops,
+        });
+        nation.fill_poll_tax(&mut actors, 1.0);
+        assert!((actors.pops[&10].pending_tax - 4.0).abs() < 1e-9, "HOUSEHOLD target must count h.count (4), not people (20)");
+
+        // Compare against ANY which counts all 20 people.
+        actors.pops.get_mut(&10).unwrap().pending_tax = 0.0;
+        nation.modules.clear();
+        nation.modules.push(Module::PollTax {
+            target: HouseholdTarget::ANY,
+            rate: Price::Static(1.0),
+            applies_to: AppliesTo::Pops,
+        });
+        nation.fill_poll_tax(&mut actors, 1.0);
+        assert!((actors.pops[&10].pending_tax - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn early_market_day_subtracts_existing_holding_and_partial_buys_when_short_on_coin() {
+        use crate::game::pop::SellOffer;
+        use crate::game::pop_property::PopPRow;
+
+        let coin = 0usize;
+        let grain = 1usize;
+
+        let mut nation = Nation::new(1, "Test");
+        nation.receive(coin, 5.0); // enough for 2.5 units at price 2.0
+        nation.receive(grain, 2.0); // already holds 2.0 of target 6.0 => needs 4.0 more
+        nation.modules.push(Module::PublicProvision {
+            good: grain,
+            target_units: 6.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: false,
+            owned_firm: None,
+        });
+
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(grain, 2.0);
+
+        let mut pop10 = crate::game::pop::Pop::new(10);
+        pop10.property.insert(grain, PopPRow::new(10.0));
+        let mut pops = vec![pop10];
+        let mut offers = vec![SellOffer { seller: Actor::Pop(10), good: grain, amount: 10.0 }];
+        let mut sales = HashMap::new();
+
+        nation.early_market_day(&market, &Factuals::new(), &mut offers, &mut pops, &mut [], &mut sales);
+        // Should partial-buy 2.5 units (spending all 5.0 coin) => holds 4.5 grain total.
+        assert!((nation.holding(grain) - 4.5).abs() < 1e-9, "expected partial buy to 4.5, got {}", nation.holding(grain));
+        assert!((nation.holding(coin) - 0.0).abs() < 1e-9);
+        assert!((pops[0].holding(grain) - 7.5).abs() < 1e-9);
+
+        // If nation already holds >= target (6.0), it buys 0 more even with plenty of coin.
+        nation.receive(coin, 100.0);
+        nation.receive(grain, 1.5); // now holds 6.0 == target
+        let mut offers2 = vec![SellOffer { seller: Actor::Pop(10), good: grain, amount: 5.0 }];
+        nation.early_market_day(&market, &Factuals::new(), &mut offers2, &mut pops, &mut [], &mut sales);
+        assert!((nation.holding(grain) - 6.0).abs() < 1e-9);
+        assert!((nation.holding(coin) - 100.0).abs() < 1e-9);
     }
 }
