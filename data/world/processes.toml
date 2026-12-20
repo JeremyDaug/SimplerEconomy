@@ -859,7 +859,7 @@ outputs = [
 
 # Clerical work. Labor that feeds bureaucracy.
 [[processes]]
-id = 110
+id = 120
 name = "make clerical_work"
 categories = ["admin"]
 inputs = [
@@ -872,7 +872,7 @@ outputs = [
 # Craftsmanship. Tradeable labor that replaces time in recipes
 # that need to be buyable.
 [[processes]]
-id = 114
+id = 124
 name = "make craftsmanship"
 categories = ["admin"]
 inputs = [
@@ -885,7 +885,7 @@ outputs = [
 # Paper. Wood plus craftsmanship. No time, so it can be bought and
 # run by anyone who holds the inputs.
 [[processes]]
-id = 113
+id = 123
 name = "make paper"
 categories = ["woodworking"]
 inputs = [
@@ -898,7 +898,7 @@ outputs = [
 
 # Industrial paper. Firms run this. More output per input, tools as capital.
 [[processes]]
-id = 115
+id = 125
 name = "make paper industrial"
 categories = ["woodworking", "industrial"]
 inputs = [
@@ -913,7 +913,7 @@ outputs = [
 # Bureaucracy. Clerical work plus paper. Tools as optional capital.
 # No extra time; the clerical work is the labor.
 [[processes]]
-id = 111
+id = 121
 name = "make bureaucracy"
 categories = ["admin"]
 inputs = [
@@ -927,7 +927,7 @@ outputs = [
 
 # Enforcement. Direct labor good for now.
 [[processes]]
-id = 112
+id = 122
 name = "make enforcement"
 categories = ["admin"]
 inputs = [
@@ -939,7 +939,7 @@ outputs = [
 
 # Armor. Forged from iron; heavier than blades.
 [[processes]]
-id = 116
+id = 126
 name = "make armor"
 categories = ["smithing"]
 inputs = [
@@ -954,7 +954,7 @@ outputs = [
 
 # Military supplies. Food and water rations packed for soldiers.
 [[processes]]
-id = 117
+id = 127
 name = "make military_supplies"
 categories = ["admin"]
 inputs = [

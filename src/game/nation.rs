@@ -1676,13 +1676,45 @@ mod tests {
     fn world_data_has_processes_for_armor_and_military_supplies() {
         let factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
             .expect("data/world loads cleanly");
-        let armor = factuals.processes.get(&116).expect("process 116 (make armor) exists");
+        let armor = factuals.processes.get(&126).expect("process 126 (make armor) exists");
         assert!(armor.outputs.iter().any(|o| o.good == 116));
         assert!(armor.is_valid());
 
-        let supplies = factuals.processes.get(&117).expect("process 117 (make military_supplies) exists");
+        let supplies = factuals.processes.get(&127).expect("process 127 (make military_supplies) exists");
         assert!(supplies.outputs.iter().any(|o| o.good == 117));
         assert!(supplies.is_valid());
+    }
+
+    #[test]
+    fn world_and_firm_tester_have_no_id_collisions() {
+        let mut factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
+            .expect("data/world loads cleanly");
+        let extra_goods = crate::game::good::Good::load_from_path(
+            std::path::Path::new("data/firm_tester/goods.toml"),
+        )
+        .expect("firm_tester goods load");
+        for (id, good) in extra_goods {
+            assert!(
+                !factuals.goods.contains_key(&id),
+                "firm_tester good id {id} ({}) collides with data/world good ({})",
+                good.name,
+                factuals.goods[&id].name
+            );
+            factuals.goods.insert(id, good);
+        }
+        let extra_processes = crate::game::process::Process::load_from_path(
+            std::path::Path::new("data/firm_tester/processes.toml"),
+            &factuals.goods,
+        )
+        .expect("firm_tester processes load");
+        for (id, proc) in extra_processes {
+            assert!(
+                !factuals.processes.contains_key(&id),
+                "firm_tester process id {id} ({}) collides with data/world process ({})",
+                proc.name,
+                factuals.processes[&id].name
+            );
+        }
     }
 
     #[test]
