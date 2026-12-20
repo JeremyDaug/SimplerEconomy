@@ -68,17 +68,76 @@ impl Default for Military {
     }
 }
 
+/// Daily rate [`Military::force`] and [`Military::armor`] close on their
+/// stabilized targets (an exponential moving average, about a ten day span).
+pub const MILITARY_RATING_RATE: f64 = 0.1;
+
+/// Force one blade (good 17) gives the man who carries it.
+pub const BLADE_FORCE: f64 = 1.0;
+
+/// Armor one set of armor (good 116) gives the man who wears it.
+pub const ARMOR_RATING: f64 = 1.0;
+
+/// Share of force and armor a man keeps with no military supplies (good 117).
+/// Full supplies bring it to 1.0.
+pub const UNSUPPLIED_READINESS: f64 = 0.5;
+
 impl Military {
-    /// Offensive power: size × force-per-man × offense.
+    /// Offensive power: size × force-per-man × offense. Zero with no men.
     pub fn offensive_power(&self) -> f64 {
-        let per = if self.size > 0.0 { self.force / self.size } else { 0.0 };
+        if self.size <= 0.0 {
+            return 0.0;
+        }
+        let per = self.force.max(0.0) / self.size;
         self.size * per.max(1.0) * self.offense
     }
 
-    /// Defensive power: size × armor-per-man × defense.
+    /// Defensive power: size × armor-per-man × defense. Zero with no men.
     pub fn defensive_power(&self) -> f64 {
-        let per = if self.size > 0.0 { self.armor / self.size } else { 0.0 };
+        if self.size <= 0.0 {
+            return 0.0;
+        }
+        let per = self.armor.max(0.0) / self.size;
         self.size * per.max(1.0) * self.defense
+    }
+
+    /// The `(force, armor)` this army settles at with its current men and
+    /// gear.
+    ///
+    /// Only as many blades and armor sets as there are men count, since each
+    /// man carries one. Supplies set readiness: `UNSUPPLIED_READINESS` with
+    /// none, 1.0 with a set per man. No men, or no gear, is 0.
+    pub fn stabilized_ratings(&self, blades: f64, armor: f64, supplies: f64) -> (f64, f64) {
+        if self.size <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let cover = (supplies.max(0.0) / self.size).min(1.0);
+        let readiness = UNSUPPLIED_READINESS + (1.0 - UNSUPPLIED_READINESS) * cover;
+        let force = blades.max(0.0).min(self.size) * BLADE_FORCE * readiness;
+        let armor = armor.max(0.0).min(self.size) * ARMOR_RATING * readiness;
+        (force, armor)
+    }
+
+    /// Moves [`Self::force`] and [`Self::armor`] one day toward
+    /// [`Self::stabilized_ratings`], up or down, as a rolling average.
+    ///
+    /// With no men (`size <= 0`) both are exactly 0, so an empty army has no
+    /// force, offence, or defence and no phantom rating lingers.
+    pub fn roll_ratings(&mut self, blades: f64, armor: f64, supplies: f64) {
+        if self.size <= 0.0 {
+            self.force = 0.0;
+            self.armor = 0.0;
+            return;
+        }
+        let (force, armor) = self.stabilized_ratings(blades, armor, supplies);
+        self.force += MILITARY_RATING_RATE * (force - self.force);
+        self.armor += MILITARY_RATING_RATE * (armor - self.armor);
+        if self.force < 1e-12 {
+            self.force = 0.0;
+        }
+        if self.armor < 1e-12 {
+            self.armor = 0.0;
+        }
     }
 }
 
@@ -865,17 +924,60 @@ impl Nation {
         (total, military, subsidy)
     }
 
-    /// Estimated daily upkeep per soldier household: wage plus daily
-    /// replenishment cost for blades (17), armor (116), and supplies (117).
-    pub fn soldier_upkeep(&self, market: &Market, factuals: &Factuals, days_needs: f64) -> f64 {
-        let wage = days_needs.max(0.5);
+    /// Smallest wage per soldier household, for markets that price basic
+    /// needs at or near 0.
+    pub const MIN_SOLDIER_WAGE: f64 = 0.5;
+
+    /// Daily replenishment cost of one soldier household's gear: blades (17),
+    /// armor (116), and supplies (117) at their decay rate and market price.
+    pub fn soldier_gear_upkeep(&self, market: &Market, factuals: &Factuals) -> f64 {
         let mut gear = 0.0;
         for good in [17usize, 116, 117] {
             let decay = factuals.goods.get(&good).map(|g| g.decay_rate).unwrap_or(0.05);
             let price = market.price(good).max(0.01);
             gear += decay * price;
         }
-        (wage + gear).max(0.5)
+        gear
+    }
+
+    /// Estimated daily upkeep per soldier household: wage plus gear
+    /// replenishment. `basic_needs` is one day of basic needs **per
+    /// household** (see `Pop::household_day_savings`), not per pop.
+    pub fn soldier_upkeep(&self, market: &Market, factuals: &Factuals, basic_needs: f64) -> f64 {
+        let wage = basic_needs.max(Self::MIN_SOLDIER_WAGE);
+        (wage + self.soldier_gear_upkeep(market, factuals)).max(Self::MIN_SOLDIER_WAGE)
+    }
+
+    /// Sizes the standing army as `(wage_per_household, target_households)`.
+    ///
+    /// `basic_needs` and `common_needs` are one day of that tier **per
+    /// household**; `gear` is [`Self::soldier_gear_upkeep`]; `budget` is the
+    /// day's military budget; `cap` is the most households the manpower
+    /// allows.
+    ///
+    /// The wage always covers basic needs. The budget first buys households
+    /// at that wage, up to `cap`. Only once `cap` is affordable does spare
+    /// budget lift the wage, by at most `common_needs`, so soldiers also get
+    /// common needs when the government can afford it.
+    pub fn plan_standing_army(
+        basic_needs: f64,
+        common_needs: f64,
+        gear: f64,
+        budget: f64,
+        cap: f64,
+    ) -> (f64, f64) {
+        let basic = basic_needs.max(Self::MIN_SOLDIER_WAGE);
+        let gear = gear.max(0.0);
+        let cap = cap.max(0.0).floor();
+        if budget <= 0.0 || cap < 1.0 {
+            return (basic, 0.0);
+        }
+        let affordable = (budget / (basic + gear)).floor();
+        if affordable < cap {
+            return (basic, affordable.max(0.0));
+        }
+        let spare = budget / cap - basic - gear;
+        (basic + spare.clamp(0.0, common_needs.max(0.0)), cap)
     }
 
     /// Dynamically sizes `target_units` on buy-and-resell `PublicProvision`
@@ -1180,13 +1282,18 @@ impl Nation {
         self.military.drafting = true;
     }
 
-    /// # Equip
+    /// # Update Military Ratings
     ///
-    /// Adds force or armor from a weapon/armor purchase.
-    /// `rating` is the per-man multiplier. `men` is how many get it.
-    pub fn equip(&mut self, force: f64, armor: f64, men: f64) {
-        self.military.force += force * men;
-        self.military.armor += armor * men;
+    /// Rolls [`Military::force`] and [`Military::armor`] one day toward what
+    /// the army's current men (`military.size`) and the blades (17), armor
+    /// (116), and supplies (117) the nation holds support. Buying gear never
+    /// adds rating directly; it only raises the target, and gear that decays
+    /// or leaves lowers it. See [`Military::roll_ratings`].
+    pub fn update_military_ratings(&mut self) {
+        let blades = self.holding(17);
+        let armor = self.holding(116);
+        let supplies = self.holding(117);
+        self.military.roll_ratings(blades, armor, supplies);
     }
 
     /// # Pay Soldiers
@@ -1251,6 +1358,10 @@ impl Nation {
     /// Buys weapons (blades, force 1.0), armor (rating 1.0), and
     /// supplies up to one per soldier. Pays from treasury or prints debt.
     /// Returns the coin minted via debt.
+    ///
+    /// Buying only fills holdings. It never adds to `military.force` or
+    /// `military.armor`; [`Self::update_military_ratings`] rolls those toward
+    /// what the men and held gear support, so repeat buys cannot ratchet them.
     pub fn buy_military_goods(
         &mut self,
         market: &Market,
@@ -1264,7 +1375,7 @@ impl Nation {
         if need <= 0.0 { return 0.0; }
         let mut minted = 0.0;
         // 17 blades (force 1), 116 armor (armor 1), 117 supplies
-        for (good, rating, is_force) in [(17usize, 1.0, true), (116, 1.0, false), (117, 0.0, false)] {
+        for good in [17usize, 116, 117] {
             let have = self.holding(good);
             let mut still = (need - have).max(0.0);
             if still <= 0.0 { continue; }
@@ -1273,10 +1384,6 @@ impl Nation {
                 if still <= 0.0 { break; }
                 let (take, m) = self.buy_from_offer(offer, good, still, price, coin, true, pops, firms, sales);
                 minted += m;
-                if take > 0.0 && rating > 0.0 {
-                    if is_force { self.military.force += rating * take; }
-                    else { self.military.armor += rating * take; }
-                }
                 still -= take;
             }
         }
@@ -2050,5 +2157,138 @@ mod tests {
         assert!(nation.personality.intervention > 0.0);
         // Momentum keeps it strictly between 0 and target after one step.
         assert!(nation.personality.aggression < 0.5);
+    }
+
+    #[test]
+    fn plan_standing_army_covers_basic_needs_and_scales_past_one_household() {
+        // Per-household basic 3, common 2, gear 0.5, budget 100, plenty of manpower.
+        let (wage, target) = Nation::plan_standing_army(3.0, 2.0, 0.5, 100.0, 50.0);
+        assert!((wage - 3.0).abs() < 1e-9, "wage is basic needs while headcount is still budget-bound");
+        assert_eq!(target, (100.0f64 / 3.5).floor());
+        assert!(target > 1.0, "a realistic budget must hire many households, got {target}");
+        // The wage never falls below basic needs, even at a tiny price level.
+        let (low_wage, _) = Nation::plan_standing_army(0.01, 0.0, 0.0, 10.0, 5.0);
+        assert!(low_wage >= Nation::MIN_SOLDIER_WAGE);
+    }
+
+    #[test]
+    fn plan_standing_army_lifts_wage_toward_common_needs_only_at_the_cap() {
+        // Cap 10 households. Basic+gear = 3.5, so 35 coin buys the cap at basic.
+        let (wage, target) = Nation::plan_standing_army(3.0, 2.0, 0.5, 35.0, 10.0);
+        assert_eq!(target, 10.0);
+        assert!((wage - 3.0).abs() < 1e-9);
+        // 45 coin leaves 1.0 per household spare: wage rises by that.
+        let (wage, target) = Nation::plan_standing_army(3.0, 2.0, 0.5, 45.0, 10.0);
+        assert_eq!(target, 10.0);
+        assert!((wage - 4.0).abs() < 1e-9, "spare budget lifts the wage, got {wage}");
+        // A huge budget stops at basic + common.
+        let (wage, target) = Nation::plan_standing_army(3.0, 2.0, 0.5, 10_000.0, 10.0);
+        assert_eq!(target, 10.0);
+        assert!((wage - 5.0).abs() < 1e-9, "wage is capped at basic + common, got {wage}");
+        // No budget or no manpower: nobody hired, wage still covers basic needs.
+        assert_eq!(Nation::plan_standing_army(3.0, 2.0, 0.5, 0.0, 10.0), (3.0, 0.0));
+        assert_eq!(Nation::plan_standing_army(3.0, 2.0, 0.5, 100.0, 0.0), (3.0, 0.0));
+    }
+
+    #[test]
+    fn military_ratings_roll_up_and_down_toward_manpower_and_gear() {
+        let mut nation = Nation::new(1, "Test");
+        nation.military.size = 10.0;
+        nation.receive(17, 10.0);
+        nation.receive(116, 10.0);
+        nation.receive(117, 10.0);
+        // Rises toward 10 (10 men, 10 blades, full supplies) without overshooting.
+        let mut last = 0.0;
+        for _ in 0..80 {
+            nation.update_military_ratings();
+            assert!(nation.military.force >= last - 1e-12);
+            assert!(nation.military.force <= 10.0 + 1e-9);
+            last = nation.military.force;
+        }
+        assert!((nation.military.force - 10.0).abs() < 0.05, "force settles at stabilized {}", nation.military.force);
+        assert!((nation.military.armor - 10.0).abs() < 0.05);
+        // One day moves only part of the way (rolling average, not a jump).
+        let mut fresh = Nation::new(1, "Test");
+        fresh.military.size = 10.0;
+        fresh.receive(17, 10.0);
+        fresh.receive(117, 10.0);
+        fresh.update_military_ratings();
+        assert!((fresh.military.force - MILITARY_RATING_RATE * 10.0).abs() < 1e-9);
+        // Lose blades: force rolls back down toward the lower target.
+        nation.pay_out(17, 10.0);
+        nation.pay_out(117, 10.0);
+        let before = nation.military.force;
+        nation.update_military_ratings();
+        assert!(nation.military.force < before, "force falls when gear is gone");
+        for _ in 0..200 {
+            nation.update_military_ratings();
+        }
+        assert!(nation.military.force < 1e-6, "no blades, no force: {}", nation.military.force);
+        // Only as many blades as men count.
+        let mut extra = Nation::new(1, "Test");
+        extra.military.size = 4.0;
+        assert_eq!(extra.military.stabilized_ratings(100.0, 0.0, 4.0), (4.0, 0.0));
+        // Half-supplied men are 75% ready.
+        assert_eq!(extra.military.stabilized_ratings(4.0, 4.0, 2.0), (3.0, 3.0));
+        assert_eq!(extra.military.stabilized_ratings(4.0, 4.0, 0.0), (2.0, 2.0));
+    }
+
+    #[test]
+    fn repeated_military_purchases_do_not_ratchet_force() {
+        use crate::game::firm::FirmPRow;
+        let coin = 0usize;
+        let blades = 17usize;
+        let mut nation = Nation::new(1, "Test");
+        nation.receive(coin, 1000.0);
+        nation.military.size = 3.0;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(blades, 4.0);
+        let mut firm = crate::game::firm::Firm::new(20, "Smithy".to_string());
+        firm.property.insert(blades, FirmPRow { quantity: 50.0, ..Default::default() });
+        let mut pops: Vec<crate::game::pop::Pop> = Vec::new();
+        let mut firms = vec![firm];
+        let mut sales = HashMap::new();
+        for _ in 0..10 {
+            let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: blades, amount: 50.0 }];
+            nation.buy_military_goods(&market, &mut offers, &mut pops, &mut firms, &mut sales);
+        }
+        assert!((nation.holding(blades) - 3.0).abs() < 1e-9, "only one blade per man is held");
+        assert_eq!(nation.military.force, 0.0, "buying gear does not add force by itself");
+        for _ in 0..100 {
+            nation.update_military_ratings();
+            let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: blades, amount: 50.0 }];
+            nation.buy_military_goods(&market, &mut offers, &mut pops, &mut firms, &mut sales);
+        }
+        // 3 men, 3 blades, no supplies: 3 * 0.5 readiness, however many buys happened.
+        assert!((nation.military.force - 1.5).abs() < 0.01, "force is stable, not ratcheting: {}", nation.military.force);
+    }
+
+    #[test]
+    fn empty_army_has_no_force_offence_or_defence() {
+        let mut nation = Nation::new(1, "Test");
+        nation.military.size = 5.0;
+        nation.receive(17, 5.0);
+        nation.receive(116, 5.0);
+        nation.receive(117, 5.0);
+        for _ in 0..50 {
+            nation.update_military_ratings();
+        }
+        assert!(nation.military.force > 1.0 && nation.military.armor > 1.0);
+        assert!(nation.military.offensive_power() > 0.0 && nation.military.defensive_power() > 0.0);
+        // The men leave; the gear stays in the treasury. Everything zeroes at once.
+        nation.military.size = 0.0;
+        nation.update_military_ratings();
+        assert_eq!(nation.military.force, 0.0);
+        assert_eq!(nation.military.armor, 0.0);
+        assert_eq!(nation.military.offensive_power(), 0.0);
+        assert_eq!(nation.military.defensive_power(), 0.0);
+        // Even a stale rating cannot make power with no men.
+        nation.military.force = 99.0;
+        nation.military.armor = 99.0;
+        assert_eq!(nation.military.offensive_power(), 0.0);
+        assert_eq!(nation.military.defensive_power(), 0.0);
+        nation.update_military_ratings();
+        assert_eq!((nation.military.force, nation.military.armor), (0.0, 0.0));
     }
 }

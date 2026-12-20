@@ -643,6 +643,40 @@ impl PlayState {
         }
     }
 
+    /// One day of a tier's needs **per household** across all pops: the
+    /// summed whole-pop [`crate::game::pop::Pop::tier_cost`] over the summed
+    /// household count, in ascending pop id order so the sum is deterministic.
+    /// Falls back to `1.0` (tier 0) or `0.0` (other tiers) with no households.
+    ///
+    /// [`Self::days_needs`] keeps its whole-pop meaning for tax rates and
+    /// public pricing; per-household money, like a soldier's wage, uses this.
+    fn household_tier_needs(&self, tier: usize) -> f64 {
+        let mut ids: Vec<usize> = self.actors.pops.keys().copied().collect();
+        ids.sort_unstable();
+        let mut cost = 0.0;
+        let mut households = 0.0;
+        for &id in &ids {
+            let pop = &self.actors.pops[&id];
+            let h = pop.demographics.household.count.max(0.0);
+            if h > 0.0 {
+                cost += pop.tier_cost(&self.market, tier);
+                households += h;
+            }
+        }
+        if households > 0.0 {
+            cost / households
+        } else if tier == 0 {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// One day of basic needs per household. See [`Self::household_tier_needs`].
+    fn household_days_needs(&self) -> f64 {
+        self.household_tier_needs(0)
+    }
+
     fn government_day(&mut self, day: &mut LedgerDay) {
         if self.actors.nations.is_empty() {
             self.seed_government();
@@ -677,8 +711,12 @@ impl PlayState {
             let interest = nation.debt * nation.interest_rate;
             nation.accrue_interest();
             nation.last_day.interest_paid = interest;
-            let soldier_wage = days_needs.max(0.5);
-            let min_reserve = (nation.military.hired * soldier_wage).max(nation.revenue_ema);
+            // Per-household money: soldier households are paid per household, so
+            // price their needs per household, not per pop (`days_needs`).
+            let basic_needs = self.household_days_needs();
+            let common_needs = self.household_tier_needs(1);
+            let min_reserve = (nation.military.hired * basic_needs.max(crate::game::nation::Nation::MIN_SOLDIER_WAGE))
+                .max(nation.revenue_ema);
             let repaid = nation.service_debt(coin, min_reserve);
             if repaid > 0.0 {
                 day.coins.entry(coin).or_default().destroyed += repaid;
@@ -697,12 +735,20 @@ impl PlayState {
             // Debt-bounded daily budget envelope: military standing army + market subsidies.
             let (_total_budget, military_budget, subsidy_budget) = nation.budget_envelope(coin);
             nation.size_subsidies(&self.market, subsidy_budget);
-            let upkeep = nation.soldier_upkeep(&self.market, &self.factuals, days_needs);
-            nation.military.target_size = (military_budget / upkeep)
-                .floor()
-                .min((households * 0.20).floor())
-                .max(0.0);
+            // The wage covers basic needs at minimum, rising toward common needs
+            // once the army is at its manpower cap and the budget has room.
+            let gear = nation.soldier_gear_upkeep(&self.market, &self.factuals);
+            let (soldier_wage, target_size) = crate::game::nation::Nation::plan_standing_army(
+                basic_needs,
+                common_needs,
+                gear,
+                military_budget,
+                (households * 0.20).floor(),
+            );
+            nation.military.target_size = target_size;
             self.reconcile_standing_army(&mut nation);
+            // Force and armor roll toward what today's men and held gear support.
+            nation.update_military_ratings();
 
             // Pay hired soldiers (bounded by debt_cap), agents, and politicos in deterministic pop id order.
             let (_, wage_minted) = nation.pay_soldiers_bounded(&mut self.actors.pops, coin, soldier_wage, true);
@@ -839,9 +885,10 @@ impl PlayState {
                 want -= take;
             }
         } else if hired > target + 0.5 {
-            // Demobilize excess soldiers back to civilian pops.
+            // The cap is hard: everything above target_size is demobilized now,
+            // whether budget cuts or migration into the garrison put it there.
             let excess = hired - target;
-            let mut drop_want = (excess * 0.2).max(1.0).min(excess);
+            let mut drop_want = excess;
             let civ_target = self
                 .actors
                 .pops

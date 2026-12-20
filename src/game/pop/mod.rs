@@ -3377,7 +3377,39 @@ impl Pop {
     /// priced by [`Market::price`]. The day is the sum. No basic desire costs
     /// 0.
     pub fn day_savings(&self, market: &Market) -> f64 {
-        let Some(desires) = self.desires.first() else {
+        self.tier_cost(market, 0)
+    }
+
+    /// # Household Day Savings
+    ///
+    /// What one day of basic desires costs **per household**: [`Self::day_savings`]
+    /// divided by this pop's household count. [`Self::day_savings`] is for the
+    /// whole pop (desire amounts scale with the pop's people), so a 100
+    /// household pop reads 100 times a household's cost. A pop with no
+    /// households costs 0.
+    pub fn household_day_savings(&self, market: &Market) -> f64 {
+        self.household_tier_cost(market, 0)
+    }
+
+    /// # Household Tier Cost
+    ///
+    /// One day of desires in `tier` (0 basic, 1 common, 2 luxury), per
+    /// household. See [`Self::tier_cost`] for the whole-pop figure.
+    pub fn household_tier_cost(&self, market: &Market, tier: usize) -> f64 {
+        let households = self.demographics.household.count;
+        if households > 0.0 {
+            self.tier_cost(market, tier) / households
+        } else {
+            0.0
+        }
+    }
+
+    /// # Tier Cost
+    ///
+    /// One day of the desires in `tier` for the whole pop, priced as
+    /// [`Self::day_savings`] prices tier 0. A tier the pop lacks costs 0.
+    pub fn tier_cost(&self, market: &Market, tier: usize) -> f64 {
+        let Some(desires) = self.desires.get(tier) else {
             return 0.0;
         };
         let mut cost = 0.0;

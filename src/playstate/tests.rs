@@ -3371,4 +3371,195 @@ mod government_should {
         let day = state.ledger.days.last().expect("ledger day");
         assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after subsidy & dividend");
     }
+
+    /// Scales a test pop to `households`, with its bread desire growing in step (3 bread a household).
+    fn scale_pop(state: &mut crate::playstate::PlayState, id: usize, households: f64) {
+        let pop = state.actors.pop_mut(id);
+        pop.demographics.household.count = households;
+        pop.pre_growth_population = pop.demographics.total_population();
+        for desire in &mut pop.desires[0] {
+            desire.amount = 3.0 * households;
+        }
+    }
+
+    #[test]
+    fn household_needs_are_per_household_not_per_pop() {
+        let mut state = closed_market();
+        state.market.set_amv(BREAD, 2.0);
+        for id in [1, 2, 3] {
+            scale_pop(&mut state, id, 100.0);
+        }
+        // Three bread a household at price 2.
+        let price = state.market.price(BREAD);
+        let per_household = 3.0 * price;
+        assert!((state.household_days_needs() - per_household).abs() < 1e-9);
+        assert!((state.actors.pop(2).household_day_savings(&state.market) - per_household).abs() < 1e-9);
+        // The whole-pop figure and tax/pricing unit stay 100 times larger.
+        assert!((state.days_needs() - 100.0 * per_household).abs() < 1e-6);
+        // Common needs are a separate, absent-here tier.
+        assert_eq!(state.household_tier_needs(1), 0.0);
+        // A mixed-size world still averages per household.
+        scale_pop(&mut state, 3, 300.0);
+        assert!((state.household_days_needs() - per_household).abs() < 1e-9);
+    }
+
+    #[test]
+    fn soldier_wage_is_per_household_and_army_scales_past_one() {
+        let mut state = closed_market();
+        state.market.set_amv(BREAD, 2.0);
+        for id in [1, 2, 3] {
+            scale_pop(&mut state, id, 100.0);
+        }
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.revenue_ema = 150.0;
+        nation.receive(DUCKATS, 5000.0);
+        state.actors.nations.insert(1, nation);
+
+        for _ in 0..12 {
+            state.advance_turn();
+        }
+        let n = &state.actors.nations[&1];
+        // The old bug paid pop-scale money per household: ~100 x basic.
+        assert!(n.military.target_size > 1.0, "army target must scale past one household, got {}", n.military.target_size);
+        assert!(n.military.hired > 1.0, "standing army must hire many households, got {}", n.military.hired);
+        let soldiers: f64 = state
+            .actors
+            .pops
+            .values()
+            .filter(|p| p.role == PopRole::Soldier)
+            .map(|p| p.demographics.household.count)
+            .sum();
+        // Migration and growth after reconcile nudge the garrison a little.
+        assert!((soldiers - n.military.hired).abs() <= 0.15 * n.military.hired + 1.0);
+        let per_household_paid = n.last_day.wages_paid / n.military.hired;
+        // Bread has cheapened as the market settled; read what basic needs cost now.
+        let basic = state.household_days_needs();
+        assert!(per_household_paid >= basic.max(Nation::MIN_SOLDIER_WAGE) * 0.99, "basic needs {basic} must be covered, paid {per_household_paid}");
+        assert!(
+            per_household_paid <= 3.0 * basic + 1.0,
+            "wage {per_household_paid} must be household scale (basic {basic}), not pop scale"
+        );
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance");
+    }
+
+    #[test]
+    fn standing_army_cap_trims_surplus_but_lets_households_enter_and_leave_below_it() {
+        let mut state = closed_market();
+        state.market.set_amv(BREAD, 2.0);
+        for id in [1, 2, 3] {
+            scale_pop(&mut state, id, 100.0);
+        }
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.revenue_ema = 40.0;
+        nation.receive(DUCKATS, 3000.0);
+        state.actors.nations.insert(1, nation);
+        for _ in 0..30 {
+            state.advance_turn();
+        }
+        let target = state.actors.nations[&1].military.target_size;
+        assert!(target >= 2.0, "need a real army to test the cap, got {target}");
+        let garrison = state
+            .actors
+            .pops
+            .values()
+            .filter(|p| p.role == PopRole::Soldier)
+            .map(|p| p.id)
+            .min()
+            .expect("a garrison pop exists");
+        let civilian = [1usize, 2, 3]
+            .into_iter()
+            .find(|id| state.actors.pop(*id).role == PopRole::None)
+            .expect("a civilian pop");
+        let currencies = state.market.currencies.clone();
+        let total = |state: &crate::playstate::PlayState| -> f64 { state.actors.pops.values().map(|p| p.demographics.household.count).sum() };
+
+        // Households entering above the cap (migration into the garrison) are trimmed.
+        let before = total(&state);
+        state.move_households(civilian, garrison, 20.0, &currencies);
+        let hired_over: f64 = state
+            .actors
+            .pops
+            .values()
+            .filter(|p| p.role == PopRole::Soldier)
+            .map(|p| p.demographics.household.count)
+            .sum();
+        assert!(hired_over > target + 1.0, "setup: garrison must overshoot the cap");
+        state.advance_turn();
+        let n = &state.actors.nations[&1];
+        // Whole households are trimmed, so under one household of fraction can remain.
+        assert!(n.military.hired < n.military.target_size + 1.0, "hired {} must stop at target {}", n.military.hired, n.military.target_size);
+        assert!((total(&state) - before).abs() < 1e-6 || (total(&state) - before).abs() / before < 0.05, "households conserved (growth aside)");
+
+        // Households leaving below the cap are not blocked: the garrison can shrink
+        // below the target, and it refills only at the gentle daily pace.
+        let target = state.actors.nations[&1].military.target_size;
+        let garrison = state
+            .actors
+            .pops
+            .values()
+            .filter(|p| p.role == PopRole::Soldier)
+            .map(|p| p.id)
+            .min()
+            .expect("garrison");
+        let count = state.actors.pop(garrison).demographics.household.count;
+        assert!(count >= 2.0);
+        let leave = (count - 1.0).min(2.0).max(1.0);
+        state.move_households(garrison, civilian, leave, &currencies);
+        let after_exit: f64 = state
+            .actors
+            .pops
+            .values()
+            .filter(|p| p.role == PopRole::Soldier)
+            .map(|p| p.demographics.household.count)
+            .sum();
+        assert!(after_exit < target - 0.5 || after_exit <= target, "exit below the cap is allowed");
+        state.advance_turn();
+        let n = &state.actors.nations[&1];
+        assert!(n.military.hired < n.military.target_size + 1.0, "refill never passes the cap");
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance through migration and trimming");
+    }
+
+    #[test]
+    fn military_force_follows_the_garrison_and_zeroes_when_it_is_gone() {
+        let mut state = closed_market();
+        state.market.set_amv(BREAD, 2.0);
+        for id in [1, 2, 3] {
+            scale_pop(&mut state, id, 100.0);
+        }
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.revenue_ema = 40.0;
+        nation.receive(DUCKATS, 3000.0);
+        // Gear the treasury holds.
+        nation.receive(17, 500.0);
+        nation.receive(116, 500.0);
+        nation.receive(117, 500.0);
+        state.actors.nations.insert(1, nation);
+        let mut peak: f64 = 0.0;
+        for _ in 0..20 {
+            state.advance_turn();
+            let m = &state.actors.nations[&1].military;
+            peak = peak.max(m.force);
+            assert!(m.force <= m.size + 1e-9, "force {} cannot pass the men it rests on ({})", m.force, m.size);
+        }
+        assert!(peak > 0.5, "an equipped garrison builds force, got {peak}");
+        // Budget gone: the army demobilizes and force/offence/defence reach exactly 0.
+        {
+            let n = state.actors.nations.get_mut(&1).unwrap();
+            n.revenue_ema = 0.0;
+            let held = n.holding(DUCKATS);
+            n.pay_out(DUCKATS, held);
+            n.debt = n.debt_cap();
+        }
+        for _ in 0..3 {
+            state.advance_turn();
+        }
+        let m = &state.actors.nations[&1].military;
+        assert_eq!(m.size, 0.0);
+        assert_eq!(m.force, 0.0);
+        assert_eq!(m.armor, 0.0);
+        assert_eq!(m.offensive_power(), 0.0);
+        assert_eq!(m.defensive_power(), 0.0);
+    }
 }
