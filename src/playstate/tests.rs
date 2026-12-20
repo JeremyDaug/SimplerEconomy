@@ -3227,7 +3227,7 @@ mod government_should {
     }
 
     #[test]
-    fn charity_and_government_pull_take_max_not_six_x() {
+    fn charity_and_government_pull_stack_additively_to_four_x() {
         use crate::game::religion::{Religion, NO_RELIGION};
 
         let mut state = closed_market();
@@ -3236,11 +3236,12 @@ mod government_should {
         state.factuals.religions.insert(NO_RELIGION, Religion::new(NO_RELIGION, "none").with_attraction(1.0));
         state.factuals.religions.insert(faith_id, Religion::new(faith_id, "faith").with_attraction(1.0));
 
-        // Create 200 pops all starting with NO_RELIGION and both pulls pointing at faith_id.
-        // With max(2x, 3x) = 3x, expected faith share is 3/(3+1) = 0.75 (vs 6/7 ≈ 0.857 if stacked).
+        // 400 pops starting with NO_RELIGION and both pulls (+100% and +200%) pointing at faith_id.
+        // Additive stacking gives 1 + 1 + 2 = 4x => expected faith share is 4/(4+1) = 0.80 (320 of 400,
+        // SD ~8.0), vs 3/4 = 0.75 (300) for max and 6/7 ≈ 0.857 (343) for multiplicative 6x.
         state.actors.pops.clear();
         state.market.pops.clear();
-        for id in 1..=200 {
+        for id in 1..=400 {
             let mut pop = crate::game::pop::Pop::new(id);
             pop.demographics.religion = NO_RELIGION;
             pop.charity_pull = Some(faith_id);
@@ -3252,12 +3253,10 @@ mod government_should {
         state.drift_religions();
 
         let converted = state.actors.pops.values().filter(|p| p.demographics.religion == faith_id).count();
-        // Both marks cleared after one draw.
         assert!(state.actors.pops.values().all(|p| p.charity_pull.is_none() && p.government_pull.is_none()));
-        // 3/4 of 200 = 150 (SD ~6.1); 6/7 of 200 = 171.4. Check it sits solidly in the 3x band.
         assert!(
-            (130..=165).contains(&converted),
-            "expected ~150 conversions at 3x max pull, got {converted}"
+            (305..=335).contains(&converted),
+            "expected ~320 conversions at 4x (+300%) additive pull, got {converted}"
         );
     }
 }

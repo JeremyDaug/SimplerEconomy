@@ -491,18 +491,19 @@ impl PlayState {
             }
             let roll = rng.r#gen::<f64>();
             let mut draw = attractions.clone();
-            // Apply charity pull (2x) and government pull (3x), taking the
-            // maximum when both point at the same religion instead of stacking
-            // to 6x. Both marks clear so they last one draw.
+            // Apply charity pull (+100%) and government pull (+200%) as
+            // additive percentage bonuses: +100% alone is 2x, +200% alone is
+            // 3x, and both on the same religion stack to +300% (4x). Both
+            // marks clear so they last one draw.
             let charity = pop.charity_pull.take();
             let government = pop.government_pull.take();
             for (rid, weight) in &mut draw {
                 let mut mult = 1.0_f64;
                 if charity == Some(*rid) {
-                    mult = mult.max(2.0);
+                    mult += 1.0;
                 }
                 if government == Some(*rid) {
-                    mult = mult.max(3.0);
+                    mult += 2.0;
                 }
                 *weight *= mult;
             }
