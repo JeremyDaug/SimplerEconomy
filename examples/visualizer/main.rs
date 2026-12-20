@@ -258,7 +258,22 @@ enum SortCol {
 const HISTORY_DAYS: usize = 50;
 
 /// One day's snapshot for a pop.
-#[derive(Clone)]
+/// One day's budget for an institution.
+#[derive(Clone, Copy)]
+struct InstDay {
+    day: u64,
+    income: f64,
+    expenses: f64,
+}
+
+/// One day's budget for a nation.
+#[derive(Clone, Copy)]
+struct NationHist {
+    day: u64,
+    income: f64,
+    expenses: f64,
+}
+
 struct PopDay {
     day: u64,
     income: f64,
@@ -358,6 +373,10 @@ struct Visualizer {
     pop_history: HashMap<usize, VecDeque<PopDay>>,
     /// Last 50 days per firm.
     firm_history: HashMap<usize, VecDeque<FirmDay>>,
+    /// Last 50 days per institution.
+    inst_history: HashMap<usize, VecDeque<InstDay>>,
+    /// Last 50 days per nation.
+    nation_history: HashMap<usize, VecDeque<NationHist>>,
     /// Last 50 days of market-wide AMV totals.
     agg_history: VecDeque<AggDay>,
     /// Last 50 days of principal-currency coin by holder and the ledger's flows.
@@ -519,6 +538,8 @@ impl Visualizer {
             history: HashMap::new(),
             pop_history: HashMap::new(),
             firm_history: HashMap::new(),
+            inst_history: HashMap::new(),
+            nation_history: HashMap::new(),
             agg_history: VecDeque::new(),
             coin_history: VecDeque::new(),
             coin_flow: HashMap::new(),
@@ -872,6 +893,28 @@ impl Visualizer {
     fn record_actors(&mut self, events: &[SimEvent]) {
         self.record_coin_flows(events);
         let day = self.state.turn;
+        // Institution and nation budgets.
+        for (&id, inst) in &self.state.actors.institutions {
+            let day_rec = &inst.last_day;
+            let rec = InstDay {
+                day,
+                income: day_rec.tithe + day_rec.charity_income,
+                expenses: day_rec.wages + day_rec.poor_gifts + day_rec.festival,
+            };
+            let hist = self.inst_history.entry(id).or_default();
+            hist.push_back(rec);
+            while hist.len() > HISTORY_DAYS { hist.pop_front(); }
+        }
+        for (&id, nation) in &self.state.actors.nations {
+            let rec = NationHist {
+                day,
+                income: nation.last_day.income(),
+                expenses: nation.last_day.expenses(),
+            };
+            let hist = self.nation_history.entry(id).or_default();
+            hist.push_back(rec);
+            while hist.len() > HISTORY_DAYS { hist.pop_front(); }
+        }
         let pop_ids: HashSet<usize> = self.state.actors.pops.keys().copied().collect();
         let firm_ids = self.live_firm_ids();
         let reborn_pops: HashSet<usize> = events.iter().filter_map(|e| match e {
@@ -1742,6 +1785,16 @@ impl Visualizer {
                         ui.label(format!("  Income {:.1} (tithe {:.1}, charity {:.1})", income, day.tithe, day.charity_income));
                         ui.label(format!("  Expenses {:.1} (wages {:.1}, gifts {:.1}, festival {:.1})", expenses, day.wages, day.poor_gifts, day.festival));
                         ui.label(format!("  Services {:.1}  research {:.1}", day.services, day.research));
+                        let budget = self.inst_history.get(&id).map(|hist| {
+                            let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+                            ChartSpec::stack("institutions/detail/budget", "Budget", days, vec![
+                                Layer::new("income", charts::INCOME, Side::Up, hist.iter().map(|d| d.income)),
+                                Layer::new("expenses", charts::EXPENSES, Side::Down, hist.iter().map(|d| d.expenses)),
+                            ]).size(egui::vec2(280.0, 160.0)).symmetric()
+                        });
+                        if let Some(budget) = budget {
+                            self.chart(ui, budget);
+                        }
                     }
                 } else {
                     ui.label("No data.");
@@ -1755,7 +1808,10 @@ impl Visualizer {
     fn show_government_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_government;
         egui::Window::new("Government").open(&mut open).show(ctx, |ui| {
-            for nation in self.state.actors.nations.values() {
+            let mut nation_ids: Vec<usize> = self.state.actors.nations.keys().copied().collect();
+            nation_ids.sort_unstable();
+            for nid in nation_ids {
+            let Some(nation) = self.state.actors.nations.get(&nid) else { continue; };
                 ui.label(format!("{} (id {})", nation.name, nation.id));
                 ui.label(format!("  legitimacy {:.2}  authority {:.2}", nation.legitimacy, nation.authority));
                 ui.label(format!("  debt {:.1}  crises: debt={} interest={}", nation.debt, nation.debt_crisis, nation.interest_crisis));
@@ -1784,6 +1840,18 @@ impl Visualizer {
                     if qty > 0.0 {
                         ui.label(format!("    {} {:.2}", good_name(&self.state, good), qty));
                     }
+                }
+                let chart_id = nation.id;
+                drop(nation);
+                if let Some(hist) = self.nation_history.get(&chart_id).cloned() {
+                    let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+                    let income: Vec<f64> = hist.iter().map(|d| d.income).collect();
+                    let expenses: Vec<f64> = hist.iter().map(|d| d.expenses).collect();
+                    let budget = ChartSpec::stack(format!("government/{}/budget", chart_id), "Budget", days, vec![
+                        Layer::new("income", charts::INCOME, Side::Up, income.into_iter()),
+                        Layer::new("expenses", charts::EXPENSES, Side::Down, expenses.into_iter()),
+                    ]).size(egui::vec2(280.0, 160.0)).symmetric();
+                    self.chart(ui, budget);
                 }
                 ui.separator();
             }
