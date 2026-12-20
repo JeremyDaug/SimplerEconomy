@@ -616,9 +616,12 @@ impl PlayState {
             let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
             let (_bureaucracy, _enforcement) = nation.bureaucracy_needs(households);
             let collected = nation.collect_taxes(coin, &mut self.actors);
+            nation.last_day.tax_collected = collected;
             // Cover losses on any government-owned firms.
             nation.cover_firm_losses(&mut self.actors.firms, coin);
+            let interest = nation.debt * nation.interest_rate;
             nation.accrue_interest();
+            nation.last_day.interest_paid = interest;
             // Rough GDP: sum of today's traded value across goods.
             let gdp: f64 = self.market.sold.values().map(|(_, v)| *v).sum();
             nation.check_crises(gdp, collected);
@@ -630,18 +633,25 @@ impl PlayState {
             // Agents and politicos.
             let Some(coin) = self.market.principal() else { continue; };
             let collected_share = collected * 0.02;
+            nation.last_day.wages_paid = 0.0;
             for pop in self.actors.pops.values_mut() {
                 match pop.role {
                     crate::game::pop::PopRole::GovernmentAgent => {
                         // Clerk wage. Restricted to clerical/bureaucracy in planning.
                         let paid = nation.pay_out(coin, 1.0);
-                        if paid > 0.0 { pop.receive_payment(coin, paid); }
+                        if paid > 0.0 {
+                            pop.receive_payment(coin, paid);
+                            nation.last_day.wages_paid += paid;
+                        }
                     }
                     crate::game::pop::PopRole::Politico => {
                         // Cut of tax revenue. Small legitimacy push.
                         if collected_share > 0.0 {
                             let paid = nation.pay_out(coin, collected_share);
-                            if paid > 0.0 { pop.receive_payment(coin, paid); }
+                            if paid > 0.0 {
+                                pop.receive_payment(coin, paid);
+                                nation.last_day.wages_paid += paid;
+                            }
                         }
                         nation.legitimacy_push += 0.01;
                     }
