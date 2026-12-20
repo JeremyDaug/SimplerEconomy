@@ -1258,7 +1258,7 @@ fn buy_firm_input(
     // A firm takes its owner's labor before the open market, up to the
     // recipe's gap and never for its buffer.
     let from_owner = if owner { take_owner_labor(firm, pops, ctx, good, want) } else { 0.0 };
-    let take = take_for_firm(firm, pops, ctx, good, (want - from_owner).max(0.0), None);
+    let take = take_firm_recipe_input(firm, pops, ctx, good, (want - from_owner).max(0.0));
     let got = from_owner + take.units;
     if got > 0.0 {
         *claimed.entry(good).or_insert(0.0) += got;
@@ -1316,8 +1316,34 @@ pub(crate) fn take_for_firm(
     firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
     prefer: Option<Actor>,
 ) -> Take {
+    take_for_firm_as(firm, pops, ctx, good, want, prefer, false)
+}
+
+/// # Take Firm Recipe Input
+///
+/// [`take_for_firm`] for a recipe input of `firm`, see [`buy_firm_input`]:
+/// the take may bump its bid mid-day, see [`bump_bid`]. Returns the units
+/// moved and how the take ended.
+fn take_firm_recipe_input(
+    firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+) -> Take {
+    take_for_firm_as(firm, pops, ctx, good, want, None, true)
+}
+
+/// # Take For Firm As
+///
+/// [`take_for_firm`], with `recipe` set when the take buys a recipe input.
+/// Returns the units moved and how the take ended.
+#[allow(clippy::too_many_arguments)]
+fn take_for_firm_as(
+    firm: &mut Firm, pops: &mut [Pop], ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+    prefer: Option<Actor>, recipe: bool,
+) -> Take {
     // The owner's own labor goes to its firm at the market price.
     let mut terms = if prefer.is_some() { None } else { firm_terms(firm, ctx, good) };
+    if let Some(terms) = terms.as_mut() {
+        terms.recipe = recipe;
+    }
     let take = take_firm_meetings(firm, pops, ctx, good, want, prefer, &mut terms);
     if let Some(terms) = &terms {
         let buyer = Actor::Firm(firm.id);
@@ -1348,9 +1374,12 @@ fn take_firm_meetings(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Firm(firm.id);
-        let (seller, room, price) = match pick_deal(ctx, &*firm, None, good, buyer, step, prefer, terms) {
+        let before = RefusalMark::of(ctx, buyer, good, terms);
+        let picked = pick_deal(ctx, &*firm, None, good, buyer, step, prefer, terms);
+        let picked = second_try_firm(firm, ctx, good, step, terms, picked, before);
+        let (seller, room, price) = match picked {
             Pick::Meet { seller, room, price } => (seller, room, price),
-            Pick::Empty | Pick::PricedOut => return Take { units: got, walk: Walk::Done },
+            Pick::Empty | Pick::PricedOut { .. } => return Take { units: got, walk: Walk::Done },
             Pick::Broke => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
         let quote = Quote { stock: firm, market, factuals, good, price, step, below: None };
@@ -2007,7 +2036,7 @@ fn buy_input(
     }
     note_bid(ctx, &pops[buyer_at], good, want, None);
     pops[buyer_at].note_sought(good, want);
-    let take = take_from_offers(pops, buyer_at, ctx, good, want, false, None);
+    let take = take_recipe_input(pops, buyer_at, ctx, good, want);
     if take.units > 0.0 {
         *claimed.entry(good).or_insert(0.0) += take.units;
     }
@@ -2652,7 +2681,33 @@ fn take_from_offers(
     pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, good: usize, want: f64,
     into_savings: bool, below: Option<f64>,
 ) -> Take {
+    take_from_offers_as(pops, buyer_at, ctx, good, want, into_savings, below, false)
+}
+
+/// # Take Recipe Input
+///
+/// [`take_from_offers`] for a recipe input of the pop at `buyer_at`, see
+/// [`buy_input`]: the take may bump its bid mid-day, see [`bump_bid`].
+/// Returns the units moved and how the take ended.
+fn take_recipe_input(
+    pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+) -> Take {
+    take_from_offers_as(pops, buyer_at, ctx, good, want, false, None, true)
+}
+
+/// # Take From Offers As
+///
+/// [`take_from_offers`], with `recipe` set when the take buys a recipe
+/// input. Returns the units moved and how the take ended.
+#[allow(clippy::too_many_arguments)]
+fn take_from_offers_as(
+    pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, good: usize, want: f64,
+    into_savings: bool, below: Option<f64>, recipe: bool,
+) -> Take {
     let mut terms = pop_terms(pops, buyer_at, ctx, good);
+    if let Some(terms) = terms.as_mut() {
+        terms.recipe = recipe;
+    }
     let take = take_pop_meetings(pops, buyer_at, ctx, good, want, into_savings, below, &mut terms);
     if let Some(terms) = &terms {
         let buyer = Actor::Pop(pops[buyer_at].id);
@@ -2684,9 +2739,12 @@ fn take_pop_meetings(
     let mut got = 0.0;
     while got + 1e-12 < want {
         let buyer = Actor::Pop(pops[buyer_at].id);
-        let (seller, room, price) = match pick_deal(ctx, &pops[buyer_at], below, good, buyer, step, None, terms) {
+        let before = RefusalMark::of(ctx, buyer, good, terms);
+        let picked = pick_deal(ctx, &pops[buyer_at], below, good, buyer, step, None, terms);
+        let picked = second_try_pop(pops, buyer_at, ctx, good, step, below, terms, picked, before);
+        let (seller, room, price) = match picked {
             Pick::Meet { seller, room, price } => (seller, room, price),
-            Pick::Empty | Pick::PricedOut => return Take { units: got, walk: Walk::Done },
+            Pick::Empty | Pick::PricedOut { .. } => return Take { units: got, walk: Walk::Done },
             Pick::Broke => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
         let quote = Quote { stock: &pops[buyer_at], market, factuals, good, price, step, below };
@@ -2791,6 +2849,11 @@ struct Terms {
     priced_out: bool,
     /// The take ended with no seller left to meet, none having refused.
     empty: bool,
+    /// The take buys a recipe input, see [`buy_input`] and
+    /// [`buy_firm_input`], so it may bump its bid mid-day, see [`bump_bid`].
+    recipe: bool,
+    /// The take already bumped its bid once, so it does not bump again.
+    bumped: bool,
 }
 
 /// The seller one meeting goes to.
@@ -2799,8 +2862,9 @@ enum Pick {
     Meet { seller: Actor, room: f64, price: f64 },
     /// No seller offers the good.
     Empty,
-    /// No ask the bid can meet is left.
-    PricedOut,
+    /// No ask the bid can meet is left. `cheapest` is the lowest ask on
+    /// offer, with its seller, when there is one.
+    PricedOut { cheapest: Option<(Actor, f64)> },
     /// No ask the bid can meet is left, and the buyer's purse cannot pay one
     /// step at the market price: the take stops on the purse.
     Broke,
@@ -2835,7 +2899,7 @@ fn deal_terms(
         crate::game::deal::bid_price(price, diff, 0.0, tick)
     });
     let bid = crate::game::deal::on_grid(abs * (1.0 + bonus), tick, true);
-    Some(Terms { bid, meetings: 0, priced_out: false, empty: false })
+    Some(Terms { bid, meetings: 0, priced_out: false, empty: false, recipe: false, bumped: false })
 }
 
 /// # Pop Terms
@@ -2857,6 +2921,228 @@ fn pop_terms(pops: &mut [Pop], buyer_at: usize, ctx: &ShopCtx<'_>, good: usize) 
 fn firm_terms(firm: &mut Firm, ctx: &ShopCtx<'_>, good: usize) -> Option<Terms> {
     let actor = Actor::Firm(firm.id);
     deal_terms(&mut firm.deal, actor, good, 0.0, ctx)
+}
+
+/// The deal records of priced-out takes before one meeting, so a refusal a
+/// mid-day bump then clears can be taken back, see [`second_try`].
+struct RefusalMark {
+    priced_out_takes: u64,
+    /// The try the priced-out pick was counted at, and the counts there
+    /// before it.
+    at: usize,
+    tries_at: u64,
+    misses_at: u64,
+    refused: std::collections::HashSet<(Actor, usize)>,
+    seller_gaps: HashMap<(Actor, usize), f64>,
+    buyer_gap: Option<f64>,
+    buyer_seen: bool,
+}
+
+impl RefusalMark {
+    /// # Of
+    ///
+    /// The records on `ctx` before `buyer` meets a seller of `good`, with
+    /// `terms` the take's bid, whose meetings say which try the pick is.
+    /// Returns them.
+    fn of(ctx: &ShopCtx<'_>, buyer: Actor, good: usize, terms: &Option<Terms>) -> Self {
+        let deal = &ctx.book.deal;
+        let outcome = deal.outcomes.get(&(buyer, good));
+        let tries = terms.as_ref().map_or(0, |terms| terms.meetings);
+        let at = tries.min(ctx.factuals.config.deal.random_tries) as usize;
+        Self {
+            priced_out_takes: deal.priced_out_takes,
+            at,
+            tries_at: deal.tries.get(at).copied().unwrap_or(0),
+            misses_at: deal.misses.get(at).copied().unwrap_or(0),
+            refused: deal.refused.clone(),
+            seller_gaps: deal.seller_gaps.clone(),
+            buyer_gap: outcome.and_then(|outcome| outcome.gap),
+            buyer_seen: outcome.is_some(),
+        }
+    }
+
+    /// # Restore
+    ///
+    /// Takes back the priced-out pick's records, so they are as they were
+    /// before it, except an outcome row that did not exist before, which
+    /// stays with no gap, and the retry's own meeting, which stays counted.
+    /// `buyer` and `good` name the buyer's outcome.
+    fn restore(self, ctx: &mut ShopCtx<'_>, buyer: Actor, good: usize) {
+        let deal = &mut ctx.book.deal;
+        deal.priced_out_takes = self.priced_out_takes;
+        if let Some(tries) = deal.tries.get_mut(self.at) {
+            *tries = self.tries_at + tries.saturating_sub(self.tries_at + 1);
+        }
+        if let Some(misses) = deal.misses.get_mut(self.at) {
+            *misses = self.misses_at;
+        }
+        deal.refused = self.refused;
+        deal.seller_gaps = self.seller_gaps;
+        if let Some(outcome) = deal.outcomes.get_mut(&(buyer, good)) {
+            outcome.gap = if self.buyer_seen { self.buyer_gap } else { None };
+        }
+    }
+}
+
+/// # Producer Ceiling
+///
+/// The recipe break-even ceiling of `processes` for input `good`, see
+/// [`crate::game::market::input_ceiling`], read from `book`. `time_price`
+/// is a pop's time price by process, empty for a firm. Returns the
+/// ceiling, or `None` when no line needs the good.
+fn producer_ceiling(
+    processes: Vec<usize>, time_price: HashMap<usize, f64>, book: &crate::game::deal::DealBook, good: usize,
+    ctx: &ShopCtx<'_>,
+) -> Option<f64> {
+    let producer = crate::game::market::Producer {
+        processes,
+        chronic: std::collections::HashSet::new(),
+        aggression: 0.0,
+        fire_sale: false,
+        time_price,
+        labor_yield: HashMap::new(),
+        reserve_boost: 1.0,
+    };
+    crate::game::market::input_ceiling(&producer, good, book, ctx.market, ctx.factuals)
+}
+
+/// # Bump Bid
+///
+/// The bid a priced-out recipe-input take raises to on its second try:
+/// one tick over the cheapest ask, `cheapest`, on the price grid.
+///
+/// Returns it only when all of these hold:
+/// - the take buys a recipe input and has not bumped yet,
+/// - the cheapest ask is over the bid, so price, not the purse, priced it out,
+/// - the bumped bid is at most `ceiling`, the recipe's break-even for the
+///   input, so the product stays profitable at the new ask,
+/// - the purse, `stock` less `below`, pays one `step` at the meet price of
+///   the bumped bid and the cheapest ask.
+///
+/// The bump lives only in the take's [`Terms::bid`]; the stored bid,
+/// [`crate::game::deal::DealBook::bid_abs`], is not touched, so it does not
+/// carry into later days except through the prices actually paid.
+fn bump_bid(
+    ctx: &ShopCtx<'_>, stock: &dyn Stock, below: Option<f64>, good: usize, step: f64, terms: &Terms,
+    cheapest: Option<(Actor, f64)>, ceiling: Option<f64>,
+) -> Option<f64> {
+    if !terms.recipe || terms.bumped {
+        return None;
+    }
+    let (_, ask) = cheapest?;
+    if !(ask.is_finite() && ask > terms.bid + 1e-12) {
+        return None;
+    }
+    let ceiling = ceiling.filter(|ceiling| ceiling.is_finite())?;
+    let tick = ctx.factuals.config.market.price_tick;
+    let bumped = if tick > 0.0 {
+        crate::game::deal::on_grid(ask + tick, tick, true)
+    } else {
+        ask
+    };
+    if bumped > ceiling + 1e-12 {
+        return None;
+    }
+    let meet = crate::game::deal::meet_price(bumped, ask, tick);
+    let purse = purse_value(stock, ctx.market, ctx.factuals, good, below);
+    if step <= 0.0 || units_affordable(purse, meet, step) + 1e-12 < step {
+        return None;
+    }
+    Some(bumped)
+}
+
+/// # Second Try
+///
+/// The second try of a recipe-input take that `picked` priced out.
+///
+/// When [`bump_bid`] allows it, the take's bid rises to one tick over the
+/// cheapest ask and the meeting is picked again, once. A retry that meets
+/// a seller clears the refusal the first pick noted, back to `before`, and
+/// clears [`Terms::priced_out`], so settling sees a take that bought. Any
+/// other pick, or a bump that is not allowed, leaves `picked` as it was.
+/// `again` picks the retry. Returns the pick to use.
+#[allow(clippy::too_many_arguments)]
+fn second_try(
+    ctx: &mut ShopCtx<'_>, buyer: Actor, good: usize, terms: &mut Option<Terms>, picked: Pick,
+    before: RefusalMark, bumped: Option<f64>,
+    again: impl FnOnce(&mut ShopCtx<'_>, &mut Option<Terms>) -> Pick,
+) -> Pick {
+    let Pick::PricedOut { .. } = picked else {
+        return picked;
+    };
+    let Some(new_bid) = bumped else {
+        return picked;
+    };
+    let Some(terms_mut) = terms.as_mut() else {
+        return picked;
+    };
+    terms_mut.bid = new_bid;
+    terms_mut.bumped = true;
+    let retry = again(ctx, terms);
+    if matches!(retry, Pick::Meet { .. }) {
+        before.restore(ctx, buyer, good);
+        if let Some(terms_mut) = terms.as_mut() {
+            terms_mut.priced_out = false;
+        }
+    }
+    retry
+}
+
+/// # Second Try Pop
+///
+/// [`second_try`] for the pop at `buyer_at`, whose ceiling is its own
+/// recipes' [`producer_ceiling`]. Returns the pick to use.
+#[allow(clippy::too_many_arguments)]
+fn second_try_pop(
+    pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, good: usize, step: f64, below: Option<f64>,
+    terms: &mut Option<Terms>, picked: Pick, before: RefusalMark,
+) -> Pick {
+    let Pick::PricedOut { cheapest } = picked else {
+        return picked;
+    };
+    let Some(current) = terms.as_ref().filter(|terms| terms.recipe && !terms.bumped) else {
+        return picked;
+    };
+    let pop = &pops[buyer_at];
+    let processes: Vec<usize> = pop.job.lines.iter().map(|line| line.process).collect();
+    let time_price: HashMap<usize, f64> = pop
+        .job
+        .lines
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(at, line)| (line.process, pop.ask_time_price(at, ctx.factuals, Some(ctx.market))))
+        .collect();
+    let ceiling = producer_ceiling(processes, time_price, &pop.deal, good, ctx);
+    let bumped = bump_bid(ctx, pop, below, good, step, current, cheapest, ceiling);
+    let buyer = Actor::Pop(pop.id);
+    second_try(ctx, buyer, good, terms, picked, before, bumped, |ctx, terms| {
+        pick_deal(ctx, &pops[buyer_at], below, good, buyer, step, None, terms)
+    })
+}
+
+/// # Second Try Firm
+///
+/// [`second_try`] for `firm`, whose ceiling is its own lines'
+/// [`producer_ceiling`]. Returns the pick to use.
+#[allow(clippy::too_many_arguments)]
+fn second_try_firm(
+    firm: &mut Firm, ctx: &mut ShopCtx<'_>, good: usize, step: f64, terms: &mut Option<Terms>, picked: Pick,
+    before: RefusalMark,
+) -> Pick {
+    let Pick::PricedOut { cheapest } = picked else {
+        return picked;
+    };
+    let Some(current) = terms.as_ref().filter(|terms| terms.recipe && !terms.bumped) else {
+        return picked;
+    };
+    let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+    let ceiling = producer_ceiling(processes, HashMap::new(), &firm.deal, good, ctx);
+    let bumped = bump_bid(ctx, &*firm, None, good, step, current, cheapest, ceiling);
+    let buyer = Actor::Firm(firm.id);
+    second_try(ctx, buyer, good, terms, picked, before, bumped, |ctx, terms| {
+        pick_deal(ctx, &*firm, None, good, buyer, step, None, terms)
+    })
 }
 
 /// # Pick Deal
@@ -2946,7 +3232,7 @@ fn pick_deal(
                 ctx.book.deal.note_refusal(buyer, seller, good, (ask - terms.bid) / price);
             }
         }
-        return Pick::PricedOut;
+        return Pick::PricedOut { cheapest };
     }
     let chosen = if terms.meetings < config.random_tries {
         let weights: Vec<f64> = choices
