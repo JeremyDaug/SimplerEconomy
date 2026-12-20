@@ -91,6 +91,7 @@ impl PlayState {
             self.seed_starting_coin();
             self.seed_starting_land_use();
             self.seed_starting_shares();
+            self.seed_government();
         }
         self.factuals.pick_bucket_goods(&self.market, self.turn);
         let mut day = self.open_ledger_day();
@@ -104,10 +105,10 @@ impl PlayState {
                 day.coins.entry(coin).or_default().minted += market_minted;
             }
         }
-        self.government_day(&mut day);
+        self.government_day();
         self.release_holds();
         self.production();
-        self.government_vat();
+        self.government_post_production(&mut day);
         self.institutions_day(&mut day);
         self.convert_research();
         self.learn_by_experience();
@@ -117,7 +118,7 @@ impl PlayState {
         self.sentiments();
         self.migrate();
         self.growth(&mut day);
-        self.decay();
+        self.decay(&mut day);
         self.rescale();
         self.record_keeping();
         self.planning(&mut day);
@@ -427,6 +428,9 @@ impl PlayState {
     /// Desire updates are not written yet.
     fn start_of_day(&mut self) {
         self.actors.start_day(&mut self.market, &self.factuals);
+        for nation in self.actors.nations.values_mut() {
+            nation.last_day = crate::game::nation::NationDay::default();
+        }
     }
 
     /// # Player Action Phase
@@ -611,12 +615,37 @@ impl PlayState {
     /// Seeds a default nation and ruler pop on the first call if none exist.
     /// Collection is partial; unpaid tax is the dodge hook. The ruler
     /// receives `ruler_share` of what was collected.
-    fn government_day(&mut self, day: &mut LedgerDay) {
+    /// Deterministic household-weighted average of one day's basic needs
+    /// across pops (sorted by ascending id), falling back to the lowest-id
+    /// pop's `day_savings`, or `1.0` when no pops exist.
+    fn days_needs(&self) -> f64 {
+        let mut ids: Vec<usize> = self.actors.pops.keys().copied().collect();
+        ids.sort_unstable();
+        let mut weighted = 0.0;
+        let mut total_households = 0.0;
+        for &id in &ids {
+            let pop = &self.actors.pops[&id];
+            let h = pop.demographics.household.count.max(0.0);
+            if h > 0.0 {
+                weighted += pop.day_savings(&self.market) * h;
+                total_households += h;
+            }
+        }
+        if total_households > 0.0 {
+            weighted / total_households
+        } else if let Some(&first) = ids.first() {
+            self.actors.pops[&first].day_savings(&self.market)
+        } else {
+            1.0
+        }
+    }
+
+    fn government_day(&mut self) {
         if self.actors.nations.is_empty() {
             self.seed_government();
         }
         let Some(coin) = self.market.principal() else { return; };
-        let days_needs = self.actors.pops.values().next().map_or(1.0, |p| p.day_savings(&self.market));
+        let days_needs = self.days_needs();
         let mut ids: Vec<usize> = self.actors.nations.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -629,16 +658,10 @@ impl PlayState {
             nation.fill_baby_tax(&mut self.actors, days_needs);
             nation.fill_wealth_tax(&mut self.actors, &self.market, &self.factuals, days_needs);
             nation.fill_income_tax(&mut self.actors, days_needs);
-            // Bureaucracy and enforcement needs (tracked; spending later).
             let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
             let (_bureaucracy, _enforcement) = nation.bureaucracy_needs(households);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             nation.last_day.tax_collected = collected;
-            // Cover losses on any government-owned firms.
-            let minted = nation.cover_firm_losses(&mut self.actors.firms, coin);
-            if minted > 0.0 {
-                day.coins.entry(coin).or_default().minted += minted;
-            }
             let interest = nation.debt * nation.interest_rate;
             nation.accrue_interest();
             nation.last_day.interest_paid = interest;
@@ -650,11 +673,13 @@ impl PlayState {
             nation.drift_legitimacy(target);
             let auth_target = nation.authority_target(households);
             nation.drift_authority(auth_target);
-            // Agents and politicos.
-            let Some(coin) = self.market.principal() else { continue; };
+            // Pay hired soldiers, agents, and politicos in deterministic pop id order.
+            nation.pay_soldiers(&mut self.actors.pops, coin, 1.0);
             let collected_share = collected * 0.02;
-            nation.last_day.wages_paid = 0.0;
-            for pop in self.actors.pops.values_mut() {
+            let mut pop_ids: Vec<usize> = self.actors.pops.keys().copied().collect();
+            pop_ids.sort_unstable();
+            for pop_id in pop_ids {
+                let Some(pop) = self.actors.pops.get_mut(&pop_id) else { continue; };
                 match pop.role {
                     crate::game::pop::PopRole::GovernmentAgent => {
                         // Clerk wage. Restricted to clerical/bureaucracy in planning.
@@ -685,13 +710,16 @@ impl PlayState {
         }
     }
 
-    /// # Government VAT
+    /// # Government Post-Production
     ///
-    /// Fills and collects VAT after production so `firm.budget.output_value`
-    /// and `firm.budget.input_cost` reflect today's runs.
-    fn government_vat(&mut self) {
+    /// Runs after production so `firm.budget.output_value` and
+    /// `firm.budget.input_cost` reflect today's runs:
+    /// 1. Fills and collects VAT.
+    /// 2. Covers daily operating losses on government-owned firms, booking
+    ///    any printed debt coin onto `day`.
+    fn government_post_production(&mut self, day: &mut LedgerDay) {
         let Some(coin) = self.market.principal() else { return; };
-        let days_needs = self.actors.pops.values().next().map_or(1.0, |p| p.day_savings(&self.market));
+        let days_needs = self.days_needs();
         let mut ids: Vec<usize> = self.actors.nations.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -699,6 +727,10 @@ impl PlayState {
             nation.fill_vat(&mut self.actors, days_needs);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             nation.last_day.tax_collected += collected;
+            let minted = nation.cover_firm_losses(&mut self.actors.firms, coin);
+            if minted > 0.0 {
+                day.coins.entry(coin).or_default().minted += minted;
+            }
             self.actors.nations.insert(id, nation);
         }
     }
@@ -707,26 +739,43 @@ impl PlayState {
     ///
     /// Creates nation 1 and a 5-household ruler pop if none exist.
     ///
-    /// The ruler is marked by id and does not migrate on its own yet.
+    /// When the world defines a `beer` good, attaches a 10% vice tax on it.
+    /// Copies species, culture, religion, and desires from the lowest-id pop
+    /// when one exists so the ruler pop is not a bare husk.
     fn seed_government(&mut self) {
         if !self.actors.nations.is_empty() {
             return;
         }
         let mut nation = crate::game::nation::Nation::new(1, "Kingdom");
-        // Example vice tax on good 1 at 10%, both actors.
-        nation.modules.push(crate::game::module::Module::SalesTax {
-            target: crate::game::module::GoodTarget {
-                goods: vec![1],
-                ..Default::default()
-            },
-            rate: crate::game::module::Price::Static(0.1),
-            kind: crate::game::module::TaxKind::Percent,
-            applies_to: crate::game::module::AppliesTo::Both,
-            bureaucracy_cost: 0.0,
-        });
-        // Seed ruler pop with 5 households. Non-migrating is a later flag.
+        // Example 10% vice tax on beer when present in world goods.
+        if let Some((&beer_id, _)) = self
+            .factuals
+            .goods
+            .iter()
+            .filter(|(_, g)| g.name == "beer")
+            .min_by_key(|(id, _)| **id)
+        {
+            nation.modules.push(crate::game::module::Module::SalesTax {
+                target: crate::game::module::GoodTarget {
+                    goods: vec![beer_id],
+                    ..Default::default()
+                },
+                rate: crate::game::module::Price::Static(0.1),
+                kind: crate::game::module::TaxKind::Percent,
+                applies_to: crate::game::module::AppliesTo::Both,
+                bureaucracy_cost: 0.0,
+            });
+        }
+        // Seed ruler pop with 5 households, initialized from the lowest-id pop when one exists.
         let ruler_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
         let mut ruler = crate::game::pop::Pop::new(ruler_id);
+        if let Some(template) = self.actors.pops.keys().min().and_then(|id| self.actors.pops.get(id)) {
+            ruler.demographics.species = template.demographics.species;
+            ruler.demographics.culture = template.demographics.culture;
+            ruler.demographics.religion = template.demographics.religion;
+            ruler.demographics.household = template.demographics.household.clone();
+            ruler.desires = template.desires.clone();
+        }
         ruler.demographics.household.count = 5.0;
         self.actors.pops.insert(ruler_id, ruler);
         self.market.pops.insert(ruler_id);
@@ -1120,8 +1169,15 @@ impl PlayState {
     /// Hands the pops and firms to [`Actors::decay`]. Each firm then books
     /// what rotted and the day's depreciation as losses with
     /// [`Firm::book_rot`], priced on the market when it is listed there.
-    fn decay(&mut self) {
-        self.actors.decay(&self.factuals);
+    fn decay(&mut self, day: &mut LedgerDay) {
+        let nation_decayed = self.actors.decay(&self.factuals);
+        for &coin in &self.market.currencies {
+            if let Some(&lost) = nation_decayed.get(&coin) {
+                if lost > 0.0 {
+                    day.coins.entry(coin).or_default().decayed += lost;
+                }
+            }
+        }
         for (id, firm) in self.actors.firms.iter_mut() {
             let market = self.market.firms.contains(id).then_some(&self.market);
             firm.book_rot(market, &self.factuals);

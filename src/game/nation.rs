@@ -205,6 +205,34 @@ impl Nation {
         take
     }
 
+    /// # Decay Goods
+    ///
+    /// Decays every good held by this nation according to its `decay_rate`
+    /// in `factuals`. Returns the amount decayed per good so currency decay
+    /// can be recorded on the coin ledger.
+    pub fn decay_goods(&mut self, factuals: &Factuals) -> HashMap<usize, f64> {
+        let mut decayed = HashMap::new();
+        for (&good, qty) in &mut self.property {
+            if *qty <= 0.0 {
+                continue;
+            }
+            let rate = factuals
+                .goods
+                .get(&good)
+                .map(|g| g.decay_rate.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            if rate > 0.0 {
+                let lost = *qty * rate;
+                *qty = (*qty - lost).max(0.0);
+                if lost > 0.0 {
+                    decayed.insert(good, lost);
+                }
+            }
+        }
+        self.property.retain(|_, qty| *qty > 1e-12);
+        decayed
+    }
+
     /// # Legitimacy Target
     ///
     /// Household-weighted mood target.
@@ -231,20 +259,20 @@ impl Nation {
 
     /// # Authority Target
     ///
-    /// Surplus enforcement relative to need.
+    /// Enforcement held (good 112) relative to enforcement need.
     ///
-    /// Capacity is 1 per 100 households. Need is the enforcement from
-    /// [`Self::bureaucracy_needs`] plus any temporary pressure. At exactly
-    /// 1 per 100 with no extra cost, the target is 1.0. Less capacity
-    /// or more cost pulls it down. Drifts; does not snap.
+    /// Need is the enforcement from [`Self::bureaucracy_needs`] plus any
+    /// temporary pressure. Holding at least `need` enforcement gives a
+    /// target of 1.0; holding less pulls authority down proportionally.
+    /// When `need <= 0`, returns 1.0. Drifts; does not snap.
     pub fn authority_target(&self, households: f64) -> f64 {
-        let base = (households / 100.0).max(0.0);
+        let held = self.holding(112).max(0.0);
         let (_, enforcement_need) = self.bureaucracy_needs(households);
         let need = enforcement_need + self.enforcement_pressure;
         if need <= 0.0 {
             return 1.0;
         }
-        (base / need).clamp(0.0, 1.0)
+        (held / need).clamp(0.0, 1.0)
     }
 
     /// # Drift Authority
@@ -293,6 +321,18 @@ impl Nation {
             }
         }
         true
+    }
+
+    /// # Is Chartered
+    ///
+    /// Whether any Charter or MonopolyCharter module on this nation covers
+    /// `good` with the given categories. Used when evaluating whether an
+    /// unchartered new firm may be founded for that good.
+    pub fn is_chartered(&self, good: usize, categories: &[String]) -> bool {
+        self.modules.iter().any(|module| {
+            module.charter().is_some_and(|(target, _)| target.matches(good, categories))
+                || module.monopoly_charter().is_some_and(|(target, _)| target.matches(good, categories))
+        })
     }
 
     /// # Is Banned
@@ -483,15 +523,24 @@ impl Nation {
     /// count on every pop. Live births are those that survived infant
     /// mortality this update.
     pub fn fill_baby_tax(&self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
-        for module in &self.modules {
-            let Some(rate) = module.baby_tax() else { continue; };
-            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
-            if rate_val <= 0.0 { continue; }
-            for pop in actors.pops.values_mut() {
-                let births = pop.demographics.household.live_births * pop.demographics.household.count.max(0.0);
+        let total_rate: f64 = self
+            .modules
+            .iter()
+            .filter_map(|m| m.baby_tax())
+            .filter_map(|rate| rate.resolve(days_needs))
+            .filter(|&r| r > 0.0)
+            .sum();
+        if total_rate <= 0.0 {
+            return;
+        }
+        for pop in actors.pops.values_mut() {
+            let live = pop.demographics.household.live_births;
+            if live > 0.0 {
+                let births = live * pop.demographics.household.count.max(0.0);
                 if births > 0.0 {
-                    pop.pending_tax += births * rate_val;
+                    pop.pending_tax += births * total_rate;
                 }
+                pop.demographics.household.live_births = 0.0;
             }
         }
     }
@@ -653,7 +702,8 @@ impl Nation {
         }
     }
 
-    /// Covers losses on owned firms and returns the coin minted via debt.
+    /// Covers daily operating losses (`input_cost + wage - sold_value`) on
+    /// owned firms and returns the coin minted via debt.
     pub fn cover_firm_losses(
         &mut self,
         firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
@@ -665,14 +715,14 @@ impl Nation {
         }).collect();
         for (firm_id, allow_debt) in covers {
             let Some(firm) = firms.get_mut(&firm_id) else { continue; };
-            let held = firm.holding(coin);
-            if held >= 0.0 { continue; }
-            let short = -held;
+            let expenses = firm.budget.input_cost + firm.budget.wage;
+            let loss = (expenses - firm.budget.sold_value).max(0.0);
+            if loss <= 0.0 { continue; }
             let have = self.holding(coin);
-            if short > have && allow_debt {
-                minted += self.print_debt(coin, short - have);
+            if loss > have && allow_debt {
+                minted += self.print_debt(coin, loss - have);
             }
-            let paid = self.pay_out(coin, short);
+            let paid = self.pay_out(coin, loss);
             if paid > 0.0 {
                 firm.receive_good(coin, paid);
                 self.last_day.losses_covered += paid;
@@ -936,19 +986,29 @@ impl Nation {
     ///
     /// Hired soldiers get a wage. Conscripts get no pay; their basics
     /// are covered by the supplies the nation already bought.
-    /// Wage is a flat coin amount per hired soldier.
+    /// Wage is a flat coin amount per hired soldier pop.
+    /// Pays in ascending pop id order and returns total coin paid.
     pub fn pay_soldiers(
         &mut self,
-        pops: &mut [crate::game::pop::Pop],
+        pops: &mut HashMap<usize, crate::game::pop::Pop>,
         coin: usize,
         wage: f64,
-    ) {
-        for pop in pops.iter_mut() {
+    ) -> f64 {
+        if wage <= 0.0 {
+            return 0.0;
+        }
+        let mut ids: Vec<usize> = pops.keys().copied().collect();
+        ids.sort_unstable();
+        let mut total_paid = 0.0;
+        for id in ids {
+            let Some(pop) = pops.get_mut(&id) else { continue; };
             match pop.role {
                 crate::game::pop::PopRole::Soldier => {
                     let paid = self.pay_out(coin, wage);
                     if paid > 0.0 {
                         pop.receive_payment(coin, paid);
+                        self.last_day.wages_paid += paid;
+                        total_paid += paid;
                     }
                 }
                 crate::game::pop::PopRole::Conscript => {
@@ -957,6 +1017,7 @@ impl Nation {
                 _ => {}
             }
         }
+        total_paid
     }
 
     /// # Buy Military Goods
@@ -1121,6 +1182,12 @@ fn pop_wealth(pop: &crate::game::pop::Pop, market: &crate::game::market::Market,
         let categories = factuals.goods.get(&good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
         if !target.matches(good, categories) { continue; }
         value += row.quantity * market.price(good);
+    }
+    for (&good, &qty) in pop.savings() {
+        if good == crate::game::good::TIME || qty <= 0.0 { continue; }
+        let categories = factuals.goods.get(&good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+        if !target.matches(good, categories) { continue; }
+        value += qty * market.price(good);
     }
     value
 }
@@ -1488,5 +1555,130 @@ mod tests {
         assert_eq!(nation.debt, 0.0);
         assert!((nation.holding(coin) - 20.0).abs() < 1e-9);
         assert_eq!(nation.holding(1), 0.0);
+    }
+
+    #[test]
+    fn nation_property_decays_by_good_decay_rate() {
+        let mut factuals = Factuals::new();
+        for (id, name, rate) in [
+            (111usize, "bureaucracy", 1.0),
+            (116, "armor", 0.01),
+            (1, "grain", 0.0),
+        ] {
+            factuals.goods.insert(
+                id,
+                crate::game::good::Good {
+                    id,
+                    name: name.into(),
+                    class: None,
+                    decay_rate: rate,
+                    wear_rate: 0.0,
+                    decay_result: HashMap::new(),
+                    mass: 1.0,
+                    volume: 0.0,
+                    tags: Default::default(),
+                    categories: vec![],
+                },
+            );
+        }
+        let mut nation = Nation::new(1, "Test");
+        nation.receive(111, 10.0);
+        nation.receive(116, 100.0);
+        nation.receive(1, 50.0);
+
+        let decayed = nation.decay_goods(&factuals);
+        assert_eq!(nation.holding(111), 0.0, "bureaucracy with decay 1.0 must vanish");
+        assert!((decayed[&111] - 10.0).abs() < 1e-9);
+        assert!((nation.holding(116) - 99.0).abs() < 1e-9, "armor with decay 0.01 loses 1%");
+        assert!((decayed[&116] - 1.0).abs() < 1e-9);
+        assert!((nation.holding(1) - 50.0).abs() < 1e-9, "non-decaying good stays intact");
+        assert!(!decayed.contains_key(&1));
+    }
+
+    #[test]
+    fn authority_target_depends_on_enforcement_held() {
+        let mut nation = Nation::new(1, "Test");
+        nation.legitimacy = 1.0; // enforcement_need for 100 households = 1.0
+
+        assert!((nation.authority_target(100.0) - 0.0).abs() < 1e-9, "no enforcement => 0.0");
+        nation.receive(112, 0.5);
+        assert!((nation.authority_target(100.0) - 0.5).abs() < 1e-9, "half enforcement => 0.5");
+        nation.receive(112, 1.5); // total 2.0
+        assert!((nation.authority_target(100.0) - 1.0).abs() < 1e-9, "surplus enforcement clamps to 1.0");
+        assert!((nation.authority_target(0.0) - 1.0).abs() < 1e-9, "zero need => 1.0");
+    }
+
+    #[test]
+    fn wealth_tax_includes_pop_savings_and_baby_tax_clears_live_births() {
+        use crate::game::actors::Actors;
+        use crate::game::pop_property::PopPRow;
+
+        let coin = 1usize;
+        let mut nation = Nation::new(1, "Test");
+        nation.modules.push(Module::WealthTax {
+            target: GoodTarget::default(),
+            rate: Price::Static(0.1),
+            floor: 0.0,
+            applies_to: AppliesTo::Pops,
+        });
+        nation.modules.push(Module::BabyTax {
+            rate: Price::Static(2.0),
+        });
+
+        let mut pop = crate::game::pop::Pop::new(10);
+        pop.demographics.household.count = 4.0;
+        pop.demographics.household.live_births = 0.5;
+        pop.property.insert(coin, PopPRow::new(30.0));
+        pop.move_to_savings(coin, 20.0); // 10 in property, 20 in savings => 30 total
+
+        let mut actors = Actors::new();
+        actors.pops.insert(10, pop);
+
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(coin, 1.0);
+        let factuals = Factuals::new();
+
+        // WealthTax must tax all 30 coin (property + savings) => 3.0.
+        nation.fill_wealth_tax(&mut actors, &market, &factuals, 1.0);
+        assert!((actors.pops[&10].pending_tax - 3.0).abs() < 1e-9, "wealth tax must include savings");
+
+        // BabyTax taxes 0.5 * 4.0 * 2.0 = 4.0 and clears live_births so it cannot double-tax.
+        actors.pops.get_mut(&10).unwrap().pending_tax = 0.0;
+        nation.fill_baby_tax(&mut actors, 1.0);
+        assert!((actors.pops[&10].pending_tax - 4.0).abs() < 1e-9);
+        assert_eq!(actors.pops[&10].demographics.household.live_births, 0.0);
+
+        // Second call must add nothing.
+        nation.fill_baby_tax(&mut actors, 1.0);
+        assert!((actors.pops[&10].pending_tax - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn is_chartered_detects_charter_even_when_firm_zero_is_holder() {
+        let mut nation = Nation::new(1, "Test");
+        nation.modules.push(Module::MonopolyCharter {
+            target: GoodTarget {
+                goods: vec![50],
+                ..Default::default()
+            },
+            holder: Actor::Firm(0),
+        });
+        assert!(nation.may_sell(Actor::Firm(0), 50, &[]));
+        assert!(nation.is_chartered(50, &[]), "must report chartered even when Firm(0) is the holder");
+        assert!(!nation.is_chartered(51, &[]));
+    }
+
+    #[test]
+    fn world_data_has_processes_for_armor_and_military_supplies() {
+        let factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
+            .expect("data/world loads cleanly");
+        let armor = factuals.processes.get(&116).expect("process 116 (make armor) exists");
+        assert!(armor.outputs.iter().any(|o| o.good == 116));
+        assert!(armor.is_valid());
+
+        let supplies = factuals.processes.get(&117).expect("process 117 (make military_supplies) exists");
+        assert!(supplies.outputs.iter().any(|o| o.good == 117));
+        assert!(supplies.is_valid());
     }
 }

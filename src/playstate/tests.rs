@@ -3044,4 +3044,145 @@ mod government_should {
         assert_eq!(pop2.job.lines[0].target, Some(0.0), "chartered output good 50 must zero process 201");
         assert_ne!(pop2.job.lines[1].target, Some(0.0), "unchartered output good 110 must stay active");
     }
+
+    #[test]
+    fn nation_property_and_currency_decay_balance_coin_ledger() {
+        let mut state = closed_market();
+        state.factuals.goods.insert(
+            112,
+            Good {
+                id: 112,
+                name: "enforcement".into(),
+                class: None,
+                decay_rate: 1.0,
+                wear_rate: 0.0,
+                decay_result: Default::default(),
+                mass: 0.0,
+                volume: 0.0,
+                tags: Default::default(),
+                categories: vec![],
+            },
+        );
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.receive(DUCKATS, 100.0);
+        nation.receive(112, 5.0);
+        state.actors.nations.insert(1, nation);
+
+        state.advance_turn();
+
+        let nation = &state.actors.nations[&1];
+        assert_eq!(nation.holding(112), 0.0, "enforcement (decay 1.0) must decay on nation");
+        assert!(nation.holding(DUCKATS) < 100.0, "nation coin must decay at currency decay_rate");
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance with nation coin decay");
+    }
+
+    #[test]
+    fn seed_government_runs_on_turn_one_with_initialized_ruler_and_beer_tax() {
+        let mut state = closed_market();
+        state.factuals.goods.insert(
+            25,
+            Good {
+                id: 25,
+                name: "beer".into(),
+                class: None,
+                decay_rate: 0.1,
+                wear_rate: 0.0,
+                decay_result: Default::default(),
+                mass: 1.0,
+                volume: 0.001,
+                tags: Default::default(),
+                categories: vec![],
+            },
+        );
+
+        state.advance_turn();
+
+        let nation = state.actors.nations.get(&1).expect("default nation seeded on turn 1");
+        let taxed_goods: Vec<usize> = nation
+            .modules
+            .iter()
+            .filter_map(|m| m.sales_tax().map(|(t, _, _, _, _)| t.goods.clone()))
+            .flatten()
+            .collect();
+        assert_eq!(taxed_goods, vec![25], "vice tax should target beer (25), not grain (1)");
+
+        let ruler_id = nation.ruler.expect("ruler seeded");
+        let ruler = state.actors.pop(ruler_id);
+        assert!((ruler.demographics.household.count - 5.0).abs() < 1.0);
+        assert!(!ruler.desires[0].is_empty(), "ruler pop should inherit desires rather than be a bare husk");
+    }
+
+    #[test]
+    fn days_needs_is_deterministic_household_weighted_average() {
+        let mut state = closed_market();
+        state.actors.pop_mut(1).demographics.household.count = 10.0;
+        state.actors.pop_mut(2).demographics.household.count = 30.0;
+        state.actors.pop_mut(3).demographics.household.count = 60.0;
+
+        let expected = (state.actors.pop(1).day_savings(&state.market) * 10.0
+            + state.actors.pop(2).day_savings(&state.market) * 30.0
+            + state.actors.pop(3).day_savings(&state.market) * 60.0)
+            / 100.0;
+        assert!((state.days_needs() - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cover_firm_losses_covers_operating_deficit_with_debt_on_ledger() {
+        let mut state = closed_market();
+        let mut nation = Nation::new(1, "Kingdom");
+        // Nation owns Firm 1 with 0 coin and allow_debt: true.
+        nation.modules.push(Module::PublicProvision {
+            good: BREAD,
+            target_units: 2.0,
+            pricing: PublicPricing::Competitive,
+            allow_debt: true,
+            owned_firm: Some(1),
+        });
+        state.actors.nations.insert(1, nation);
+
+        let mut day = state.open_ledger_day();
+        let firm_coin_before = state.actors.firms[&1].holding(DUCKATS);
+        // Simulate an operating loss on Firm 1: input_cost 12 + wage 3 - sold_value 5 = loss 10.
+        {
+            let firm = state.actors.firms.get_mut(&1).expect("firm 1");
+            firm.budget.input_cost = 12.0;
+            firm.budget.wage = 3.0;
+            firm.budget.sold_value = 5.0;
+        }
+        state.government_post_production(&mut day);
+        state.close_ledger_day(&mut day);
+
+        let nation = &state.actors.nations[&1];
+        assert!((nation.last_day.losses_covered - 10.0).abs() < 1e-9, "must cover 10.0 operating loss");
+        assert!((nation.debt - 10.0).abs() < 1e-9, "must print 10.0 debt when treasury empty");
+        assert!(
+            (state.actors.firms[&1].holding(DUCKATS) - (firm_coin_before + 10.0)).abs() < 1e-9,
+            "firm must receive loss coverage"
+        );
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after loss coverage");
+    }
+
+    #[test]
+    fn nation_day_resets_goods_bought_and_pays_soldiers() {
+        let mut state = closed_market();
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.receive(DUCKATS, 50.0);
+        nation.last_day.goods_bought = 999.0; // stale yesterday value
+        state.actors.nations.insert(1, nation);
+
+        state.actors.pop_mut(2).role = PopRole::Soldier;
+        state.actors.pop_mut(3).role = PopRole::Conscript;
+
+        state.advance_turn();
+
+        let nation = &state.actors.nations[&1];
+        assert!(nation.last_day.goods_bought < 999.0, "goods_bought must reset at start of day");
+        assert!(
+            (nation.last_day.wages_paid - 1.0).abs() < 1e-9,
+            "soldier pop must be paid 1.0 wage (conscript gets 0)"
+        );
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after soldier pay");
+    }
 }

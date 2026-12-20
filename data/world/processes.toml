@@ -936,3 +936,32 @@ inputs = [
 outputs = [
     { good = 112, amount = 1.0 },
 ]
+
+# Armor. Forged from iron; heavier than blades.
+[[processes]]
+id = 116
+name = "make armor"
+categories = ["smithing"]
+inputs = [
+    { good = 0, amount = 10.0 },
+    { good = 11, amount = 2.0 },
+    { good = 34, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 34, amount = 1.1 } }, { output = 0.5 }] },
+]
+outputs = [
+    { good = 116, amount = 1.0 },
+    { good = 34, amount = 0.01, fixed = true },
+]
+
+# Military supplies. Food and water rations packed for soldiers.
+[[processes]]
+id = 117
+name = "make military_supplies"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 2.0 },
+    { good = 3, amount = 1.0 },
+    { good = 2, amount = 1.0 },
+]
+outputs = [
+    { good = 117, amount = 1.0 },
+]
