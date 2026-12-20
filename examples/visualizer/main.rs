@@ -1734,6 +1734,14 @@ impl Visualizer {
                                 ui.label(format!("  {} {:.2}", good_name(&self.state, good), qty));
                             }
                         }
+                        ui.separator();
+                        let day = &inst.last_day;
+                        let income = day.tithe + day.charity_income;
+                        let expenses = day.wages + day.poor_gifts + day.festival;
+                        ui.label(format!("Last day: believers {:.0}", day.believer_households));
+                        ui.label(format!("  Income {:.1} (tithe {:.1}, charity {:.1})", income, day.tithe, day.charity_income));
+                        ui.label(format!("  Expenses {:.1} (wages {:.1}, gifts {:.1}, festival {:.1})", expenses, day.wages, day.poor_gifts, day.festival));
+                        ui.label(format!("  Services {:.1}  research {:.1}", day.services, day.research));
                     }
                 } else {
                     ui.label("No data.");
@@ -1751,7 +1759,15 @@ impl Visualizer {
                 ui.label(format!("{} (id {})", nation.name, nation.id));
                 ui.label(format!("  legitimacy {:.2}  authority {:.2}", nation.legitimacy, nation.authority));
                 ui.label(format!("  debt {:.1}  crises: debt={} interest={}", nation.debt, nation.debt_crisis, nation.interest_crisis));
-                ui.label(format!("  military size {:.0} (hired {:.0}, drafted {:.0})", nation.military.size, nation.military.hired, nation.military.drafted));
+                ui.label(format!("  ruler: {:?} share {:.0}%", nation.ruler, nation.ruler_share * 100.0));
+                ui.label(format!("  interest rate {:.4}", nation.interest_rate));
+                let m = &nation.military;
+                ui.label(format!("  military size {:.0} (hired {:.0}, drafted {:.0})", m.size, m.hired, m.drafted));
+                ui.label(format!("    force {:.1} armor {:.1}  off {:.0} def {:.0}", m.force, m.armor, m.offensive_power(), m.defensive_power()));
+                let day = &nation.last_day;
+                ui.label(format!("  Budget: income {:.1}  expenses {:.1}", day.income(), day.expenses()));
+                ui.label(format!("    tax {:.1}  interest {:.1}  wages {:.1}  losses {:.1}  goods {:.1}",
+                    day.tax_collected, day.interest_paid, day.wages_paid, day.losses_covered, day.goods_bought));
                 ui.label(format!("  institutions: {:?}", nation.institutions));
                 ui.label("  Modules:");
                 if nation.modules.is_empty() {
