@@ -450,4 +450,41 @@ impl Module {
             _ => None,
         }
     }
+
+    /// Stable identifier for per-law soft lockouts (re-enacting or repealing
+    /// the same law within its cooldown window).
+    pub fn lockout_key(&self) -> String {
+        fn target_key(target: &GoodTarget) -> String {
+            if !target.goods.is_empty() {
+                let mut goods = target.goods.clone();
+                goods.sort_unstable();
+                goods.dedup();
+                let parts: Vec<String> = goods.iter().map(|g| g.to_string()).collect();
+                format!("g{}", parts.join(","))
+            } else if !target.categories.is_empty() {
+                let mut cats = target.categories.clone();
+                cats.sort();
+                cats.dedup();
+                format!("c{}", cats.join(","))
+            } else {
+                "all".to_string()
+            }
+        }
+        match self {
+            Self::SalesTax { target, .. } => format!("SalesTax:{}", target_key(target)),
+            Self::IncomeTax { .. } => "IncomeTax".to_string(),
+            Self::PollTax { .. } => "PollTax".to_string(),
+            Self::BabyTax { .. } => "BabyTax".to_string(),
+            Self::Vat { .. } => "Vat".to_string(),
+            Self::WealthTax { .. } => "WealthTax".to_string(),
+            Self::PublicProvision { good, .. } => format!("PublicProvision:{good}"),
+            Self::Ban { target, .. } => format!("Ban:{}", target_key(target)),
+            Self::Charter { target, .. } => format!("Charter:{}", target_key(target)),
+            Self::MonopolyCharter { target, .. } => format!("MonopolyCharter:{}", target_key(target)),
+            Self::Produce { good, .. } => format!("Produce:{good}"),
+            Self::Services { process, .. } => format!("Services:{process}"),
+            Self::Research { .. } => "Research".to_string(),
+            Self::Festival { .. } => "Festival".to_string(),
+        }
+    }
 }

@@ -694,10 +694,11 @@ impl PlayState {
                     nation.drift_personality(&[(ruler.personality, 1.0)]);
                 }
             }
-            // Create any missing owned firms for PublicProvision modules.
+            // Create any missing owned firms (PublicProvision + internal bureaucracy firm).
             let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
             nation.ensure_owned_firms(&mut self.factuals, &mut self.market, &mut self.actors.firms, &mut next_id);
             let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
+            nation.sync_bureaucracy_firm_target(&mut self.actors.firms, households);
             // Allocate held bureaucracy and enforcement across modules by priority before taxing.
             nation.allocate_admin_capacity(households, &self.market);
             nation.record_provision_sales(&self.market.sold);
@@ -744,6 +745,8 @@ impl PlayState {
             if !defaulted {
                 nation.review_laws(self.turn, target, households, &self.market, &self.factuals);
             }
+            // Tick active temporary decrees (SpecialTax collection, GoodwillDisbursement payout, buff timers).
+            nation.tick_decrees(&mut self.actors.pops, coin);
 
             // Debt-bounded daily budget envelope: military standing army + market subsidies.
             // Collapsed to 0.0 during Full Default (and on the day of total default);

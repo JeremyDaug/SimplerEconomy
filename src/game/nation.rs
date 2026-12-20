@@ -148,15 +148,22 @@ impl Military {
     /// With no effective combat men (`effective_size() <= 0`) both are exactly 0,
     /// so an empty or 100%-policing army has no combat force, offence, or defence.
     pub fn roll_ratings(&mut self, blades: f64, armor: f64) {
+        self.roll_ratings_scaled(blades, armor, 1.0);
+    }
+
+    /// Like [`Self::roll_ratings`], scaling stabilized readiness targets by
+    /// `readiness_scale` (e.g. `1.15` during a [`DecreeKind::MilitaryReform`]).
+    pub fn roll_ratings_scaled(&mut self, blades: f64, armor: f64, readiness_scale: f64) {
         let eff = self.effective_size();
         if eff <= 0.0 {
             self.force = 0.0;
             self.armor = 0.0;
             return;
         }
+        let scale = readiness_scale.max(0.0);
         let (force, armor) = self.stabilized_ratings(blades, armor);
-        self.force += MILITARY_RATING_RATE * (force - self.force);
-        self.armor += MILITARY_RATING_RATE * (armor - self.armor);
+        self.force += MILITARY_RATING_RATE * (force * scale - self.force);
+        self.armor += MILITARY_RATING_RATE * (armor * scale - self.armor);
         if self.force < 1e-12 {
             self.force = 0.0;
         }
@@ -252,6 +259,7 @@ pub enum LawAction {
     Modified,
     Repealed,
     Defaulted,
+    Decreed,
 }
 
 impl LawAction {
@@ -262,8 +270,55 @@ impl LawAction {
             Self::Modified => "Modified",
             Self::Repealed => "Repealed",
             Self::Defaulted => "Defaulted",
+            Self::Decreed => "Decreed",
         }
     }
+}
+
+/// Instant or short-duration temporary decrees a government can issue as a
+/// tactical tool or holding-pattern buffer between structural law changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DecreeKind {
+    /// Short-duration temporary surcharge on household coin reserves.
+    SpecialTax { rate: f64 },
+    /// One-shot payout of a slice of surplus treasury reserves to households.
+    GoodwillDisbursement,
+    /// Temporary administrative reform reducing bureaucracy needs and boosting
+    /// admin effectiveness.
+    BureaucracyReform,
+    /// Temporary military reform boosting effective readiness and easing
+    /// enforcement pressure.
+    MilitaryReform,
+}
+
+impl DecreeKind {
+    /// Stable anti-spam lockout key for this decree kind.
+    pub fn lockout_key(self) -> &'static str {
+        match self {
+            Self::SpecialTax { .. } => "SpecialTax",
+            Self::GoodwillDisbursement => "GoodwillDisbursement",
+            Self::BureaucracyReform => "BureaucracyReform",
+            Self::MilitaryReform => "MilitaryReform",
+        }
+    }
+
+    /// Human-readable summary for [`Nation::law_history`].
+    pub fn label(self) -> String {
+        match self {
+            Self::SpecialTax { rate } => format!("Special Tax ({:.0}%)", rate * 100.0),
+            Self::GoodwillDisbursement => "Goodwill Disbursement".to_string(),
+            Self::BureaucracyReform => "Bureaucracy Reform".to_string(),
+            Self::MilitaryReform => "Military Reform".to_string(),
+        }
+    }
+}
+
+/// An active temporary decree currently in effect on a [`Nation`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveDecree {
+    pub kind: DecreeKind,
+    pub enacted_day: u64,
+    pub days_remaining: u64,
 }
 
 /// Permanent record of a single law change on a [`Nation`].
@@ -344,6 +399,20 @@ pub struct Nation {
     pub law_history: Vec<LawChange>,
     /// Earliest turn on which [`Self::review_laws`] may act next.
     pub next_law_review_day: u64,
+    /// De facto internal state bureaucracy firm running `make bureaucracy` (good 111).
+    ///
+    /// Kept internal so private firms do not spawn for non-industrial admin processes.
+    /// TODO(future): Bureaucracy can later be promoted to its own `Institution`
+    /// or privatized / offloaded to private firms via law.
+    pub bureaucracy_firm: Option<usize>,
+    /// Per-law soft lockout schedule: maps `Module::lockout_key()` to the earliest
+    /// day that law may be re-enacted or repealed (except net-loss repeals in crisis).
+    pub law_lockouts: BTreeMap<String, u64>,
+    /// Currently active temporary decrees.
+    pub active_decrees: Vec<ActiveDecree>,
+    /// Per-decree anti-spam lockout schedule: maps `DecreeKind::lockout_key()`
+    /// to the earliest day that decree may be issued again.
+    pub decree_lockouts: BTreeMap<String, u64>,
     /// Transient per-actor tax assessment breakdown by module index, cleared in [`Self::collect_taxes`].
     pending_by_module: HashMap<Actor, Vec<(usize, f64)>>,
 }
@@ -383,6 +452,10 @@ impl Nation {
             module_stats: Vec::new(),
             law_history: Vec::new(),
             next_law_review_day: 30,
+            bureaucracy_firm: None,
+            law_lockouts: BTreeMap::new(),
+            active_decrees: Vec::new(),
+            decree_lockouts: BTreeMap::new(),
             pending_by_module: HashMap::new(),
         }
     }
@@ -779,11 +852,17 @@ impl Nation {
     pub fn bureaucracy_needs(&self, households: f64) -> (f64, f64) {
         let base = (households / 100.0).max(0.0);
         let complexity: f64 = self.modules.iter().map(Self::module_admin_weight).sum();
-        let bureaucracy = base * (1.0 + complexity);
+        let mut bureaucracy = base * (1.0 + complexity);
+        if self.has_bureaucracy_reform() {
+            bureaucracy *= 0.80;
+        }
         // Enforcement rises as legitimacy falls. At 1.0 legitimacy it's
         // just the base; at 0.0 it's 3× base.
         let enforce_scale = 1.0 + 2.0 * (1.0 - self.legitimacy.clamp(0.0, 1.0));
-        let enforcement = base * enforce_scale;
+        let mut enforcement = base * enforce_scale;
+        if self.has_military_reform() {
+            enforcement *= 0.85;
+        }
         (bureaucracy, enforcement)
     }
 
@@ -998,10 +1077,87 @@ impl Nation {
                 *owned_firm = Some(id);
             }
         }
+
+        // Ensure the nation's de facto internal bureaucracy firm exists whenever
+        // a bureaucracy-producing process (good 111, preferring process 121) is
+        // defined in the world factuals. Private firms do not spawn for it.
+        let needs_bureaucracy_firm = match self.bureaucracy_firm {
+            Some(fid) => !firms.contains_key(&fid),
+            None => true,
+        };
+        if needs_bureaucracy_firm {
+            let proc_id = factuals
+                .processes
+                .get(&121)
+                .filter(|p| p.outputs.iter().any(|o| o.good == 111))
+                .map(|p| p.id)
+                .or_else(|| pick_provision_process(factuals, 111));
+            if let Some(process_id) = proc_id {
+                let id = *next_id;
+                *next_id += 1;
+                let mut firm = crate::game::firm::Firm::new(id, format!("{} chancellery", self.name));
+                let share = crate::game::share::share_id(id);
+                crate::game::share::ensure_abstract(factuals);
+                if !factuals.goods.contains_key(&share) {
+                    let mut s = crate::game::share::abstract_share();
+                    s.id = share;
+                    s.name = format!("share of firm {}", id);
+                    s.class = Some(crate::game::good::SHARE_BASE);
+                    factuals.goods.insert(share, s);
+                }
+                let whole = crate::game::good::SHARES_PER_FIRM.floor();
+                let nation_shares = (whole * 0.6).floor().max(1.0);
+                self.receive(share, nation_shares);
+                firm.property.entry(share).or_default().quantity += (whole - nation_shares).max(0.0);
+                firm.shares_outstanding = nation_shares;
+                firm.strategy.lines.push(crate::game::firm::StrategyLine {
+                    process: process_id,
+                    target_runs: 1.0,
+                    status: crate::game::firm::LineStatus::Active,
+                });
+                // Modest coin-conserving operating seed from treasury if available.
+                if let Some(coin) = market.principal() {
+                    let seed = (self.holding(coin) * 0.10).min(5.0);
+                    if seed > 0.0 {
+                        let paid = self.pay_out(coin, seed);
+                        if paid > 0.0 {
+                            firm.receive_good(coin, paid);
+                        }
+                    }
+                }
+                firms.insert(id, firm);
+                market.firms.insert(id);
+                let subject = crate::game::market::OwnershipSubject::Firm(id);
+                if !market.ownership.iter().any(|row| row.subject == subject && row.holder == Actor::Nation(self.id)) {
+                    market.ownership.push(crate::game::market::OwnershipRight {
+                        subject,
+                        holder: Actor::Nation(self.id),
+                        fraction: 1.0,
+                    });
+                }
+                self.bureaucracy_firm = Some(id);
+            }
+        }
+    }
+
+    /// Syncs the internal bureaucracy firm's daily `target_runs` to the nation's
+    /// current bureaucracy need (`bureaucracy_needs(households).0.max(1.0)`).
+    pub fn sync_bureaucracy_firm_target(
+        &self,
+        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        households: f64,
+    ) {
+        let Some(firm_id) = self.bureaucracy_firm else { return; };
+        let Some(firm) = firms.get_mut(&firm_id) else { return; };
+        let target = self.bureaucracy_needs(households).0.max(1.0);
+        if let Some(line) = firm.strategy.lines.first_mut() {
+            line.target_runs = target;
+        }
     }
 
     /// Covers daily operating losses (`input_cost + wage - sold_value`) on
-    /// owned firms and returns the coin minted via debt.
+    /// owned firms (including the internal bureaucracy firm) and returns the
+    /// coin minted via debt.
     pub fn cover_firm_losses(
         &mut self,
         firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
@@ -1027,6 +1183,25 @@ impl Nation {
                 self.last_day.losses_covered += paid;
                 if let Some(stats) = self.module_stats.get_mut(mod_idx) {
                     stats.today_cost += paid;
+                }
+            }
+        }
+        // Also cover operating losses on the internal government bureaucracy firm.
+        if let Some(firm_id) = self.bureaucracy_firm {
+            if let Some(firm) = firms.get_mut(&firm_id) {
+                let expenses = firm.budget.input_cost + firm.budget.wage;
+                let loss = (expenses - firm.budget.sold_value).max(0.0);
+                if loss > 0.0 {
+                    let allow_debt = !self.in_full_default();
+                    let have = self.holding(coin);
+                    if loss > have && allow_debt {
+                        minted += self.print_debt_capped(coin, loss - have);
+                    }
+                    let paid = self.pay_out(coin, loss);
+                    if paid > 0.0 {
+                        firm.receive_good(coin, paid);
+                        self.last_day.losses_covered += paid;
+                    }
                 }
             }
         }
@@ -1800,11 +1975,19 @@ impl Nation {
 
         let mut rev_sum = 0.0;
         let mut tax_weight_sum = 0.0;
+        let mut effective_tax_weight = 0.0;
         let mut spend_weight_sum = 0.0;
         for (idx, m) in self.modules.iter().enumerate() {
             let w = Self::module_admin_weight(m);
             if Self::is_revenue_tax(m) {
                 tax_weight_sum += w;
+                let eff = self
+                    .module_stats
+                    .get(idx)
+                    .map(|st| st.effectiveness)
+                    .unwrap_or(1.0)
+                    .max(0.25);
+                effective_tax_weight += w * eff;
                 if let Some(st) = self.module_stats.get(idx) {
                     rev_sum += st.revenue_ema.max(0.0);
                 }
@@ -1820,13 +2003,13 @@ impl Nation {
         }
 
         let tax_admin_need = if good == 111 {
-            if tax_weight_sum > 0.0 {
-                (base * tax_weight_sum).max(base * 0.25).max(1e-6)
+            if effective_tax_weight > 0.0 {
+                (base * effective_tax_weight).max(base * 0.25).max(1e-6)
             } else {
                 0.0
             }
-        } else if total_weight > 0.0 && tax_weight_sum > 0.0 {
-            total_e_need * (tax_weight_sum / total_weight)
+        } else if total_weight > 0.0 && effective_tax_weight > 0.0 {
+            total_e_need * (effective_tax_weight / total_weight).min(1.0)
         } else {
             0.0
         };
@@ -1950,10 +2133,18 @@ impl Nation {
     /// (116) the nation holds support. Buying gear never
     /// adds rating directly; it only raises the target, and gear that decays
     /// or leaves lowers it. See [`Military::roll_ratings`].
+    /// Effective combat manpower, including any active [`DecreeKind::MilitaryReform`]
+    /// readiness bonus (+15%).
+    pub fn effective_military_size(&self) -> f64 {
+        let mult = if self.has_military_reform() { 1.15 } else { 1.0 };
+        self.military.effective_size() * mult
+    }
+
     pub fn update_military_ratings(&mut self) {
         let blades = self.holding(17);
         let armor = self.holding(116);
-        self.military.roll_ratings(blades, armor);
+        let scale = if self.has_military_reform() { 1.15 } else { 1.0 };
+        self.military.roll_ratings_scaled(blades, armor, scale);
     }
 
     /// # Pay Soldiers
@@ -2169,6 +2360,184 @@ impl Nation {
     pub const REPEAL_LAW_AUTHORITY_COST: f64 = 0.06;
     /// Authority cost to tweak an existing law module's rate.
     pub const MODIFY_LAW_AUTHORITY_COST: f64 = 0.02;
+    /// Authority cost to issue an instant/temporary [`DecreeKind`].
+    pub const DECREE_AUTHORITY_COST: f64 = 0.08;
+
+    /// Returns the day until which `key` is locked out from being re-enacted or
+    /// repealed, if any.
+    pub fn law_lockout_until(&self, key: &str) -> Option<u64> {
+        self.law_lockouts.get(key).copied()
+    }
+
+    /// True if the law identified by `key` is currently within its soft lockout window.
+    pub fn is_law_locked_out(&self, key: &str, day: u64) -> bool {
+        self.law_lockouts.get(key).is_some_and(|&until| day < until)
+    }
+
+    fn set_law_lockout(&mut self, key: String, day: u64) {
+        let span = (3.0 * self.law_review_cooldown() as f64).round() as u64;
+        self.law_lockouts.insert(key, day.saturating_add(span));
+    }
+
+    /// True if the decree identified by `key` is currently within its anti-spam lockout.
+    pub fn is_decree_locked_out(&self, key: &str, day: u64) -> bool {
+        self.decree_lockouts.get(key).is_some_and(|&until| day < until)
+    }
+
+    /// True if a decree with `key` is currently active.
+    pub fn has_active_decree(&self, key: &str) -> bool {
+        self.active_decrees.iter().any(|d| d.kind.lockout_key() == key && d.days_remaining > 0)
+    }
+
+    /// True while [`DecreeKind::BureaucracyReform`] is active.
+    pub fn has_bureaucracy_reform(&self) -> bool {
+        self.has_active_decree("BureaucracyReform")
+    }
+
+    /// True while [`DecreeKind::MilitaryReform`] is active.
+    pub fn has_military_reform(&self) -> bool {
+        self.has_active_decree("MilitaryReform")
+    }
+
+    /// Issues a temporary or instant [`DecreeKind`], setting a shorter post-enactment
+    /// review recess (half normal cooldown, minimum 10 days) and a 3-cycle per-decree
+    /// anti-spam lockout. Returns `false` if the decree is already active or locked out.
+    pub fn enact_decree(
+        &mut self,
+        day: u64,
+        kind: DecreeKind,
+        reason: String,
+        households: f64,
+    ) -> bool {
+        let key = kind.lockout_key();
+        if self.has_active_decree(key) || self.is_decree_locked_out(key, day) {
+            return false;
+        }
+        let duration = match kind {
+            DecreeKind::SpecialTax { .. } => 20,
+            DecreeKind::GoodwillDisbursement => 1,
+            DecreeKind::BureaucracyReform => 30,
+            DecreeKind::MilitaryReform => 30,
+        };
+        let leg_delta = match kind {
+            DecreeKind::SpecialTax { .. } => -0.02,
+            DecreeKind::GoodwillDisbursement => 0.04,
+            DecreeKind::BureaucracyReform | DecreeKind::MilitaryReform => 0.01,
+        };
+        let cooldown = self.law_review_cooldown();
+        self.next_law_review_day = day.saturating_add((cooldown / 2).max(10));
+        self.decree_lockouts.insert(key.to_string(), day.saturating_add(cooldown.saturating_mul(3)));
+        self.active_decrees.push(ActiveDecree {
+            kind,
+            enacted_day: day,
+            days_remaining: duration,
+        });
+        self.apply_law_change(day, LawAction::Decreed, kind.label(), reason, leg_delta, households);
+        true
+    }
+
+    /// Ticks active temporary decrees once per day:
+    /// - Collects daily coin-conserving [`DecreeKind::SpecialTax`] surcharges from pops.
+    /// - Executes one-shot coin-conserving [`DecreeKind::GoodwillDisbursement`] payouts
+    ///   (12% of surplus above a `30 * daily_expense` safety buffer) and pop mood bumps.
+    /// - Decrements `days_remaining` and drops expired decrees.
+    ///
+    /// Returns `(special_tax_collected, goodwill_disbursed)`.
+    pub fn tick_decrees(
+        &mut self,
+        pops: &mut HashMap<usize, crate::game::pop::Pop>,
+        coin: usize,
+    ) -> (f64, f64) {
+        if self.active_decrees.is_empty() {
+            return (0.0, 0.0);
+        }
+        let mut special_tax_collected = 0.0;
+        let mut goodwill_disbursed = 0.0;
+        let mut pop_ids: Vec<usize> = pops.keys().copied().collect();
+        pop_ids.sort_unstable();
+        let compliance = self.legitimacy.clamp(0.2, 1.0);
+
+        let kinds: Vec<DecreeKind> = self
+            .active_decrees
+            .iter()
+            .filter(|d| d.days_remaining > 0)
+            .map(|d| d.kind)
+            .collect();
+
+        for kind in kinds {
+            match kind {
+                DecreeKind::SpecialTax { rate } => {
+                    let daily_rate = (rate.max(0.0) / 20.0) * compliance;
+                    if daily_rate > 0.0 {
+                        for &pid in &pop_ids {
+                            let Some(pop) = pops.get_mut(&pid) else { continue; };
+                            let cash = pop.holding(coin);
+                            let owed = (cash * daily_rate).max(0.0);
+                            if owed > 1e-12 {
+                                let paid = pop.pay_up_to(coin, owed);
+                                if paid > 0.0 {
+                                    self.receive(coin, paid);
+                                    special_tax_collected += paid;
+                                }
+                            }
+                        }
+                    }
+                }
+                DecreeKind::GoodwillDisbursement => {
+                    let daily_exp = self.last_day.expenses().max(self.revenue_ema).max(1.0);
+                    let safety_buffer = 30.0 * daily_exp;
+                    let surplus = (self.holding(coin) - safety_buffer).max(0.0);
+                    let budget = (surplus * 0.12).min(self.holding(coin));
+                    let total_hh: f64 = pop_ids
+                        .iter()
+                        .filter_map(|pid| pops.get(pid))
+                        .map(|p| p.demographics.household.count.max(0.0))
+                        .sum();
+                    if budget > 1e-9 && total_hh > 0.0 {
+                        for &pid in &pop_ids {
+                            let Some(pop) = pops.get_mut(&pid) else { continue; };
+                            let hh = pop.demographics.household.count.max(0.0);
+                            if hh <= 0.0 {
+                                continue;
+                            }
+                            let share = budget * (hh / total_hh);
+                            let paid = self.pay_out(coin, share);
+                            if paid > 0.0 {
+                                pop.receive_payment(coin, paid);
+                                goodwill_disbursed += paid;
+                                pop.sentiment.apply_mods_simultaniously([
+                                    crate::game::sentiment::SentimentMod::Flat {
+                                        kind: crate::game::sentiment::SentimentKind::Happiness,
+                                        delta: 0.03,
+                                    },
+                                    crate::game::sentiment::SentimentMod::Flat {
+                                        kind: crate::game::sentiment::SentimentKind::Hope,
+                                        delta: 0.03,
+                                    },
+                                    crate::game::sentiment::SentimentMod::Flat {
+                                        kind: crate::game::sentiment::SentimentKind::Anger,
+                                        delta: -0.03,
+                                    },
+                                ]);
+                            }
+                        }
+                        self.legitimacy_push += 0.04;
+                    }
+                }
+                DecreeKind::BureaucracyReform | DecreeKind::MilitaryReform => {}
+            }
+        }
+
+        if special_tax_collected > 0.0 {
+            self.last_day.tax_collected += special_tax_collected;
+        }
+
+        for d in &mut self.active_decrees {
+            d.days_remaining = d.days_remaining.saturating_sub(1);
+        }
+        self.active_decrees.retain(|d| d.days_remaining > 0);
+        (special_tax_collected, goodwill_disbursed)
+    }
 
     /// Ensures [`Self::module_stats`] has the same length as [`Self::modules`].
     pub fn ensure_module_stats(&mut self) {
@@ -2345,9 +2714,10 @@ impl Nation {
 
             let b_ratio = if need_b > 1e-12 { (b_alloc / need_b).clamp(0.0, 1.0) } else { 1.0 };
             let e_ratio = if need_e > 1e-12 { (e_alloc / need_e).clamp(0.0, 1.0) } else { 1.0 };
+            let reform_bonus = if w > 0.0 && self.has_bureaucracy_reform() { 0.10 } else { 0.0 };
             let stats = &mut self.module_stats[idx];
             stats.priority_rank = rank;
-            stats.effectiveness = b_ratio.min(e_ratio).clamp(0.0, 1.0);
+            stats.effectiveness = (b_ratio.min(e_ratio) + reform_bonus).clamp(0.0, 1.0);
             stats.today_cost += paid_b * b_price + paid_e * e_price;
         }
     }
@@ -2395,6 +2765,7 @@ impl Nation {
             LawAction::Repealed => (Self::REPEAL_LAW_AUTHORITY_COST, 0.25),
             LawAction::Modified => (Self::MODIFY_LAW_AUTHORITY_COST, 0.10),
             LawAction::Defaulted => (0.0, 0.0),
+            LawAction::Decreed => (Self::DECREE_AUTHORITY_COST, 0.10),
         };
         let actual_cost = self.authority.clamp(0.0, cost);
         let base = (households / 100.0).max(1.0);
@@ -2475,16 +2846,31 @@ impl Nation {
         let agg = self.personality.aggression.clamp(-1.0, 1.0);
         let shrink_bias = (-cen - intv - agg) / 3.0;
 
+        let can_repeal_idx = |nation: &Nation, idx: usize| -> bool {
+            let key = nation.modules[idx].lockout_key();
+            if !nation.is_law_locked_out(&key, day) {
+                return true;
+            }
+            // Exception: net-loss laws may still be repealed during a budgetary crisis.
+            nation.in_budgetary_crisis() && nation.module_stats[idx].net_ema() < 0.0
+        };
+
         // 0. Full Default emergency: repeal spending PublicProvision laws immediately
         //    with authority triggers waived.
         if in_default {
             if let Some(idx) = self
                 .modules
                 .iter()
-                .position(|m| matches!(m, Module::PublicProvision { .. }))
+                .enumerate()
+                .position(|(idx, m)| {
+                    matches!(m, Module::PublicProvision { .. })
+                        && (!self.is_law_locked_out(&m.lockout_key(), day)
+                            || self.module_stats[idx].net_ema() <= 0.0)
+                })
             {
                 let removed = self.remove_module(idx).expect("checked idx");
                 let summary = describe_module(&removed, factuals);
+                self.set_law_lockout(removed.lockout_key(), day);
                 self.apply_law_change(
                     day,
                     LawAction::Repealed,
@@ -2507,6 +2893,9 @@ impl Nation {
                 .enumerate()
                 .filter(|&(idx, m)| {
                     if !Self::is_revenue_tax(m) || revenue_tax_count <= 1 {
+                        return false;
+                    }
+                    if !can_repeal_idx(self, idx) {
                         return false;
                     }
                     let st = &self.module_stats[idx];
@@ -2532,6 +2921,7 @@ impl Nation {
                 } else {
                     format!("admin starved ({:.0}% effective)", st.effectiveness * 100.0)
                 };
+                self.set_law_lockout(removed.lockout_key(), day);
                 self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.03, households);
                 return true;
             }
@@ -2541,7 +2931,7 @@ impl Nation {
                     .modules
                     .iter()
                     .enumerate()
-                    .filter(|(_, m)| !Self::is_revenue_tax(m) || revenue_tax_count > 1)
+                    .filter(|&(idx, m)| (!Self::is_revenue_tax(m) || revenue_tax_count > 1) && can_repeal_idx(self, idx))
                     .min_by(|&(ia, ma), &(ib, mb)| {
                         let ban_a = matches!(ma, Module::Ban { .. });
                         let ban_b = matches!(mb, Module::Ban { .. });
@@ -2560,6 +2950,7 @@ impl Nation {
                         "low legitimacy/mood (leg {:.2}, mood {:.2})",
                         self.legitimacy, avg_mood
                     );
+                    self.set_law_lockout(removed.lockout_key(), day);
                     self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.04, households);
                     return true;
                 }
@@ -2576,7 +2967,7 @@ impl Nation {
                     .modules
                     .iter()
                     .enumerate()
-                    .filter(|(_, m)| !Self::is_revenue_tax(m) || revenue_tax_count > 1)
+                    .filter(|&(idx, m)| (!Self::is_revenue_tax(m) || revenue_tax_count > 1) && can_repeal_idx(self, idx))
                     .max_by_key(|&(idx, m)| {
                         let prio: u8 = match m {
                             Module::Ban { .. } => 4,
@@ -2591,6 +2982,7 @@ impl Nation {
                     let removed = self.remove_module(idx).expect("checked idx");
                     let summary = describe_module(&removed, factuals);
                     let reason = format!("small-state deregulation (shrink bias {:+.2})", shrink_bias);
+                    self.set_law_lockout(removed.lockout_key(), day);
                     self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.02, households);
                     return true;
                 }
@@ -2713,13 +3105,17 @@ impl Nation {
                 || intv > 0.15
                 || agg > 0.15;
 
-            let candidates = self.score_law_candidates(
-                fiscal_stress,
-                in_default,
-                can_enact_tax && wants_tax,
-                can_enact_non_tax,
-                factuals,
-            );
+            let candidates: Vec<_> = self
+                .score_law_candidates(
+                    fiscal_stress,
+                    in_default,
+                    can_enact_tax && wants_tax,
+                    can_enact_non_tax,
+                    factuals,
+                )
+                .into_iter()
+                .filter(|c| !self.is_law_locked_out(&c.0.lockout_key(), day))
+                .collect();
             if let Some(best_score) = candidates
                 .iter()
                 .map(|c| c.3)
@@ -2737,7 +3133,9 @@ impl Nation {
                         reason = format!("full default emergency tax ({reason})");
                     }
                     let summary = describe_module(&module, factuals);
+                    let key = module.lockout_key();
                     self.push_module(module);
+                    self.set_law_lockout(key, day);
                     self.apply_law_change(day, LawAction::Implemented, summary, reason, leg_delta, households);
                     return true;
                 }
@@ -2752,11 +3150,19 @@ impl Nation {
             let clash_idx = if self.personality.intervention < -0.35 {
                 self.modules
                     .iter()
-                    .position(|m| matches!(m, Module::PublicProvision { .. } | Module::Ban { .. }))
+                    .enumerate()
+                    .position(|(idx, m)| {
+                        matches!(m, Module::PublicProvision { .. } | Module::Ban { .. })
+                            && can_repeal_idx(self, idx)
+                    })
             } else if self.personality.centralization < -0.45 && revenue_tax_count > 1 {
                 self.modules
                     .iter()
-                    .position(|m| matches!(m, Module::Vat { .. } | Module::IncomeTax { .. }))
+                    .enumerate()
+                    .position(|(idx, m)| {
+                        matches!(m, Module::Vat { .. } | Module::IncomeTax { .. })
+                            && can_repeal_idx(self, idx)
+                    })
             } else {
                 None
             };
@@ -2767,8 +3173,63 @@ impl Nation {
                     "personality drift (cen {:+.2}, intv {:+.2})",
                     self.personality.centralization, self.personality.intervention
                 );
+                self.set_law_lockout(removed.lockout_key(), day);
                 self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.01, households);
                 return true;
+            }
+        }
+
+        // 5. Decrees (instant / temporary laws) as a tactical tool or holding-pattern
+        //    buffer when no structural law change was needed or available.
+        if !in_default && self.authority >= Self::DECREE_AUTHORITY_COST + 0.12 {
+            let (b_need, e_need) = self.bureaucracy_needs(households);
+            let admin_strained = self.module_stats.iter().any(|st| st.effectiveness < 0.70)
+                || (b_need > 0.0 && self.holding(111) < b_need * 0.80);
+            let mil_strained = (self.military.size > 0.0 && self.military.enforcement_share > 0.45)
+                || (e_need > 0.0 && self.holding(112) < e_need * 0.80);
+            let daily_exp = self.last_day.expenses().max(self.revenue_ema).max(1.0);
+            let has_disbursement_surplus =
+                !fiscal_stress && self.debt <= 1e-6 && treasury > 30.0 * daily_exp;
+
+            let mut decree_pick: Option<(DecreeKind, String)> = None;
+            if fiscal_stress
+                && !self.has_active_decree("SpecialTax")
+                && !self.is_decree_locked_out("SpecialTax", day)
+            {
+                decree_pick = Some((
+                    DecreeKind::SpecialTax { rate: 0.03 },
+                    format!("temporary fiscal bridge (treasury {:.1})", treasury),
+                ));
+            } else if admin_strained
+                && !self.has_active_decree("BureaucracyReform")
+                && !self.is_decree_locked_out("BureaucracyReform", day)
+            {
+                decree_pick = Some((
+                    DecreeKind::BureaucracyReform,
+                    "ease administrative bottleneck".to_string(),
+                ));
+            } else if mil_strained
+                && !self.has_active_decree("MilitaryReform")
+                && !self.is_decree_locked_out("MilitaryReform", day)
+            {
+                decree_pick = Some((
+                    DecreeKind::MilitaryReform,
+                    "improve military & enforcement readiness".to_string(),
+                ));
+            } else if has_disbursement_surplus
+                && !self.has_active_decree("GoodwillDisbursement")
+                && !self.is_decree_locked_out("GoodwillDisbursement", day)
+            {
+                decree_pick = Some((
+                    DecreeKind::GoodwillDisbursement,
+                    format!("surplus goodwill payout (treasury {:.1})", treasury),
+                ));
+            }
+
+            if let Some((kind, reason)) = decree_pick {
+                if self.enact_decree(day, kind, reason, households) {
+                    return true;
+                }
             }
         }
 
@@ -4744,5 +5205,185 @@ mod tests {
             "centralizing+interventionist ruler should enact VAT/WealthTax/Ban, got {:?}",
             etatist.modules
         );
+    }
+
+    #[test]
+    fn internal_bureaucracy_firm_spawns_syncs_target_and_has_losses_covered() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let mut factuals = Factuals::new();
+        let mut proc121 = crate::game::process::Process::new(121, "make bureaucracy", 0);
+        proc121.outputs.push(crate::game::process::ProcessOutput::new(111, 1.0, false));
+        factuals.processes.insert(121, proc121);
+
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.receive(coin, 100.0);
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+
+        let mut firms = HashMap::new();
+        let mut next = 50usize;
+        nation.ensure_owned_firms(&mut factuals, &mut market, &mut firms, &mut next);
+        let b_id = nation.bureaucracy_firm.expect("bureaucracy firm spawned");
+        assert_eq!(b_id, 50);
+        assert!(market.firms.contains(&b_id));
+        assert!(market.ownership.iter().any(|r| {
+            r.subject == crate::game::market::OwnershipSubject::Firm(b_id) && r.holder == Actor::Nation(1)
+        }));
+        assert_eq!(firms[&b_id].strategy.lines[0].process, 121);
+
+        // Coin conservation on initial seed transfer.
+        let total_coin_after_seed = nation.holding(coin) + firms[&b_id].holding(coin);
+        assert!((total_coin_after_seed - 100.0).abs() < 1e-9, "seed transfer must conserve coin");
+
+        // Sync target_runs to bureaucracy_needs(1000.0).0 = 10 * (1 + 1) = 20.0.
+        nation.sync_bureaucracy_firm_target(&mut firms, 1000.0);
+        let expected_target = nation.bureaucracy_needs(1000.0).0;
+        assert!((firms[&b_id].strategy.lines[0].target_runs - expected_target).abs() < 1e-9);
+
+        // Operating losses on the internal bureaucracy firm are covered by the state.
+        let firm = firms.get_mut(&b_id).unwrap();
+        firm.budget.input_cost = 12.0;
+        firm.budget.wage = 8.0;
+        firm.budget.sold_value = 5.0; // loss = 15.0
+        let nation_before = nation.holding(coin);
+        let firm_before = firm.holding(coin);
+        let minted = nation.cover_firm_losses(&mut firms, coin);
+        assert_eq!(minted, 0.0, "treasury had plenty of coin");
+        assert!((nation.holding(coin) - (nation_before - 15.0)).abs() < 1e-9);
+        assert!((firms[&b_id].holding(coin) - (firm_before + 15.0)).abs() < 1e-9);
+        assert!((nation.last_day.losses_covered - 15.0).abs() < 1e-9);
+
+        // Also check admin_bid_ceiling scales up when tax effectiveness is underfunded (0.25).
+        nation.revenue_ema = 40.0;
+        nation.module_stats[0].revenue_ema = 40.0;
+        nation.module_stats[0].effectiveness = 1.0;
+        let full_eff_cap = nation.admin_bid_ceiling(111, 1600.0);
+        nation.module_stats[0].effectiveness = 0.25;
+        let low_eff_cap = nation.admin_bid_ceiling(111, 1600.0);
+        assert!(
+            (low_eff_cap - full_eff_cap * 4.0).abs() < 1e-6,
+            "marginal return per bureaucracy should scale with effective admin ({low_eff_cap} vs 4 * {full_eff_cap})"
+        );
+    }
+
+    #[test]
+    fn per_law_soft_lockout_blocks_flip_flop_except_net_loss_in_budgetary_crisis() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+
+        let mut nation = Nation::new(1, "SteadyRealm");
+        nation.authority = 0.90;
+        nation.legitimacy = 0.80;
+        nation.receive(coin, 500.0);
+        nation.revenue_ema = 20.0;
+        nation.debt_brake = 1.0;
+        nation.personality.novelty = 1.0; // peacetime cooldown = 20 => lockout = 60 days
+
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::IncomeTax { rate: Price::Static(0.05) });
+        nation.module_stats[0].days_active = 40;
+        nation.module_stats[0].revenue_ema = 20.0;
+        nation.module_stats[1].days_active = 40;
+        nation.module_stats[1].revenue_ema = 0.1;
+        nation.module_stats[1].cost_ema = 5.0; // net loss
+
+        // Lock out IncomeTax until day 90 (as if enacted on day 30).
+        nation.law_lockouts.insert("IncomeTax".to_string(), 90);
+
+        // Peacetime (not in crisis): IncomeTax cannot be repealed on day 50 despite net loss.
+        nation.next_law_review_day = 50;
+        let _ = nation.review_laws(50, 0.80, 200.0, &market, &factuals);
+        assert!(
+            nation.modules.iter().any(|m| matches!(m, Module::IncomeTax { .. })),
+            "peacetime lockout must block repealing IncomeTax before day 90"
+        );
+
+        // Budgetary crisis exception: net-loss IncomeTax CAN be repealed immediately on day 60.
+        nation.debt_crisis = true;
+        nation.next_law_review_day = 60;
+        assert!(nation.review_laws(60, 0.80, 200.0, &market, &factuals));
+        assert!(
+            !nation.modules.iter().any(|m| matches!(m, Module::IncomeTax { .. })),
+            "budgetary crisis must allow repealing a net-loss law even while locked out"
+        );
+        // Repealing IncomeTax re-locks it for 3 crisis cycles (3 * 10 = 30 days => until day 90).
+        assert!(nation.is_law_locked_out("IncomeTax", 70));
+        assert!(!nation.is_law_locked_out("IncomeTax", 90));
+    }
+
+    #[test]
+    fn four_decrees_conserve_coin_apply_buffs_use_shorter_recess_and_lockout() {
+        let coin = 0usize;
+        let mut nation = Nation::new(1, "DecreeCrown");
+        nation.authority = 0.90;
+        nation.legitimacy = 0.80;
+        nation.revenue_ema = 10.0;
+        nation.personality.novelty = 0.0; // peacetime cooldown = 35 => decree recess = 17, lockout = 105
+        nation.receive(coin, 1000.0); // safety_buffer = 30 * 10 = 300 => surplus = 700
+
+        let mut pops = HashMap::new();
+        for (pid, hh, cash) in [(1usize, 10.0, 100.0), (2usize, 30.0, 200.0)] {
+            let mut pop = crate::game::pop::Pop::new(pid);
+            pop.demographics.household.count = hh;
+            pop.receive_payment(coin, cash);
+            pops.insert(pid, pop);
+        }
+
+        // 1. GoodwillDisbursement: shorter recess, anti-spam lockout, coin conservation, mood + legitimacy boost.
+        let total_before = nation.holding(coin) + pops.values().map(|p| p.holding(coin)).sum::<f64>();
+        let happy_before = pops[&1].sentiment.happiness();
+        assert!(nation.enact_decree(30, DecreeKind::GoodwillDisbursement, "surplus".into(), 40.0));
+        assert_eq!(nation.next_law_review_day, 30 + 17, "shorter half-cooldown recess");
+        assert!(nation.is_decree_locked_out("GoodwillDisbursement", 100));
+        assert!(!nation.enact_decree(50, DecreeKind::GoodwillDisbursement, "spam".into(), 40.0));
+        let (_, disbursed) = nation.tick_decrees(&mut pops, coin);
+        assert!(disbursed > 0.0, "surplus goodwill disbursement should pay households");
+        let total_after = nation.holding(coin) + pops.values().map(|p| p.holding(coin)).sum::<f64>();
+        assert!((total_after - total_before).abs() < 1e-9, "GoodwillDisbursement must conserve coin");
+        assert!(pops[&1].sentiment.happiness() > happy_before, "disbursement should lift pop happiness");
+        assert!(nation.legitimacy_push >= 0.04, "disbursement should push legitimacy");
+        assert!(!nation.has_active_decree("GoodwillDisbursement"), "one-shot decree expires after 1 tick");
+
+        // 2. SpecialTax: collects coin-conserving daily surcharge from pops for 20 days.
+        let total_before = nation.holding(coin) + pops.values().map(|p| p.holding(coin)).sum::<f64>();
+        assert!(nation.enact_decree(40, DecreeKind::SpecialTax { rate: 0.03 }, "bridge".into(), 40.0));
+        let (tax_day1, _) = nation.tick_decrees(&mut pops, coin);
+        assert!(tax_day1 > 0.0, "SpecialTax should collect coin");
+        let total_after = nation.holding(coin) + pops.values().map(|p| p.holding(coin)).sum::<f64>();
+        assert!((total_after - total_before).abs() < 1e-9, "SpecialTax must conserve coin");
+        assert!(nation.has_active_decree("SpecialTax"), "SpecialTax remains active for 19 more days");
+
+        // 3. BureaucracyReform: reduces bureaucracy_needs by 20% and adds +0.10 effectiveness.
+        let (b_before, _) = nation.bureaucracy_needs(500.0);
+        assert!(nation.enact_decree(50, DecreeKind::BureaucracyReform, "reform".into(), 500.0));
+        let (b_after, _) = nation.bureaucracy_needs(500.0);
+        assert!((b_after - b_before * 0.80).abs() < 1e-9, "BureaucracyReform reduces bureaucracy need by 20%");
+
+        // 4. MilitaryReform: reduces enforcement need by 15% and boosts effective_military_size by 15%.
+        nation.military.size = 20.0;
+        nation.military.enforcement_share = 0.25;
+        let eff_before = nation.effective_military_size();
+        let (_, e_before) = nation.bureaucracy_needs(500.0);
+        assert!(nation.enact_decree(60, DecreeKind::MilitaryReform, "drills".into(), 500.0));
+        let eff_after = nation.effective_military_size();
+        let (_, e_after) = nation.bureaucracy_needs(500.0);
+        assert!((eff_after - eff_before * 1.15).abs() < 1e-9, "MilitaryReform boosts effective_military_size by 15%");
+        assert!((e_after - e_before * 0.85).abs() < 1e-9, "MilitaryReform reduces enforcement need by 15%");
+        assert_eq!(nation.law_history.iter().filter(|h| h.action == LawAction::Decreed).count(), 4);
     }
 }
