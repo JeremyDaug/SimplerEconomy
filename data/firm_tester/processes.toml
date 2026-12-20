@@ -863,3 +863,45 @@ inputs = [
 outputs = [
     { good = 103, amount = 4.0 },
 ]
+
+# Armor and military supplies are industrial, so only firms make them, and
+# a firm buys labor where a craft spends a pop's own time. They live here,
+# beside the labor goods, because data/world is loaded on its own and does
+# not define smith or kitchen labor. Both follow the firm norm: two fifths
+# of a labor for each hour the time recipe took for the same output, the
+# recipe's goods, and one tool used and returned.
+
+# Armory. Smithing, like the bladesmith. 10 time and 2 iron made 1 armor,
+# so 4 smith labor and 2 iron make 1, or 20 smith labor and 10 iron make 5.
+[[processes]]
+id = 126
+name = "make armor"
+categories = ["smithing"]
+tags = ["industrial"]
+inputs = [
+    { good = 65, amount = 20.0 },
+    { good = 11, amount = 10.0 },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 116, amount = 5.0 },
+]
+
+# Military supplies. Food and water rations packed for soldiers. 2 time,
+# 1 bread and 1 water made 1, so 0.8 kitchen labor, 1 bread and 1 water
+# make 1, or 4 kitchen labor, 5 bread and 5 water make 5. Kitchen labor is
+# the food-packing labor the Granary hires.
+[[processes]]
+id = 127
+name = "make military_supplies"
+categories = ["admin"]
+tags = ["industrial"]
+inputs = [
+    { good = 52, amount = 4.0 },
+    { good = 3, amount = 5.0 },
+    { good = 2, amount = 5.0 },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 117, amount = 5.0 },
+]

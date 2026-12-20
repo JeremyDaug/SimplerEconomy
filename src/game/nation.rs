@@ -2018,10 +2018,40 @@ mod tests {
         assert!(!nation.is_chartered(51, &[]));
     }
 
+    /// `data/world` plus the firm tester's goods and processes, the way the
+    /// visualizer loads its scenario. Armor and military supplies are made
+    /// by industrial recipes that hire firm-tester labor.
+    fn world_with_firm_tester() -> Factuals {
+        let mut factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
+            .expect("data/world loads cleanly");
+        let extra_goods = crate::game::good::Good::load_from_path(
+            std::path::Path::new("data/firm_tester/goods.toml"),
+        )
+        .expect("firm_tester goods load");
+        for (id, good) in extra_goods {
+            assert!(!factuals.goods.contains_key(&id), "good id {id} collides");
+            factuals.goods.insert(id, good);
+        }
+        let extra_processes = crate::game::process::Process::load_from_path(
+            std::path::Path::new("data/firm_tester/processes.toml"),
+            &factuals.goods,
+        )
+        .expect("firm_tester processes load against world + firm_tester goods");
+        for (id, process) in extra_processes {
+            assert!(!factuals.processes.contains_key(&id), "process id {id} collides");
+            factuals.processes.insert(id, process);
+        }
+        factuals
+    }
+
     #[test]
     fn world_data_has_processes_for_armor_and_military_supplies() {
-        let factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
+        // The labor goods live in data/firm_tester, so the recipes do too.
+        let world = Factuals::load_from_path(std::path::Path::new("data/world"))
             .expect("data/world loads cleanly");
+        assert!(world.goods.contains_key(&116) && world.goods.contains_key(&117));
+
+        let factuals = world_with_firm_tester();
         let armor = factuals.processes.get(&126).expect("process 126 (make armor) exists");
         assert!(armor.outputs.iter().any(|o| o.good == 116));
         assert!(armor.is_valid());
@@ -2033,12 +2063,13 @@ mod tests {
 
     #[test]
     fn armor_and_military_supplies_are_industrial_and_valid() {
-        let factuals = Factuals::load_from_path(std::path::Path::new("data/world"))
-            .expect("data/world loads cleanly");
+        let factuals = world_with_firm_tester();
 
         // New firms and new firm lines only take industrial processes, see
         // `found_firm` and the firm line candidates in `playstate::found`.
-        for (id, output) in [(126usize, 116usize), (127, 117)] {
+        // A firm has no time of its own, so each hires a labor good.
+        // 65 smith_labor, 52 kitchen_labor, 0 time.
+        for (id, output, labor) in [(126usize, 116usize, 65usize), (127, 117, 52)] {
             let process = factuals.processes.get(&id).unwrap_or_else(|| panic!("process {id} exists"));
             assert!(
                 process
@@ -2052,6 +2083,18 @@ mod tests {
             assert!(process.is_valid(), "{} must be valid", process.name);
             assert!(!process.is_craft(), "{} is industrial, so no pop craft", process.name);
             assert!(factuals.tech_tree.is_process_open(process, &[]), "{} is open at the start", process.name);
+            let inputs = process.requirements();
+            assert!(
+                inputs.iter().any(|input| input.good == labor),
+                "{} must hire {}",
+                process.name,
+                factuals.goods[&labor].name
+            );
+            assert!(
+                inputs.iter().all(|input| input.good != 0) && process.required_time() == 0.0,
+                "{} must not spend pop time",
+                process.name
+            );
         }
     }
 
