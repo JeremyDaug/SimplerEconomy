@@ -7467,3 +7467,259 @@ mod optional_efficiency_should {
         near(reserved(STEEL), 0.0);
     }
 }
+
+#[cfg(test)]
+mod midday_bid_bump_should {
+    use super::*;
+    use crate::game::actor::Actor;
+    use crate::game::firm::{Firm, FirmPRow, ProductionLine};
+    use crate::game::pop_property::PopPRow;
+    use rand::SeedableRng;
+    use crate::game::desire::{Desire, DesireTarget, DesireTargetType};
+    use crate::game::good::{Good, GoodTag};
+    use crate::game::process::ProcessOutput;
+
+    const COIN: usize = 1;
+    const GRAIN: usize = 2;
+    const BREAD: usize = 3;
+    const LABOR: usize = 4;
+    const BEER: usize = 5;
+    const BAKE: usize = 10;
+    const BREW: usize = 11;
+    const TOAST: usize = 12;
+
+    fn near(left: f64, right: f64) {
+        assert!((left - right).abs() < 1e-6, "{left} != {right}");
+    }
+
+    /// Coin, grain at 0.10, bread at 1.00, labor at 1.00 and beer at 1.00.
+    /// Deals are on, on a tick of 0.01, with no random draws.
+    fn world() -> (Factuals, Market) {
+        let mut factuals = Factuals::new();
+        for id in [COIN, GRAIN, BREAD, LABOR, BEER] {
+            factuals.goods.insert(id, Good {
+                id,
+                name: format!("good {id}"),
+                class: None,
+                decay_rate: 0.0,
+                wear_rate: 0.0,
+                decay_result: HashMap::new(),
+                mass: 1.0,
+                volume: 1.0,
+                tags: HashSet::new(),
+                categories: vec![],
+            });
+        }
+        factuals.goods.get_mut(&COIN).unwrap().tags.insert(GoodTag::Money);
+        factuals.config.deal.enabled = true;
+        factuals.config.deal.random_tries = 0;
+        factuals.config.market.price_tick = 0.01;
+        // Bake: 1 grain into 2 bread. Break-even for grain is 2.00.
+        let bake = Process::new(BAKE, "bake", 0)
+            .with_input(ProcessInput::new(GRAIN, 1.0, true, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BREAD, 2.0, true));
+        // Brew: 2 labor into 10 beer. Break-even for labor is 5.00.
+        let brew = Process::new(BREW, "brew", 0)
+            .with_input(ProcessInput::new(LABOR, 2.0, true, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BEER, 10.0, true));
+        factuals.processes.insert(BAKE, bake);
+        factuals.processes.insert(BREW, brew);
+        // Toast: 1 bread into 2 beer. Break-even for bread is 2.00.
+        let toast = Process::new(TOAST, "toast", 0)
+            .with_input(ProcessInput::new(BREAD, 1.0, true, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(BEER, 2.0, true));
+        factuals.processes.insert(TOAST, toast);
+        let mut market = Market::new(1);
+        market.currencies.push(COIN);
+        market.set_amv(COIN, 1.0);
+        market.set_amv(GRAIN, 0.10);
+        market.set_amv(BREAD, 1.00);
+        market.set_amv(LABOR, 1.00);
+        market.set_amv(BEER, 1.00);
+        (factuals, market)
+    }
+
+    fn pop_with(id: usize, coin: f64) -> Pop {
+        let mut pop = Pop::new(id);
+        pop.property.insert(COIN, PopPRow::new(coin));
+        pop
+    }
+
+    fn coin_of(pop: &Pop) -> f64 {
+        pop.property.get(&COIN).map_or(0.0, |row| row.quantity)
+    }
+
+    fn held(pop: &Pop, good: usize) -> f64 {
+        pop.property.get(&good).map_or(0.0, |row| row.quantity)
+    }
+
+    /// A craft baker, pop 1, bidding 0.10 for grain, and pop 2 offering
+    /// `stock` grain at `ask`.
+    fn baker_and_seller(ask: f64, stock: f64, coin: f64) -> (Vec<Pop>, Market, Vec<SellOffer>) {
+        let (_, mut market) = world();
+        let mut baker = pop_with(1, coin);
+        baker.job = Job::new([JobLine::new(BAKE, Some(1.0), Vec::new()), JobLine::new(0, Some(0.0), Vec::new())]);
+        baker.deal.bid_abs.insert(GRAIN, 0.10);
+        let mut seller = pop_with(2, 0.0);
+        seller.property.insert(GRAIN, PopPRow::new(stock));
+        market.deal_asks.insert((Actor::Pop(2), GRAIN), ask);
+        let offers = vec![SellOffer { seller: Actor::Pop(2), good: GRAIN, amount: stock }];
+        (vec![baker, seller], market, offers)
+    }
+
+    fn shop(pops: &mut [Pop], market: &Market, factuals: &Factuals, offers: &mut Vec<SellOffer>) -> ShopBook {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        buy_from_offers(pops, &mut [], market, factuals, offers, &mut rng)
+    }
+
+    #[test]
+    fn bump_a_craft_pop_priced_out_of_a_profitable_input() {
+        let (factuals, _) = world();
+        let (mut pops, market, mut offers) = baker_and_seller(0.50, 5.0, 10.0);
+        let book = shop(&mut pops, &market, &factuals, &mut offers);
+        // Bumped to 0.51, met at 0.51 (the midpoint rounded to the tick).
+        near(held(&pops[0], GRAIN), 1.0);
+        near(coin_of(&pops[0]), 10.0 - 0.51);
+        near(coin_of(&pops[1]), 0.51);
+        near(coin_of(&pops[0]) + coin_of(&pops[1]), 10.0);
+        // The filled take leaves no priced-out record or refusal behind.
+        assert_eq!(book.deal.priced_out_takes, 0);
+        assert!(book.deal.priced_out.is_empty());
+        assert!(book.deal.refused.is_empty());
+        assert!(book.deal.seller_gaps.is_empty());
+        // Only the meeting that filled is counted; the priced-out try is taken back.
+        assert_eq!(book.deal.tries.iter().sum::<u64>(), 1, "{:?}", book.deal.tries);
+        assert_eq!(book.deal.misses.iter().sum::<u64>(), 0, "{:?}", book.deal.misses);
+        let outcome = book.deal.outcomes[&(Actor::Pop(1), GRAIN)];
+        assert!(outcome.bought && !outcome.raise && outcome.gap.is_none());
+        // Day-only: the stored bid is untouched by the bump.
+        near(pops[0].deal.bid_abs[&GRAIN], 0.10);
+        // The bought grain bakes.
+        pops[0].produce(&factuals);
+        near(held(&pops[0], BREAD), 2.0);
+        near(held(&pops[0], GRAIN), 0.0);
+    }
+
+    #[test]
+    fn keep_a_craft_pop_priced_out_when_the_ask_is_past_break_even() {
+        let (factuals, _) = world();
+        // Grain at 2.50 is past the 2.00 break-even.
+        let (mut pops, market, mut offers) = baker_and_seller(2.50, 5.0, 10.0);
+        let book = shop(&mut pops, &market, &factuals, &mut offers);
+        near(held(&pops[0], GRAIN), 0.0);
+        near(coin_of(&pops[0]), 10.0);
+        assert_eq!(book.deal.priced_out_takes, 1);
+        assert!(book.deal.refused.contains(&(Actor::Pop(2), GRAIN)));
+        assert!(book.deal.outcomes[&(Actor::Pop(1), GRAIN)].raise);
+    }
+
+    #[test]
+    fn keep_a_craft_pop_priced_out_when_its_coin_cannot_pay_the_ask() {
+        let (factuals, _) = world();
+        let (mut pops, market, mut offers) = baker_and_seller(0.50, 5.0, 0.3);
+        let book = shop(&mut pops, &market, &factuals, &mut offers);
+        near(held(&pops[0], GRAIN), 0.0);
+        near(coin_of(&pops[0]), 0.3);
+        assert_eq!(book.deal.priced_out_takes, 1);
+    }
+
+    #[test]
+    fn leave_a_consumer_buy_priced_out() {
+        let (factuals, _) = world();
+        let (_, mut market) = world();
+        // Pop 1 wants bread to eat, bids 0.50, and bread asks 0.80. It also
+        // runs a toast line that turns bread into beer at a profit, idle
+        // today, so its break-even for bread is high: only a recipe-input
+        // take may bump, and a desire buy must stay priced out.
+        let mut buyer = pop_with(1, 10.0);
+        buyer.job = Job::new([JobLine::new(TOAST, Some(0.0), Vec::new()), JobLine::new(0, Some(0.0), Vec::new())]);
+        buyer.deal.bid_abs.insert(BREAD, 0.50);
+        buyer.desires[0].push(Desire {
+            last_fill: Vec::new(),
+            tier: 0,
+            source: DemographicSource::Species(0),
+            demo_desire_id: 1,
+            priority: 0,
+            target: vec![DesireTarget::new(BREAD, DesireTargetType::Consume, 1.0)],
+            amount: 1.0,
+            satisfaction: 0.0,
+            category: None,
+            effect: vec![],
+            scalar: ScalingFactor::Fixed(1.0),
+            decay: 1.0,
+        });
+        let mut seller = pop_with(2, 0.0);
+        seller.property.insert(BREAD, PopPRow::new(5.0));
+        market.deal_asks.insert((Actor::Pop(2), BREAD), 0.80);
+        let mut pops = vec![buyer, seller];
+        let mut offers = vec![SellOffer { seller: Actor::Pop(2), good: BREAD, amount: 5.0 }];
+        let book = shop(&mut pops, &market, &factuals, &mut offers);
+        near(held(&pops[0], BREAD), 0.0);
+        near(coin_of(&pops[0]), 10.0);
+        assert!(book.deal.priced_out_takes >= 1);
+    }
+
+    /// A brewery firm bidding 1.00 for labor, and pop 2 offering 10 labor
+    /// at `ask`. Returns the firm, the pops, the market and the offers.
+    fn brewery_and_labor(ask: f64, coin: f64) -> (Firm, Vec<Pop>, Market, Vec<SellOffer>) {
+        let (_, mut market) = world();
+        let mut firm = Firm::new(1, "brewery".into());
+        firm.property.insert(COIN, FirmPRow::new().with_quantity(coin));
+        firm.production_line.push(ProductionLine { process: BREW, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        firm.deal.bid_abs.insert(LABOR, 1.00);
+        let mut worker = pop_with(2, 0.0);
+        worker.property.insert(LABOR, PopPRow::new(10.0));
+        market.deal_asks.insert((Actor::Pop(2), LABOR), ask);
+        let offers = vec![SellOffer { seller: Actor::Pop(2), good: LABOR, amount: 10.0 }];
+        (firm, vec![worker], market, offers)
+    }
+
+    fn firm_coin(firm: &Firm) -> f64 {
+        firm.property.get(&COIN).map_or(0.0, |row| row.quantity)
+    }
+
+    fn firm_held(firm: &Firm, good: usize) -> f64 {
+        firm.property.get(&good).map_or(0.0, |row| row.quantity)
+    }
+
+    fn firm_shop(firm: &mut Firm, pops: &mut [Pop], market: &Market, factuals: &Factuals, offers: &mut Vec<SellOffer>) -> ShopBook {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        firm.market_day(market, factuals, offers, pops, &mut [], &mut [], &mut rng)
+    }
+
+    #[test]
+    fn bump_a_firm_priced_out_of_labor_under_break_even() {
+        let (factuals, _) = world();
+        let (mut firm, mut pops, market, mut offers) = brewery_and_labor(2.00, 100.0);
+        let book = firm_shop(&mut firm, &mut pops, &market, &factuals, &mut offers);
+        let labor = firm_held(&firm, LABOR);
+        assert!(labor >= 2.0, "labor {labor}, sought {:?}", book.sought);
+        assert!(firm_coin(&firm) < 100.0);
+        near(firm_coin(&firm) + coin_of(&pops[0]), 100.0);
+        assert_eq!(book.deal.priced_out_takes, 0, "priced out {:?}", book.deal.priced_out);
+        assert!(book.deal.refused.is_empty());
+        near(firm.deal.bid_abs[&LABOR], 1.00);
+        firm.produce(&factuals, Some(&market));
+        assert!(firm_held(&firm, BEER) >= 10.0, "beer {}", firm_held(&firm, BEER));
+    }
+
+    #[test]
+    fn keep_a_firm_priced_out_of_labor_past_break_even() {
+        let (factuals, _) = world();
+        let (mut firm, mut pops, market, mut offers) = brewery_and_labor(6.00, 100.0);
+        let book = firm_shop(&mut firm, &mut pops, &market, &factuals, &mut offers);
+        near(firm_held(&firm, LABOR), 0.0);
+        near(firm_coin(&firm), 100.0);
+        assert!(book.deal.priced_out_takes >= 1);
+    }
+
+    #[test]
+    fn keep_a_firm_priced_out_of_labor_it_cannot_pay_for() {
+        let (factuals, _) = world();
+        let (mut firm, mut pops, market, mut offers) = brewery_and_labor(2.00, 1.5);
+        let book = firm_shop(&mut firm, &mut pops, &market, &factuals, &mut offers);
+        near(firm_held(&firm, LABOR), 0.0);
+        near(firm_coin(&firm), 1.5);
+        assert!(book.deal.priced_out_takes >= 1);
+    }
+}
