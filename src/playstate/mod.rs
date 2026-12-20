@@ -430,6 +430,7 @@ impl PlayState {
         self.actors.start_day(&mut self.market, &self.factuals);
         for nation in self.actors.nations.values_mut() {
             nation.last_day = crate::game::nation::NationDay::default();
+            nation.reset_daily_module_stats();
         }
     }
 
@@ -696,13 +697,15 @@ impl PlayState {
             // Create any missing owned firms for PublicProvision modules.
             let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
             nation.ensure_owned_firms(&mut self.factuals, &mut self.market, &mut self.actors.firms, &mut next_id);
+            let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
+            // Allocate held bureaucracy and enforcement across modules by priority before taxing.
+            nation.allocate_admin_capacity(households, &self.market);
+            nation.record_provision_sales(&self.market.sold);
             nation.fill_tax_bags(&self.market.sold, days_needs, &mut self.actors, &self.factuals);
             nation.fill_poll_tax(&mut self.actors, days_needs);
             nation.fill_baby_tax(&mut self.actors, days_needs);
             nation.fill_wealth_tax(&mut self.actors, &self.market, &self.factuals, days_needs);
             nation.fill_income_tax(&mut self.actors, days_needs);
-            let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
-            let (_bureaucracy, _enforcement) = nation.bureaucracy_needs(households);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             nation.last_day.tax_collected = collected;
             nation.update_revenue_ema(collected);
@@ -729,8 +732,12 @@ impl PlayState {
             nation.apply_crises();
             let target = nation.legitimacy_target(&self.actors);
             nation.drift_legitimacy(target);
+            // Adjust soldier enforcement/military split before drift_authority clears enforcement_pressure.
+            nation.adjust_enforcement_share(households);
             let auth_target = nation.authority_target(households);
             nation.drift_authority(auth_target);
+            // Periodic autocratic law review (personality + fiscal + efficiency + sentiment).
+            nation.review_laws(self.turn, target, households, &self.market, &self.factuals);
 
             // Debt-bounded daily budget envelope: military standing army + market subsidies.
             let (_total_budget, military_budget, subsidy_budget) = nation.budget_envelope(coin);
@@ -981,6 +988,7 @@ impl PlayState {
             if minted > 0.0 {
                 day.coins.entry(coin).or_default().minted += minted;
             }
+            nation.finalize_module_stats();
             self.actors.nations.insert(id, nation);
         }
     }
@@ -1529,6 +1537,47 @@ impl PlayState {
             }
         }
         self.actors.planning(&self.factuals, &self.market);
+        // Cap soldier/conscript enforcement production time to the nation's enforcement_share dial.
+        let enforcement_share = self
+            .actors
+            .nations
+            .values()
+            .next()
+            .map(|n| n.military.enforcement_share.clamp(0.0, 1.0))
+            .unwrap_or(0.5);
+        for pop in self.actors.pops.values_mut() {
+            if !matches!(
+                pop.role,
+                crate::game::pop::PopRole::Soldier | crate::game::pop::PopRole::Conscript
+            ) {
+                continue;
+            }
+            let budget = pop.time_grant(&self.factuals);
+            let max_enf_time = (budget * enforcement_share).max(0.0);
+            for line in &mut pop.job.lines {
+                let proc_opt = self.factuals.processes.get(&line.process);
+                let makes_enforcement = proc_opt
+                    .is_some_and(|proc| proc.outputs.iter().any(|output| output.good == 112));
+                if makes_enforcement {
+                    let time_per: f64 = proc_opt
+                        .map(|proc| {
+                            proc.inputs
+                                .iter()
+                                .filter(|i| i.good == crate::game::good::TIME)
+                                .map(|i| i.amount)
+                                .sum::<f64>()
+                        })
+                        .unwrap_or(1.0);
+                    let denom = if time_per > 0.0 { time_per } else { 1.0 };
+                    let max_runs = max_enf_time / denom;
+                    if let Some(target) = line.target {
+                        line.target = Some(target.min(max_runs));
+                    }
+                } else {
+                    line.target = Some(0.0);
+                }
+            }
+        }
         self.liquidate_dead_firms(day);
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();

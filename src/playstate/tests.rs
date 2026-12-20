@@ -3562,4 +3562,57 @@ mod government_should {
         assert_eq!(m.offensive_power(), 0.0);
         assert_eq!(m.defensive_power(), 0.0);
     }
+
+    #[test]
+    fn soldier_enforcement_line_target_is_capped_by_enforcement_share() {
+        let mut state = closed_market();
+        state.factuals.goods.insert(
+            112,
+            Good {
+                id: 112,
+                name: "enforcement".into(),
+                class: None,
+                decay_rate: 1.0,
+                wear_rate: 0.0,
+                decay_result: Default::default(),
+                mass: 1.0,
+                volume: 0.0,
+                tags: Default::default(),
+                categories: vec![],
+            },
+        );
+        state.factuals.processes.insert(
+            122,
+            Process::new(122, "make enforcement", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(112, 1.0, false)),
+        );
+        state.market.set_amv(112, 2.0);
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.military.enforcement_share = 0.25;
+        nation.authority = 0.95;
+        nation.receive(112, 100.0);
+        state.actors.nations.insert(1, nation);
+
+        let soldier = state.actors.pop_mut(2);
+        soldier.role = PopRole::Soldier;
+        let budget = soldier.time_grant(&state.factuals);
+        soldier.job.lines = [
+            JobLine::new(122, Some(budget), vec![]),
+            JobLine::new(0, Some(0.0), vec![]),
+        ];
+        soldier.property.insert(TIME, PopPRow::new(budget));
+
+        let mut day = crate::game::ledger::LedgerDay::default();
+        state.planning(&mut day);
+
+        let share = state.actors.nations[&1].military.enforcement_share;
+        let soldier = state.actors.pop(2);
+        let max_runs = budget * share;
+        let target = soldier.job.lines[0].target.unwrap_or(0.0);
+        assert!(
+            target <= max_runs + 1e-6,
+            "soldier enforcement target ({target}) must not exceed budget * enforcement_share ({max_runs})"
+        );
+    }
 }

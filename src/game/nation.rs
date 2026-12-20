@@ -49,6 +49,9 @@ pub struct Military {
     pub morale: f64,
     /// True when a draft is active.
     pub drafting: bool,
+    /// Share of soldier time assigned to policing/enforcement (`0.0..=1.0`).
+    /// The remaining `1.0 - enforcement_share` is military/combat manpower.
+    pub enforcement_share: f64,
 }
 
 impl Default for Military {
@@ -65,6 +68,7 @@ impl Default for Military {
             training: 1.0,
             morale: 1.0,
             drafting: false,
+            enforcement_share: 0.50,
         }
     }
 }
@@ -88,58 +92,64 @@ pub const BLADE_MULTIPLIER: f64 = 1.0 + BLADE_FORCE;
 pub const ARMOR_MULTIPLIER: f64 = 1.0 + ARMOR_RATING;
 
 impl Military {
-    /// Offensive power: size × force-per-man × offense. Zero with no men.
+    /// Maximum daily step in [`Self::enforcement_share`] (2% per day).
+    pub const MAX_ENFORCEMENT_STEP: f64 = 0.02;
+
+    /// Share of soldier time dedicated to military/combat duty (`1.0 - enforcement_share`).
+    pub fn military_share(&self) -> f64 {
+        (1.0 - self.enforcement_share.clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    }
+
+    /// Effective combat manpower after subtracting time allocated to enforcement.
+    pub fn effective_size(&self) -> f64 {
+        (self.size * self.military_share()).max(0.0)
+    }
+
+    /// Offensive power: effective_size × force-per-man × offense. Zero with no combat men.
     pub fn offensive_power(&self) -> f64 {
-        if self.size <= 0.0 {
+        let eff = self.effective_size();
+        if eff <= 0.0 {
             return 0.0;
         }
-        let per = self.force.max(0.0) / self.size;
-        self.size * per.max(1.0) * self.offense
+        let per = self.force.max(0.0) / eff;
+        eff * per.max(1.0) * self.offense
     }
 
-    /// Defensive power: size × armor-per-man × defense. Zero with no men.
+    /// Defensive power: effective_size × armor-per-man × defense. Zero with no combat men.
     pub fn defensive_power(&self) -> f64 {
-        if self.size <= 0.0 {
+        let eff = self.effective_size();
+        if eff <= 0.0 {
             return 0.0;
         }
-        let per = self.armor.max(0.0) / self.size;
-        self.size * per.max(1.0) * self.defense
+        let per = self.armor.max(0.0) / eff;
+        eff * per.max(1.0) * self.defense
     }
 
-    /// The `(force, armor)` this army settles at with its current men and
-    /// gear.
+    /// The `(force, armor)` this army settles at with its effective combat
+    /// manpower (`size * military_share()`) and gear.
     ///
-    /// Manpower is the baseline: every man is worth 1 force and 1 armor,
-    /// armed or not. Equipment then multiplies the man who has it, and each
-    /// man can use only one arm and one armor, so
-    ///
-    /// ```text
-    /// armed   = min(blades, size)        force = (size - armed)   * 1
-    /// armored = min(armor, size)                + armed           * BLADE_MULTIPLIER
-    ///                                    armor = (size - armored) * 1
-    ///                                            + armored        * ARMOR_MULTIPLIER
-    /// ```
-    ///
-    /// Spare blades or armor beyond one per man add nothing. No men is 0.
-    /// Other boosts (supplies, training, morale) are not applied yet.
+    /// Spare blades or armor beyond one per effective man add nothing. No combat
+    /// men (`effective_size() <= 0`) is 0.
     pub fn stabilized_ratings(&self, blades: f64, armor: f64) -> (f64, f64) {
-        if self.size <= 0.0 {
+        let eff = self.effective_size();
+        if eff <= 0.0 {
             return (0.0, 0.0);
         }
-        let armed = blades.max(0.0).min(self.size);
-        let armored = armor.max(0.0).min(self.size);
-        let force = (self.size - armed) + armed * BLADE_MULTIPLIER;
-        let armor = (self.size - armored) + armored * ARMOR_MULTIPLIER;
+        let armed = blades.max(0.0).min(eff);
+        let armored = armor.max(0.0).min(eff);
+        let force = (eff - armed) + armed * BLADE_MULTIPLIER;
+        let armor = (eff - armored) + armored * ARMOR_MULTIPLIER;
         (force, armor)
     }
 
     /// Moves [`Self::force`] and [`Self::armor`] one day toward
     /// [`Self::stabilized_ratings`], up or down, as a rolling average.
     ///
-    /// With no men (`size <= 0`) both are exactly 0, so an empty army has no
-    /// force, offence, or defence and no phantom rating lingers.
+    /// With no effective combat men (`effective_size() <= 0`) both are exactly 0,
+    /// so an empty or 100%-policing army has no combat force, offence, or defence.
     pub fn roll_ratings(&mut self, blades: f64, armor: f64) {
-        if self.size <= 0.0 {
+        let eff = self.effective_size();
+        if eff <= 0.0 {
             self.force = 0.0;
             self.armor = 0.0;
             return;
@@ -185,6 +195,83 @@ impl NationDay {
             + self.debt_paid
             + self.ruler_dividend
     }
+}
+
+/// Per-module daily accounting, rolling EMAs, and priority allocation state.
+///
+/// Kept in lockstep with [`Nation::modules`] via [`Nation::ensure_module_stats`],
+/// [`Nation::push_module`], and [`Nation::remove_module`].
+#[derive(Debug, Clone)]
+pub struct ModuleStats {
+    /// Coin revenue attributed to this module today.
+    pub today_revenue: f64,
+    /// Imputed admin cost plus direct spending/loss coverage for this module today.
+    pub today_cost: f64,
+    /// Exponential moving average of daily revenue.
+    pub revenue_ema: f64,
+    /// Exponential moving average of daily cost.
+    pub cost_ema: f64,
+    /// Share of this module's bureaucracy/enforcement need funded today (`0.0..=1.0`).
+    pub effectiveness: f64,
+    /// Number of days this module has been active.
+    pub days_active: u64,
+    /// Zero-based priority rank assigned during admin allocation (`0` = highest).
+    pub priority_rank: usize,
+}
+
+impl Default for ModuleStats {
+    fn default() -> Self {
+        Self {
+            today_revenue: 0.0,
+            today_cost: 0.0,
+            revenue_ema: 0.0,
+            cost_ema: 0.0,
+            effectiveness: 1.0,
+            days_active: 0,
+            priority_rank: 0,
+        }
+    }
+}
+
+impl ModuleStats {
+    /// Rolling net daily return (`revenue_ema - cost_ema`).
+    pub fn net_ema(&self) -> f64 {
+        self.revenue_ema - self.cost_ema
+    }
+
+    /// Rolling net return per unit of administrative weight.
+    pub fn efficiency(&self, admin_weight: f64) -> f64 {
+        self.net_ema() / admin_weight.max(0.1)
+    }
+}
+
+/// Kind of legislative action recorded in [`Nation::law_history`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LawAction {
+    Implemented,
+    Modified,
+    Repealed,
+}
+
+impl LawAction {
+    /// Short display label for UI and logs.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Implemented => "Implemented",
+            Self::Modified => "Modified",
+            Self::Repealed => "Repealed",
+        }
+    }
+}
+
+/// Permanent record of a single law change on a [`Nation`].
+#[derive(Debug, Clone)]
+pub struct LawChange {
+    pub day: u64,
+    pub action: LawAction,
+    pub summary: String,
+    pub authority_cost: f64,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone)]
@@ -244,6 +331,14 @@ pub struct Nation {
     /// buyer's bid on a day the buy went unmet or was priced out, and pulled
     /// back toward the market price by `deal.quote_pull_strength`.
     pub buy_bids: BTreeMap<usize, f64>,
+    /// Per-module accounting and admin allocation state, aligned with [`Self::modules`].
+    pub module_stats: Vec<ModuleStats>,
+    /// Full unbounded history of law implementations, modifications, and repeals.
+    pub law_history: Vec<LawChange>,
+    /// Earliest turn on which [`Self::review_laws`] may act next.
+    pub next_law_review_day: u64,
+    /// Transient per-actor tax assessment breakdown by module index, cleared in [`Self::collect_taxes`].
+    pending_by_module: HashMap<Actor, Vec<(usize, f64)>>,
 }
 
 impl Nation {
@@ -276,6 +371,10 @@ impl Nation {
             military: Military::default(),
             last_day: NationDay::default(),
             buy_bids: BTreeMap::new(),
+            module_stats: Vec::new(),
+            law_history: Vec::new(),
+            next_law_review_day: 30,
+            pending_by_module: HashMap::new(),
         }
     }
 
@@ -412,7 +511,10 @@ impl Nation {
     /// True if no charter or monopoly covers the good, or if the seller
     /// holds the charter / is the monopoly holder. False otherwise.
     pub fn may_sell(&self, seller: crate::game::actor::Actor, good: usize, categories: &[String]) -> bool {
-        for module in &self.modules {
+        for (idx, module) in self.modules.iter().enumerate() {
+            if self.module_effectiveness(idx) < 0.25 {
+                continue;
+            }
             if let Some((target, holders)) = module.charter() {
                 if target.matches(good, categories) && !holders.contains(&seller) {
                     return false;
@@ -444,8 +546,9 @@ impl Nation {
     /// Whether any Ban module on this nation matches `good` with the given
     /// categories. Used to drop offers before they reach the open market.
     pub fn is_banned(&self, good: usize, categories: &[String]) -> bool {
-        self.modules.iter().any(|module| {
-            module.ban().is_some_and(|(target, _)| target.matches(good, categories))
+        self.modules.iter().enumerate().any(|(idx, module)| {
+            self.module_effectiveness(idx) >= 0.25
+                && module.ban().is_some_and(|(target, _)| target.matches(good, categories))
         })
     }
 
@@ -458,20 +561,27 @@ impl Nation {
     /// seller (pop or firm). Enforcement cost is recorded but not applied.
     /// `factuals` supplies goods so category matching can run.
     pub fn fill_tax_bags(
-        &self,
+        &mut self,
         sold: &HashMap<(Actor, usize), (f64, f64)>,
         days_needs: f64,
         actors: &mut crate::game::actors::Actors,
         factuals: &Factuals,
     ) {
-        for module in &self.modules {
-            let Some((target, rate, kind, applies_to, _cost)) = module.sales_tax() else {
+        self.ensure_module_stats();
+        let len = self.modules.len();
+        for idx in 0..len {
+            let eff = self.module_effectiveness(idx);
+            if eff <= 0.0 {
+                continue;
+            }
+            let Some((target, rate, kind, applies_to, _cost)) = self.modules[idx].sales_tax() else {
                 continue;
             };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 {
                 continue;
             }
+            let target = target.clone();
             for (&(seller, sale_good), &(units, value)) in sold {
                 let categories = factuals
                     .goods
@@ -492,7 +602,7 @@ impl Nation {
                 let owed = match kind {
                     TaxKind::Percent => value * rate_val,
                     TaxKind::Flat => units * rate_val,
-                };
+                } * eff;
                 if owed <= 0.0 {
                     continue;
                 }
@@ -500,11 +610,13 @@ impl Nation {
                     Actor::Pop(id) => {
                         if let Some(pop) = actors.pops.get_mut(&id) {
                             pop.pending_tax += owed;
+                            self.record_pending_tax(Actor::Pop(id), idx, owed);
                         }
                     }
                     Actor::Firm(id) => {
                         if let Some(firm) = actors.firms.get_mut(&id) {
                             firm.pending_tax += owed;
+                            self.record_pending_tax(Actor::Firm(id), idx, owed);
                         }
                     }
                     _ => {}
@@ -519,32 +631,41 @@ impl Nation {
     /// Value is holdings at market price. Floor keeps actors from being
     /// taxed into nothing.
     pub fn fill_wealth_tax(
-        &self,
+        &mut self,
         actors: &mut crate::game::actors::Actors,
         market: &crate::game::market::Market,
         factuals: &crate::game::factuals::Factuals,
         days_needs: f64,
     ) {
-        for module in &self.modules {
-            let Some((target, rate, floor, applies_to)) = module.wealth_tax() else { continue; };
+        self.ensure_module_stats();
+        let len = self.modules.len();
+        for idx in 0..len {
+            let eff = self.module_effectiveness(idx);
+            if eff <= 0.0 { continue; }
+            let Some((target, rate, floor, applies_to)) = self.modules[idx].wealth_tax() else { continue; };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 { continue; }
+            let target = target.clone();
             if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Pops) {
-                for pop in actors.pops.values_mut() {
-                    let value = pop_wealth(pop, market, target, factuals);
+                for (&pop_id, pop) in actors.pops.iter_mut() {
+                    let value = pop_wealth(pop, market, &target, factuals);
                     let exempt = floor * pop.demographics.household.count.max(0.0);
                     let taxable = (value - exempt).max(0.0);
-                    if taxable > 0.0 {
-                        pop.pending_tax += taxable * rate_val;
+                    let owed = taxable * rate_val * eff;
+                    if owed > 0.0 {
+                        pop.pending_tax += owed;
+                        self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
                     }
                 }
             }
             if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Firms) {
-                for firm in actors.firms.values_mut() {
-                    let value = firm_wealth(firm, market, target, factuals);
+                for (&firm_id, firm) in actors.firms.iter_mut() {
+                    let value = firm_wealth(firm, market, &target, factuals);
                     let taxable = (value - floor).max(0.0);
-                    if taxable > 0.0 {
-                        firm.pending_tax += taxable * rate_val;
+                    let owed = taxable * rate_val * eff;
+                    if owed > 0.0 {
+                        firm.pending_tax += owed;
+                        self.record_pending_tax(Actor::Firm(firm_id), idx, owed);
                     }
                 }
             }
@@ -556,18 +677,24 @@ impl Nation {
     /// Charges rate × wages received (`pop.records.owner_pay`) on each pop.
     /// Owner wage and dividend paid that day. Firms are not charged.
     pub fn fill_income_tax(
-        &self,
+        &mut self,
         actors: &mut crate::game::actors::Actors,
         days_needs: f64,
     ) {
-        for module in &self.modules {
-            let Some(rate) = module.income_tax() else { continue; };
+        self.ensure_module_stats();
+        let len = self.modules.len();
+        for idx in 0..len {
+            let eff = self.module_effectiveness(idx);
+            if eff <= 0.0 { continue; }
+            let Some(rate) = self.modules[idx].income_tax() else { continue; };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 { continue; }
-            for pop in actors.pops.values_mut() {
+            for (&pop_id, pop) in actors.pops.iter_mut() {
                 let wages = pop.records.owner_pay;
-                if wages > 0.0 {
-                    pop.pending_tax += wages * rate_val;
+                let owed = wages * rate_val * eff;
+                if owed > 0.0 {
+                    pop.pending_tax += owed;
+                    self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
                 }
             }
         }
@@ -578,18 +705,24 @@ impl Nation {
     /// Charges rate × max(0, output_value − input_cost) on each firm.
     /// Production value, already scaled by the runs done. Not sales.
     pub fn fill_vat(
-        &self,
+        &mut self,
         actors: &mut crate::game::actors::Actors,
         days_needs: f64,
     ) {
-        for module in &self.modules {
-            let Some(rate) = module.vat() else { continue; };
+        self.ensure_module_stats();
+        let len = self.modules.len();
+        for idx in 0..len {
+            let eff = self.module_effectiveness(idx);
+            if eff <= 0.0 { continue; }
+            let Some(rate) = self.modules[idx].vat() else { continue; };
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 { continue; }
-            for firm in actors.firms.values_mut() {
+            for (&firm_id, firm) in actors.firms.iter_mut() {
                 let added = (firm.budget.output_value - firm.budget.input_cost).max(0.0);
-                if added > 0.0 {
-                    firm.pending_tax += added * rate_val;
+                let owed = added * rate_val * eff;
+                if owed > 0.0 {
+                    firm.pending_tax += owed;
+                    self.record_pending_tax(Actor::Firm(firm_id), idx, owed);
                 }
             }
         }
@@ -602,17 +735,41 @@ impl Nation {
     /// Base is 1 of each per 100 households. Tax complexity multiplies
     /// bureaucracy (VAT and wealth cost more than poll or baby).
     /// Enforcement starts at the base and rises as legitimacy falls.
+    /// Administrative complexity weight of a single module.
+    ///
+    /// Single source of truth used by both [`Self::bureaucracy_needs`] and
+    /// [`Self::allocate_admin_capacity`].
+    pub fn module_admin_weight(module: &Module) -> f64 {
+        match module {
+            Module::SalesTax { .. } => 1.0,
+            Module::PollTax { .. } => 0.5,
+            Module::BabyTax { .. } => 0.5,
+            Module::WealthTax { .. } => 1.5,
+            Module::IncomeTax { .. } => 1.2,
+            Module::Vat { .. } => 2.0,
+            Module::Ban { .. } => 0.6,
+            Module::Charter { .. } | Module::MonopolyCharter { .. } => 0.4,
+            Module::PublicProvision { .. } => 0.5,
+            _ => 0.0,
+        }
+    }
+
+    /// True if `module` is a tax that collects coin revenue directly.
+    pub fn is_revenue_tax(module: &Module) -> bool {
+        matches!(
+            module,
+            Module::SalesTax { .. }
+                | Module::PollTax { .. }
+                | Module::BabyTax { .. }
+                | Module::WealthTax { .. }
+                | Module::IncomeTax { .. }
+                | Module::Vat { .. }
+        )
+    }
+
     pub fn bureaucracy_needs(&self, households: f64) -> (f64, f64) {
         let base = (households / 100.0).max(0.0);
-        let complexity: f64 = self.modules.iter().map(|m| match m {
-            crate::game::module::Module::SalesTax { .. } => 1.0,
-            crate::game::module::Module::PollTax { .. } => 0.5,
-            crate::game::module::Module::BabyTax { .. } => 0.5,
-            crate::game::module::Module::WealthTax { .. } => 1.5,
-            crate::game::module::Module::IncomeTax { .. } => 1.2,
-            crate::game::module::Module::Vat { .. } => 2.0,
-            _ => 0.0,
-        }).sum();
+        let complexity: f64 = self.modules.iter().map(Self::module_admin_weight).sum();
         let bureaucracy = base * (1.0 + complexity);
         // Enforcement rises as legitimacy falls. At 1.0 legitimacy it's
         // just the base; at 0.0 it's 3× base.
@@ -626,23 +783,34 @@ impl Nation {
     /// For each BabyTax module, charges rate × live births × household
     /// count on every pop. Live births are those that survived infant
     /// mortality this update.
-    pub fn fill_baby_tax(&self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
-        let total_rate: f64 = self
+    pub fn fill_baby_tax(&mut self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
+        self.ensure_module_stats();
+        let active: Vec<(usize, f64)> = self
             .modules
             .iter()
-            .filter_map(|m| m.baby_tax())
-            .filter_map(|rate| rate.resolve(days_needs))
-            .filter(|&r| r > 0.0)
-            .sum();
-        if total_rate <= 0.0 {
+            .enumerate()
+            .filter_map(|(idx, m)| {
+                let eff = self.module_effectiveness(idx);
+                if eff <= 0.0 { return None; }
+                let rate = m.baby_tax()?.resolve(days_needs)?;
+                (rate > 0.0).then_some((idx, rate * eff))
+            })
+            .collect();
+        if active.is_empty() {
             return;
         }
-        for pop in actors.pops.values_mut() {
+        for (&pop_id, pop) in actors.pops.iter_mut() {
             let live = pop.demographics.household.live_births;
             if live > 0.0 {
                 let births = live * pop.demographics.household.count.max(0.0);
                 if births > 0.0 {
-                    pop.pending_tax += births * total_rate;
+                    for &(idx, eff_rate) in &active {
+                        let owed = births * eff_rate;
+                        if owed > 0.0 {
+                            pop.pending_tax += owed;
+                            self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
+                        }
+                    }
                 }
                 pop.demographics.household.live_births = 0.0;
             }
@@ -654,18 +822,24 @@ impl Nation {
     /// For each PollTax module, counts matching people in each pop
     /// (household count × targeted age/sex bands) and adds rate × count
     /// to the pop's pending_tax.
-    pub fn fill_poll_tax(&self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
-        for module in &self.modules {
-            let Some((target, rate, applies_to)) = module.poll_tax() else { continue; };
+    pub fn fill_poll_tax(&mut self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
+        self.ensure_module_stats();
+        let len = self.modules.len();
+        for idx in 0..len {
+            let eff = self.module_effectiveness(idx);
+            if eff <= 0.0 { continue; }
+            let Some((target, rate, applies_to)) = self.modules[idx].poll_tax() else { continue; };
             if !matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Pops) {
                 continue;
             }
             let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
             if rate_val <= 0.0 { continue; }
-            for pop in actors.pops.values_mut() {
+            for (&pop_id, pop) in actors.pops.iter_mut() {
                 let count = targeted_people(&pop.demographics.household, target);
-                if count > 0.0 {
-                    pop.pending_tax += count * rate_val;
+                let owed = count * rate_val * eff;
+                if owed > 0.0 {
+                    pop.pending_tax += owed;
+                    self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
                 }
             }
         }
@@ -682,10 +856,12 @@ impl Nation {
     /// property. The ruler share is paid to the ruler pop when set.
     /// Returns the total coin collected.
     pub fn collect_taxes(&mut self, coin: usize, actors: &mut crate::game::actors::Actors) -> f64 {
+        self.ensure_module_stats();
         let compliance = self.legitimacy.clamp(0.2, 1.0);
         let mut collected = 0.0;
+        let pending_map = std::mem::take(&mut self.pending_by_module);
         // Collect from pops. Dodged and unpaid portions do not carry over.
-        for pop in actors.pops.values_mut() {
+        for (&pop_id, pop) in actors.pops.iter_mut() {
             if pop.pending_tax <= 0.0 {
                 continue;
             }
@@ -694,11 +870,21 @@ impl Nation {
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
+                if let Some(entries) = pending_map.get(&Actor::Pop(pop_id)) {
+                    let sum: f64 = entries.iter().map(|(_, v)| *v).sum();
+                    if sum > 0.0 {
+                        for &(idx, part) in entries {
+                            if let Some(stats) = self.module_stats.get_mut(idx) {
+                                stats.today_revenue += paid * (part / sum);
+                            }
+                        }
+                    }
+                }
             }
             pop.pending_tax = 0.0;
         }
         // Collect from firms. Dodged and unpaid portions do not carry over.
-        for firm in actors.firms.values_mut() {
+        for (&firm_id, firm) in actors.firms.iter_mut() {
             if firm.pending_tax <= 0.0 {
                 continue;
             }
@@ -707,6 +893,16 @@ impl Nation {
             if paid > 0.0 {
                 self.receive(coin, paid);
                 collected += paid;
+                if let Some(entries) = pending_map.get(&Actor::Firm(firm_id)) {
+                    let sum: f64 = entries.iter().map(|(_, v)| *v).sum();
+                    if sum > 0.0 {
+                        for &(idx, part) in entries {
+                            if let Some(stats) = self.module_stats.get_mut(idx) {
+                                stats.today_revenue += paid * (part / sum);
+                            }
+                        }
+                    }
+                }
             }
             firm.pending_tax = 0.0;
         }
@@ -803,10 +999,11 @@ impl Nation {
         coin: usize,
     ) -> f64 {
         let mut minted = 0.0;
-        let covers: Vec<(usize, bool)> = self.modules.iter().filter_map(|m| {
-            m.public_provision().and_then(|(_, _, _, allow_debt, owned)| owned.map(|id| (id, allow_debt)))
+        self.ensure_module_stats();
+        let covers: Vec<(usize, usize, bool)> = self.modules.iter().enumerate().filter_map(|(idx, m)| {
+            m.public_provision().and_then(|(_, _, _, allow_debt, owned)| owned.map(|id| (idx, id, allow_debt)))
         }).collect();
-        for (firm_id, allow_debt) in covers {
+        for (mod_idx, firm_id, allow_debt) in covers {
             let Some(firm) = firms.get_mut(&firm_id) else { continue; };
             let expenses = firm.budget.input_cost + firm.budget.wage;
             let loss = (expenses - firm.budget.sold_value).max(0.0);
@@ -819,6 +1016,9 @@ impl Nation {
             if paid > 0.0 {
                 firm.receive_good(coin, paid);
                 self.last_day.losses_covered += paid;
+                if let Some(stats) = self.module_stats.get_mut(mod_idx) {
+                    stats.today_cost += paid;
+                }
             }
         }
         minted
@@ -1632,20 +1832,27 @@ impl Nation {
         mut book: Option<&mut crate::game::pop::ShopBook>,
     ) -> f64 {
         if market.principal().is_none() { return 0.0; }
-        let provisions: Vec<(usize, f64, bool)> = self
+        self.ensure_module_stats();
+        let provisions: Vec<(usize, usize, f64, bool)> = self
             .modules
             .iter()
-            .filter_map(|m| {
+            .enumerate()
+            .filter_map(|(idx, m)| {
                 let (g, t, _, d, owned) = m.public_provision()?;
-                owned.is_none().then_some((g, t, d))
+                owned.is_none().then_some((idx, g, t, d))
             })
             .collect();
         let mut minted = 0.0;
-        for (good, target, allow_debt) in provisions {
+        for (mod_idx, good, target, allow_debt) in provisions {
             if target <= 0.0 { continue; }
             let still = (target - self.holding(good)).max(0.0);
             if still > 0.0 {
+                let before_bought = self.last_day.goods_bought;
                 let (m, _) = self.nation_buy(market, factuals, offers, good, still, allow_debt, pops, firms, sales, book.as_deref_mut());
+                let spent = (self.last_day.goods_bought - before_bought).max(0.0);
+                if let Some(stats) = self.module_stats.get_mut(mod_idx) {
+                    stats.today_cost += spent;
+                }
                 minted += m;
             }
             let held = self.holding(good);
@@ -1658,6 +1865,568 @@ impl Nation {
             }
         }
         minted
+    }
+
+    /// Authority cost to enact a brand-new law module.
+    pub const IMPLEMENT_LAW_AUTHORITY_COST: f64 = 0.12;
+    /// Authority cost to repeal an existing law module (cheaper than enacting).
+    pub const REPEAL_LAW_AUTHORITY_COST: f64 = 0.06;
+    /// Authority cost to tweak an existing law module's rate.
+    pub const MODIFY_LAW_AUTHORITY_COST: f64 = 0.02;
+
+    /// Ensures [`Self::module_stats`] has the same length as [`Self::modules`].
+    pub fn ensure_module_stats(&mut self) {
+        if self.module_stats.len() < self.modules.len() {
+            self.module_stats.resize_with(self.modules.len(), ModuleStats::default);
+        } else if self.module_stats.len() > self.modules.len() {
+            self.module_stats.truncate(self.modules.len());
+        }
+    }
+
+    /// Appends `module` and a matching default [`ModuleStats`].
+    pub fn push_module(&mut self, module: Module) {
+        self.ensure_module_stats();
+        self.modules.push(module);
+        self.module_stats.push(ModuleStats::default());
+    }
+
+    /// Removes the module and its stats at `idx`. Returns `None` if out of bounds.
+    pub fn remove_module(&mut self, idx: usize) -> Option<Module> {
+        self.ensure_module_stats();
+        if idx >= self.modules.len() {
+            return None;
+        }
+        self.module_stats.remove(idx);
+        Some(self.modules.remove(idx))
+    }
+
+    /// Current administrative effectiveness (`0.0..=1.0`) of module `idx`.
+    /// Defaults to `1.0` when stats have not yet been initialized.
+    pub fn module_effectiveness(&self, idx: usize) -> f64 {
+        self.module_stats
+            .get(idx)
+            .map(|s| s.effectiveness.clamp(0.0, 1.0))
+            .unwrap_or(1.0)
+    }
+
+    fn record_pending_tax(&mut self, actor: Actor, module_idx: usize, owed: f64) {
+        if owed > 0.0 {
+            self.pending_by_module.entry(actor).or_default().push((module_idx, owed));
+        }
+    }
+
+    /// Clears today's per-module revenue and cost accumulators at the start of a turn.
+    pub fn reset_daily_module_stats(&mut self) {
+        self.ensure_module_stats();
+        for stats in &mut self.module_stats {
+            stats.today_revenue = 0.0;
+            stats.today_cost = 0.0;
+        }
+    }
+
+    /// Credits market resale revenue from `sales` to buy-and-resell [`Module::PublicProvision`] modules.
+    pub fn record_provision_sales(&mut self, sales: &HashMap<(Actor, usize), (f64, f64)>) {
+        self.ensure_module_stats();
+        let nation_actor = Actor::Nation(self.id);
+        for (idx, module) in self.modules.iter().enumerate() {
+            if let Some((good, _, _, _, None)) = module.public_provision() {
+                if let Some(&(_, value)) = sales.get(&(nation_actor, good)) {
+                    if value > 0.0 {
+                        self.module_stats[idx].today_revenue += value;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Updates rolling revenue/cost EMAs and increments `days_active` once per day.
+    pub fn finalize_module_stats(&mut self) {
+        self.ensure_module_stats();
+        const ALPHA: f64 = 0.10;
+        for stats in &mut self.module_stats {
+            if stats.days_active == 0 {
+                stats.revenue_ema = stats.today_revenue;
+                stats.cost_ema = stats.today_cost;
+            } else {
+                stats.revenue_ema += ALPHA * (stats.today_revenue - stats.revenue_ema);
+                stats.cost_ema += ALPHA * (stats.today_cost - stats.cost_ema);
+            }
+            stats.days_active += 1;
+        }
+    }
+
+    /// Priority-based allocation of held bureaucracy (111) and enforcement (112)
+    /// across active modules.
+    ///
+    /// Established positive-return revenue taxes are funded first (sorted by
+    /// `net_ema / admin_weight` descending), so a newly enacted, bureaucracy-heavy
+    /// low-return law cannot starve an established efficient tax line.
+    pub fn allocate_admin_capacity(&mut self, households: f64, market: &Market) {
+        self.ensure_module_stats();
+        let len = self.modules.len();
+        if len == 0 {
+            return;
+        }
+        let base = (households / 100.0).max(0.0);
+        let (_, total_enf_need) = self.bureaucracy_needs(households);
+        let weights: Vec<f64> = self.modules.iter().map(Self::module_admin_weight).collect();
+        let total_weight: f64 = weights.iter().copied().sum();
+        let intv01 = (self.personality.intervention.clamp(-1.0, 1.0) + 1.0) * 0.5;
+
+        // Build deterministic priority order: (tier, score, idx).
+        // Higher tier and higher score come first; ties break by lower module index.
+        let mut order: Vec<(u8, f64, usize)> = (0..len)
+            .map(|idx| {
+                let w = weights[idx];
+                if w <= 0.0 {
+                    return (0u8, 0.0, idx);
+                }
+                let m = &self.modules[idx];
+                let st = &self.module_stats[idx];
+                if Self::is_revenue_tax(m) {
+                    if st.days_active >= 10 {
+                        if st.net_ema() >= 0.0 {
+                            (3u8, st.efficiency(w), idx)
+                        } else {
+                            (1u8, st.efficiency(w), idx)
+                        }
+                    } else {
+                        (2u8, 0.5, idx)
+                    }
+                } else {
+                    (2u8, intv01, idx)
+                }
+            })
+            .collect();
+        order.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+
+        // The ruler's informal court supplies a minimal baseline (0.25 * base)
+        // when no formal bureaucracy/enforcement is held yet, preventing Day-1
+        // bootstrap deadlock while never double-counting held admin goods.
+        let mut held_b = self.holding(111).max(0.0);
+        let mut held_e = self.holding(112).max(0.0);
+        let mut rem_b = held_b.max(base * 0.25);
+        let mut rem_e = held_e.max(base * 0.25);
+        let b_price = market.price(111).max(0.0);
+        let e_price = market.price(112).max(0.0);
+
+        for (rank, &(_, _, idx)) in order.iter().enumerate() {
+            let w = weights[idx];
+            let need_b = base * w;
+            let need_e = if total_weight > 0.0 {
+                total_enf_need * (w / total_weight)
+            } else {
+                0.0
+            };
+            let b_alloc = need_b.min(rem_b).max(0.0);
+            let e_alloc = need_e.min(rem_e).max(0.0);
+            rem_b = (rem_b - b_alloc).max(0.0);
+            rem_e = (rem_e - e_alloc).max(0.0);
+
+            let paid_b = b_alloc.min(held_b);
+            let paid_e = e_alloc.min(held_e);
+            held_b = (held_b - paid_b).max(0.0);
+            held_e = (held_e - paid_e).max(0.0);
+
+            let b_ratio = if need_b > 1e-12 { (b_alloc / need_b).clamp(0.0, 1.0) } else { 1.0 };
+            let e_ratio = if need_e > 1e-12 { (e_alloc / need_e).clamp(0.0, 1.0) } else { 1.0 };
+            let stats = &mut self.module_stats[idx];
+            stats.priority_rank = rank;
+            stats.effectiveness = b_ratio.min(e_ratio).clamp(0.0, 1.0);
+            stats.today_cost += paid_b * b_price + paid_e * e_price;
+        }
+    }
+
+    /// Smoothly dials [`Military::enforcement_share`] toward the nation's
+    /// policing need by at most `±Military::MAX_ENFORCEMENT_STEP` (2%) per day.
+    pub fn adjust_enforcement_share(&mut self, households: f64) {
+        let held = self.holding(112).max(0.0);
+        let (_, enforcement_need) = self.bureaucracy_needs(households);
+        let total_need = (enforcement_need + self.enforcement_pressure).max(0.0);
+
+        let agg01 = (self.personality.aggression.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let cen01 = (self.personality.centralization.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let floor = (0.30 - 0.15 * agg01 + 0.15 * cen01).clamp(0.15, 0.45);
+
+        let enf_shortfall = if total_need > 1e-9 {
+            ((total_need - held) / total_need).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let auth_shortfall = ((0.70 - self.authority.clamp(0.0, 1.0)) / 0.70).clamp(0.0, 1.0);
+        let pressure = enf_shortfall.max(auth_shortfall);
+        let target = if pressure > 0.0 {
+            (floor + (1.0 - floor) * pressure).clamp(floor, 1.0)
+        } else {
+            floor
+        };
+
+        let cur = self.military.enforcement_share.clamp(0.0, 1.0);
+        let delta = (target - cur).clamp(-Military::MAX_ENFORCEMENT_STEP, Military::MAX_ENFORCEMENT_STEP);
+        self.military.enforcement_share = (cur + delta).clamp(0.0, 1.0);
+    }
+
+    fn apply_law_change(
+        &mut self,
+        day: u64,
+        action: LawAction,
+        summary: String,
+        reason: String,
+        leg_delta: f64,
+        households: f64,
+    ) {
+        let (cost, pressure_scale) = match action {
+            LawAction::Implemented => (Self::IMPLEMENT_LAW_AUTHORITY_COST, 0.50),
+            LawAction::Repealed => (Self::REPEAL_LAW_AUTHORITY_COST, 0.25),
+            LawAction::Modified => (Self::MODIFY_LAW_AUTHORITY_COST, 0.10),
+        };
+        let base = (households / 100.0).max(1.0);
+        self.authority = (self.authority - cost).clamp(0.0, 1.0);
+        self.enforcement_pressure += base * pressure_scale;
+        self.legitimacy_push += leg_delta;
+        self.law_history.push(LawChange {
+            day,
+            action,
+            summary,
+            authority_cost: cost,
+            reason,
+        });
+    }
+
+    /// Periodic autocratic law review driven by personality, fiscal pressure,
+    /// per-law efficiency, and public sentiment.
+    ///
+    /// Performs at most one action per review cycle, deducts tiered authority
+    /// costs, and appends every change to [`Self::law_history`]. Returns `true`
+    /// if a law was implemented, modified, or repealed.
+    pub fn review_laws(
+        &mut self,
+        day: u64,
+        avg_mood: f64,
+        households: f64,
+        market: &Market,
+        factuals: &Factuals,
+    ) -> bool {
+        if day < self.next_law_review_day {
+            return false;
+        }
+        let nov01 = (self.personality.novelty.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let cooldown = (50.0 - 30.0 * nov01).round().max(1.0) as u64;
+        self.next_law_review_day = day + cooldown;
+
+        self.ensure_module_stats();
+        let coin = market.principal().unwrap_or(5);
+        let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(10.0);
+        let treasury = self.holding(coin);
+        let fiscal_stress = self.debt_brake < 0.90 || treasury < buffer_target * 0.5;
+        let treasury_flush = self.debt <= 1e-6 && treasury > buffer_target * 2.0;
+        let revenue_tax_count = self.modules.iter().filter(|m| Self::is_revenue_tax(m)).count();
+
+        // 1. Repeal a dud/starved established tax or relieve acute unrest.
+        if self.modules.len() > 1 && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.05 {
+            let dud_idx = self
+                .modules
+                .iter()
+                .enumerate()
+                .filter(|&(idx, m)| {
+                    if !Self::is_revenue_tax(m) || revenue_tax_count <= 1 {
+                        return false;
+                    }
+                    let st = &self.module_stats[idx];
+                    st.days_active >= 20 && (st.net_ema() < 0.0 || st.effectiveness < 0.25)
+                })
+                .min_by(|&(ia, _), &(ib, _)| {
+                    let sa = &self.module_stats[ia];
+                    let sb = &self.module_stats[ib];
+                    sa.net_ema()
+                        .partial_cmp(&sb.net_ema())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| sa.effectiveness.partial_cmp(&sb.effectiveness).unwrap_or(std::cmp::Ordering::Equal))
+                        .then_with(|| ib.cmp(&ia))
+                })
+                .map(|(idx, _)| idx);
+
+            if let Some(idx) = dud_idx {
+                let st = self.module_stats[idx].clone();
+                let removed = self.remove_module(idx).expect("checked idx");
+                let summary = describe_module(&removed, factuals);
+                let reason = if st.net_ema() < 0.0 {
+                    format!("negative net return ({:+.2}/day)", st.net_ema())
+                } else {
+                    format!("admin starved ({:.0}% effective)", st.effectiveness * 100.0)
+                };
+                self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.03, households);
+                return true;
+            }
+
+            if self.legitimacy < 0.35 || avg_mood < 0.35 {
+                let repeal_idx = self
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| !Self::is_revenue_tax(m) || revenue_tax_count > 1)
+                    .min_by(|&(ia, ma), &(ib, mb)| {
+                        let ban_a = matches!(ma, Module::Ban { .. });
+                        let ban_b = matches!(mb, Module::Ban { .. });
+                        ban_b.cmp(&ban_a).then_with(|| {
+                            self.module_stats[ia]
+                                .net_ema()
+                                .partial_cmp(&self.module_stats[ib].net_ema())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                    })
+                    .map(|(idx, _)| idx);
+                if let Some(idx) = repeal_idx {
+                    let removed = self.remove_module(idx).expect("checked idx");
+                    let summary = describe_module(&removed, factuals);
+                    let reason = format!(
+                        "low legitimacy/mood (leg {:.2}, mood {:.2})",
+                        self.legitimacy, avg_mood
+                    );
+                    self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.04, households);
+                    return true;
+                }
+            }
+        }
+
+        // 2. Modify an existing tax rate up (fiscal stress) or down (flush/unpopular).
+        if self.authority >= Self::MODIFY_LAW_AUTHORITY_COST + 0.15 {
+            if fiscal_stress && self.legitimacy >= 0.45 {
+                let best_idx = self
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| tax_rate_can_step(m, true))
+                    .max_by(|&(ia, ma), &(ib, mb)| {
+                        let ea = self.module_stats[ia].efficiency(Self::module_admin_weight(ma));
+                        let eb = self.module_stats[ib].efficiency(Self::module_admin_weight(mb));
+                        ea.partial_cmp(&eb)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| ib.cmp(&ia))
+                    })
+                    .map(|(idx, _)| idx);
+                if let Some(idx) = best_idx {
+                    if let Some(desc) = step_tax_rate(&mut self.modules[idx], true, factuals) {
+                        let reason = format!(
+                            "fiscal stress (debt brake {:.0}%, treasury {:.1})",
+                            self.debt_brake * 100.0,
+                            treasury
+                        );
+                        self.apply_law_change(day, LawAction::Modified, desc, reason, -0.02, households);
+                        return true;
+                    }
+                }
+            } else if treasury_flush || self.legitimacy < 0.45 || avg_mood < 0.45 {
+                let high_idx = self
+                    .modules
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| tax_rate_can_step(m, false))
+                    .max_by(|&(ia, ma), &(ib, mb)| {
+                        let ra = tax_static_rate(ma).unwrap_or(0.0);
+                        let rb = tax_static_rate(mb).unwrap_or(0.0);
+                        ra.partial_cmp(&rb)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| ib.cmp(&ia))
+                    })
+                    .map(|(idx, _)| idx);
+                if let Some(idx) = high_idx {
+                    if let Some(desc) = step_tax_rate(&mut self.modules[idx], false, factuals) {
+                        let reason = if treasury_flush {
+                            format!("treasury surplus ({:.1})", treasury)
+                        } else {
+                            format!("ease tax burden (leg {:.2}, mood {:.2})", self.legitimacy, avg_mood)
+                        };
+                        self.apply_law_change(day, LawAction::Modified, desc, reason, 0.02, households);
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 3. Implement a new personality-driven law if capacity and authority allow.
+        if self.modules.len() < 6
+            && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
+            && self.legitimacy >= 0.40
+        {
+            let wants_tax = fiscal_stress
+                || revenue_tax_count == 0
+                || self.personality.aggression > 0.20
+                || self.personality.centralization > 0.20;
+            if wants_tax {
+                if let Some((module, reason)) = self.pick_new_tax(fiscal_stress) {
+                    let summary = describe_module(&module, factuals);
+                    self.push_module(module);
+                    self.apply_law_change(day, LawAction::Implemented, summary, reason, -0.03, households);
+                    return true;
+                }
+            }
+            if self.personality.intervention > 0.25 && !fiscal_stress && self.debt_brake >= 0.90 {
+                if let Some((module, reason, leg_delta)) = self.pick_intervention_law(factuals) {
+                    let summary = describe_module(&module, factuals);
+                    self.push_module(module);
+                    self.apply_law_change(day, LawAction::Implemented, summary, reason, leg_delta, households);
+                    return true;
+                }
+            }
+        }
+
+        // 4. Personality drift repeal: prune laws that strongly clash with drifted personality.
+        if self.modules.len() > 1
+            && self.personality.novelty > 0.20
+            && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.15
+        {
+            let clash_idx = if self.personality.intervention < -0.35 {
+                self.modules
+                    .iter()
+                    .position(|m| matches!(m, Module::PublicProvision { .. } | Module::Ban { .. }))
+            } else if self.personality.centralization < -0.45 && revenue_tax_count > 1 {
+                self.modules
+                    .iter()
+                    .position(|m| matches!(m, Module::Vat { .. } | Module::IncomeTax { .. }))
+            } else {
+                None
+            };
+            if let Some(idx) = clash_idx {
+                let removed = self.remove_module(idx).expect("checked idx");
+                let summary = describe_module(&removed, factuals);
+                let reason = format!(
+                    "personality drift (cen {:+.2}, intv {:+.2})",
+                    self.personality.centralization, self.personality.intervention
+                );
+                self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.01, households);
+                return true;
+            }
+        }
+
+        false
+    }
+
+    fn pick_new_tax(&self, fiscal_stress: bool) -> Option<(Module, String)> {
+        let has_vat = self.modules.iter().any(|m| matches!(m, Module::Vat { .. }));
+        let has_income = self.modules.iter().any(|m| matches!(m, Module::IncomeTax { .. }));
+        let has_wealth = self.modules.iter().any(|m| matches!(m, Module::WealthTax { .. }));
+        let has_poll = self.modules.iter().any(|m| matches!(m, Module::PollTax { .. }));
+        let has_broad_sales = self.modules.iter().any(|m| {
+            matches!(m, Module::SalesTax { target, .. } if target.goods.is_empty() && target.categories.is_empty())
+        });
+
+        let why = if fiscal_stress { "fiscal need" } else { "autocratic revenue expansion" };
+        if self.personality.centralization > 0.20 {
+            if !has_vat {
+                return Some((
+                    Module::Vat { rate: Price::Static(0.06) },
+                    format!("{why} (high centralization)"),
+                ));
+            }
+            if !has_income {
+                return Some((
+                    Module::IncomeTax { rate: Price::Static(0.06) },
+                    format!("{why} (high centralization)"),
+                ));
+            }
+        }
+        if self.personality.intervention > 0.20 && !has_wealth {
+            return Some((
+                Module::WealthTax {
+                    target: crate::game::module::GoodTarget::default(),
+                    rate: Price::Static(0.01),
+                    floor: 20.0,
+                    applies_to: AppliesTo::Both,
+                },
+                format!("{why} (high intervention)"),
+            ));
+        }
+        if !has_poll {
+            return Some((
+                Module::PollTax {
+                    target: crate::game::household::HouseholdTarget::ADULT,
+                    rate: Price::Static(0.10),
+                    applies_to: AppliesTo::Pops,
+                },
+                format!("{why} (broad poll levy)"),
+            ));
+        }
+        if !has_broad_sales {
+            return Some((
+                Module::SalesTax {
+                    target: crate::game::module::GoodTarget::default(),
+                    rate: Price::Static(0.05),
+                    kind: TaxKind::Percent,
+                    applies_to: AppliesTo::Both,
+                    bureaucracy_cost: 0.0,
+                },
+                format!("{why} (general sales levy)"),
+            ));
+        }
+        if !has_income {
+            return Some((
+                Module::IncomeTax { rate: Price::Static(0.05) },
+                format!("{why} (income levy)"),
+            ));
+        }
+        None
+    }
+
+    fn pick_intervention_law(&self, factuals: &Factuals) -> Option<(Module, String, f64)> {
+        // Prefer subsidizing a basic food good (bread=3, grain=1) if not already provisioned.
+        for candidate in [3usize, 1] {
+            if !factuals.goods.contains_key(&candidate) {
+                continue;
+            }
+            let already = self.modules.iter().any(|m| {
+                m.public_provision().is_some_and(|(g, _, _, _, _)| g == candidate)
+            });
+            if !already {
+                return Some((
+                    Module::PublicProvision {
+                        good: candidate,
+                        target_units: 0.0,
+                        pricing: PublicPricing::Margin(-0.15),
+                        allow_debt: false,
+                        owned_firm: None,
+                    },
+                    format!("interventionist staple subsidy (intv {:+.2})", self.personality.intervention),
+                    0.02,
+                ));
+            }
+        }
+        // Otherwise consider banning a non-essential luxury/vice good (never survival basics).
+        const NON_ESSENTIAL: &[&str] = &["jewelry", "bronze_mirror", "beer"];
+        for &name in NON_ESSENTIAL {
+            let Some((&good_id, _)) = factuals
+                .goods
+                .iter()
+                .filter(|(_, g)| g.name == name)
+                .min_by_key(|(id, _)| **id)
+            else {
+                continue;
+            };
+            let already_banned = self.modules.iter().any(|m| {
+                m.ban().is_some_and(|(t, _)| t.goods.contains(&good_id))
+            });
+            let directly_taxed = self.modules.iter().any(|m| {
+                m.sales_tax().is_some_and(|(t, _, _, _, _)| t.goods.contains(&good_id))
+            });
+            if !already_banned && !directly_taxed {
+                return Some((
+                    Module::Ban {
+                        target: crate::game::module::GoodTarget {
+                            goods: vec![good_id],
+                            ..Default::default()
+                        },
+                        bureaucracy_cost: 0.0,
+                    },
+                    format!("interventionist moral ban (intv {:+.2})", self.personality.intervention),
+                    -0.02,
+                ));
+            }
+        }
+        None
     }
 
     pub fn late_market_day(&self, market: &Market, factuals: &Factuals, offers: &[SellOffer]) {
@@ -1756,6 +2525,120 @@ fn firm_wealth(firm: &crate::game::firm::Firm, market: &crate::game::market::Mar
         value += row.quantity * market.price(good);
     }
     value
+}
+
+fn good_label(factuals: &Factuals, good: usize) -> String {
+    factuals
+        .goods
+        .get(&good)
+        .map(|g| g.name.clone())
+        .unwrap_or_else(|| format!("good #{good}"))
+}
+
+fn describe_module(module: &Module, factuals: &Factuals) -> String {
+    match module {
+        Module::SalesTax { target, rate, kind, .. } => {
+            let scope = if !target.goods.is_empty() {
+                target.goods.iter().map(|&g| good_label(factuals, g)).collect::<Vec<_>>().join(", ")
+            } else if !target.categories.is_empty() {
+                target.categories.join(", ")
+            } else {
+                "all goods".to_string()
+            };
+            let rate_str = match (rate, kind) {
+                (Price::Static(v), TaxKind::Percent) => format!("{:.1}%", v * 100.0),
+                (Price::Static(v), TaxKind::Flat) => format!("{v:.2}/u"),
+                _ => "unit".to_string(),
+            };
+            format!("SalesTax ({scope}, {rate_str})")
+        }
+        Module::Vat { rate } => match rate {
+            Price::Static(v) => format!("VAT ({:.1}%)", v * 100.0),
+            _ => "VAT".to_string(),
+        },
+        Module::IncomeTax { rate } => match rate {
+            Price::Static(v) => format!("IncomeTax ({:.1}%)", v * 100.0),
+            _ => "IncomeTax".to_string(),
+        },
+        Module::WealthTax { rate, floor, .. } => match rate {
+            Price::Static(v) => format!("WealthTax ({:.2}%, floor {floor:.0})", v * 100.0),
+            _ => "WealthTax".to_string(),
+        },
+        Module::PollTax { rate, .. } => match rate {
+            Price::Static(v) => format!("PollTax ({v:.2}/head)"),
+            _ => "PollTax".to_string(),
+        },
+        Module::BabyTax { rate } => match rate {
+            Price::Static(v) => format!("BabyTax ({v:.2}/birth)"),
+            _ => "BabyTax".to_string(),
+        },
+        Module::PublicProvision { good, .. } => {
+            format!("PublicProvision ({})", good_label(factuals, *good))
+        }
+        Module::Ban { target, .. } => {
+            let scope = if !target.goods.is_empty() {
+                target.goods.iter().map(|&g| good_label(factuals, g)).collect::<Vec<_>>().join(", ")
+            } else if !target.categories.is_empty() {
+                target.categories.join(", ")
+            } else {
+                "all goods".to_string()
+            };
+            format!("Ban ({scope})")
+        }
+        Module::Charter { .. } => "Charter".to_string(),
+        Module::MonopolyCharter { .. } => "MonopolyCharter".to_string(),
+        _ => "Module".to_string(),
+    }
+}
+
+fn tax_static_rate(module: &Module) -> Option<f64> {
+    match module {
+        Module::SalesTax { rate: Price::Static(v), .. }
+        | Module::Vat { rate: Price::Static(v) }
+        | Module::IncomeTax { rate: Price::Static(v) }
+        | Module::WealthTax { rate: Price::Static(v), .. }
+        | Module::PollTax { rate: Price::Static(v), .. }
+        | Module::BabyTax { rate: Price::Static(v) } => Some(*v),
+        _ => None,
+    }
+}
+
+fn tax_rate_bounds(module: &Module) -> Option<(f64, f64, f64)> {
+    // Returns (min_rate, max_rate, step).
+    match module {
+        Module::SalesTax { kind: TaxKind::Percent, .. }
+        | Module::Vat { .. }
+        | Module::IncomeTax { .. } => Some((0.02, 0.25, 0.02)),
+        Module::WealthTax { .. } => Some((0.005, 0.05, 0.005)),
+        Module::PollTax { .. } | Module::BabyTax { .. } => Some((0.05, 0.50, 0.05)),
+        _ => None,
+    }
+}
+
+fn tax_rate_can_step(module: &Module, up: bool) -> bool {
+    let Some(cur) = tax_static_rate(module) else { return false; };
+    let Some((min_r, max_r, _)) = tax_rate_bounds(module) else { return false; };
+    if up { cur + 1e-9 < max_r } else { cur - 1e-9 > min_r }
+}
+
+fn step_tax_rate(module: &mut Module, up: bool, factuals: &Factuals) -> Option<String> {
+    let (min_r, max_r, step) = tax_rate_bounds(module)?;
+    let rate_slot = match module {
+        Module::SalesTax { rate: Price::Static(v), .. }
+        | Module::Vat { rate: Price::Static(v) }
+        | Module::IncomeTax { rate: Price::Static(v) }
+        | Module::WealthTax { rate: Price::Static(v), .. }
+        | Module::PollTax { rate: Price::Static(v), .. }
+        | Module::BabyTax { rate: Price::Static(v) } => v,
+        _ => return None,
+    };
+    let old = *rate_slot;
+    let next = if up { (old + step).min(max_r) } else { (old - step).max(min_r) };
+    if (next - old).abs() < 1e-9 {
+        return None;
+    }
+    *rate_slot = next;
+    Some(describe_module(module, factuals))
 }
 
 #[cfg(test)]
@@ -2480,6 +3363,7 @@ mod tests {
     fn unarmed_soldiers_stabilize_at_manpower_baseline() {
         let mut nation = Nation::new(1, "Test");
         nation.military.size = 10.0;
+        nation.military.enforcement_share = 0.0;
         // No blades, no armor held: every man still counts 1 force and 1 armor.
         assert_eq!(nation.military.stabilized_ratings(0.0, 0.0), (10.0, 10.0));
         for _ in 0..120 {
@@ -2496,6 +3380,7 @@ mod tests {
     fn equipment_multiplies_armed_men_up_to_one_arm_and_one_armor_each() {
         let mut m = Military::default();
         m.size = 10.0;
+        m.enforcement_share = 0.0;
         assert_eq!(BLADE_MULTIPLIER, 2.0);
         assert_eq!(ARMOR_MULTIPLIER, 2.0);
         // 4 armed: 6 men * 1 + 4 men * 2 = 14. 7 armored: 3 * 1 + 7 * 2 = 17.
@@ -2515,6 +3400,7 @@ mod tests {
     fn military_ratings_roll_up_and_down_toward_manpower_and_gear() {
         let mut nation = Nation::new(1, "Test");
         nation.military.size = 10.0;
+        nation.military.enforcement_share = 0.0;
         nation.receive(17, 10.0);
         nation.receive(116, 10.0);
         // Rises smoothly from 0 toward 20 (10 men, each armed and armored) without overshooting.
@@ -2530,6 +3416,7 @@ mod tests {
         // One day moves only part of the way (rolling average, not a jump).
         let mut fresh = Nation::new(1, "Test");
         fresh.military.size = 10.0;
+        fresh.military.enforcement_share = 0.0;
         fresh.receive(17, 10.0);
         fresh.update_military_ratings();
         assert!((fresh.military.force - MILITARY_RATING_RATE * 20.0).abs() < 1e-9);
@@ -2561,6 +3448,7 @@ mod tests {
         let mut nation = Nation::new(1, "Test");
         nation.receive(coin, 1000.0);
         nation.military.size = 3.0;
+        nation.military.enforcement_share = 0.0;
         let mut market = Market::new(1);
         market.currencies.push(coin);
         market.set_amv(blades, 4.0);
@@ -2588,6 +3476,7 @@ mod tests {
     fn empty_army_has_no_force_offence_or_defence() {
         let mut nation = Nation::new(1, "Test");
         nation.military.size = 5.0;
+        nation.military.enforcement_share = 0.0;
         nation.receive(17, 5.0);
         nation.receive(116, 5.0);
         for _ in 0..50 {
@@ -2732,5 +3621,178 @@ mod tests {
         assert!(paid / 3.0 > 1.0 && paid / 3.0 <= 1.2519 + tick + 1e-9, "paid between bid and ask: {}", paid / 3.0);
         let coin_after = nation.holding(0) + firms[0].holding(0);
         assert!((coin_before - coin_after).abs() < 1e-9, "coin conserved");
+    }
+
+    #[test]
+    fn enforcement_share_trades_off_combat_manpower_and_ratings() {
+        let mut m = Military::default();
+        m.size = 10.0;
+        // Default 50% enforcement share halves effective combat manpower and ratings.
+        assert!((m.enforcement_share - 0.50).abs() < 1e-9);
+        assert!((m.military_share() - 0.50).abs() < 1e-9);
+        assert!((m.effective_size() - 5.0).abs() < 1e-9);
+        assert_eq!(m.stabilized_ratings(0.0, 0.0), (5.0, 5.0));
+        assert_eq!(m.stabilized_ratings(10.0, 10.0), (10.0, 10.0));
+        for _ in 0..120 {
+            m.roll_ratings(10.0, 10.0);
+        }
+        assert!((m.force - 10.0).abs() < 0.05);
+        assert!((m.offensive_power() - 10.0).abs() < 0.05);
+
+        // 100% enforcement share zeroes effective combat manpower, force, armor, and power.
+        m.enforcement_share = 1.0;
+        assert_eq!(m.effective_size(), 0.0);
+        assert_eq!(m.stabilized_ratings(10.0, 10.0), (0.0, 0.0));
+        m.roll_ratings(10.0, 10.0);
+        assert_eq!((m.force, m.armor), (0.0, 0.0));
+        assert_eq!(m.offensive_power(), 0.0);
+        assert_eq!(m.defensive_power(), 0.0);
+    }
+
+    #[test]
+    fn adjust_enforcement_share_is_rate_limited_to_two_percent_per_day() {
+        let mut nation = Nation::new(1, "Test");
+        nation.military.enforcement_share = 0.50;
+        nation.authority = 0.30; // low authority + 0 enforcement held -> wants to dial up
+        nation.adjust_enforcement_share(200.0);
+        assert!(
+            (nation.military.enforcement_share - 0.52).abs() < 1e-9,
+            "must rise by at most 0.02/day, got {}",
+            nation.military.enforcement_share
+        );
+
+        // High authority + ample enforcement + aggressive personality -> eases down at most 0.02/day.
+        nation.authority = 0.95;
+        nation.personality.aggression = 1.0;
+        nation.personality.centralization = -1.0;
+        nation.receive(112, 100.0);
+        let before = nation.military.enforcement_share;
+        nation.adjust_enforcement_share(200.0);
+        assert!(
+            (before - nation.military.enforcement_share - Military::MAX_ENFORCEMENT_STEP).abs() < 1e-9,
+            "must ease down by at most 0.02/day"
+        );
+        // Many days settle at the personality floor (0.15 for max aggression, min centralization).
+        for _ in 0..40 {
+            nation.adjust_enforcement_share(200.0);
+        }
+        assert!(
+            (nation.military.enforcement_share - 0.15).abs() < 1e-6,
+            "settled at {}",
+            nation.military.enforcement_share
+        );
+    }
+
+    #[test]
+    fn priority_allocation_protects_established_efficient_tax_from_new_heavy_law() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(111, 1.0);
+        market.set_amv(112, 1.0);
+
+        let mut nation = Nation::new(1, "Test");
+        nation.legitimacy = 1.0;
+        // Established SalesTax (weight 1.0) with positive net EMA.
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.module_stats[0].days_active = 25;
+        nation.module_stats[0].revenue_ema = 20.0;
+        nation.module_stats[0].cost_ema = 2.0;
+
+        // Newly added bureaucracy-heavy VAT (weight 2.0, days_active = 0).
+        nation.push_module(Module::Vat {
+            rate: Price::Static(0.06),
+        });
+
+        // 100 households => base = 1.0. SalesTax needs 1.0 bur; VAT needs 2.0 bur.
+        // Nation only holds 1.0 bureaucracy and ample enforcement.
+        nation.receive(111, 1.0);
+        nation.receive(112, 10.0);
+        nation.allocate_admin_capacity(100.0, &market);
+
+        assert_eq!(nation.module_stats[0].priority_rank, 0, "established efficient tax ranks first");
+        assert_eq!(nation.module_stats[1].priority_rank, 1, "brand-new VAT ranks second");
+        assert!(
+            (nation.module_stats[0].effectiveness - 1.0).abs() < 1e-9,
+            "established tax stays 100% funded, got {}",
+            nation.module_stats[0].effectiveness
+        );
+        assert!(
+            nation.module_stats[1].effectiveness < 1e-9,
+            "new heavy VAT is starved when bureaucracy is scarce, got {}",
+            nation.module_stats[1].effectiveness
+        );
+        assert!(nation.module_stats[0].today_cost > 0.0, "allocated admin cost recorded on module 0");
+    }
+
+    #[test]
+    fn review_laws_implements_modifies_and_repeals_with_tiered_authority_costs_and_full_history() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+
+        // 1. Implement a new law under high centralization + sufficient authority.
+        let mut nation = Nation::new(1, "Autocracy");
+        nation.authority = 0.80;
+        nation.legitimacy = 0.75;
+        nation.personality.centralization = 0.80;
+        nation.personality.novelty = 0.50;
+        nation.next_law_review_day = 30;
+        assert!(nation.review_laws(30, 0.75, 200.0, &market, &factuals));
+        assert_eq!(nation.modules.len(), 1);
+        assert!(matches!(nation.modules[0], Module::Vat { .. }));
+        assert_eq!(nation.law_history.len(), 1);
+        assert_eq!(nation.law_history[0].action, LawAction::Implemented);
+        assert!((nation.law_history[0].authority_cost - Nation::IMPLEMENT_LAW_AUTHORITY_COST).abs() < 1e-9);
+        assert!((nation.authority - (0.80 - Nation::IMPLEMENT_LAW_AUTHORITY_COST)).abs() < 1e-9);
+
+        // 2. Modify an existing tax rate under fiscal stress (smaller authority cost).
+        let auth_before_mod = nation.authority;
+        nation.debt_brake = 0.50;
+        nation.next_law_review_day = 60;
+        assert!(nation.review_laws(60, 0.75, 200.0, &market, &factuals));
+        assert_eq!(nation.law_history.len(), 2);
+        assert_eq!(nation.law_history[1].action, LawAction::Modified);
+        assert!((nation.law_history[1].authority_cost - Nation::MODIFY_LAW_AUTHORITY_COST).abs() < 1e-9);
+        assert!((nation.authority - (auth_before_mod - Nation::MODIFY_LAW_AUTHORITY_COST)).abs() < 1e-9);
+
+        // 3. Repeal a dud established tax (cheaper than implementing, costlier than modifying).
+        nation.push_module(Module::PollTax {
+            target: crate::game::household::HouseholdTarget::ADULT,
+            rate: Price::Static(0.10),
+            applies_to: AppliesTo::Pops,
+        });
+        nation.module_stats[0].days_active = 30;
+        nation.module_stats[0].revenue_ema = 50.0;
+        nation.module_stats[0].cost_ema = 2.0;
+        nation.module_stats[1].days_active = 30;
+        nation.module_stats[1].revenue_ema = 0.5;
+        nation.module_stats[1].cost_ema = 5.0; // negative net_ema -> dud
+        let auth_before_rep = nation.authority;
+        nation.next_law_review_day = 90;
+        assert!(nation.review_laws(90, 0.75, 200.0, &market, &factuals));
+        assert_eq!(nation.modules.len(), 1, "dud tax repealed");
+        assert_eq!(nation.law_history.len(), 3, "full history retained without truncation");
+        assert_eq!(nation.law_history[2].action, LawAction::Repealed);
+        assert!((nation.law_history[2].authority_cost - Nation::REPEAL_LAW_AUTHORITY_COST).abs() < 1e-9);
+        assert!((nation.authority - (auth_before_rep - Nation::REPEAL_LAW_AUTHORITY_COST)).abs() < 1e-9);
+        assert!(
+            Nation::MODIFY_LAW_AUTHORITY_COST < Nation::REPEAL_LAW_AUTHORITY_COST
+                && Nation::REPEAL_LAW_AUTHORITY_COST < Nation::IMPLEMENT_LAW_AUTHORITY_COST
+        );
+
+        // 4. Low authority blocks enacting a new law.
+        nation.authority = 0.15; // below IMPLEMENT_LAW_AUTHORITY_COST + 0.15
+        nation.debt_brake = 1.0;
+        nation.next_law_review_day = 120;
+        assert!(!nation.review_laws(120, 0.75, 200.0, &market, &factuals));
+        assert_eq!(nation.law_history.len(), 3);
     }
 }

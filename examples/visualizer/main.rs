@@ -2176,8 +2176,10 @@ impl Visualizer {
                     let m = &nation.military;
                     let draft_label = if m.drafting { "active" } else { "off" };
                     ui.label(format!(
-                        "size {:.0} / target {:.0} (hired {:.0}, drafted {:.0}) | force {:.1}, armor {:.1} | off {:.0}, def {:.0} | draft: {}, training {:.2}, morale {:.2}",
-                        m.size, m.target_size, m.hired, m.drafted, m.force, m.armor,
+                        "size {:.0} (eff {:.1}) / target {:.0} (hired {:.0}, drafted {:.0}) | enf {:.0}% / mil {:.0}% | force {:.1}, armor {:.1} | off {:.0}, def {:.0} | draft: {}, training {:.2}, morale {:.2}",
+                        m.size, m.effective_size(), m.target_size, m.hired, m.drafted,
+                        m.enforcement_share * 100.0, m.military_share() * 100.0,
+                        m.force, m.armor,
                         m.offensive_power(), m.defensive_power(),
                         draft_label, m.training, m.morale
                     ));
@@ -2216,9 +2218,66 @@ impl Visualizer {
             if nation.modules.is_empty() {
                 ui.label("(none)");
             } else {
-                for module in &nation.modules {
-                    ui.add(egui::Label::new(format!("• {}", module_summary(&self.state, module))).wrap());
-                }
+                egui::Grid::new(("gov_modules", nid))
+                    .striped(true)
+                    .num_columns(6)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("#").strong());
+                        ui.label(egui::RichText::new("Law / Module").strong());
+                        ui.label(egui::RichText::new("Eff").strong());
+                        ui.label(egui::RichText::new("Rev EMA").strong());
+                        ui.label(egui::RichText::new("Cost EMA").strong());
+                        ui.label(egui::RichText::new("Net EMA").strong());
+                        ui.end_row();
+                        for (idx, module) in nation.modules.iter().enumerate() {
+                            let st = nation.module_stats.get(idx);
+                            let rank = st.map(|s| s.priority_rank + 1).unwrap_or(idx + 1);
+                            let eff = st.map(|s| s.effectiveness * 100.0).unwrap_or(100.0);
+                            let rev = st.map(|s| s.revenue_ema).unwrap_or(0.0);
+                            let cost = st.map(|s| s.cost_ema).unwrap_or(0.0);
+                            let net = st.map(|s| s.net_ema()).unwrap_or(0.0);
+                            ui.label(format!("{rank}"));
+                            ui.add(egui::Label::new(module_summary(&self.state, module)).wrap());
+                            ui.label(format!("{eff:.0}%"));
+                            ui.label(format!("{rev:.2}"));
+                            ui.label(format!("{cost:.2}"));
+                            ui.label(format!("{net:+.2}"));
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(format!("Law history ({})", nation.law_history.len())).strong());
+            if nation.law_history.is_empty() {
+                ui.label("(no law changes yet)");
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt(("gov_law_history", nid))
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new(("gov_law_history_grid", nid))
+                            .striped(true)
+                            .num_columns(5)
+                            .spacing([10.0, 3.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Day").strong());
+                                ui.label(egui::RichText::new("Action").strong());
+                                ui.label(egui::RichText::new("Law").strong());
+                                ui.label(egui::RichText::new("Auth cost").strong());
+                                ui.label(egui::RichText::new("Reason").strong());
+                                ui.end_row();
+                                for entry in nation.law_history.iter().rev() {
+                                    ui.label(format!("{}", entry.day));
+                                    ui.label(entry.action.label());
+                                    ui.add(egui::Label::new(&entry.summary).wrap());
+                                    ui.label(format!("-{:.2}", entry.authority_cost));
+                                    ui.add(egui::Label::new(&entry.reason).wrap());
+                                    ui.end_row();
+                                }
+                            });
+                    });
             }
 
             ui.add_space(4.0);
