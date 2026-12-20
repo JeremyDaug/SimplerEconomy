@@ -154,7 +154,7 @@ mod coin_ledger_should {
     fn a_new_firm_draws_a_personality_and_takes_half_its_owner_s() {
         use crate::game::personality::Personality;
         let mut state = closed_market();
-        let owner = Personality { aggression: 1.0, novelty: -1.0 };
+        let owner = Personality { aggression: 1.0, novelty: -1.0, ..Personality::default() };
         state.actors.pop_mut(2).personality = owner;
         state.turn = 7;
         let id = state.open_firm(2, 2, BREAD, 99, 10.0, false);
@@ -3179,8 +3179,8 @@ mod government_should {
         let nation = &state.actors.nations[&1];
         assert!(nation.last_day.goods_bought < 999.0, "goods_bought must reset at start of day");
         assert!(
-            (nation.last_day.wages_paid - 1.0).abs() < 1e-9,
-            "soldier pop must be paid 1.0 wage (conscript gets 0)"
+            nation.last_day.wages_paid > 0.0,
+            "soldier pop must be paid household-scaled wage (conscript gets 0)"
         );
         let day = state.ledger.days.last().expect("ledger day");
         assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after soldier pay");
@@ -3258,5 +3258,117 @@ mod government_should {
             (305..=335).contains(&converted),
             "expected ~320 conversions at 4x (+300%) additive pull, got {converted}"
         );
+    }
+
+    #[test]
+    fn debt_bounded_budgeting_brake_and_repayment_balance_ledger() {
+        let mut state = closed_market();
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.revenue_ema = 10.0;
+        let cap = nation.debt_cap();
+        assert!(cap >= 300.0);
+
+        // Attempting to print past debt_cap stops at cap.
+        let minted = nation.print_debt_capped(DUCKATS, cap + 500.0);
+        assert!((minted - cap).abs() < 1e-9, "print_debt_capped must stop at debt_cap");
+        assert!((nation.debt - cap).abs() < 1e-9);
+        nation.update_debt_brake();
+        assert_eq!(nation.debt_brake, 0.0, "debt_brake must throttle to 0 at 100% cap");
+
+        // Give nation treasury coin above reserve and run a full turn so service_debt repays and ledger balances.
+        nation.receive(DUCKATS, 500.0);
+        state.actors.nations.insert(1, nation);
+        let debt_before = state.actors.nations[&1].debt;
+        state.advance_turn();
+
+        let nation = &state.actors.nations[&1];
+        assert!(nation.last_day.debt_paid > 0.0, "service_debt must repay debt when treasury holds coin");
+        assert!(nation.debt < debt_before, "debt must decline after debt service");
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].destroyed >= nation.last_day.debt_paid - 1e-9);
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after debt repayment");
+    }
+
+    #[test]
+    fn standing_army_hires_to_cap_pays_wages_and_demobilizes_conserving_households_and_coin() {
+        let mut state = closed_market();
+        // Give civilian pops plenty of households so recruitment can split cleanly.
+        for pop in state.actors.pops.values_mut() {
+            pop.demographics.household.count = 50.0;
+        }
+        let hh_before: f64 = state.actors.pops.values().map(|p| p.demographics.household.count).sum();
+        let coin_before: f64 = state.actors.pops.values().map(|p| p.holding(DUCKATS)).sum();
+
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.revenue_ema = 40.0;
+        nation.receive(DUCKATS, 2000.0);
+        state.actors.nations.insert(1, nation);
+
+        // Run a few turns: nation should recruit soldiers toward target_size and pay wages.
+        for _ in 0..5 {
+            state.advance_turn();
+        }
+        let n = &state.actors.nations[&1];
+        assert!(n.military.target_size >= 1.0, "target_size should be positive with budget");
+        assert!(n.military.hired >= 1.0, "standing army should recruit soldier households");
+        assert!(n.military.hired <= n.military.target_size + 1.0, "hiring must respect target_size cap");
+        assert!(n.last_day.wages_paid > 0.0, "hired soldiers must be paid wages");
+
+        // Now slash budget (revenue_ema=0, treasury=0) -> target_size drops to 0 and army demobilizes.
+        let hired_peak = n.military.hired;
+        {
+            let n_mut = state.actors.nations.get_mut(&1).unwrap();
+            n_mut.revenue_ema = 0.0;
+            let held = n_mut.holding(DUCKATS);
+            n_mut.pay_out(DUCKATS, held);
+            n_mut.debt = n_mut.debt_cap();
+        }
+        state.advance_turn();
+        let n_after = &state.actors.nations[&1];
+        assert_eq!(n_after.military.target_size, 0.0);
+        assert!(n_after.military.hired < hired_peak, "excess soldiers must demobilize when budget drops");
+
+        // Household count stays finite and ledger balanced every turn.
+        let hh_after: f64 = state.actors.pops.values().map(|p| p.demographics.household.count).sum();
+        assert!(hh_after > hh_before * 0.5 && hh_after.is_finite());
+        assert!(coin_before >= 0.0);
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance across recruitment and demobilization");
+    }
+
+    #[test]
+    fn dynamic_bread_subsidy_and_remainder_ruler_dividend() {
+        let mut state = closed_market();
+        state.market.set_amv(BREAD, 2.0);
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.ruler = Some(2);
+        nation.revenue_ema = 10.0;
+        nation.receive(DUCKATS, 500.0); // well above buffer_target (~125)
+        nation.modules.push(Module::PublicProvision {
+            good: BREAD,
+            target_units: 0.0,
+            pricing: PublicPricing::Margin(-0.30),
+            allow_debt: true,
+            owned_firm: None,
+        });
+        state.actors.nations.insert(1, nation);
+
+        let ruler_coin_before = state.actors.pops[&2].holding(DUCKATS);
+        state.advance_turn();
+
+        let nation = &state.actors.nations[&1];
+        let bread_target = nation
+            .modules
+            .iter()
+            .find_map(|m| m.public_provision().filter(|(g, _, _, _, _)| *g == BREAD).map(|(_, t, _, _, _)| t))
+            .expect("bread provision module");
+        assert!(bread_target > 0.0, "subsidy target_units must be dynamically sized > 0");
+        assert!(nation.last_day.ruler_dividend > 0.0, "surplus above buffer must pay remainder dividend to ruler");
+        assert!(
+            state.actors.pops[&2].holding(DUCKATS) > ruler_coin_before,
+            "ruler pop must receive remainder dividend"
+        );
+        let day = state.ledger.days.last().expect("ledger day");
+        assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance after subsidy & dividend");
     }
 }

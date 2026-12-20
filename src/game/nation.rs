@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
-use crate::game::module::{AppliesTo, Module, Price, TaxKind};
+use crate::game::module::{AppliesTo, Module, Price, PublicPricing, TaxKind};
+use crate::game::personality::Personality;
 use crate::game::pop::SellOffer;
 
 /// # Nation
@@ -27,6 +28,8 @@ use crate::game::pop::SellOffer;
 pub struct Military {
     /// Standing size (hired + drafted). Absolute count.
     pub size: f64,
+    /// Target standing army size in households set by the government's budget.
+    pub target_size: f64,
     /// Hired soldiers (paid).
     pub hired: f64,
     /// Drafted soldiers (no pay, basics covered).
@@ -51,6 +54,7 @@ impl Default for Military {
     fn default() -> Self {
         Self {
             size: 0.0,
+            target_size: 0.0,
             hired: 0.0,
             drafted: 0.0,
             force: 0.0,
@@ -91,12 +95,21 @@ pub struct NationDay {
     pub losses_covered: f64,
     /// Coin spent buying admin and military goods.
     pub goods_bought: f64,
+    /// Coin removed from treasury to repay debt principal and interest.
+    pub debt_paid: f64,
+    /// Remainder surplus dividend paid to the ruler pop.
+    pub ruler_dividend: f64,
 }
 
 impl NationDay {
     pub fn income(&self) -> f64 { self.tax_collected }
     pub fn expenses(&self) -> f64 {
-        self.interest_paid + self.wages_paid + self.losses_covered + self.goods_bought
+        self.interest_paid
+            + self.wages_paid
+            + self.losses_covered
+            + self.goods_bought
+            + self.debt_paid
+            + self.ruler_dividend
     }
 }
 
@@ -140,6 +153,12 @@ pub struct Nation {
     pub black_market: f64,
     /// Institutions joined to this nation.
     pub institutions: Vec<usize>,
+    /// Government personality (aggression, novelty, centralization, intervention).
+    pub personality: Personality,
+    /// Rolling 20-day exponential moving average of daily tax revenue.
+    pub revenue_ema: f64,
+    /// Spending throttle in `0.0..=1.0` (`1.0` = full spending, `0.0` = debt cap reached).
+    pub debt_brake: f64,
     /// Military meter, manpower, and equipment.
     pub military: Military,
     /// Last day's budget.
@@ -170,6 +189,9 @@ impl Nation {
             authority_push: 0.0,
             black_market: 0.0,
             institutions: Vec::new(),
+            personality: Personality::default(),
+            revenue_ema: 0.0,
+            debt_brake: 1.0,
             military: Military::default(),
             last_day: NationDay::default(),
         }
@@ -606,17 +628,6 @@ impl Nation {
             }
             firm.pending_tax = 0.0;
         }
-        if let Some(ruler_id) = self.ruler {
-            let cut = collected * self.ruler_share.clamp(0.0, 1.0);
-            if cut > 0.0 {
-                if let Some(pop) = actors.pops.get_mut(&ruler_id) {
-                    let paid = self.pay_out(coin, cut);
-                    if paid > 0.0 {
-                        pop.receive_payment(coin, paid);
-                    }
-                }
-            }
-        }
         collected
     }
 
@@ -720,7 +731,7 @@ impl Nation {
             if loss <= 0.0 { continue; }
             let have = self.holding(coin);
             if loss > have && allow_debt {
-                minted += self.print_debt(coin, loss - have);
+                minted += self.print_debt_capped(coin, loss - have);
             }
             let paid = self.pay_out(coin, loss);
             if paid > 0.0 {
@@ -744,6 +755,191 @@ impl Nation {
         } else {
             0.0
         }
+    }
+
+    /// # Drift Personality
+    ///
+    /// Moves this nation's personality toward the weighted average of its
+    /// leaders (ruler, senators, ministers) at `self.personality.gov_drift_rate()`.
+    pub fn drift_personality(&mut self, leaders: &[(Personality, f64)]) {
+        let total: f64 = leaders
+            .iter()
+            .filter(|(_, w)| w.is_finite() && *w > 0.0)
+            .map(|(_, w)| *w)
+            .sum();
+        if total <= 0.0 {
+            return;
+        }
+        let mut avg = Personality::default();
+        for (p, w) in leaders {
+            if !w.is_finite() || *w <= 0.0 {
+                continue;
+            }
+            let frac = *w / total;
+            avg.aggression += p.aggression * frac;
+            avg.novelty += p.novelty * frac;
+            avg.centralization += p.centralization * frac;
+            avg.intervention += p.intervention * frac;
+        }
+        let rate = self.personality.gov_drift_rate();
+        self.personality = self.personality.inherit(&avg, rate);
+    }
+
+    /// Updates the 20-day rolling revenue EMA from today's collected tax.
+    pub fn update_revenue_ema(&mut self, collected: f64) {
+        let c = collected.max(0.0);
+        if c > 0.0 {
+            if self.revenue_ema <= 0.0 {
+                self.revenue_ema = c;
+            } else {
+                self.revenue_ema += (c - self.revenue_ema) / 20.0;
+            }
+        } else if self.revenue_ema > 0.0 {
+            self.revenue_ema *= 0.95;
+        }
+    }
+
+    /// Maximum sustainable debt from rolling revenue and personality.
+    pub fn debt_cap(&self) -> f64 {
+        self.revenue_ema.max(1.0) * self.personality.gov_debt_cap_days()
+    }
+
+    /// Recomputes `debt_brake` in `0.0..=1.0` from `debt / debt_cap`.
+    /// Full spending (`1.0`) up to 50% of cap, smoothly throttling to `0.0` at 100%.
+    pub fn update_debt_brake(&mut self) {
+        let cap = self.debt_cap();
+        let ratio = if cap > 0.0 { (self.debt / cap).max(0.0) } else { 0.0 };
+        self.debt_brake = if ratio <= 0.5 {
+            1.0
+        } else {
+            (1.0 - (ratio - 0.5) * 2.0).clamp(0.0, 1.0)
+        };
+    }
+
+    /// Prints debt up to `amount`, strictly bounded so `self.debt <= self.debt_cap()`.
+    pub fn print_debt_capped(&mut self, coin: usize, amount: f64) -> f64 {
+        if amount <= 0.0 || !amount.is_finite() {
+            return 0.0;
+        }
+        let room = (self.debt_cap() - self.debt).max(0.0);
+        let take = amount.min(room);
+        if take > 0.0 {
+            self.print_debt(coin, take)
+        } else {
+            0.0
+        }
+    }
+
+    /// Pays down outstanding debt using treasury coin above `reserve_floor`.
+    ///
+    /// Returns the coin removed from circulation (caller must book it as a
+    /// ledger sink on `day.coins[coin].destroyed`).
+    pub fn service_debt(&mut self, coin: usize, reserve_floor: f64) -> f64 {
+        if self.debt <= 0.0 {
+            return 0.0;
+        }
+        let have = self.holding(coin);
+        let avail = (have - reserve_floor.max(0.0)).max(0.0);
+        let repay = self.debt.min(avail);
+        if repay <= 0.0 {
+            return 0.0;
+        }
+        let paid = self.pay_out(coin, repay);
+        if paid > 0.0 {
+            self.debt = (self.debt - paid).max(0.0);
+            self.last_day.debt_paid += paid;
+        }
+        paid
+    }
+
+    /// Daily spending envelope `(total_budget, military_budget, subsidy_budget)`
+    /// derived from rolling revenue, excess treasury above the target cash
+    /// buffer, personality shares, and `debt_brake`.
+    pub fn budget_envelope(&self, coin: usize) -> (f64, f64, f64) {
+        let buffer_target = self.revenue_ema * self.personality.gov_buffer_days();
+        let excess = (self.holding(coin) - buffer_target).max(0.0);
+        let base = self.revenue_ema + excess * 0.25;
+        let total = (base * self.debt_brake).max(0.0);
+        let military = total * self.personality.gov_military_share();
+        let subsidy = total * self.personality.gov_subsidy_share();
+        (total, military, subsidy)
+    }
+
+    /// Estimated daily upkeep per soldier household: wage plus daily
+    /// replenishment cost for blades (17), armor (116), and supplies (117).
+    pub fn soldier_upkeep(&self, market: &Market, factuals: &Factuals, days_needs: f64) -> f64 {
+        let wage = days_needs.max(0.5);
+        let mut gear = 0.0;
+        for good in [17usize, 116, 117] {
+            let decay = factuals.goods.get(&good).map(|g| g.decay_rate).unwrap_or(0.05);
+            let price = market.price(good).max(0.01);
+            gear += decay * price;
+        }
+        (wage + gear).max(0.5)
+    }
+
+    /// Dynamically sizes `target_units` on buy-and-resell `PublicProvision`
+    /// modules (`owned_firm: None`) from `subsidy_budget`.
+    pub fn size_subsidies(&mut self, market: &Market, subsidy_budget: f64) {
+        let count = self
+            .modules
+            .iter()
+            .filter(|m| matches!(m, Module::PublicProvision { owned_firm: None, .. }))
+            .count();
+        if count == 0 {
+            return;
+        }
+        let per_mod = (subsidy_budget / count as f64).max(0.0);
+        for m in &mut self.modules {
+            if let Module::PublicProvision {
+                good,
+                target_units,
+                pricing,
+                owned_firm: None,
+                ..
+            } = m
+            {
+                let mp = market.price(*good).max(0.01);
+                let resale = match pricing {
+                    PublicPricing::Competitive => mp,
+                    PublicPricing::Margin(margin) => (mp * (1.0 + *margin)).max(0.01),
+                    PublicPricing::Fixed(price) => match price {
+                        Price::Static(v) => (*v).max(0.01),
+                        _ => mp * 0.7,
+                    },
+                    PublicPricing::Free => 0.0,
+                };
+                let net_cost = (mp - resale).max(mp * 0.1).max(0.01);
+                *target_units = (per_mod / net_cost).clamp(0.0, 5000.0);
+            }
+        }
+    }
+
+    /// Pays a remainder dividend to the ruler pop out of treasury surplus
+    /// above the target cash buffer once debt is cleared.
+    pub fn pay_ruler_dividend(
+        &mut self,
+        coin: usize,
+        pops: &mut HashMap<usize, crate::game::pop::Pop>,
+    ) -> f64 {
+        if self.debt > 1e-6 {
+            return 0.0;
+        }
+        let Some(ruler_id) = self.ruler else { return 0.0; };
+        let Some(pop) = pops.get_mut(&ruler_id) else { return 0.0; };
+        let buffer_target = self.revenue_ema * self.personality.gov_buffer_days();
+        let surplus = (self.holding(coin) - buffer_target).max(0.0);
+        if surplus <= 1e-6 {
+            return 0.0;
+        }
+        let decen = (1.0 - self.personality.centralization.clamp(-1.0, 1.0)) * 0.5;
+        let share = (self.ruler_share.clamp(0.0, 1.0) + 0.5 * decen).clamp(0.1, 0.75);
+        let paid = self.pay_out(coin, surplus * share);
+        if paid > 0.0 {
+            pop.receive_payment(coin, paid);
+            self.last_day.ruler_dividend += paid;
+        }
+        paid
     }
 
     /// # Accrue Interest
@@ -836,7 +1032,18 @@ impl Nation {
         let mut minted = 0.0;
         if cost > have {
             if allow_debt {
-                minted = self.print_debt(coin, cost - have);
+                minted = self.print_debt_capped(coin, cost - have);
+                let avail = have + minted;
+                if avail <= 0.0 {
+                    return (0.0, minted);
+                }
+                if cost > avail {
+                    take = take.min(avail / price);
+                    if take <= 0.0 {
+                        return (0.0, minted);
+                    }
+                    cost = take * price;
+                }
             } else {
                 if have <= 0.0 {
                     return (0.0, 0.0);
@@ -994,17 +1201,36 @@ impl Nation {
         coin: usize,
         wage: f64,
     ) -> f64 {
-        if wage <= 0.0 {
-            return 0.0;
+        self.pay_soldiers_bounded(pops, coin, wage, false).0
+    }
+
+    /// Pays hired `PopRole::Soldier` pops `households * wage_per_household` in
+    /// ascending pop id order, optionally printing debt up to `debt_cap()`.
+    /// Returns `(total_paid, coin_minted)`.
+    pub fn pay_soldiers_bounded(
+        &mut self,
+        pops: &mut HashMap<usize, crate::game::pop::Pop>,
+        coin: usize,
+        wage_per_household: f64,
+        allow_debt: bool,
+    ) -> (f64, f64) {
+        if wage_per_household <= 0.0 {
+            return (0.0, 0.0);
         }
         let mut ids: Vec<usize> = pops.keys().copied().collect();
         ids.sort_unstable();
         let mut total_paid = 0.0;
+        let mut minted = 0.0;
         for id in ids {
             let Some(pop) = pops.get_mut(&id) else { continue; };
             match pop.role {
                 crate::game::pop::PopRole::Soldier => {
-                    let paid = self.pay_out(coin, wage);
+                    let due = pop.demographics.household.count.max(1.0) * wage_per_household;
+                    let have = self.holding(coin);
+                    if due > have && allow_debt {
+                        minted += self.print_debt_capped(coin, due - have);
+                    }
+                    let paid = self.pay_out(coin, due);
                     if paid > 0.0 {
                         pop.receive_payment(coin, paid);
                         self.last_day.wages_paid += paid;
@@ -1017,7 +1243,7 @@ impl Nation {
                 _ => {}
             }
         }
-        total_paid
+        (total_paid, minted)
     }
 
     /// # Buy Military Goods
@@ -1800,5 +2026,29 @@ mod tests {
         nation.early_market_day(&market, &Factuals::new(), &mut offers2, &mut pops, &mut [], &mut sales);
         assert!((nation.holding(grain) - 6.0).abs() < 1e-9);
         assert!((nation.holding(coin) - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nation_personality_drifts_toward_weighted_leaders() {
+        let mut nation = Nation::new(1, "Republic");
+        let king = Personality {
+            aggression: 1.0,
+            novelty: 0.5,
+            centralization: 1.0,
+            intervention: 0.8,
+        };
+        let senate = Personality {
+            aggression: -1.0,
+            novelty: 0.5,
+            centralization: -0.5,
+            intervention: -0.4,
+        };
+        nation.drift_personality(&[(king, 3.0), (senate, 1.0)]);
+        // Weighted target: aggression=0.5, centralization=0.625, intervention=0.5
+        assert!(nation.personality.aggression > 0.0);
+        assert!(nation.personality.centralization > 0.0);
+        assert!(nation.personality.intervention > 0.0);
+        // Momentum keeps it strictly between 0 and target after one step.
+        assert!(nation.personality.aggression < 0.5);
     }
 }

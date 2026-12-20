@@ -972,7 +972,7 @@ mod plan_should {
             }
             (research, budget)
         };
-        let keen = Personality { aggression: 1.0, novelty: 1.0 };
+        let keen = Personality { aggression: 1.0, novelty: 1.0, ..Personality::default() };
         let (count, budget) = draws(keen, false, true);
         assert!(count > 0, "a keen firm draws research now and then");
         assert!(count < 150, "research stays rare beside the floored goals: {count}");
@@ -980,7 +980,7 @@ mod plan_should {
         // Never while settling, with nothing to research, or with no lean.
         assert_eq!(draws(keen, true, true).0, 0);
         assert_eq!(draws(keen, false, false).0, 0);
-        assert_eq!(draws(Personality { aggression: -1.0, novelty: -1.0 }, false, true).0, 0);
+        assert_eq!(draws(Personality { aggression: -1.0, novelty: -1.0, ..Personality::default() }, false, true).0, 0);
     }
 
     #[test]

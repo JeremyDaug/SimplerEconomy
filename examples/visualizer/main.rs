@@ -2153,12 +2153,31 @@ impl Visualizer {
                     }
                     ui.end_row();
 
+                    ui.label("Personality");
+                    let p = &nation.personality;
+                    ui.label(format!(
+                        "Aggression {:+.2} | Novelty {:+.2} | Centralization {:+.2} | Intervention {:+.2}",
+                        p.aggression, p.novelty, p.centralization, p.intervention
+                    ));
+                    ui.end_row();
+
+                    ui.label("Fiscal");
+                    ui.label(format!(
+                        "rolling rev {:.1}/day | debt cap {:.1} | debt brake {:.0}% | mil share {:.0}%, sub share {:.0}%",
+                        nation.revenue_ema,
+                        nation.debt_cap(),
+                        nation.debt_brake * 100.0,
+                        p.gov_military_share() * 100.0,
+                        p.gov_subsidy_share() * 100.0,
+                    ));
+                    ui.end_row();
+
                     ui.label("Military");
                     let m = &nation.military;
                     let draft_label = if m.drafting { "active" } else { "off" };
                     ui.label(format!(
-                        "size {:.0} (hired {:.0}, drafted {:.0}) | force {:.1}, armor {:.1} | off {:.0}, def {:.0} | draft: {}, training {:.2}, morale {:.2}",
-                        m.size, m.hired, m.drafted, m.force, m.armor,
+                        "size {:.0} / target {:.0} (hired {:.0}, drafted {:.0}) | force {:.1}, armor {:.1} | off {:.0}, def {:.0} | draft: {}, training {:.2}, morale {:.2}",
+                        m.size, m.target_size, m.hired, m.drafted, m.force, m.armor,
                         m.offensive_power(), m.defensive_power(),
                         draft_label, m.training, m.morale
                     ));
@@ -2167,9 +2186,9 @@ impl Visualizer {
                     ui.label("Last day budget");
                     let day = &nation.last_day;
                     ui.label(format!(
-                        "income {:.1} (tax {:.1}) | expenses {:.1} (interest {:.1}, wages {:.1}, losses {:.1}, goods {:.1})",
+                        "income {:.1} (tax {:.1}) | expenses {:.1} (interest {:.1}, debt paid {:.1}, wages {:.1}, dividend {:.1}, losses {:.1}, goods {:.1})",
                         day.income(), day.tax_collected,
-                        day.expenses(), day.interest_paid, day.wages_paid, day.losses_covered, day.goods_bought
+                        day.expenses(), day.interest_paid, day.debt_paid, day.wages_paid, day.ruler_dividend, day.losses_covered, day.goods_bought
                     ));
                     ui.end_row();
 

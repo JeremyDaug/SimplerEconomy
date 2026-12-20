@@ -1264,13 +1264,16 @@ impl Firm {
             let wt = weight(frac);
             avg.aggression += p.aggression * wt;
             avg.novelty += p.novelty * wt;
+            avg.centralization += p.centralization * wt;
+            avg.intervention += p.intervention * wt;
             wsum += wt;
         }
         if wsum <= 0.0 { return; }
         avg.aggression /= wsum;
         avg.novelty /= wsum;
-        self.personality.aggression += (avg.aggression - self.personality.aggression) * 0.1;
-        self.personality.novelty += (avg.novelty - self.personality.novelty) * 0.1;
+        avg.centralization /= wsum;
+        avg.intervention /= wsum;
+        self.personality = self.personality.inherit(&avg, 0.1);
     }
 
     pub fn review_strategy(
