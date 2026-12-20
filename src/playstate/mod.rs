@@ -736,11 +736,23 @@ impl PlayState {
             nation.adjust_enforcement_share(households);
             let auth_target = nation.authority_target(households);
             nation.drift_authority(auth_target);
-            // Periodic autocratic law review (personality + fiscal + efficiency + sentiment).
-            nation.review_laws(self.turn, target, households, &self.market, &self.factuals);
+            // Full Default countdown: if both crisis flags persist past the scaled
+            // grace window, complete default (close expenses, cancel debt, regime collapse).
+            let defaulted = nation.step_default_countdown(self.turn, target);
+            // Periodic autocratic law review (accelerated in crisis; waived authority
+            // triggers for fiscal rescue in Full Default; skipped on exact collapse day).
+            if !defaulted {
+                nation.review_laws(self.turn, target, households, &self.market, &self.factuals);
+            }
 
             // Debt-bounded daily budget envelope: military standing army + market subsidies.
-            let (_total_budget, military_budget, subsidy_budget) = nation.budget_envelope(coin);
+            // Collapsed to 0.0 during Full Default (and on the day of total default);
+            // TODO(future): also collapse any transfers/stipends to joined `nation.institutions`.
+            let (_total_budget, military_budget, subsidy_budget) = if defaulted {
+                (0.0, 0.0, 0.0)
+            } else {
+                nation.budget_envelope(coin)
+            };
             nation.size_subsidies(&self.market, subsidy_budget);
             // The wage covers basic needs at minimum, rising toward common needs
             // once the army is at its manpower cap and the budget has room.
@@ -794,8 +806,11 @@ impl PlayState {
                 }
             }
 
-            // Remainder dividend to the ruler pop once debt is clear and treasury exceeds buffer.
-            nation.pay_ruler_dividend(coin, &mut self.actors.pops);
+            // Remainder dividend to the ruler pop once debt is clear and treasury exceeds buffer
+            // (skipped during Full Default or on the day of total default).
+            if !defaulted {
+                nation.pay_ruler_dividend(coin, &mut self.actors.pops);
+            }
             self.actors.nations.insert(id, nation);
         }
     }

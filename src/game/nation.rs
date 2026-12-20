@@ -251,6 +251,7 @@ pub enum LawAction {
     Implemented,
     Modified,
     Repealed,
+    Defaulted,
 }
 
 impl LawAction {
@@ -260,6 +261,7 @@ impl LawAction {
             Self::Implemented => "Implemented",
             Self::Modified => "Modified",
             Self::Repealed => "Repealed",
+            Self::Defaulted => "Defaulted",
         }
     }
 }
@@ -296,10 +298,15 @@ pub struct Nation {
     pub debt: f64,
     /// Daily interest rate. 5% per 50 days ≈ 0.001 per day.
     pub interest_rate: f64,
-    /// True when debt > GDP. Crisis flag only; no behavior yet.
+    /// True when debt > GDP. Either crisis flag triggers Budgetary Crisis; both trigger Full Default.
     pub debt_crisis: bool,
-    /// True when interest due > tax revenue. Crisis flag only; no behavior yet.
+    /// True when interest due > tax revenue. Either crisis flag triggers Budgetary Crisis; both trigger Full Default.
     pub interest_crisis: bool,
+    /// Consecutive days spent in Full Default (`debt_crisis && interest_crisis`).
+    /// Resets to `0` as soon as the nation exits Full Default.
+    pub full_default_days: u64,
+    /// Total number of completed total defaults (regime collapses) this nation has suffered.
+    pub default_count: u64,
     /// Extra enforcement consumed this day by forced actions.
     /// Cleared after the authority update. Taxes and laws add their
     /// own cost through [`Self::authority_target`].
@@ -360,6 +367,8 @@ impl Nation {
             interest_rate: 0.05 / 50.0,
             debt_crisis: false,
             interest_crisis: false,
+            full_default_days: 0,
+            default_count: 0,
             enforcement_pressure: 0.0,
             legitimacy_push: 0.0,
             authority_push: 0.0,
@@ -1137,7 +1146,17 @@ impl Nation {
     /// Daily spending envelope `(total_budget, military_budget, subsidy_budget)`
     /// derived from rolling revenue, excess treasury above the target cash
     /// buffer, personality shares, and `debt_brake`.
+    ///
+    /// During Full Default (`debt_crisis && interest_crisis`), all secondary
+    /// expenses (military, subsidies, ruler dividends, and future institutional
+    /// transfers) collapse to `0.0` while the government attempts to salvage
+    /// solvency.
     pub fn budget_envelope(&self, coin: usize) -> (f64, f64, f64) {
+        if self.in_full_default() {
+            // TODO(future): when institutional transfers/stipends are funded
+            // from the national budget, collapse those here as well.
+            return (0.0, 0.0, 0.0);
+        }
         let buffer_target = self.revenue_ema * self.personality.gov_buffer_days();
         let excess = (self.holding(coin) - buffer_target).max(0.0);
         let base = self.revenue_ema + excess * 0.25;
@@ -1247,7 +1266,7 @@ impl Nation {
         coin: usize,
         pops: &mut HashMap<usize, crate::game::pop::Pop>,
     ) -> f64 {
-        if self.debt > 1e-6 {
+        if self.debt > 1e-6 || self.in_full_default() {
             return 0.0;
         }
         let Some(ruler_id) = self.ruler else { return 0.0; };
@@ -1276,14 +1295,29 @@ impl Nation {
         }
     }
 
+    /// Base number of consecutive days a nation has in Full Default to salvage
+    /// its finances before completing total default and regime collapse.
+    pub const DEFAULT_GRACE_BASE_DAYS: f64 = 30.0;
+
+    /// True when either crisis flag (`debt_crisis` or `interest_crisis`) is active.
+    pub fn in_budgetary_crisis(&self) -> bool {
+        self.debt_crisis || self.interest_crisis
+    }
+
+    /// True when both crisis flags (`debt_crisis` and `interest_crisis`) are active
+    /// (Full Default / last-chance solvency window).
+    pub fn in_full_default(&self) -> bool {
+        self.debt_crisis && self.interest_crisis
+    }
+
     /// # Check Crises
     ///
-    /// Sets the two crisis flags. No further behavior yet.
+    /// Sets the two crisis flags.
     ///
     /// `gdp` is a rough daily product measure (sum of traded value or
     /// similar). `tax_revenue` is coin collected today.
-    /// Debt > GDP → debt_crisis. Interest due > tax_revenue → interest_crisis.
-    /// Both true is the default condition.
+    /// Debt > GDP → `debt_crisis`. Interest due > tax_revenue → `interest_crisis`.
+    /// Either flag triggers a Budgetary Crisis; both true triggers Full Default.
     pub fn check_crises(&mut self, gdp: f64, tax_revenue: f64) {
         let interest_due = self.debt * self.interest_rate;
         self.debt_crisis = self.debt > gdp.max(0.0);
@@ -1292,25 +1326,138 @@ impl Nation {
 
     /// # Apply Crises
     ///
-    /// Acts on the flags from [`Self::check_crises`].
+    /// Applies daily fiscal and political pressure from [`Self::check_crises`].
     ///
-    /// One flag: interest rate steps up, legitimacy and authority take a
-    /// small push down. Both flags: default. Debt is cut in half, rate
-    /// resets to the base, and the pushes are larger.
+    /// - One flag (Budgetary Crisis): interest rate steps up, legitimacy and
+    ///   authority take a small push down.
+    /// - Both flags (Full Default): sharper legitimacy/authority pressure and
+    ///   elevated borrowing rate during the last-chance salvage window; actual
+    ///   debt cancellation and regime collapse happen in [`Self::complete_default`]
+    ///   if the nation fails to exit Full Default within [`Self::default_grace_days`].
     pub fn apply_crises(&mut self) {
         let base = 0.05 / 50.0;
-        if self.debt_crisis && self.interest_crisis {
-            // Default.
-            self.debt *= 0.5;
-            self.interest_rate = base;
+        if self.in_full_default() {
+            // Full Default salvage window: severe daily political & credit pressure.
+            self.interest_rate = (self.interest_rate * 1.1).min(base * 4.0);
             self.legitimacy_push -= 0.15;
-            self.authority_push -= 0.1;
-        } else if self.debt_crisis || self.interest_crisis {
+            self.authority_push -= 0.10;
+        } else if self.in_budgetary_crisis() {
             // Budgetary crisis. Rate steps up, small mood hit.
             self.interest_rate = (self.interest_rate * 1.1).min(base * 4.0);
             self.legitimacy_push -= 0.05;
             self.authority_push -= 0.03;
         }
+    }
+
+    /// Days the nation gets in Full Default to salvage its position before
+    /// completing total default.
+    ///
+    /// Base is [`Self::DEFAULT_GRACE_BASE_DAYS`] (30 days), scaled from `0.5x`
+    /// to `1.5x` (15..=45 days) by `legitimacy`, `authority`, and `avg_mood`
+    /// (popularity proxy).
+    ///
+    /// Future hooks:
+    /// - TODO(future): scale by unlocked financial/administrative technologies
+    ///   (e.g. central banking, sovereign bond markets).
+    /// - TODO(future): scale by creditor relations and sovereign credit reputation.
+    /// - TODO(future): scale by support from joined `self.institutions`.
+    pub fn default_grace_days(&self, avg_mood: f64) -> u64 {
+        let leg = self.legitimacy.clamp(0.0, 1.0);
+        let auth = self.authority.clamp(0.0, 1.0);
+        let mood = avg_mood.clamp(0.0, 1.0);
+        let composite = (leg + auth + mood) / 3.0;
+        let mult = 0.5 + composite; // 0.5..=1.5
+        (Self::DEFAULT_GRACE_BASE_DAYS * mult).round().max(1.0) as u64
+    }
+
+    /// Advances the Full Default countdown by one day.
+    ///
+    /// Resets `full_default_days` to `0` immediately if the nation exits Full
+    /// Default. When `full_default_days` reaches [`Self::default_grace_days`],
+    /// completes the default via [`Self::complete_default`] and returns `true`.
+    pub fn step_default_countdown(&mut self, day: u64, avg_mood: f64) -> bool {
+        if !self.in_full_default() {
+            self.full_default_days = 0;
+            return false;
+        }
+        self.full_default_days = self.full_default_days.saturating_add(1);
+        if self.full_default_days >= self.default_grace_days(avg_mood) {
+            self.complete_default(day);
+            return true;
+        }
+        false
+    }
+
+    /// Completes a total sovereign default:
+    /// 1. Closes all spending expenses (`PublicProvision` modules, military
+    ///    target size, enforcement pressure).
+    /// 2. Cancels all outstanding debts immediately and resets crisis flags.
+    /// 3. Records the default in [`Self::law_history`].
+    /// 4. Triggers radical government upheaval via [`Self::on_regime_collapse`].
+    pub fn complete_default(&mut self, day: u64) {
+        self.ensure_module_stats();
+        let mut closed_spending = 0usize;
+        for idx in (0..self.modules.len()).rev() {
+            if matches!(self.modules[idx], Module::PublicProvision { .. }) {
+                self.remove_module(idx);
+                closed_spending += 1;
+            }
+        }
+        self.military.target_size = 0.0;
+        self.enforcement_pressure = 0.0;
+
+        let cancelled_debt = self.debt;
+        self.debt = 0.0;
+        self.interest_rate = 0.05 / 50.0;
+        self.debt_crisis = false;
+        self.interest_crisis = false;
+        self.debt_brake = 1.0;
+        self.full_default_days = 0;
+        self.default_count = self.default_count.saturating_add(1);
+
+        self.law_history.push(LawChange {
+            day,
+            action: LawAction::Defaulted,
+            summary: format!(
+                "Total default #{}: cancelled {:.1} debt, closed {} spending law(s)",
+                self.default_count, cancelled_debt, closed_spending
+            ),
+            authority_cost: 0.0,
+            reason: "full default grace period expired; regime collapse".to_string(),
+        });
+
+        self.on_regime_collapse(day);
+    }
+
+    /// Radical government upheaval hook triggered by [`Self::complete_default`].
+    ///
+    /// Flips the government's personality axes toward a reactionary/revolutionary
+    /// stance and resets legitimacy and authority to fragile post-collapse levels.
+    ///
+    /// Future hooks:
+    /// - TODO(future): Depose / replace `self.ruler` pop or transition the
+    ///   regime type (e.g. republic, junta, oligarchy, revolutionary council).
+    /// - TODO(future): Trigger civil unrest / rebellion events and pop mood shocks.
+    /// - TODO(future): Apply creditor / market trust shock (borrowing lockout or
+    ///   risk premium on future sovereign debt).
+    /// - TODO(future): Split or detach joined `self.institutions` and revoke charters.
+    fn on_regime_collapse(&mut self, _day: u64) {
+        let flip = |v: f64| -> f64 {
+            if v.abs() < 0.15 {
+                if v >= 0.0 { -0.50 } else { 0.50 }
+            } else {
+                (-v).clamp(-1.0, 1.0)
+            }
+        };
+        self.personality.aggression = flip(self.personality.aggression);
+        self.personality.novelty = flip(self.personality.novelty);
+        self.personality.centralization = flip(self.personality.centralization);
+        self.personality.intervention = flip(self.personality.intervention);
+
+        self.legitimacy = 0.25;
+        self.authority = 0.25;
+        self.legitimacy_push = 0.0;
+        self.authority_push = 0.0;
     }
 
     /// Coin the nation can put toward a buy today: treasury coin, plus the
@@ -2083,22 +2230,46 @@ impl Nation {
             LawAction::Implemented => (Self::IMPLEMENT_LAW_AUTHORITY_COST, 0.50),
             LawAction::Repealed => (Self::REPEAL_LAW_AUTHORITY_COST, 0.25),
             LawAction::Modified => (Self::MODIFY_LAW_AUTHORITY_COST, 0.10),
+            LawAction::Defaulted => (0.0, 0.0),
         };
+        let actual_cost = self.authority.clamp(0.0, cost);
         let base = (households / 100.0).max(1.0);
-        self.authority = (self.authority - cost).clamp(0.0, 1.0);
+        self.authority = (self.authority - actual_cost).clamp(0.0, 1.0);
         self.enforcement_pressure += base * pressure_scale;
         self.legitimacy_push += leg_delta;
         self.law_history.push(LawChange {
             day,
             action,
             summary,
-            authority_cost: cost,
+            authority_cost: actual_cost,
             reason,
         });
     }
 
+    /// Days between autocratic law reviews.
+    ///
+    /// Normally `20..=50` days (shorter for high `personality.novelty`).
+    /// During a Budgetary Crisis (either crisis flag active), the cooldown is
+    /// cut in half with no peacetime minimum-days floor (down to `1` day).
+    pub fn law_review_cooldown(&self) -> u64 {
+        let nov01 = (self.personality.novelty.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let base = (50.0 - 30.0 * nov01).round().max(1.0) as u64;
+        if self.in_budgetary_crisis() {
+            (base / 2).max(1)
+        } else {
+            base.max(20)
+        }
+    }
+
     /// Periodic autocratic law review driven by personality, fiscal pressure,
     /// per-law efficiency, and public sentiment.
+    ///
+    /// - In a Budgetary Crisis (either crisis flag), the review cooldown is
+    ///   halved (pulling forward any distant peacetime schedule) and the
+    ///   peacetime minimum `days_active` floor is removed.
+    /// - In Full Default (both crisis flags), authority triggers are dropped
+    ///   for fiscal rescue actions: repealing spending laws (`PublicProvision`),
+    ///   enacting revenue taxes, and modifying laws to fix the budget.
     ///
     /// Performs at most one action per review cycle, deducts tiered authority
     /// costs, and appends every change to [`Self::law_history`]. Returns `true`
@@ -2111,23 +2282,57 @@ impl Nation {
         market: &Market,
         factuals: &Factuals,
     ) -> bool {
+        let in_crisis = self.in_budgetary_crisis();
+        let in_default = self.in_full_default();
+        let cooldown = self.law_review_cooldown();
+        if in_crisis {
+            // Pull a distant peacetime review schedule forward so the government
+            // reacts promptly upon entering a crisis.
+            let crisis_cap = day.saturating_add(cooldown);
+            if self.next_law_review_day > crisis_cap {
+                self.next_law_review_day = crisis_cap;
+            }
+        }
         if day < self.next_law_review_day {
             return false;
         }
-        let nov01 = (self.personality.novelty.clamp(-1.0, 1.0) + 1.0) * 0.5;
-        let cooldown = (50.0 - 30.0 * nov01).round().max(1.0) as u64;
-        self.next_law_review_day = day + cooldown;
+        self.next_law_review_day = day.saturating_add(cooldown);
 
         self.ensure_module_stats();
         let coin = market.principal().unwrap_or(5);
         let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(10.0);
         let treasury = self.holding(coin);
-        let fiscal_stress = self.debt_brake < 0.90 || treasury < buffer_target * 0.5;
-        let treasury_flush = self.debt <= 1e-6 && treasury > buffer_target * 2.0;
+        let fiscal_stress = in_crisis || self.debt_brake < 0.90 || treasury < buffer_target * 0.5;
+        let treasury_flush = !in_crisis && self.debt <= 1e-6 && treasury > buffer_target * 2.0;
         let revenue_tax_count = self.modules.iter().filter(|m| Self::is_revenue_tax(m)).count();
+        let min_days_active: u64 = if in_crisis { 0 } else { 20 };
+
+        // 0. Full Default emergency: repeal spending PublicProvision laws immediately
+        //    with authority triggers waived.
+        if in_default {
+            if let Some(idx) = self
+                .modules
+                .iter()
+                .position(|m| matches!(m, Module::PublicProvision { .. }))
+            {
+                let removed = self.remove_module(idx).expect("checked idx");
+                let summary = describe_module(&removed, factuals);
+                self.apply_law_change(
+                    day,
+                    LawAction::Repealed,
+                    summary,
+                    "full default emergency spending repeal (authority trigger waived)".to_string(),
+                    -0.02,
+                    households,
+                );
+                return true;
+            }
+        }
 
         // 1. Repeal a dud/starved established tax or relieve acute unrest.
-        if self.modules.len() > 1 && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.05 {
+        if self.modules.len() > 1
+            && (in_default || self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.05)
+        {
             let dud_idx = self
                 .modules
                 .iter()
@@ -2137,7 +2342,7 @@ impl Nation {
                         return false;
                     }
                     let st = &self.module_stats[idx];
-                    st.days_active >= 20 && (st.net_ema() < 0.0 || st.effectiveness < 0.25)
+                    st.days_active >= min_days_active && (st.net_ema() < 0.0 || st.effectiveness < 0.25)
                 })
                 .min_by(|&(ia, _), &(ib, _)| {
                     let sa = &self.module_stats[ia];
@@ -2163,7 +2368,7 @@ impl Nation {
                 return true;
             }
 
-            if self.legitimacy < 0.35 || avg_mood < 0.35 {
+            if !in_default && (self.legitimacy < 0.35 || avg_mood < 0.35) {
                 let repeal_idx = self
                     .modules
                     .iter()
@@ -2194,8 +2399,10 @@ impl Nation {
         }
 
         // 2. Modify an existing tax rate up (fiscal stress) or down (flush/unpopular).
-        if self.authority >= Self::MODIFY_LAW_AUTHORITY_COST + 0.15 {
-            if fiscal_stress && self.legitimacy >= 0.45 {
+        //    In Full Default, authority and legitimacy gates are dropped so the
+        //    government can adjust taxes immediately to salvage its budget.
+        if in_default || self.authority >= Self::MODIFY_LAW_AUTHORITY_COST + 0.15 {
+            if fiscal_stress && (in_default || self.legitimacy >= 0.45) {
                 let best_idx = self
                     .modules
                     .iter()
@@ -2211,11 +2418,18 @@ impl Nation {
                     .map(|(idx, _)| idx);
                 if let Some(idx) = best_idx {
                     if let Some(desc) = step_tax_rate(&mut self.modules[idx], true, factuals) {
-                        let reason = format!(
-                            "fiscal stress (debt brake {:.0}%, treasury {:.1})",
-                            self.debt_brake * 100.0,
-                            treasury
-                        );
+                        let reason = if in_default {
+                            format!(
+                                "full default emergency tax hike (authority trigger waived, treasury {:.1})",
+                                treasury
+                            )
+                        } else {
+                            format!(
+                                "fiscal stress (debt brake {:.0}%, treasury {:.1})",
+                                self.debt_brake * 100.0,
+                                treasury
+                            )
+                        };
                         self.apply_law_change(day, LawAction::Modified, desc, reason, -0.02, households);
                         return true;
                     }
@@ -2249,23 +2463,35 @@ impl Nation {
         }
 
         // 3. Implement a new personality-driven law if capacity and authority allow.
-        if self.modules.len() < 6
-            && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
-            && self.legitimacy >= 0.40
-        {
-            let wants_tax = fiscal_stress
+        //    In Full Default, authority and legitimacy triggers are dropped for
+        //    enacting revenue-raising taxes, while new spending laws are blocked.
+        if self.modules.len() < 6 {
+            let can_enact_tax = in_default
+                || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
+                    && self.legitimacy >= 0.40);
+            let wants_tax = in_default
+                || fiscal_stress
                 || revenue_tax_count == 0
                 || self.personality.aggression > 0.20
                 || self.personality.centralization > 0.20;
-            if wants_tax {
-                if let Some((module, reason)) = self.pick_new_tax(fiscal_stress) {
+            if can_enact_tax && wants_tax {
+                if let Some((module, mut reason)) = self.pick_new_tax(fiscal_stress) {
+                    if in_default {
+                        reason = format!("full default emergency tax ({reason})");
+                    }
                     let summary = describe_module(&module, factuals);
                     self.push_module(module);
                     self.apply_law_change(day, LawAction::Implemented, summary, reason, -0.03, households);
                     return true;
                 }
             }
-            if self.personality.intervention > 0.25 && !fiscal_stress && self.debt_brake >= 0.90 {
+            if !in_default
+                && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
+                && self.legitimacy >= 0.40
+                && self.personality.intervention > 0.25
+                && !fiscal_stress
+                && self.debt_brake >= 0.90
+            {
                 if let Some((module, reason, leg_delta)) = self.pick_intervention_law(factuals) {
                     let summary = describe_module(&module, factuals);
                     self.push_module(module);
@@ -3794,5 +4020,179 @@ mod tests {
         nation.next_law_review_day = 120;
         assert!(!nation.review_laws(120, 0.75, 200.0, &market, &factuals));
         assert_eq!(nation.law_history.len(), 3);
+    }
+
+    #[test]
+    fn budgetary_crisis_halves_review_cooldown_and_removes_min_days_active() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+
+        let mut nation = Nation::new(1, "CrisisRealm");
+        nation.personality.novelty = 1.0; // peacetime cooldown = 20 days
+        assert_eq!(nation.law_review_cooldown(), 20);
+        assert!(!nation.in_budgetary_crisis());
+        assert!(!nation.in_full_default());
+
+        // Trigger single crisis flag (Budgetary Crisis).
+        nation.debt_crisis = true;
+        assert!(nation.in_budgetary_crisis());
+        assert!(!nation.in_full_default());
+        assert_eq!(nation.law_review_cooldown(), 10, "halved cooldown with no 20-day floor");
+
+        // Entering crisis pulls a distant peacetime next_law_review_day forward.
+        nation.next_law_review_day = 90;
+        assert!(!nation.review_laws(20, 0.6, 200.0, &market, &factuals));
+        assert_eq!(nation.next_law_review_day, 30, "distant peacetime schedule pulled to day + crisis cooldown");
+
+        // Brand-new dud tax (days_active = 0) can be repealed immediately during crisis.
+        nation.authority = 0.60;
+        nation.legitimacy = 0.60;
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.05),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::Vat { rate: Price::Static(0.06) });
+        nation.module_stats[0].days_active = 30;
+        nation.module_stats[0].revenue_ema = 40.0;
+        nation.module_stats[0].cost_ema = 1.0;
+        nation.module_stats[1].days_active = 0; // below peacetime 20-day minimum
+        nation.module_stats[1].revenue_ema = 0.1;
+        nation.module_stats[1].cost_ema = 5.0; // negative net_ema
+
+        assert!(nation.review_laws(30, 0.6, 200.0, &market, &factuals));
+        assert_eq!(nation.modules.len(), 1, "brand-new dud tax repealed without 20-day wait");
+        assert_eq!(nation.law_history.last().unwrap().action, LawAction::Repealed);
+        assert_eq!(nation.next_law_review_day, 40, "next review scheduled with halved crisis cooldown");
+    }
+
+    #[test]
+    fn full_default_waives_authority_triggers_and_collapses_secondary_expenses() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+
+        let mut nation = Nation::new(1, "DefaultingCrown");
+        nation.receive(coin, 500.0);
+        nation.revenue_ema = 50.0;
+        nation.debt_brake = 1.0;
+        nation.debt_crisis = true;
+        nation.interest_crisis = true;
+        assert!(nation.in_full_default());
+
+        // Secondary expenses collapse to 0.0 in Full Default.
+        let (total, mil, sub) = nation.budget_envelope(coin);
+        assert_eq!((total, mil, sub), (0.0, 0.0, 0.0));
+
+        // Even at 0.0 authority & 0.0 legitimacy, Full Default waives authority triggers:
+        // 1) Repeal spending PublicProvision module first.
+        nation.authority = 0.0;
+        nation.legitimacy = 0.0;
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 100.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
+        nation.next_law_review_day = 10;
+        assert!(nation.review_laws(10, 0.2, 200.0, &market, &factuals));
+        assert!(nation.modules.is_empty(), "spending law repealed with 0 authority");
+        assert_eq!(nation.law_history.last().unwrap().action, LawAction::Repealed);
+
+        // 2) Enact a revenue tax with 0.0 authority & 0.0 legitimacy.
+        nation.next_law_review_day = 20;
+        assert!(nation.review_laws(20, 0.2, 200.0, &market, &factuals));
+        assert_eq!(nation.modules.len(), 1, "emergency tax enacted with 0 authority");
+        assert_eq!(nation.law_history.last().unwrap().action, LawAction::Implemented);
+
+        // 3) Modify an existing tax rate upward with 0.0 authority & 0.0 legitimacy.
+        nation.next_law_review_day = 30;
+        assert!(nation.review_laws(30, 0.2, 200.0, &market, &factuals));
+        assert_eq!(nation.law_history.last().unwrap().action, LawAction::Modified);
+    }
+
+    #[test]
+    fn default_grace_days_scales_around_thirty_day_base() {
+        let mut nation = Nation::new(1, "GraceScale");
+
+        nation.legitimacy = 0.5;
+        nation.authority = 0.5;
+        assert_eq!(nation.default_grace_days(0.5), 30);
+
+        nation.legitimacy = 1.0;
+        nation.authority = 1.0;
+        assert_eq!(nation.default_grace_days(1.0), 45);
+
+        nation.legitimacy = 0.0;
+        nation.authority = 0.0;
+        assert_eq!(nation.default_grace_days(0.0), 15);
+    }
+
+    #[test]
+    fn step_default_countdown_resets_on_recovery_and_completes_default_on_expiry() {
+        let mut nation = Nation::new(1, "CollapsingState");
+        nation.legitimacy = 0.5;
+        nation.authority = 0.5;
+        nation.debt = 5000.0;
+        nation.debt_crisis = true;
+        nation.interest_crisis = true;
+        nation.military.target_size = 25.0;
+        nation.enforcement_pressure = 3.0;
+        nation.personality.aggression = 0.6;
+        nation.personality.centralization = 0.7;
+        nation.personality.intervention = -0.4;
+        nation.personality.novelty = 0.05;
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 50.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
+        nation.push_module(Module::Vat { rate: Price::Static(0.06) });
+
+        // Count up 5 days, then recover -> counter resets to 0.
+        for d in 1..=5 {
+            assert!(!nation.step_default_countdown(d, 0.5));
+        }
+        assert_eq!(nation.full_default_days, 5);
+
+        nation.interest_crisis = false;
+        assert!(!nation.step_default_countdown(6, 0.5));
+        assert_eq!(nation.full_default_days, 0);
+
+        // Re-enter Full Default and run all 30 grace days -> completes default.
+        nation.interest_crisis = true;
+        let grace = nation.default_grace_days(0.5);
+        assert_eq!(grace, 30);
+        for d in 10..(10 + grace - 1) {
+            assert!(!nation.step_default_countdown(d, 0.5));
+        }
+        assert!(nation.step_default_countdown(10 + grace - 1, 0.5));
+
+        assert_eq!(nation.debt, 0.0, "all debt cancelled");
+        assert!(!nation.debt_crisis && !nation.interest_crisis, "crisis flags cleared");
+        assert_eq!(nation.debt_brake, 1.0);
+        assert_eq!(nation.full_default_days, 0);
+        assert_eq!(nation.default_count, 1);
+        assert_eq!(nation.military.target_size, 0.0, "military target closed");
+        assert_eq!(nation.enforcement_pressure, 0.0);
+        assert_eq!(nation.modules.len(), 1, "PublicProvision closed, VAT kept");
+        assert!(matches!(nation.modules[0], Module::Vat { .. }));
+        assert_eq!(nation.law_history.len(), 1);
+        assert_eq!(nation.law_history[0].action, LawAction::Defaulted);
+        // Regime collapse flipped personality & reset legitimacy/authority.
+        assert!((nation.personality.aggression - (-0.6)).abs() < 1e-9);
+        assert!((nation.personality.centralization - (-0.7)).abs() < 1e-9);
+        assert!((nation.personality.intervention - 0.4).abs() < 1e-9);
+        assert!((nation.personality.novelty - (-0.5)).abs() < 1e-9);
+        assert!((nation.legitimacy - 0.25).abs() < 1e-9);
+        assert!((nation.authority - 0.25).abs() < 1e-9);
     }
 }

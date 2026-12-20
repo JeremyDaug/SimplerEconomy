@@ -2120,17 +2120,28 @@ impl Visualizer {
 
                     ui.label("Debt & interest");
                     let crisis_text = match (nation.debt_crisis, nation.interest_crisis) {
-                        (true, true) => "debt + interest crisis",
+                        (true, true) => "FULL DEFAULT (debt + interest crisis)",
                         (true, false) => "debt crisis",
                         (false, true) => "interest crisis",
                         (false, false) => "none",
                     };
-                    ui.label(format!(
+                    let mut debt_line = format!(
                         "{:.1} @ {:.3}%/day (crises: {})",
                         nation.debt,
                         nation.interest_rate * 100.0,
                         crisis_text
-                    ));
+                    );
+                    if nation.in_full_default() || nation.full_default_days > 0 {
+                        let grace = nation.default_grace_days(leg_target);
+                        debt_line.push_str(&format!(
+                            " | Full default: day {} / {}",
+                            nation.full_default_days, grace
+                        ));
+                    }
+                    if nation.default_count > 0 {
+                        debt_line.push_str(&format!(" | Defaults: {}", nation.default_count));
+                    }
+                    ui.label(debt_line);
                     ui.end_row();
 
                     ui.label("Ruler");
@@ -2270,9 +2281,21 @@ impl Visualizer {
                                 ui.end_row();
                                 for entry in nation.law_history.iter().rev() {
                                     ui.label(format!("{}", entry.day));
-                                    ui.label(entry.action.label());
+                                    if entry.action == simpler_economy::game::nation::LawAction::Defaulted {
+                                        ui.label(
+                                            egui::RichText::new(entry.action.label())
+                                                .strong()
+                                                .color(egui::Color32::from_rgb(220, 70, 70)),
+                                        );
+                                    } else {
+                                        ui.label(entry.action.label());
+                                    }
                                     ui.add(egui::Label::new(&entry.summary).wrap());
-                                    ui.label(format!("-{:.2}", entry.authority_cost));
+                                    if entry.action == simpler_economy::game::nation::LawAction::Defaulted {
+                                        ui.label("—");
+                                    } else {
+                                        ui.label(format!("-{:.2}", entry.authority_cost));
+                                    }
                                     ui.add(egui::Label::new(&entry.reason).wrap());
                                     ui.end_row();
                                 }
