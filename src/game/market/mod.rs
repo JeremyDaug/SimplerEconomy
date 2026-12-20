@@ -683,7 +683,9 @@ impl Market {
         pops: &mut [Pop],
         firms: &mut [Firm],
         rng: &mut dyn RngCore,
-    ) {
+        banned: &std::collections::HashSet<usize>,
+        mut nation: Option<&mut crate::game::nation::Nation>,
+    ) -> f64 {
         // Yesterday's sales have already been planned. Review and clear them before the new day.
         for pop in pops.iter_mut() {
             pop.review_offers(&factuals.config.pop);
@@ -715,15 +717,103 @@ impl Market {
         // An auctioned good never reaches the open market, and neither does an
         // untradeable good, such as a skill: its holders keep it, and it has no
         // offer, row or hard share in the book.
-        offers.retain(|offer| !factuals.is_auctioned(offer.good) && !factuals.is_untradeable(offer.good));
+        offers.retain(|offer| {
+            !factuals.is_auctioned(offer.good)
+                && !factuals.is_untradeable(offer.good)
+                && !banned.contains(&offer.good)
+        });
+        let mut nation_minted = 0.0;
+        let mut early_sales: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
+        // The day's book starts before the nation's early buys, so those
+        // buys log their sought and unmet units like any other buyer.
+        let mut book = ShopBook::default();
+        // Units the nation took off the posted offers without re-listing
+        // them (admin and military goods), added back to `offered` below.
+        let mut nation_kept: HashMap<usize, f64> = HashMap::new();
+        if let Some(nation) = nation.as_mut() {
+            // Drop offers the seller is not chartered to sell.
+            offers.retain(|offer| {
+                let categories = factuals
+                    .goods
+                    .get(&offer.good)
+                    .map(|g| g.categories.as_slice())
+                    .unwrap_or(&[]);
+                nation.may_sell(offer.seller, offer.good, categories)
+            });
+            // Asks for the day, so the nation's buys meet asks like other buyers.
+            self.post_asks(factuals, pops, firms, &offers);
+            nation_minted += nation.early_market_day_booked(self, factuals, &mut offers, pops, firms, &mut early_sales, Some(&mut book));
+            let households: f64 = pops.iter().map(|p| p.demographics.household.count).sum();
+            let sold_units = |sales: &HashMap<(Actor, usize), (f64, f64)>| -> HashMap<usize, f64> {
+                let mut by_good: HashMap<usize, f64> = HashMap::new();
+                for (&(_, good), &(units, _)) in sales {
+                    *by_good.entry(good).or_insert(0.0) += units;
+                }
+                by_good
+            };
+            let before_kept = sold_units(&early_sales);
+            nation_minted += nation.buy_admin_goods_booked(self, factuals, &mut offers, pops, firms, households, &mut early_sales, Some(&mut book));
+            nation_minted += nation.buy_military_goods_booked(self, factuals, &mut offers, pops, firms, &mut early_sales, Some(&mut book));
+            for (good, units) in sold_units(&early_sales) {
+                let kept = units - before_kept.get(&good).copied().unwrap_or(0.0);
+                if kept > 0.0 {
+                    *nation_kept.entry(good).or_insert(0.0) += kept;
+                }
+            }
+        }
         // Only whole buy steps exist to the market: a fraction stays with its
         // holder.
-        let raw_offered = posted_offers(&offers);
+        let mut raw_offered = posted_offers(&offers);
+        for (&good, &units) in &nation_kept {
+            *raw_offered.entry(good).or_insert(0.0) += units;
+        }
         self.whole_offers(factuals, &mut offers);
         // Each seller's ask for the day, from its own differential.
         self.post_asks(factuals, pops, firms, &offers);
+        // Nation resale asks from PublicProvision pricing.
+        if let Some(nation) = nation.as_mut() {
+            let tick = factuals.config.market.price_tick;
+            // Household-weighted average of one day's needs across pops (sorted by id).
+            let days_needs = {
+                let mut weighted = 0.0;
+                let mut total_h = 0.0;
+                for pop in pops.iter() {
+                    let h = pop.demographics.household.count.max(0.0);
+                    if h > 0.0 {
+                        weighted += pop.day_savings(self) * h;
+                        total_h += h;
+                    }
+                }
+                if total_h > 0.0 {
+                    weighted / total_h
+                } else {
+                    pops.first().map_or(1.0, |p| p.day_savings(self))
+                }
+            };
+            for offer in &offers {
+                if !matches!(offer.seller, crate::game::actor::Actor::Nation(_)) {
+                    continue;
+                }
+                let pricing = nation.modules.iter().find_map(|m| {
+                    m.public_provision().filter(|(g, _, _, _, _)| *g == offer.good).map(|(_, _, p, _, _)| p)
+                });
+                let Some(pricing) = pricing else { continue; };
+                let market_price = self.price(offer.good);
+                let ask = match pricing {
+                    crate::game::module::PublicPricing::Free => 0.0,
+                    crate::game::module::PublicPricing::Fixed(p) => p.resolve(days_needs).unwrap_or(market_price),
+                    crate::game::module::PublicPricing::Margin(m) => market_price * (1.0 + m),
+                    crate::game::module::PublicPricing::Competitive => market_price,
+                };
+                self.deal_asks.insert((offer.seller, offer.good), crate::game::deal::on_grid(ask, tick, false));
+            }
+        }
         // The book is the offers as posted. Later takes reduce what is left.
-        let offered = posted_offers(&offers);
+        let mut offered = posted_offers(&offers);
+        // Goods the nation bought and kept were posted this morning too.
+        for (&good, &units) in &nation_kept {
+            *offered.entry(good).or_insert(0.0) += units;
+        }
         // Each seller's need splits its offers into hard and soft.
         let hard = self.hard_offers(factuals, pops, firms, &offers);
         let mut soft_offered: HashMap<usize, f64> = HashMap::new();
@@ -738,8 +828,28 @@ impl Market {
             let side = if offer.seller.is_firm() { &mut firm_offered } else { &mut pop_offered };
             *side.entry(offer.good).or_insert(0.0) += offer.amount;
         }
+        for (&(seller, good), &(units, _)) in &early_sales {
+            if units > 0.0 && nation_kept.contains_key(&good) {
+                let side = if seller.is_firm() { &mut firm_offered } else { &mut pop_offered };
+                *side.entry(good).or_insert(0.0) += units;
+            }
+        }
+        // Offers the nation bought from this morning were posted too, even
+        // when it took the whole offer and `whole_offers` dropped it.
+        for (&(seller, good), &(units, _)) in &early_sales {
+            if units > 0.0 {
+                *posted.entry((seller, good)).or_insert(0.0) += units;
+            }
+        }
         // Firms shop in an order drawn from the day's rng, so no id goes first every day.
-        let mut book = ShopBook::default();
+        // Provision units the nation bought and re-listed are listed again
+        // after the morning post, so the nation's own purchase of them
+        // counts as a later listing, not as more of the morning offer.
+        for (&(_, good), &(units, _)) in &early_sales {
+            if units > 0.0 && !nation_kept.contains_key(&good) {
+                *book.raised.entry(good).or_insert(0.0) += units;
+            }
+        }
         // A good has buyable supply when some seller posted it. Every posted
         // offer holds a whole buy step. Price damping on a no-trade day reads
         // this.
@@ -753,6 +863,14 @@ impl Market {
         for (good, units) in owner_paid {
             book.note_paid(good, units);
         }
+        for ((seller, good), (units, value)) in early_sales {
+            let entry = book.deal.sold.entry((seller, good)).or_insert((0.0, 0.0));
+            entry.0 += units;
+            entry.1 += value;
+            if let Some(coin) = self.principal() {
+                book.note_paid(coin, value);
+            }
+        }
         let mut firm_order: Vec<usize> = (0..firms.len()).collect();
         firm_order.shuffle(rng);
         // One index of the offers for every shop of the day, so each meeting
@@ -761,10 +879,29 @@ impl Market {
         for index in firm_order {
             let (before, rest) = firms.split_at_mut(index);
             let (firm, after) = rest.split_first_mut().expect("firm index is in range");
-            book.absorb(firm.market_day_with(self, factuals, &mut offers, &mut offer_index, pops, before, after, rng));
+            book.absorb(firm.market_day_with(
+                self,
+                factuals,
+                &mut offers,
+                &mut offer_index,
+                pops,
+                before,
+                after,
+                nation.as_deref_mut(),
+                rng,
+            ));
         }
         // Pops shop the offers. A buy takes another actor's goods.
-        book.absorb(crate::game::pop::buy_from_offers_with(pops, firms, self, factuals, &mut offers, &mut offer_index, rng));
+        book.absorb(crate::game::pop::buy_from_offers_with(
+            pops,
+            firms,
+            nation.as_deref_mut(),
+            self,
+            factuals,
+            &mut offers,
+            &mut offer_index,
+            rng,
+        ));
         // Each buyer and seller moves its differential on how the day went.
         self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
         // Auctioned goods clear once at the end of the day.
@@ -792,6 +929,7 @@ impl Market {
         self.age_soft_offers(factuals, &posted, &offers);
         // Last, the day's trades recenter the core price and the differentials.
         self.recenter(factuals, pops, firms, &book.deal);
+        nation_minted
     }
 
     /// # Recenter

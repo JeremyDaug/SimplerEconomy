@@ -146,12 +146,7 @@ mod orders_should {
         let mut pops = [buyer, seller];
         let mut firms: Vec<Firm> = Vec::new();
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(market.goods[&BREAD].sought, 5.0);
         near(market.goods[&BREAD].offered, 6.0);
         near(market.goods[&BREAD].volume, 5.0);
@@ -190,7 +185,7 @@ mod orders_should {
         // as the raw figure, and what was cut stays with its holder.
         let (factuals, mut market, mut pops) = bread_market(&[2.7, 0.6, 1.0]);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
         near(market.goods[&BREAD].offered, 3.0);
         near(market.goods[&BREAD].pop_offered, 3.0);
         near(market.goods[&BREAD].raw_offered, 4.3);
@@ -206,7 +201,7 @@ mod orders_should {
         factuals.config.deal.enabled = true;
         market.set_amv(BREAD, 1.0);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
         assert!(market.goods.get(&BREAD).map_or(true, |row| row.offered == 0.0 && !row.deal.buyable));
         assert!(!market.deal_asks.contains_key(&(crate::game::actor::Actor::Pop(2), BREAD)));
         near(pops[0].property[&BREAD].quantity, 0.6);
@@ -270,7 +265,7 @@ mod orders_should {
         factuals.config.deal.enabled = true;
         market.set_amv(skill, 1.0);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
         assert!(market.goods.get(&skill).map_or(true, |row| row.offered == 0.0 && row.raw_offered == 0.0));
         assert!(market.goods.get(&skill).map_or(true, |row| !row.deal.buyable));
         near(market.goods[&BREAD].offered, 2.0);
@@ -291,7 +286,7 @@ mod orders_should {
         market.set_amv(skill, 100.0);
         factuals.config.deal.enabled = true;
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
         assert!(market.goods.get(&skill).map_or(true, |row| row.soft_offered == 0.0 && row.offered == 0.0));
         near(pops[0].property[&skill].quantity, 400.0);
     }
@@ -306,7 +301,7 @@ mod orders_should {
         buyer.desires[0].push(bread_desire(4.0));
         pops.push(buyer);
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
         near(market.goods[&BREAD].sought, 5.0);
         near(market.goods[&BREAD].offered, 4.0);
         assert_eq!(market.goods[&BREAD].short_days, 1);
@@ -393,12 +388,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(firms[0].property[&INPUT].quantity, 3.0);
         near(firms[0].property[&INPUT].reserve, 3.0);
         near(firms[0].property[&GRAIN].quantity, 2.0);
@@ -453,7 +443,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(market.goods[&INPUT].sought, 1.0);
         near(market.goods[&INPUT].volume, 1.0);
         near(firms[0].property[&INPUT].quantity, 1.0);
@@ -520,7 +510,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         assert!(firms[0].property[&4].quantity + 1e-9 >= 20.0, "{}", firms[0].property[&4].quantity);
         assert!(market.goods[&6].volume > 0.0);
     }
@@ -531,7 +521,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         assert!(market.goods[&6].sought > 0.0);
         assert_eq!(market.goods[&6].offered, 0.0);
     }
@@ -572,12 +562,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(firms[0].property[&INPUT_A].quantity, 1.0);
         near(firms[0].property[&INPUT_B].quantity, 1.0);
         near(firms[0].property[&GRAIN].quantity, 0.0);
@@ -643,7 +628,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(firms[0].property[&6].quantity, 1.0);
         assert!(firms[0].property.get(&4).is_none_or(|row| row.quantity == 0.0));
     }
@@ -656,7 +641,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(market.goods[&6].sought, 1.0);
         assert_eq!(market.goods.get(&4).map_or(0.0, |row| row.sought), 0.0);
         assert!(firms[0].property.get(&4).is_none_or(|row| row.quantity == 0.0));
@@ -664,7 +649,7 @@ mod orders_should {
         let (factuals, mut market, seller, firm) = tool_shop(0.0, 10.0, 1.0);
         let mut pops = [seller];
         let mut firms = [firm];
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         assert!(firms[0].property[&4].quantity >= 1.0);
     }
 
@@ -678,7 +663,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         let labor = firms[0].property.get(&4).map_or(0.0, |row| row.quantity);
         assert!((1.0..3.0).contains(&labor), "labor {labor}");
     }
@@ -707,13 +692,13 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(firms[0].property[&6].quantity, 1.0);
         // With no tool for sale the run is not gated, so it buys its labor.
         let (factuals, mut market, seller, firm) = optional_tool_shop(0.0, 10.0, 0.0);
         let mut pops = [seller];
         let mut firms = [firm];
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         assert!(firms[0].property.get(&4).is_some_and(|row| row.quantity >= 1.0));
     }
 
@@ -727,7 +712,7 @@ mod orders_should {
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         assert_eq!(market.goods.get(&6).map_or(0.0, |row| row.sought), 0.0);
         near(firms[0].property[&6].quantity, 2.0);
         let (factuals, mut market, seller, mut firm) = tool_shop(10.0, 20.0, 4.0);
@@ -735,7 +720,7 @@ mod orders_should {
         firm.deal.bid_fill.insert(6, 0.0);
         let mut pops = [seller];
         let mut firms = [firm];
-        market.market_day(&factuals, &mut pops, &mut firms, &mut rng);
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         near(firms[0].property[&6].quantity, 6.0);
     }
 
@@ -797,12 +782,7 @@ mod orders_should {
         let mut pops = [buyer];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
-        market.market_day(
-            &factuals,
-            &mut pops,
-            &mut firms,
-            &mut rng,
-        );
+        market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), None);
         let sold = firms[0].property[&BREAD].sold;
         assert!(sold > 0.0);
         near(firms[0].budget.sold_value, sold * 3.0);
@@ -975,7 +955,7 @@ mod move_prices_should {
         pops[0].property.insert(5, crate::game::pop_property::PopPRow::new(0.6));
         pops[1].property.insert(6, crate::game::pop_property::PopPRow::new(2.0));
         let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(1);
-        market.market_day(&factuals, &mut pops, &mut [], &mut rng);
+        market.market_day(&factuals, &mut pops, &mut [], &mut rng, &std::collections::HashSet::new(), None);
         assert!(!market.goods.get(&5).is_some_and(|row| row.deal.buyable));
         assert!(market.goods[&6].deal.buyable);
     }

@@ -168,7 +168,7 @@ impl Actors {
     /// `factuals` supplies the goods. Each pop runs [`Pop::decay_goods`] and
     /// [`Pop::decay_desires`] on a worker thread, see [`crate::game::par`]. Each firm runs
     /// [`Firm::decay_goods`] on a worker thread, see [`crate::game::par`].
-    pub fn decay(&mut self, factuals: &Factuals) {
+    pub fn decay(&mut self, factuals: &Factuals) -> HashMap<usize, f64> {
         let pops = &mut self.pops;
         let firms = &mut self.firms;
         par::for_each_mut(par::by_id(pops), |pop| {
@@ -176,6 +176,17 @@ impl Actors {
             pop.decay_desires();
         });
         par::for_each_mut(par::by_id(firms), |firm| firm.decay_goods(factuals));
+        let mut nation_ids: Vec<usize> = self.nations.keys().copied().collect();
+        nation_ids.sort_unstable();
+        let mut nation_decayed: HashMap<usize, f64> = HashMap::new();
+        for id in nation_ids {
+            if let Some(nation) = self.nations.get_mut(&id) {
+                for (good, lost) in nation.decay_goods(factuals) {
+                    *nation_decayed.entry(good).or_insert(0.0) += lost;
+                }
+            }
+        }
+        nation_decayed
     }
 
     /// # Planning

@@ -500,3 +500,68 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["untradeable"]
+
+# Clerical work. Labor that feeds bureaucracy. Gone by night if unused.
+[[goods]]
+id = 110
+name = "clerical_work"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = []
+
+# Bureaucracy. Produced from clerical work (and later other goods).
+# The nation buys it to meet its bureaucracy need.
+[[goods]]
+id = 111
+name = "bureaucracy"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = []
+
+# Enforcement. Direct good for now. The nation buys it to meet its
+# enforcement need. Can grow a secondary production step later.
+[[goods]]
+id = 112
+name = "enforcement"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = []
+
+# Paper. Input to bureaucracy. Made from wood.
+[[goods]]
+id = 113
+name = "paper"
+mass = 0.1
+volume = 0.001
+decay_rate = 0.02
+tags = []
+
+# Craftsmanship. Tradeable labor. Used where time cannot be bought.
+[[goods]]
+id = 114
+name = "craftsmanship"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = []
+
+# Armor. Per-man defensive rating when equipped.
+[[goods]]
+id = 116
+name = "armor"
+mass = 5.0
+volume = 0.01
+decay_rate = 0.01
+tags = []
+
+# Military supplies. Food and basics for soldiers.
+[[goods]]
+id = 117
+name = "military_supplies"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.05
+tags = []

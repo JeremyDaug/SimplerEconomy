@@ -81,6 +81,8 @@ fn section_chart_scope(key: &str) -> Option<&'static str> {
         "actors/detail" => Some("actors/pop-detail"),
         "actors/pop-charts" => Some("actors/pops"),
         "actors/firm-charts" => Some("actors/firms"),
+        "institutions/detail" => Some("institutions/detail"),
+        "government/overview" => Some("government"),
         _ => None,
     }
 }
@@ -239,6 +241,10 @@ struct CoinDay {
     pops: f64,
     /// Coin held by firms, live or dead.
     firms: f64,
+    /// Coin held by institutions.
+    institutions: f64,
+    /// Coin held by nations.
+    nations: f64,
     /// Coin made today by production.
     minted: f64,
     /// Coin removed today: destroyed, decayed, pruned or paid out of the market.
@@ -256,6 +262,22 @@ enum SortCol {
 }
 
 const HISTORY_DAYS: usize = 50;
+
+/// One day's budget for an institution.
+#[derive(Clone, Copy)]
+struct InstDay {
+    day: u64,
+    income: f64,
+    expenses: f64,
+}
+
+/// One day's budget for a nation.
+#[derive(Clone, Copy)]
+struct NationHist {
+    day: u64,
+    income: f64,
+    expenses: f64,
+}
 
 /// One day's snapshot for a pop.
 #[derive(Clone)]
@@ -358,6 +380,10 @@ struct Visualizer {
     pop_history: HashMap<usize, VecDeque<PopDay>>,
     /// Last 50 days per firm.
     firm_history: HashMap<usize, VecDeque<FirmDay>>,
+    /// Last 50 days per institution.
+    inst_history: HashMap<usize, VecDeque<InstDay>>,
+    /// Last 50 days per nation.
+    nation_history: HashMap<usize, VecDeque<NationHist>>,
     /// Last 50 days of market-wide AMV totals.
     agg_history: VecDeque<AggDay>,
     /// Last 50 days of principal-currency coin by holder and the ledger's flows.
@@ -382,6 +408,14 @@ struct Visualizer {
     show_goods: bool,
     /// Whether the actor records window is open.
     show_actors: bool,
+    show_institutions: bool,
+    show_government: bool,
+    /// Institutions window rendered in its own OS window.
+    institutions_detached: bool,
+    /// Government window rendered in its own OS window.
+    government_detached: bool,
+    /// Institution whose details window is open.
+    selected_institution: Option<usize>,
     /// Actor window rendered in its own OS window.
     actors_detached: bool,
     /// 0 = pops, 1 = firms.
@@ -515,6 +549,8 @@ impl Visualizer {
             history: HashMap::new(),
             pop_history: HashMap::new(),
             firm_history: HashMap::new(),
+            inst_history: HashMap::new(),
+            nation_history: HashMap::new(),
             agg_history: VecDeque::new(),
             coin_history: VecDeque::new(),
             coin_flow: HashMap::new(),
@@ -527,6 +563,11 @@ impl Visualizer {
             goods_search: String::new(),
             show_goods: false,
             show_actors: false,
+            show_institutions: false,
+            show_government: false,
+            institutions_detached: false,
+            government_detached: false,
+            selected_institution: None,
             actors_detached: false,
             actor_tab: 0,
             goods_tab: 0,
@@ -593,6 +634,10 @@ impl Visualizer {
         fresh.goods_search = std::mem::take(&mut self.goods_search);
         fresh.show_goods = self.show_goods;
         fresh.show_actors = self.show_actors;
+        fresh.show_institutions = self.show_institutions;
+        fresh.show_government = self.show_government;
+        fresh.institutions_detached = self.institutions_detached;
+        fresh.government_detached = self.government_detached;
         fresh.actors_detached = self.actors_detached;
         fresh.goods_detached = self.goods_detached;
         fresh.actor_tab = self.actor_tab;
@@ -862,6 +907,28 @@ impl Visualizer {
     fn record_actors(&mut self, events: &[SimEvent]) {
         self.record_coin_flows(events);
         let day = self.state.turn;
+        // Institution and nation budgets.
+        for (&id, inst) in &self.state.actors.institutions {
+            let day_rec = &inst.last_day;
+            let rec = InstDay {
+                day,
+                income: day_rec.tithe + day_rec.charity_income,
+                expenses: day_rec.wages + day_rec.poor_gifts + day_rec.festival,
+            };
+            let hist = self.inst_history.entry(id).or_default();
+            hist.push_back(rec);
+            while hist.len() > HISTORY_DAYS { hist.pop_front(); }
+        }
+        for (&id, nation) in &self.state.actors.nations {
+            let rec = NationHist {
+                day,
+                income: nation.last_day.income(),
+                expenses: nation.last_day.expenses(),
+            };
+            let hist = self.nation_history.entry(id).or_default();
+            hist.push_back(rec);
+            while hist.len() > HISTORY_DAYS { hist.pop_front(); }
+        }
         let pop_ids: HashSet<usize> = self.state.actors.pops.keys().copied().collect();
         let firm_ids = self.live_firm_ids();
         let reborn_pops: HashSet<usize> = events.iter().filter_map(|e| match e {
@@ -1125,13 +1192,15 @@ impl Visualizer {
         };
         let pops: f64 = self.state.actors.pops.values().map(|p| p.holding(currency)).sum();
         let firms: f64 = self.state.actors.firms.values().map(|f| f.holding(currency)).sum();
+        let institutions: f64 = self.state.actors.institutions.values().map(|i| i.holding(currency)).sum();
+        let nations: f64 = self.state.actors.nations.values().map(|n| n.holding(currency)).sum();
         let flows = self.state.ledger.days.last()
             .filter(|d| d.turn == day)
             .and_then(|d| d.coins.get(&currency));
         let (minted, removed) = flows
             .map(|f| (f.minted, f.destroyed + f.decayed + f.pruned + f.border_out))
             .unwrap_or((0.0, 0.0));
-        self.coin_history.push_back(CoinDay { day, pops, firms, minted, removed });
+        self.coin_history.push_back(CoinDay { day, pops, firms, institutions, nations, minted, removed });
         while self.coin_history.len() > HISTORY_DAYS {
             self.coin_history.pop_front();
         }
@@ -1325,6 +1394,12 @@ impl Visualizer {
             "actors/pop-table" => "Pops".to_string(),
             "actors/firm-table" => "Firms".to_string(),
             "actors/life" => "Foundings and deaths".to_string(),
+            "institutions/list" => "Institutions".to_string(),
+            "institutions/detail" => match self.selected_institution {
+                Some(id) => format!("{} — detail", institution_name(&self.state, id)),
+                None => "Institution detail".to_string(),
+            },
+            "government/overview" => "Government".to_string(),
             other => other.to_string(),
         }
     }
@@ -1669,6 +1744,631 @@ impl Visualizer {
             });
     }
 
+    fn show_institutions_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_institutions;
+        egui::Window::new("Institutions")
+            .open(&mut open)
+            .default_width(680.0)
+            .default_height(560.0)
+            .show(ctx, |ui| {
+                self.institutions_body(ui, true);
+            });
+        self.show_institutions = open;
+    }
+
+    fn institutions_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
+        egui::ScrollArea::vertical()
+            .id_salt("institutions_body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if allow_popout
+                        && ui
+                            .button("Pop out")
+                            .on_hover_text("Move this window into its own OS window.")
+                            .clicked()
+                    {
+                        self.institutions_detached = true;
+                        self.show_institutions = false;
+                    }
+                    self.chart_controls(ui, "institutions");
+                    if let Some(id) = self.selected_institution {
+                        if ui
+                            .button("Clear selection")
+                            .on_hover_text("Close the details for the selected institution.")
+                            .clicked()
+                        {
+                            self.selected_institution = None;
+                        }
+                        ui.label(format!("Selected: {}", institution_name(&self.state, id)));
+                    }
+                });
+                ui.separator();
+                self.show_section(ui, "institutions/list", "Institutions");
+                if self.selected_institution.is_some() {
+                    let title = self.section_title("institutions/detail");
+                    self.show_section(ui, "institutions/detail", &title);
+                }
+            });
+    }
+
+    fn institutions_list_section(&mut self, ui: &mut egui::Ui) {
+        let mut ids: Vec<usize> = self.state.actors.institutions.keys().copied().collect();
+        ids.sort_unstable();
+        if ids.is_empty() {
+            ui.label("No institutions.");
+            return;
+        }
+        let mut open_gov = false;
+        egui::Grid::new("institutions_list_grid")
+            .striped(true)
+            .spacing([14.0, 4.0])
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Institution").strong());
+                ui.label(egui::RichText::new("Kind").strong());
+                ui.label(egui::RichText::new("Religion").strong());
+                ui.label(egui::RichText::new("Nation").strong());
+                ui.label(egui::RichText::new("Believers").strong());
+                ui.end_row();
+                for id in ids {
+                    let name = institution_name(&self.state, id);
+                    let data = self.state.factuals.institutions.get(&id);
+                    let inst = self.state.actors.institutions.get(&id);
+                    let kind = data.map(|d| institution_kind_name(d.kind)).unwrap_or("Unknown");
+                    let religion = data
+                        .map(|d| religion_name(&self.state, d.religion))
+                        .unwrap_or_else(|| "None".to_string());
+                    let nation_id = inst.and_then(|i| i.nation_id);
+                    let believers = inst.map(|i| i.last_day.believer_households).unwrap_or(0.0);
+
+                    if ui.selectable_label(self.selected_institution == Some(id), &name).clicked() {
+                        self.selected_institution = Some(id);
+                    }
+                    ui.label(kind);
+                    ui.label(religion);
+                    match nation_id {
+                        Some(nid) => {
+                            let n_label = nation_name(&self.state, nid);
+                            if ui
+                                .link(n_label)
+                                .on_hover_text("Open the Government window.")
+                                .clicked()
+                            {
+                                open_gov = true;
+                            }
+                        }
+                        None => {
+                            ui.label("Independent");
+                        }
+                    }
+                    ui.label(format!("{:.0}", believers));
+                    ui.end_row();
+                }
+            });
+        if open_gov {
+            self.show_government = true;
+        }
+    }
+
+    fn show_institution_details(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.selected_institution else { return; };
+        let mut open = true;
+        let title = format!("{} — details", institution_name(&self.state, id));
+        egui::Window::new(title)
+            .id(egui::Id::new("institution_details_window"))
+            .open(&mut open)
+            .default_width(520.0)
+            .default_height(560.0)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("institution_details_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        self.institution_detail_body(ui, id);
+                    });
+            });
+        if !open {
+            self.selected_institution = None;
+        }
+    }
+
+    fn institution_detail_body(&mut self, ui: &mut egui::Ui, id: usize) {
+        let Some(data) = self.state.factuals.institutions.get(&id).cloned() else {
+            ui.label("No data.");
+            return;
+        };
+        let mut open_good: Option<usize> = None;
+        let mut open_gov = false;
+        let nation_id = self.state.actors.institutions.get(&id).and_then(|i| i.nation_id);
+
+        ui.label(egui::RichText::new("Overview").strong());
+        egui::Grid::new(("inst_overview", id))
+            .num_columns(2)
+            .spacing([14.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Kind");
+                ui.label(institution_kind_name(data.kind));
+                ui.end_row();
+
+                ui.label("Religion");
+                ui.label(religion_name(&self.state, data.religion));
+                ui.end_row();
+
+                ui.label("Nation");
+                match nation_id {
+                    Some(nid) => {
+                        if ui
+                            .link(nation_name(&self.state, nid))
+                            .on_hover_text("Open the Government window.")
+                            .clicked()
+                        {
+                            open_gov = true;
+                        }
+                    }
+                    None => {
+                        ui.label("Independent");
+                    }
+                }
+                ui.end_row();
+
+                ui.label("Tithe");
+                ui.label(format!("{:.1}%", data.tithe_rate * 100.0));
+                ui.end_row();
+
+                if let Some(g) = data.charity_good {
+                    ui.label("Charity");
+                    ui.horizontal(|ui| {
+                        if ui.link(good_name(&self.state, g)).on_hover_text("View in Goods History.").clicked() {
+                            open_good = Some(g);
+                        }
+                        ui.label(format!("@ {:.2}", data.charity_price));
+                    });
+                    ui.end_row();
+                }
+                if let Some(g) = data.services_good {
+                    ui.label("Services");
+                    ui.horizontal(|ui| {
+                        if ui.link(good_name(&self.state, g)).on_hover_text("View in Goods History.").clicked() {
+                            open_good = Some(g);
+                        }
+                        ui.label(format!("@ {:.2}", data.services_price));
+                    });
+                    ui.end_row();
+                }
+                if !data.processes.is_empty() {
+                    let names: Vec<String> = data.processes.iter().map(|&p| process_name(&self.state, p)).collect();
+                    ui.label("Processes");
+                    ui.add(egui::Label::new(names.join(", ")).wrap());
+                    ui.end_row();
+                }
+            });
+
+        ui.separator();
+        ui.label(egui::RichText::new("Modules").strong());
+        if data.modules.is_empty() {
+            ui.label("(none)");
+        } else {
+            for module in &data.modules {
+                ui.add(egui::Label::new(format!("• {}", module_summary(&self.state, module))).wrap());
+            }
+        }
+
+        ui.separator();
+        ui.label(egui::RichText::new("Property").strong());
+        if let Some(inst) = self.state.actors.institutions.get(&id) {
+            let holdings: Vec<(usize, f64)> = inst
+                .holdings()
+                .into_iter()
+                .filter(|(_, qty)| *qty > 0.0)
+                .collect();
+            if holdings.is_empty() {
+                ui.label("(empty)");
+            } else {
+                egui::Grid::new(("inst_property", id))
+                    .striped(true)
+                    .num_columns(2)
+                    .spacing([14.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("Good").strong());
+                        ui.label(egui::RichText::new("Quantity").strong());
+                        ui.end_row();
+                        for (good, qty) in holdings {
+                            if ui
+                                .link(good_name(&self.state, good))
+                                .on_hover_text("View in Goods History.")
+                                .clicked()
+                            {
+                                open_good = Some(good);
+                            }
+                            ui.label(format!("{:.2}", qty));
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            ui.separator();
+            let day = inst.last_day.clone();
+            let income = day.tithe + day.charity_income;
+            let expenses = day.wages + day.poor_gifts + day.festival;
+            ui.label(egui::RichText::new("Last day").strong());
+            egui::Grid::new(("inst_last_day", id))
+                .num_columns(2)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Believers");
+                    ui.label(format!("{:.0} households", day.believer_households));
+                    ui.end_row();
+
+                    ui.label("Income");
+                    ui.label(format!("{:.1} (tithe {:.1}, charity {:.1})", income, day.tithe, day.charity_income));
+                    ui.end_row();
+
+                    ui.label("Expenses");
+                    ui.label(format!(
+                        "{:.1} (wages {:.1}, gifts {:.1}, festival {:.1})",
+                        expenses, day.wages, day.poor_gifts, day.festival
+                    ));
+                    ui.end_row();
+
+                    ui.label("Output");
+                    ui.label(format!("services {:.1}, research {:.1}", day.services, day.research));
+                    ui.end_row();
+
+                    ui.label("Priests");
+                    ui.label(format!("{} pops, {:.1} time", day.priests.len(), day.priest_time()));
+                    ui.end_row();
+                });
+
+            let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+            let budget = self.inst_history.get(&id).map(|hist| {
+                let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+                ChartSpec::stack("institutions/detail/budget", "Budget", days, vec![
+                    Layer::new("income", charts::INCOME, Side::Up, hist.iter().map(|d| d.income)),
+                    Layer::new("expenses", charts::EXPENSES, Side::Down, hist.iter().map(|d| d.expenses)),
+                ])
+                .size(size)
+                .symmetric()
+            });
+            if let Some(budget) = budget {
+                ui.add_space(4.0);
+                self.chart(ui, budget);
+            }
+        }
+
+        if open_gov {
+            self.show_government = true;
+        }
+        if let Some(good) = open_good {
+            self.selected_good = Some(good);
+            self.show_goods = true;
+        }
+    }
+
+    fn show_government_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_government;
+        egui::Window::new("Government")
+            .open(&mut open)
+            .default_width(780.0)
+            .default_height(660.0)
+            .show(ctx, |ui| {
+                self.government_body(ui, true);
+            });
+        self.show_government = open;
+    }
+
+    fn government_body(&mut self, ui: &mut egui::Ui, allow_popout: bool) {
+        egui::ScrollArea::vertical()
+            .id_salt("government_body")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if allow_popout
+                        && ui
+                            .button("Pop out")
+                            .on_hover_text("Move this window into its own OS window.")
+                            .clicked()
+                    {
+                        self.government_detached = true;
+                        self.show_government = false;
+                    }
+                    self.chart_controls(ui, "government");
+                });
+                ui.separator();
+                self.show_section(ui, "government/overview", "Government");
+            });
+    }
+
+    fn government_overview_section(&mut self, ui: &mut egui::Ui) {
+        let mut nation_ids: Vec<usize> = self.state.actors.nations.keys().copied().collect();
+        nation_ids.sort_unstable();
+        if nation_ids.is_empty() {
+            ui.label("No nations.");
+            return;
+        }
+        let households: f64 = self.state.actors.pops.values().map(|p| p.demographics.household.count).sum();
+        let mut open_ruler: Option<usize> = None;
+        let mut open_inst: Option<usize> = None;
+        let mut open_good: Option<usize> = None;
+
+        for nid in nation_ids {
+            let Some(nation) = self.state.actors.nations.get(&nid).cloned() else { continue; };
+            let (bur_need, enf_need) = nation.bureaucracy_needs(households);
+            let bur_have = nation.holding(111);
+            let enf_have = nation.holding(112);
+            let leg_target = nation.legitimacy_target(&self.state.actors);
+            let auth_target = nation.authority_target(households);
+
+            ui.label(egui::RichText::new(format!("{} (id {})", nation.name, nation.id)).strong());
+            egui::Grid::new(("gov_metrics", nid))
+                .num_columns(2)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Legitimacy / Authority");
+                    ui.label(format!(
+                        "{:.2} → {:.2}   |   {:.2} → {:.2}",
+                        nation.legitimacy, leg_target, nation.authority, auth_target
+                    ));
+                    ui.end_row();
+
+                    ui.label("Bureaucracy / Enforcement");
+                    ui.label(format!("{:.1}/{:.1}   |   {:.1}/{:.1}", bur_have, bur_need, enf_have, enf_need));
+                    ui.end_row();
+
+                    ui.label("Black market");
+                    ui.label(format!("{:.0}%", nation.black_market * 100.0));
+                    ui.end_row();
+
+                    ui.label("Debt & interest");
+                    let crisis_text = match (nation.debt_crisis, nation.interest_crisis) {
+                        (true, true) => "FULL DEFAULT (debt + interest crisis)",
+                        (true, false) => "debt crisis",
+                        (false, true) => "interest crisis",
+                        (false, false) => "none",
+                    };
+                    let mut debt_line = format!(
+                        "{:.1} @ {:.3}%/day (crises: {})",
+                        nation.debt,
+                        nation.interest_rate * 100.0,
+                        crisis_text
+                    );
+                    if nation.in_full_default() || nation.full_default_days > 0 {
+                        let grace = nation.default_grace_days(leg_target);
+                        debt_line.push_str(&format!(
+                            " | Full default: day {} / {}",
+                            nation.full_default_days, grace
+                        ));
+                    }
+                    if nation.default_count > 0 {
+                        debt_line.push_str(&format!(" | Defaults: {}", nation.default_count));
+                    }
+                    ui.label(debt_line);
+                    ui.end_row();
+
+                    ui.label("Ruler");
+                    match nation.ruler {
+                        Some(rid) => {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .link(format!("Pop {rid}"))
+                                    .on_hover_text("Open Pop popup.")
+                                    .clicked()
+                                {
+                                    open_ruler = Some(rid);
+                                }
+                                ui.label(format!("({:.0}% share)", nation.ruler_share * 100.0));
+                            });
+                        }
+                        None => {
+                            ui.label("None");
+                        }
+                    }
+                    ui.end_row();
+
+                    ui.label("Personality");
+                    let p = &nation.personality;
+                    ui.label(format!(
+                        "Aggression {:+.2} | Novelty {:+.2} | Centralization {:+.2} | Intervention {:+.2}",
+                        p.aggression, p.novelty, p.centralization, p.intervention
+                    ));
+                    ui.end_row();
+
+                    ui.label("Fiscal");
+                    ui.label(format!(
+                        "rolling rev {:.1}/day | debt cap {:.1} | debt brake {:.0}% | mil share {:.0}%, sub share {:.0}%",
+                        nation.revenue_ema,
+                        nation.debt_cap(),
+                        nation.debt_brake * 100.0,
+                        p.gov_military_share() * 100.0,
+                        p.gov_subsidy_share() * 100.0,
+                    ));
+                    ui.end_row();
+
+                    ui.label("Military");
+                    let m = &nation.military;
+                    let draft_label = if m.drafting { "active" } else { "off" };
+                    ui.label(format!(
+                        "size {:.0} (eff {:.1}) / target {:.0} (hired {:.0}, drafted {:.0}) | enf {:.0}% / mil {:.0}% | force {:.1}, armor {:.1} | off {:.0}, def {:.0} | draft: {}, training {:.2}, morale {:.2}",
+                        m.size, m.effective_size(), m.target_size, m.hired, m.drafted,
+                        m.enforcement_share * 100.0, m.military_share() * 100.0,
+                        m.force, m.armor,
+                        m.offensive_power(), m.defensive_power(),
+                        draft_label, m.training, m.morale
+                    ));
+                    ui.end_row();
+
+                    ui.label("Last day budget");
+                    let day = &nation.last_day;
+                    ui.label(format!(
+                        "income {:.1} (tax {:.1}) | expenses {:.1} (interest {:.1}, debt paid {:.1}, wages {:.1}, dividend {:.1}, losses {:.1}, goods {:.1})",
+                        day.income(), day.tax_collected,
+                        day.expenses(), day.interest_paid, day.debt_paid, day.wages_paid, day.ruler_dividend, day.losses_covered, day.goods_bought
+                    ));
+                    ui.end_row();
+
+                    ui.label("Joined institutions");
+                    if nation.institutions.is_empty() {
+                        ui.label("(none)");
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            for &iid in &nation.institutions {
+                                if ui
+                                    .link(institution_name(&self.state, iid))
+                                    .on_hover_text("Open in Institutions window.")
+                                    .clicked()
+                                {
+                                    open_inst = Some(iid);
+                                }
+                            }
+                        });
+                    }
+                    ui.end_row();
+                });
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Modules").strong());
+            if nation.modules.is_empty() {
+                ui.label("(none)");
+            } else {
+                egui::Grid::new(("gov_modules", nid))
+                    .striped(true)
+                    .num_columns(6)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("#").strong());
+                        ui.label(egui::RichText::new("Law / Module").strong());
+                        ui.label(egui::RichText::new("Eff").strong());
+                        ui.label(egui::RichText::new("Rev EMA").strong());
+                        ui.label(egui::RichText::new("Cost EMA").strong());
+                        ui.label(egui::RichText::new("Net EMA").strong());
+                        ui.end_row();
+                        for (idx, module) in nation.modules.iter().enumerate() {
+                            let st = nation.module_stats.get(idx);
+                            let rank = st.map(|s| s.priority_rank + 1).unwrap_or(idx + 1);
+                            let eff = st.map(|s| s.effectiveness * 100.0).unwrap_or(100.0);
+                            let rev = st.map(|s| s.revenue_ema).unwrap_or(0.0);
+                            let cost = st.map(|s| s.cost_ema).unwrap_or(0.0);
+                            let net = st.map(|s| s.net_ema()).unwrap_or(0.0);
+                            ui.label(format!("{rank}"));
+                            ui.add(egui::Label::new(module_summary(&self.state, module)).wrap());
+                            ui.label(format!("{eff:.0}%"));
+                            ui.label(format!("{rev:.2}"));
+                            ui.label(format!("{cost:.2}"));
+                            ui.label(format!("{net:+.2}"));
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(format!("Law history ({})", nation.law_history.len())).strong());
+            if nation.law_history.is_empty() {
+                ui.label("(no law changes yet)");
+            } else {
+                egui::ScrollArea::vertical()
+                    .id_salt(("gov_law_history", nid))
+                    .max_height(160.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new(("gov_law_history_grid", nid))
+                            .striped(true)
+                            .num_columns(5)
+                            .spacing([10.0, 3.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Day").strong());
+                                ui.label(egui::RichText::new("Action").strong());
+                                ui.label(egui::RichText::new("Law").strong());
+                                ui.label(egui::RichText::new("Auth cost").strong());
+                                ui.label(egui::RichText::new("Reason").strong());
+                                ui.end_row();
+                                for entry in nation.law_history.iter().rev() {
+                                    ui.label(format!("{}", entry.day));
+                                    if entry.action == simpler_economy::game::nation::LawAction::Defaulted {
+                                        ui.label(
+                                            egui::RichText::new(entry.action.label())
+                                                .strong()
+                                                .color(egui::Color32::from_rgb(220, 70, 70)),
+                                        );
+                                    } else {
+                                        ui.label(entry.action.label());
+                                    }
+                                    ui.add(egui::Label::new(&entry.summary).wrap());
+                                    if entry.action == simpler_economy::game::nation::LawAction::Defaulted {
+                                        ui.label("—");
+                                    } else {
+                                        ui.label(format!("-{:.2}", entry.authority_cost));
+                                    }
+                                    ui.add(egui::Label::new(&entry.reason).wrap());
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            }
+
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Property").strong());
+            let held_goods: Vec<(usize, f64)> = nation
+                .property
+                .iter()
+                .filter(|(_, qty)| **qty > 0.0)
+                .map(|(&g, &q)| (g, q))
+                .collect();
+            if held_goods.is_empty() {
+                ui.label("(empty)");
+            } else {
+                egui::Grid::new(("gov_property", nid))
+                    .striped(true)
+                    .num_columns(2)
+                    .spacing([14.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new("Good").strong());
+                        ui.label(egui::RichText::new("Quantity").strong());
+                        ui.end_row();
+                        for (good, qty) in held_goods {
+                            if ui
+                                .link(good_name(&self.state, good))
+                                .on_hover_text("View in Goods History.")
+                                .clicked()
+                            {
+                                open_good = Some(good);
+                            }
+                            ui.label(format!("{:.2}", qty));
+                            ui.end_row();
+                        }
+                    });
+            }
+
+            let size = egui::vec2(300.0 * self.chart_scale, 160.0 * self.chart_scale);
+            if let Some(hist) = self.nation_history.get(&nid).cloned() {
+                let days: Vec<u64> = hist.iter().map(|d| d.day).collect();
+                let income: Vec<f64> = hist.iter().map(|d| d.income).collect();
+                let expenses: Vec<f64> = hist.iter().map(|d| d.expenses).collect();
+                let budget = ChartSpec::stack(format!("government/{}/budget", nid), "Budget", days, vec![
+                    Layer::new("income", charts::INCOME, Side::Up, income.into_iter()),
+                    Layer::new("expenses", charts::EXPENSES, Side::Down, expenses.into_iter()),
+                ])
+                .size(size)
+                .symmetric();
+                ui.add_space(4.0);
+                self.chart(ui, budget);
+            }
+            ui.separator();
+        }
+
+        if let Some(rid) = open_ruler {
+            if !self.popups.iter().any(|p| matches!(p, Popup::Actor(pid, false) if *pid == rid)) {
+                self.popups.push(Popup::Actor(rid, false));
+            }
+            self.selected_actor = Some((rid, false));
+        }
+        if let Some(iid) = open_inst {
+            self.selected_institution = Some(iid);
+            self.show_institutions = true;
+        }
+        if let Some(good) = open_good {
+            self.selected_good = Some(good);
+            self.show_goods = true;
+        }
+    }
+
     fn show_actors_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_actors;
         egui::Window::new("Actor Records")
@@ -1742,9 +2442,11 @@ impl Visualizer {
         )).wrap());
         let days: Vec<u64> = self.coin_history.iter().map(|d| d.day).collect();
         let coin = &self.coin_history;
-        let held = ChartSpec::stack("goods/coin/held", "Held by pops and firms", days, vec![
+        let held = ChartSpec::stack("goods/coin/held", "Held by actors", days, vec![
             Layer::new("pop", charts::POP, Side::Up, coin.iter().map(|d| d.pops)),
             Layer::new("firm", charts::FIRM, Side::Up, coin.iter().map(|d| d.firms)),
+            Layer::new("institution", charts::INSTITUTION, Side::Up, coin.iter().map(|d| d.institutions)),
+            Layer::new("nation", charts::NATION, Side::Up, coin.iter().map(|d| d.nations)),
         ]).total("total").size(size);
         let line = |key: &str, title: &str, color, value: fn(&CoinDay) -> f64| {
             ChartSpec::lines(key, title, vec![
@@ -1844,8 +2546,11 @@ impl Visualizer {
         for (&id, firm) in &self.state.actors.firms {
             rows.push((true, id, firm.holding(currency)));
         }
-        let all: f64 = rows.iter().map(|r| r.2).sum();
         let pops_total: f64 = rows.iter().filter(|r| !r.0).map(|r| r.2).sum();
+        let firms_total: f64 = rows.iter().filter(|r| r.0).map(|r| r.2).sum();
+        let inst_total: f64 = self.state.actors.institutions.values().map(|i| i.holding(currency)).sum();
+        let nation_total: f64 = self.state.actors.nations.values().map(|n| n.holding(currency)).sum();
+        let all: f64 = pops_total + firms_total + inst_total + nation_total;
         rows.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
         rows.truncate(10);
         let top: f64 = rows.iter().map(|r| r.2).sum();
@@ -1857,8 +2562,8 @@ impl Visualizer {
         };
         wrap(ui, egui::RichText::new("Who holds the coin").strong().into());
         wrap(ui, format!(
-            "The top {} actors hold {:.0} coin between them, {:.1}% of all {:.0} (pops {:.0}, firms {:.0}).",
-            rows.len(), top, pct(top), all, pops_total, all - pops_total
+            "The top {} pops/firms hold {:.0} coin between them, {:.1}% of all {:.0} (pops {:.0}, firms {:.0}, institutions {:.0}, nations {:.0}).",
+            rows.len(), top, pct(top), all, pops_total, firms_total, inst_total, nation_total
         ).into());
         let flows: Vec<CoinFlow> = rows.iter().map(|r| self.coin_flow.get(&(r.0, r.1)).copied().unwrap_or_default()).collect();
         let sales: f64 = flows.iter().map(|f| f.sales_in).sum();
@@ -2503,6 +3208,9 @@ impl Visualizer {
                 "actors/pop-charts" | "actors/firm-charts" => [980.0, 560.0],
                 "actors/pop-table" | "actors/firm-table" => [1100.0, 500.0],
                 "actors/life" => [520.0, 400.0],
+                "institutions/list" => [620.0, 420.0],
+                "institutions/detail" => [560.0 * scale, 540.0 * scale],
+                "government/overview" => [780.0 * scale, 640.0 * scale],
                 _ => [720.0 * scale, 520.0 * scale],
             };
             let scope = section_chart_scope(&key);
@@ -2595,6 +3303,14 @@ impl Visualizer {
             "actors/pop-table" => self.pop_table(ui),
             "actors/firm-table" => self.firm_table(ui),
             "actors/life" => self.life_table(ui),
+            "institutions/list" => self.institutions_list_section(ui),
+            "institutions/detail" => match self.selected_institution {
+                Some(id) => self.institution_detail_body(ui, id),
+                None => {
+                    ui.label("Select an institution to see its detail.");
+                }
+            },
+            "government/overview" => self.government_overview_section(ui),
             other => {
                 ui.label(other);
             }
@@ -3334,6 +4050,12 @@ impl eframe::App for Visualizer {
                 if ui.button("Actors").on_hover_text("Open or close the pop and firm records.").clicked() {
                     self.show_actors = !self.show_actors;
                 }
+                if ui.button("Institutions").on_hover_text("Open or close the institutions window.").clicked() {
+                    self.show_institutions = !self.show_institutions;
+                }
+                if ui.button("Government").on_hover_text("Open or close the government window.").clicked() {
+                    self.show_government = !self.show_government;
+                }
                 if ui.button("Pull").on_hover_text("Draw every wandering pop toward the center of the view for a moment. Firms stay put. Left plus right click on the canvas pulls toward the pointer.").clicked() {
                     self.pulse = Some((self.view_center, 8.0));
                 }
@@ -3816,6 +4538,40 @@ impl eframe::App for Visualizer {
         } else if self.show_goods {
             self.show_goods_window(&ctx);
         }
+
+        // Institutions window
+        if self.institutions_detached {
+            let exit = self.show_native(&ctx, "institutions", "Institutions", [760.0, 620.0], |this, ui| {
+                this.institutions_body(ui, false);
+            });
+            if exit != NativeExit::Open {
+                self.institutions_detached = false;
+            }
+            if exit == NativeExit::Docked {
+                self.show_institutions = true;
+            }
+        } else if self.show_institutions {
+            self.show_institutions_window(&ctx);
+        }
+        if self.selected_institution.is_some() && !self.show_institutions && !self.institutions_detached {
+            self.show_institution_details(&ctx);
+        }
+
+        // Government window
+        if self.government_detached {
+            let exit = self.show_native(&ctx, "government", "Government", [820.0, 680.0], |this, ui| {
+                this.government_body(ui, false);
+            });
+            if exit != NativeExit::Open {
+                self.government_detached = false;
+            }
+            if exit == NativeExit::Docked {
+                self.show_government = true;
+            }
+        } else if self.show_government {
+            self.show_government_window(&ctx);
+        }
+
         self.show_floated(&ctx);
 
         if self.action_mode {
@@ -4452,4 +5208,148 @@ fn main() -> eframe::Result {
             Ok(Box::new(Visualizer::new()))
         }),
     )
+}
+
+fn religion_name(state: &PlayState, id: usize) -> String {
+    state
+        .factuals
+        .religions
+        .get(&id)
+        .map(|r| r.name.clone())
+        .unwrap_or_else(|| format!("Religion {id}"))
+}
+
+fn process_name(state: &PlayState, id: usize) -> String {
+    state
+        .factuals
+        .processes
+        .get(&id)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| format!("Process {id}"))
+}
+
+fn institution_name(state: &PlayState, id: usize) -> String {
+    state
+        .factuals
+        .institutions
+        .get(&id)
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| format!("Institution {id}"))
+}
+
+fn nation_name(state: &PlayState, id: usize) -> String {
+    state
+        .actors
+        .nations
+        .get(&id)
+        .map(|n| n.name.clone())
+        .unwrap_or_else(|| format!("Nation {id}"))
+}
+
+fn institution_kind_name(kind: simpler_economy::game::institution::InstitutionKind) -> &'static str {
+    use simpler_economy::game::institution::InstitutionKind;
+    match kind {
+        InstitutionKind::Church => "Church",
+    }
+}
+
+fn actor_name(state: &PlayState, actor: simpler_economy::game::actor::Actor) -> String {
+    use simpler_economy::game::actor::Actor;
+    match actor {
+        Actor::Pop(id) => format!("Pop {id}"),
+        Actor::Firm(id) => state
+            .actors
+            .firms
+            .get(&id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| format!("Firm {id}")),
+        Actor::Institution(id) => institution_name(state, id),
+        Actor::Nation(id) => nation_name(state, id),
+    }
+}
+
+fn format_price(price: &simpler_economy::game::module::Price, as_percent: bool) -> String {
+    use simpler_economy::game::module::{Price, PriceUnit};
+    match price {
+        Price::Static(v) if as_percent => format!("{:.1}%", v * 100.0),
+        Price::Static(v) => format!("{:.2}", v),
+        Price::Unit { amount, unit: PriceUnit::DaysNeeds } => format!("{:.2}× days' needs", amount),
+    }
+}
+
+fn format_good_target(state: &PlayState, target: &simpler_economy::game::module::GoodTarget) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for &g in &target.goods {
+        parts.push(good_name(state, g));
+    }
+    for cat in &target.categories {
+        parts.push(format!("#{cat}"));
+    }
+    let base = if parts.is_empty() { "all goods".to_string() } else { parts.join(", ") };
+    if target.require_categories.is_empty() {
+        base
+    } else {
+        format!("{base} (requiring {})", target.require_categories.join(" & "))
+    }
+}
+
+fn format_public_pricing(pricing: &simpler_economy::game::module::PublicPricing) -> String {
+    use simpler_economy::game::module::PublicPricing;
+    match pricing {
+        PublicPricing::Competitive => "competitive".to_string(),
+        PublicPricing::Margin(m) => format!("{:+.0}% margin", m * 100.0),
+        PublicPricing::Fixed(p) => format!("fixed {}", format_price(p, false)),
+        PublicPricing::Free => "free".to_string(),
+    }
+}
+
+fn module_summary(state: &PlayState, module: &simpler_economy::game::module::Module) -> String {
+    use simpler_economy::game::module::{Module, TaxKind};
+    match module {
+        Module::Produce { good, price, .. } => {
+            let p = price.as_ref().map(|p| format_price(p, false)).unwrap_or_else(|| "free".to_string());
+            format!("Produce {} ({})", good_name(state, *good), p)
+        }
+        Module::Services { process, .. } => format!("Services: {}", process_name(state, *process)),
+        Module::Research { per_time } => format!("Research: {:.2} exp/time", per_time),
+        Module::Festival { reserve_per_household, per_household } => {
+            format!("Festival: {:.1}/hh (reserve {:.1}/hh)", per_household, reserve_per_household)
+        }
+        Module::SalesTax { target, rate, kind, .. } => {
+            let is_pct = matches!(kind, TaxKind::Percent);
+            format!("Sales tax {} on {}", format_price(rate, is_pct), format_good_target(state, target))
+        }
+        Module::Charter { target, holders } => {
+            let who = if holders.is_empty() {
+                "no holders".to_string()
+            } else {
+                holders.iter().map(|&a| actor_name(state, a)).collect::<Vec<_>>().join(", ")
+            };
+            format!("Charter on {} ({})", format_good_target(state, target), who)
+        }
+        Module::MonopolyCharter { target, holder } => {
+            format!("Monopoly on {} ({})", format_good_target(state, target), actor_name(state, *holder))
+        }
+        Module::Ban { target, .. } => format!("Ban on {}", format_good_target(state, target)),
+        Module::WealthTax { target, rate, floor, .. } => {
+            format!("Wealth tax {} on {} (floor {:.1})", format_price(rate, true), format_good_target(state, target), floor)
+        }
+        Module::IncomeTax { rate } => format!("Income tax {}", format_price(rate, true)),
+        Module::Vat { rate } => format!("VAT {}", format_price(rate, true)),
+        Module::PollTax { rate, .. } => format!("Poll tax {}/target", format_price(rate, false)),
+        Module::BabyTax { rate } => format!("Baby tax {}/birth", format_price(rate, false)),
+        Module::PublicProvision { good, target_units, pricing, owned_firm, .. } => {
+            let mode = match owned_firm {
+                Some(fid) => format!("owned {}", actor_name(state, simpler_economy::game::actor::Actor::Firm(*fid))),
+                None => "buy & resell".to_string(),
+            };
+            format!(
+                "Public provision: {} (target {:.0}, {}, {})",
+                good_name(state, *good),
+                target_units,
+                format_public_pricing(pricing),
+                mode
+            )
+        }
+    }
 }

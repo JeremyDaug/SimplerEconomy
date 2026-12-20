@@ -46,6 +46,9 @@ pub struct Household {
 
     /// The Current Partnership rate of the households (household Adults + children).
     pub partnership_rate: f64,
+    /// Live births this update (survived infant mortality), per household.
+    /// Written by [`Self::update`]. Used by the baby tax.
+    pub live_births: f64,
 }
 
 impl Household {
@@ -68,6 +71,7 @@ impl Household {
             elder_labor: 0.7,
             child_labor: 0.3,
             partnership_rate: DemographicRates::DEFAULT_PARTNERSHIP,
+            live_births: 0.0,
         }
     }
 
@@ -346,6 +350,7 @@ impl Household {
 
         // --- 1. Births ------------------------------------------------------
         let live_births = curr_adults_f * birth_per_woman * (1.0 - infant_mortality);
+        self.live_births = live_births;
         let births_m = live_births * pop.child_sex_ratio;
         let births_f = live_births - births_m;
 
@@ -794,11 +799,12 @@ bitflags! {
     /// "adult females", "all children", "elders of either sex", etc.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub struct HouseholdTarget: u8 {
-        const CHILD  = 0b0000_0001;
-        const ADULT  = 0b0000_0010;
-        const ELDER  = 0b0000_0100;
+        const CHILD     = 0b0000_0001;
+        const ADULT     = 0b0000_0010;
+        const ELDER     = 0b0000_0100;
+        const HOUSEHOLD = 0b0000_1000;
 
-        const MALE   = 0b0001_0000;
+        const MALE      = 0b0001_0000;
         const FEMALE = 0b0010_0000;
 
         const MATERNAL = 0b0100_0000;
@@ -811,6 +817,20 @@ bitflags! {
         const NOT_ELDER = Self::CHILD.bits() | Self::ADULT.bits();
         const ANY_SEX = Self::MALE.bits() | Self::FEMALE.bits();
         const ANY     = Self::ANY_AGE.bits() | Self::ANY_SEX.bits();
+    }
+}
+
+
+impl<'de> serde::Deserialize<'de> for HouseholdTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let bits = u8::deserialize(deserializer)?;
+        Ok(Self::from_bits_truncate(bits))
+    }
+}
+
+impl Default for HouseholdTarget {
+    fn default() -> Self {
+        Self::ANY
     }
 }
 

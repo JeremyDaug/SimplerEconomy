@@ -1243,6 +1243,39 @@ impl Firm {
     /// review is noted in [`FirmStrategy::pushed`]. Does not write production
     /// line targets.
 
+    /// # Drift Personality
+    ///
+    /// Moves this firm's personality 10% of the way toward the
+    /// share-weighted average of its current owners.
+    pub fn drift_personality(&mut self, owners: &[(crate::game::personality::Personality, f64)]) {
+        let total: f64 = owners.iter().map(|(_, w)| *w).sum();
+        if total <= 0.0 { return; }
+        // Non-linear weight: 20% share → 2x, >50% → 10x.
+        // Linear below 20%, then scales up.
+        let weight = |fraction: f64| -> f64 {
+            if fraction > 0.5 { 10.0 }
+            else if fraction >= 0.2 { 2.0 + (fraction - 0.2) / 0.3 * 8.0 }
+            else { fraction / 0.2 * 2.0 }
+        };
+        let mut wsum = 0.0;
+        let mut avg = crate::game::personality::Personality::default();
+        for (p, w) in owners {
+            let frac = w / total;
+            let wt = weight(frac);
+            avg.aggression += p.aggression * wt;
+            avg.novelty += p.novelty * wt;
+            avg.centralization += p.centralization * wt;
+            avg.intervention += p.intervention * wt;
+            wsum += wt;
+        }
+        if wsum <= 0.0 { return; }
+        avg.aggression /= wsum;
+        avg.novelty /= wsum;
+        avg.centralization /= wsum;
+        avg.intervention /= wsum;
+        self.personality = self.personality.inherit(&avg, 0.1);
+    }
+
     pub fn review_strategy(
         &mut self, window: u32, cash_target_days: f64, marks: u8, current: f64,
         process: &Process, market: Option<&Market>, factuals: &Factuals,
@@ -1674,7 +1707,7 @@ impl Firm {
         rng: &mut dyn RngCore,
     ) -> ShopBook {
         let mut index = crate::game::pop::OfferIndex::default();
-        self.market_day_with(market, factuals, offers, &mut index, pops, firms_before, firms_after, rng)
+        self.market_day_with(market, factuals, offers, &mut index, pops, firms_before, firms_after, None, rng)
     }
 
     /// [`Firm::market_day`] with the day's offer index, which every shop of
@@ -1688,6 +1721,7 @@ impl Firm {
         pops: &mut [Pop],
         firms_before: &mut [Firm],
         firms_after: &mut [Firm],
+        nation: Option<&mut crate::game::nation::Nation>,
         rng: &mut dyn RngCore,
     ) -> ShopBook {
         if self.is_dead() {
@@ -1698,6 +1732,7 @@ impl Firm {
             firms_before,
             firms_after,
             pops,
+            nation,
             market,
             factuals,
             offers,

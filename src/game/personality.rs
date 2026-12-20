@@ -11,18 +11,27 @@
 
 use rand::RngCore;
 
-/// Two axes, each in [-1, 1].
+/// Four axes, each in [-1, 1].
 #[derive(Debug, Clone, Copy)]
 pub struct Personality {
     /// 1 is aggressive, -1 is passive.
     pub aggression: f64,
     /// 1 is cutting-edge, -1 is hidebound.
     pub novelty: f64,
+    /// 1 is centralizing, -1 is decentralizing.
+    pub centralization: f64,
+    /// 1 is overbearing / dirigiste, -1 is laissez-faire.
+    pub intervention: f64,
 }
 
 impl Default for Personality {
     fn default() -> Self {
-        Self { aggression: 0.0, novelty: 0.0 }
+        Self {
+            aggression: 0.0,
+            novelty: 0.0,
+            centralization: 0.0,
+            intervention: 0.0,
+        }
     }
 }
 
@@ -44,7 +53,14 @@ impl Personality {
         };
         let aggression = next();
         let novelty = next();
-        Self { aggression, novelty }
+        let centralization = next();
+        let intervention = next();
+        Self {
+            aggression,
+            novelty,
+            centralization,
+            intervention,
+        }
     }
 
     /// # Clamp
@@ -54,6 +70,8 @@ impl Personality {
         Self {
             aggression: self.aggression.clamp(-1.0, 1.0),
             novelty: self.novelty.clamp(-1.0, 1.0),
+            centralization: self.centralization.clamp(-1.0, 1.0),
+            intervention: self.intervention.clamp(-1.0, 1.0),
         }
     }
 
@@ -65,7 +83,55 @@ impl Personality {
         Self {
             aggression: self.aggression + share * (other.aggression - self.aggression),
             novelty: self.novelty + share * (other.novelty - self.novelty),
-        }.clamp()
+            centralization: self.centralization + share * (other.centralization - self.centralization),
+            intervention: self.intervention + share * (other.intervention - self.intervention),
+        }
+        .clamp()
+    }
+
+    /// Majority share of a government's daily budget allocated to the standing army.
+    ///
+    /// Ranges over `0.50..=0.75`, rising with `aggression` and mildly with `centralization`.
+    pub fn gov_military_share(&self) -> f64 {
+        let agg = (self.aggression.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let cen = (self.centralization.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        (0.50 + 0.20 * agg + 0.05 * cen).clamp(0.50, 0.75)
+    }
+
+    /// Share of a government's daily budget allocated to market subsidies.
+    ///
+    /// Ranges over `0.10..=0.35`, rising with `intervention`, and capped so
+    /// `gov_military_share() + gov_subsidy_share() <= 0.90`.
+    pub fn gov_subsidy_share(&self) -> f64 {
+        let intv = (self.intervention.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let raw = (0.10 + 0.25 * intv).clamp(0.10, 0.35);
+        raw.min((0.90 - self.gov_military_share()).max(0.05))
+    }
+
+    /// Maximum sustainable government debt expressed in days of rolling revenue.
+    ///
+    /// Ranges over `30.0..=90.0`, rising with `aggression` and `novelty`.
+    pub fn gov_debt_cap_days(&self) -> f64 {
+        let agg = (self.aggression.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let nov = (self.novelty.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        (30.0 + 40.0 * agg + 20.0 * nov).clamp(30.0, 90.0)
+    }
+
+    /// Target government treasury cash buffer expressed in days of rolling revenue.
+    ///
+    /// Ranges over `5.0..=20.0`, rising with `centralization` and lower when `aggression` is high.
+    pub fn gov_buffer_days(&self) -> f64 {
+        let cen = (self.centralization.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let agg = (self.aggression.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        (10.0 + 10.0 * cen - 5.0 * agg).clamp(5.0, 20.0)
+    }
+
+    /// Daily momentum rate at which a government's personality drifts toward its leaders.
+    ///
+    /// Ranges over `0.05..=0.12`, faster when `novelty` is higher and slower when hidebound.
+    pub fn gov_drift_rate(&self) -> f64 {
+        let nov = (self.novelty.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        (0.05 + 0.07 * nov).clamp(0.05, 0.12)
     }
 }
 
@@ -453,7 +519,7 @@ mod tests {
 
     #[test]
     fn passive_favors_saving() {
-        let p = Personality { aggression: -0.8, novelty: 0.0 };
+        let p = Personality { aggression: -0.8, novelty: 0.0, ..Personality::default() };
         let w = pop_goal_weights(&p);
         assert!(w[2] > w[0], "passive should save more than gather");
         assert!(w[4] < w[2], "passive should not party");
@@ -461,15 +527,15 @@ mod tests {
 
     #[test]
     fn aggressive_cutting_edge_gathers() {
-        let p = Personality { aggression: 0.8, novelty: 0.8 };
+        let p = Personality { aggression: 0.8, novelty: 0.8, ..Personality::default() };
         let w = pop_goal_weights(&p);
         assert!(w[0] > w[2], "aggressive should gather more than save");
     }
 
     #[test]
     fn ambition_scales_with_aggression() {
-        let hot = Personality { aggression: 1.0, novelty: 0.0 };
-        let cold = Personality { aggression: -1.0, novelty: 0.0 };
+        let hot = Personality { aggression: 1.0, novelty: 0.0, ..Personality::default() };
+        let cold = Personality { aggression: -1.0, novelty: 0.0, ..Personality::default() };
         assert!(ambition(&hot, 10.0) > ambition(&cold, 10.0));
     }
 
@@ -501,7 +567,7 @@ mod tests {
 
     #[test]
     fn research_weight_has_no_floor_and_leans_cutting_edge_over_aggressive() {
-        let weight = |aggression: f64, novelty: f64| firm_step_weights(&Personality { aggression, novelty })[10];
+        let weight = |aggression: f64, novelty: f64| firm_step_weights(&Personality { aggression, novelty, ..Personality::default() })[10];
         // No floor: a passive or hidebound firm, or a middling one, never picks it.
         assert_eq!(weight(0.0, 0.0), 0.0);
         assert_eq!(weight(-1.0, -1.0), 0.0);
@@ -511,19 +577,65 @@ mod tests {
         assert!((weight(1.0, 0.0) - RESEARCH_LEAN_AGGRESSION).abs() < 1e-12);
         assert!((weight(1.0, 1.0) - RESEARCH_LEAN_AGGRESSION - RESEARCH_LEAN_NOVELTY).abs() < 1e-12);
         // Every other goal keeps its floor of 1.
-        let all = firm_step_weights(&Personality { aggression: 0.0, novelty: 0.0 });
+        let all = firm_step_weights(&Personality { aggression: 0.0, novelty: 0.0, ..Personality::default() });
         assert!(all[..10].iter().all(|&w| w >= 1.0));
         // A finished research goal is divided by the repeat penalty, like any other.
-        let leaned = leaned_weights(firm_step_weights(&Personality { aggression: 0.0, novelty: 1.0 }), false, false, Some(10));
+        let leaned = leaned_weights(firm_step_weights(&Personality { aggression: 0.0, novelty: 1.0, ..Personality::default() }), false, false, Some(10));
         assert!((leaned[10] - RESEARCH_LEAN_NOVELTY / REPEAT_DIVISOR).abs() < 1e-12);
     }
 
     #[test]
     fn inherit_blends_toward_owner() {
-        let firm = Personality { aggression: 0.0, novelty: 0.0 };
-        let owner = Personality { aggression: 1.0, novelty: -1.0 };
+        let firm = Personality { aggression: 0.0, novelty: 0.0, ..Personality::default() };
+        let owner = Personality { aggression: 1.0, novelty: -1.0, ..Personality::default() };
         let got = firm.inherit(&owner, 0.5);
         assert!((got.aggression - 0.5).abs() < 1e-9);
         assert!((got.novelty - -0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn personality_four_axes_and_gov_effect_reads() {
+        let drawn = Personality::drawn(42);
+        for v in [drawn.aggression, drawn.novelty, drawn.centralization, drawn.intervention] {
+            assert!((-1.0..=1.0).contains(&v), "drawn axis out of bounds: {v}");
+        }
+        let clamped = Personality {
+            aggression: 2.0,
+            novelty: -2.0,
+            centralization: 3.0,
+            intervention: -5.0,
+        }
+        .clamp();
+        assert_eq!(clamped.aggression, 1.0);
+        assert_eq!(clamped.novelty, -1.0);
+        assert_eq!(clamped.centralization, 1.0);
+        assert_eq!(clamped.intervention, -1.0);
+
+        let base = Personality::default();
+        let blended = base.inherit(&clamped, 0.5);
+        assert!((blended.centralization - 0.5).abs() < 1e-9);
+        assert!((blended.intervention + 0.5).abs() < 1e-9);
+
+        let hawk = Personality {
+            aggression: 1.0,
+            novelty: 1.0,
+            centralization: 1.0,
+            intervention: 1.0,
+        };
+        let dove = Personality {
+            aggression: -1.0,
+            novelty: -1.0,
+            centralization: -1.0,
+            intervention: -1.0,
+        };
+        assert!(hawk.gov_military_share() > dove.gov_military_share());
+        assert!((0.50..=0.75).contains(&hawk.gov_military_share()));
+        assert!((0.50..=0.75).contains(&dove.gov_military_share()));
+        assert!(hawk.gov_military_share() + hawk.gov_subsidy_share() <= 0.90 + 1e-9);
+        assert!(dove.gov_military_share() + dove.gov_subsidy_share() <= 0.90 + 1e-9);
+        assert!(hawk.gov_debt_cap_days() > dove.gov_debt_cap_days());
+        assert!(hawk.gov_drift_rate() > dove.gov_drift_rate());
+        assert!((5.0..=20.0).contains(&hawk.gov_buffer_days()));
+        assert!((5.0..=20.0).contains(&dove.gov_buffer_days()));
     }
 }

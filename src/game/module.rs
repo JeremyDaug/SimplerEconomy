@@ -83,6 +83,56 @@ pub enum TaxKind {
     Flat,
 }
 
+/// A reusable target for goods, usable by taxes, bans, charters, and similar modules.
+///
+/// Empty lists match everything. Non-empty `goods` or `categories` is an OR.
+/// Non-empty `require_categories` is an AND filter on top of that.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct GoodTarget {
+    /// Specific goods that match (OR with categories).
+    #[serde(default)]
+    pub goods: Vec<usize>,
+    /// Categories that match (OR with goods).
+    #[serde(default)]
+    pub categories: Vec<String>,
+    /// If non-empty, the good must also belong to every category listed here.
+    #[serde(default)]
+    pub require_categories: Vec<String>,
+}
+
+impl GoodTarget {
+    /// Whether `good_id` with the given categories matches this target.
+    ///
+    /// Empty `goods` and `categories` match everything before the require filter.
+    /// `require_categories` must all be present when non-empty.
+    pub fn matches(&self, good_id: usize, good_categories: &[String]) -> bool {
+        let or_match = if self.goods.is_empty() && self.categories.is_empty() {
+            true
+        } else {
+            self.goods.contains(&good_id)
+                || self.categories.iter().any(|c| good_categories.contains(c))
+        };
+        if !or_match {
+            return false;
+        }
+        self.require_categories.iter().all(|c| good_categories.contains(c))
+    }
+}
+
+/// How a public provision prices its resale.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicPricing {
+    /// Quote like a normal firm.
+    Competitive,
+    /// Fixed margin over cost (positive or negative).
+    Margin(f64),
+    /// Specific price.
+    Fixed(Price),
+    /// Given free.
+    Free,
+}
+
 /// A piece an institution or a government can carry.
 ///
 /// Add one to give the host that function. Remove it to take the function
@@ -131,13 +181,13 @@ pub enum Module {
         #[serde(default = "ten")]
         per_household: f64,
     },
-    /// A targeted sales tax on one good.
+    /// A sales tax on a [`GoodTarget`].
     ///
     /// Collected from sellers after the market day into a tax bag.
     /// Enforcement cost is stubbed for later (bureaucracy + legitimacy).
     SalesTax {
-        /// The good taxed.
-        good: usize,
+        /// Which goods the tax hits. Empty matches all.
+        target: GoodTarget,
         /// Rate. For Percent this is a share (0.1 = 10%). For Flat this is
         /// coin per unit sold. Resolved via [`Price::resolve`] when a unit
         /// price is used.
@@ -155,14 +205,113 @@ pub enum Module {
         #[serde(default)]
         bureaucracy_cost: f64,
     },
-    /// Bans a good from being sold or bought. Stub for now: matching may
-    /// refuse it later. Enforcement cost stubbed.
+    /// Only listed actors may sell goods matching the target.
+    ///
+    /// Offers from anyone else are dropped before matching.
+    /// Empty holders means no one may sell it (same as a ban).
+    Charter {
+        /// Goods that require the charter.
+        target: GoodTarget,
+        /// Actors allowed to sell them.
+        #[serde(default)]
+        holders: Vec<crate::game::actor::Actor>,
+    },
+    /// Only one actor may sell goods matching the target.
+    ///
+    /// Exclusive version of [`Self::Charter`].
+    MonopolyCharter {
+        /// Goods under the monopoly.
+        target: GoodTarget,
+        /// The sole allowed seller.
+        holder: crate::game::actor::Actor,
+    },
+    /// Bans goods matching a [`GoodTarget`] from being sold or bought.
+    ///
+    /// Matching should refuse them. Enforcement cost stubbed.
     Ban {
-        /// The good banned.
-        good: usize,
+        /// Which goods are banned. Empty matches all.
+        target: GoodTarget,
         /// Stub enforcement cost.
         #[serde(default)]
         bureaucracy_cost: f64,
+    },
+    /// A wealth tax: percent of property value above a floor.
+    ///
+    /// Value is holdings at market price, excluding time and untradeables.
+    /// Floor is coin per household (pops) or a flat coin amount (firms).
+    /// Prevents starving actors out.
+    WealthTax {
+        /// Which holdings count. Empty matches all goods.
+        #[serde(default)]
+        target: GoodTarget,
+        /// Share of wealth above the floor. 0.01 = 1%.
+        rate: Price,
+        /// Coin exempt per household (pops) or flat exempt (firms).
+        #[serde(default)]
+        floor: f64,
+        /// Who pays.
+        #[serde(default)]
+        applies_to: AppliesTo,
+    },
+    /// An income tax on wages received.
+    ///
+    /// Charges rate × `pop.records.owner_pay` (owner wage + dividend
+    /// paid that day). Distinct from sales tax, which hits goods.
+    /// Firms are not charged; this is earned income on pops.
+    IncomeTax {
+        /// Share of wages received.
+        rate: Price,
+    },
+    /// A VAT on firms: rate × (output value − input cost).
+    ///
+    /// Uses the day's production value, not sales. Already scaled by
+    /// the runs the firm actually did. Only firms pay it.
+    Vat {
+        /// Share of value added.
+        rate: Price,
+    },
+    /// A tax per live birth (survived infant mortality) in a pop.
+    ///
+    /// Charged on [`crate::game::household::Household::live_births`]
+    /// times household count. Population-growth tax.
+    BabyTax {
+        /// Coin per live birth.
+        rate: Price,
+    },
+    /// A poll tax charged per matching person in a pop.
+    ///
+    /// `target` selects age and/or sex bands via [`HouseholdTarget`].
+    /// Empty target matches everyone. Collected into the pop's tax bag.
+    PollTax {
+        /// Who is counted. Empty = all people.
+        #[serde(default = "default_poll_target")]
+        target: crate::game::household::HouseholdTarget,
+        /// Coin per matching person per day.
+        rate: Price,
+        /// Who pays. Firms are ignored; poll is pop-only.
+        #[serde(default)]
+        applies_to: AppliesTo,
+    },
+    /// Buys a good from the market early in the day and resells it.
+    ///
+    /// Price-insensitive on the buy side (meets a quantity target).
+    /// Resale pricing is set by `pricing`. If `allow_debt` the nation
+    /// can print coin to cover a shortfall.
+    PublicProvision {
+        /// The good provided.
+        good: usize,
+        /// Units the nation tries to have available today.
+        target_units: f64,
+        /// How the resale is priced.
+        pricing: PublicPricing,
+        /// Whether shortfalls can be covered by printing debt.
+        #[serde(default)]
+        allow_debt: bool,
+        /// Firm the nation owns and controls for this provision.
+        /// `None` means buy-from-private and resell. `Some` means the
+        /// nation creates or already owns that firm and covers its losses.
+        #[serde(default)]
+        owned_firm: Option<usize>,
     },
 }
 
@@ -174,6 +323,9 @@ fn ten() -> f64 {
 }
 fn research_rate() -> f64 {
     0.05
+}
+fn default_poll_target() -> crate::game::household::HouseholdTarget {
+    crate::game::household::HouseholdTarget::ANY
 }
 
 impl Module {
@@ -216,20 +368,123 @@ impl Module {
     }
 
     /// The sales tax module, if this is one.
-    pub fn sales_tax(&self) -> Option<(&Price, TaxKind, AppliesTo, f64)> {
+    pub fn sales_tax(&self) -> Option<(&GoodTarget, &Price, TaxKind, AppliesTo, f64)> {
         match self {
-            Self::SalesTax { rate, kind, applies_to, bureaucracy_cost, .. } => {
-                Some((rate, *kind, *applies_to, *bureaucracy_cost))
+            Self::SalesTax { target, rate, kind, applies_to, bureaucracy_cost } => {
+                Some((target, rate, *kind, *applies_to, *bureaucracy_cost))
             }
             _ => None,
         }
     }
 
-    /// The ban module, if this is one.
-    pub fn ban(&self) -> Option<(usize, f64)> {
+    /// The charter module, if this is one.
+    pub fn charter(&self) -> Option<(&GoodTarget, &[crate::game::actor::Actor])> {
         match self {
-            Self::Ban { good, bureaucracy_cost } => Some((*good, *bureaucracy_cost)),
+            Self::Charter { target, holders } => Some((target, holders.as_slice())),
             _ => None,
+        }
+    }
+
+    /// The monopoly charter module, if this is one.
+    pub fn monopoly_charter(&self) -> Option<(&GoodTarget, crate::game::actor::Actor)> {
+        match self {
+            Self::MonopolyCharter { target, holder } => Some((target, *holder)),
+            _ => None,
+        }
+    }
+
+    /// The ban module, if this is one.
+    pub fn ban(&self) -> Option<(&GoodTarget, f64)> {
+        match self {
+            Self::Ban { target, bureaucracy_cost } => Some((target, *bureaucracy_cost)),
+            _ => None,
+        }
+    }
+
+    /// The wealth tax module, if this is one.
+    pub fn wealth_tax(&self) -> Option<(&GoodTarget, &Price, f64, AppliesTo)> {
+        match self {
+            Self::WealthTax { target, rate, floor, applies_to } => Some((target, rate, *floor, *applies_to)),
+            _ => None,
+        }
+    }
+
+    /// The income tax module, if this is one.
+    pub fn income_tax(&self) -> Option<&Price> {
+        match self {
+            Self::IncomeTax { rate } => Some(rate),
+            _ => None,
+        }
+    }
+
+    /// The VAT module, if this is one.
+    pub fn vat(&self) -> Option<&Price> {
+        match self {
+            Self::Vat { rate } => Some(rate),
+            _ => None,
+        }
+    }
+
+    /// The baby tax module, if this is one.
+    pub fn baby_tax(&self) -> Option<&Price> {
+        match self {
+            Self::BabyTax { rate } => Some(rate),
+            _ => None,
+        }
+    }
+
+    /// The poll tax module, if this is one.
+    pub fn poll_tax(&self) -> Option<(crate::game::household::HouseholdTarget, &Price, AppliesTo)> {
+        match self {
+            Self::PollTax { target, rate, applies_to } => Some((*target, rate, *applies_to)),
+            _ => None,
+        }
+    }
+
+    /// The public provision module, if this is one.
+    pub fn public_provision(&self) -> Option<(usize, f64, &PublicPricing, bool, Option<usize>)> {
+        match self {
+            Self::PublicProvision { good, target_units, pricing, allow_debt, owned_firm } => {
+                Some((*good, *target_units, pricing, *allow_debt, *owned_firm))
+            }
+            _ => None,
+        }
+    }
+
+    /// Stable identifier for per-law soft lockouts (re-enacting or repealing
+    /// the same law within its cooldown window).
+    pub fn lockout_key(&self) -> String {
+        fn target_key(target: &GoodTarget) -> String {
+            if !target.goods.is_empty() {
+                let mut goods = target.goods.clone();
+                goods.sort_unstable();
+                goods.dedup();
+                let parts: Vec<String> = goods.iter().map(|g| g.to_string()).collect();
+                format!("g{}", parts.join(","))
+            } else if !target.categories.is_empty() {
+                let mut cats = target.categories.clone();
+                cats.sort();
+                cats.dedup();
+                format!("c{}", cats.join(","))
+            } else {
+                "all".to_string()
+            }
+        }
+        match self {
+            Self::SalesTax { target, .. } => format!("SalesTax:{}", target_key(target)),
+            Self::IncomeTax { .. } => "IncomeTax".to_string(),
+            Self::PollTax { .. } => "PollTax".to_string(),
+            Self::BabyTax { .. } => "BabyTax".to_string(),
+            Self::Vat { .. } => "Vat".to_string(),
+            Self::WealthTax { .. } => "WealthTax".to_string(),
+            Self::PublicProvision { good, .. } => format!("PublicProvision:{good}"),
+            Self::Ban { target, .. } => format!("Ban:{}", target_key(target)),
+            Self::Charter { target, .. } => format!("Charter:{}", target_key(target)),
+            Self::MonopolyCharter { target, .. } => format!("MonopolyCharter:{}", target_key(target)),
+            Self::Produce { good, .. } => format!("Produce:{good}"),
+            Self::Services { process, .. } => format!("Services:{process}"),
+            Self::Research { .. } => "Research".to_string(),
+            Self::Festival { .. } => "Festival".to_string(),
         }
     }
 }

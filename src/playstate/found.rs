@@ -136,6 +136,15 @@ impl PlayState {
                 continue;
             }
             let Some(output) = process.outputs.first() else { continue };
+            // Charter/ban gate: if a nation bans or charters this good,
+            // an unchartered new firm cannot be founded to sell it.
+            if let Some(nation) = self.actors.nations.values().next() {
+                let categories = self.factuals.goods.get(&output.good)
+                    .map(|g| g.categories.as_slice()).unwrap_or(&[]);
+                if nation.is_banned(output.good, categories) || nation.is_chartered(output.good, categories) {
+                    continue;
+                }
+            }
             let row = self.market.goods.get(&output.good);
             let flooded = row.is_some_and(|row| row.offered > row.sought * 2.0 && row.offered > 1.0);
             if flooded || !inputs_reachable(process, &self.market, &worked) {

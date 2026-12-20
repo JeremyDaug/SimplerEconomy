@@ -227,6 +227,8 @@ pub(crate) struct ShopCtx<'a> {
     pub(crate) firms_before: &'a mut [Firm],
     /// Firms that can sell, listed after the firm now shopping.
     pub(crate) firms_after: &'a mut [Firm],
+    /// The nation on this market, when one can sell public-provision offers.
+    pub(crate) nation: Option<&'a mut crate::game::nation::Nation>,
 }
 
 /// # Offer Index
@@ -520,13 +522,14 @@ pub(crate) fn buy_from_offers(
     pops: &mut [Pop], firms: &mut [Firm], market: &Market, factuals: &Factuals,
     offers: &mut Vec<SellOffer>, rng: &mut dyn RngCore,
 ) -> ShopBook {
-    buy_from_offers_with(pops, firms, market, factuals, offers, &mut OfferIndex::default(), rng)
+    buy_from_offers_with(pops, firms, None, market, factuals, offers, &mut OfferIndex::default(), rng)
 }
 
 /// [`buy_from_offers`] with the day's [`OfferIndex`] for `offers`, which
 /// the firm shops before it already built.
 pub(crate) fn buy_from_offers_with(
-    pops: &mut [Pop], firms: &mut [Firm], market: &Market, factuals: &Factuals,
+    pops: &mut [Pop], firms: &mut [Firm], nation: Option<&mut crate::game::nation::Nation>,
+    market: &Market, factuals: &Factuals,
     offers: &mut Vec<SellOffer>, index: &mut OfferIndex, rng: &mut dyn RngCore,
 ) -> ShopBook {
     // No tender, so nothing can be paid.
@@ -549,6 +552,7 @@ pub(crate) fn buy_from_offers_with(
         buyer: Actor::Pop(0),
         firms_before: firms,
         firms_after: &mut none,
+        nation,
     };
     for buyer_at in order {
         ctx.buyer = Actor::Pop(pops[buyer_at].id);
@@ -589,13 +593,14 @@ pub(crate) fn shop_firm(
     firm: &mut Firm, firms_before: &mut [Firm], firms_after: &mut [Firm], pops: &mut [Pop],
     market: &Market, factuals: &Factuals, offers: &mut Vec<SellOffer>, rng: &mut dyn RngCore,
 ) -> ShopBook {
-    shop_firm_with(firm, firms_before, firms_after, pops, market, factuals, offers, &mut OfferIndex::default(), rng)
+    shop_firm_with(firm, firms_before, firms_after, pops, None, market, factuals, offers, &mut OfferIndex::default(), rng)
 }
 
 /// [`shop_firm`] with the day's [`OfferIndex`] for `offers`, kept across
 /// every shop of the day.
 pub(crate) fn shop_firm_with(
     firm: &mut Firm, firms_before: &mut [Firm], firms_after: &mut [Firm], pops: &mut [Pop],
+    nation: Option<&mut crate::game::nation::Nation>,
     market: &Market, factuals: &Factuals, offers: &mut Vec<SellOffer>, index: &mut OfferIndex,
     rng: &mut dyn RngCore,
 ) -> ShopBook {
@@ -614,6 +619,7 @@ pub(crate) fn shop_firm_with(
         buyer: Actor::Firm(firm.id),
         firms_before,
         firms_after,
+        nation,
     };
     let mut claimed: HashMap<usize, f64> = HashMap::new();
     for (&good, row) in &firm.property {
@@ -4021,7 +4027,16 @@ fn pull_from_seller(
             }
             firm.budget.sold_value += units * price;
         }
-        Actor::Institution(_) | Actor::Nation(_) => panic!("seller is in the market"),
+        Actor::Nation(id) => {
+            let nation = ctx
+                .nation
+                .as_deref_mut()
+                .filter(|n| n.id == id)
+                .expect("seller is in the market");
+            let taken = nation.pay_out(good, units);
+            debug_assert!((taken - units).abs() <= 1e-6);
+        }
+        Actor::Institution(_) => panic!("seller is in the market"),
     }
     reduce_offer_ctx(ctx, seller, good, units);
 }
@@ -4055,7 +4070,15 @@ fn credit_good(
                 row.sold += units;
             }
         }
-        Actor::Institution(_) | Actor::Nation(_) => panic!("seller is in the market"),
+        Actor::Nation(id) => {
+            let nation = ctx
+                .nation
+                .as_deref_mut()
+                .filter(|n| n.id == id)
+                .expect("seller is in the market");
+            nation.receive(good, units);
+        }
+        Actor::Institution(_) => panic!("seller is in the market"),
     }
 }
 

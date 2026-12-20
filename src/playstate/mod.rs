@@ -91,6 +91,7 @@ impl PlayState {
             self.seed_starting_coin();
             self.seed_starting_land_use();
             self.seed_starting_shares();
+            self.seed_government();
         }
         self.factuals.pick_bucket_goods(&self.market, self.turn);
         let mut day = self.open_ledger_day();
@@ -98,10 +99,16 @@ impl PlayState {
         self.player_action_phase();
         self.apply_player_demographic_changes();
         self.drift_religions();
-        self.market_day();
-        self.government_day();
+        let market_minted = self.market_day();
+        if market_minted > 0.0 {
+            if let Some(coin) = self.market.principal() {
+                day.coins.entry(coin).or_default().minted += market_minted;
+            }
+        }
+        self.government_day(&mut day);
         self.release_holds();
         self.production();
+        self.government_post_production(&mut day);
         self.institutions_day(&mut day);
         self.convert_research();
         self.learn_by_experience();
@@ -111,11 +118,23 @@ impl PlayState {
         self.sentiments();
         self.migrate();
         self.growth(&mut day);
-        self.decay();
+        self.decay(&mut day);
         self.rescale();
         self.record_keeping();
         self.planning(&mut day);
         self.found_firm();
+        // Drift firm personalities toward current owners.
+        for firm in self.actors.firms.values_mut() {
+            let owners: Vec<_> = self.market.ownership.iter()
+                .filter(|row| matches!(row.subject, crate::game::market::OwnershipSubject::Firm(id) if id == firm.id))
+                .filter_map(|row| {
+                    if let crate::game::actor::Actor::Pop(pid) = row.holder {
+                        self.actors.pops.get(&pid).map(|p| (p.personality, row.fraction))
+                    } else { None }
+                })
+                .collect();
+            firm.drift_personality(&owners);
+        }
         self.add_firm_lines();
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
@@ -252,7 +271,17 @@ impl PlayState {
                 continue;
             };
             let holders = crate::game::share::holders(id, &self.actors.pops, &self.actors.firms, &self.market);
-            assert!(!holders.is_empty(), "turn {}: live firm {} has no holder", self.turn, firm.id);
+            let nation_holds = self
+                .actors
+                .nations
+                .values()
+                .any(|nation| nation.holding(crate::game::share::share_id(id)) > 1e-9);
+            assert!(
+                !holders.is_empty() || nation_holds,
+                "turn {}: live firm {} has no holder",
+                self.turn,
+                firm.id
+            );
         }
     }
 
@@ -334,6 +363,8 @@ impl PlayState {
         firm_ids.sort_unstable();
         let mut institution_ids: Vec<usize> = self.actors.institutions.keys().copied().collect();
         institution_ids.sort_unstable();
+        let mut nation_ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        nation_ids.sort_unstable();
         let mut held = BTreeMap::new();
         for &coin in &self.market.currencies {
             let pops = pop_ids
@@ -347,7 +378,10 @@ impl PlayState {
             let institutions = institution_ids
                 .iter()
                 .map(|id| self.actors.institutions[id].holding(coin));
-            held.insert(coin, pops.chain(firms).chain(institutions).sum());
+            let nations = nation_ids
+                .iter()
+                .map(|id| self.actors.nations[id].holding(coin));
+            held.insert(coin, pops.chain(firms).chain(institutions).chain(nations).sum());
         }
         held
     }
@@ -394,6 +428,10 @@ impl PlayState {
     /// Desire updates are not written yet.
     fn start_of_day(&mut self) {
         self.actors.start_day(&mut self.market, &self.factuals);
+        for nation in self.actors.nations.values_mut() {
+            nation.last_day = crate::game::nation::NationDay::default();
+            nation.reset_daily_module_stats();
+        }
     }
 
     /// # Player Action Phase
@@ -454,12 +492,21 @@ impl PlayState {
             }
             let roll = rng.r#gen::<f64>();
             let mut draw = attractions.clone();
-            // Double the attraction of a religion that gave this pop charity
-            // yesterday. The mark is cleared so it lasts one draw.
-            if let Some(pull) = pop.charity_pull.take() {
-                if let Some(entry) = draw.iter_mut().find(|(rid, _)| *rid == pull) {
-                    entry.1 *= 2.0;
+            // Apply charity pull (+100%) and government pull (+200%) as
+            // additive percentage bonuses: +100% alone is 2x, +200% alone is
+            // 3x, and both on the same religion stack to +300% (4x). Both
+            // marks clear so they last one draw.
+            let charity = pop.charity_pull.take();
+            let government = pop.government_pull.take();
+            for (rid, weight) in &mut draw {
+                let mut mult = 1.0_f64;
+                if charity == Some(*rid) {
+                    mult += 1.0;
                 }
+                if government == Some(*rid) {
+                    mult += 2.0;
+                }
+                *weight *= mult;
             }
             if let Some(religion) = crate::game::religion::pick_religion(&draw, roll) {
                 pop.set_religion(religion, &self.factuals);
@@ -537,20 +584,32 @@ impl PlayState {
     /// Pops and firms listed on the market are taken out of [`Actors`] for
     /// the day, in ascending id order, and returned after. The rng is
     /// seeded from `turn`. The day is [`Market::market_day`].
-    fn market_day(&mut self) {
+    fn market_day(&mut self) -> f64 {
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
         self.market.day_seed = self.turn ^ (self.market.id as u64);
         *self.market.day_rng.lock().unwrap() = StdRng::seed_from_u64(self.market.day_seed);
         let mut rng = StdRng::seed_from_u64(self.market.day_seed);
-        self.market
-            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng);
+        // Banned goods from the nation's Ban modules (V1 has one nation).
+        let mut banned = std::collections::HashSet::new();
+        if let Some(nation) = self.actors.nations.values().next() {
+            for (id, good) in &self.factuals.goods {
+                if nation.is_banned(*id, &good.categories) {
+                    banned.insert(*id);
+                }
+            }
+        }
+        let mut nation = self.actors.nations.values_mut().next();
+        let minted = self
+            .market
+            .market_day(&self.factuals, &mut pops, &mut firms, &mut rng, &banned, nation.as_deref_mut());
         for pop in pops {
             self.actors.pops.insert(pop.id, pop);
         }
         for firm in firms {
             self.actors.firms.insert(firm.id, firm);
         }
+        minted
     }
 
     /// # Government Day
@@ -560,18 +619,395 @@ impl PlayState {
     /// Seeds a default nation and ruler pop on the first call if none exist.
     /// Collection is partial; unpaid tax is the dodge hook. The ruler
     /// receives `ruler_share` of what was collected.
-    fn government_day(&mut self) {
+    /// Deterministic household-weighted average of one day's basic needs
+    /// across pops (sorted by ascending id), falling back to the lowest-id
+    /// pop's `day_savings`, or `1.0` when no pops exist.
+    fn days_needs(&self) -> f64 {
+        let mut ids: Vec<usize> = self.actors.pops.keys().copied().collect();
+        ids.sort_unstable();
+        let mut weighted = 0.0;
+        let mut total_households = 0.0;
+        for &id in &ids {
+            let pop = &self.actors.pops[&id];
+            let h = pop.demographics.household.count.max(0.0);
+            if h > 0.0 {
+                weighted += pop.day_savings(&self.market) * h;
+                total_households += h;
+            }
+        }
+        if total_households > 0.0 {
+            weighted / total_households
+        } else if let Some(&first) = ids.first() {
+            self.actors.pops[&first].day_savings(&self.market)
+        } else {
+            1.0
+        }
+    }
+
+    /// One day of a tier's needs **per household** across all pops: the
+    /// summed whole-pop [`crate::game::pop::Pop::tier_cost`] over the summed
+    /// household count, in ascending pop id order so the sum is deterministic.
+    /// Falls back to `1.0` (tier 0) or `0.0` (other tiers) with no households.
+    ///
+    /// [`Self::days_needs`] keeps its whole-pop meaning for tax rates and
+    /// public pricing; per-household money, like a soldier's wage, uses this.
+    fn household_tier_needs(&self, tier: usize) -> f64 {
+        let mut ids: Vec<usize> = self.actors.pops.keys().copied().collect();
+        ids.sort_unstable();
+        let mut cost = 0.0;
+        let mut households = 0.0;
+        for &id in &ids {
+            let pop = &self.actors.pops[&id];
+            let h = pop.demographics.household.count.max(0.0);
+            if h > 0.0 {
+                cost += pop.tier_cost(&self.market, tier);
+                households += h;
+            }
+        }
+        if households > 0.0 {
+            cost / households
+        } else if tier == 0 {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// One day of basic needs per household. See [`Self::household_tier_needs`].
+    fn household_days_needs(&self) -> f64 {
+        self.household_tier_needs(0)
+    }
+
+    fn government_day(&mut self, day: &mut LedgerDay) {
         if self.actors.nations.is_empty() {
             self.seed_government();
         }
         let Some(coin) = self.market.principal() else { return; };
-        let days_needs = self.actors.pops.values().next().map_or(1.0, |p| p.day_savings(&self.market));
-        let sold = &self.market.sold;
-        let ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        let days_needs = self.days_needs();
+        let mut ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        ids.sort_unstable();
         for id in ids {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
-            nation.fill_tax_bags(sold, days_needs, &mut self.actors);
-            nation.collect_taxes(coin, &mut self.actors);
+            // Drift nation personality toward its leaders (currently ruler pop).
+            if let Some(ruler_id) = nation.ruler {
+                if let Some(ruler) = self.actors.pops.get(&ruler_id) {
+                    nation.drift_personality(&[(ruler.personality, 1.0)]);
+                }
+            }
+            // Create any missing owned firms (PublicProvision + internal bureaucracy firm).
+            let mut next_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
+            nation.ensure_owned_firms(&mut self.factuals, &mut self.market, &mut self.actors.firms, &mut next_id);
+            let households: f64 = self.actors.pops.values().map(|p| p.demographics.household.count).sum();
+            nation.sync_bureaucracy_firm_target(&mut self.actors.firms, &self.factuals, households);
+            // Allocate held bureaucracy and enforcement across modules by priority before taxing.
+            nation.allocate_admin_capacity(households, &self.market);
+            nation.record_provision_sales(&self.market.sold);
+            nation.fill_tax_bags(&self.market.sold, days_needs, &mut self.actors, &self.factuals);
+            nation.fill_poll_tax(&mut self.actors, days_needs);
+            nation.fill_baby_tax(&mut self.actors, days_needs);
+            nation.fill_wealth_tax(&mut self.actors, &self.market, &self.factuals, days_needs);
+            nation.fill_income_tax(&mut self.actors, days_needs);
+            let collected = nation.collect_taxes(coin, &mut self.actors);
+            nation.last_day.tax_collected = collected;
+            nation.update_revenue_ema(collected);
+
+            // Accrue interest, service debt from treasury above minimum operating reserve, and update debt brake.
+            let interest = nation.debt * nation.interest_rate;
+            nation.accrue_interest();
+            nation.last_day.interest_paid = interest;
+            // Per-household money: soldier households are paid per household, so
+            // price their needs per household, not per pop (`days_needs`).
+            let basic_needs = self.household_days_needs();
+            let common_needs = self.household_tier_needs(1);
+            let min_reserve = (nation.military.hired * basic_needs.max(crate::game::nation::Nation::MIN_SOLDIER_WAGE))
+                .max(nation.revenue_ema);
+            let repaid = nation.service_debt(coin, min_reserve);
+            if repaid > 0.0 {
+                day.coins.entry(coin).or_default().destroyed += repaid;
+            }
+            nation.update_debt_brake();
+
+            // Rough GDP: sum of today's traded value across goods.
+            let gdp: f64 = self.market.sold.values().map(|(_, v)| *v).sum();
+            nation.check_crises(gdp, collected);
+            nation.apply_crises();
+            let target = nation.legitimacy_target(&self.actors);
+            nation.drift_legitimacy(target);
+            // Adjust soldier enforcement/military split before drift_authority clears enforcement_pressure.
+            nation.adjust_enforcement_share(households);
+            let auth_target = nation.authority_target(households);
+            nation.drift_authority(auth_target);
+            // Full Default countdown: if both crisis flags persist past the scaled
+            // grace window, complete default (close expenses, cancel debt, regime collapse).
+            let defaulted = nation.step_default_countdown(self.turn, target);
+            // Periodic autocratic law review (accelerated in crisis; waived authority
+            // triggers for fiscal rescue in Full Default; skipped on exact collapse day).
+            if !defaulted {
+                nation.review_laws(self.turn, target, households, &self.market, &self.factuals);
+            }
+            // Tick active temporary decrees (SpecialTax collection, GoodwillDisbursement payout, buff timers).
+            nation.tick_decrees(&mut self.actors.pops, coin);
+
+            // Debt-bounded daily budget envelope: military standing army + market subsidies.
+            // Collapsed to 0.0 during Full Default (and on the day of total default);
+            // TODO(future): also collapse any transfers/stipends to joined `nation.institutions`.
+            let (_total_budget, military_budget, subsidy_budget) = if defaulted {
+                (0.0, 0.0, 0.0)
+            } else {
+                nation.budget_envelope(coin)
+            };
+            nation.size_subsidies(&self.market, subsidy_budget);
+            // The wage covers basic needs at minimum, rising toward common needs
+            // once the army is at its manpower cap and the budget has room.
+            let gear = nation.soldier_gear_upkeep(&self.market, &self.factuals);
+            let (soldier_wage, target_size) = crate::game::nation::Nation::plan_standing_army(
+                basic_needs,
+                common_needs,
+                gear,
+                military_budget,
+                (households * 0.20).floor(),
+            );
+            nation.military.target_size = target_size;
+            self.reconcile_standing_army(&mut nation);
+            // Force and armor roll toward what today's men and held gear support.
+            nation.update_military_ratings();
+
+            // Pay hired soldiers (bounded by debt_cap), agents, and politicos in deterministic pop id order.
+            // Wages come from treasury coin on hand; no new debt is printed in a budgetary crisis.
+            let (_, wage_minted) = nation.pay_soldiers_bounded(&mut self.actors.pops, coin, soldier_wage, !nation.in_budgetary_crisis());
+            if wage_minted > 0.0 {
+                day.coins.entry(coin).or_default().minted += wage_minted;
+            }
+            let collected_share = collected * 0.02;
+            let mut pop_ids: Vec<usize> = self.actors.pops.keys().copied().collect();
+            pop_ids.sort_unstable();
+            for pop_id in pop_ids {
+                let Some(pop) = self.actors.pops.get_mut(&pop_id) else { continue; };
+                match pop.role {
+                    crate::game::pop::PopRole::GovernmentAgent => {
+                        // Clerk wage. Restricted to clerical/bureaucracy in planning.
+                        let paid = nation.pay_out(coin, 1.0);
+                        if paid > 0.0 {
+                            pop.receive_payment(coin, paid);
+                            nation.last_day.wages_paid += paid;
+                        }
+                    }
+                    crate::game::pop::PopRole::Politico => {
+                        // Cut of tax revenue. Small legitimacy push.
+                        if collected_share > 0.0 {
+                            let paid = nation.pay_out(coin, collected_share);
+                            if paid > 0.0 {
+                                pop.receive_payment(coin, paid);
+                                nation.last_day.wages_paid += paid;
+                            }
+                        }
+                        nation.legitimacy_push += 0.01;
+                    }
+                    crate::game::pop::PopRole::Owner => {
+                        // Marked; ownership itself is on the market.
+                    }
+                    _ => {}
+                }
+            }
+
+            // Remainder dividend to the ruler pop once debt is clear and treasury exceeds buffer
+            // (skipped during Full Default or on the day of total default).
+            if !defaulted {
+                nation.pay_ruler_dividend(coin, &mut self.actors.pops);
+            }
+            self.actors.nations.insert(id, nation);
+        }
+    }
+
+    /// Reconciles hired `PopRole::Soldier` households toward `nation.military.target_size`,
+    /// recruiting from surplus civilian pops or demobilizing excess back to civilian pops
+    /// while conserving total households, people, and coin/property.
+    fn reconcile_standing_army(&mut self, nation: &mut crate::game::nation::Nation) {
+        let mut soldier_ids: Vec<usize> = self
+            .actors
+            .pops
+            .values()
+            .filter(|p| p.role == crate::game::pop::PopRole::Soldier && self.market.pops.contains(&p.id))
+            .map(|p| p.id)
+            .collect();
+        soldier_ids.sort_unstable();
+
+        let mut hired: f64 = soldier_ids
+            .iter()
+            .map(|id| self.actors.pops[id].demographics.household.count)
+            .sum();
+        let drafted: f64 = self
+            .actors
+            .pops
+            .values()
+            .filter(|p| p.role == crate::game::pop::PopRole::Conscript && self.market.pops.contains(&p.id))
+            .map(|p| p.demographics.household.count)
+            .sum();
+
+        let target = nation.military.target_size.max(0.0);
+        let currencies = self.market.currencies.clone();
+        let skills: Vec<usize> = Vec::new();
+
+        if hired + 0.5 < target {
+            // Recruit up to a gentle daily pace from willing civilian pops with surplus households.
+            let shortfall = target - hired;
+            let mut want = (shortfall * 0.2).max(1.0).min(shortfall);
+            let mut donors: Vec<usize> = self
+                .actors
+                .pops
+                .values()
+                .filter(|p| {
+                    p.role == crate::game::pop::PopRole::None
+                        && Some(p.id) != nation.ruler
+                        && self.market.pops.contains(&p.id)
+                        && !self.market.holds_shares(p.id)
+                        && p.demographics.household.count >= 3.0
+                })
+                .map(|p| p.id)
+                .collect();
+            donors.sort_unstable_by(|a, b| {
+                self.actors.pops[b]
+                    .demographics
+                    .household
+                    .count
+                    .total_cmp(&self.actors.pops[a].demographics.household.count)
+                    .then(a.cmp(b))
+            });
+
+            let mut garrison_id = soldier_ids.first().copied();
+            for donor_id in donors {
+                if want < 1.0 {
+                    break;
+                }
+                let avail = (self.actors.pops[&donor_id].demographics.household.count - 2.0).floor();
+                let take = avail.min(want.floor());
+                if take < 1.0 {
+                    continue;
+                }
+                let new_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
+                let mut recruits = self
+                    .actors
+                    .pops
+                    .get_mut(&donor_id)
+                    .expect("donor")
+                    .split_off(new_id, take, &currencies, &skills);
+                recruits.role = crate::game::pop::PopRole::Soldier;
+
+                if let Some(gid) = garrison_id {
+                    let garrison = self.actors.pops.get_mut(&gid).expect("garrison");
+                    garrison.pre_growth_population = garrison.demographics.total_population();
+                    garrison
+                        .demographics
+                        .household
+                        .absorb(&recruits.demographics.household, recruits.demographics.household.count);
+                    garrison.rescale();
+                    garrison.absorb_property(&mut recruits);
+                } else {
+                    self.actors.pops.insert(new_id, recruits);
+                    self.market.pops.insert(new_id);
+                    garrison_id = Some(new_id);
+                }
+                hired += take;
+                want -= take;
+            }
+        } else if hired > target + 0.5 {
+            // The cap is hard: everything above target_size is demobilized now,
+            // whether budget cuts or migration into the garrison put it there.
+            let excess = hired - target;
+            let mut drop_want = excess;
+            let civ_target = self
+                .actors
+                .pops
+                .values()
+                .filter(|p| {
+                    p.role == crate::game::pop::PopRole::None
+                        && Some(p.id) != nation.ruler
+                        && self.market.pops.contains(&p.id)
+                })
+                .map(|p| p.id)
+                .min();
+
+            for sid in soldier_ids {
+                if drop_want < 1.0 {
+                    break;
+                }
+                let count = self.actors.pops[&sid].demographics.household.count;
+                if count - drop_want < 1.0 {
+                    // Whole garrison pop returns to civilian life (or merges into a civilian pop).
+                    if let Some(cid) = civ_target {
+                        let mut gone = self.actors.pops.remove(&sid).expect("soldier pop");
+                        let into = self.actors.pops.get_mut(&cid).expect("civ target");
+                        into.pre_growth_population = into.demographics.total_population();
+                        into.demographics
+                            .household
+                            .absorb(&gone.demographics.household, gone.demographics.household.count);
+                        into.rescale();
+                        into.absorb_property(&mut gone);
+                        self.market.pass_ownership(sid, cid);
+                        self.market.unlist_merged(sid, cid);
+                    } else if let Some(pop) = self.actors.pops.get_mut(&sid) {
+                        pop.role = crate::game::pop::PopRole::None;
+                    }
+                    hired = (hired - count).max(0.0);
+                    drop_want = (drop_want - count).max(0.0);
+                } else {
+                    let take = drop_want.floor().min(count - 1.0);
+                    if take < 1.0 {
+                        continue;
+                    }
+                    let new_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
+                    let mut discharged = self
+                        .actors
+                        .pops
+                        .get_mut(&sid)
+                        .expect("soldier pop")
+                        .split_off(new_id, take, &currencies, &skills);
+                    discharged.role = crate::game::pop::PopRole::None;
+                    if let Some(cid) = civ_target {
+                        let into = self.actors.pops.get_mut(&cid).expect("civ target");
+                        into.pre_growth_population = into.demographics.total_population();
+                        into.demographics
+                            .household
+                            .absorb(&discharged.demographics.household, discharged.demographics.household.count);
+                        into.rescale();
+                        into.absorb_property(&mut discharged);
+                    } else {
+                        self.actors.pops.insert(new_id, discharged);
+                        self.market.pops.insert(new_id);
+                    }
+                    hired = (hired - take).max(0.0);
+                    drop_want = (drop_want - take).max(0.0);
+                }
+            }
+        }
+
+        nation.military.hired = hired;
+        nation.military.drafted = drafted;
+        nation.military.size = hired + drafted;
+    }
+
+    /// # Government Post-Production
+    ///
+    /// Runs after production so `firm.budget.output_value` and
+    /// `firm.budget.input_cost` reflect today's runs:
+    /// 1. Fills and collects VAT.
+    /// 2. Covers daily operating losses on government-owned firms, booking
+    ///    any printed debt coin onto `day`.
+    fn government_post_production(&mut self, day: &mut LedgerDay) {
+        let Some(coin) = self.market.principal() else { return; };
+        let days_needs = self.days_needs();
+        let mut ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let mut nation = self.actors.nations.remove(&id).expect("nation");
+            nation.fill_vat(&mut self.actors, days_needs);
+            let collected = nation.collect_taxes(coin, &mut self.actors);
+            nation.last_day.tax_collected += collected;
+            let minted = nation.cover_firm_losses(&mut self.actors.firms, coin);
+            if minted > 0.0 {
+                day.coins.entry(coin).or_default().minted += minted;
+            }
+            nation.finalize_module_stats();
             self.actors.nations.insert(id, nation);
         }
     }
@@ -580,24 +1016,61 @@ impl PlayState {
     ///
     /// Creates nation 1 and a 5-household ruler pop if none exist.
     ///
-    /// The ruler is marked by id and does not migrate on its own yet.
+    /// When the world defines a `beer` good, attaches a 10% vice tax on it.
+    /// Copies species, culture, religion, and desires from the lowest-id pop
+    /// when one exists so the ruler pop is not a bare husk.
     fn seed_government(&mut self) {
         if !self.actors.nations.is_empty() {
             return;
         }
         let mut nation = crate::game::nation::Nation::new(1, "Kingdom");
-        // Example vice tax on good 1 at 10%, both actors.
-        nation.modules.push(crate::game::module::Module::SalesTax {
-            good: 1,
-            rate: crate::game::module::Price::Static(0.1),
-            kind: crate::game::module::TaxKind::Percent,
-            applies_to: crate::game::module::AppliesTo::Both,
-            bureaucracy_cost: 0.0,
-        });
-        // Seed ruler pop with 5 households. Non-migrating is a later flag.
+        // Example 10% vice tax on beer when present in world goods.
+        if let Some((&beer_id, _)) = self
+            .factuals
+            .goods
+            .iter()
+            .filter(|(_, g)| g.name == "beer")
+            .min_by_key(|(id, _)| **id)
+        {
+            nation.modules.push(crate::game::module::Module::SalesTax {
+                target: crate::game::module::GoodTarget {
+                    goods: vec![beer_id],
+                    ..Default::default()
+                },
+                rate: crate::game::module::Price::Static(0.1),
+                kind: crate::game::module::TaxKind::Percent,
+                applies_to: crate::game::module::AppliesTo::Both,
+                bureaucracy_cost: 0.0,
+            });
+        }
+        // Seed ruler pop with 5 households, initialized from the lowest-id pop when one exists.
         let ruler_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
         let mut ruler = crate::game::pop::Pop::new(ruler_id);
+        if let Some(template) = self.actors.pops.keys().min().and_then(|id| self.actors.pops.get(id)) {
+            ruler.demographics.species = template.demographics.species;
+            ruler.demographics.culture = template.demographics.culture;
+            ruler.demographics.religion = template.demographics.religion;
+            ruler.demographics.household = template.demographics.household.clone();
+            ruler.desires = template.desires.clone();
+        }
+        // Buy-and-resell bread subsidy when present in world goods (dynamically sized by budget).
+        if let Some((&bread_id, _)) = self
+            .factuals
+            .goods
+            .iter()
+            .filter(|(_, g)| g.name == "bread")
+            .min_by_key(|(id, _)| **id)
+        {
+            nation.modules.push(crate::game::module::Module::PublicProvision {
+                good: bread_id,
+                target_units: 0.0,
+                pricing: crate::game::module::PublicPricing::Margin(-0.30),
+                allow_debt: true,
+                owned_firm: None,
+            });
+        }
         ruler.demographics.household.count = 5.0;
+        nation.personality = ruler.personality;
         self.actors.pops.insert(ruler_id, ruler);
         self.market.pops.insert(ruler_id);
         nation.ruler = Some(ruler_id);
@@ -990,8 +1463,15 @@ impl PlayState {
     /// Hands the pops and firms to [`Actors::decay`]. Each firm then books
     /// what rotted and the day's depreciation as losses with
     /// [`Firm::book_rot`], priced on the market when it is listed there.
-    fn decay(&mut self) {
-        self.actors.decay(&self.factuals);
+    fn decay(&mut self, day: &mut LedgerDay) {
+        let nation_decayed = self.actors.decay(&self.factuals);
+        for &coin in &self.market.currencies {
+            if let Some(&lost) = nation_decayed.get(&coin) {
+                if lost > 0.0 {
+                    day.coins.entry(coin).or_default().decayed += lost;
+                }
+            }
+        }
         for (id, firm) in self.actors.firms.iter_mut() {
             let market = self.market.firms.contains(id).then_some(&self.market);
             firm.book_rot(market, &self.factuals);
@@ -1033,7 +1513,90 @@ impl PlayState {
         self.count_makers();
         self.mark_labor_keepers();
         self.mark_owner_labor();
+        // Role production limits: compare the process's actual output goods.
+        for pop in self.actors.pops.values_mut() {
+            let allowed: Option<usize> = match pop.role {
+                crate::game::pop::PopRole::Soldier | crate::game::pop::PopRole::Conscript => Some(112),
+                crate::game::pop::PopRole::GovernmentAgent => Some(110), // clerical work
+                _ => None,
+            };
+            if let Some(only) = allowed {
+                for line in &mut pop.job.lines {
+                    let produces_only = self
+                        .factuals
+                        .processes
+                        .get(&line.process)
+                        .is_some_and(|proc| proc.outputs.iter().any(|output| output.good == only));
+                    if !produces_only {
+                        line.target = Some(0.0);
+                    }
+                }
+            }
+        }
+        // Charter gate on pop crafts: zero lines whose output good the pop may not sell.
+        if let Some(nation) = self.actors.nations.values().next() {
+            for pop in self.actors.pops.values_mut() {
+                for line in &mut pop.job.lines {
+                    let Some(proc) = self.factuals.processes.get(&line.process) else {
+                        continue;
+                    };
+                    let blocked = proc.outputs.iter().any(|output| {
+                        let categories = self
+                            .factuals
+                            .goods
+                            .get(&output.good)
+                            .map(|g| g.categories.as_slice())
+                            .unwrap_or(&[]);
+                        !nation.may_sell(crate::game::actor::Actor::Pop(pop.id), output.good, categories)
+                    });
+                    if blocked {
+                        line.target = Some(0.0);
+                    }
+                }
+            }
+        }
         self.actors.planning(&self.factuals, &self.market);
+        // Cap soldier/conscript enforcement production time to the nation's enforcement_share dial.
+        let enforcement_share = self
+            .actors
+            .nations
+            .values()
+            .next()
+            .map(|n| n.military.enforcement_share.clamp(0.0, 1.0))
+            .unwrap_or(0.5);
+        for pop in self.actors.pops.values_mut() {
+            if !matches!(
+                pop.role,
+                crate::game::pop::PopRole::Soldier | crate::game::pop::PopRole::Conscript
+            ) {
+                continue;
+            }
+            let budget = pop.time_grant(&self.factuals);
+            let max_enf_time = (budget * enforcement_share).max(0.0);
+            for line in &mut pop.job.lines {
+                let proc_opt = self.factuals.processes.get(&line.process);
+                let makes_enforcement = proc_opt
+                    .is_some_and(|proc| proc.outputs.iter().any(|output| output.good == 112));
+                if makes_enforcement {
+                    let time_per: f64 = proc_opt
+                        .map(|proc| {
+                            proc.inputs
+                                .iter()
+                                .filter(|i| i.good == crate::game::good::TIME)
+                                .map(|i| i.amount)
+                                .sum::<f64>()
+                        })
+                        .unwrap_or(1.0);
+                    let denom = if time_per > 0.0 { time_per } else { 1.0 };
+                    let max_runs = max_enf_time / denom;
+                    if let Some(target) = line.target {
+                        line.target = Some(target.min(max_runs));
+                    }
+                } else {
+                    line.target = Some(0.0);
+                }
+            }
+        }
         self.liquidate_dead_firms(day);
         // A pop split off today has not run its craft yet, so crafts are judged first.
         self.drop_dying_crafts();

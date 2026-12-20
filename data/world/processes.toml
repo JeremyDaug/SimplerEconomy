@@ -856,3 +856,82 @@ inputs = [
 outputs = [
     { good = 107, amount = 1.0 },
 ]
+
+# Clerical work. Labor that feeds bureaucracy.
+[[processes]]
+id = 120
+name = "make clerical_work"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 110, amount = 1.0 },
+]
+
+# Craftsmanship. Tradeable labor that replaces time in recipes
+# that need to be buyable.
+[[processes]]
+id = 124
+name = "make craftsmanship"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 114, amount = 1.0 },
+]
+
+# Paper. Artisan pop craft: time plus wood. (Firms run industrial paper, id 125.)
+[[processes]]
+id = 123
+name = "make paper"
+categories = ["woodworking"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 7, amount = 0.5 },
+]
+outputs = [
+    { good = 113, amount = 1.0 },
+]
+
+# Industrial paper. Firms run this. More output per input, tools as capital.
+[[processes]]
+id = 125
+name = "make paper industrial"
+categories = ["woodworking", "industrial"]
+inputs = [
+    { good = 114, amount = 0.5 },
+    { good = 7, amount = 0.3 },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
+]
+outputs = [
+    { good = 113, amount = 2.0 },
+]
+
+# Bureaucracy. Clerical work plus paper. Tools as optional capital.
+# No extra time; the clerical work is the labor.
+[[processes]]
+id = 121
+name = "make bureaucracy"
+categories = ["admin"]
+inputs = [
+    { good = 110, amount = 1.0 },
+    { good = 113, amount = 0.5 },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
+]
+outputs = [
+    { good = 111, amount = 1.0 },
+]
+
+# Enforcement. Direct labor good for now.
+[[processes]]
+id = 122
+name = "make enforcement"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 112, amount = 1.0 },
+]
