@@ -773,7 +773,8 @@ impl PlayState {
             nation.update_military_ratings();
 
             // Pay hired soldiers (bounded by debt_cap), agents, and politicos in deterministic pop id order.
-            let (_, wage_minted) = nation.pay_soldiers_bounded(&mut self.actors.pops, coin, soldier_wage, true);
+            // Wages come from treasury coin on hand; no new debt is printed in a budgetary crisis.
+            let (_, wage_minted) = nation.pay_soldiers_bounded(&mut self.actors.pops, coin, soldier_wage, !nation.in_budgetary_crisis());
             if wage_minted > 0.0 {
                 day.coins.entry(coin).or_default().minted += wage_minted;
             }

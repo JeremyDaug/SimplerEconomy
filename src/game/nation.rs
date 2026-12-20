@@ -1212,7 +1212,8 @@ impl Nation {
             let loss = (expenses - firm.budget.sold_value).max(0.0);
             if loss <= 0.0 { continue; }
             let have = self.holding(coin);
-            if loss > have && allow_debt {
+            // During a budgetary crisis, cover losses only from treasury coin on hand.
+            if loss > have && allow_debt && !self.in_budgetary_crisis() {
                 minted += self.print_debt_capped(coin, loss - have);
             }
             let paid = self.pay_out(coin, loss);
@@ -1239,7 +1240,9 @@ impl Nation {
                     };
                     let need = loss + float_top_up;
                     if need > 0.0 {
-                        let allow_debt = !self.in_full_default();
+                        // No new debt for the chancellery during a budgetary crisis;
+                        // it is still funded from treasury coin on hand.
+                        let allow_debt = !self.in_budgetary_crisis();
                         let have = self.holding(coin);
                         if need > have && allow_debt {
                             minted += self.print_debt_capped(coin, need - have);
@@ -1494,8 +1497,14 @@ impl Nation {
         }
     }
 
+    /// Multiple of the cash buffer the treasury keeps reserved before the
+    /// ruler dividend skims surplus. Kept at or above the GoodwillDisbursement
+    /// thresholds (1.15x / 1.6x buffer) so daily dividends do not starve it.
+    pub const RULER_DIVIDEND_RESERVE_MULT: f64 = 1.6;
+
     /// Pays a remainder dividend to the ruler pop out of treasury surplus
-    /// above the target cash buffer once debt is cleared.
+    /// above RULER_DIVIDEND_RESERVE_MULT times the target cash buffer once
+    /// debt is cleared.
     pub fn pay_ruler_dividend(
         &mut self,
         coin: usize,
@@ -1506,8 +1515,11 @@ impl Nation {
         }
         let Some(ruler_id) = self.ruler else { return 0.0; };
         let Some(pop) = pops.get_mut(&ruler_id) else { return 0.0; };
-        let buffer_target = self.revenue_ema * self.personality.gov_buffer_days();
-        let surplus = (self.holding(coin) - buffer_target).max(0.0);
+        // Reserve the disbursement headroom: only skim surplus above
+        // RULER_DIVIDEND_RESERVE_MULT * buffer_target, so the treasury can
+        // stay above the GoodwillDisbursement threshold between law reviews.
+        let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(10.0);
+        let surplus = (self.holding(coin) - buffer_target * Self::RULER_DIVIDEND_RESERVE_MULT).max(0.0);
         if surplus <= 1e-6 {
             return 0.0;
         }
@@ -1577,10 +1589,14 @@ impl Nation {
             self.legitimacy_push -= 0.15;
             self.authority_push -= 0.10;
         } else if self.in_budgetary_crisis() {
-            // Budgetary crisis. Rate steps up, small mood hit.
-            self.interest_rate = (self.interest_rate * 1.1).min(base * 4.0);
+            // Budgetary crisis (single flag). Rate steps up to at most 2x base,
+            // small mood hit. Only Full Default reaches 4x base.
+            self.interest_rate = (self.interest_rate * 1.1).min(base * 2.0);
             self.legitimacy_push -= 0.05;
             self.authority_push -= 0.03;
+        } else {
+            // Outside crisis, borrowing cost relaxes back toward the base rate.
+            self.interest_rate = (self.interest_rate * 0.95).max(base);
         }
     }
 
@@ -2123,7 +2139,8 @@ impl Nation {
                 offers,
                 good,
                 still,
-                true,
+                // Spend treasury coin on hand, but do not print new debt in a budgetary crisis.
+                !self.in_budgetary_crisis(),
                 Some(ceiling),
                 pops,
                 firms,
@@ -3341,9 +3358,9 @@ impl Nation {
                 && (self.military.enforcement_share > 0.45
                     || (e_need > 0.0 && self.holding(112) < e_need * 0.80));
             let has_disbursement_surplus =
-                !fiscal_stress && self.debt <= 1e-6 && treasury > buffer_target * 1.5;
+                !fiscal_stress && self.debt <= 1e-6 && treasury > buffer_target * 1.15;
             let very_flush =
-                has_disbursement_surplus && treasury > buffer_target * 2.5;
+                has_disbursement_surplus && treasury > buffer_target * 1.6;
 
             let mut decree_pick: Option<(DecreeKind, String)> = None;
             if fiscal_stress
@@ -5892,6 +5909,240 @@ mod tests {
         assert!(
             !nation.has_active_decree("BureaucracyReform"),
             "BureaucracyReform must not false-trigger when all modules have effectiveness == 1.0"
+        );
+    }
+
+    #[test]
+    fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() {
+        let coin = 0usize;
+        let bureaucracy = 111usize;
+
+        // (a) buy_admin_goods_booked
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(bureaucracy, 5.0);
+        let factuals = Factuals::new();
+        let mut seller = crate::game::pop::Pop::new(10);
+        seller.property.insert(bureaucracy, crate::game::pop::PopPRow { quantity: 500.0, ..Default::default() });
+        let mk_offers = || vec![SellOffer { seller: Actor::Pop(10), good: bureaucracy, amount: 500.0 }];
+
+        let mut crisis = Nation::new(1, "CrisisAdmin");
+        crisis.revenue_ema = 40.0;
+        crisis.debt = 5.0;
+        crisis.debt_crisis = true; // single flag: budgetary crisis
+        assert!(crisis.in_budgetary_crisis() && !crisis.in_full_default());
+        let mut pops = vec![seller.clone()];
+        let mut firms = Vec::new();
+        let mut sales = HashMap::new();
+        let mut offers = mk_offers();
+        let debt_before = crisis.debt;
+        let minted = crisis.buy_admin_goods_booked(
+            &market, &factuals, &mut offers, &mut pops, &mut firms, 1000.0, &mut sales, None,
+        );
+        assert_eq!(minted, 0.0, "no debt minted for admin goods in budgetary crisis");
+        assert!((crisis.debt - debt_before).abs() < 1e-9);
+
+        // Control: outside crisis the same empty treasury does borrow.
+        let mut calm = Nation::new(2, "CalmAdmin");
+        calm.revenue_ema = 40.0;
+        let mut pops = vec![seller.clone()];
+        let mut offers = mk_offers();
+        let minted = calm.buy_admin_goods_booked(
+            &market, &factuals, &mut offers, &mut pops, &mut firms, 1000.0, &mut sales, None,
+        );
+        assert!(minted > 0.0, "outside crisis admin buys may still borrow");
+
+        // Crisis with treasury coin on hand still spends that coin.
+        let mut crisis_cash = Nation::new(3, "CrisisAdminCash");
+        crisis_cash.revenue_ema = 40.0;
+        crisis_cash.debt_crisis = true;
+        crisis_cash.receive(coin, 50.0);
+        let mut pops = vec![seller.clone()];
+        let mut offers = mk_offers();
+        let minted = crisis_cash.buy_admin_goods_booked(
+            &market, &factuals, &mut offers, &mut pops, &mut firms, 1000.0, &mut sales, None,
+        );
+        assert_eq!(minted, 0.0);
+        assert!(crisis_cash.holding(bureaucracy) > 0.0, "crisis still buys admin goods with cash on hand");
+
+        // (b) cover_firm_losses: internal bureaucracy firm + state-owned PublicProvision firm.
+        let mut market2 = Market::new(1);
+        market2.currencies.push(coin);
+        let mut factuals2 = Factuals::new();
+        let mut proc121 = crate::game::process::Process::new(121, "make bureaucracy", 0);
+        proc121.outputs.push(crate::game::process::ProcessOutput::new(111, 1.0, false));
+        factuals2.processes.insert(121, proc121);
+        let mut nation = Nation::new(4, "CrisisCover");
+        nation.revenue_ema = 40.0;
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 10.0,
+            owned_firm: None,
+            allow_debt: true,
+        });
+        let mut firms_map = HashMap::new();
+        let mut next = 50usize;
+        nation.ensure_owned_firms(&mut factuals2, &mut market2, &mut firms_map, &mut next);
+        // Attach a state-owned firm to the PublicProvision module directly.
+        let owned_id = 90usize;
+        firms_map.insert(owned_id, crate::game::firm::Firm::new(owned_id, "state bakery".into()));
+        if let Module::PublicProvision { owned_firm, .. } = &mut nation.modules[0] {
+            *owned_firm = Some(owned_id);
+        }
+        let b_id = nation.bureaucracy_firm.expect("internal bureaucracy firm");
+        let owned_id = nation.modules[0]
+            .public_provision()
+            .and_then(|(_, _, _, _, owned)| owned)
+            .expect("state-owned provision firm");
+        for id in [b_id, owned_id] {
+            let f = firms_map.get_mut(&id).unwrap();
+            f.budget.input_cost = 12.0;
+            f.budget.wage = 8.0;
+            f.budget.sold_value = 0.0;
+        }
+        nation.debt = 5.0;
+        nation.interest_crisis = true; // single flag
+        assert!(nation.in_budgetary_crisis() && !nation.in_full_default());
+        let debt_before = nation.debt;
+        let minted = nation.cover_firm_losses(&mut firms_map, coin);
+        assert_eq!(minted, 0.0, "no debt minted to cover firm losses in budgetary crisis");
+        assert!((nation.debt - debt_before).abs() < 1e-9);
+
+        // Control: outside crisis, losses are covered by borrowing.
+        nation.interest_crisis = false;
+        for id in [b_id, owned_id] {
+            let f = firms_map.get_mut(&id).unwrap();
+            f.budget.input_cost = 12.0;
+            f.budget.wage = 8.0;
+            f.budget.sold_value = 0.0;
+        }
+        // Drain any remitted/remaining treasury so coverage must borrow.
+        let t = nation.holding(coin);
+        nation.pay_out(coin, t);
+        let minted = nation.cover_firm_losses(&mut firms_map, coin);
+        assert!(minted > 0.0, "outside crisis loss coverage may borrow");
+
+        // (c) pay_soldiers_bounded
+        let mut soldiers = HashMap::new();
+        let mut soldier = crate::game::pop::Pop::new(7);
+        soldier.role = crate::game::pop::PopRole::Soldier;
+        soldiers.insert(7, soldier);
+        let mut wage_nation = Nation::new(5, "CrisisWages");
+        wage_nation.revenue_ema = 40.0;
+        wage_nation.debt = 5.0;
+        wage_nation.debt_crisis = true;
+        let debt_before = wage_nation.debt;
+        let (_, minted) = wage_nation.pay_soldiers_bounded(
+            &mut soldiers, coin, 2.0, !wage_nation.in_budgetary_crisis(),
+        );
+        assert_eq!(minted, 0.0, "no debt minted for soldier wages in budgetary crisis");
+        assert!((wage_nation.debt - debt_before).abs() < 1e-9);
+        wage_nation.debt_crisis = false;
+        let (_, minted) = wage_nation.pay_soldiers_bounded(
+            &mut soldiers, coin, 2.0, !wage_nation.in_budgetary_crisis(),
+        );
+        assert!(minted > 0.0, "outside crisis soldier wages may borrow");
+    }
+
+    #[test]
+    fn apply_crises_caps_single_flag_rate_at_2x_base_and_decays_after_exit() {
+        let base = 0.05 / 50.0;
+        let mut nation = Nation::new(1, "RateRealm");
+        nation.debt_crisis = true;
+        for _ in 0..200 {
+            nation.apply_crises();
+        }
+        assert!(
+            (nation.interest_rate - base * 2.0).abs() < 1e-12,
+            "single-flag budgetary crisis caps interest at 2x base, got {}",
+            nation.interest_rate
+        );
+
+        // Full Default still reaches 4x base.
+        nation.interest_crisis = true;
+        for _ in 0..200 {
+            nation.apply_crises();
+        }
+        assert!((nation.interest_rate - base * 4.0).abs() < 1e-12);
+
+        // Exiting crisis: rate relaxes back toward base and never below it.
+        nation.debt_crisis = false;
+        nation.interest_crisis = false;
+        let mut prev = nation.interest_rate;
+        for _ in 0..300 {
+            nation.apply_crises();
+            assert!(nation.interest_rate <= prev + 1e-15);
+            assert!(nation.interest_rate >= base - 1e-15);
+            prev = nation.interest_rate;
+        }
+        assert!((nation.interest_rate - base).abs() < 1e-12, "rate returns to base, got {}", nation.interest_rate);
+    }
+
+    #[test]
+    fn goodwill_disbursement_still_reachable_after_daily_ruler_dividends() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+
+        let mut nation = Nation::new(1, "FlushRealm");
+        nation.authority = 0.90;
+        nation.legitimacy = 0.80;
+        nation.revenue_ema = 10.0;
+        nation.debt = 0.0;
+        nation.debt_brake = 1.0;
+        nation.ruler = Some(9);
+        nation.push_module(Module::SalesTax {
+            target: crate::game::module::GoodTarget::default(),
+            rate: Price::Static(0.01),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::IncomeTax { rate: Price::Static(0.01) });
+        nation.push_module(Module::PollTax {
+            target: crate::game::household::HouseholdTarget::default(),
+            rate: Price::Static(0.05),
+            applies_to: AppliesTo::Pops,
+        });
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 10.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
+        for st in &mut nation.module_stats {
+            st.effectiveness = 1.0;
+            st.days_active = 40;
+            st.revenue_ema = 5.0;
+        }
+
+        let mut pops: HashMap<usize, crate::game::pop::Pop> = HashMap::new();
+        pops.insert(9, crate::game::pop::Pop::new(9));
+
+        let buffer_target = (nation.revenue_ema * nation.personality.gov_buffer_days()).max(10.0);
+        // Boom: treasury well above the reserve.
+        nation.receive(coin, buffer_target * 3.0);
+        // Daily ruler dividends across a full review interval.
+        let mut paid_total = 0.0;
+        for _ in 0..70 {
+            paid_total += nation.pay_ruler_dividend(coin, &mut pops);
+        }
+        assert!(paid_total > 0.0, "ruler still receives surplus dividends");
+        assert!(
+            nation.holding(coin) >= buffer_target * Nation::RULER_DIVIDEND_RESERVE_MULT - 1e-6,
+            "dividends must not drain treasury below the reserve, got {}",
+            nation.holding(coin)
+        );
+        assert!(nation.holding(coin) > buffer_target * 1.15);
+
+        nation.next_law_review_day = 50;
+        assert!(nation.review_laws(50, 0.80, 500.0, &market, &factuals));
+        assert!(
+            nation.has_active_decree("GoodwillDisbursement"),
+            "GoodwillDisbursement should still fire after consecutive daily ruler dividends"
         );
     }
 }
