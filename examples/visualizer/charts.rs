@@ -21,6 +21,10 @@ use egui::{Color32, Pos2, Rect, Vec2};
 pub const POP: Color32 = Color32::from_rgb(80, 140, 255);
 /// Firm color.
 pub const FIRM: Color32 = Color32::from_rgb(80, 200, 120);
+/// Institution color.
+pub const INSTITUTION: Color32 = Color32::from_rgb(180, 110, 230);
+/// Nation color.
+pub const NATION: Color32 = Color32::from_rgb(230, 180, 60);
 /// Pop color for the consumed or removed side.
 pub const POP_USED: Color32 = Color32::from_rgb(230, 150, 60);
 /// Firm color for the consumed or removed side.
