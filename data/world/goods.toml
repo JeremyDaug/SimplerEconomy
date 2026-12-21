@@ -17,6 +17,8 @@
 # classes. A storage service good carries
 # { service = { protects = [...classes], capacity = units per service unit,
 # decay_multiplier = share of the decay a covered unit still takes } }.
+# A service that rots fast (decay_rate 1.0, warehousing) is bought by the night;
+# a durable one (buckets, pots) is passive capital held and kept on a shelf.
 #
 # Time is id 0 on purpose: it is foundational. Other goods start at 1.
 # 0 still means none for pops, owners, and most other ids.
@@ -47,7 +49,7 @@ mass = 1.0
 volume = 0.0015
 decay_rate = 0.05
 tags = ["money"]
-storage = { classes = ["dry_goods"] }
+storage = { classes = ["dry_goods", "foods"] }
 
 [[goods]]
 id = 2
@@ -63,6 +65,7 @@ name = "bread"
 mass = 0.5
 volume = 0.001
 decay_rate = 0.10
+storage = { classes = ["foods"] }
 
 [[goods]]
 id = 4
@@ -121,8 +124,14 @@ id = 10
 name = "buckets"
 mass = 1.0
 volume = 0.008
-decay_rate = 0.15
-storage = { classes = ["dry_goods"] }
+# A bucket on a shelf rots 1% a night, 100 days of life. A day of work as
+# capital wears 15% as before, so the wear rate holds the old rate. Held, it
+# is passive storage capital: each bucket covers 50 units of the liquids
+# class a night and cuts their decay to 30%. It is not itself kept in storage,
+# its upkeep is buying a new one as it rots.
+decay_rate = 0.01
+wear_rate = 0.15
+storage = { service = { protects = ["liquids"], capacity = 50.0, decay_multiplier = 0.3 } }
 
 [[goods]]
 id = 11
@@ -263,8 +272,12 @@ id = 27
 name = "pots"
 mass = 1.5
 volume = 0.004
-decay_rate = 0.07
-storage = { classes = ["dry_goods"] }
+# A pot on a shelf rots 0.8% a night, 125 days of life, and wears 7% a day of
+# work as before. Held, it is passive storage capital: each pot covers 50
+# units of the liquids and foods classes a night and cuts their decay to 15%.
+decay_rate = 0.008
+wear_rate = 0.07
+storage = { service = { protects = ["liquids", "foods"], capacity = 50.0, decay_multiplier = 0.15 } }
 
 [[goods]]
 id = 28
@@ -668,9 +681,8 @@ tags = ["restricted"]
 # crate::game::storage. Made by warehouse firms and bought on the open market
 # by the actors that hold stock, today the domestic merchants. Gone by night,
 # so a warehouse's capacity is use-it-or-lose-it, and local, so it is never
-# itself traded abroad. A new tier (cold storage, a cistern for the liquids
-# class) is one more good like this with its own classes, capacity and
-# multiplier.
+# itself traded abroad. A new tier (cold storage) is one more good like this
+# with its own classes, capacity and multiplier.
 [[goods]]
 id = 122
 name = "warehousing"

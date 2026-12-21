@@ -985,20 +985,21 @@ outputs = [
     { good = 121, amount = 1.0 },
 ]
 
-# Warehousing. Warehouse firms run this. One plot of land use and 2 time
-# (hands to stack, count and air the stock) make 20 bays of warehousing, each
-# covering 100 units of dry goods for a night, see the warehousing good.
-# Industrial, so the firm founder can open it wherever storage is dear and
-# unmet.
+# Warehousing. Warehouse firms run this. Half a plot of land use and 1 time
+# (hands to stack, count and air the stock) make 10 bays of warehousing, each
+# covering 100 units of dry goods for a night, see the warehousing good. A run
+# was 20 bays at first and a founder opened a warehouse for every few bays of
+# demand, so the runs are sized nearer a merchant's need. Industrial, so the
+# firm founder can open it wherever storage is dear and unmet.
 [[processes]]
 id = 132
 name = "warehouse"
 categories = ["storage"]
 tags = ["industrial"]
 inputs = [
-    { good = 69, amount = 1.0 },
-    { good = 0, amount = 2.0 },
+    { good = 69, amount = 0.5 },
+    { good = 0, amount = 1.0 },
 ]
 outputs = [
-    { good = 122, amount = 20.0 },
+    { good = 122, amount = 10.0 },
 ]

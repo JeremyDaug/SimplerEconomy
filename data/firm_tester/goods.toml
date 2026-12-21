@@ -41,7 +41,7 @@ mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 tags = ["industrial"]
-storage = { classes = ["dry_goods"] }
+storage = { classes = ["dry_goods", "foods"] }
 
 [[goods]]
 id = 50

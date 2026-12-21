@@ -64,6 +64,98 @@ fn flat(_: usize) -> f64 {
     1.0
 }
 
+const PAIL: usize = 9;
+
+/// A durable storage good: a pail for liquids, 50 units a night, decay cut
+/// to 30%, 1% rot a night and 15% wear a day of work.
+fn pail() -> Good {
+    let mut g = service(PAIL, &["liquids"], 50.0, 0.3);
+    g.decay_rate = 0.01;
+    g.wear_rate = 0.15;
+    g.tags.clear();
+    g
+}
+
+fn holder(rows: &[(usize, f64)]) -> Firm {
+    let mut firm = Firm::new(1, "holder".into());
+    for &(good, units) in rows {
+        firm.property.insert(good, FirmPRow::new().with_quantity(units));
+    }
+    firm
+}
+
+#[test]
+fn cover_the_first_night_from_service_units_just_bought_or_made() {
+    let f = world();
+    // Bought: held quantity, not fresh. One bay covers the 100 grain.
+    let mut firm = holder(&[(GRAIN, 100.0), (BAYS, 1.0)]);
+    firm.decay_goods_priced(&f, &flat);
+    near(firm.holding(GRAIN), 100.0 - 100.0 * 0.05 * 0.2);
+    near(firm.holding(BAYS), 0.0);
+    near(firm.storage_log.service_used, 1.0);
+    // Made today: fresh, so it gives cover tonight and does not itself rot tonight.
+    let mut firm = holder(&[(GRAIN, 100.0)]);
+    let mut row = FirmPRow::new().with_quantity(1.0);
+    row.fresh = 1.0;
+    firm.property.insert(BAYS, row);
+    firm.decay_goods_priced(&f, &flat);
+    near(firm.holding(GRAIN), 100.0 - 100.0 * 0.05 * 0.2);
+    near(firm.holding(BAYS), 1.0);
+    // Next night the unsold bay is old, and gone.
+    firm.reset_day();
+    firm.decay_goods_priced(&f, &flat);
+    near(firm.holding(BAYS), 0.0);
+}
+
+#[test]
+fn keep_a_durable_container_on_the_shelf_at_its_own_decay_rate() {
+    let mut f = world();
+    f.goods.insert(PAIL, pail());
+    // 20 pails bought today cover 1000 water on night one and survive it at 1% rot.
+    let mut firm = holder(&[(WATER, 1_000.0), (PAIL, 20.0)]);
+    firm.decay_goods_priced(&f, &flat);
+    near(firm.holding(WATER), 1_000.0 - 1_000.0 * 0.03 * 0.3);
+    near(firm.holding(PAIL), 20.0 * 0.99);
+    near(firm.storage_log.covered_units, 1_000.0);
+    near(firm.storage_log.service_used, 20.0);
+    near(firm.storage_log.saved_units, 1_000.0 * 0.03 * 0.7);
+    // Night two: 19.8 pails cover 990 of the 973 water left.
+    firm.reset_day();
+    firm.decay_goods_priced(&f, &flat);
+    near(firm.holding(PAIL), 20.0 * 0.99 * 0.99);
+    // With no water to cover the pails still rot only at their own rate.
+    let mut idle = holder(&[(PAIL, 10.0)]);
+    idle.decay_goods_priced(&f, &flat);
+    near(idle.holding(PAIL), 9.9);
+    near(idle.storage_log.service_used, 0.0);
+}
+
+#[test]
+fn wear_a_used_container_at_its_wear_rate_and_still_let_it_cover() {
+    let mut f = world();
+    f.goods.insert(PAIL, pail());
+    // 2 of 20 pails worked today: they wear 15%, the 18 idle ones rot 1%.
+    let mut firm = holder(&[(WATER, 500.0), (PAIL, 18.0)]);
+    firm.property.get_mut(&PAIL).expect("pails").used = 2.0;
+    firm.decay_goods_priced(&f, &flat);
+    near(firm.holding(PAIL), 19.7 - 18.0 * 0.01);
+    near(firm.property[&PAIL].lost, 2.0 * 0.15 + 18.0 * 0.01);
+    // The 19.7 pails held cover all 500 water.
+    near(firm.holding(WATER), 500.0 - 500.0 * 0.03 * 0.3);
+}
+
+#[test]
+fn never_cover_a_storage_good_with_another() {
+    let mut f = world();
+    f.goods.insert(PAIL, pail());
+    // The bays protect dry goods, and a pail is in no class.
+    let plan = plan_cover(&[(PAIL, 10.0)], &[(BAYS, 5.0)], &f, &flat);
+    assert!(plan.is_empty());
+    let mut firm = holder(&[(PAIL, 10.0), (BAYS, 5.0)]);
+    firm.decay_goods_priced(&f, &flat);
+    near(firm.holding(PAIL), 9.9);
+}
+
 #[test]
 fn cut_the_decay_of_fully_covered_stock() {
     let f = world();
@@ -265,7 +357,24 @@ fn load_the_shipped_world_with_warehousing_and_its_classes() {
     assert!(grain.is_stored_in(&rule.protects));
     let water = factuals.goods.values().find(|g| g.name == "water").expect("water");
     assert!(!water.is_stored_in(&rule.protects));
-    assert_eq!(storage_services(&factuals), vec![bays.id]);
+    // Best cover first: pots, warehousing, buckets.
+    assert_eq!(storage_services(&factuals), vec![27, bays.id, 10]);
+    // The durable containers: passive capital, kept on a shelf, not themselves stored.
+    let bucket = factuals.goods.get(&10).expect("buckets");
+    let pot = factuals.goods.get(&27).expect("pots");
+    assert_eq!((bucket.name.as_str(), pot.name.as_str()), ("buckets", "pots"));
+    assert!(bucket.storage.classes.is_empty() && pot.storage.classes.is_empty());
+    near(bucket.decay_rate, 0.01);
+    near(pot.decay_rate, 0.008);
+    // The wear a day of work puts on them is what the old decay rate was.
+    near(bucket.working_decay(), 0.15);
+    near(pot.working_decay(), 0.07);
+    let (b, p) = (bucket.storage_rule().expect("bucket rule"), pot.storage_rule().expect("pot rule"));
+    assert_eq!(b.protects, vec!["liquids".to_string()]);
+    assert_eq!(p.protects, vec!["liquids".to_string(), "foods".to_string()]);
+    let bread = factuals.goods.values().find(|g| g.name == "bread").expect("bread");
+    assert!(grain.is_stored_in(&p.protects) && bread.is_stored_in(&p.protects));
+    assert!(water.is_stored_in(&b.protects) && !bread.is_stored_in(&b.protects));
     // The process that makes it is open to the founder.
     let process = factuals.processes.values().find(|p| p.name == "warehouse").expect("warehouse process");
     assert!(process.outputs.iter().any(|o| o.good == bays.id));

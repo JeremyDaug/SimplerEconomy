@@ -1538,6 +1538,10 @@ impl Firm {
     pub fn decay_goods_priced(&mut self, factuals: &Factuals, price: &dyn Fn(usize) -> f64) {
         // First pass: units used today come back, and each good's aging pile is found.
         let mut nights: Vec<(usize, f64, f64)> = Vec::with_capacity(self.property.len());
+        // Storage services on hand tonight: every held unit gives cover, the
+        // fresh and the just bought alike. Only the rot of the service itself
+        // spares the units made today.
+        let mut services: Vec<(usize, f64)> = Vec::new();
         for (&good_id, row) in self.property.iter_mut() {
             debug_assert!(row.used.is_finite() && row.used >= 0.0);
             let good = factuals.find_good(good_id);
@@ -1556,13 +1560,11 @@ impl Firm {
             // Fresh stock stays whole. Only the older pile rots.
             let aging = (row.quantity - row.fresh - returned).max(0.0);
             nights.push((good_id, worn, aging));
+            if row.quantity > 0.0 && good.storage_rule().is_some() {
+                services.push((good_id, row.quantity));
+            }
         }
         // Storage cover, from any storage service held.
-        let services: Vec<(usize, f64)> = nights
-            .iter()
-            .filter(|n| n.2 > 0.0 && factuals.get_good(n.0).is_some_and(|g| g.storage_rule().is_some()))
-            .map(|n| (n.0, n.2))
-            .collect();
         let plan = if services.is_empty() {
             crate::game::storage::CoverPlan::default()
         } else {

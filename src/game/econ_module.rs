@@ -214,10 +214,12 @@ impl EconomicModule {
     /// # Storage Orders
     ///
     /// What storage service the module buys today, after its buys and
-    /// re-offers, given the host's `cash`. See [`DomesticMerchant::storage_orders`].
-    pub fn storage_orders(&mut self, cash: f64, market: &Market, factuals: &Factuals) -> Vec<BuyOrder> {
+    /// re-offers, given the host's `cash` and its `held` units of a good. See [`DomesticMerchant::storage_orders`].
+    pub fn storage_orders(
+        &mut self, cash: f64, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64,
+    ) -> Vec<BuyOrder> {
         match self {
-            Self::DomesticMerchant(m) => m.storage_orders(cash, market, factuals),
+            Self::DomesticMerchant(m) => m.storage_orders(cash, market, factuals, held),
         }
     }
 

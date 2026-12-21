@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use crate::game::config::MIN_PRICE;
 use crate::game::factuals::Factuals;
 use crate::game::market::{Market, SelectTerms};
-use crate::game::storage::{storage_services, value_curve};
+use crate::game::storage::{plan_cover, storage_services, value_curve};
 use crate::game::trade::is_tradeable;
 
 use super::constants::*;
@@ -33,8 +33,11 @@ use super::constants::*;
 /// labor, a service, land, a skill, a share, an untradeable or immobile good,
 /// or the market's own currency. On top of that it must not be a token or a
 /// credit, must have a bulk to store, see
-/// [`crate::game::good::Good::bulk`], and must not rot faster than
-/// [`MAX_DAILY_DECAY`], which also keeps out goods that are gone by night.
+/// [`crate::game::good::Good::bulk`], must not be a storage service (a bucket or
+/// a pot is the merchant's own passive capital, see
+/// [`DomesticMerchant::storage_orders`], never stock to resell), and must not
+/// rot faster than [`MAX_DAILY_DECAY`], which also keeps out goods that are
+/// gone by night.
 /// Returns that check.
 pub fn is_storable(factuals: &Factuals, market: &Market, good: usize) -> bool {
     if !is_tradeable(factuals, market, good) {
@@ -44,6 +47,7 @@ pub fn is_storable(factuals: &Factuals, market: &Market, good: usize) -> bool {
         return false;
     };
     row.token_good().is_none()
+        && row.storage_rule().is_none()
         && row.credit_issuer().is_none()
         && !row.is_transport()
         && row.bulk() > 0.0
@@ -200,6 +204,8 @@ pub struct MerchantStats {
     pub carried: [Bucket; 5],
     /// Units of storage service bought, by service good.
     pub storage_units: BTreeMap<usize, f64>,
+    /// Coin paid for storage, by service good.
+    pub storage_paid: BTreeMap<usize, f64>,
     /// Coin paid for storage.
     pub storage_spend: f64,
 }
@@ -590,7 +596,23 @@ impl DomesticMerchant {
     /// when it costs less than the rot it saves. Units are whole and the spend
     /// is capped at [`STORAGE_CASH_SHARE`] of `cash`. Stock a service has been
     /// ordered for is not counted again for the next. Returns the orders.
-    pub fn storage_orders(&mut self, cash: f64, market: &Market, factuals: &Factuals) -> Vec<BuyOrder> {
+    ///
+    /// **Capital already held comes first.** [`held`] is the host's units of a
+    /// good. Storage service it already holds, a bucket or a pot that lasts
+    /// many nights, covers the stock it protects before anything is bid for, see
+    /// [`plan_cover`], and only the uncovered rest is bid for. A service held
+    /// that is spent by night (warehousing) is not there in the morning, so it
+    /// covers nothing here.
+    ///
+    /// **A durable service is bid for by what it saves over its life.** A unit
+    /// that rots at [`Good::decay_rate`] [`d`] a night lasts about [`1 / d`]
+    /// nights, at most [`PAYBACK_CAP_DAYS`] counted, so its limit is the rot it
+    /// saves a night times those nights times [`STORAGE_BID_SHARE`]. For a service
+    /// that is gone by night, [`d`] of 1, that is one night, as before. The cash
+    /// cap counts a unit at the market price when that is under its limit.
+    pub fn storage_orders(
+        &mut self, cash: f64, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64,
+    ) -> Vec<BuyOrder> {
         self.stock_at_storage = self.stock_units();
         let share = self.overnight_share();
         let mut stock: Vec<(usize, f64)> = self
@@ -600,20 +622,39 @@ impl DomesticMerchant {
             .map(|(&good, lot)| (good, (lot.held_qty * share).floor()))
             .filter(|(_, units)| *units >= MIN_LOT)
             .collect();
+        // Durable capital on the shelf covers first. What it covers is not bid for.
+        let services = storage_services(factuals);
+        let shelf: Vec<(usize, f64)> = services
+            .iter()
+            .filter(|&&service| factuals.get_good(service).is_some_and(|g| g.decay_rate < 1.0))
+            .map(|&service| (service, held(service).max(0.0)))
+            .filter(|row| row.1 > 0.0)
+            .collect();
+        if !shelf.is_empty() {
+            let plan = plan_cover(&stock, &shelf, factuals, &|good| market.price(good));
+            for row in stock.iter_mut() {
+                row.1 = (row.1 - plan.covered_units(row.0)).max(0.0);
+            }
+            stock.retain(|row| row.1 >= MIN_LOT);
+        }
         let mut cash_left = cash.max(0.0) * STORAGE_CASH_SHARE;
         let mut orders = Vec::new();
-        for service in storage_services(factuals) {
-            let capacity = factuals.get_good(service).and_then(|g| g.storage_rule()).map_or(0.0, |rule| rule.capacity);
+        for service in services {
+            let Some(good) = factuals.get_good(service) else { continue };
+            let capacity = good.storage_rule().map_or(0.0, |rule| rule.capacity);
+            let nights = if good.decay_rate > 0.0 { (1.0 / good.decay_rate).min(PAYBACK_CAP_DAYS) } else { PAYBACK_CAP_DAYS };
+            let nights = nights.max(1.0);
             for tier in value_curve(&stock, service, factuals, &|good| market.price(good)) {
-                let limit = tier.value * STORAGE_BID_SHARE;
+                let limit = tier.value * nights * STORAGE_BID_SHARE;
                 if limit < MIN_PRICE || tier.units <= 0.0 {
                     continue;
                 }
-                let units = tier.units.ceil().min((cash_left / limit).floor());
+                let spend_est = if nights > 1.0 { limit.min(market.price(service).max(MIN_PRICE)) } else { limit };
+                let units = tier.units.ceil().min((cash_left / spend_est).floor());
                 if units < MIN_LOT {
                     continue;
                 }
-                cash_left -= units * limit;
+                cash_left -= units * spend_est;
                 if let Some(row) = stock.iter_mut().find(|row| row.0 == tier.good) {
                     row.1 = (row.1 - units * capacity).max(0.0);
                 }
@@ -634,6 +675,7 @@ impl DomesticMerchant {
             return;
         }
         *self.stats.storage_units.entry(service).or_insert(0.0) += units;
+        *self.stats.storage_paid.entry(service).or_insert(0.0) += paid;
         self.stats.storage_spend += paid;
         self.pending_storage += paid;
     }

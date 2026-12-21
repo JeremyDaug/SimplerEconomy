@@ -988,6 +988,128 @@ impl World {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Durable storage capital
+// ---------------------------------------------------------------------------
+
+const WATER_G: usize = 15;
+const PAIL: usize = 16;
+const PSELL: usize = 102;
+
+impl World {
+    /// Adds liquid stock rotting 4% a day at price 1 and the pail: a durable
+    /// storage good that covers 50 units of liquids a night at 30% decay and
+    /// rots 1% a night. A pail maker holds 20 and offers them at `ask`.
+    fn with_pails(mut self, ask: f64) -> Self {
+        let mut water = good(WATER_G, 1.0, 0.04, &[]);
+        water.storage.classes = vec!["liquids".into()];
+        let mut pail = good(PAIL, 1.0, 0.01, &[]);
+        pail.storage.service = Some(crate::game::good::StorageRule {
+            protects: vec!["liquids".into()],
+            capacity: 50.0,
+            decay_multiplier: 0.3,
+        });
+        self.factuals.goods.insert(WATER_G, water);
+        self.factuals.goods.insert(PAIL, pail);
+        self.market.set_amv(WATER_G, 1.0);
+        self.market.set_amv(PAIL, ask);
+        let mut seller = Firm::new(PSELL, "pail maker".into());
+        seller.property.insert(PAIL, FirmPRow::new().with_quantity(20.0));
+        self.market.firms.insert(PSELL);
+        self.firms.push(seller);
+        self.offers.push(SellOffer { seller: Actor::Firm(PSELL), good: PAIL, amount: 20.0 });
+        self
+    }
+
+    /// The merchant holds `units` of water it paid 1.0 a unit for.
+    fn holding_water(mut self, units: f64) -> Self {
+        let firm = self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+        firm.property.insert(WATER_G, FirmPRow::new().with_quantity(units));
+        {
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            m.lots.insert(WATER_G, Lot { held_qty: units, cost_basis: 1.0, age_days: 3.0 });
+        }
+        self
+    }
+}
+
+#[test]
+fn value_a_durable_container_over_its_life_up_to_the_payback_cap() {
+    // 1000 water, 500 expected overnight: 10 pails. A pail saves 50 * 4% * 1 * 0.7
+    // = 1.4 a night. It lasts 1 / 1% = 100 nights, counted at the cap.
+    let w = world(1.0).with_merchant(1_000.0).with_pails(2.0).holding_water(1_000.0);
+    let mut module = w.module().clone();
+    let orders = module.storage_orders(1_000.0, &w.market, &w.factuals, &|_| 0.0);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].good, PAIL);
+    near(orders[0].max_price, 1.4 * PAYBACK_CAP_DAYS * STORAGE_BID_SHARE);
+    near(orders[0].units, 10.0);
+    // A shorter life is counted to its end: a pail that rots 20% a night lasts 5 nights.
+    let mut w = w;
+    w.factuals.goods.get_mut(&PAIL).expect("pail").decay_rate = 0.2;
+    let orders = module.storage_orders(1_000.0, &w.market, &w.factuals, &|_| 0.0);
+    near(orders[0].max_price, 1.4 * 5.0 * STORAGE_BID_SHARE);
+    // The cash cap counts a unit at its market price when that is under the limit:
+    // 20 cash, a quarter of it is 5, two pails at 2.
+    let w = world(1.0).with_merchant(20.0).with_pails(2.0).holding_water(1_000.0);
+    let mut module = w.module().clone();
+    let orders = module.storage_orders(20.0, &w.market, &w.factuals, &|_| 0.0);
+    near(orders[0].units, 2.0);
+}
+
+#[test]
+fn bid_only_for_stock_the_containers_already_held_do_not_cover() {
+    let w = world(1.0).with_merchant(1_000.0).with_pails(2.0).holding_water(1_000.0);
+    let mut module = w.module().clone();
+    // 500 expected overnight. Four pails on the shelf cover 200, so six are bid for.
+    let held = |good: usize| if good == PAIL { 4.0 } else { 0.0 };
+    let orders = module.storage_orders(1_000.0, &w.market, &w.factuals, &held);
+    near(orders[0].units, 6.0);
+    // Nine and a half cover 475, so one more pail is bid for.
+    let held = |good: usize| if good == PAIL { 9.5 } else { 0.0 };
+    near(module.storage_orders(1_000.0, &w.market, &w.factuals, &held)[0].units, 1.0);
+    // Ten cover it all: no order, so no new pail.
+    let held = |good: usize| if good == PAIL { 10.0 } else { 0.0 };
+    assert!(module.storage_orders(1_000.0, &w.market, &w.factuals, &held).is_empty());
+}
+
+#[test]
+fn buy_a_container_into_the_firm_and_keep_it_out_of_the_trade_lots() {
+    let mut w = world(1.0).with_merchant(1_000.0).with_pails(2.0).holding_water(1_000.0);
+    let coin = w.coin();
+    w.market_phase_with_book();
+    near(w.coin(), coin);
+    near(w.merchant().holding(PAIL), 10.0);
+    near(w.firm(PSELL).holding(PAIL), 10.0);
+    // Capital, not stock: no lot, no unit bought, never a dip to buy or resell.
+    assert!(!w.module().lots.contains_key(&PAIL));
+    near(w.module().bought_units, 0.0);
+    assert!(!is_storable(&w.factuals, &w.market, PAIL));
+    near(w.module().stats.storage_units[&PAIL], 10.0);
+    let spend = w.module().stats.storage_spend;
+    assert!(spend > 0.0);
+    near(w.module().stats.storage_paid[&PAIL], spend);
+    near(1_000.0 - w.merchant().holding(COIN), spend);
+    // Night: 10 pails cover 500 of the 1000 water. Pails rot at 1%.
+    let market = w.market.clone();
+    let firm = w.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+    firm.decay_goods_priced(&w.factuals, &|good| market.price(good));
+    let rot = 500.0 * 0.04 * 0.3 + 500.0 * 0.04;
+    near(firm.holding(WATER_G), 1_000.0 - rot);
+    near(firm.holding(PAIL), 9.9);
+    // Morning: the lot follows the water exactly and the pails never enter the books.
+    let (water, pails) = (firm.holding(WATER_G), firm.holding(PAIL));
+    let mut module = w.module().clone();
+    module.open_day(&w.market, &w.factuals, &|good| if good == WATER_G { water } else if good == PAIL { pails } else { 0.0 });
+    near(module.lots[&WATER_G].held_qty, water);
+    assert!(!module.lots.contains_key(&PAIL));
+    near(module.stats.by_good[&WATER_G].rot_units, rot);
+    assert!(!module.stats.by_good.contains_key(&PAIL));
+    // The day's net is the rot at cost and the pails paid for, exactly.
+    module.close_day(&|_| (0.0, 0.0), &w.market, &w.factuals);
+    near(module.day_net, -(rot + spend));
+}
+
 #[test]
 fn keep_the_lots_in_step_with_holdings_after_covered_decay() {
     let mut w = world(1.0).with_merchant(100.0).with_warehouse(1.0).holding_charcoal(400.0);
@@ -1033,7 +1155,7 @@ fn net_the_storage_bill_against_a_day_s_profit_and_learn_the_overnight_share() {
     near(module.overnight_share(), 0.5);
     // A day nothing sells pulls it up by the smoothing step.
     let mut again = module.clone();
-    again.storage_orders(100.0, &w.market, &w.factuals);
+    again.storage_orders(100.0, &w.market, &w.factuals, &|_| 0.0);
     again.close_day(&|_| (0.0, 0.0), &w.market, &w.factuals);
     near(again.overnight_share(), 0.5 + OVERNIGHT_SHARE_ALPHA * 0.5);
 }
@@ -1056,7 +1178,7 @@ fn bid_storage_stretch_by_stretch_dearest_first_and_count_stock_once() {
         }
     }
     let mut module = w.module().clone();
-    let orders = module.storage_orders(1_000.0, &w.market, &w.factuals);
+    let orders = module.storage_orders(1_000.0, &w.market, &w.factuals, &|_| 0.0);
     // Gems: 50 expected nights, half a bay worth 100 * 0.04 * 5 * 0.8 = 16 a bay.
     // Charcoal: 100 expected nights, one bay worth 3.2.
     assert_eq!(orders.len(), 2);

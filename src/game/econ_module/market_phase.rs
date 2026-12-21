@@ -192,7 +192,8 @@ pub(crate) fn run_market_phase(
         let buyer = Actor::Firm(trader.id);
         let mut modules = std::mem::take(&mut trader.econ_modules);
         for module in modules.iter_mut().filter(|m| m.trades_on_market()) {
-            for order in module.storage_orders(trader.holding(coin), market, factuals) {
+            let on_hand: HashMap<usize, f64> = trader.property.iter().map(|(&good, row)| (good, row.holding())).collect();
+            for order in module.storage_orders(trader.holding(coin), market, factuals, &|good| on_hand.get(&good).copied().unwrap_or(0.0)) {
                 let fills = plan_buy(market, pops, firms, offers, &order, trader.holding(coin), buyer);
                 let (units, paid) = execute_fills(coin, &mut trader, pops, firms, offers, order.good, &fills, sales, book);
                 if units > 0.0 {

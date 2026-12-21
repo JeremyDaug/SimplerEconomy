@@ -170,6 +170,13 @@ pub const FOUNDING_SALABILITY: f64 = 0.5;
 /// of what it saves is not worth the trouble.
 pub const STORAGE_BID_SHARE: f64 = 0.75;
 
+/// Most nights a merchant counts a durable storage unit's life at when it
+/// values it, see [`super::DomesticMerchant::storage_orders`]. A bucket or pot
+/// lasts a hundred nights or more, but a merchant that stocks the shelf pays
+/// back inside this horizon, not over the whole life, so it does not sink its
+/// cash into containers it may not need that long.
+pub const PAYBACK_CAP_DAYS: f64 = 30.0;
+
 /// Most of its cash a merchant spends on storage in one day, as a share. A
 /// bad read of the stock cannot take the purse that buys the stock.
 pub const STORAGE_CASH_SHARE: f64 = 0.25;
