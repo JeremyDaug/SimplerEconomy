@@ -3718,7 +3718,6 @@ mod trade_should {
         let mut ext = ExternalMarket::new();
         ext.volatility = 0.0;
         ext.mean_reversion = 0.0;
-        ext.merchant_found_chance = 1.0;
         ext.goods.insert(BREAD, ExternalGood::new(outside, 0.1, ext.default_capacity));
         state.market.external = Some(ext);
         state
@@ -3793,10 +3792,10 @@ mod trade_should {
 
     /// Counts, over 32 days' draws, how many first foundings were a merchant
     /// (good 0), how many an oven and how many nothing, see [`founding_race`].
-    fn race_counts(outside: f64, oven: f64, chance: f64) -> (usize, usize, usize) {
+    fn race_counts(outside: f64, oven: f64) -> (usize, usize, usize) {
         let (mut merchants, mut ovens, mut none) = (0, 0, 0);
         for seed in 0..32 {
-            match founding_race(outside, oven, chance, seed).0 {
+            match founding_race(outside, oven, seed).0 {
                 Some(0) => merchants += 1,
                 Some(_) => ovens += 1,
                 None => none += 1,
@@ -3809,32 +3808,54 @@ mod trade_should {
     fn found_a_merchant_in_normal_firm_founding_when_trade_pays_more_than_the_local_process() {
         // Bread costs 0.3 of its local price abroad: a return well over 100%.
         // With no process to compete, a pop founds the merchant outright.
-        let (merchants, ovens, none) = race_counts(0.3, 0.0, 0.02);
+        let (merchants, ovens, none) = race_counts(0.3, 0.0);
         assert_eq!((merchants, ovens, none), (32, 0, 0), "only the merchant is a candidate");
-        let (_, potential) = founding_race(0.3, 0.0, 0.02, 0);
+        let (_, potential) = founding_race(0.3, 0.0, 0);
         assert!(potential > 1.0, "trade pays: {potential}");
         // An oven returning 5% a run loses to it most days, though it keeps a share of the draws.
-        let (merchants, ovens, _) = race_counts(0.3, 1.05, 0.02);
+        let (merchants, ovens, _) = race_counts(0.3, 1.05);
         assert!(merchants > ovens && ovens > 0, "trade at 150% beats a 5% oven: {merchants} merchants vs {ovens} ovens");
     }
 
     #[test]
     fn found_the_local_process_in_normal_firm_founding_when_it_pays_more_than_trade() {
         // An oven tripling its bread beats a 150% trade return on nearly every draw.
-        let (merchants, ovens, _) = race_counts(0.3, 3.0, 0.02);
+        let (merchants, ovens, _) = race_counts(0.3, 3.0);
         assert!(ovens >= 28 && ovens > merchants * 8, "the local process takes nearly every draw: {ovens} vs {merchants}");
         // And a thin trade (bread at 0.75 abroad) loses to a 50% oven.
-        let (merchants, ovens, _) = race_counts(0.75, 1.5, 0.02);
+        let (merchants, ovens, _) = race_counts(0.75, 1.5);
         assert!(ovens >= 28 && ovens > merchants * 8, "a thin trade is no match for the oven: {ovens} vs {merchants}");
     }
 
     #[test]
-    fn keep_merchants_off_at_a_zero_merchant_found_chance_in_normal_firm_founding() {
-        // The switch removes the merchant candidate, however well trade pays.
-        let (merchants, ovens, none) = race_counts(0.3, 0.0, 0.0);
-        assert_eq!((merchants, ovens, none), (0, 0, 32), "nothing else to found");
-        let (merchants, ovens, _) = race_counts(0.3, 1.05, 0.0);
-        assert_eq!((merchants, ovens), (0, 32), "the oven is founded instead");
+    fn leave_trade_off_entirely_when_a_scenario_file_disables_it() {
+        use crate::game::trade::FOREIGN_TRADER_ID;
+        // The default switch is on: the world's external market loads and opens.
+        let world = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/world");
+        let on = crate::game::factuals::Factuals::load_from_path(&world).expect("world data");
+        assert!(on.external_market.as_ref().is_some_and(|data| data.enabled), "trade is on by default");
+
+        // A scenario's own external_market.toml with enabled = false turns it off.
+        let overlay = std::env::temp_dir().join(format!("trade_off_{}_overlay.toml", std::process::id()));
+        std::fs::write(&overlay, "enabled = false\n").expect("write overlay");
+        let mut state = dock_market();
+        state.factuals.external_market = on.external_market.clone();
+        state.factuals.merge_external_market(&overlay).expect("overlay merges");
+        std::fs::remove_file(&overlay).ok();
+        assert!(state.factuals.external_market.is_none(), "enabled = false leaves no external market data");
+
+        state.factuals.config.firm.found_chance = 1.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
+        state.actors.pop_mut(3).property.insert(DUCKATS, PopPRow::new(100_000.0));
+        for _ in 0..15 {
+            state.advance_turn();
+            assert!(state.market.external.is_none(), "no external market is attached");
+            assert!(!state.actors.firms.contains_key(&FOREIGN_TRADER_ID), "no foreign trader runs");
+            let day = state.ledger.days.last().expect("day");
+            assert_eq!(day.coins[&DUCKATS].border_in + day.coins[&DUCKATS].border_out, 0.0, "no coin crosses the border");
+        }
+        let merchants = state.actors.firms.values().filter(|firm| firm.merchant.is_some()).count();
+        assert_eq!(merchants, 0, "no merchant is founded");
     }
 
     #[test]
@@ -3863,12 +3884,11 @@ mod trade_should {
     /// local price, unless `merchant_chance` is 0) and, if `oven` is above 0, an oven turning time into
     /// `oven` bread a run. Returns the good of the first founding, 0 for a
     /// merchant, and the trade potential it faced.
-    fn founding_race(outside: f64, oven: f64, merchant_chance: f64, seed: u64) -> (Option<usize>, f64) {
+    fn founding_race(outside: f64, oven: f64, seed: u64) -> (Option<usize>, f64) {
         use crate::game::market::MarketGood;
         let mut state = trading_market(outside);
         state.factuals.config.firm.found_chance = 0.0;
         state.factuals.config.firm.owner_wage_basic_days = 0.0;
-        state.market.external.as_mut().expect("external market").merchant_found_chance = merchant_chance;
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
         for _ in 0..4 {
             state.advance_turn();

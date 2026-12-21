@@ -6639,6 +6639,19 @@ mod tariff_should {
     }
 
     #[test]
+    fn offer_no_tariff_when_a_scenario_switches_trade_off() {
+        let mut factuals = with_external(true);
+        let nation = Nation::new(1, "Kingdom");
+        assert!(tariff_score(&nation, &factuals, true).is_some(), "trade on offers a tariff");
+        let off = std::env::temp_dir().join(format!("trade_off_{}_nation.toml", std::process::id()));
+        std::fs::write(&off, "enabled = false\n").expect("write overlay");
+        factuals.merge_external_market(&off).expect("overlay merges");
+        std::fs::remove_file(&off).ok();
+        assert!(factuals.external_market.is_none());
+        assert!(tariff_score(&nation, &factuals, true).is_none(), "trade off offers no tariff");
+    }
+
+    #[test]
     fn offer_no_tariff_without_an_external_market_or_when_one_stands() {
         let no_world = with_external(false);
         let nation = Nation::new(1, "Kingdom");

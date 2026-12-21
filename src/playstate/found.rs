@@ -128,8 +128,9 @@ impl PlayState {
     ///
     /// # Merchants
     ///
-    /// While the market has an external market that allows local merchants
-    /// (`merchant_found_chance` above 0), with profitable opportunities, see
+    /// While the market has an external market (trade is on for the scenario,
+    /// see [`ExternalMarketData::enabled`](crate::game::trade::ExternalMarketData::enabled)),
+    /// with profitable opportunities, see
     /// [`crate::game::trade::ExternalMarket::trade_potential`], and fewer live
     /// local merchants than it has opportunities (at most [`MAX_MERCHANTS`]), a
     /// merchant is one more candidate beside the processes, see
@@ -395,8 +396,8 @@ impl PlayState {
     /// The local merchant as a founding candidate for [`Self::found_once`], if
     /// one may be founded today.
     ///
-    /// Needs a principal currency, an external market that allows merchants
-    /// (`merchant_found_chance` above 0), a positive
+    /// Needs a principal currency, an external market (so trade is on for the
+    /// scenario), a positive
     /// [`trade_potential`](crate::game::trade::ExternalMarket::trade_potential) and a
     /// first batch to fund, see [`crate::game::trade::ExternalMarket::first_batch_cost`],
     /// and fewer live local merchants than it has opportunities, at most
@@ -411,7 +412,7 @@ impl PlayState {
     fn merchant_candidate(&self) -> Option<MerchantCandidate> {
         self.market.principal()?;
         let ext = self.market.external.as_ref()?;
-        if ext.merchant_found_chance <= 0.0 || ext.opportunities.is_empty() {
+        if ext.opportunities.is_empty() {
             return None;
         }
         let potential = ext.trade_potential(self.market.time_price);

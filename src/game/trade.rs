@@ -207,6 +207,12 @@ pub struct ExternalGoodData {
 /// world learns to make it. For now they are defined explicitly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExternalMarketData {
+    /// Scenario trade switch, `true` by default. A file that sets it `false`
+    /// turns trade across the border off entirely: no external market, no
+    /// foreign trader, no local merchants, no border tariffs. This is for
+    /// "challenge" scenarios where the whole world is the one market. See
+    /// [`Factuals::external_market`](crate::game::factuals::Factuals::external_market).
+    pub enabled: bool,
     /// Share of a good's price a shipment costs, each way.
     pub transport_rate: f64,
     /// How many times slower the external price moves than a local one
@@ -234,10 +240,6 @@ pub struct ExternalMarketData {
     pub crew_per_handling: f64,
     /// Share a trade must clear the band edge by before it is worth doing.
     pub min_margin: f64,
-    /// Opt-out switch for local merchants: `0.0` keeps founding off, anything
-    /// above lets them be founded as a normal founding candidate while
-    /// arbitrage pays. Not a daily chance any more; kept so data files load.
-    pub merchant_found_chance: f64,
     /// Days of its basic needs a founder puts into a merchant.
     pub merchant_capital_days: f64,
     /// Days a merchant may trade nothing and hold nothing before it winds up.
@@ -249,6 +251,7 @@ pub struct ExternalMarketData {
 impl Default for ExternalMarketData {
     fn default() -> Self {
         Self {
+            enabled: true,
             transport_rate: 0.10,
             amv_sensitivity_divisor: 1000.0,
             volatility: 0.002,
@@ -260,7 +263,6 @@ impl Default for ExternalMarketData {
             min_bulk: 0.1,
             crew_per_handling: 0.25,
             min_margin: 0.02,
-            merchant_found_chance: 0.02,
             merchant_capital_days: 40.0,
             merchant_idle_days: 60,
             goods: BTreeMap::new(),
@@ -309,6 +311,7 @@ struct ExternalGoodRow {
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct ExternalFile {
+    enabled: Option<bool>,
     transport_rate: Option<f64>,
     amv_sensitivity_divisor: Option<f64>,
     volatility: Option<f64>,
@@ -323,7 +326,6 @@ struct ExternalFile {
     min_bulk: Option<f64>,
     crew_per_handling: Option<f64>,
     min_margin: Option<f64>,
-    merchant_found_chance: Option<f64>,
     merchant_capital_days: Option<f64>,
     merchant_idle_days: Option<u32>,
     #[serde(default)]
@@ -385,6 +387,9 @@ impl ExternalMarketData {
     pub fn apply_toml(&mut self, text: &str, goods: &HashMap<usize, Good>) -> Result<(), ExternalMarketLoadError> {
         let file: ExternalFile = toml::from_str(text).map_err(ExternalMarketLoadError::Toml)?;
         let mut next = self.clone();
+        if let Some(v) = file.enabled {
+            next.enabled = v;
+        }
         if let Some(v) = file.transport_rate {
             next.transport_rate = check_range("transport_rate", v, 0.0, 0.9)?;
         }
@@ -420,9 +425,6 @@ impl ExternalMarketData {
         }
         if let Some(v) = file.min_margin {
             next.min_margin = check_range("min_margin", v, 0.0, 10.0)?;
-        }
-        if let Some(v) = file.merchant_found_chance {
-            next.merchant_found_chance = check_range("merchant_found_chance", v, 0.0, 1.0)?;
         }
         if let Some(v) = file.merchant_capital_days {
             next.merchant_capital_days = check_range("merchant_capital_days", v, 0.0, 1e6)?;
@@ -700,11 +702,6 @@ pub struct ExternalMarket {
     pub crew_per_handling: f64,
     /// Share a trade must clear the band edge by.
     pub min_margin: f64,
-    /// Opt-out switch for local merchants: `0.0` keeps founding off, anything
-    /// above lets merchants compete as a founding candidate beside the
-    /// production processes, scored by `ExternalMarket::trade_potential`. It is no
-    /// longer a daily chance (kept so existing data files still load).
-    pub merchant_found_chance: f64,
     /// Days of basic needs a merchant founder puts in.
     pub merchant_capital_days: f64,
     /// Idle days before a merchant winds up.
@@ -776,7 +773,6 @@ impl ExternalMarket {
             min_bulk: data.min_bulk,
             crew_per_handling: data.crew_per_handling,
             min_margin: data.min_margin,
-            merchant_found_chance: data.merchant_found_chance,
             merchant_capital_days: data.merchant_capital_days,
             merchant_idle_days: data.merchant_idle_days,
             today: TradeDayStats::default(),
@@ -2142,6 +2138,34 @@ mod trade_should {
         let before = factuals.external_market.clone();
         factuals.merge_external_market(world.join("nowhere/external_market.toml")).expect("a missing file is fine");
         assert_eq!(factuals.external_market, before);
+    }
+
+    #[test]
+    fn enable_trade_by_default_and_let_a_file_switch_it_off_and_on() {
+        let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[]))].into();
+        assert!(ExternalMarketData::default().enabled, "trade is on by default");
+        let mut data = ExternalMarketData::load_from_toml("transport_rate = 0.12\n", &goods).expect("loads");
+        assert!(data.enabled, "a file without the key leaves it on");
+        data.apply_toml("enabled = false\n", &goods).expect("applies");
+        assert!(!data.enabled);
+        near(data.transport_rate, 0.12);
+        data.apply_toml("enabled = true\n", &goods).expect("applies");
+        assert!(data.enabled);
+    }
+
+    #[test]
+    fn drop_the_external_market_when_a_scenario_file_disables_trade() {
+        let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        let mut factuals = Factuals::load_from_path(world.join("world")).expect("world data");
+        assert!(factuals.external_market.is_some(), "the world file leaves trade on by default");
+        // The firm tester's own file keeps it on.
+        factuals.merge_external_market(world.join("firm_tester/external_market.toml")).expect("scenario file");
+        assert!(factuals.external_market.as_ref().is_some_and(|data| data.enabled));
+        let off = std::env::temp_dir().join(format!("trade_off_{}_data.toml", std::process::id()));
+        std::fs::write(&off, "enabled = false\n").expect("write overlay");
+        factuals.merge_external_market(&off).expect("overlay merges");
+        std::fs::remove_file(&off).ok();
+        assert!(factuals.external_market.is_none(), "enabled = false leaves no external market");
     }
 
     #[test]

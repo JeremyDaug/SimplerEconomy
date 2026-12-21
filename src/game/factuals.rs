@@ -177,7 +177,11 @@ impl Factuals {
     /// values or single goods, see
     /// [`crate::game::trade::ExternalMarketData::apply_toml`]. Good names
     /// resolve against the goods loaded now, so a scenario's own goods work.
-    /// A file that is not there changes nothing. With no world file the
+    /// A file that sets `enabled = false` switches trade off: [`Self::external_market`]
+    /// becomes `None`, so no market opens, no foreign trader or merchant ever
+    /// exists and no tariff is offered. (A world file that does so is
+    /// not layered under: a scenario that sets `enabled = true` again starts from
+    /// the default settings and lists its own goods.) A file that is not there changes nothing. With no world file the
     /// scenario's starts from the default settings. Returns the first error.
     pub fn merge_external_market(&mut self, path: impl AsRef<Path>) -> Result<(), FactualsLoadError> {
         let path = path.as_ref();
@@ -186,7 +190,8 @@ impl Factuals {
         }
         let mut data = self.external_market.take().unwrap_or_default();
         let result = data.apply_path(path, &self.goods);
-        self.external_market = Some(data);
+        // A file that switches trade off leaves no external market at all.
+        self.external_market = data.enabled.then_some(data);
         result.map_err(|err| FactualsLoadError::ExternalMarket(format!("{}: {err}", path.display())))
     }
 
@@ -238,10 +243,10 @@ impl Factuals {
         }
         let external_path = dir.join("external_market.toml");
         if external_path.exists() {
-            factuals.external_market = Some(
-                crate::game::trade::ExternalMarketData::load_from_path(&external_path, &factuals.goods)
-                    .map_err(|err| FactualsLoadError::ExternalMarket(format!("{}: {err}", external_path.display())))?,
-            );
+            let data = crate::game::trade::ExternalMarketData::load_from_path(&external_path, &factuals.goods)
+                .map_err(|err| FactualsLoadError::ExternalMarket(format!("{}: {err}", external_path.display())))?;
+            // `enabled = false` leaves no external market at all.
+            factuals.external_market = data.enabled.then_some(data);
         }
         let religions_path = dir.join("religions.toml");
         if religions_path.exists() {
