@@ -18,6 +18,15 @@ pub const LAND_USE_PROCESS: usize = 95;
 /// Land good the process takes as capital.
 pub const LAND: usize = 68;
 
+/// Shoreline good, the auctioned capital of the shoreline-use process.
+pub const SHORELINE: usize = 118;
+
+/// Shoreline-use good, a day's use of one plot of shoreline.
+pub const SHORELINE_USE: usize = 119;
+
+/// Process id of the open shoreline-use recipe. Matches the world data.
+pub const SHORELINE_USE_PROCESS: usize = 128;
+
 /// # Run Baseline Land Use
 ///
 /// Every pop and firm that holds at least one unit of auctioned land
@@ -25,14 +34,53 @@ pub const LAND: usize = 68;
 /// the Internal process. No inputs are spent. The units are marked fresh
 /// (quantity, produced, and fresh all gain). Called after normal production
 /// so the stream is next-day stock.
+///
+/// Shoreline runs the same baseline, from [`SHORELINE`] through the
+/// Internal process [`SHORELINE_USE_PROCESS`] into [`SHORELINE_USE`], when
+/// the world holds both.
 pub fn run_baseline(
     factuals: &Factuals,
     market: &crate::game::market::Market,
     pops: &mut [&mut Pop],
     firms: &mut [&mut Firm],
 ) {
-    let Some(use_good) = factuals.land_use() else { return; };
-    let Some(process) = factuals.get_process(LAND_USE_PROCESS) else { return; };
+    if let Some(use_good) = factuals.land_use() {
+        run_baseline_for(factuals, market, pops, firms, LAND, use_good, LAND_USE_PROCESS);
+    }
+    if factuals.goods.contains_key(&SHORELINE) && factuals.goods.contains_key(&SHORELINE_USE) {
+        run_baseline_for(factuals, market, pops, firms, SHORELINE, SHORELINE_USE, SHORELINE_USE_PROCESS);
+    }
+}
+
+/// # Use Pair
+///
+/// The use good and Internal process an auctioned `capital` good turns into.
+///
+/// Land turns into land use through [`LAND_USE_PROCESS`], and shoreline into
+/// [`SHORELINE_USE`] through [`SHORELINE_USE_PROCESS`]. Any other good has
+/// no pair. Returns the use good and the process id, or `None`.
+pub fn use_pair(factuals: &Factuals, capital: usize) -> Option<(usize, usize)> {
+    match capital {
+        LAND => factuals.land_use().map(|use_good| (use_good, LAND_USE_PROCESS)),
+        SHORELINE => Some((SHORELINE_USE, SHORELINE_USE_PROCESS)),
+        _ => None,
+    }
+}
+
+/// # Run Baseline For
+///
+/// The body of [`run_baseline`] for one auctioned `capital` good, its
+/// `use_good` and the Internal `process_id` that turns one into the other.
+fn run_baseline_for(
+    factuals: &Factuals,
+    market: &crate::game::market::Market,
+    pops: &mut [&mut Pop],
+    firms: &mut [&mut Firm],
+    capital: usize,
+    use_good: usize,
+    process_id: usize,
+) {
+    let Some(process) = factuals.get_process(process_id) else { return; };
     if !process
         .process_tags
         .iter()
@@ -47,7 +95,7 @@ pub fn run_baseline(
         .map(|o| o.amount)
         .unwrap_or(1.0);
     for pop in pops.iter_mut() {
-        let held = pop.holding(LAND);
+        let held = pop.holding(capital);
         if held >= 1.0 {
             let made = held.floor() * yield_per;
             let row = pop.property.entry(use_good).or_default();
@@ -57,7 +105,7 @@ pub fn run_baseline(
         }
     }
     for firm in firms.iter_mut() {
-        let held = firm.holding(LAND);
+        let held = firm.holding(capital);
         if held < 1.0 {
             continue;
         }
@@ -65,11 +113,11 @@ pub fn run_baseline(
         let mut used_optional = false;
         // Stick-or-drop: if the last realized day with an optional lost
         // money relative to the baseline, skip the booster this time.
-        let skip = firm.auction_notes.get(&LAND).is_some_and(|n| n.using_optional && n.daily < 0.0);
+        let skip = firm.auction_notes.get(&capital).is_some_and(|n| n.using_optional && n.daily < 0.0);
         if !skip {
             let out_price = market.price(use_good);
             for input in process.optional_inputs() {
-                if input.good == crate::game::good::TIME || input.good == LAND {
+                if input.good == crate::game::good::TIME || input.good == capital {
                     continue;
                 }
                 // The member a run takes first, as do_process does: its
@@ -114,7 +162,7 @@ pub fn run_baseline(
         row.produced += made;
         row.fresh += made;
         if used_optional {
-            firm.auction_notes.entry(LAND).or_default().using_optional = true;
+            firm.auction_notes.entry(capital).or_default().using_optional = true;
         }
     }
 }

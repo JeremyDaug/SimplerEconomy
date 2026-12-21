@@ -190,6 +190,9 @@ pub struct NationDay {
     pub debt_paid: f64,
     /// Remainder surplus dividend paid to the ruler pop.
     pub ruler_dividend: f64,
+    /// Tariff coin collected at the border today, see [`Nation::receive_tariff`].
+    /// It is already in the treasury, and it counts toward `tax_collected`.
+    pub tariff_collected: f64,
 }
 
 impl NationDay {
@@ -586,6 +589,81 @@ impl Nation {
         self.legitimacy = self.legitimacy.clamp(0.0, 1.0);
     }
 
+    /// # Tariff Rates
+    ///
+    /// The shares of external value the border takes on `good`, as
+    /// `(import, export)`.
+    ///
+    /// Each [`Module::Tariff`] that covers `good` (its own good, or every
+    /// tradeable good) adds its rate, scaled by the module's administrative
+    /// effectiveness, to the directions it hits. A module below 25%
+    /// effectiveness collects nothing, as a ban or charter does. `categories`
+    /// is unused for now and kept for category targets. Each direction is held
+    /// to 0.9. Returns the two shares.
+    pub fn tariff_rates(&self, good: usize, categories: &[String]) -> (f64, f64) {
+        let _ = categories;
+        let mut import = 0.0;
+        let mut export = 0.0;
+        for (idx, module) in self.modules.iter().enumerate() {
+            let Some((target, rate, imports, exports)) = module.tariff() else {
+                continue;
+            };
+            if target.is_some_and(|g| g != good) {
+                continue;
+            }
+            let eff = self.module_effectiveness(idx);
+            if eff < 0.25 || rate <= 0.0 {
+                continue;
+            }
+            if imports {
+                import += rate * eff;
+            }
+            if exports {
+                export += rate * eff;
+            }
+        }
+        (import.min(0.9), export.min(0.9))
+    }
+
+    /// # Receive Tariff
+    ///
+    /// Takes `amount` coin of tariff paid on `good` into the treasury.
+    ///
+    /// The coin is added to the treasury and to
+    /// [`NationDay::tariff_collected`]. Revenue is split over the tariff
+    /// modules that cover the good and the direction, by their effective
+    /// rates, onto each module's `today_revenue`, so the nation's EMAs and
+    /// admin allocation see what a tariff earns. Nothing is done for an
+    /// amount that is not above 0.
+    pub fn receive_tariff(&mut self, coin: usize, good: usize, categories: &[String], import: bool, amount: f64) {
+        let _ = categories;
+        if !(amount > 0.0) {
+            return;
+        }
+        self.ensure_module_stats();
+        self.receive(coin, amount);
+        self.last_day.tariff_collected += amount;
+        let mut shares: Vec<(usize, f64)> = Vec::new();
+        for (idx, module) in self.modules.iter().enumerate() {
+            let Some((target, rate, imports, exports)) = module.tariff() else {
+                continue;
+            };
+            if target.is_some_and(|g| g != good) || !(if import { imports } else { exports }) {
+                continue;
+            }
+            let weight = rate * self.module_effectiveness(idx);
+            if weight > 0.0 {
+                shares.push((idx, weight));
+            }
+        }
+        let total: f64 = shares.iter().map(|(_, w)| w).sum();
+        if total > 0.0 {
+            for (idx, weight) in shares {
+                self.module_stats[idx].today_revenue += amount * weight / total;
+            }
+        }
+    }
+
     /// # May Sell
     ///
     /// Whether `seller` is allowed to sell `good`.
@@ -832,6 +910,17 @@ impl Nation {
             Module::Ban { .. } => 0.6,
             Module::Charter { .. } | Module::MonopolyCharter { .. } => 0.4,
             Module::PublicProvision { .. } => 0.5,
+            Module::Tariff { .. } => 0.8,
+            _ => 0.0,
+        }
+    }
+
+    /// Enforcement weight of a single module, on top of the legitimacy scale
+    /// of [`Self::bureaucracy_needs`]. A tariff needs customs enforcement as
+    /// well as bureaucracy; no other module adds any.
+    pub fn module_enforcement_weight(module: &Module) -> f64 {
+        match module {
+            Module::Tariff { .. } => 0.5,
             _ => 0.0,
         }
     }
@@ -846,6 +935,7 @@ impl Nation {
                 | Module::WealthTax { .. }
                 | Module::IncomeTax { .. }
                 | Module::Vat { .. }
+                | Module::Tariff { .. }
         )
     }
 
@@ -859,7 +949,8 @@ impl Nation {
         // Enforcement rises as legitimacy falls. At 1.0 legitimacy it's
         // just the base; at 0.0 it's 3× base.
         let enforce_scale = 1.0 + 2.0 * (1.0 - self.legitimacy.clamp(0.0, 1.0));
-        let mut enforcement = base * enforce_scale;
+        let enforcement_complexity: f64 = self.modules.iter().map(Self::module_enforcement_weight).sum();
+        let mut enforcement = base * (enforce_scale + enforcement_complexity);
         if self.has_military_reform() {
             enforcement *= 0.85;
         }
@@ -3136,7 +3227,7 @@ impl Nation {
                     .max_by_key(|&(idx, m)| {
                         let prio: u8 = match m {
                             Module::Ban { .. } => 4,
-                            Module::PublicProvision { .. } => 3,
+                            Module::PublicProvision { .. } | Module::Tariff { .. } => 3,
                             Module::Vat { .. } | Module::WealthTax { .. } | Module::IncomeTax { .. } => 2,
                             _ => 1,
                         };
@@ -3263,8 +3354,11 @@ impl Nation {
                 && self.debt_brake >= 0.90
                 && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
                 && self.legitimacy >= 0.40;
+            let trade_imbalance = market.external.as_ref().map_or(0.0, |ext| ext.trade_imbalance);
+            let trade_deficit = trade_imbalance > 0.2 && intv >= -0.35;
             let wants_tax = in_default
                 || fiscal_stress
+                || trade_deficit
                 || revenue_tax_count < 2
                 || cen > 0.15
                 || intv > 0.15
@@ -3276,6 +3370,7 @@ impl Nation {
                     in_default,
                     can_enact_tax && wants_tax,
                     can_enact_non_tax,
+                    trade_imbalance,
                     factuals,
                 )
                 .into_iter()
@@ -3320,7 +3415,7 @@ impl Nation {
                     .iter()
                     .enumerate()
                     .position(|(idx, m)| {
-                        matches!(m, Module::PublicProvision { .. } | Module::Ban { .. })
+                        matches!(m, Module::PublicProvision { .. } | Module::Ban { .. } | Module::Tariff { .. })
                             && can_repeal_idx(self, idx)
                     })
             } else if self.personality.centralization < -0.45 && revenue_tax_count > 1 {
@@ -3430,6 +3525,7 @@ impl Nation {
         in_default: bool,
         allow_tax: bool,
         allow_non_tax: bool,
+        trade_imbalance: f64,
         factuals: &Factuals,
     ) -> Vec<(Module, String, f64, f64)> {
         let cen = self.personality.centralization.clamp(-1.0, 1.0);
@@ -3493,6 +3589,37 @@ impl Nation {
                     Module::Vat { rate: Price::Static(0.06) },
                     format!("{why} (centralizing VAT, cen {cen:+.2})"),
                     -0.03,
+                    score,
+                ));
+            }
+            // A general import tariff, only when the world has an external market.
+            // It is the protectionist law: interventionist, centralizing and
+            // aggressive rulers favor it, and a free-market ruler scores it low
+            // (and may repeal it later), but a fiscal need lifts it for anyone.
+            let has_import_tariff = self
+                .modules
+                .iter()
+                .any(|m| matches!(m, Module::Tariff { good: None, import: true, .. }));
+            if factuals.external_market.is_some() && !has_import_tariff {
+                // Persistent import coin drain (trade_imbalance > 0.2) lifts the
+                // tariff score proportionally, allowing even moderate/neutral
+                // rulers to respond to a severe trade deficit while still
+                // respecting strongly free-trade rulers (intv < -0.35).
+                let deficit_bonus = if trade_imbalance > 0.2 && intv >= -0.35 {
+                    ((trade_imbalance - 0.2) / 0.8).clamp(0.0, 1.0) * 0.35
+                } else {
+                    0.0
+                };
+                let score = 0.40 + 0.45 * intv + 0.20 * cen + 0.10 * agg + stress_bonus + deficit_bonus;
+                let reason = if deficit_bonus > 0.0 {
+                    format!("{why} (trade deficit import tariff, imbalance {trade_imbalance:+.2}, intv {intv:+.2})")
+                } else {
+                    format!("{why} (protectionist import tariff, intv {intv:+.2}, cen {cen:+.2})")
+                };
+                out.push((
+                    Module::Tariff { good: None, rate: 0.05, import: true, export: false },
+                    reason,
+                    -0.02,
                     score,
                 ));
             }
@@ -3759,6 +3886,16 @@ fn describe_module(module: &Module, factuals: &Factuals) -> String {
         }
         Module::Charter { .. } => "Charter".to_string(),
         Module::MonopolyCharter { .. } => "MonopolyCharter".to_string(),
+        Module::Tariff { good, rate, import, export } => {
+            let scope = good.map_or("all goods".to_string(), |g| good_label(factuals, g));
+            let dir = match (import, export) {
+                (true, true) => "import & export",
+                (true, false) => "import",
+                (false, true) => "export",
+                (false, false) => "none",
+            };
+            format!("Tariff ({scope}, {dir}, {:.1}%)", rate * 100.0)
+        }
         _ => "Module".to_string(),
     }
 }
@@ -3771,6 +3908,7 @@ fn tax_static_rate(module: &Module) -> Option<f64> {
         | Module::WealthTax { rate: Price::Static(v), .. }
         | Module::PollTax { rate: Price::Static(v), .. }
         | Module::BabyTax { rate: Price::Static(v) } => Some(*v),
+        Module::Tariff { rate, .. } => Some(*rate),
         _ => None,
     }
 }
@@ -3783,6 +3921,7 @@ fn tax_rate_bounds(module: &Module) -> Option<(f64, f64, f64)> {
         | Module::IncomeTax { .. } => Some((0.02, 0.25, 0.02)),
         Module::WealthTax { .. } => Some((0.005, 0.05, 0.005)),
         Module::PollTax { .. } | Module::BabyTax { .. } => Some((0.05, 0.50, 0.05)),
+        Module::Tariff { .. } => Some((0.02, 0.50, 0.02)),
         _ => None,
     }
 }
@@ -3796,6 +3935,7 @@ fn tax_rate_can_step(module: &Module, up: bool) -> bool {
 fn step_tax_rate(module: &mut Module, up: bool, factuals: &Factuals) -> Option<String> {
     let (min_r, max_r, step) = tax_rate_bounds(module)?;
     let rate_slot = match module {
+        Module::Tariff { rate, .. } => rate,
         Module::SalesTax { rate: Price::Static(v), .. }
         | Module::Vat { rate: Price::Static(v) }
         | Module::IncomeTax { rate: Price::Static(v) }
@@ -6144,5 +6284,297 @@ mod tests {
             nation.has_active_decree("GoodwillDisbursement"),
             "GoodwillDisbursement should still fire after consecutive daily ruler dividends"
         );
+    }
+}
+
+#[cfg(test)]
+mod tariff_should {
+    use super::*;
+    use crate::game::good::Good;
+    use crate::game::module::{GoodTarget, Module, Price, TaxKind};
+    use crate::game::trade::ExternalMarketData;
+
+    const COIN: usize = 1;
+
+    fn tariff(good: Option<usize>, rate: f64, import: bool, export: bool) -> Module {
+        Module::Tariff { good, rate, import, export }
+    }
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} is not {expected}");
+    }
+
+    fn with_external(on: bool) -> Factuals {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(
+            3,
+            Good {
+                id: 3,
+                name: "bread".into(),
+                class: None,
+                decay_rate: 0.0,
+                wear_rate: 0.0,
+                decay_result: HashMap::new(),
+                mass: 1.0,
+                volume: 0.0,
+                tags: Default::default(),
+                categories: vec![],
+            },
+        );
+        if on {
+            factuals.external_market = Some(ExternalMarketData::default());
+        }
+        factuals
+    }
+
+    #[test]
+    fn widen_the_band_by_each_covering_tariff_and_no_other() {
+        let mut nation = Nation::new(1, "Kingdom");
+        assert_eq!(nation.tariff_rates(3, &[]), (0.0, 0.0));
+        nation.push_module(tariff(None, 0.10, true, false));
+        nation.push_module(tariff(Some(3), 0.05, true, true));
+        nation.push_module(tariff(Some(4), 0.30, true, true));
+        let (import, export) = nation.tariff_rates(3, &[]);
+        near(import, 0.15);
+        near(export, 0.05);
+        // Good 4 is covered by the general tariff and its own.
+        near(nation.tariff_rates(4, &[]).0, 0.40);
+        near(nation.tariff_rates(5, &[]).0, 0.10);
+        near(nation.tariff_rates(5, &[]).1, 0.0);
+    }
+
+    #[test]
+    fn hold_a_tariff_to_ninety_percent() {
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.push_module(tariff(None, 0.8, true, true));
+        nation.push_module(tariff(None, 0.8, true, true));
+        assert_eq!(nation.tariff_rates(3, &[]), (0.9, 0.9));
+    }
+
+    #[test]
+    fn scale_a_tariff_by_effectiveness_and_drop_a_starved_one() {
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.push_module(tariff(None, 0.10, true, false));
+        nation.module_stats[0].effectiveness = 0.5;
+        near(nation.tariff_rates(3, &[]).0, 0.05);
+        nation.module_stats[0].effectiveness = 0.2;
+        assert_eq!(nation.tariff_rates(3, &[]), (0.0, 0.0), "under a quarter effective, nothing is collected");
+    }
+
+    #[test]
+    fn book_tariff_revenue_on_the_treasury_the_day_and_the_modules() {
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.push_module(tariff(None, 0.10, true, false));
+        nation.push_module(tariff(Some(3), 0.30, true, false));
+        nation.push_module(tariff(None, 0.10, false, true));
+        nation.receive_tariff(COIN, 3, &[], true, 8.0);
+        near(nation.holding(COIN), 8.0);
+        near(nation.last_day.tariff_collected, 8.0);
+        // The two import tariffs split the 8 by their rates, 1:3. The export one gets none.
+        near(nation.module_stats[0].today_revenue, 2.0);
+        near(nation.module_stats[1].today_revenue, 6.0);
+        near(nation.module_stats[2].today_revenue, 0.0);
+        nation.receive_tariff(COIN, 3, &[], true, 0.0);
+        nation.receive_tariff(COIN, 3, &[], true, -1.0);
+        near(nation.holding(COIN), 8.0);
+        nation.receive_tariff(COIN, 3, &[], false, 2.0);
+        near(nation.module_stats[2].today_revenue, 2.0);
+        // It feeds the revenue average the budget reads.
+        nation.update_revenue_ema(nation.last_day.tariff_collected);
+        near(nation.revenue_ema, 10.0);
+    }
+
+    #[test]
+    fn count_a_tariff_as_a_revenue_tax_needing_bureaucracy_and_enforcement() {
+        let module = tariff(None, 0.05, true, false);
+        assert!(Nation::is_revenue_tax(&module));
+        assert!(Nation::module_admin_weight(&module) > 0.0);
+        assert!(Nation::module_enforcement_weight(&module) > 0.0);
+        let plain = Nation::new(1, "Kingdom");
+        let mut taxing = Nation::new(2, "Kingdom");
+        taxing.push_module(module);
+        let (b0, e0) = plain.bureaucracy_needs(1000.0);
+        let (b1, e1) = taxing.bureaucracy_needs(1000.0);
+        assert!(b1 > b0 && e1 > e0, "a tariff needs both: {b0}->{b1}, {e0}->{e1}");
+    }
+
+    #[test]
+    fn lock_out_each_tariff_by_its_scope_and_direction() {
+        let keys: std::collections::HashSet<String> = [
+            tariff(None, 0.1, true, false),
+            tariff(None, 0.1, false, true),
+            tariff(None, 0.1, true, true),
+            tariff(Some(3), 0.1, true, false),
+        ]
+        .iter()
+        .map(Module::lockout_key)
+        .collect();
+        assert_eq!(keys.len(), 4);
+        assert_eq!(tariff(None, 0.1, true, false).lockout_key(), tariff(None, 0.9, true, false).lockout_key());
+    }
+
+    #[test]
+    fn step_a_tariff_rate_with_the_other_taxes() {
+        let factuals = with_external(true);
+        let mut module = tariff(None, 0.10, true, false);
+        assert!(tax_rate_can_step(&module, true) && tax_rate_can_step(&module, false));
+        assert!(step_tax_rate(&mut module, true, &factuals).is_some());
+        near(tax_static_rate(&module).unwrap(), 0.12);
+        assert!(step_tax_rate(&mut module, false, &factuals).is_some());
+        assert!(step_tax_rate(&mut module, false, &factuals).is_some());
+        near(tax_static_rate(&module).unwrap(), 0.08);
+        assert!(!tax_rate_can_step(&tariff(None, 0.50, true, false), true));
+        assert!(!tax_rate_can_step(&tariff(None, 0.02, true, false), false));
+    }
+
+    fn is_import_tariff(module: &Module) -> bool {
+        matches!(module, Module::Tariff { good: None, import: true, .. })
+    }
+
+    fn tariff_score_with_imbalance(nation: &Nation, factuals: &Factuals, stress: bool, trade_imbalance: f64) -> Option<f64> {
+        nation
+            .score_law_candidates(stress, false, true, false, trade_imbalance, factuals)
+            .into_iter()
+            .find(|c| is_import_tariff(&c.0))
+            .map(|c| c.3)
+    }
+
+    fn tariff_score(nation: &Nation, factuals: &Factuals, stress: bool) -> Option<f64> {
+        tariff_score_with_imbalance(nation, factuals, stress, 0.0)
+    }
+
+    #[test]
+    fn boost_tariff_score_under_trade_deficit_except_for_free_traders() {
+        let factuals = with_external(true);
+        let neutral = Nation::new(1, "Neutral");
+        let balanced = tariff_score_with_imbalance(&neutral, &factuals, false, 0.0).expect("candidate");
+        let mild = tariff_score_with_imbalance(&neutral, &factuals, false, 0.2).expect("candidate");
+        let severe = tariff_score_with_imbalance(&neutral, &factuals, false, 0.8).expect("candidate");
+        near(balanced, mild);
+        assert!(severe > balanced + 0.20, "severe trade deficit should boost tariff score: {balanced} -> {severe}");
+
+        let mut free_trader = Nation::new(2, "FreeTrader");
+        free_trader.personality.intervention = -0.5;
+        let ft_balanced = tariff_score_with_imbalance(&free_trader, &factuals, false, 0.0).expect("candidate");
+        let ft_severe = tariff_score_with_imbalance(&free_trader, &factuals, false, 0.9).expect("candidate");
+        near(ft_balanced, ft_severe);
+    }
+
+    #[test]
+    fn score_an_import_tariff_for_the_protectionist_over_the_free_market() {
+        let factuals = with_external(true);
+        let mut neutral = Nation::new(1, "Midpoint");
+        let neutral_score = tariff_score(&neutral, &factuals, false).expect("a tariff candidate");
+        near(neutral_score, 0.40);
+        neutral.personality.intervention = 0.8;
+        neutral.personality.centralization = 0.6;
+        neutral.personality.aggression = 0.5;
+        let protectionist = tariff_score(&neutral, &factuals, false).expect("candidate");
+        near(protectionist, 0.40 + 0.45 * 0.8 + 0.20 * 0.6 + 0.10 * 0.5);
+        let mut free = Nation::new(2, "Free");
+        free.personality.intervention = -0.8;
+        free.personality.centralization = -0.4;
+        let free_score = tariff_score(&free, &factuals, false).expect("candidate");
+        assert!(protectionist > neutral_score && neutral_score > free_score, "{protectionist} {neutral_score} {free_score}");
+        assert!(free_score < 0.1, "a free-market ruler scores a tariff low, got {free_score}");
+    }
+
+    #[test]
+    fn lift_the_tariff_score_under_fiscal_stress_for_any_ruler() {
+        let factuals = with_external(true);
+        let free = {
+            let mut nation = Nation::new(2, "Free");
+            nation.personality.intervention = -0.8;
+            nation
+        };
+        let calm = tariff_score(&free, &factuals, false).expect("candidate");
+        let stressed = tariff_score(&free, &factuals, true).expect("candidate");
+        near(stressed - calm, 0.15);
+    }
+
+    #[test]
+    fn offer_no_tariff_without_an_external_market_or_when_one_stands() {
+        let no_world = with_external(false);
+        let nation = Nation::new(1, "Kingdom");
+        assert!(tariff_score(&nation, &no_world, true).is_none());
+        let factuals = with_external(true);
+        let mut holding = Nation::new(2, "Kingdom");
+        holding.push_module(tariff(None, 0.05, true, false));
+        assert!(tariff_score(&holding, &factuals, true).is_none());
+        // A narrower tariff does not stand in for the general one.
+        let mut narrow = Nation::new(3, "Kingdom");
+        narrow.push_module(tariff(Some(3), 0.05, true, false));
+        assert!(tariff_score(&narrow, &factuals, true).is_some());
+    }
+
+    /// A nation holding every other revenue tax, so a general import
+    /// tariff is the one law left to enact.
+    fn taxing_nation(intervention: f64, centralization: f64, aggression: f64) -> Nation {
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.personality.intervention = intervention;
+        nation.personality.centralization = centralization;
+        nation.personality.aggression = aggression;
+        nation.authority = 0.95;
+        nation.legitimacy = 0.8;
+        nation.debt_brake = 1.0;
+        nation.revenue_ema = 10.0;
+        nation.receive(COIN, 200.0);
+        nation.push_module(Module::SalesTax {
+            target: GoodTarget::default(),
+            rate: Price::Static(0.05),
+            kind: TaxKind::Percent,
+            applies_to: crate::game::module::AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::PollTax {
+            target: crate::game::household::HouseholdTarget::ADULT,
+            rate: Price::Static(0.10),
+            applies_to: crate::game::module::AppliesTo::Pops,
+        });
+        nation.push_module(Module::IncomeTax { rate: Price::Static(0.05) });
+        nation.push_module(Module::Vat { rate: Price::Static(0.06) });
+        nation.push_module(Module::WealthTax {
+            target: GoodTarget::default(),
+            rate: Price::Static(0.01),
+            floor: 20.0,
+            applies_to: crate::game::module::AppliesTo::Both,
+        });
+        nation
+    }
+
+    fn market() -> Market {
+        let mut market = Market::new(1);
+        market.currencies.push(COIN);
+        market
+    }
+
+    #[test]
+    fn enact_an_import_tariff_in_review_for_a_protectionist_ruler() {
+        // No goods, so no provision or ban competes with the tariff.
+        let mut factuals = with_external(true);
+        factuals.goods.clear();
+        let mut nation = taxing_nation(0.8, 0.6, 0.5);
+        assert!(nation.review_laws(100, 0.8, 1000.0, &market(), &factuals));
+        assert!(nation.modules.iter().any(is_import_tariff), "the protectionist enacts the import tariff: {:?}", nation.law_history.last());
+        assert_eq!(nation.modules.len(), 6);
+        assert_eq!(nation.law_history.last().map(|row| row.action), Some(LawAction::Implemented));
+    }
+
+    #[test]
+    fn enact_no_tariff_in_review_without_an_external_market() {
+        let factuals = with_external(false);
+        let mut nation = taxing_nation(0.8, 0.6, 0.5);
+        nation.review_laws(100, 0.8, 1000.0, &market(), &factuals);
+        assert!(!nation.modules.iter().any(is_import_tariff));
+    }
+
+    #[test]
+    fn repeal_a_tariff_in_review_for_a_free_market_ruler() {
+        let factuals = with_external(true);
+        let mut nation = taxing_nation(-0.8, -0.3, -0.2);
+        nation.push_module(tariff(None, 0.05, true, false));
+        assert!(nation.review_laws(100, 0.8, 1000.0, &market(), &factuals));
+        assert!(!nation.modules.iter().any(is_import_tariff), "the free-market ruler drops the tariff first");
+        assert_eq!(nation.law_history.last().map(|row| row.action), Some(LawAction::Repealed));
     }
 }

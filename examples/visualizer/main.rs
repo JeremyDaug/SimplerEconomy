@@ -5338,6 +5338,16 @@ fn module_summary(state: &PlayState, module: &simpler_economy::game::module::Mod
         Module::Vat { rate } => format!("VAT {}", format_price(rate, true)),
         Module::PollTax { rate, .. } => format!("Poll tax {}/target", format_price(rate, false)),
         Module::BabyTax { rate } => format!("Baby tax {}/birth", format_price(rate, false)),
+        Module::Tariff { good, rate, import, export } => {
+            let scope = good.map_or("all goods".to_string(), |g| good_name(state, g));
+            let way = match (import, export) {
+                (true, true) => "import & export",
+                (true, false) => "import",
+                (false, true) => "export",
+                (false, false) => "none",
+            };
+            format!("Tariff {:.1}% on {scope} ({way})", rate * 100.0)
+        }
         Module::PublicProvision { good, target_units, pricing, owned_firm, .. } => {
             let mode = match owned_firm {
                 Some(fid) => format!("owned {}", actor_name(state, simpler_economy::game::actor::Actor::Firm(*fid))),

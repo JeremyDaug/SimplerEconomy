@@ -282,3 +282,46 @@ amount = 2000
 [[firms.stock]]
 good = "duckats"
 amount = 5000
+
+# The shoreline: a limited kind of land that only docks can use. The
+# Shoreline Landowner holds the plots and sells their use. The Dock runs
+# port handling, the cargo capacity traders must buy to cross the border,
+# see crate::game::trade. A founder can open more docks wherever port
+# handling is dear.
+[[firms]]
+id = 12
+name = "Shoreline Landowner"
+owners = [42]
+
+[[firms.lines]]
+process = "rent shoreline"
+target = 20
+
+[[firms.stock]]
+good = "shoreline"
+amount = 20
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 13
+name = "Dock"
+owners = [43]
+
+[[firms.lines]]
+process = "port handling"
+target = 10
+
+[[firms.stock]]
+good = "longshoreman_labor"
+amount = 20
+
+[[firms.stock]]
+good = "shoreline use"
+amount = 10
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000

@@ -32,6 +32,8 @@ pub enum FactualsLoadError {
     /// A religion or institution failed to load or does not match the world.
     InvalidReligion(String),
     Config(ConfigLoadError),
+    /// `external_market.toml` failed to load or does not match the world.
+    ExternalMarket(String),
 }
 
 impl fmt::Display for FactualsLoadError {
@@ -46,6 +48,7 @@ impl fmt::Display for FactualsLoadError {
             Self::DuplicateTech(id) => write!(f, "duplicate tech id {id} in world data"),
             Self::InvalidTech(msg) => write!(f, "{msg}"),
             Self::InvalidReligion(msg) => write!(f, "{msg}"),
+            Self::ExternalMarket(msg) => write!(f, "{msg}"),
             Self::Config(err) => write!(f, "{err}"),
         }
     }
@@ -126,6 +129,11 @@ pub struct Factuals {
     /// [`crate::game::process::split_units`]. [`Self::pick_bucket_goods`]
     /// sets it each day.
     pub bucket_salt: u64,
+    /// The outside world's prices and trade settings, loaded from
+    /// `external_market.toml` when reading a world folder, then laid over by a
+    /// scenario's own file, see [`Self::merge_external_market`]. `None` means
+    /// no file was loaded, so the game does not trade across the border.
+    pub external_market: Option<crate::game::trade::ExternalMarketData>,
 }
 
 
@@ -156,7 +164,30 @@ impl Factuals {
             config: GameConfig::default(),
             auction_uses: HashMap::new(),
             bucket_salt: 0,
+            external_market: None,
         }
+    }
+
+    /// # Merge External Market
+    ///
+    /// Lays the external market file at `path` over this world's.
+    ///
+    /// A world folder's `external_market.toml` gives the defaults for every
+    /// tradeable good. A scenario's file of the same name overrides single
+    /// values or single goods, see
+    /// [`crate::game::trade::ExternalMarketData::apply_toml`]. Good names
+    /// resolve against the goods loaded now, so a scenario's own goods work.
+    /// A file that is not there changes nothing. With no world file the
+    /// scenario's starts from the default settings. Returns the first error.
+    pub fn merge_external_market(&mut self, path: impl AsRef<Path>) -> Result<(), FactualsLoadError> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(());
+        }
+        let mut data = self.external_market.take().unwrap_or_default();
+        let result = data.apply_path(path, &self.goods);
+        self.external_market = Some(data);
+        result.map_err(|err| FactualsLoadError::ExternalMarket(format!("{}: {err}", path.display())))
     }
 
     /// # Load From Path
@@ -204,6 +235,13 @@ impl Factuals {
         if config_path.exists() {
             factuals.config =
                 GameConfig::load_from_path(&config_path).map_err(FactualsLoadError::Config)?;
+        }
+        let external_path = dir.join("external_market.toml");
+        if external_path.exists() {
+            factuals.external_market = Some(
+                crate::game::trade::ExternalMarketData::load_from_path(&external_path, &factuals.goods)
+                    .map_err(|err| FactualsLoadError::ExternalMarket(format!("{}: {err}", external_path.display())))?,
+            );
         }
         let religions_path = dir.join("religions.toml");
         if religions_path.exists() {

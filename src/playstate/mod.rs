@@ -94,6 +94,9 @@ impl PlayState {
             self.seed_government();
         }
         self.factuals.pick_bucket_goods(&self.market, self.turn);
+        if self.turn == 1 {
+            self.seed_external_market();
+        }
         let mut day = self.open_ledger_day();
         self.start_of_day();
         self.player_action_phase();
@@ -103,6 +106,15 @@ impl PlayState {
         if market_minted > 0.0 {
             if let Some(coin) = self.market.principal() {
                 day.coins.entry(coin).or_default().minted += market_minted;
+            }
+        }
+        // Coin that crossed the border in the market day.
+        if let Some(ext) = self.market.external.as_ref() {
+            for (&coin, &amount) in &ext.today.border_in {
+                day.coins.entry(coin).or_default().border_in += amount;
+            }
+            for (&coin, &amount) in &ext.today.border_out {
+                day.coins.entry(coin).or_default().border_out += amount;
             }
         }
         self.government_day(&mut day);
@@ -123,6 +135,7 @@ impl PlayState {
         self.record_keeping();
         self.planning(&mut day);
         self.found_firm();
+        self.found_merchant();
         // Drift firm personalities toward current owners.
         for firm in self.actors.firms.values_mut() {
             let owners: Vec<_> = self.market.ownership.iter()
@@ -149,6 +162,23 @@ impl PlayState {
             );
         }
         self.ledger.days.push(day);
+    }
+
+    /// # Seed External Market
+    ///
+    /// Opens the outside market from the loaded data, when there is any.
+    ///
+    /// A market that already has an external market keeps it, so a caller
+    /// can set one up by hand. Otherwise one is built from
+    /// [`Factuals::external_market`]: each good at its base price. With no
+    /// data there is no trade across the border.
+    fn seed_external_market(&mut self) {
+        if self.market.external.is_some() {
+            return;
+        }
+        if let Some(data) = self.factuals.external_market.as_ref() {
+            self.market.external = Some(crate::game::trade::ExternalMarket::from_data(data));
+        }
     }
 
     /// # Seed Starting Shares
@@ -600,15 +630,32 @@ impl PlayState {
             }
         }
         let mut nation = self.actors.nations.values_mut().next();
+        // The foreign trader joins the day's firms, last by id, and is swept
+        // out over the border after, see [`crate::game::trade`].
+        let trading = self.market.external.is_some();
+        if let Some(ext) = self.market.external.as_mut() {
+            ext.today = crate::game::trade::TradeDayStats::default();
+        }
+        if trading {
+            firms.push(crate::game::trade::foreign_trader());
+        }
         let minted = self
             .market
             .market_day(&self.factuals, &mut pops, &mut firms, &mut rng, &banned, nation.as_deref_mut());
         for pop in pops {
             self.actors.pops.insert(pop.id, pop);
         }
-        for firm in firms {
+        let mut external = self.market.external.take();
+        for mut firm in firms {
+            if firm.id == crate::game::trade::FOREIGN_TRADER_ID {
+                if let Some(ext) = external.as_mut() {
+                    ext.sweep_foreign_trader(&self.market, &mut firm);
+                }
+                continue;
+            }
             self.actors.firms.insert(firm.id, firm);
         }
+        self.market.external = external;
         minted
     }
 
@@ -707,7 +754,8 @@ impl PlayState {
             nation.fill_baby_tax(&mut self.actors, days_needs);
             nation.fill_wealth_tax(&mut self.actors, &self.market, &self.factuals, days_needs);
             nation.fill_income_tax(&mut self.actors, days_needs);
-            let collected = nation.collect_taxes(coin, &mut self.actors);
+            // Tariffs were paid into the treasury at the border in the market day.
+            let collected = nation.collect_taxes(coin, &mut self.actors) + nation.last_day.tariff_collected;
             nation.last_day.tax_collected = collected;
             nation.update_revenue_ema(collected);
 

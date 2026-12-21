@@ -3618,3 +3618,374 @@ mod government_should {
         );
     }
 }
+
+#[cfg(test)]
+mod trade_should {
+    use std::collections::HashMap;
+
+    use super::coin_ledger_should::{closed_market, BREAD, DUCKATS};
+    use crate::game::good::{Good, GoodTag, TIME};
+    use crate::game::job::JobLine;
+    use crate::game::firm::{FirmPRow, ProductionLine};
+    use crate::game::module::Module;
+    use crate::game::nation::Nation;
+    use crate::game::pop_property::PopPRow;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
+    use crate::game::trade::{ExternalGood, ExternalMarket, PORT_HANDLING};
+    use crate::playstate::PlayState;
+
+    const SHORELINE: usize = 118;
+    const SHORELINE_USE: usize = 119;
+    const LONGSHOREMAN_LABOR: usize = 121;
+    const LONGSHOREMAN_LABOR_PROCESS: usize = 131;
+    const PORT_HANDLING_PROCESS: usize = 129;
+    const DOCK: usize = 2;
+
+    fn good(id: usize, decay_rate: f64, tags: &[GoodTag]) -> Good {
+        Good {
+            id,
+            name: format!("g{id}"),
+            class: None,
+            decay_rate,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 0.0,
+            tags: tags.iter().cloned().collect(),
+            categories: vec![],
+        }
+    }
+
+    /// The closed market with a shoreline, port handling and a dock.
+    ///
+    /// The Dock holds three plots of shoreline and runs port handling at one
+    /// run a day: a shoreline use and two longshoreman labor for 20 port handling.
+    /// Pop 3 makes longshoreman labor from its time. Nothing is traded yet.
+    fn dock_market() -> PlayState {
+        let mut state = closed_market();
+        let local = [GoodTag::Restricted];
+        state.factuals.goods.insert(SHORELINE, good(SHORELINE, 0.0, &[GoodTag::Auctioned, GoodTag::Restricted, GoodTag::Immobile]));
+        state.factuals.goods.insert(SHORELINE_USE, good(SHORELINE_USE, 1.0, &local));
+        state.factuals.goods.insert(PORT_HANDLING, good(PORT_HANDLING, 1.0, &local));
+        state.factuals.goods.insert(LONGSHOREMAN_LABOR, good(LONGSHOREMAN_LABOR, 1.0, &local));
+        let mut shoreline_use = Process::new(crate::game::land_use::SHORELINE_USE_PROCESS, "shoreline use", 0)
+            .with_input(ProcessInput::new(SHORELINE, 1.0, false, InputType::Capital, false))
+            .with_output(ProcessOutput::new(SHORELINE_USE, 1.0, false));
+        shoreline_use.process_tags.push(ProcessTag::Internal);
+        state.factuals.processes.insert(shoreline_use.id, shoreline_use);
+        let mut handling = Process::new(PORT_HANDLING_PROCESS, "port handling", 0)
+            .with_input(ProcessInput::new(SHORELINE_USE, 1.0, false, InputType::Destroyed, false))
+            .with_input(ProcessInput::new(LONGSHOREMAN_LABOR, 2.0, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(PORT_HANDLING, 20.0, false));
+        handling.process_tags.push(ProcessTag::Industrial);
+        state.factuals.processes.insert(handling.id, handling);
+        state.factuals.processes.insert(
+            LONGSHOREMAN_LABOR_PROCESS,
+            {
+                let mut labor = Process::new(LONGSHOREMAN_LABOR_PROCESS, "longshoreman labor", 0)
+                    .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                    .with_output(ProcessOutput::new(LONGSHOREMAN_LABOR, 1.0, false));
+                labor.process_tags.push(ProcessTag::Labor);
+                labor
+            },
+        );
+        let mut dock = crate::game::firm::Firm::new(DOCK, "dock".into());
+        dock.property.insert(DUCKATS, FirmPRow::new().with_quantity(500.0));
+        dock.property.insert(SHORELINE, FirmPRow::new().with_quantity(3.0));
+        dock.property.insert(SHORELINE_USE, FirmPRow::new().with_quantity(1.0));
+        dock.property.insert(LONGSHOREMAN_LABOR, FirmPRow::new().with_quantity(4.0));
+        dock.production_line.push(ProductionLine {
+            process: PORT_HANDLING_PROCESS,
+            target: Some(1.0),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        });
+        state.market.firms.insert(DOCK);
+        state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(DOCK), 1, 1.0);
+        state.actors.firms.insert(DOCK, dock);
+        let pop = state.actors.pop_mut(3);
+        pop.job.lines[0] = JobLine::new(LONGSHOREMAN_LABOR_PROCESS, None, Vec::new());
+        state
+    }
+
+    /// The dock market with an outside market where bread costs 'outside'
+    /// times what it opens at here, so 0.3 is an import and 2.0 an export.
+    fn trading_market(outside: f64) -> PlayState {
+        let mut state = dock_market();
+        state.market.anchor_prices(&state.factuals);
+        let outside = state.market.price(BREAD) * outside;
+        let mut ext = ExternalMarket::new();
+        ext.volatility = 0.0;
+        ext.mean_reversion = 0.0;
+        ext.merchant_found_chance = 1.0;
+        ext.goods.insert(BREAD, ExternalGood::new(outside, 0.1, ext.default_capacity));
+        state.market.external = Some(ext);
+        state
+    }
+
+    #[test]
+    fn make_port_handling_from_shoreline_use_and_local_time() {
+        let mut state = dock_market();
+        state.advance_turn();
+        let dock = &state.actors.firms[&DOCK];
+        // The Dock ran its line: 20 port handling from one shoreline use and two longshoreman labor.
+        assert!(
+            state.market.goods[&PORT_HANDLING].production >= 20.0 - 1e-9,
+            "the dock makes port handling, made {}",
+            state.market.goods[&PORT_HANDLING].production
+        );
+        // The shoreline it holds gave it its use again without a firm line.
+        assert!(dock.property[&SHORELINE_USE].quantity >= 2.9, "three plots give three uses, held {}", dock.property[&SHORELINE_USE].quantity);
+        // Pop 3's time went into longshoreman labor.
+        assert!(state.market.goods[&LONGSHOREMAN_LABOR].production > 0.0, "local time makes longshoreman labor");
+        let day = state.ledger.days.last().expect("day");
+        assert!(day.coins[&DUCKATS].balances());
+    }
+
+    #[test]
+    fn keep_shoreline_off_the_open_market() {
+        let mut state = dock_market();
+        state.advance_turn();
+        let row = state.market.goods.get(&SHORELINE);
+        assert!(row.is_none_or(|row| row.offered == 0.0 && row.sought == 0.0), "shoreline is auctioned, not traded");
+    }
+
+    #[test]
+    fn trade_across_the_border_and_balance_every_day() {
+        for (outside, importing) in [(0.3, true), (2.0, false)] {
+            let mut state = trading_market(outside);
+            let (mut ledger_in, mut ledger_out) = (0.0, 0.0);
+            for _ in 0..12 {
+                state.advance_turn();
+                let day = state.ledger.days.last().expect("day");
+                let flows = day.coins[&DUCKATS];
+                assert!(flows.imbalance().abs() < 1e-9, "turn {} off by {}", day.turn, flows.imbalance());
+                let ext = state.market.external.as_ref().expect("external market");
+                assert!((flows.border_in - ext.today.border_in_total()).abs() < 1e-9);
+                assert!((flows.border_out - ext.today.border_out_total()).abs() < 1e-9);
+                ledger_in += flows.border_in;
+                ledger_out += flows.border_out;
+            }
+            let ext = state.market.external.as_ref().expect("external market");
+            assert_eq!(ext.days, 12);
+            // The running totals match the ledger's, the foreign trader's sweep included.
+            assert!((ext.total.border_in_total() - ledger_in).abs() < 1e-6, "border in {} vs ledger {ledger_in}", ext.total.border_in_total());
+            assert!((ext.total.border_out_total() - ledger_out).abs() < 1e-6, "border out {} vs ledger {ledger_out}", ext.total.border_out_total());
+            if importing {
+                assert!(ext.total.border_out_total() > 0.0, "the foreign trader's sales leave over the border");
+            }
+            if importing {
+                assert!(ext.total.import_units > 0.0, "bread at a third of its price abroad is imported");
+                assert!(ext.total.border_in_total() > 0.0, "the dock is paid from the border");
+            } else {
+                assert!(ext.total.export_units > 0.0, "bread at twice its price abroad is exported");
+                assert!(ext.total.border_in_total() > 0.0, "the border pays for the exports");
+            }
+            assert!(ext.total.foreign_units + ext.total.local_units > 0.0);
+            assert!(
+                !state.actors.firms.contains_key(&crate::game::trade::FOREIGN_TRADER_ID),
+                "the foreign trader never stays"
+            );
+            assert!(!state.market.firms.contains(&crate::game::trade::FOREIGN_TRADER_ID));
+        }
+    }
+
+    #[test]
+    fn collect_tariffs_into_the_nation_and_its_revenue() {
+        let mut state = trading_market(0.3);
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.legitimacy = 1.0;
+        nation.ruler = None;
+        nation.push_module(Module::Tariff { good: None, rate: 0.10, import: true, export: false });
+        state.actors.nations.insert(1, nation);
+        let mut tariffs = 0.0;
+        for _ in 0..12 {
+            // No bureaucracy is on sale here, so the tariff is kept fully staffed by hand.
+            state.actors.nations.get_mut(&1).expect("nation").module_stats[0].effectiveness = 1.0;
+            state.advance_turn();
+            let day = state.ledger.days.last().expect("day");
+            assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9, "turn {} is off", day.turn);
+            let nation = &state.actors.nations[&1];
+            let ext = state.market.external.as_ref().expect("external market");
+            tariffs += ext.today.import_tariffs;
+            assert!(
+                nation.last_day.tax_collected + 1e-9 >= nation.last_day.tariff_collected,
+                "tariffs count as tax collected"
+            );
+        }
+        assert!(tariffs > 0.0, "imports paid a tariff");
+        let nation = &state.actors.nations[&1];
+        assert!(nation.module_stats[0].revenue_ema > 0.0, "the nation's average sees what the tariff earns");
+        assert!(nation.revenue_ema > 0.0);
+    }
+
+    #[test]
+    fn found_a_local_merchant_while_trade_pays() {
+        let mut state = trading_market(0.3);
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
+        state.advance_turn();
+        let live = |state: &PlayState| {
+            state.actors.firms.values().filter(|f| f.merchant.as_ref().is_some_and(|m| !m.foreign) && !f.is_dead()).count()
+        };
+        let mut founded = live(&state);
+        for _ in 0..10 {
+            if founded > 0 {
+                break;
+            }
+            state.advance_turn();
+            founded = live(&state);
+        }
+        assert!(founded > 0, "a pop founds a merchant while arbitrage pays");
+        let merchant = state.actors.firms.values().find(|f| f.merchant.is_some()).expect("merchant");
+        assert!(state.market.firms.contains(&merchant.id), "it is listed on the market");
+        assert!(merchant.production_line.is_empty(), "a merchant has no production line");
+        let owners = state.market.owners_of(crate::game::market::OwnershipSubject::Firm(merchant.id));
+        assert_eq!(owners.len(), 1, "a pop owns it");
+        assert!(state.actors.pops.contains_key(&owners[0]), "the owner is a pop");
+        let day = state.ledger.days.last().expect("day");
+        assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9);
+        for _ in 0..10 {
+            state.advance_turn();
+            let day = state.ledger.days.last().expect("day");
+            assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9, "turn {} is off", day.turn);
+        }
+    }
+
+    #[test]
+    fn wind_up_a_merchant_that_trades_nothing() {
+        let mut state = closed_market();
+        let mut ext = ExternalMarket::new();
+        ext.merchant_idle_days = 3;
+        ext.goods.insert(BREAD, ExternalGood::new(1.0, 0.1, ext.default_capacity));
+        state.market.external = Some(ext);
+        state.factuals.goods.insert(PORT_HANDLING, good(PORT_HANDLING, 1.0, &[GoodTag::Restricted]));
+        let mut firm = crate::game::firm::Firm::new(9, "merchants".into());
+        firm.merchant = Some(crate::game::trade::Merchant::default());
+        firm.property.insert(DUCKATS, FirmPRow::new().with_quantity(50.0));
+        state.market.firms.insert(9);
+        state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(9), 1, 1.0);
+        state.actors.firms.insert(9, firm);
+        for _ in 0..6 {
+            state.advance_turn();
+            let day = state.ledger.days.last().expect("day");
+            assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9, "turn {} is off", day.turn);
+        }
+        let gone = state.actors.firms.get(&9).is_none_or(|f| f.is_dead());
+        assert!(gone, "an idle merchant winds up");
+    }
+
+    #[test]
+    fn trade_nothing_without_an_external_market() {
+        let mut state = dock_market();
+        for _ in 0..3 {
+            state.advance_turn();
+        }
+        assert!(state.market.external.is_none());
+        let day = state.ledger.days.last().expect("day");
+        assert!(day.coins[&DUCKATS].border_in == 0.0 && day.coins[&DUCKATS].border_out == 0.0);
+    }
+
+    #[test]
+    fn open_the_outside_market_from_the_loaded_data_on_the_first_day() {
+        let mut state = dock_market();
+        let mut data = crate::game::trade::ExternalMarketData::default();
+        data.goods.insert(BREAD, crate::game::trade::ExternalGoodData { base_price: 1.5, transport_rate: None, capacity: None });
+        state.factuals.external_market = Some(data);
+        state.advance_turn();
+        let ext = state.market.external.as_ref().expect("opened from the data");
+        assert!(ext.price(BREAD).is_some());
+    }
+
+    /// data/world with the firm_tester goods and processes laid over it, and
+    /// the shoreline actors of data/firm_tester built by hand: Shoreline
+    /// Landowner (firm 12, 20 shoreline, rent shoreline, owned by pop 42),
+    /// Dock (firm 13, port handling at target 10, opening stock of 20
+    /// longshoreman labor and 10 shoreline use, owned by pop 43), and the
+    /// longshoremen (pop 44, 50 households, longshoreman labor at target 20).
+    /// The outside market is the scenario's, so traders buy port handling.
+    fn firm_tester_shoreline() -> PlayState {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        let mut factuals = crate::game::factuals::Factuals::load_from_path(root.join("world")).expect("world data");
+        for (id, good) in Good::load_from_path(root.join("firm_tester/goods.toml")).expect("firm_tester goods") {
+            assert!(!factuals.goods.contains_key(&id), "good id {id} collides");
+            factuals.goods.insert(id, good);
+        }
+        for (id, process) in Process::load_from_path(root.join("firm_tester/processes.toml"), &factuals.goods).expect("firm_tester processes") {
+            assert!(!factuals.processes.contains_key(&id), "process id {id} collides");
+            factuals.processes.insert(id, process);
+        }
+        factuals.merge_external_market(root.join("firm_tester/external_market.toml")).expect("scenario external market");
+        let id_of = |name: &str| factuals.goods.values().find(|g| g.name == name).unwrap_or_else(|| panic!("good {name}")).id;
+        let process_of = |name: &str| factuals.processes.values().find(|p| p.name == name).unwrap_or_else(|| panic!("process {name}")).id;
+        let (shoreline, shoreline_use, labor) = (id_of("shoreline"), id_of("shoreline use"), id_of("longshoreman_labor"));
+        let (rent, handling, longshore) = (process_of("rent shoreline"), process_of("port handling"), process_of("longshoreman labor"));
+        assert_eq!((labor, longshore), (LONGSHOREMAN_LABOR, LONGSHOREMAN_LABOR_PROCESS));
+        let line = |process: usize, target: f64| ProductionLine {
+            process,
+            target: Some(target),
+            inputs: Vec::new(),
+            attempted: 0.0,
+            completed: 0.0,
+        };
+        let mut market = crate::game::market::Market::new(1);
+        market.currencies.push(DUCKATS);
+        let mut actors = crate::game::actors::Actors::new();
+        for id in [42usize, 43, 44] {
+            let mut pop = crate::game::pop::Pop::new(id);
+            pop.demographics.household = crate::game::household::Household::with_count(if id == 44 { 50.0 } else { 5.0 });
+            let job = if id == 44 { longshore } else { 124 };
+            pop.job = crate::game::job::Job::new([JobLine::new(job, Some(if id == 44 { 20.0 } else { 4.0 }), Vec::new()), JobLine::new(0, None, Vec::new())]);
+            pop.property.insert(DUCKATS, PopPRow::new(5000.0));
+            market.pops.insert(id);
+            actors.pops.insert(id, pop);
+        }
+        let mut landowner = crate::game::firm::Firm::new(12, "Shoreline Landowner".into());
+        landowner.property.insert(shoreline, FirmPRow::new().with_quantity(20.0));
+        landowner.property.insert(DUCKATS, FirmPRow::new().with_quantity(5000.0));
+        landowner.production_line.push(line(rent, 20.0));
+        let mut dock = crate::game::firm::Firm::new(13, "Dock".into());
+        dock.property.insert(labor, FirmPRow::new().with_quantity(20.0));
+        dock.property.insert(shoreline_use, FirmPRow::new().with_quantity(10.0));
+        dock.property.insert(DUCKATS, FirmPRow::new().with_quantity(5000.0));
+        dock.production_line.push(line(handling, 10.0));
+        for (firm, owner) in [(landowner, 42usize), (dock, 43)] {
+            market.firms.insert(firm.id);
+            market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), owner, 1.0);
+            actors.firms.insert(firm.id, firm);
+        }
+        PlayState {
+            factuals,
+            market,
+            actors,
+            ledger: crate::game::ledger::CoinLedger::default(),
+            turn: 0,
+            is_paused: false,
+        }
+    }
+
+    #[test]
+    fn keep_the_firm_tester_dock_making_port_handling_on_longshoreman_labor() {
+        let mut state = firm_tester_shoreline();
+        let handling = state.factuals.processes.values().find(|p| p.name == "port handling").expect("port handling").clone();
+        assert!(handling.inputs.iter().any(|i| i.good == LONGSHOREMAN_LABOR), "port handling takes longshoreman labor");
+        assert!(!handling.inputs.iter().any(|i| i.good == 114), "port handling no longer takes craftsmanship");
+        let pops = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/firm_tester/pops.toml")).expect("pops.toml");
+        let pop44 = pops.split("id = 44").nth(1).expect("pop 44");
+        assert!(pop44.contains("process = \"longshoreman labor\""), "pop 44 works as longshoremen");
+        let mut made = Vec::new();
+        for day_no in 1..=10 {
+            state.advance_turn();
+            let produced = state.market.goods.get(&PORT_HANDLING).map(|row| row.production).unwrap_or(0.0);
+            made.push(produced);
+            let dock = &state.actors.firms[&13];
+            assert!(!dock.is_dead(), "the dock is alive on day {day_no}");
+            let day = state.ledger.days.last().expect("day");
+            assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9, "day {day_no} off by {}", day.coins[&DUCKATS].imbalance());
+        }
+        assert!(made[0] > 0.0, "the dock makes port handling on day 1, made {:?}", made);
+        let active = made.iter().filter(|m| **m > 0.0).count();
+        assert!(active >= 5, "the dock keeps making port handling across days, made {:?}", made);
+        assert!(state.market.goods[&LONGSHOREMAN_LABOR].production > 0.0, "the longshoremen sell longshoreman labor");
+    }
+}

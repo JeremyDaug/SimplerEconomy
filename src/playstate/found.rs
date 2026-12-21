@@ -25,6 +25,9 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::collections::{HashMap, HashSet};
 
+/// Most local merchants the AI founds at once.
+pub(crate) const MAX_MERCHANTS: usize = 6;
+
 impl PlayState {
     /// # Found Firm
     ///
@@ -311,6 +314,168 @@ impl PlayState {
             }
         }
         true
+    }
+
+    /// # Found Merchant
+    ///
+    /// Lets a pop with spare coin found a local merchant firm while trading
+    /// across the border pays.
+    ///
+    /// Nothing happens without an external market, a principal currency, a
+    /// `merchant_found_chance` above 0, or any chance to trade left over
+    /// from the last trade phase, see [`crate::game::trade::ExternalMarket::opportunities`].
+    /// Live local merchants are held to the number of those chances, at
+    /// most [`MAX_MERCHANTS`]. A generator seeded by the turn draws the
+    /// chance. The founder is the listed pop with the most spare coin (its
+    /// principal less `pop.starting_coin_days` of [`Pop::day_savings`], lowest id
+    /// first on a tie) that holds no shares, has not founded in the last
+    /// `firm.found_cooldown_days` days, and can split a share of its
+    /// households off, see [`split_households`]. It puts
+    /// `merchant_capital_days` of that owner share's basic needs into the
+    /// firm. Coin only moves between listed actors, so the ledger books
+    /// nothing. Returns whether a merchant was founded.
+    pub(crate) fn found_merchant(&mut self) -> bool {
+        let Some(principal) = self.market.principal() else {
+            return false;
+        };
+        let Some(ext) = self.market.external.as_ref() else {
+            return false;
+        };
+        let chance = ext.merchant_found_chance.clamp(0.0, 1.0);
+        if chance <= 0.0 || ext.opportunities.is_empty() {
+            return false;
+        }
+        let live = self
+            .actors
+            .firms
+            .values()
+            .filter(|firm| !firm.is_dead() && firm.merchant.as_ref().is_some_and(|m| !m.foreign))
+            .count();
+        if live >= ext.opportunities.len().min(MAX_MERCHANTS) {
+            return false;
+        }
+        let mut rng = StdRng::seed_from_u64(self.turn ^ 0x3E2C_4A17);
+        if rng.r#gen::<f64>() >= chance {
+            return false;
+        }
+        let capital_days = ext.merchant_capital_days;
+        // Estimate the working capital needed for a real first trade batch
+        // (up to 10 units of the cheapest current opportunity, including
+        // handling and local crew). When the founder has enough spare coin,
+        // seed the merchant with at least that much so it can trade on Day 1.
+        let batch_need = ext
+            .opportunities
+            .iter()
+            .filter(|op| op.units >= 1.0)
+            .map(|op| {
+                let crew_cost = op.band.handling_units * ext.crew_per_handling * self.market.time_price;
+                let unit_cost = match op.direction {
+                    crate::game::trade::TradeDirection::Import => op.band.import_cost + crew_cost,
+                    crate::game::trade::TradeDirection::Export => {
+                        op.local_price
+                            + op.band.ext_price * op.band.export_tariff
+                            + op.band.handling_price * op.band.handling_units
+                            + crew_cost
+                    }
+                };
+                unit_cost.max(0.0) * op.units.min(10.0)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let batch_need = if batch_need.is_finite() { batch_need } else { 0.0 };
+        let config = &self.factuals.config;
+        let (found_share, owner_households) = (config.firm.found_share, config.firm.found_owner_households);
+        let (min_households, reserve_days, cooldown) =
+            (config.pop.split_min_households, config.pop.starting_coin_days, config.firm.found_cooldown_days);
+        let turn = self.turn;
+        let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
+        ids.sort_unstable();
+        let mut best: Option<(f64, usize, f64, f64)> = None;
+        for id in ids {
+            let Some(pop) = self.actors.pops.get(&id) else { continue };
+            let founded_recently = self
+                .market
+                .foundings
+                .iter()
+                .any(|row| row.founder == id && turn.saturating_sub(row.turn) < u64::from(cooldown));
+            if founded_recently || self.market.holds_shares(id) {
+                continue;
+            }
+            let count = pop.demographics.household.count;
+            let Some(households) = split_households(found_share, count, min_households) else { continue };
+            let households = households.min(owner_households);
+            let day = pop.day_savings(&self.market);
+            let spare = pop.holding(principal) - reserve_days * day;
+            let base_cost = capital_days * day * households / count;
+            let target_cost = base_cost.max(batch_need);
+            let cost = if spare + 1e-9 >= target_cost { target_cost } else { base_cost };
+            if cost > 0.0 && spare + 1e-9 >= cost && best.is_none_or(|(most, ..)| spare > most) {
+                best = Some((spare, id, households, cost));
+            }
+        }
+        let Some((_, founder, households, cost)) = best else {
+            return false;
+        };
+        let removed = self.market.pop_removals().iter().map(|row| row.id);
+        let owner_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
+        let currencies = self.market.currencies.clone();
+        let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
+        payer.pay_out(principal, cost);
+        let owner = payer.split_off(owner_id, households, &currencies, &[]);
+        self.market.pops.insert(owner_id);
+        self.actors.pops.insert(owner_id, owner);
+        self.open_merchant(founder, owner_id, cost);
+        true
+    }
+
+    /// # Open Merchant
+    ///
+    /// Starts a merchant firm owned by pop `owner`, with `capital` of the
+    /// principal already paid out of `founder`'s side.
+    ///
+    /// The firm takes the next free id and has no production line, only a
+    /// [`crate::game::trade::Merchant`] mark, so it never starves. It holds
+    /// its capital out of the excess dividend over `firm.found_hold_days`,
+    /// the `owner` gets the whole of it, and the founding goes on the
+    /// market's events and on [`Market::foundings`] under good 0, which no
+    /// firm ever makes, so it does not close a good to the other founders.
+    /// Returns the firm id.
+    pub(crate) fn open_merchant(&mut self, founder: usize, owner: usize, capital: f64) -> usize {
+        let Some(principal) = self.market.principal() else {
+            return 0;
+        };
+        let hold_days = self.factuals.config.firm.found_hold_days;
+        let listed = self.market.firms.iter().copied();
+        let mut firm_id = self.actors.firms.keys().copied().chain(listed).max().unwrap_or(0) + 1;
+        while self.market.issued_ownership(OwnershipSubject::Firm(firm_id)) > 0.0 {
+            firm_id += 1;
+        }
+        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
+        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: owner });
+        let mut firm = Firm::new(firm_id, "merchants".to_string());
+        firm.property.insert(principal, FirmPRow::new().with_quantity(capital));
+        firm.starting_capital = Some(capital);
+        firm.held_days = hold_days;
+        firm.merchant = Some(crate::game::trade::Merchant::default());
+        let owner_personality = self.actors.pops.get(&owner).map(|pop| pop.personality).unwrap_or_default();
+        firm.personality = crate::game::personality::Personality::drawn(self.turn.rotate_left(32) ^ firm_id as u64)
+            .inherit(&owner_personality, crate::game::personality::OWNER_SHARE);
+        self.market.firms.insert(firm_id);
+        self.market.issue_ownership(OwnershipSubject::Firm(firm_id), owner, 1.0);
+        self.market.foundings.push(FirmFounding {
+            turn: self.turn,
+            firm: firm_id,
+            owner,
+            founder,
+            good: 0,
+            owner_split: false,
+        });
+        self.actors.firms.insert(firm_id, firm);
+        if let Some(owner_pop) = self.actors.pops.get_mut(&owner) {
+            if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+                crate::game::share::mint_for_firm(&mut self.factuals, firm, owner_pop);
+            }
+        }
+        firm_id
     }
 
     /// # Labor Floors
