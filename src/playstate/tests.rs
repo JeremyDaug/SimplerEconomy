@@ -4277,4 +4277,26 @@ mod econ_module_should {
         }
         assert!(gone, "a merchant that trades nothing closes: {:?}", state.actors.firms.get(&id).map(|f| (f.is_dead(), f.econ_modules.iter().map(|m| m.summary()).collect::<Vec<_>>(), f.holding(DUCKATS))));
     }
+
+    #[test]
+    fn liquidate_a_zombie_merchant_to_its_owner_and_keep_a_funded_one_open() {
+        use crate::game::econ_module::{LOW_CAPITAL_GRACE_DAYS, MIN_VIABLE_EQUITY};
+        let mut state = dip_market(1.0);
+        let poor = state.open_domestic_merchant(2, 2, MIN_VIABLE_EQUITY / 3.0, false);
+        let funded = state.open_domestic_merchant(2, 2, MIN_VIABLE_EQUITY * 10.0, false);
+        let start = state.coin_holdings()[&DUCKATS];
+        let mut closed_on = None;
+        for day in 1..=LOW_CAPITAL_GRACE_DAYS as u64 + 10 {
+            state.advance_turn();
+            let flows = state.ledger.days.last().expect("day").coins[&DUCKATS];
+            assert!(flows.imbalance().abs() < 1e-9, "day {day} is off");
+            assert!((flows.closing - start).abs() <= 1e-9 * start, "no coin made or lost on day {day}");
+            if closed_on.is_none() && state.actors.firms.get(&poor).is_none_or(|firm| firm.is_dead()) {
+                closed_on = Some(day);
+            }
+        }
+        let day = closed_on.expect("the zombie closes");
+        assert!(day >= LOW_CAPITAL_GRACE_DAYS as u64 && day <= LOW_CAPITAL_GRACE_DAYS as u64 + 3, "closed on day {day}");
+        assert!(state.actors.firms.get(&funded).is_some_and(|firm| !firm.is_dead()), "the funded merchant stays");
+    }
 }

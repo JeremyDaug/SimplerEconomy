@@ -73,6 +73,16 @@ pub const MAX_SUPPLY_SHARE: f64 = 0.25;
 /// the merchant dumping its own price.
 pub const SELL_SHARE_PER_DAY: f64 = 0.5;
 
+/// Share of the units a merchant bought this morning that it re-offers the
+/// same day, see [`super::DomesticMerchant::same_day_plans`]. 1 offers all of
+/// them: stock that sells the day it was bought never sleeps in the warehouse,
+/// so it cannot rot, and the merchant is a middleman between the cheapest
+/// seller and the later buyers (firms, pops, border merchants). Units that do
+/// not sell stay held and follow the normal sale plan from tomorrow, so
+/// [`SELL_SHARE_PER_DAY`] still governs the carried stock. The ask is never
+/// under the lot's cost basis plus [`MIN_MARGIN`].
+pub const SAME_DAY_OFFER_SHARE: f64 = 1.0;
+
 // ---------------------------------------------------------------------------
 // Domestic merchant: reference prices and stale stock
 // ---------------------------------------------------------------------------
@@ -105,6 +115,22 @@ pub const LOSS_GRACE_DAYS: u32 = 120;
 /// Smoothing of the daily profit, the share of the gap to today's net taken
 /// each day.
 pub const PROFIT_ALPHA: f64 = 0.1;
+
+/// The least trading equity, cash plus the held stock at today's prices, that
+/// a merchant needs to be worth running, in coin of the principal currency. A
+/// merchant under it can only buy a few units a day and every trade is a
+/// rounding error, so it is a zombie. About a fifth of a typical founding
+/// capital (see [`FOUNDING_CAPITAL_DAYS`]) in the shipped worlds. Counted in
+/// coin, so a world with a very different money scale tunes it here.
+pub const MIN_VIABLE_EQUITY: f64 = 30.0;
+
+/// Days in a row a merchant's trading equity may stay under
+/// [`MIN_VIABLE_EQUITY`] before it closes, whatever stock it still holds. The
+/// firm is then liquidated to its owners like any other closed firm, goods
+/// and coin both, so nothing is burned. Long enough for a lean patch between
+/// a purchase and its sale, short enough that a depleted merchant does not
+/// limp along for months.
+pub const LOW_CAPITAL_GRACE_DAYS: u32 = 30;
 
 // ---------------------------------------------------------------------------
 // Domestic merchant: founding

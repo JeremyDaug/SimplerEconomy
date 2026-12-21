@@ -6,7 +6,7 @@
 //! double borrow, and puts them back. With no module on any firm nothing
 //! here does anything.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
@@ -52,7 +52,15 @@ struct Fill {
 ///    cheapest asks at or under its limit price, whole units, cut to what the
 ///    firm can pay. The firm pays each seller real coin, so the coin ledger
 ///    balances, and the sale is booked on `sales` and `book` as any buy is. A
-///    banned good is not bought. Bought stock is not offered the same day.
+///    banned good is not bought. A merchant never buys its own offer.
+/// 5. **Re-offer.** Once every merchant has bought, each one lists the units
+///    it bought today for sale the same day, see
+///    [`EconomicModule::same_day_plans`], on top of any offer it already has
+///    in that good, at an ask floor of cost plus margin, and the asks are
+///    posted again. Later buyers, the border merchants, the firms and the
+///    pops, can then take them the day they were bought, with no night's rot.
+///    Merchants re-offer after all the buys, so none buys another's re-offer
+///    the same morning.
 ///
 /// With no principal currency nothing happens.
 #[allow(clippy::too_many_arguments)]
@@ -103,11 +111,14 @@ pub(crate) fn run_market_phase(
     market.post_asks(factuals, pops, firms, offers);
     // Day: buy what is cheap. The buyer steps out of the slice while it
     // pays the other sellers.
+    let mut bought_today: Vec<(usize, Vec<BTreeMap<usize, f64>>)> = Vec::new();
     for &at in &traders {
         let mut trader = std::mem::replace(&mut firms[at], Firm::new(usize::MAX, String::new()));
         let buyer = Actor::Firm(trader.id);
         let mut modules = std::mem::take(&mut trader.econ_modules);
+        let mut bought_by_module: Vec<BTreeMap<usize, f64>> = Vec::new();
         for module in modules.iter_mut().filter(|m| m.trades_on_market()) {
+            let mut bought: BTreeMap<usize, f64> = BTreeMap::new();
             let orders = {
                 let supply = |good: usize| -> f64 {
                     if banned.contains(&good) {
@@ -127,11 +138,47 @@ pub(crate) fn run_market_phase(
                 if units > 0.0 {
                     trader.receive_good(order.good, units);
                     module.record_buy(order.good, units, paid);
+                    *bought.entry(order.good).or_insert(0.0) += units;
                 }
             }
+            bought_by_module.push(bought);
         }
         trader.econ_modules = modules;
         firms[at] = trader;
+        bought_today.push((at, bought_by_module));
+    }
+    // Re-offer today's purchases the same day, after every merchant has bought.
+    let mut reoffered = false;
+    for (at, bought_by_module) in bought_today {
+        let id = firms[at].id;
+        let mut plans = Vec::new();
+        for (module, bought) in firms[at].econ_modules.iter().filter(|m| m.trades_on_market()).zip(&bought_by_module) {
+            plans.extend(module.same_day_plans(bought, market, factuals));
+        }
+        for plan in plans {
+            let categories = factuals.get_good(plan.good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+            if banned.contains(&plan.good) || nation.is_some_and(|n| !n.may_sell(Actor::Firm(id), plan.good, categories)) {
+                continue;
+            }
+            let held = firms[at].property.get(&plan.good).map_or(0.0, |row| row.available()).floor();
+            let existing = offers.iter().position(|o| o.seller == Actor::Firm(id) && o.good == plan.good);
+            let already = existing.map_or(0.0, |i| offers[i].amount);
+            let amount = (already + plan.amount).min(held);
+            if amount - already < MIN_LOT {
+                continue;
+            }
+            match existing {
+                Some(i) => offers[i].amount = amount,
+                None => offers.push(SellOffer { seller: Actor::Firm(id), good: plan.good, amount }),
+            }
+            let floor = firms[at].deal.ask_floor.get(&plan.good).copied().unwrap_or(0.0).max(plan.floor);
+            firms[at].deal.ask_floor.insert(plan.good, floor);
+            reoffered = true;
+        }
+    }
+    if reoffered {
+        // The new offers need their asks before the border and the shops meet them.
+        market.post_asks(factuals, pops, firms, offers);
     }
 }
 
@@ -266,9 +313,11 @@ pub(crate) fn settle_market_day(
     for firm in firms.iter_mut().filter(|firm| !firm.is_dead() && !firm.econ_modules.is_empty()) {
         let id = firm.id;
         let lookup = |good: usize| sold.get(&(Actor::Firm(id), good)).copied().unwrap_or((0.0, 0.0));
+        let cash = market.principal().map_or(0.0, |coin| firm.holding(coin));
         let mut cogs = 0.0;
         for module in firm.econ_modules.iter_mut().filter(|m| m.trades_on_market()) {
             cogs += module.close_day(&lookup, market, factuals);
+            module.track_capital(cash, market, factuals);
         }
         firm.budget.input_cost += cogs;
     }

@@ -50,6 +50,16 @@ pub fn is_storable(factuals: &Factuals, market: &Market, good: usize) -> bool {
         && row.decay_rate <= MAX_DAILY_DECAY
 }
 
+/// # Floor On Grid
+///
+/// `floor` rounded up to the market's price tick. An ask is posted on the tick
+/// grid, rounded down, see [`crate::game::deal::on_grid`], so a floor that is
+/// not on the grid would let the ask sit a tick under cost plus margin. Returns
+/// the floor, at least [`MIN_PRICE`].
+fn floor_on_grid(floor: f64, factuals: &Factuals) -> f64 {
+    crate::game::deal::on_grid(floor.max(MIN_PRICE), factuals.config.market.price_tick, true)
+}
+
 /// One held lot of a good, kept on the module's books.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Lot {
@@ -146,6 +156,9 @@ pub struct DomesticMerchant {
     pub loss_days: u32,
     /// Days this module has run.
     pub age_days: u32,
+    /// Days in a row the trading equity, cash plus stock, has been under
+    /// [`MIN_VIABLE_EQUITY`], see [`Self::track_capital`].
+    pub low_capital_days: u32,
     /// Smoothed daily profit, see [`PROFIT_ALPHA`].
     pub ema_profit: f64,
     /// Realized profit of the last settled day: sale revenue less the cost
@@ -290,9 +303,71 @@ impl DomesticMerchant {
                 continue;
             };
             let amount = (units * share).floor().max(MIN_LOT).min(units);
-            plans.push(SalePlan { good, amount, floor: floor.max(MIN_PRICE) });
+            plans.push(SalePlan { good, amount, floor: floor_on_grid(floor, factuals) });
         }
         plans
+    }
+
+    /// # Same Day Plans
+    ///
+    /// What to re-offer today out of the units bought this morning.
+    ///
+    /// `bought` is the whole units of each good the host took off the market
+    /// today. Each good with a held lot offers [`SAME_DAY_OFFER_SHARE`] of those
+    /// units, whole, never more than the lot holds, at an ask floor of the
+    /// lot's cost basis times one plus [`MIN_MARGIN`]. A good that is not
+    /// storable, or that is under a unit, is left out. With the deal book off
+    /// no ask floor is enforced and buyers pay the market price, so a good is
+    /// offered only if the price clears the floor, as in [`Self::sale_plans`].
+    /// Units that do not sell stay in the lot and are aged and offered as any
+    /// held stock from tomorrow. Returns the plans, lowest good id first.
+    pub fn same_day_plans(&self, bought: &BTreeMap<usize, f64>, market: &Market, factuals: &Factuals) -> Vec<SalePlan> {
+        let mut plans = Vec::new();
+        for (&good, &units) in bought {
+            let Some(lot) = self.lots.get(&good) else { continue };
+            if !is_storable(factuals, market, good) {
+                continue;
+            }
+            let amount = (units * SAME_DAY_OFFER_SHARE).floor().min(lot.held_qty.floor());
+            if amount < MIN_LOT {
+                continue;
+            }
+            let floor = (lot.cost_basis * (1.0 + MIN_MARGIN)).max(MIN_PRICE);
+            if !factuals.config.deal.enabled && market.price(good) + EPS < floor {
+                continue;
+            }
+            plans.push(SalePlan { good, amount, floor: floor_on_grid(floor, factuals) });
+        }
+        plans
+    }
+
+    /// # Equity
+    ///
+    /// The module's trading equity: the host's `cash` plus the held stock at
+    /// today's prices. A good `factuals` does not know counts for nothing.
+    pub fn equity(&self, cash: f64, market: &Market, factuals: &Factuals) -> f64 {
+        let stock: f64 = self
+            .lots
+            .iter()
+            .filter(|&(&good, _)| factuals.get_good(good).is_some())
+            .map(|(&good, lot)| lot.held_qty * market.price(good))
+            .sum();
+        cash.max(0.0) + stock
+    }
+
+    /// # Track Capital
+    ///
+    /// Counts the days the trading equity stays under [`MIN_VIABLE_EQUITY`].
+    ///
+    /// `cash` is the host's coin after the day's shops. A day under the floor
+    /// adds to [`Self::low_capital_days`], a day at or over it clears the
+    /// count. See [`Self::should_close`]. Returns nothing.
+    pub fn track_capital(&mut self, cash: f64, market: &Market, factuals: &Factuals) {
+        self.low_capital_days = if self.equity(cash, market, factuals) < MIN_VIABLE_EQUITY {
+            self.low_capital_days.saturating_add(1)
+        } else {
+            0
+        };
     }
 
     /// # Buy Orders
@@ -424,10 +499,14 @@ impl DomesticMerchant {
     /// # Should Close
     ///
     /// Whether the module has run out of reason to stay open: no trade and no
-    /// stock for [`IDLE_GRACE_DAYS`], or a smoothed loss for
-    /// [`LOSS_GRACE_DAYS`] with no stock left to run down.
+    /// stock for [`IDLE_GRACE_DAYS`], a smoothed loss for [`LOSS_GRACE_DAYS`]
+    /// with no stock left to run down, or trading equity under
+    /// [`MIN_VIABLE_EQUITY`] for [`LOW_CAPITAL_GRACE_DAYS`], a zombie that
+    /// closes whatever stock it still holds, and is liquidated to its owners.
     pub fn should_close(&self) -> bool {
-        self.idle_days >= IDLE_GRACE_DAYS || (self.loss_days >= LOSS_GRACE_DAYS && self.stock_units() < MIN_LOT)
+        self.idle_days >= IDLE_GRACE_DAYS
+            || (self.loss_days >= LOSS_GRACE_DAYS && self.stock_units() < MIN_LOT)
+            || self.low_capital_days >= LOW_CAPITAL_GRACE_DAYS
     }
 
     /// # Reserve Need

@@ -712,3 +712,127 @@ fn trade_in_a_market_with_deals_on_and_keep_the_floor() {
     let ask = w.market.deal_asks[&(Actor::Firm(MERCHANT), IRON)];
     assert!(ask + 1e-9 >= basis * (1.0 + MIN_MARGIN), "asks {ask} over a cost of {basis}");
 }
+
+#[test]
+fn buy_cheap_in_the_morning_resell_the_same_day_and_rot_nothing() {
+    let mut w = world(0.6).with_merchant(100.0).with_iron_on_offer(100.0);
+    w.factuals.config.deal.enabled = true;
+    let coin = w.coin();
+    w.market_phase();
+    near(w.coin(), coin);
+    let held = w.merchant().holding(IRON);
+    assert!(held >= 1.0, "the dip is bought");
+    // Every unit bought this morning is on offer today, in one offer, at an ask floor of cost plus margin.
+    let own: Vec<SellOffer> = w.offers.iter().copied().filter(|o| o.seller == Actor::Firm(MERCHANT)).collect();
+    assert_eq!(own.len(), 1, "one merchant offer in iron");
+    near(own[0].amount, (held * SAME_DAY_OFFER_SHARE).floor());
+    let basis = w.module().lots[&IRON].cost_basis;
+    let clear = basis * (1.0 + MIN_MARGIN);
+    assert!(w.merchant().deal.ask_floor[&IRON] + 1e-9 >= clear, "floor is cost plus margin on the tick grid");
+    let ask = w.market.deal_asks[&(Actor::Firm(MERCHANT), IRON)];
+    assert!(ask + 1e-9 >= clear, "ask {ask} is under cost plus margin {clear}");
+    // A pop buys the lot the same day at that ask.
+    let pop_coin = w.pops[0].holding(COIN);
+    let sold = w.pop_buys_from_merchant();
+    let (units, revenue) = sold[&(Actor::Firm(MERCHANT), IRON)];
+    near(units, held);
+    near(pop_coin - w.pops[0].holding(COIN), revenue);
+    w.settle(&sold);
+    near(w.coin(), coin);
+    // Nothing is left to sleep in the warehouse, so nothing can rot.
+    near(w.merchant().holding(IRON), 0.0);
+    assert!(w.module().lots.values().all(|lot| lot.held_qty < MIN_LOT));
+    near(w.module().bought_units, held);
+    near(w.module().sold_units, held);
+    near(w.module().day_net, revenue - held * basis);
+    assert!(w.module().day_net > 0.0, "a same-day resale earns the margin");
+    near(w.merchant().budget.input_cost, held * basis);
+    // The next morning has no shrink to write off.
+    let mut next = w.module().clone();
+    next.open_day(&w.market, &w.factuals, &|_| 0.0);
+    next.close_day(&|_| (0.0, 0.0), &w.market, &w.factuals);
+    near(next.day_net, 0.0);
+}
+
+#[test]
+fn not_buy_back_its_own_re_offer_the_same_day() {
+    let mut w = world(0.6).with_merchant(100.0).with_iron_on_offer(100.0);
+    w.factuals.config.deal.enabled = true;
+    let coin = w.coin();
+    w.market_phase();
+    let held_first = w.merchant().holding(IRON);
+    // A second pass the same day: the merchant's own ask sits under its limit, and it still never takes it.
+    let seller_coin = w.firms[0].holding(COIN);
+    let merchant_coin = w.merchant().holding(COIN);
+    w.market_phase();
+    near(w.coin(), coin);
+    near(merchant_coin - w.merchant().holding(COIN), w.firms[0].holding(COIN) - seller_coin);
+    let own: f64 = w.offers.iter().filter(|o| o.seller == Actor::Firm(MERCHANT)).map(|o| o.amount).sum();
+    near(own, w.merchant().holding(IRON));
+    assert!(w.merchant().holding(IRON) >= held_first);
+}
+
+#[test]
+fn re_offer_only_what_clears_the_floor_when_asks_are_off() {
+    // With the deal book off no floor is enforced and buyers pay the market price, so a unit
+    // bought at the dip is not offered under its cost plus margin.
+    let mut w = world(0.6).with_merchant(100.0).with_iron_on_offer(100.0);
+    w.factuals.config.deal.enabled = false;
+    w.market_phase();
+    assert!(w.merchant().holding(IRON) >= 1.0);
+    assert!(w.offers.iter().all(|o| o.seller != Actor::Firm(MERCHANT)), "no re-offer under cost plus margin");
+}
+
+#[test]
+fn re_offer_a_share_of_the_morning_s_units_on_top_of_an_existing_offer() {
+    let mut w = world(0.6).with_merchant(100.0);
+    w.factuals.config.deal.enabled = true;
+    let mut module = DomesticMerchant::new();
+    module.record_buy(IRON, 10.0, 6.0);
+    let bought = std::collections::BTreeMap::from([(IRON, 10.0), (HEAVY, 4.0), (777, 3.0)]);
+    let plans = module.same_day_plans(&bought, &w.market, &w.factuals);
+    assert_eq!(plans.len(), 1, "no lot, no plan; an unknown good is not storable");
+    near(plans[0].amount, (10.0 * SAME_DAY_OFFER_SHARE).floor());
+    assert!(plans[0].floor + 1e-9 >= 0.6 * (1.0 + MIN_MARGIN));
+    // Units the host no longer holds are not offered: the offer is cut to the lot.
+    module.lots.get_mut(&IRON).expect("lot").held_qty = 4.5;
+    near(module.same_day_plans(&bought, &w.market, &w.factuals)[0].amount, 4.0);
+    w.firms.clear();
+}
+
+#[test]
+fn close_a_depleted_merchant_after_its_grace_window_whatever_it_holds() {
+    let w = world(0.6);
+    let mut module = DomesticMerchant::new();
+    module.record_buy(IRON, 10.0, 6.0);
+    // Stock at today's price 0.6 is 6 coin: with 5 cash the equity is 11, under the floor.
+    near(module.equity(5.0, &w.market, &w.factuals), 11.0);
+    for _ in 0..LOW_CAPITAL_GRACE_DAYS - 1 {
+        module.track_capital(5.0, &w.market, &w.factuals);
+    }
+    assert!(!module.should_close(), "still inside the grace window");
+    // One day back over the floor clears the count.
+    module.track_capital(MIN_VIABLE_EQUITY, &w.market, &w.factuals);
+    assert_eq!(module.low_capital_days, 0);
+    for _ in 0..LOW_CAPITAL_GRACE_DAYS {
+        module.track_capital(5.0, &w.market, &w.factuals);
+    }
+    assert!(module.should_close() && module.stock_units() >= MIN_LOT, "closes with stock still held");
+    assert!(!EconomicModule::DomesticMerchant(module).is_active());
+}
+
+#[test]
+fn wind_a_depleted_merchant_only_firm_down_and_keep_a_funded_one_open() {
+    let mut w = world(0.6).with_merchant(5.0);
+    w.module_mut().record_buy(IRON, 10.0, 6.0);
+    w.firms[1].property.insert(IRON, FirmPRow::new().with_quantity(10.0));
+    let mut rich = world(0.6).with_merchant(500.0);
+    for _ in 0..LOW_CAPITAL_GRACE_DAYS {
+        w.settle(&HashMap::new());
+        rich.settle(&HashMap::new());
+    }
+    w.firms[1].review_econ_modules();
+    assert!(w.firms[1].econ_modules.is_empty() && w.firms[1].is_dead(), "no line and no module left");
+    rich.firms[1].review_econ_modules();
+    assert!(!rich.firms[1].is_dead() && rich.firms[1].econ_modules.len() == 1, "a funded merchant stays open");
+}

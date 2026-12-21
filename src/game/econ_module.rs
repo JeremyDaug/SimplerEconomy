@@ -87,7 +87,7 @@ impl EconomicModule {
     pub fn summary(&self) -> String {
         match self {
             Self::DomesticMerchant(m) => format!(
-                "stock {:.0} units in {} lots (cost {:.2}), net {:+.3}/day (avg {:+.3}), bought {:.0}, sold {:.0}, idle {}d, losing {}d",
+                "stock {:.0} units in {} lots (cost {:.2}), net {:+.3}/day (avg {:+.3}), bought {:.0}, sold {:.0}, idle {}d, losing {}d, thin {}d",
                 m.stock_units(),
                 m.lots.values().filter(|lot| lot.held_qty >= MIN_LOT).count(),
                 m.stock_cost(),
@@ -97,6 +97,7 @@ impl EconomicModule {
                 m.sold_units,
                 m.idle_days,
                 m.loss_days,
+                m.low_capital_days,
             ),
         }
     }
@@ -122,7 +123,8 @@ impl EconomicModule {
     /// # Should Close
     ///
     /// Whether the module should be shut down: idle or losing money past its
-    /// grace window with nothing left to run down. See
+    /// grace window with nothing left to run down, or under its viable
+    /// trading equity for too long. See
     /// [`DomesticMerchant::should_close`].
     pub fn should_close(&self) -> bool {
         match self {
@@ -186,6 +188,31 @@ impl EconomicModule {
     ) -> Vec<BuyOrder> {
         match self {
             Self::DomesticMerchant(m) => m.buy_orders(cash, market, factuals, supply),
+        }
+    }
+
+    /// # Same Day Plans
+    ///
+    /// What the module re-offers today out of the units it bought this
+    /// morning, `bought` by good. See [`DomesticMerchant::same_day_plans`].
+    pub fn same_day_plans(
+        &self,
+        bought: &std::collections::BTreeMap<usize, f64>,
+        market: &Market,
+        factuals: &Factuals,
+    ) -> Vec<SalePlan> {
+        match self {
+            Self::DomesticMerchant(m) => m.same_day_plans(bought, market, factuals),
+        }
+    }
+
+    /// # Track Capital
+    ///
+    /// Counts the days the module's trading equity, the host's `cash` plus its
+    /// stock, stays under the viable floor. See [`DomesticMerchant::track_capital`].
+    pub fn track_capital(&mut self, cash: f64, market: &Market, factuals: &Factuals) {
+        match self {
+            Self::DomesticMerchant(m) => m.track_capital(cash, market, factuals),
         }
     }
 
