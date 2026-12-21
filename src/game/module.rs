@@ -335,6 +335,31 @@ pub enum Module {
         #[serde(default)]
         export: bool,
     },
+    /// A subvention on goods crossing the border: the mirror of [`Module::Tariff`].
+    ///
+    /// Where a tariff takes coin from a trader at the border, a subvention pays
+    /// the trader out of the treasury, `rate` of the external value of each unit
+    /// traded, so it narrows the price band the other way, see
+    /// [`crate::game::trade::PriceBand`]. `good` names one good, or `None` for every
+    /// tradeable good; `import` and `export` say which direction it pays.
+    /// The rate is a share and is scaled by the module's administrative
+    /// effectiveness. It is a provision (spending) law, not a revenue tax: the
+    /// treasury pays only the coin it holds, never prints any. A specific tariff
+    /// and a specific subvention on the same good and direction cannot stand
+    /// together, see [`crate::game::nation::conflicts_with_trade_module`].
+    Subvention {
+        /// The good paid on, or `None` for all tradeable goods.
+        #[serde(default)]
+        good: Option<usize>,
+        /// Share of the external value.
+        rate: f64,
+        /// Whether imports are paid.
+        #[serde(default = "yes")]
+        import: bool,
+        /// Whether exports are paid.
+        #[serde(default)]
+        export: bool,
+    },
 }
 
 fn yes() -> bool {
@@ -423,6 +448,14 @@ impl Module {
     pub fn tariff(&self) -> Option<(Option<usize>, f64, bool, bool)> {
         match self {
             Self::Tariff { good, rate, import, export } => Some((*good, *rate, *import, *export)),
+            _ => None,
+        }
+    }
+
+    /// The subvention module, if this is one: good, rate, imports, exports.
+    pub fn subvention(&self) -> Option<(Option<usize>, f64, bool, bool)> {
+        match self {
+            Self::Subvention { good, rate, import, export } => Some((*good, *rate, *import, *export)),
             _ => None,
         }
     }
@@ -528,6 +561,16 @@ impl Module {
                     (false, false) => "none",
                 };
                 format!("Tariff:{scope}:{dir}")
+            }
+            Self::Subvention { good, import, export, .. } => {
+                let scope = good.map_or("all".to_string(), |g| format!("g{g}"));
+                let dir = match (import, export) {
+                    (true, true) => "both",
+                    (true, false) => "import",
+                    (false, true) => "export",
+                    (false, false) => "none",
+                };
+                format!("Subvention:{scope}:{dir}")
             }
         }
     }

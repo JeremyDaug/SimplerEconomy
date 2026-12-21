@@ -207,6 +207,12 @@ pub struct ExternalGoodData {
 /// world learns to make it. For now they are defined explicitly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExternalMarketData {
+    /// Scenario trade switch, `true` by default. A file that sets it `false`
+    /// turns trade across the border off entirely: no external market, no
+    /// foreign trader, no local merchants, no border tariffs. This is for
+    /// "challenge" scenarios where the whole world is the one market. See
+    /// [`Factuals::external_market`](crate::game::factuals::Factuals::external_market).
+    pub enabled: bool,
     /// Share of a good's price a shipment costs, each way.
     pub transport_rate: f64,
     /// How many times slower the external price moves than a local one
@@ -234,8 +240,6 @@ pub struct ExternalMarketData {
     pub crew_per_handling: f64,
     /// Share a trade must clear the band edge by before it is worth doing.
     pub min_margin: f64,
-    /// Chance a day that a pop founds a merchant firm, while arbitrage pays.
-    pub merchant_found_chance: f64,
     /// Days of its basic needs a founder puts into a merchant.
     pub merchant_capital_days: f64,
     /// Days a merchant may trade nothing and hold nothing before it winds up.
@@ -247,6 +251,7 @@ pub struct ExternalMarketData {
 impl Default for ExternalMarketData {
     fn default() -> Self {
         Self {
+            enabled: true,
             transport_rate: 0.10,
             amv_sensitivity_divisor: 1000.0,
             volatility: 0.002,
@@ -258,7 +263,6 @@ impl Default for ExternalMarketData {
             min_bulk: 0.1,
             crew_per_handling: 0.25,
             min_margin: 0.02,
-            merchant_found_chance: 0.02,
             merchant_capital_days: 40.0,
             merchant_idle_days: 60,
             goods: BTreeMap::new(),
@@ -307,6 +311,7 @@ struct ExternalGoodRow {
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct ExternalFile {
+    enabled: Option<bool>,
     transport_rate: Option<f64>,
     amv_sensitivity_divisor: Option<f64>,
     volatility: Option<f64>,
@@ -321,7 +326,6 @@ struct ExternalFile {
     min_bulk: Option<f64>,
     crew_per_handling: Option<f64>,
     min_margin: Option<f64>,
-    merchant_found_chance: Option<f64>,
     merchant_capital_days: Option<f64>,
     merchant_idle_days: Option<u32>,
     #[serde(default)]
@@ -383,6 +387,9 @@ impl ExternalMarketData {
     pub fn apply_toml(&mut self, text: &str, goods: &HashMap<usize, Good>) -> Result<(), ExternalMarketLoadError> {
         let file: ExternalFile = toml::from_str(text).map_err(ExternalMarketLoadError::Toml)?;
         let mut next = self.clone();
+        if let Some(v) = file.enabled {
+            next.enabled = v;
+        }
         if let Some(v) = file.transport_rate {
             next.transport_rate = check_range("transport_rate", v, 0.0, 0.9)?;
         }
@@ -418,9 +425,6 @@ impl ExternalMarketData {
         }
         if let Some(v) = file.min_margin {
             next.min_margin = check_range("min_margin", v, 0.0, 10.0)?;
-        }
-        if let Some(v) = file.merchant_found_chance {
-            next.merchant_found_chance = check_range("merchant_found_chance", v, 0.0, 1.0)?;
         }
         if let Some(v) = file.merchant_capital_days {
             next.merchant_capital_days = check_range("merchant_capital_days", v, 0.0, 1e6)?;
@@ -507,6 +511,10 @@ pub struct TradeDayStats {
     pub import_tariffs: f64,
     /// Tariff coin the nation took on exports.
     pub export_tariffs: f64,
+    /// Subvention coin the nation paid traders on imports.
+    pub import_subventions: f64,
+    /// Subvention coin the nation paid traders on exports.
+    pub export_subventions: f64,
     /// Units traded by local merchants.
     pub local_units: f64,
     /// Units traded by foreign traders.
@@ -558,6 +566,8 @@ impl TradeDayStats {
         self.export_value += other.export_value;
         self.import_tariffs += other.import_tariffs;
         self.export_tariffs += other.export_tariffs;
+        self.import_subventions += other.import_subventions;
+        self.export_subventions += other.export_subventions;
         self.local_units += other.local_units;
         self.foreign_units += other.foreign_units;
         self.handling_units += other.handling_units;
@@ -588,8 +598,9 @@ pub enum TradeDirection {
 ///
 /// The prices a local price floats within for one good.
 ///
-/// `import_cost = ext * (1 + transport + import_tariff) + handling_price *
-/// handling_units` and `export_net = ext * (1 - transport - export_tariff) -
+/// `import_cost = ext * (1 + transport + import_tariff - import_subvention) +
+/// handling_price * handling_units` and
+/// `export_net = ext * (1 - transport - export_tariff + export_subvention) -
 /// handling_price * handling_units`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PriceBand {
@@ -601,6 +612,10 @@ pub struct PriceBand {
     pub import_tariff: f64,
     /// Tariff share on an export.
     pub export_tariff: f64,
+    /// Subvention share the treasury pays on an import (mirror of the tariff).
+    pub import_subvention: f64,
+    /// Subvention share the treasury pays on an export.
+    pub export_subvention: f64,
     /// Units of port handling one unit of the good needs.
     pub handling_units: f64,
     /// Coin per unit of port handling.
@@ -611,6 +626,20 @@ pub struct PriceBand {
     /// What an exporter nets from one unit, the local price under which
     /// exporting pays.
     pub export_net: f64,
+}
+
+impl PriceBand {
+    /// What an import costs per unit before the port fee: outside price,
+    /// transport and tariff, less the subvention. Never below 0.
+    pub fn import_before_fee(&self) -> f64 {
+        self.ext_price * (1.0 + self.transport_rate + self.import_tariff - self.import_subvention).max(0.0)
+    }
+
+    /// What an export nets per unit before the port fee: outside price less
+    /// transport and tariff, plus the subvention.
+    pub fn export_before_fee(&self) -> f64 {
+        self.ext_price * (1.0 - self.transport_rate - self.export_tariff + self.export_subvention)
+    }
 }
 
 /// One good's chance to trade today.
@@ -626,6 +655,45 @@ pub struct Opportunity {
     pub band: PriceBand,
     /// Whole units the day's depth lets be traded.
     pub units: f64,
+}
+
+impl Opportunity {
+    /// Local crew cost of landing or shipping one unit: its port handling
+    /// units times `crew_per_handling` days of crew time at `time_price`.
+    pub fn crew_cost(&self, crew_per_handling: f64, time_price: f64) -> f64 {
+        self.band.handling_units * crew_per_handling * time_price
+    }
+
+    /// What one unit costs a trader to trade, all in: for an import the
+    /// landed cost (outside price, transport, tariff, handling fee) plus the
+    /// local crew; for an export the local purchase price plus the export
+    /// tariff, handling fee and local crew.
+    pub fn unit_cost(&self, crew_per_handling: f64, time_price: f64) -> f64 {
+        let crew = self.crew_cost(crew_per_handling, time_price);
+        match self.direction {
+            TradeDirection::Import => self.band.import_cost + crew,
+            TradeDirection::Export => {
+                self.local_price
+                    + self.band.ext_price * self.band.export_tariff
+                    + self.band.handling_price * self.band.handling_units
+                    + crew
+            }
+        }
+        .max(0.0)
+    }
+
+    /// Net coin one unit earns the trader after every cost in
+    /// [`Self::unit_cost`]: the local price less that cost for an import, the
+    /// outside price less transport (what the outside pays) less that cost for an export.
+    pub fn unit_profit(&self, crew_per_handling: f64, time_price: f64) -> f64 {
+        let cost = self.unit_cost(crew_per_handling, time_price);
+        match self.direction {
+            TradeDirection::Import => self.local_price - cost,
+            TradeDirection::Export => {
+                self.band.ext_price * (1.0 - self.band.transport_rate + self.band.export_subvention) - cost
+            }
+        }
+    }
 }
 
 /// # External Market
@@ -661,8 +729,6 @@ pub struct ExternalMarket {
     pub crew_per_handling: f64,
     /// Share a trade must clear the band edge by.
     pub min_margin: f64,
-    /// Daily chance of founding a merchant while arbitrage pays.
-    pub merchant_found_chance: f64,
     /// Days of basic needs a merchant founder puts in.
     pub merchant_capital_days: f64,
     /// Idle days before a merchant winds up.
@@ -684,6 +750,9 @@ pub struct ExternalMarket {
     imbalance_days: u64,
     /// Today's chances to trade, best gap first.
     pub opportunities: Vec<Opportunity>,
+    /// Snapshot of `Self::trade_potential` taken at the end of the last trade
+    /// phase, for telemetry. Zero before any trade phase has run.
+    pub last_trade_potential: f64,
 }
 
 impl Default for ExternalMarket {
@@ -731,7 +800,6 @@ impl ExternalMarket {
             min_bulk: data.min_bulk,
             crew_per_handling: data.crew_per_handling,
             min_margin: data.min_margin,
-            merchant_found_chance: data.merchant_found_chance,
             merchant_capital_days: data.merchant_capital_days,
             merchant_idle_days: data.merchant_idle_days,
             today: TradeDayStats::default(),
@@ -742,8 +810,70 @@ impl ExternalMarket {
             trade_imbalance: 0.0,
             imbalance_days: 0,
             opportunities: Vec::new(),
+            last_trade_potential: 0.0,
         }
     }
+
+    /// # First Batch Cost
+    ///
+    /// The coin a merchant needs to run a real first trade batch: the cost of
+    /// up to 10 units, with every cost in [`Opportunity::unit_cost`] (handling and
+    /// local crew at `time_price` included), of the cheapest opportunity that
+    /// has a whole unit to trade. `0.0` when there is none.
+    pub fn first_batch_cost(&self, time_price: f64) -> f64 {
+        let need = self
+            .opportunities
+            .iter()
+            .filter(|op| op.units >= 1.0)
+            .map(|op| op.unit_cost(self.crew_per_handling, time_price) * op.units.min(10.0))
+            .fold(f64::INFINITY, f64::min);
+        if need.is_finite() { need } else { 0.0 }
+    }
+
+    /// # Trade Terms
+    ///
+    /// The day's profitable [`Self::opportunities`] in the terms a process is
+    /// scored on: the daily `(profit, cost)`, each opportunity's units (the
+    /// whole units the day's depth lets trade, [`Opportunity::units`]) times its
+    /// [`Opportunity::unit_profit`] and [`Opportunity::unit_cost`] at `time_price`,
+    /// summed. Opportunities with no units, no cost or no profit add nothing.
+    /// `(0.0, 0.0)` when there are none.
+    pub fn trade_terms(&self, time_price: f64) -> (f64, f64) {
+        let (mut profit, mut cost) = (0.0, 0.0);
+        for op in &self.opportunities {
+            let units = op.units.max(0.0);
+            let unit_cost = op.unit_cost(self.crew_per_handling, time_price);
+            let unit_profit = op.unit_profit(self.crew_per_handling, time_price);
+            if units <= 0.0 || unit_cost <= 0.0 || unit_profit <= 0.0 || !unit_profit.is_finite() {
+                continue;
+            }
+            profit += units * unit_profit;
+            cost += units * unit_cost;
+        }
+        (profit, cost)
+    }
+
+    /// # Trade Potential
+    ///
+    /// How profitable the day's [`Self::opportunities`] are, read like the
+    /// profit margin of a process: the return on the coin a trader would lay
+    /// out. It is the profit of every profitable opportunity over its cost,
+    /// each weighted by the whole units the day's depth lets trade
+    /// ([`Opportunity::units`]):
+    ///
+    /// `trade_potential = Σ(units × unit_profit) / Σ(units × unit_cost)`
+    ///
+    /// with both from [`Opportunity::unit_profit`] / [`Opportunity::unit_cost`],
+    /// summed by [`Self::trade_terms`] (handling, local crew at `time_price` and
+    /// tariffs included). A 0.30 is a
+    /// 30% return on the capital. It is `0.0` with no opportunities, or when
+    /// none has both positive units and positive profit, and it rises with
+    /// any opportunity's margin.
+    pub fn trade_potential(&self, time_price: f64) -> f64 {
+        let (profit, cost) = self.trade_terms(time_price);
+        if cost > 0.0 { profit / cost } else { 0.0 }
+    }
+
 
     /// # Price
     ///
@@ -777,16 +907,40 @@ impl ExternalMarket {
         handling_price: f64,
         bulk: f64,
     ) -> Option<PriceBand> {
+        self.band_with_subvention(good, import_tariff, export_tariff, 0.0, 0.0, handling_price, bulk)
+    }
+
+    /// # Band With Subvention
+    ///
+    /// [`Self::band`] with the nation's subvention shares as well:
+    /// `import_subvention` lowers the landed cost of an import and
+    /// `export_subvention` raises what an export nets, each by that share of the
+    /// external price. The import cost is never below 0.
+    #[allow(clippy::too_many_arguments)]
+    pub fn band_with_subvention(
+        &self,
+        good: usize,
+        import_tariff: f64,
+        export_tariff: f64,
+        import_subvention: f64,
+        export_subvention: f64,
+        handling_price: f64,
+        bulk: f64,
+    ) -> Option<PriceBand> {
         let row = self.goods.get(&good)?;
         let handling_units = self.handling_units(bulk);
         let fee = handling_price.max(0.0) * handling_units;
-        let import_cost = row.price * (1.0 + row.transport_rate + import_tariff.max(0.0)) + fee;
-        let export_net = row.price * (1.0 - row.transport_rate - export_tariff.max(0.0)) - fee;
+        let (import_tariff, export_tariff) = (import_tariff.max(0.0), export_tariff.max(0.0));
+        let (import_subvention, export_subvention) = (import_subvention.max(0.0), export_subvention.max(0.0));
+        let import_cost = row.price * (1.0 + row.transport_rate + import_tariff - import_subvention).max(0.0) + fee;
+        let export_net = row.price * (1.0 - row.transport_rate - export_tariff + export_subvention) - fee;
         Some(PriceBand {
             ext_price: row.price,
             transport_rate: row.transport_rate,
-            import_tariff: import_tariff.max(0.0),
-            export_tariff: export_tariff.max(0.0),
+            import_tariff,
+            export_tariff,
+            import_subvention,
+            export_subvention,
             handling_units,
             handling_price,
             import_cost,
@@ -1228,6 +1382,48 @@ impl Phase<'_> {
         paid
     }
 
+    /// # Pay Subvention
+    ///
+    /// The nation pays `trader` up to `amount` coin of subvention on `good`.
+    ///
+    /// The mirror of [`Self::pay_tariff`]: the coin comes out of the treasury
+    /// (only what it holds, see [`Nation::pay_subvention`]) and goes into the
+    /// trader's holdings. A local merchant keeps it, a domestic transfer. A
+    /// foreign trader's holding is swept back across the border at the end of
+    /// the day and booked as `border_out`, so the coin ledger stays balanced.
+    /// With no nation nothing is paid. Returns the coin paid.
+    fn pay_subvention(&mut self, trader: &mut Firm, good: usize, amount: f64, import: bool) -> f64 {
+        if amount <= 0.0 {
+            return 0.0;
+        }
+        let coin = self.coin;
+        let Some(nation) = self.nation.as_deref_mut() else {
+            return 0.0;
+        };
+        let categories = self.factuals.get_good(good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+        let paid = nation.pay_subvention(coin, good, categories, import, amount);
+        if paid > 0.0 {
+            trader.receive_good(coin, paid);
+            if import {
+                self.ext.today.import_subventions += paid;
+            } else {
+                self.ext.today.export_subventions += paid;
+            }
+        }
+        paid
+    }
+
+    /// Most units the treasury can still pay `per_unit` coin of subvention on,
+    /// or infinite when none is owed. A subsidy never counts on coin that is
+    /// not there.
+    fn subvention_units(&self, per_unit: f64) -> f64 {
+        if per_unit <= 0.0 {
+            return f64::INFINITY;
+        }
+        let treasury = self.nation.as_deref().map_or(0.0, |n| n.holding(self.coin));
+        (treasury / per_unit).floor()
+    }
+
     /// # Trade One
     ///
     /// `trader` (the firm at `at`) trades up to `max_units` of one
@@ -1329,15 +1525,27 @@ impl Phase<'_> {
         // The landed cost of a unit at today's cheapest handling and crew.
         let ext_unit = band.ext_price * (1.0 + band.transport_rate);
         let tariff_unit = band.ext_price * band.import_tariff;
+        let subvention_unit = band.ext_price * band.import_subvention;
         let crew_price = self.market.time_price * crew;
-        let unit_cost = if foreign { band.import_cost } else { ext_unit + tariff_unit + band.handling_price * h + crew_price };
+        let unit_cost = if foreign {
+            band.import_cost
+        } else {
+            (ext_unit + tariff_unit - subvention_unit).max(MIN_PRICE) + band.handling_price * h + crew_price
+        };
         if cand.op.local_price <= unit_cost * (1.0 + self.ext.min_margin * 0.5) {
+            return 0.0;
+        }
+        // The treasury pays the subvention only on the units it has coin for.
+        units = units.min(self.subvention_units(subvention_unit));
+        if units < 1.0 {
             return 0.0;
         }
         if !foreign {
             let cash = trader.holding(self.coin);
             // A unit also costs the handling and crew; the plan checks them in full.
-            units = units.min((cash / unit_cost).floor());
+            // The subsidy comes after the purchase, so it is not counted on to pay for it.
+            let cash_unit = (unit_cost + subvention_unit).max(MIN_PRICE);
+            units = units.min((cash / cash_unit).floor());
             if units < 1.0 {
                 return 0.0;
             }
@@ -1351,7 +1559,7 @@ impl Phase<'_> {
             let ext_cost = ext_unit * units;
             let tariff = tariff_unit * units;
             if !foreign && ext_cost + tariff > trader.holding(self.coin) {
-                units = ((trader.holding(self.coin)) / unit_cost).floor() - 1.0;
+                units = ((trader.holding(self.coin)) / (unit_cost + subvention_unit).max(MIN_PRICE)).floor() - 1.0;
                 continue;
             }
             match self.buy_handling_and_crew(trader, units, h, foreign) {
@@ -1378,11 +1586,13 @@ impl Phase<'_> {
         }
         let tariff = self.pay_tariff(trader, good, tariff_unit * units, true, foreign);
         spent += tariff;
-        trader.budget.input_cost += (spent - h_paid - c_paid).max(0.0);
+        // The subvention comes back from the treasury and cuts the landed cost.
+        let subsidy = self.pay_subvention(trader, good, subvention_unit * units, true);
+        trader.budget.input_cost += (spent - h_paid - c_paid - subsidy).max(0.0);
         // Land the goods, and post all that the trader holds for sale.
         trader.receive_good(good, units);
         // A foreign trader's goods were paid for abroad, but they still cost that much to land.
-        let landed = ((spent + if foreign { ext_cost } else { 0.0 }) / units).max(MIN_PRICE);
+        let landed = ((spent - subsidy + if foreign { ext_cost } else { 0.0 }) / units).max(MIN_PRICE);
         let floor = trader.deal.ask_floor.entry(good).or_insert(landed);
         *floor = landed.max(MIN_PRICE);
         if foreign {
@@ -1430,12 +1640,20 @@ impl Phase<'_> {
         if units < 1.0 {
             return 0.0;
         }
+        // The treasury pays the subvention only on the units it has coin for.
+        let subvention_unit = band.ext_price * band.export_subvention;
+        units = units.min(self.subvention_units(subvention_unit));
+        if units < 1.0 {
+            return 0.0;
+        }
         let tariff_unit = band.ext_price * band.export_tariff;
         let crew_price = self.market.time_price * crew;
         // The most a unit may cost here for the export still to pay.
         let sell_unit = band.ext_price * (1.0 - band.transport_rate);
+        // What a unit costs up front; the subvention comes only after the sale.
         let overhead = tariff_unit + band.handling_price * h + crew_price;
-        let max_price = (sell_unit - overhead) / (1.0 + self.ext.min_margin * 0.5);
+        let net_overhead = overhead - subvention_unit;
+        let max_price = (sell_unit - net_overhead) / (1.0 + self.ext.min_margin * 0.5);
         if max_price <= MIN_PRICE {
             return 0.0;
         }
@@ -1473,7 +1691,7 @@ impl Phase<'_> {
             // Foreign exporters bid competitively near external net parity
             // instead of taking collapsed local asks and sweeping the entire
             // export spread out of the economy.
-            let parity_bid = ((sell_unit - overhead) / (1.0 + self.ext.min_margin)).max(MIN_PRICE);
+            let parity_bid = ((sell_unit - net_overhead) / (1.0 + self.ext.min_margin)).max(MIN_PRICE);
             for fill in &mut plan {
                 fill.price = fill.price.max(parity_bid);
             }
@@ -1483,7 +1701,8 @@ impl Phase<'_> {
             return 0.0;
         }
         let tariff = self.pay_tariff(trader, good, tariff_unit * taken, false, foreign);
-        trader.budget.input_cost += paid + tariff;
+        let subsidy = self.pay_subvention(trader, good, subvention_unit * taken, false);
+        trader.budget.input_cost += (paid + tariff - subsidy).max(0.0);
         let coin = self.coin;
         if !foreign {
             // The goods are sold abroad, and the price comes in over the border.
@@ -1606,7 +1825,20 @@ pub(crate) fn run_trade_phase(
         };
         let local_price = market.price(good);
         let (import_tariff, export_tariff) = nation.as_deref().map_or((0.0, 0.0), |n| n.tariff_rates(good, &row.categories));
-        let Some(band) = ext.band(good, import_tariff, export_tariff, handling_price, row.bulk()) else {
+        // An empty treasury pays nothing, so no one counts on a subvention then.
+        let (import_subvention, export_subvention) = nation
+            .as_deref()
+            .filter(|n| n.holding(coin) > 0.0)
+            .map_or((0.0, 0.0), |n| n.subvention_rates(good, &row.categories));
+        let Some(band) = ext.band_with_subvention(
+            good,
+            import_tariff,
+            export_tariff,
+            import_subvention,
+            export_subvention,
+            handling_price,
+            row.bulk(),
+        ) else {
             continue;
         };
         let depth = market.goods.get(&good).map_or(1.0, |m| m.sought_avg.max(m.volume)).max(1.0);
@@ -1658,11 +1890,24 @@ pub(crate) fn run_trade_phase(
         };
         let local_price = market.price(good);
         let (import_tariff, export_tariff) = nation.as_deref().map_or((0.0, 0.0), |n| n.tariff_rates(good, &row.categories));
-        let Some(band) = ext.band(good, import_tariff, export_tariff, 0.0, row.bulk()) else {
+        // An empty treasury pays nothing, so no one counts on a subvention then.
+        let (import_subvention, export_subvention) = nation
+            .as_deref()
+            .filter(|n| n.holding(coin) > 0.0)
+            .map_or((0.0, 0.0), |n| n.subvention_rates(good, &row.categories));
+        let Some(band) = ext.band_with_subvention(
+            good,
+            import_tariff,
+            export_tariff,
+            import_subvention,
+            export_subvention,
+            0.0,
+            row.bulk(),
+        ) else {
             continue;
         };
-        let import_margin = local_price - band.ext_price * (1.0 + band.transport_rate + band.import_tariff);
-        let export_margin = band.ext_price * (1.0 - band.transport_rate - band.export_tariff) - local_price;
+        let import_margin = local_price - band.import_before_fee();
+        let export_margin = band.export_before_fee() - local_price;
         let on_offer: f64 = offers.iter().filter(|offer| offer.good == good).map(|offer| offer.amount).sum();
         let gross = if export_margin > import_margin && on_offer * EXPORT_SHARE >= 1.0 { export_margin } else { import_margin };
         let afford = max_affordable_handling(gross, band.handling_units);
@@ -1733,10 +1978,10 @@ pub(crate) fn run_trade_phase(
                 let gross_margin = match cand.op.direction {
                     TradeDirection::Import => {
                         cand.op.local_price
-                            - cand.op.band.ext_price * (1.0 + cand.op.band.transport_rate + cand.op.band.import_tariff)
+                            - cand.op.band.import_before_fee()
                     }
                     TradeDirection::Export => {
-                        cand.op.band.ext_price * (1.0 - cand.op.band.transport_rate - cand.op.band.export_tariff)
+                        cand.op.band.export_before_fee()
                             - cand.op.local_price
                     }
                 };
@@ -1799,6 +2044,7 @@ pub(crate) fn run_trade_phase(
     let today = ext.today.clone();
     ext.total.add(&today);
     ext.days += 1;
+    ext.last_trade_potential = ext.trade_potential(market.time_price);
     market.external = Some(ext);
 }
 
@@ -1909,6 +2155,13 @@ mod trade_should {
 
         fn with_tariff(mut self, rate: f64, import: bool, export: bool) -> Self {
             self.nation.push_module(Module::Tariff { good: None, rate, import, export });
+            self
+        }
+
+        /// The treasury holds `coin` coin, and a blanket subvention on bread is enacted.
+        fn with_subvention(mut self, treasury: f64, rate: f64, import: bool, export: bool) -> Self {
+            self.nation.receive(COIN, treasury);
+            self.nation.push_module(Module::Subvention { good: Some(BREAD), rate, import, export });
             self
         }
 
@@ -2034,6 +2287,34 @@ mod trade_should {
         let before = factuals.external_market.clone();
         factuals.merge_external_market(world.join("nowhere/external_market.toml")).expect("a missing file is fine");
         assert_eq!(factuals.external_market, before);
+    }
+
+    #[test]
+    fn enable_trade_by_default_and_let_a_file_switch_it_off_and_on() {
+        let goods: HashMap<usize, Good> = [(BREAD, good(BREAD, "bread", 1.0, &[]))].into();
+        assert!(ExternalMarketData::default().enabled, "trade is on by default");
+        let mut data = ExternalMarketData::load_from_toml("transport_rate = 0.12\n", &goods).expect("loads");
+        assert!(data.enabled, "a file without the key leaves it on");
+        data.apply_toml("enabled = false\n", &goods).expect("applies");
+        assert!(!data.enabled);
+        near(data.transport_rate, 0.12);
+        data.apply_toml("enabled = true\n", &goods).expect("applies");
+        assert!(data.enabled);
+    }
+
+    #[test]
+    fn drop_the_external_market_when_a_scenario_file_disables_trade() {
+        let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        let mut factuals = Factuals::load_from_path(world.join("world")).expect("world data");
+        assert!(factuals.external_market.is_some(), "the world file leaves trade on by default");
+        // The firm tester's own file keeps it on.
+        factuals.merge_external_market(world.join("firm_tester/external_market.toml")).expect("scenario file");
+        assert!(factuals.external_market.as_ref().is_some_and(|data| data.enabled));
+        let off = std::env::temp_dir().join(format!("trade_off_{}_data.toml", std::process::id()));
+        std::fs::write(&off, "enabled = false\n").expect("write overlay");
+        factuals.merge_external_market(&off).expect("overlay merges");
+        std::fs::remove_file(&off).ok();
+        assert!(factuals.external_market.is_none(), "enabled = false leaves no external market");
     }
 
     #[test]
@@ -2224,6 +2505,108 @@ mod trade_should {
         near(poor.stats.local_units + poor.stats.foreign_units, 40.0);
         near(poor.stats.foreign_share(), poor.stats.foreign_units / 40.0);
         assert!(poor.merchant().holding(COIN) >= 0.0);
+    }
+
+    #[test]
+    fn widen_the_price_band_with_a_subvention() {
+        let mut ext = ExternalMarket::new();
+        ext.goods.insert(BREAD, ExternalGood::new(1.0, 0.1, ext.default_capacity));
+        let open = ext.band(BREAD, 0.0, 0.0, 0.0, 1.0).expect("band");
+        let paid = ext.band_with_subvention(BREAD, 0.0, 0.0, 0.10, 0.20, 0.0, 1.0).expect("band");
+        near(open.import_cost, 1.1);
+        near(paid.import_cost, 1.0);
+        near(open.export_net, 0.9);
+        near(paid.export_net, 1.1);
+        near(paid.import_before_fee(), 1.0);
+        near(paid.export_before_fee(), 1.1);
+        // A subsidy never takes an import below free.
+        let huge = ext.band_with_subvention(BREAD, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0).expect("band");
+        near(huge.import_cost, 0.0);
+        // It sets against a tariff in the same band.
+        let both = ext.band_with_subvention(BREAD, 0.10, 0.0, 0.05, 0.0, 0.0, 1.0).expect("band");
+        near(both.import_cost, 1.15);
+    }
+
+    #[test]
+    fn pay_a_local_merchant_an_import_subvention_out_of_the_treasury() {
+        let mut w = world(1.0, 0.5).with_merchant(1000.0).with_subvention(100.0, 0.10, true, false);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.local_units, 40.0);
+        // 10% of 0.5 outside price on 40 units.
+        near(w.stats.import_subventions, 2.0);
+        near(w.stats.export_subventions, 0.0);
+        near(w.nation.holding(COIN), 98.0);
+        near(w.nation.last_day.subvention_paid, 2.0);
+        near(w.merchant().holding(COIN), 1000.0 - 22.0 - 0.02 - 0.5 + 2.0);
+        // The treasury's payment is charged to the module.
+        near(w.nation.module_stats[0].today_cost, 2.0);
+        let floor = w.merchant().deal.ask_floor[&BREAD];
+        assert!(floor < 0.5 * 1.1 + 0.02, "the subsidy lowers the landed cost, got {floor}");
+    }
+
+    #[test]
+    fn pay_a_local_merchant_an_export_subvention_out_of_the_treasury() {
+        let mut w = world(0.3, 0.5).with_bread_on_offer().with_merchant(1000.0).with_subvention(100.0, 0.10, false, true);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.local_units, 40.0);
+        near(w.stats.export_subventions, 2.0);
+        near(w.stats.import_subventions, 0.0);
+        near(w.nation.holding(COIN), 98.0);
+        near(w.merchant().holding(COIN), 1000.0 + 18.0 + 2.0 - 12.0 - 0.02 - 0.5);
+    }
+
+    #[test]
+    fn pay_a_foreign_importer_a_subvention_and_book_it_over_the_border() {
+        let mut w = world(1.0, 0.5).with_subvention(100.0, 0.10, true, false);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.foreign_units, 40.0);
+        near(w.stats.import_subventions, 2.0);
+        near(w.nation.holding(COIN), 98.0);
+        // The foreign trader holds the coin at day's end and it is swept out.
+        assert!(w.stats.border_out_total() >= 2.0 - 1e-9, "the subsidy leaves as border_out");
+    }
+
+    #[test]
+    fn pay_a_foreign_exporter_a_subvention_and_book_it_over_the_border() {
+        let mut w = world(0.3, 0.5).with_bread_on_offer().with_subvention(100.0, 0.10, false, true);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.foreign_units, 40.0);
+        near(w.stats.export_subventions, 2.0);
+        near(w.nation.holding(COIN), 98.0);
+    }
+
+    #[test]
+    fn never_pay_a_subvention_the_treasury_cannot_cover() {
+        // 1 coin covers 20 units at 0.05 a unit.
+        let mut w = world(1.0, 0.5).with_merchant(1000.0).with_subvention(1.0, 0.10, true, false);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        assert!(w.stats.import_subventions <= 1.0 + 1e-9);
+        assert!(w.nation.holding(COIN) >= 0.0);
+        assert!(w.stats.local_units + w.stats.foreign_units <= 40.0 + 1e-9);
+        // An empty treasury pays nothing, and trade goes on without it.
+        let mut broke = world(1.0, 0.5).with_merchant(1000.0).with_subvention(0.0, 0.10, true, false);
+        let off = broke.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(broke.stats.import_subventions, 0.0);
+        near(broke.nation.holding(COIN), 0.0);
+        near(broke.stats.local_units, 40.0);
+    }
+
+    #[test]
+    fn make_a_subvention_widen_the_margin_a_tariff_narrows() {
+        // Outside 0.5 lands at 0.55 and sells at 1.0: both trade. Subsidized to 0.50 the import
+        // margin is wider than with no law, and a tariff of the same rate narrows it.
+        let mut ext = ExternalMarket::new();
+        ext.goods.insert(BREAD, ExternalGood::new(0.5, 0.1, ext.default_capacity));
+        let plain = ext.band(BREAD, 0.0, 0.0, 0.0, 1.0).unwrap().import_before_fee();
+        let taxed = ext.band(BREAD, 0.1, 0.0, 0.0, 1.0).unwrap().import_before_fee();
+        let paid = ext.band_with_subvention(BREAD, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0).unwrap().import_before_fee();
+        assert!(taxed > plain && plain > paid);
     }
 
     #[test]
@@ -2605,5 +2988,73 @@ mod trade_should {
             ext.update_trade_imbalance(90.0, 10.0);
         }
         assert!(ext.trade_imbalance < -0.70, "heavy export inflow flips imbalance negative: {}", ext.trade_imbalance);
+    }
+
+    fn potential_market() -> ExternalMarket {
+        let mut ext = ExternalMarket::new();
+        ext.goods.insert(BREAD, ExternalGood::new(1.0, 0.1, ext.default_capacity));
+        ext
+    }
+
+    fn import_op(ext: &ExternalMarket, local_price: f64, units: f64) -> Opportunity {
+        let band = ext.band(BREAD, 0.0, 0.0, 0.0, 1.0).expect("band");
+        Opportunity { good: BREAD, direction: TradeDirection::Import, gap: local_price / band.import_cost - 1.0, local_price, band, units }
+    }
+
+    #[test]
+    fn report_no_trade_potential_without_a_profitable_opportunity() {
+        let mut ext = potential_market();
+        assert_eq!(ext.trade_potential(1.0), 0.0, "no opportunities");
+        // The import costs 1.1 landed; a local price of 1.05 is no opportunity at all.
+        let op = import_op(&ext, 1.05, 10.0);
+        ext.opportunities.push(op);
+        assert_eq!(ext.trade_potential(1.0), 0.0, "an unprofitable one adds nothing");
+        ext.opportunities.clear();
+        ext.opportunities.push(import_op(&ext, 2.0, 0.0));
+        assert_eq!(ext.trade_potential(1.0), 0.0, "no tradeable units");
+    }
+
+    #[test]
+    fn raise_trade_potential_with_the_margin_of_an_opportunity() {
+        let mut last = 0.0;
+        for local in [1.2, 1.4, 1.8, 2.5] {
+            let mut ext = potential_market();
+            let op = import_op(&ext, local, 10.0);
+            ext.opportunities.push(op);
+            let potential = ext.trade_potential(1.0);
+            assert!(potential > last, "local {local}: {potential} should beat {last}");
+            last = potential;
+        }
+        // Exactly the margin ratio: (1.5 - cost) / cost on a single import.
+        let mut ext = potential_market();
+        let op = import_op(&ext, 1.5, 4.0);
+        let cost = op.unit_cost(ext.crew_per_handling, 1.0);
+        ext.opportunities.push(op);
+        assert!((ext.trade_potential(1.0) - (1.5 - cost) / cost).abs() < 1e-12);
+    }
+
+    #[test]
+    fn weight_trade_potential_by_units_and_charge_crew_time_against_it() {
+        let mut ext = potential_market();
+        let rich = import_op(&ext, 2.0, 1.0);
+        let thin = import_op(&ext, 1.3, 9.0);
+        ext.opportunities.push(rich);
+        let rich_only = ext.trade_potential(1.0);
+        ext.opportunities.push(thin);
+        let mixed = ext.trade_potential(1.0);
+        assert!(mixed < rich_only, "a deep, thin trade pulls the average down");
+        assert!(ext.trade_potential(5.0) < mixed, "dearer local crew time cuts the return");
+        // An export counts the same way: outside price less transport over the local price.
+        let mut exp = potential_market();
+        let band = exp.band(BREAD, 0.0, 0.0, 0.0, 1.0).expect("band");
+        exp.opportunities.push(Opportunity {
+            good: BREAD,
+            direction: TradeDirection::Export,
+            gap: band.export_net / 0.5 - 1.0,
+            local_price: 0.5,
+            band,
+            units: 5.0,
+        });
+        assert!(exp.trade_potential(1.0) > 0.5, "buying at 0.5 to sell for 0.9 is a rich export");
     }
 }

@@ -18,6 +18,11 @@
 # cheaply should fall, and a good it cannot make should rise. For now they
 # are defined explicitly.
 
+# Trade switch: set enabled = false (here or in a scenario's own
+# external_market.toml) to turn trade across the border off entirely, so the
+# whole world is the one market: no foreign trader, merchants or border tariffs.
+enabled = true
+
 # Share of a good's price a shipment costs each way, 0.08 to 0.12.
 transport_rate = 0.10
 # An external price moves a thousandth as fast as a local one from the same
@@ -44,9 +49,8 @@ min_bulk = 0.1
 crew_per_handling = 0.25
 # Share a trade must clear the band edge by.
 min_margin = 0.02
-# Chance a day that a pop founds a merchant while arbitrage pays, the days of
-# basic needs a founder puts in, and idle days before a merchant winds up.
-merchant_found_chance = 0.02
+# The days of basic needs a merchant founder puts in, and idle days before a
+# merchant winds up.
 merchant_capital_days = 40.0
 merchant_idle_days = 60
 
