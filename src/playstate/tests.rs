@@ -3755,6 +3755,7 @@ mod trade_should {
     fn trade_across_the_border_and_balance_every_day() {
         for (outside, importing) in [(0.3, true), (2.0, false)] {
             let mut state = trading_market(outside);
+            let (mut ledger_in, mut ledger_out) = (0.0, 0.0);
             for _ in 0..12 {
                 state.advance_turn();
                 let day = state.ledger.days.last().expect("day");
@@ -3763,9 +3764,17 @@ mod trade_should {
                 let ext = state.market.external.as_ref().expect("external market");
                 assert!((flows.border_in - ext.today.border_in_total()).abs() < 1e-9);
                 assert!((flows.border_out - ext.today.border_out_total()).abs() < 1e-9);
+                ledger_in += flows.border_in;
+                ledger_out += flows.border_out;
             }
             let ext = state.market.external.as_ref().expect("external market");
             assert_eq!(ext.days, 12);
+            // The running totals match the ledger's, the foreign trader's sweep included.
+            assert!((ext.total.border_in_total() - ledger_in).abs() < 1e-6, "border in {} vs ledger {ledger_in}", ext.total.border_in_total());
+            assert!((ext.total.border_out_total() - ledger_out).abs() < 1e-6, "border out {} vs ledger {ledger_out}", ext.total.border_out_total());
+            if importing {
+                assert!(ext.total.border_out_total() > 0.0, "the foreign trader's sales leave over the border");
+            }
             if importing {
                 assert!(ext.total.import_units > 0.0, "bread at a third of its price abroad is imported");
                 assert!(ext.total.border_in_total() > 0.0, "the dock is paid from the border");

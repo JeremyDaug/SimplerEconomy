@@ -661,6 +661,22 @@ impl ExternalMarket {
         (price * (1.0 + LOCAL_AMV_STEP * imbalance / divisor.max(1.0))).max(MIN_PRICE)
     }
 
+    /// # Sweep Foreign Trader
+    ///
+    /// Sweeps the foreign trader out over the border at the day's close and
+    /// books what it took on both [`Self::today`] and [`Self::total`].
+    ///
+    /// [`run_trade_phase`] folds the day into the total before the trader has
+    /// sold its imports, so its sweep, which is most of the coin that leaves
+    /// the border, comes after. Booking it here keeps the total's
+    /// `border_out` in step with the day's ledger. Returns nothing.
+    pub fn sweep_foreign_trader(&mut self, market: &Market, trader: &mut Firm) {
+        let mut swept = TradeDayStats::default();
+        sweep_foreign_trader(market, trader, &mut swept);
+        self.today.add(&swept);
+        self.total.add(&swept);
+    }
+
     /// # Step Prices
     ///
     /// Moves every external price one day.
@@ -1575,7 +1591,7 @@ mod trade_should {
             let mut ext = self.market.external.take().expect("external market");
             let at = self.firms.iter().position(|f| f.id == FOREIGN_TRADER_ID).expect("foreign trader");
             let mut foreign = self.firms.remove(at);
-            sweep_foreign_trader(&self.market, &mut foreign, &mut ext.today);
+            ext.sweep_foreign_trader(&self.market, &mut foreign);
             self.stats = ext.today.clone();
             self.market.external = Some(ext);
             let after = self.coin();
@@ -1656,11 +1672,11 @@ mod trade_should {
             let id = names.values().find(|g| g.name == name).expect(name).id;
             data.goods[&id].base_price
         };
-        near(by_name(&data, "cotton"), 0.12);
+        near(by_name(&data, "cotton"), 0.20);
         factuals.merge_external_market(world.join("firm_tester/external_market.toml")).expect("scenario file");
         let merged = factuals.external_market.clone().expect("merged");
-        near(by_name(&merged, "cotton"), 0.07);
-        near(by_name(&merged, "bread"), 0.24);
+        near(by_name(&merged, "cotton"), 0.14);
+        near(by_name(&merged, "bread"), 0.30);
         near(by_name(&merged, "iron"), by_name(&data, "iron"));
         assert_eq!(merged.goods.len(), data.goods.len());
         // A scenario with no file changes nothing.
@@ -1936,6 +1952,60 @@ mod trade_should {
         assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
         near(w.stats.import_tariffs, 1.0);
         near(w.nation.holding(COIN), 1.0);
+    }
+
+    #[test]
+    fn total_the_border_coin_over_many_days_with_the_sweep() {
+        let mut market = Market::new(1);
+        market.currencies.push(COIN);
+        let mut ext = ExternalMarket::new();
+        let (mut want_in, mut want_out) = (0.0, 0.0);
+        for day in 1..=4 {
+            // The trade phase books the day, and folds it in, before the sweep.
+            ext.today = TradeDayStats::default();
+            let paid_in = 2.0 * day as f64;
+            let paid_out = 0.5 * day as f64;
+            *ext.today.border_in.entry(COIN).or_insert(0.0) += paid_in;
+            *ext.today.border_out.entry(COIN).or_insert(0.0) += paid_out;
+            let today = ext.today.clone();
+            ext.total.add(&today);
+            // Then the foreign trader sells its imports and is swept out.
+            let mut trader = foreign_trader();
+            let takings = 10.0 * day as f64;
+            trader.property.insert(COIN, FirmPRow::new().with_quantity(takings));
+            ext.sweep_foreign_trader(&market, &mut trader);
+            near(trader.holding(COIN), 0.0);
+            near(ext.today.border_out[&COIN], paid_out + takings);
+            want_in += paid_in;
+            want_out += paid_out + takings;
+            near(ext.total.border_in[&COIN], want_in);
+            near(ext.total.border_out[&COIN], want_out);
+        }
+        near(ext.total.border_in_total(), 2.0 + 4.0 + 6.0 + 8.0);
+        near(ext.total.border_out_total(), 0.5 + 1.0 + 1.5 + 2.0 + 100.0);
+    }
+
+    #[test]
+    fn keep_the_border_totals_in_step_with_each_days_books_over_many_days() {
+        // A merchant importing pays the border out, one exporting is paid in.
+        for (mut w, importing) in [(world(1.0, 0.5).with_merchant(1000.0), true), (world(0.3, 0.5).with_bread_on_offer().with_merchant(1000.0), false)] {
+            let (mut day_in, mut day_out) = (0.0, 0.0);
+            for _ in 0..3 {
+                let off = w.trade();
+                assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+                day_in += w.stats.border_in_total();
+                day_out += w.stats.border_out_total();
+            }
+            let ext = w.market.external.as_ref().expect("external market");
+            if importing {
+                assert!(day_out > 0.0, "an import is paid for over the border");
+            } else {
+                assert!(day_in > 0.0, "an export is paid for from the border");
+            }
+            near(ext.total.border_in_total(), day_in);
+            near(ext.total.border_out_total(), day_out);
+            assert_eq!(ext.days, 3);
+        }
     }
 
     #[test]

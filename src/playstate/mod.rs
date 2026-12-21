@@ -649,7 +649,7 @@ impl PlayState {
         for mut firm in firms {
             if firm.id == crate::game::trade::FOREIGN_TRADER_ID {
                 if let Some(ext) = external.as_mut() {
-                    crate::game::trade::sweep_foreign_trader(&self.market, &mut firm, &mut ext.today);
+                    ext.sweep_foreign_trader(&self.market, &mut firm);
                 }
                 continue;
             }

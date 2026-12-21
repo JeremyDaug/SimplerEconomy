@@ -4,33 +4,35 @@
 #
 # Duckats are the principal currency, worth 1. The firm tester's opening
 # prices run about 0.05 to 0.5, so these are set to open a few chances to
-# trade: cotton, wood and clothes are cheaper abroad (imports), and bread,
-# beer and water sell for more abroad (exports). A shipment costs a tenth
-# each way, and the Dock sells the port handling it needs.
+# trade: cotton, wood and clothes are cheaper abroad than at home (imports),
+# though still well above the 0.04 to 0.07 they once were, so local extraction
+# is not undercut by dumping. Bread, beer and water sell for more abroad
+# (exports). A shipment costs a tenth each way, and the Dock sells the port
+# handling it needs.
 #
 # TODO(future): global technology and the processes open to the world should
 # push and pull these prices, see crate::game::trade.
 
 [[goods]]
 name = "cotton"
-base_price = 0.07
+base_price = 0.14
 
 [[goods]]
 name = "wood"
-base_price = 0.04
+base_price = 0.09
 
 [[goods]]
 name = "clothes"
-base_price = 0.30
+base_price = 0.60
 
 [[goods]]
 name = "bread"
-base_price = 0.24
+base_price = 0.30
 
 [[goods]]
 name = "beer"
-base_price = 0.08
+base_price = 0.30
 
 [[goods]]
 name = "water"
-base_price = 0.09
+base_price = 0.12

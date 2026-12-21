@@ -5,7 +5,10 @@
 # base_price is what one unit costs abroad, in the market's principal
 # currency, and is the center the live external price walks around. The
 # values here are a starting guess where the principal currency is worth 1,
-# the way the firm tester's duckats are. A scenario with another currency
+# the way the firm tester's duckats are. They are set high enough that local
+# extraction (wood, coal, charcoal, clay, iron, copper, tin, cotton, grain)
+# is worth more than dumping from abroad, with each tier above its inputs:
+# raw resources, then crafted and intermediate goods, then finished goods. A scenario with another currency
 # should list its own goods. Labor, services, skills, land, shares and
 # the money in use are never traded, see crate::game::trade::is_tradeable,
 # so they are not listed.
@@ -39,132 +42,132 @@ merchant_idle_days = 60
 
 [[goods]]
 name = "grain"
-base_price = 0.14
-
-[[goods]]
-name = "water"
-base_price = 0.06
-
-[[goods]]
-name = "bread"
-base_price = 0.17
-
-[[goods]]
-name = "gold"
-base_price = 0.31
-
-[[goods]]
-name = "jewelry"
-base_price = 0.80
-
-[[goods]]
-name = "wood"
-base_price = 0.06
-
-[[goods]]
-name = "wood_tools"
-base_price = 0.12
-
-[[goods]]
-name = "buckets"
-base_price = 0.15
-
-[[goods]]
-name = "iron"
-base_price = 0.10
-
-[[goods]]
-name = "iron_tools"
-base_price = 0.30
-
-[[goods]]
-name = "copper"
-base_price = 0.12
-
-[[goods]]
-name = "tin"
-base_price = 0.14
-
-[[goods]]
-name = "bronze"
-base_price = 0.30
-
-[[goods]]
-name = "bronze_tools"
-base_price = 0.60
-
-[[goods]]
-name = "blades"
-base_price = 0.50
-
-[[goods]]
-name = "bronze_mirror"
-base_price = 0.90
-
-[[goods]]
-name = "coal"
-base_price = 0.06
-
-[[goods]]
-name = "charcoal"
-base_price = 0.06
-
-[[goods]]
-name = "beer"
-base_price = 0.05
-
-[[goods]]
-name = "clay"
-base_price = 0.06
-
-[[goods]]
-name = "pots"
 base_price = 0.20
 
 [[goods]]
-name = "cotton"
-base_price = 0.12
+name = "water"
+base_price = 0.08
 
 [[goods]]
-name = "thread"
-base_price = 0.17
+name = "bread"
+base_price = 0.26
 
 [[goods]]
-name = "fabric"
-base_price = 0.23
+name = "gold"
+base_price = 0.35
 
 [[goods]]
-name = "clothes"
-base_price = 0.45
+name = "jewelry"
+base_price = 0.90
 
 [[goods]]
-name = "steel"
-base_price = 0.25
+name = "wood"
+base_price = 0.11
 
 [[goods]]
-name = "steel_tools"
-base_price = 0.80
+name = "wood_tools"
+base_price = 0.30
 
 [[goods]]
-name = "machine_tools"
-base_price = 2.00
+name = "buckets"
+base_price = 0.30
 
 [[goods]]
-name = "cutlery"
-base_price = 0.50
+name = "iron"
+base_price = 0.16
 
 [[goods]]
-name = "steel_cookware"
+name = "iron_tools"
 base_price = 0.70
 
 [[goods]]
+name = "copper"
+base_price = 0.20
+
+[[goods]]
+name = "tin"
+base_price = 0.22
+
+[[goods]]
+name = "bronze"
+base_price = 0.45
+
+[[goods]]
+name = "bronze_tools"
+base_price = 1.00
+
+[[goods]]
+name = "blades"
+base_price = 0.80
+
+[[goods]]
+name = "bronze_mirror"
+base_price = 1.30
+
+[[goods]]
+name = "coal"
+base_price = 0.12
+
+[[goods]]
+name = "charcoal"
+base_price = 0.12
+
+[[goods]]
+name = "beer"
+base_price = 0.28
+
+[[goods]]
+name = "clay"
+base_price = 0.10
+
+[[goods]]
+name = "pots"
+base_price = 0.35
+
+[[goods]]
+name = "cotton"
+base_price = 0.20
+
+[[goods]]
+name = "thread"
+base_price = 0.30
+
+[[goods]]
+name = "fabric"
+base_price = 0.42
+
+[[goods]]
+name = "clothes"
+base_price = 0.85
+
+[[goods]]
+name = "steel"
+base_price = 0.40
+
+[[goods]]
+name = "steel_tools"
+base_price = 1.30
+
+[[goods]]
+name = "machine_tools"
+base_price = 3.00
+
+[[goods]]
+name = "cutlery"
+base_price = 0.80
+
+[[goods]]
+name = "steel_cookware"
+base_price = 1.10
+
+[[goods]]
 name = "paper"
-base_price = 0.23
+base_price = 0.35
 
 [[goods]]
 name = "armor"
-base_price = 1.50
+base_price = 2.20
 
 [[goods]]
 name = "military_supplies"
-base_price = 0.50
+base_price = 0.80
