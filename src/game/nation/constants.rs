@@ -907,3 +907,36 @@ pub(super) const EXPORT_SUBVENTION_DEFICIT_BONUS: f64 = 0.20;
 
 /// Legitimacy change from enacting a subvention.
 pub(super) const SUBVENTION_ENACT_LEGITIMACY_DELTA: f64 = 0.02;
+
+// ----------------------------------------------------------------------
+// Dynamic foreign debt rate & lending cap
+// ----------------------------------------------------------------------
+
+/// Minimum daily interest rate on foreign sovereign debt.
+pub(super) const FOREIGN_RATE_MIN: f64 = BASE_INTEREST_RATE * 0.5;
+
+/// Maximum daily interest rate on foreign sovereign debt.
+pub(super) const FOREIGN_RATE_MAX: f64 = BASE_INTEREST_RATE * 10.0;
+
+/// Price-like upward sensitivity of `foreign_rate` when drawing foreign funds,
+/// scaled by `draw / debt_cap`.
+pub(super) const FOREIGN_DRAW_PRESSURE: f64 = 0.25;
+
+/// Debt utilization (`total_debt / debt_cap`) above which foreign lenders
+/// nudge `foreign_rate` upward each day.
+pub(super) const FOREIGN_UTIL_THRESHOLD: f64 = 0.5;
+
+/// Daily upward pressure on `foreign_rate` per unit of utilization above
+/// `FOREIGN_UTIL_THRESHOLD`.
+pub(super) const FOREIGN_UTIL_STEP: f64 = 0.04;
+
+/// Daily relaxation factor pulling `foreign_rate` back toward its risk-adjusted
+/// base rate when utilization is low or the nation is repaying foreign debt.
+pub(super) const FOREIGN_RELAX_RATE: f64 = 0.96;
+
+/// Explicit shock multiplier applied to `foreign_rate` on `complete_default`.
+pub(super) const FOREIGN_DEFAULT_SPIKE_MULT: f64 = 2.5;
+
+/// Maximum share of `debt_cap()` that foreign lenders will finance directly;
+/// remaining room can be filled by domestic banks or last-resort printed debt.
+pub(super) const FOREIGN_LENDING_CAP_SHARE: f64 = 0.75;

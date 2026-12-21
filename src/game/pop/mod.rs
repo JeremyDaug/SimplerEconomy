@@ -110,6 +110,11 @@ pub struct Pop {
     savings: HashMap<usize, f64>,
     /// Abstract value of the stacks in [`Self::savings`].
     effective_savings: f64,
+    /// Coin this pop has on deposit across all banks, cached from the bank
+    /// books by the daily bank phase. Counts toward savings targets in
+    /// shopping. The coin itself stays inside the bank firm, so this is
+    /// bookkeeping only and never adds to the money supply.
+    bank_deposits: f64,
 
     /// Desires grouped by tier: 0 basic, 1 common, 2 luxury.
     pub desires: Vec<Vec<Desire>>,
@@ -397,6 +402,7 @@ impl Pop {
             pending_tax: 0.0,
             savings: HashMap::new(),
             effective_savings: 0.0,
+            bank_deposits: 0.0,
             desires: vec![vec![]; 3],
             demographics: DemoRow {
                 household,
@@ -583,6 +589,7 @@ impl Pop {
         new.property = HashMap::new();
         new.savings = HashMap::new();
         new.effective_savings = 0.0;
+        new.bank_deposits = 0.0;
         for &good in currencies.iter().chain(skills) {
             let moved = share * self.holding(good);
             if moved > 0.0 {
@@ -1053,6 +1060,23 @@ impl Pop {
         self.effective_savings
     }
 
+    /// # Bank Deposits
+    ///
+    /// Coin on deposit at banks, as cached by the bank phase.
+    ///
+    /// Returns that cache.
+    pub fn bank_deposits(&self) -> f64 {
+        self.bank_deposits
+    }
+
+    /// # Set Bank Deposits
+    ///
+    /// Stores `value` as the cached bank deposit balance. Negative or
+    /// non-finite values store 0.
+    pub fn set_bank_deposits(&mut self, value: f64) {
+        self.bank_deposits = if value.is_finite() { value.max(0.0) } else { 0.0 };
+    }
+
     /// # Set Effective Savings
     ///
     /// Stores `value` as the priced savings cache.
@@ -1232,6 +1256,8 @@ impl Pop {
         }
         self.effective_savings += other.effective_savings;
         other.effective_savings = 0.0;
+        self.bank_deposits += other.bank_deposits;
+        other.bank_deposits = 0.0;
     }
 
     /// # Store Desire Hold

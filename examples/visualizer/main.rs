@@ -2126,7 +2126,11 @@ impl Visualizer {
                         (false, false) => "none",
                     };
                     let mut debt_line = format!(
-                        "{:.1} @ {:.3}%/day (crises: {})",
+                        "total {:.1} [bonds {:.1} | foreign {:.1} @ {:.3}%/d | printed {:.1} @ {:.3}%/d] (crises: {})",
+                        nation.total_debt(),
+                        nation.bonds_principal(),
+                        nation.foreign_debt,
+                        nation.foreign_rate * 100.0,
                         nation.debt,
                         nation.interest_rate * 100.0,
                         crisis_text

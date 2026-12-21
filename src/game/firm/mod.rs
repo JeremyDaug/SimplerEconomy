@@ -1259,6 +1259,27 @@ impl Firm {
         self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::DomesticMerchant(_)))
     }
 
+    /// Whether this firm carries a bank economic module.
+    pub fn is_bank(&self) -> bool {
+        self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::Bank(_)))
+    }
+
+    /// Shared reference to this firm's bank module, if any.
+    pub fn bank(&self) -> Option<&crate::game::econ_module::Bank> {
+        self.econ_modules.iter().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::Bank(b) => Some(b),
+            _ => None,
+        })
+    }
+
+    /// Mutable reference to this firm's bank module, if any.
+    pub fn bank_mut(&mut self) -> Option<&mut crate::game::econ_module::Bank> {
+        self.econ_modules.iter_mut().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::Bank(b) => Some(b),
+            _ => None,
+        })
+    }
+
     /// # Econ Reserve Need
     ///
     /// Working capital this firm holds back from its owners for its economic
@@ -1292,10 +1313,15 @@ impl Firm {
         if self.econ_modules.is_empty() {
             return;
         }
-        self.econ_modules.retain(|module| module.is_active());
-        if self.econ_modules.is_empty() && self.production_line.is_empty() && self.merchant.is_none() {
+        let all_closing = self.econ_modules.iter().all(|module| !module.is_active());
+        if all_closing && self.production_line.is_empty() && self.merchant.is_none() {
+            // Keep closing bank modules with unsettled deposits/loans attached so
+            // liquidate_dead_firms can pay depositors pro rata before shareholders.
+            self.econ_modules.retain(|module| module.is_active() || module.has_unsettled_obligations());
             self.dead = true;
+            return;
         }
+        self.econ_modules.retain(|module| module.is_active() || module.has_unsettled_obligations());
     }
 
     /// # Is Dead

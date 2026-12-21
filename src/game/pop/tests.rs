@@ -5826,6 +5826,42 @@ mod buy_should {
     }
 
     #[test]
+    fn bank_deposits_count_toward_the_savings_target() {
+        // Same setup as the even split: three coins of basic savings are wanted.
+        // Two coins already on deposit leave one to park, and effective savings stay 3.
+        let mut factuals = world(&[]);
+        factuals.config.pop.desire_share_by_price = false;
+        let market = market();
+        let mut buyer = with_grain(1, 10.0);
+        buyer.property.insert(BREAD, PopPRow::new(1.0));
+        buyer.property.insert(BEER, PopPRow::new(2.0));
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0), (BEER, 2.0)]));
+        buyer.desires[1].push(desire(4.0, vec![(CABIN, 1.0)]));
+        buyer.set_bank_deposits(2.0);
+        let mut pops = [buyer];
+        let mut offers = vec![];
+        shop(&mut pops, &market, &factuals, &mut offers);
+        near(saved(&pops[0], GRAIN), 1.0);
+        near(qty(&pops[0], GRAIN), 9.0);
+        near(pops[0].effective_savings, 3.0);
+        // The deposit is cached bookkeeping only: the pop's own coin is untouched by it.
+        near(pops[0].bank_deposits(), 2.0);
+
+        // A deposit that covers the whole target parks nothing.
+        let mut buyer = with_grain(1, 10.0);
+        buyer.property.insert(BREAD, PopPRow::new(1.0));
+        buyer.property.insert(BEER, PopPRow::new(2.0));
+        buyer.desires[0].push(desire(4.0, vec![(BREAD, 1.0), (BEER, 2.0)]));
+        buyer.desires[1].push(desire(4.0, vec![(CABIN, 1.0)]));
+        buyer.set_bank_deposits(5.0);
+        let mut pops = [buyer];
+        let mut offers = vec![];
+        shop(&mut pops, &market, &factuals, &mut offers);
+        near(saved(&pops[0], GRAIN), 0.0);
+        near(pops[0].effective_savings, 5.0);
+    }
+
+    #[test]
     fn savings_buy_a_more_durable_currency() {
         // One basic day costs 1.234. Three days buy 3.702 gold into savings, and the gold stays out of property.
         let mut factuals = world(&[]);

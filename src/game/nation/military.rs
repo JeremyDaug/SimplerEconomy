@@ -262,13 +262,29 @@ impl Nation {
         wage_per_household: f64,
         allow_debt: bool,
     ) -> (f64, f64) {
+        let mut no_firms = HashMap::new();
+        let (paid, out) = self.pay_soldiers_financed(pops, &mut no_firms, coin, wage_per_household, allow_debt);
+        (paid, out.total())
+    }
+
+    /// Pays hired soldiers, financing any treasury shortfall via unified lender
+    /// selection (cheaper of domestic bank bonds vs dynamic foreign debt, then
+    /// the other, then last-resort printed debt).
+    pub fn pay_soldiers_financed(
+        &mut self,
+        pops: &mut HashMap<usize, crate::game::pop::Pop>,
+        firms: &mut HashMap<usize, crate::game::firm::Firm>,
+        coin: usize,
+        wage_per_household: f64,
+        allow_debt: bool,
+    ) -> (f64, super::BorrowOutcome) {
         if wage_per_household <= 0.0 {
-            return (0.0, 0.0);
+            return (0.0, super::BorrowOutcome::default());
         }
         let mut ids: Vec<usize> = pops.keys().copied().collect();
         ids.sort_unstable();
         let mut total_paid = 0.0;
-        let mut minted = 0.0;
+        let mut borrowed = super::BorrowOutcome::default();
         for id in ids {
             let Some(pop) = pops.get_mut(&id) else { continue; };
             match pop.role {
@@ -276,7 +292,7 @@ impl Nation {
                     let due = pop.demographics.household.count.max(1.0) * wage_per_household;
                     let have = self.holding(coin);
                     if due > have && allow_debt {
-                        minted += self.print_debt_capped(coin, due - have);
+                        borrowed.add(self.borrow_shortfall_capped_map(coin, due - have, firms));
                     }
                     let paid = self.pay_out(coin, due);
                     if paid > 0.0 {
@@ -291,7 +307,7 @@ impl Nation {
                 _ => {}
             }
         }
-        (total_paid, minted)
+        (total_paid, borrowed)
     }
 
     /// Smallest wage per soldier household, for markets that price basic

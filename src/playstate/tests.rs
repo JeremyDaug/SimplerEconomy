@@ -2862,11 +2862,12 @@ mod government_should {
         // Debug-mode advance_turn asserts flows.balances() on every currency!
         state.advance_turn();
         let nation = &state.actors.nations[&1];
-        assert!(nation.debt > 0.0, "early_market_day must record debt when printing coin");
+        assert!(nation.total_debt() > 0.0, "early_market_day must record debt when borrowing coin");
         let day = state.ledger.days.last().expect("ledger day");
+        let borrowed_in = day.coins[&DUCKATS].minted + day.coins[&DUCKATS].border_in;
         assert!(
-            day.coins[&DUCKATS].minted + 1e-9 >= nation.debt / (1.0 + nation.interest_rate),
-            "printed debt coin must be tracked on ledger minted"
+            borrowed_in + 1e-9 >= nation.total_debt() / (1.0 + nation.interest_rate.max(nation.foreign_rate)),
+            "borrowed debt coin must be tracked on ledger minted/border_in"
         );
         assert!(day.coins[&DUCKATS].balances(), "coin ledger must balance");
     }
@@ -3168,7 +3169,7 @@ mod government_should {
 
         let nation = &state.actors.nations[&1];
         assert!((nation.last_day.losses_covered - 10.0).abs() < 1e-9, "must cover 10.0 operating loss");
-        assert!((nation.debt - 10.0).abs() < 1e-9, "must print 10.0 debt when treasury empty");
+        assert!((nation.total_debt() - 10.0).abs() < 1e-9, "must borrow 10.0 debt when treasury empty");
         assert!(
             (state.actors.firms[&1].holding(DUCKATS) - (firm_coin_before + 10.0)).abs() < 1e-9,
             "firm must receive loss coverage"

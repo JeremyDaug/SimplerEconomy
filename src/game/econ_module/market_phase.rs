@@ -136,8 +136,15 @@ pub(crate) fn run_market_phase(
                         .map(|offer| offer_available(offer, pops, firms))
                         .sum()
                 };
-                module.buy_orders(trader.holding(coin), market, factuals, &supply)
+                match &*module {
+                    // A bank buys its clerical work and paper, net of what it holds.
+                    EconomicModule::Bank(bank) => {
+                        bank.overhead_orders(trader.holding(coin), market, factuals, &|good| trader.holding(good))
+                    }
+                    other => other.buy_orders(trader.holding(coin), market, factuals, &supply),
+                }
             };
+            let is_bank = matches!(&*module, EconomicModule::Bank(_));
             for order in orders {
                 let fills = plan_buy(market, pops, firms, offers, &order, trader.holding(coin), buyer);
                 let (units, paid) = execute_fills(coin, &mut trader, pops, firms, offers, order.good, &fills, sales, book);
@@ -145,6 +152,13 @@ pub(crate) fn run_market_phase(
                     trader.receive_good(order.good, units);
                     module.record_buy(order.good, units, paid);
                     *bought.entry(order.good).or_insert(0.0) += units;
+                }
+                if is_bank {
+                    // A bank's bid shows demand for the goods it needs. The stand-in
+                    // bid is at the market price, not the bank's higher limit, so
+                    // an unmet bid does not push the price up day after day.
+                    let stand_in = BuyOrder { max_price: market.price(order.good), ..order };
+                    note_storage_demand(market, offers, book, &stand_in, units, buyer);
                 }
             }
             bought_by_module.push(bought);

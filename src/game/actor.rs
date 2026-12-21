@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// All work the same, the tag, and the ID of the actor. A file names one of
 /// those and the id. It does not build the pop, firm, institution, or nation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Actor {
     Pop(usize),

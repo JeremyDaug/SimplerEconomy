@@ -36,13 +36,16 @@ const MERCHANT_CANDIDATE: usize = usize::MAX;
 /// under good 0 too.
 const DOMESTIC_MERCHANT_CANDIDATE: usize = usize::MAX - 1;
 
+/// Sentinel process id for a bank firm in [`PlayState::found_once`].
+const BANK_CANDIDATE: usize = usize::MAX - 2;
+
 /// # Is Trader Candidate
 ///
 /// Whether a founding candidate's `process` slot stands for a trading firm, a
 /// border merchant or a domestic merchant, and not a real process. A trader has
 /// no line and no labor for its owner.
 fn is_trader_candidate(process: usize) -> bool {
-    process == MERCHANT_CANDIDATE || process == DOMESTIC_MERCHANT_CANDIDATE
+    process == MERCHANT_CANDIDATE || process == DOMESTIC_MERCHANT_CANDIDATE || process == BANK_CANDIDATE
 }
 
 /// A local merchant as a founding candidate: the trade's profit and cost on
@@ -224,9 +227,14 @@ impl PlayState {
         if let Some(m) = domestic {
             goods.push((0, DOMESTIC_MERCHANT_CANDIDATE, m.terms));
         }
+        let bank = self.bank_candidate();
+        if let Some(m) = bank {
+            goods.push((0, BANK_CANDIDATE, m.terms));
+        }
         let trader = |process: usize| match process {
             MERCHANT_CANDIDATE => merchant,
             DOMESTIC_MERCHANT_CANDIDATE => domestic,
+            BANK_CANDIDATE => bank,
             _ => None,
         };
         let terms: Vec<crate::game::market::SelectTerms> = goods.iter().map(|row| row.2).collect();
@@ -392,6 +400,8 @@ impl PlayState {
                     self.open_merchant(chosen.pop, pop_id, cost, false);
                 } else if process == DOMESTIC_MERCHANT_CANDIDATE {
                     self.open_domestic_merchant(chosen.pop, pop_id, cost, false);
+                } else if process == BANK_CANDIDATE {
+                    self.open_bank(chosen.pop, pop_id, cost, false);
                 } else {
                     self.open_firm(chosen.pop, pop_id, good, process, cost, false);
                 }
@@ -410,6 +420,8 @@ impl PlayState {
                     self.open_merchant(chosen.pop, child_id, cost, true);
                 } else if process == DOMESTIC_MERCHANT_CANDIDATE {
                     self.open_domestic_merchant(chosen.pop, child_id, cost, true);
+                } else if process == BANK_CANDIDATE {
+                    self.open_bank(chosen.pop, child_id, cost, true);
                 } else {
                     self.open_firm(chosen.pop, child_id, good, process, cost, true);
                 }
@@ -533,6 +545,39 @@ impl PlayState {
     pub(crate) fn open_domestic_merchant(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
         self.open_trader(founder, owner, capital, owner_split, "domestic merchants", |firm| {
             firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_domestic_merchant());
+        })
+    }
+
+    /// A bank firm as a founding candidate for [`Self::found_once`], if spare
+    /// coin supports one and the market is below its bank cap.
+    fn bank_candidate(&self) -> Option<MerchantCandidate> {
+        use crate::game::econ_module::{Bank, BANK_FOUNDING_CAPITAL_DAYS};
+        let coin = self.market.principal()?;
+        if let Some(nation) = self.actors.nations.values().next() {
+            let categories = self
+                .factuals
+                .goods
+                .get(&coin)
+                .map(|g| g.categories.as_slice())
+                .unwrap_or(&[]);
+            if nation.is_banned(coin, categories) || nation.is_chartered(coin, categories) {
+                return None;
+            }
+        }
+        let terms = Bank::founding_terms(&self.market, &self.actors.pops, &self.actors.firms, &self.factuals)?;
+        Some(MerchantCandidate {
+            capital_days: BANK_FOUNDING_CAPITAL_DAYS,
+            batch: terms.batch,
+            margin: terms.profit,
+            terms: terms.select_terms(),
+        })
+    }
+
+    /// Starts a bank firm owned by pop `owner`, carrying an
+    /// [`crate::game::econ_module::Bank`] module.
+    pub(crate) fn open_bank(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
+        self.open_trader(founder, owner, capital, owner_split, "bank", |firm| {
+            firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_bank());
         })
     }
 
