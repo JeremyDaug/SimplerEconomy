@@ -9,7 +9,7 @@ use crate::game::market::Market;
 use crate::game::pop::Pop;
 
 use super::constants::{
-    BANK_ACTOR_MIN_RATE_FLOOR, BANK_BOND_RATE_DISCOUNT, BANK_DEFAULT_RESERVE_RATIO,
+    BANK_ACTOR_MIN_RATE_FLOOR, BANK_ARREARS_RATE_SHARE, BANK_BOND_RATE_DISCOUNT, BANK_DEFAULT_RESERVE_RATIO,
     BANK_DEPOSIT_FULL_SHARE, BANK_DEPOSIT_WANT_SHARE, BANK_FIRM_AGGRESSIVE_MIN_RATE,
     BANK_FIRM_PASSIVE_MIN_RATE, BANK_INTEREST_COVER, BANK_POP_MAX_MIN_RATE,
     BANK_POP_NEUTRAL_MIN_RATE, BANK_SEED_DEPOSIT_MIN, BANK_SEED_DEPOSIT_MULT,
@@ -167,6 +167,16 @@ impl Bank {
         self.loans.iter().map(|l| l.principal.max(0.0)).sum()
     }
 
+    /// Share of outstanding loan principal that is behind on payments.
+    pub fn arrears_share(&self) -> f64 {
+        let total = self.total_loans();
+        if total <= BANK_MIN_AMOUNT {
+            return 0.0;
+        }
+        let late: f64 = self.loans.iter().filter(|l| l.arrears > 0).map(|l| l.principal.max(0.0)).sum();
+        late / total
+    }
+
     /// Total queued withdrawal requests waiting for liquidity.
     pub fn total_pending_withdrawals(&self) -> f64 {
         self.pending_withdrawals.values().copied().filter(|v| *v > 0.0).sum()
@@ -271,7 +281,7 @@ impl Bank {
     pub fn adjust_rates(&mut self, cash: f64, bonds_held: f64) {
         let deposits = self.total_deposits();
         let pending = self.total_pending_withdrawals();
-        let has_arrears = self.loans.iter().any(|l| l.arrears > 0);
+        let arrears_share = self.arrears_share();
         let capacity = self.deposit_capacity(cash, bonds_held);
         let earning = self.total_loans() + bonds_held.max(0.0);
         let full = deposits > BANK_MIN_AMOUNT && deposits >= capacity * BANK_DEPOSIT_FULL_SHARE;
@@ -279,8 +289,10 @@ impl Bank {
 
         if pending > BANK_MIN_AMOUNT || (deposits > BANK_MIN_AMOUNT && cash < deposits * (self.reserve_ratio + 0.10)) {
             // Tight liquidity: attract deposits and ration credit.
+            // Queued withdrawals raise the loan rate a full step, mere thin
+            // reserves only half a step, so brief squeezes do not ratchet it.
             self.deposit_rate += BANK_RATE_STEP;
-            self.loan_rate += BANK_RATE_STEP * 1.5;
+            self.loan_rate += if pending > BANK_MIN_AMOUNT { BANK_RATE_STEP } else { BANK_RATE_STEP * 0.5 };
         } else if full {
             // Too many deposits for the book to carry: signal depositors to
             // leave (down to zero, where every actor's minimum rate trips).
@@ -302,8 +314,16 @@ impl Bank {
             self.loan_rate -= BANK_RATE_STEP * 0.5;
         }
 
-        if has_arrears {
-            self.loan_rate += BANK_RATE_STEP;
+        // Arrears only price in when a real share of the book is behind. A lone
+        // late loan in a big book used to push the rate up every day, so the
+        // loan rate ratcheted to its ceiling. With no pressure it relaxes back
+        // toward the initial rate instead.
+        let squeezed = pending > BANK_MIN_AMOUNT
+            || (deposits > BANK_MIN_AMOUNT && cash < deposits * (self.reserve_ratio + 0.10));
+        if arrears_share > BANK_ARREARS_RATE_SHARE {
+            self.loan_rate += BANK_RATE_STEP * 0.5;
+        } else if !squeezed && self.loan_rate > BANK_INITIAL_LOAN_RATE {
+            self.loan_rate -= BANK_RATE_STEP * 0.5;
         }
 
         self.deposit_rate = self.deposit_rate.clamp(BANK_MIN_DEPOSIT_RATE, BANK_MAX_DEPOSIT_RATE);

@@ -13,7 +13,8 @@ use crate::game::actor::Actor;
 use crate::game::desire::Desire;
 use crate::game::econ_module::{
     firm_min_deposit_rate, pop_min_deposit_rate, run_bank_phase, Bank, EconomicModule, Loan,
-    BANK_DEFAULT_RESERVE_RATIO, BANK_MIN_DEPOSIT_RATE,
+    BANK_DEFAULT_RESERVE_RATIO, BANK_MIN_DEPOSIT_RATE, BANK_RATE_WITHDRAW_SHARE,
+    BANK_RATE_WITHDRAW_ZERO_SHARE, BANK_WITHDRAW_HYSTERESIS_MULT,
     BANK_LIQUIDITY_BUFFER, BANK_MIN_SPREAD, BANK_RESERVE_BUFFER, LOAN_DEFAULT_DAYS,
 };
 use crate::game::factuals::Factuals;
@@ -638,7 +639,7 @@ fn firm_minimum_rate_rises_with_aggression() {
 }
 
 #[test]
-fn depositors_withdraw_everything_when_the_rate_falls_below_their_minimum() {
+fn depositors_drain_gradually_at_a_zero_rate_and_take_dust_whole() {
     let factuals = base_factuals();
     let market = base_market();
     let mut pops = vec![pop_with_coin(1, 100.0, 10.0)];
@@ -647,17 +648,62 @@ fn depositors_withdraw_everything_when_the_rate_falls_below_their_minimum() {
     run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
     let dep = firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
     assert!(dep > 30.0);
-    let cash_after_deposit = pops[0].holding(COIN);
 
-    // The bank slashes its deposit rate to zero: the depositor pulls out its whole balance.
+    // The bank slashes its deposit rate to zero: the depositor pulls 35% of its balance a day,
+    // not everything at once.
     bank_at_rate(&mut firms[0], 0.0);
+    let cash_before = pops[0].holding(COIN);
     run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
-    let bank = firms[0].bank().unwrap();
-    assert!(bank.deposits.get(&Actor::Pop(1)).is_none(), "deposit should be fully withdrawn");
-    assert!(pops[0].holding(COIN) >= cash_after_deposit + dep - 1e-6);
-    assert!(bank.total_pending_withdrawals() < 1e-6);
-    near(pops[0].bank_deposits(), 0.0);
+    let left = firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
+    near(left, dep * (1.0 - BANK_RATE_WITHDRAW_ZERO_SHARE));
+    near(pops[0].holding(COIN), cash_before + dep * BANK_RATE_WITHDRAW_ZERO_SHARE);
+    near(pops[0].bank_deposits(), left);
+
+    // It keeps draining day after day and the last dust leaves whole.
+    for _ in 0..30 {
+        bank_at_rate(&mut firms[0], 0.0);
+        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    }
+    assert!(firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).is_none(), "dust should leave whole");
+    near(total_coin_slice(&pops, &firms), total_before);
+    assert!(firms[0].bank().unwrap().total_pending_withdrawals() < 1e-6);
+}
+
+#[test]
+fn withdrawal_hysteresis_keeps_depositors_in_the_buffer_band() {
+    let factuals = base_factuals();
+    let market = base_market();
+    // Neutral pop minimum is 0.00025. It leaves only below 0.75 of that (0.0001875).
+    assert!(BANK_WITHDRAW_HYSTERESIS_MULT < 1.0);
+    let mut pops = vec![pop_with_coin(1, 100.0, 10.0)];
+    let mut firms = vec![bank_firm(10, 500.0)];
+    firms[0].bank_mut().unwrap().deposits.insert(Actor::Pop(1), 50.0);
+    // Inside the band (0.00020 < min but above 0.75 * min): no withdrawal, and no new deposit either.
+    bank_at_rate(&mut firms[0], 0.0002);
+    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    near(firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0), 50.0);
+    near(firms[0].bank().unwrap().stats.withdrawals_paid, 0.0);
+    near(firms[0].bank().unwrap().stats.deposits_received, 0.0);
+
+    // Below the band: a partial 20% pull.
+    bank_at_rate(&mut firms[0], 0.00015);
+    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    let left = firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
+    near(left, 50.0 * (1.0 - BANK_RATE_WITHDRAW_SHARE));
+}
+
+#[test]
+fn shortfall_withdrawals_stay_urgent_and_are_not_throttled_by_the_rate_share() {
+    let factuals = base_factuals();
+    let market = base_market();
+    // Pop is short on needs (needs 15 on hand, has 2) and the bank rate is fine:
+    // the full shortfall comes out at once.
+    let mut pops = vec![pop_with_coin(1, 2.0, 10.0)];
+    let mut firms = vec![bank_firm(10, 500.0)];
+    firms[0].bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
+    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    assert!(pops[0].holding(COIN) >= 14.9, "got {}", pops[0].holding(COIN));
 }
 
 #[test]
@@ -671,13 +717,54 @@ fn rate_triggered_withdrawal_queues_pro_rata_when_the_bank_is_short_of_cash() {
         b.deposits.insert(Actor::Pop(1), 100.0);
         b.deposit_rate = 0.0;
     }
-    // The bank only has 10 coin against a 100 claim; coin is conserved and the rest queues.
+    // 35% of 100 is requested, but the bank only has 10 coin: coin is conserved and the rest queues.
     let total_before = total_coin_slice(&pops, &firms);
     run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().unwrap();
     near(bank.total_deposits(), 90.0);
-    near(bank.total_pending_withdrawals(), 90.0);
+    near(bank.total_pending_withdrawals(), 25.0);
+}
+
+#[test]
+fn loan_rate_does_not_ratchet_on_a_lone_late_loan_but_rises_on_broad_arrears() {
+    let mut b = Bank::new();
+    b.deposits.insert(Actor::Pop(1), 100.0);
+    for i in 0..20 {
+        b.loans.push(Loan::new(Actor::Pop(10 + i), 10.0, 0.0015, 30));
+    }
+    b.loans[0].arrears = 3; // 5% of principal late
+    near(b.arrears_share(), 0.05);
+    let start = b.loan_rate;
+    for _ in 0..200 {
+        b.adjust_rates(95.0, 0.0);
+    }
+    assert!(b.loan_rate <= start + 1e-12, "lone late loan must not push the rate up: {}", b.loan_rate);
+
+    // Broad arrears (more than 10% of principal) do push it up.
+    let mut b = Bank::new();
+    b.deposits.insert(Actor::Pop(1), 100.0);
+    for i in 0..20 {
+        b.loans.push(Loan::new(Actor::Pop(10 + i), 10.0, 0.0015, 30));
+    }
+    for l in b.loans.iter_mut().take(5) {
+        l.arrears = 2;
+    }
+    let start = b.loan_rate;
+    for _ in 0..10 {
+        b.adjust_rates(95.0, 0.0);
+    }
+    assert!(b.loan_rate > start);
+
+    // Transient squeezes relax back: a high loan rate falls toward the initial rate with no pressure.
+    let mut b = Bank::new();
+    b.deposits.insert(Actor::Pop(1), 100.0);
+    b.loans.push(Loan::new(Actor::Pop(2), 120.0, 0.0015, 30));
+    b.loan_rate = 0.01;
+    for _ in 0..400 {
+        b.adjust_rates(95.0, 0.0);
+    }
+    assert!(b.loan_rate < 0.0016, "{}", b.loan_rate);
 }
 
 #[test]

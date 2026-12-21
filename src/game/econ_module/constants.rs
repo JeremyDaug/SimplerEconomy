@@ -265,6 +265,25 @@ pub const BANK_DEPOSIT_FULL_SHARE: f64 = 0.95;
 /// deposits and nudges its deposit rate back up (to the initial rate at most).
 pub const BANK_DEPOSIT_WANT_SHARE: f64 = 0.5;
 
+/// A depositor only leaves because of a low rate once the bank's deposit rate
+/// falls below this share of the depositor's minimum rate (it still refuses new
+/// deposits anywhere below the minimum itself). The gap keeps a one-step dip
+/// from sending everyone who just deposited back out.
+pub const BANK_WITHDRAW_HYSTERESIS_MULT: f64 = 0.75;
+
+/// Share of a deposit a rate-triggered withdrawal pulls per day.
+pub const BANK_RATE_WITHDRAW_SHARE: f64 = 0.20;
+
+/// Share pulled per day when the bank's deposit rate is zero.
+pub const BANK_RATE_WITHDRAW_ZERO_SHARE: f64 = 0.35;
+
+/// A rate-triggered withdrawal takes the whole balance once it is at or under
+/// this many coin.
+pub const BANK_RATE_WITHDRAW_DUST: f64 = 1.0;
+
+/// Share of loan principal in arrears above which a bank raises its loan rate.
+pub const BANK_ARREARS_RATE_SHARE: f64 = 0.10;
+
 /// Lowest daily deposit rate any actor accepts (strictly positive).
 pub const BANK_ACTOR_MIN_RATE_FLOOR: f64 = 0.0001;
 

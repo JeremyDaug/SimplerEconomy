@@ -19,7 +19,8 @@ use crate::game::trade::FOREIGN_TRADER_ID;
 use super::bank::{firm_min_deposit_rate, pop_min_deposit_rate, Bank, Loan};
 use super::constants::{
     BANK_FIRM_DEPOSIT_BUFFER_MULT, BANK_MIN_AMOUNT, BANK_POP_DEPOSIT_BUFFER_DAYS,
-    BANK_POP_WITHDRAW_DAYS, LOAN_DEFAULT_DAYS, LOAN_DEFAULT_TERM_DAYS, LOAN_FIRM_MAX_LEVERAGE,
+    BANK_POP_WITHDRAW_DAYS, BANK_RATE_WITHDRAW_DUST, BANK_RATE_WITHDRAW_SHARE,
+    BANK_RATE_WITHDRAW_ZERO_SHARE, BANK_WITHDRAW_HYSTERESIS_MULT, LOAN_DEFAULT_DAYS, LOAN_DEFAULT_TERM_DAYS, LOAN_FIRM_MAX_LEVERAGE,
     LOAN_MAX_SINGLE_SHARE, LOAN_POP_MAX_DAYS_NEEDS,
 };
 use super::EconomicModule;
@@ -122,6 +123,24 @@ fn transfer_to_bank(
         }
         _ => 0.0,
     }
+}
+
+/// Coin a depositor pulls today because the bank's `deposit_rate` is too low
+/// for it (zero when the rate is acceptable).
+///
+/// Hysteresis: an actor stops depositing below `min_rate` but only starts
+/// leaving below `min_rate * BANK_WITHDRAW_HYSTERESIS_MULT` (or at a zero
+/// rate). The pull is gradual: a share of the balance per day, a bigger share at
+/// a zero rate, and the whole balance once it is dust.
+fn rate_withdrawal(bank_rate: f64, min_rate: f64, bal: f64) -> f64 {
+    if bank_rate > 0.0 && bank_rate >= min_rate * BANK_WITHDRAW_HYSTERESIS_MULT {
+        return 0.0;
+    }
+    if bal <= BANK_RATE_WITHDRAW_DUST {
+        return bal;
+    }
+    let share = if bank_rate <= 0.0 { BANK_RATE_WITHDRAW_ZERO_SHARE } else { BANK_RATE_WITHDRAW_SHARE };
+    bal * share
 }
 
 /// One bank's slot in the day's deposit queue: its posted rate and how many
@@ -275,23 +294,18 @@ fn bank_day(
                     .iter()
                     .find(|p| p.id == pid)
                     .map(|p| {
-                        // A rate below the pop's minimum pulls the whole deposit.
-                        if bank_rate < pop_min_deposit_rate(p) {
-                            return bal;
-                        }
                         let need = p.day_savings(market) * BANK_POP_WITHDRAW_DAYS;
-                        (need - p.holding(coin)).max(0.0)
+                        let shortfall = (need - p.holding(coin)).max(0.0);
+                        shortfall.max(rate_withdrawal(bank_rate, pop_min_deposit_rate(p), bal))
                     })
                     .unwrap_or(0.0),
                 Actor::Firm(fid) if fid != bank_id => firms
                     .iter()
                     .find(|f| f.id == fid && !f.is_dead())
                     .map(|f| {
-                        if bank_rate < firm_min_deposit_rate(f) {
-                            return bal;
-                        }
                         let need = f.reserve_target + f.line_fund + f.plan.fund + f.day_cost().unwrap_or(0.0);
-                        (need - f.holding(coin)).max(0.0)
+                        let shortfall = (need - f.holding(coin)).max(0.0);
+                        shortfall.max(rate_withdrawal(bank_rate, firm_min_deposit_rate(f), bal))
                     })
                     .unwrap_or(0.0),
                 _ => 0.0,
