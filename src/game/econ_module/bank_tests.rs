@@ -13,7 +13,7 @@ use crate::game::actor::Actor;
 use crate::game::desire::Desire;
 use crate::game::econ_module::{
     firm_min_deposit_rate, pop_min_deposit_rate, run_bank_phase, Bank, EconomicModule, Loan,
-    BANK_DEFAULT_RESERVE_RATIO, BANK_MIN_DEPOSIT_RATE, BANK_RATE_WITHDRAW_SHARE,
+    BANK_DEFAULT_RESERVE_RATIO, BANK_FOUNDING_MIN_RETURN, BANK_MIN_DEPOSIT_RATE, BANK_RATE_WITHDRAW_SHARE,
     BANK_RATE_WITHDRAW_ZERO_SHARE, BANK_WITHDRAW_HYSTERESIS_MULT,
     BANK_LIQUIDITY_BUFFER, BANK_MIN_SPREAD, BANK_RESERVE_BUFFER, LOAN_DEFAULT_DAYS,
 };
@@ -821,34 +821,78 @@ fn non_finite_rates_reset_instead_of_poisoning_the_books() {
     assert!(b.bond_rate().is_finite());
 }
 
-#[test]
-fn bank_founding_has_no_count_cap_only_viability_gates() {
-    use std::collections::HashMap;
+fn founding_world(
+    rich: usize,
+    poor: usize,
+    banks: usize,
+    bank_ema: f64,
+) -> (Market, HashMap<usize, Pop>, HashMap<usize, Firm>) {
     let mut market = base_market();
     market.goods.entry(BREAD).or_default().volume = 10.0;
     let mut pops: HashMap<usize, Pop> = HashMap::new();
     let mut firms: HashMap<usize, Firm> = HashMap::new();
-    // Plenty of spare coin and credit demand: wealthy pops with big spare cash and poor pops that need to borrow.
-    for id in 1..=60usize {
-        let rich = id <= 30;
-        let mut p = pop_with_coin(id, if rich { 500.0 } else { 1.0 }, 10.0);
+    // Rich pops have spare coin to deposit. Poor pops are short of a day of needs (10) and want credit.
+    for id in 1..=(rich + poor) {
+        let is_rich = id <= rich;
+        let mut p = pop_with_coin(id, if is_rich { 500.0 } else { 1.0 }, 10.0);
         p.demographics.household.count = 1.0;
         pops.insert(id, p);
         market.pops.insert(id);
     }
-    // Even with many live banks already (more than the old cap of 3), another is still scored.
-    for bid in 100..110usize {
-        firms.insert(bid, bank_firm(bid, 50.0));
+    for k in 0..banks {
+        let bid = 1000 + k;
+        let mut f = bank_firm(bid, 50.0);
+        f.bank_mut().unwrap().ema_profit = bank_ema;
+        firms.insert(bid, f);
         market.firms.insert(bid);
     }
+    (market, pops, firms)
+}
+
+#[test]
+fn founding_is_allowed_with_no_banks_when_there_is_spare_coin_and_credit_demand() {
+    let (market, pops, firms) = founding_world(30, 30, 0, 0.0);
+    let terms = Bank::founding_terms(&market, &pops, &firms).expect("first bank should be viable");
+    assert!(terms.profit > terms.batch * BANK_FOUNDING_MIN_RETURN);
+    assert!(terms.batch >= 20.0 && terms.batch <= 200.0);
+    // No spare coin: nothing to deposit, no bank.
+    let (market, pops, firms) = founding_world(0, 30, 0, 0.0);
+    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    // No credit demand: nobody to lend to, no bank.
+    let (market, pops, firms) = founding_world(30, 0, 0, 0.0);
+    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+}
+
+#[test]
+fn founding_is_blocked_when_existing_banks_have_idle_lendable_cash_covering_demand() {
+    // Demand is 30 poor pops x 9 = 270. Ten banks hold 50 idle lendable coin each (500), covering it.
+    let (market, pops, firms) = founding_world(30, 30, 10, 5.0);
+    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    // Six banks hold 300 idle lendable coin, still more than the 270 demanded.
+    let (market, pops, firms) = founding_world(30, 30, 6, 5.0);
+    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+}
+
+#[test]
+fn founding_reopens_when_demand_outstrips_existing_lendable_capacity_with_no_count_cap() {
+    // Demand is 200 poor pops x 9 = 1,800 against 10 banks x 50 = 500 lendable: 1,300 unmet.
+    // Ten live banks (above the old cap of 3) do not stop a new one.
+    let (market, pops, firms) = founding_world(30, 200, 10, 5.0);
     let terms = Bank::founding_terms(&market, &pops, &firms);
-    assert!(terms.is_some(), "no fixed count cap: viability alone gates founding");
-    let with_ten = terms.unwrap();
-    // But each extra live bank dilutes the expected profit.
-    firms.remove(&109);
-    let with_nine = Bank::founding_terms(&market, &pops, &firms).unwrap();
-    assert!(with_nine.profit > with_ten.profit);
-    // No spare coin or no credit demand: not viable.
-    let poor: HashMap<usize, Pop> = pops.iter().map(|(id, _)| (*id, pop_with_coin(*id, 1.0, 10.0))).collect();
-    assert!(Bank::founding_terms(&market, &poor, &firms).is_none());
+    assert!(terms.is_some(), "unmet demand reopens founding without a count cap");
+    let t = terms.unwrap();
+    assert!(t.profit > t.batch * BANK_FOUNDING_MIN_RETURN);
+}
+
+#[test]
+fn founding_is_blocked_when_existing_banks_are_losing_money_or_barely_breaking_even() {
+    // Plenty of unmet demand, but the sector is losing money.
+    let (market, pops, firms) = founding_world(30, 200, 10, -1.0);
+    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    // Or earning less than the return hurdle on viable capital (0.001 x 20 = 0.02 a day each).
+    let (market, pops, firms) = founding_world(30, 200, 10, 0.01);
+    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    // Earning a real return: allowed.
+    let (market, pops, firms) = founding_world(30, 200, 10, 0.05);
+    assert!(Bank::founding_terms(&market, &pops, &firms).is_some());
 }

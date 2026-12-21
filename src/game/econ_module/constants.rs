@@ -331,3 +331,9 @@ pub const BANK_VIABLE_CAPITAL: f64 = 20.0;
 
 /// Days of seed capital used when scoring a bank founding candidate.
 pub const BANK_FOUNDING_CAPITAL_DAYS: f64 = 15.0;
+
+/// Daily return an entrant bank must expect on its startup batch (twice the
+/// initial deposit rate, so capital does better in a bank than in a deposit).
+/// Existing banks must also average this return per [`BANK_VIABLE_CAPITAL`] of
+/// equity before another is founded.
+pub const BANK_FOUNDING_MIN_RETURN: f64 = 0.001;

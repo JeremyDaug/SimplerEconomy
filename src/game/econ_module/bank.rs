@@ -71,7 +71,10 @@
 //!
 //! **Founding and closing.** [`Bank::founding_terms`] scores a bank as a
 //! candidate beside processes and merchants in `found_once`. There is no cap on
-//! the number of banks, see that function for the gates. A bank closes after
+//! the number of banks. A new one needs spare coin, credit demand that existing
+//! banks' idle lendable cash does not already cover, existing banks averaging
+//! a positive return, and an expected profit above a return hurdle on its
+//! startup batch (see that function for the exact rule). A bank closes after
 //! 40 idle days with no obligations, 30 consecutive loss days, or 30 days below
 //! viable equity (20 coin). On closure depositors are paid pro rata out of
 //! cash, remaining loans are cleared, and its bonds are dropped before shares
@@ -93,7 +96,7 @@ use super::constants::{
     BANK_FIRM_PASSIVE_MIN_RATE, BANK_INTEREST_COVER, BANK_POP_MAX_MIN_RATE,
     BANK_POP_NEUTRAL_MIN_RATE, BANK_SEED_DEPOSIT_MIN, BANK_SEED_DEPOSIT_MULT,
     BANK_TARGET_UTILIZATION, BANK_IDLE_CLOSE_DAYS,
-    BANK_INITIAL_DEPOSIT_RATE, BANK_INITIAL_LOAN_RATE, BANK_LIQUIDITY_BUFFER,
+    BANK_FOUNDING_MIN_RETURN, BANK_INITIAL_DEPOSIT_RATE, BANK_INITIAL_LOAN_RATE, BANK_LIQUIDITY_BUFFER,
     BANK_LOSS_CLOSE_DAYS, BANK_MIN_AMOUNT,
     BANK_MIN_CAPITAL_DAYS, BANK_MIN_DEPOSIT_RATE, BANK_MIN_LOAN_RATE, BANK_MIN_SPREAD,
     BANK_POP_DEPOSIT_BUFFER_DAYS, BANK_RATE_STEP, BANK_RESERVE_BUFFER, BANK_VIABLE_CAPITAL,
@@ -493,18 +496,27 @@ impl Bank {
     ///
     /// 1. some good has traded (an active market);
     /// 2. spare coin (pops above 3 days of needs, firms above their keep) is at
-    ///    least twice [`BANK_VIABLE_CAPITAL`], and real credit demand (shortfalls
-    ///    against pop needs and firm targets) is at least `BANK_VIABLE_CAPITAL`;
-    /// 3. expected profit is positive: this bank would win `1 / (live banks +
-    ///    1)` of half the spare coin as deposits, lend out all but the reserve
-    ///    ratio of it up to its share of credit demand, at the initial spread.
-    ///    Each extra live bank shrinks the share, so profit per coin of capital
-    ///    falls as banks multiply.
+    ///    least twice [`BANK_VIABLE_CAPITAL`];
+    /// 3. there is unmet credit demand: shortfalls against pop needs and firm
+    ///    targets, less the `lendable_cash` existing banks already hold idle, is
+    ///    at least `BANK_VIABLE_CAPITAL`. Banks with idle lendable cash cover
+    ///    the demand, so no new bank is needed;
+    /// 4. the existing banks are earning their keep: with live banks, their
+    ///    average `ema_profit` must reach [`BANK_FOUNDING_MIN_RETURN`] a day on
+    ///    [`BANK_VIABLE_CAPITAL`], so nobody piles into a sector that is losing
+    ///    money or barely breaking even;
+    /// 5. the entrant clears a return hurdle. Deposits it could win are half
+    ///    the spare coin less the deposit room existing banks still have. It
+    ///    lends `min(unmet demand, deposits x (1 - reserve ratio))`, funded by
+    ///    deposits of `loans / (1 - reserve ratio)`, at the prevailing average
+    ///    loan and deposit rates (the initial rates with no banks). Expected
+    ///    daily profit is `loans x loan_rate - deposits x deposit_rate` and must
+    ///    exceed `batch x BANK_FOUNDING_MIN_RETURN`.
     ///
-    /// The terms (profit over a batch of `max(20, 10% of expected deposits)`,
-    /// at most 200) then compete with every other founding candidate in
-    /// `found_once` through the usual selection scores, and a founder must be
-    /// able to pay the batch.
+    /// The terms (that profit over a batch of `max(20, 10% of expected
+    /// deposits)`, at most 200) then compete with every other founding
+    /// candidate in `found_once` through the usual selection scores, and a
+    /// founder must be able to pay the batch.
     pub fn founding_terms(
         market: &Market,
         pops: &HashMap<usize, Pop>,
@@ -515,10 +527,28 @@ impl Bank {
         if !market.goods.values().any(|g| g.volume > 0.0) {
             return None;
         }
-        let live_banks = firms
-            .values()
-            .filter(|f| !f.is_dead() && f.is_bank())
-            .count();
+        // What the existing banks already offer: idle lendable cash, deposit
+        // room, average earnings and prevailing rates.
+        let mut bank_ids: Vec<usize> = firms
+            .iter()
+            .filter(|(_, f)| !f.is_dead() && f.is_bank())
+            .map(|(id, _)| *id)
+            .collect();
+        bank_ids.sort_unstable();
+        let live_banks = bank_ids.len();
+        let (mut existing_lendable, mut existing_room, mut ema_sum) = (0.0, 0.0, 0.0);
+        let (mut loan_rate_sum, mut deposit_rate_sum) = (0.0, 0.0);
+        for id in &bank_ids {
+            let firm = &firms[id];
+            if let Some(bank) = firm.bank() {
+                let cash = firm.holding(coin);
+                existing_lendable += bank.lendable_cash(cash);
+                existing_room += bank.deposit_room(cash, 0.0);
+                ema_sum += bank.ema_profit;
+                loan_rate_sum += bank.loan_rate;
+                deposit_rate_sum += bank.deposit_rate;
+            }
+        }
 
         // Sort IDs for bit-for-bit deterministic float summation.
         let mut pop_ids: Vec<usize> = market.pops.iter().copied().collect();
@@ -555,22 +585,33 @@ impl Bank {
             }
         }
 
-        // A bank is only viable when there is both spare coin to deposit and
-        // real credit demand to lend into.
-        if spare_coin < BANK_VIABLE_CAPITAL * 2.0 || borrow_demand < BANK_VIABLE_CAPITAL {
+        // A bank is only viable when there is spare coin to deposit and credit
+        // demand the existing banks' idle lendable cash does not already cover.
+        let unmet_demand = (borrow_demand - existing_lendable).max(0.0);
+        if spare_coin < BANK_VIABLE_CAPITAL * 2.0 || unmet_demand < BANK_VIABLE_CAPITAL {
+            return None;
+        }
+        // Do not pile into a sector that is losing money or barely breaking even.
+        if live_banks > 0
+            && ema_sum / (live_banks as f64) < BANK_VIABLE_CAPITAL * BANK_FOUNDING_MIN_RETURN
+        {
             return None;
         }
 
-        let share = 1.0 / (live_banks as f64 + 1.0);
-        let expected_deposits = spare_coin * 0.5 * share;
-        let lendable = expected_deposits * (1.0 - BANK_DEFAULT_RESERVE_RATIO);
-        let expected_loans = lendable.min(borrow_demand * share);
-        let spread = BANK_INITIAL_LOAN_RATE - BANK_INITIAL_DEPOSIT_RATE;
-        let profit = expected_loans * spread;
-        if profit <= 1e-4 {
+        let (loan_rate, deposit_rate) = if live_banks > 0 {
+            (loan_rate_sum / live_banks as f64, deposit_rate_sum / live_banks as f64)
+        } else {
+            (BANK_INITIAL_LOAN_RATE, BANK_INITIAL_DEPOSIT_RATE)
+        };
+        let reserve_free = 1.0 - BANK_DEFAULT_RESERVE_RATIO;
+        let winnable_deposits = (spare_coin * 0.5 - existing_room).max(0.0);
+        let expected_loans = unmet_demand.min(winnable_deposits * reserve_free);
+        let expected_deposits = expected_loans / reserve_free;
+        let profit = expected_loans * loan_rate - expected_deposits * deposit_rate;
+        let batch = (BANK_VIABLE_CAPITAL.max(expected_deposits * 0.1)).min(200.0);
+        if profit <= batch * BANK_FOUNDING_MIN_RETURN {
             return None;
         }
-        let batch = (BANK_VIABLE_CAPITAL.max(expected_deposits * 0.1)).min(200.0);
         Some(FoundingTerms {
             opportunities: 1,
             batch,
