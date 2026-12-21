@@ -3,6 +3,15 @@
 use std::collections::HashMap;
 
 use super::{LawAction, LawChange, Nation};
+use super::constants::{
+    BASE_INTEREST_RATE, BUDGETARY_AUTHORITY_HIT, BUDGETARY_LEGITIMACY_HIT,
+    BUDGETARY_RATE_CAP_MULT, CRISIS_RATE_RELAX, CRISIS_RATE_STEP_UP, DEBT_BRAKE_FREE_RATIO,
+    DEBT_BRAKE_SLOPE, EPS_LOOSE, EXCESS_BUFFER_SPEND_SHARE, FULL_DEFAULT_AUTHORITY_HIT,
+    FULL_DEFAULT_LEGITIMACY_HIT, FULL_DEFAULT_RATE_CAP_MULT, GRACE_MULT_BASE, MIN_CASH_BUFFER,
+    POST_COLLAPSE_AUTHORITY, POST_COLLAPSE_LEGITIMACY, REGIME_FLIP_DEADZONE,
+    REGIME_FLIP_FALLBACK, REVENUE_EMA_DAYS, REVENUE_EMA_IDLE_DECAY,
+    RULER_DIVIDEND_DECENTRALIZED_BONUS, RULER_DIVIDEND_MAX_SHARE, RULER_DIVIDEND_MIN_SHARE,
+};
 
 impl Nation {
     /// # Print Debt
@@ -27,10 +36,10 @@ impl Nation {
             if self.revenue_ema <= 0.0 {
                 self.revenue_ema = c;
             } else {
-                self.revenue_ema += (c - self.revenue_ema) / 20.0;
+                self.revenue_ema += (c - self.revenue_ema) / REVENUE_EMA_DAYS;
             }
         } else if self.revenue_ema > 0.0 {
-            self.revenue_ema *= 0.95;
+            self.revenue_ema *= REVENUE_EMA_IDLE_DECAY;
         }
     }
 
@@ -44,10 +53,10 @@ impl Nation {
     pub fn update_debt_brake(&mut self) {
         let cap = self.debt_cap();
         let ratio = if cap > 0.0 { (self.debt / cap).max(0.0) } else { 0.0 };
-        self.debt_brake = if ratio <= 0.5 {
+        self.debt_brake = if ratio <= DEBT_BRAKE_FREE_RATIO {
             1.0
         } else {
-            (1.0 - (ratio - 0.5) * 2.0).clamp(0.0, 1.0)
+            (1.0 - (ratio - DEBT_BRAKE_FREE_RATIO) * DEBT_BRAKE_SLOPE).clamp(0.0, 1.0)
         };
     }
 
@@ -103,7 +112,7 @@ impl Nation {
         }
         let buffer_target = self.revenue_ema * self.personality.gov_buffer_days();
         let excess = (self.holding(coin) - buffer_target).max(0.0);
-        let base = self.revenue_ema + excess * 0.25;
+        let base = self.revenue_ema + excess * EXCESS_BUFFER_SPEND_SHARE;
         let total = (base * self.debt_brake).max(0.0);
         let military = total * self.personality.gov_military_share();
         let subsidy = total * self.personality.gov_subsidy_share();
@@ -123,7 +132,7 @@ impl Nation {
         coin: usize,
         pops: &mut HashMap<usize, crate::game::pop::Pop>,
     ) -> f64 {
-        if self.debt > 1e-6 || self.in_full_default() {
+        if self.debt > EPS_LOOSE || self.in_full_default() {
             return 0.0;
         }
         let Some(ruler_id) = self.ruler else { return 0.0; };
@@ -131,13 +140,13 @@ impl Nation {
         // Reserve the disbursement headroom: only skim surplus above
         // RULER_DIVIDEND_RESERVE_MULT * buffer_target, so the treasury can
         // stay above the GoodwillDisbursement threshold between law reviews.
-        let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(10.0);
+        let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(MIN_CASH_BUFFER);
         let surplus = (self.holding(coin) - buffer_target * Self::RULER_DIVIDEND_RESERVE_MULT).max(0.0);
-        if surplus <= 1e-6 {
+        if surplus <= EPS_LOOSE {
             return 0.0;
         }
         let decen = (1.0 - self.personality.centralization.clamp(-1.0, 1.0)) * 0.5;
-        let share = (self.ruler_share.clamp(0.0, 1.0) + 0.5 * decen).clamp(0.1, 0.75);
+        let share = (self.ruler_share.clamp(0.0, 1.0) + RULER_DIVIDEND_DECENTRALIZED_BONUS * decen).clamp(RULER_DIVIDEND_MIN_SHARE, RULER_DIVIDEND_MAX_SHARE);
         let paid = self.pay_out(coin, surplus * share);
         if paid > 0.0 {
             pop.receive_payment(coin, paid);
@@ -195,21 +204,21 @@ impl Nation {
     ///   debt cancellation and regime collapse happen in [`Self::complete_default`]
     ///   if the nation fails to exit Full Default within [`Self::default_grace_days`].
     pub fn apply_crises(&mut self) {
-        let base = 0.05 / 50.0;
+        let base = BASE_INTEREST_RATE;
         if self.in_full_default() {
             // Full Default salvage window: severe daily political & credit pressure.
-            self.interest_rate = (self.interest_rate * 1.1).min(base * 4.0);
-            self.legitimacy_push -= 0.15;
-            self.authority_push -= 0.10;
+            self.interest_rate = (self.interest_rate * CRISIS_RATE_STEP_UP).min(base * FULL_DEFAULT_RATE_CAP_MULT);
+            self.legitimacy_push -= FULL_DEFAULT_LEGITIMACY_HIT;
+            self.authority_push -= FULL_DEFAULT_AUTHORITY_HIT;
         } else if self.in_budgetary_crisis() {
             // Budgetary crisis (single flag). Rate steps up to at most 2x base,
             // small mood hit. Only Full Default reaches 4x base.
-            self.interest_rate = (self.interest_rate * 1.1).min(base * 2.0);
-            self.legitimacy_push -= 0.05;
-            self.authority_push -= 0.03;
+            self.interest_rate = (self.interest_rate * CRISIS_RATE_STEP_UP).min(base * BUDGETARY_RATE_CAP_MULT);
+            self.legitimacy_push -= BUDGETARY_LEGITIMACY_HIT;
+            self.authority_push -= BUDGETARY_AUTHORITY_HIT;
         } else {
             // Outside crisis, borrowing cost relaxes back toward the base rate.
-            self.interest_rate = (self.interest_rate * 0.95).max(base);
+            self.interest_rate = (self.interest_rate * CRISIS_RATE_RELAX).max(base);
         }
     }
 
@@ -230,7 +239,7 @@ impl Nation {
         let auth = self.authority.clamp(0.0, 1.0);
         let mood = avg_mood.clamp(0.0, 1.0);
         let composite = (leg + auth + mood) / 3.0;
-        let mult = 0.5 + composite; // 0.5..=1.5
+        let mult = GRACE_MULT_BASE + composite; // GRACE_MULT_BASE..=1.5
         (Self::DEFAULT_GRACE_BASE_DAYS * mult).round().max(1.0) as u64
     }
 
@@ -275,7 +284,7 @@ impl Nation {
 
         let cancelled_debt = self.debt;
         self.debt = 0.0;
-        self.interest_rate = 0.05 / 50.0;
+        self.interest_rate = BASE_INTEREST_RATE;
         self.debt_crisis = false;
         self.interest_crisis = false;
         self.debt_brake = 1.0;
@@ -310,8 +319,8 @@ impl Nation {
     /// - TODO(future): Split or detach joined `self.institutions` and revoke charters.
     fn on_regime_collapse(&mut self, _day: u64) {
         let flip = |v: f64| -> f64 {
-            if v.abs() < 0.15 {
-                if v >= 0.0 { -0.50 } else { 0.50 }
+            if v.abs() < REGIME_FLIP_DEADZONE {
+                if v >= 0.0 { -REGIME_FLIP_FALLBACK } else { REGIME_FLIP_FALLBACK }
             } else {
                 (-v).clamp(-1.0, 1.0)
             }
@@ -321,8 +330,8 @@ impl Nation {
         self.personality.centralization = flip(self.personality.centralization);
         self.personality.intervention = flip(self.personality.intervention);
 
-        self.legitimacy = 0.25;
-        self.authority = 0.25;
+        self.legitimacy = POST_COLLAPSE_LEGITIMACY;
+        self.authority = POST_COLLAPSE_AUTHORITY;
         self.legitimacy_push = 0.0;
         self.authority_push = 0.0;
     }

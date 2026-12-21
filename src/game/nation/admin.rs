@@ -5,6 +5,17 @@ use crate::game::market::Market;
 use crate::game::module::Module;
 
 use super::{Military, Nation};
+use super::constants::{
+    ADMIN_WEIGHT_BABY_TAX, ADMIN_WEIGHT_BAN, ADMIN_WEIGHT_BORDER, ADMIN_WEIGHT_CHARTER,
+    ADMIN_WEIGHT_INCOME_TAX, ADMIN_WEIGHT_POLL_TAX, ADMIN_WEIGHT_PUBLIC_PROVISION,
+    ADMIN_WEIGHT_SALES_TAX, ADMIN_WEIGHT_VAT, ADMIN_WEIGHT_WEALTH_TAX, AUTHORITY_COMFORT,
+    BUREAUCRACY_GOOD, BUREAUCRACY_REFORM_BONUS, BUREAUCRACY_REFORM_NEED_FACTOR,
+    COURT_BASELINE_SHARE, ENFORCEMENT_FLOOR_AGG, ENFORCEMENT_FLOOR_BASE, ENFORCEMENT_FLOOR_CEN,
+    ENFORCEMENT_FLOOR_MAX, ENFORCEMENT_FLOOR_MIN, ENFORCEMENT_GOOD, ENFORCEMENT_WEIGHT_BORDER,
+    EPS, EPS_TIGHT, ESTABLISHED_LAW_DAYS, HOUSEHOLDS_PER_ADMIN_UNIT,
+    LOW_LEGITIMACY_ENFORCEMENT_EXTRA, MILITARY_REFORM_NEED_FACTOR, STARVED_EFFECTIVENESS,
+    UNTESTED_TAX_SCORE,
+};
 
 impl Nation {
     /// # Bureaucracy And Enforcement
@@ -20,16 +31,16 @@ impl Nation {
     /// [`Self::allocate_admin_capacity`].
     pub fn module_admin_weight(module: &Module) -> f64 {
         match module {
-            Module::SalesTax { .. } => 1.0,
-            Module::PollTax { .. } => 0.5,
-            Module::BabyTax { .. } => 0.5,
-            Module::WealthTax { .. } => 1.5,
-            Module::IncomeTax { .. } => 1.2,
-            Module::Vat { .. } => 2.0,
-            Module::Ban { .. } => 0.6,
-            Module::Charter { .. } | Module::MonopolyCharter { .. } => 0.4,
-            Module::PublicProvision { .. } => 0.5,
-            Module::Tariff { .. } | Module::Subvention { .. } => 0.8,
+            Module::SalesTax { .. } => ADMIN_WEIGHT_SALES_TAX,
+            Module::PollTax { .. } => ADMIN_WEIGHT_POLL_TAX,
+            Module::BabyTax { .. } => ADMIN_WEIGHT_BABY_TAX,
+            Module::WealthTax { .. } => ADMIN_WEIGHT_WEALTH_TAX,
+            Module::IncomeTax { .. } => ADMIN_WEIGHT_INCOME_TAX,
+            Module::Vat { .. } => ADMIN_WEIGHT_VAT,
+            Module::Ban { .. } => ADMIN_WEIGHT_BAN,
+            Module::Charter { .. } | Module::MonopolyCharter { .. } => ADMIN_WEIGHT_CHARTER,
+            Module::PublicProvision { .. } => ADMIN_WEIGHT_PUBLIC_PROVISION,
+            Module::Tariff { .. } | Module::Subvention { .. } => ADMIN_WEIGHT_BORDER,
             _ => 0.0,
         }
     }
@@ -39,7 +50,7 @@ impl Nation {
     /// well as bureaucracy; no other module adds any.
     pub fn module_enforcement_weight(module: &Module) -> f64 {
         match module {
-            Module::Tariff { .. } | Module::Subvention { .. } => 0.5,
+            Module::Tariff { .. } | Module::Subvention { .. } => ENFORCEMENT_WEIGHT_BORDER,
             _ => 0.0,
         }
     }
@@ -150,19 +161,19 @@ impl Nation {
     }
 
     pub fn bureaucracy_needs(&self, households: f64) -> (f64, f64) {
-        let base = (households / 100.0).max(0.0);
+        let base = (households / HOUSEHOLDS_PER_ADMIN_UNIT).max(0.0);
         let complexity: f64 = self.modules.iter().map(Self::module_admin_weight).sum();
         let mut bureaucracy = base * (1.0 + complexity);
         if self.has_bureaucracy_reform() {
-            bureaucracy *= 0.80;
+            bureaucracy *= BUREAUCRACY_REFORM_NEED_FACTOR;
         }
         // Enforcement rises as legitimacy falls. At 1.0 legitimacy it's
         // just the base; at 0.0 it's 3× base.
-        let enforce_scale = 1.0 + 2.0 * (1.0 - self.legitimacy.clamp(0.0, 1.0));
+        let enforce_scale = 1.0 + LOW_LEGITIMACY_ENFORCEMENT_EXTRA * (1.0 - self.legitimacy.clamp(0.0, 1.0));
         let enforcement_complexity: f64 = self.modules.iter().map(Self::module_enforcement_weight).sum();
         let mut enforcement = base * (enforce_scale + enforcement_complexity);
         if self.has_military_reform() {
-            enforcement *= 0.85;
+            enforcement *= MILITARY_REFORM_NEED_FACTOR;
         }
         (bureaucracy, enforcement)
     }
@@ -179,7 +190,7 @@ impl Nation {
         if len == 0 {
             return;
         }
-        let base = (households / 100.0).max(0.0);
+        let base = (households / HOUSEHOLDS_PER_ADMIN_UNIT).max(0.0);
         let (_, total_enf_need) = self.bureaucracy_needs(households);
         let weights: Vec<f64> = self.modules.iter().map(Self::module_admin_weight).collect();
         let total_weight: f64 = weights.iter().copied().sum();
@@ -205,18 +216,18 @@ impl Nation {
                 if Self::is_revenue_tax(m) {
                     if revenue_tax_count == 1 {
                         (4u8, st.efficiency(w), idx)
-                    } else if st.days_active >= 10 {
+                    } else if st.days_active >= ESTABLISHED_LAW_DAYS {
                         if st.net_ema() >= 0.0 {
                             (4u8, st.efficiency(w), idx)
-                        } else if st.effectiveness <= 0.10 {
+                        } else if st.effectiveness <= STARVED_EFFECTIVENESS {
                             // Previously starved tax: keep above non-revenue modules so it can recover.
-                            (3u8, 0.5, idx)
+                            (3u8, UNTESTED_TAX_SCORE, idx)
                         } else {
                             // Actually ran (>10% effective) and still lost money: demote below non-revenue.
                             (1u8, st.efficiency(w), idx)
                         }
                     } else {
-                        (3u8, 0.5, idx)
+                        (3u8, UNTESTED_TAX_SCORE, idx)
                     }
                 } else if revenue_tax_count == 1 || in_crisis {
                     (1u8, intv01, idx)
@@ -234,12 +245,12 @@ impl Nation {
         // The ruler's informal court supplies a minimal baseline (0.25 * base)
         // when no formal bureaucracy/enforcement is held yet, preventing Day-1
         // bootstrap deadlock while never double-counting held admin goods.
-        let mut held_b = self.holding(111).max(0.0);
-        let mut held_e = self.holding(112).max(0.0);
-        let mut rem_b = held_b.max(base * 0.25);
-        let mut rem_e = held_e.max(base * 0.25);
-        let b_price = market.price(111).max(0.0);
-        let e_price = market.price(112).max(0.0);
+        let mut held_b = self.holding(BUREAUCRACY_GOOD).max(0.0);
+        let mut held_e = self.holding(ENFORCEMENT_GOOD).max(0.0);
+        let mut rem_b = held_b.max(base * COURT_BASELINE_SHARE);
+        let mut rem_e = held_e.max(base * COURT_BASELINE_SHARE);
+        let b_price = market.price(BUREAUCRACY_GOOD).max(0.0);
+        let e_price = market.price(ENFORCEMENT_GOOD).max(0.0);
 
         for (rank, &(_, _, idx)) in order.iter().enumerate() {
             let w = weights[idx];
@@ -259,9 +270,9 @@ impl Nation {
             held_b = (held_b - paid_b).max(0.0);
             held_e = (held_e - paid_e).max(0.0);
 
-            let b_ratio = if need_b > 1e-12 { (b_alloc / need_b).clamp(0.0, 1.0) } else { 1.0 };
-            let e_ratio = if need_e > 1e-12 { (e_alloc / need_e).clamp(0.0, 1.0) } else { 1.0 };
-            let reform_bonus = if w > 0.0 && self.has_bureaucracy_reform() { 0.10 } else { 0.0 };
+            let b_ratio = if need_b > EPS_TIGHT { (b_alloc / need_b).clamp(0.0, 1.0) } else { 1.0 };
+            let e_ratio = if need_e > EPS_TIGHT { (e_alloc / need_e).clamp(0.0, 1.0) } else { 1.0 };
+            let reform_bonus = if w > 0.0 && self.has_bureaucracy_reform() { BUREAUCRACY_REFORM_BONUS } else { 0.0 };
             let stats = &mut self.module_stats[idx];
             stats.priority_rank = rank;
             stats.effectiveness = (b_ratio.min(e_ratio) + reform_bonus).clamp(0.0, 1.0);
@@ -272,20 +283,20 @@ impl Nation {
     /// Smoothly dials [`Military::enforcement_share`] toward the nation's
     /// policing need by at most `±Military::MAX_ENFORCEMENT_STEP` (2%) per day.
     pub fn adjust_enforcement_share(&mut self, households: f64) {
-        let held = self.holding(112).max(0.0);
+        let held = self.holding(ENFORCEMENT_GOOD).max(0.0);
         let (_, enforcement_need) = self.bureaucracy_needs(households);
         let total_need = (enforcement_need + self.enforcement_pressure).max(0.0);
 
         let agg01 = (self.personality.aggression.clamp(-1.0, 1.0) + 1.0) * 0.5;
         let cen01 = (self.personality.centralization.clamp(-1.0, 1.0) + 1.0) * 0.5;
-        let floor = (0.30 - 0.15 * agg01 + 0.15 * cen01).clamp(0.15, 0.45);
+        let floor = (ENFORCEMENT_FLOOR_BASE - ENFORCEMENT_FLOOR_AGG * agg01 + ENFORCEMENT_FLOOR_CEN * cen01).clamp(ENFORCEMENT_FLOOR_MIN, ENFORCEMENT_FLOOR_MAX);
 
-        let enf_shortfall = if total_need > 1e-9 {
+        let enf_shortfall = if total_need > EPS {
             ((total_need - held) / total_need).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let auth_shortfall = ((0.70 - self.authority.clamp(0.0, 1.0)) / 0.70).clamp(0.0, 1.0);
+        let auth_shortfall = ((AUTHORITY_COMFORT - self.authority.clamp(0.0, 1.0)) / AUTHORITY_COMFORT).clamp(0.0, 1.0);
         let pressure = enf_shortfall.max(auth_shortfall);
         let target = if pressure > 0.0 {
             (floor + (1.0 - floor) * pressure).clamp(floor, 1.0)

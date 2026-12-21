@@ -15,6 +15,12 @@ use crate::game::module::{AppliesTo, GoodTarget, Module, Price, TaxKind};
 
 use super::Nation;
 use super::helpers::*;
+use super::constants::{
+    FISCAL_STRESS_CAPACITY_MULT, GOOD_SPECIFIC_TARIFF_SCOPE, MIN_COMPLIANCE, PER_HEAD_TAX_LOAD,
+    TARIFF_LOAD_SHARE, TAX_CAPACITY_AGG, TAX_CAPACITY_BASE, TAX_CAPACITY_CEN, TAX_CAPACITY_INTV,
+    TAX_CAPACITY_LEGITIMACY_FLOOR, TAX_CAPACITY_LEGITIMACY_WEIGHT, TAX_CAPACITY_MAX,
+    TAX_CAPACITY_MIN, UNIT_RATE_LOAD_FACTOR, WEALTH_TAX_LOAD_MULT,
+};
 
 /// An active sales tax, resolved for the day: its module index, target,
 /// resolved rate, kind and scope, and the effectiveness it is scaled by.
@@ -322,7 +328,7 @@ impl Nation {
     /// Returns the total coin collected.
     pub fn collect_taxes(&mut self, coin: usize, actors: &mut crate::game::actors::Actors) -> f64 {
         self.ensure_module_stats();
-        let compliance = self.legitimacy.clamp(0.2, 1.0);
+        let compliance = self.legitimacy.clamp(MIN_COMPLIANCE, 1.0);
         let mut collected = 0.0;
         let pending_map = std::mem::take(&mut self.pending_by_module);
         // Collect from pops. Dodged and unpaid portions do not carry over.
@@ -381,17 +387,17 @@ impl Nation {
     pub fn module_tax_load(module: &Module) -> f64 {
         let rate_of = |p: &Price| match p {
             Price::Static(r) => r.max(0.0),
-            Price::Unit { amount, .. } => (amount * 0.1).max(0.0),
+            Price::Unit { amount, .. } => (amount * UNIT_RATE_LOAD_FACTOR).max(0.0),
         };
         match module {
             Module::SalesTax { rate, kind: TaxKind::Percent, .. } => rate_of(rate),
-            Module::SalesTax { .. } | Module::PollTax { .. } | Module::BabyTax { .. } => 0.03,
+            Module::SalesTax { .. } | Module::PollTax { .. } | Module::BabyTax { .. } => PER_HEAD_TAX_LOAD,
             Module::Vat { rate } | Module::IncomeTax { rate } => rate_of(rate),
-            Module::WealthTax { rate, .. } => 2.0 * rate_of(rate),
+            Module::WealthTax { rate, .. } => WEALTH_TAX_LOAD_MULT * rate_of(rate),
             Module::Tariff { good, rate, import, export } => {
                 let dirs = (*import as u8 + *export as u8).max(1) as f64;
-                let scope = if good.is_some() { 0.5 } else { 1.0 };
-                0.5 * rate.max(0.0) * dirs * scope
+                let scope = if good.is_some() { GOOD_SPECIFIC_TARIFF_SCOPE } else { 1.0 };
+                TARIFF_LOAD_SHARE * rate.max(0.0) * dirs * scope
             }
             _ => 0.0,
         }
@@ -414,9 +420,9 @@ impl Nation {
         let cen = self.personality.centralization.clamp(-1.0, 1.0);
         let intv = self.personality.intervention.clamp(-1.0, 1.0);
         let agg = self.personality.aggression.clamp(-1.0, 1.0);
-        let base = (0.20 + 0.06 * cen + 0.04 * intv + 0.03 * agg).clamp(0.10, 0.35);
-        let stress = if fiscal_stress { 1.25 } else { 1.0 };
-        base * (0.6 + 0.4 * self.legitimacy.clamp(0.0, 1.0)) * stress
+        let base = (TAX_CAPACITY_BASE + TAX_CAPACITY_CEN * cen + TAX_CAPACITY_INTV * intv + TAX_CAPACITY_AGG * agg).clamp(TAX_CAPACITY_MIN, TAX_CAPACITY_MAX);
+        let stress = if fiscal_stress { FISCAL_STRESS_CAPACITY_MULT } else { 1.0 };
+        base * (TAX_CAPACITY_LEGITIMACY_FLOOR + TAX_CAPACITY_LEGITIMACY_WEIGHT * self.legitimacy.clamp(0.0, 1.0)) * stress
     }
 
     /// Whether the state has the capacity to enact `module`.

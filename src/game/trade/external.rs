@@ -139,7 +139,7 @@ impl ExternalMarket {
             .opportunities
             .iter()
             .filter(|op| op.units >= 1.0)
-            .map(|op| op.unit_cost(self.crew_per_handling, time_price) * op.units.min(10.0))
+            .map(|op| op.unit_cost(self.crew_per_handling, time_price) * op.units.min(FIRST_BATCH_MAX_UNITS))
             .fold(f64::INFINITY, f64::min);
         if need.is_finite() { need } else { 0.0 }
     }
@@ -313,7 +313,7 @@ impl ExternalMarket {
         let abs_net = net_import.abs();
         let accel = if abs_net > cap {
             let excess = (abs_net - cap) / cap;
-            0.005 * (excess + excess * excess) * net_import.signum()
+            FLOW_ACCEL_RATE * (excess + excess * excess) * net_import.signum()
         } else {
             0.0
         };
@@ -336,7 +336,7 @@ impl ExternalMarket {
         } else {
             0.0
         };
-        let p_up = 0.5 + 0.45 * bias;
+        let p_up = MOMENTUM_BASE_UP_CHANCE + MOMENTUM_FLOOR_UP_BOOST * bias;
         let magnitude = rng.r#gen::<f64>() * range;
         if rng.r#gen::<f64>() < p_up { magnitude } else { -magnitude }
     }
@@ -351,7 +351,7 @@ impl ExternalMarket {
         self.rolling_border_out =
             (1.0 - IMBALANCE_EMA_ALPHA) * self.rolling_border_out + IMBALANCE_EMA_ALPHA * border_out.max(0.0);
         let total = self.rolling_border_in + self.rolling_border_out;
-        self.trade_imbalance = if total > 1e-9 {
+        self.trade_imbalance = if total > EPS {
             ((self.rolling_border_out - self.rolling_border_in) / total).clamp(-1.0, 1.0)
         } else {
             0.0

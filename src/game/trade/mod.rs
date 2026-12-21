@@ -35,6 +35,7 @@
 //! [`CoinFlows::border_out`]: crate::game::ledger::CoinFlows::border_out
 
 mod band;
+mod constants;
 mod data;
 mod external;
 mod merchant;
@@ -45,6 +46,17 @@ mod run;
 mod trade_should;
 
 pub use band::{ExternalGood, GoodFlow, Opportunity, PriceBand, TradeDayStats, TradeDirection};
+pub use constants::{
+    DEFAULT_CAPACITY, DEFAULT_MOMENTUM_INTERVALS, DEFAULT_MOMENTUM_RANGE, FOREIGN_TRADER_ID, LOCAL_AMV_STEP,
+    PORT_HANDLING, PRICE_FLOOR_THRESHOLD,
+};
+use constants::{
+    DEFAULT_AMV_SENSITIVITY_DIVISOR, DEFAULT_CREW_PER_HANDLING, DEFAULT_HANDLING_PER_BULK, DEFAULT_MERCHANT_CAPITAL_DAYS,
+    DEFAULT_MERCHANT_IDLE_DAYS, DEFAULT_MEAN_REVERSION, DEFAULT_MIN_BULK, DEFAULT_MIN_MARGIN, DEFAULT_TRANSPORT_RATE,
+    DEFAULT_VOLATILITY, EPS, EPS_LOOSE, EPS_TIGHT, EXPORT_SHARE, FIRST_BATCH_MAX_UNITS, FLOOR_DECAY, FLOW_ACCEL_RATE,
+    GAP_FULL, HANDLING_MARGIN_SHARE, IMBALANCE_EMA_ALPHA, MARGIN_HURDLE_SHARE, MAX_FLOW_STEP, MIN_DEAL_STEP,
+    MOMENTUM_BASE_UP_CHANCE, MOMENTUM_FLOOR_UP_BOOST, PRICE_HARD_FLOOR, PRICE_SWING,
+};
 pub use data::{ExternalGoodData, ExternalMarketData, ExternalMarketLoadError};
 pub use external::ExternalMarket;
 pub use merchant::{
@@ -53,54 +65,3 @@ pub use merchant::{
 };
 pub(crate) use run::run_trade_phase;
 
-/// Good id of the daily dock throughput service. Matches the world data.
-pub const PORT_HANDLING: usize = 120;
-
-/// Id of the transient foreign trading firm, see [`foreign_trader`].
-pub const FOREIGN_TRADER_ID: usize = usize::MAX / 2;
-
-/// The share a local price moves in a day on a full imbalance of its good.
-///
-/// The external price moves this over [`ExternalMarket::amv_sensitivity_divisor`].
-pub const LOCAL_AMV_STEP: f64 = 0.05;
-
-/// Gap over the band, as a share of the band edge, at which a trade reaches
-/// the good's whole daily depth.
-const GAP_FULL: f64 = 0.25;
-
-/// Most of a good's posted local offers an export may take in a day.
-const EXPORT_SHARE: f64 = 0.5;
-
-/// How far a held import's ask floor falls each day it sits unsold.
-const FLOOR_DECAY: f64 = 0.97;
-
-/// The external price is held within this many times its base, either way.
-const PRICE_SWING: f64 = 10.0;
-
-/// External price threshold below which random momentum rolls bias upward so
-/// the global market can never bottom out like a local market.
-pub const PRICE_FLOOR_THRESHOLD: f64 = 0.1;
-
-/// Hard positive floor for external prices when base is tiny.
-const PRICE_HARD_FLOOR: f64 = 0.01;
-
-/// Default refresh intervals (in days) for the 3 global price momentum layers.
-pub const DEFAULT_MOMENTUM_INTERVALS: [u64; 3] = [1, 10, 50];
-
-/// Default per-layer random momentum roll range (+/-2%).
-pub const DEFAULT_MOMENTUM_RANGE: f64 = 0.02;
-
-/// Default daily volume per good the global market absorbs before price
-/// movement accelerates.
-/// TODO(future): derive global market capacity and base prices from a
-/// `globe_stats` abstraction (global pops, owners, firms, production and
-/// consumption).
-pub const DEFAULT_CAPACITY: f64 = 500.0;
-
-/// Daily cap on the fractional price push from net trade flow, so extreme
-/// single-day volume can never NaN or blow up.
-const MAX_FLOW_STEP: f64 = 0.25;
-
-/// Exponential moving average weight for rolling border coin flows used in
-/// [`ExternalMarket::trade_imbalance`].
-const IMBALANCE_EMA_ALPHA: f64 = 0.10;

@@ -102,10 +102,10 @@ impl Phase<'_> {
         let mut still = want;
         let mut cash_left = cash;
         for (price, at) in order {
-            if still <= 1e-12 {
+            if still <= EPS_TIGHT {
                 break;
             }
-            if max_price.is_some_and(|max| price > max + 1e-12) {
+            if max_price.is_some_and(|max| price > max + EPS_TIGHT) {
                 break;
             }
             let mut take = still.min(offer_available(&self.offers[at], self.pops, self.firms));
@@ -115,7 +115,7 @@ impl Phase<'_> {
             if whole {
                 take = take.floor();
             }
-            if take <= 1e-12 {
+            if take <= EPS_TIGHT {
                 continue;
             }
             still -= take;
@@ -163,7 +163,7 @@ impl Phase<'_> {
             if !foreign && fill.price > 0.0 {
                 take = take.min(trader.holding(coin) / fill.price);
             }
-            if take <= 1e-12 {
+            if take <= EPS_TIGHT {
                 continue;
             }
             let paid = take * fill.price;
@@ -320,14 +320,14 @@ impl Phase<'_> {
         let cash = if foreign { f64::INFINITY } else { trader.holding(self.coin) };
         let plan_h = self.plan_buy(PORT_HANDLING, need_h, None, cash, buyer, false);
         let (got_h, cost_h) = Self::fills_total(&plan_h);
-        if got_h + 1e-9 < need_h {
+        if got_h + EPS < need_h {
             return None;
         }
         let need_c = units * self.crew_per_unit(foreign, handling);
         let plan_c = if need_c > 0.0 {
             let plan = self.plan_buy(TIME, need_c, None, f64::INFINITY, buyer, false);
             let (got_c, _) = Self::fills_total(&plan);
-            if got_c + 1e-9 < need_c {
+            if got_c + EPS < need_c {
                 return None;
             }
             plan
@@ -335,7 +335,7 @@ impl Phase<'_> {
             Vec::new()
         };
         let (_, cost_c) = Self::fills_total(&plan_c);
-        if !foreign && cost_h + cost_c > cash + 1e-9 {
+        if !foreign && cost_h + cost_c > cash + EPS {
             return None;
         }
         let (h_units, h_paid) = self.execute_fills(trader, PORT_HANDLING, &plan_h, foreign);
@@ -388,7 +388,7 @@ impl Phase<'_> {
         } else {
             (ext_unit + tariff_unit - subvention_unit).max(MIN_PRICE) + band.handling_price * h + crew_price
         };
-        if cand.op.local_price <= unit_cost * (1.0 + self.ext.min_margin * 0.5) {
+        if cand.op.local_price <= unit_cost * (1.0 + self.ext.min_margin * MARGIN_HURDLE_SHARE) {
             return 0.0;
         }
         // The treasury pays the subvention only on the units it has coin for.
@@ -509,7 +509,7 @@ impl Phase<'_> {
         // What a unit costs up front; the subvention comes only after the sale.
         let overhead = tariff_unit + band.handling_price * h + crew_price;
         let net_overhead = overhead - subvention_unit;
-        let max_price = (sell_unit - net_overhead) / (1.0 + self.ext.min_margin * 0.5);
+        let max_price = (sell_unit - net_overhead) / (1.0 + self.ext.min_margin * MARGIN_HURDLE_SHARE);
         if max_price <= MIN_PRICE {
             return 0.0;
         }
@@ -527,7 +527,7 @@ impl Phase<'_> {
             if got < units {
                 units = got;
             }
-            if !foreign && cost + overhead * units > cash + 1e-9 {
+            if !foreign && cost + overhead * units > cash + EPS {
                 units -= 1.0;
                 continue;
             }

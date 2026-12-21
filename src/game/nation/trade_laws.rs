@@ -6,6 +6,7 @@ use crate::game::module::Module;
 use super::Nation;
 #[cfg(doc)]
 use super::NationDay;
+use super::constants::{MAX_BORDER_RATE, MIN_LAW_EFFECTIVENESS};
 
 impl Nation {
     /// # Tariff Rates
@@ -31,7 +32,7 @@ impl Nation {
                 continue;
             }
             let eff = self.module_effectiveness(idx);
-            if eff < 0.25 || rate <= 0.0 {
+            if eff < MIN_LAW_EFFECTIVENESS || rate <= 0.0 {
                 continue;
             }
             if imports {
@@ -41,7 +42,7 @@ impl Nation {
                 export += rate * eff;
             }
         }
-        (import.min(0.9), export.min(0.9))
+        (import.min(MAX_BORDER_RATE), export.min(MAX_BORDER_RATE))
     }
 
     /// # Receive Tariff
@@ -104,7 +105,7 @@ impl Nation {
                 continue;
             }
             let eff = self.module_effectiveness(idx);
-            if eff < 0.25 || rate <= 0.0 {
+            if eff < MIN_LAW_EFFECTIVENESS || rate <= 0.0 {
                 continue;
             }
             if imports {
@@ -114,7 +115,7 @@ impl Nation {
                 export += rate * eff;
             }
         }
-        (import.min(0.9), export.min(0.9))
+        (import.min(MAX_BORDER_RATE), export.min(MAX_BORDER_RATE))
     }
 
     /// # Pay Subvention
@@ -168,7 +169,7 @@ impl Nation {
     /// holds the charter / is the monopoly holder. False otherwise.
     pub fn may_sell(&self, seller: crate::game::actor::Actor, good: usize, categories: &[String]) -> bool {
         for (idx, module) in self.modules.iter().enumerate() {
-            if self.module_effectiveness(idx) < 0.25 {
+            if self.module_effectiveness(idx) < MIN_LAW_EFFECTIVENESS {
                 continue;
             }
             if let Some((target, holders)) = module.charter() {
@@ -203,7 +204,7 @@ impl Nation {
     /// categories. Used to drop offers before they reach the open market.
     pub fn is_banned(&self, good: usize, categories: &[String]) -> bool {
         self.modules.iter().enumerate().any(|(idx, module)| {
-            self.module_effectiveness(idx) >= 0.25
+            self.module_effectiveness(idx) >= MIN_LAW_EFFECTIVENESS
                 && module.ban().is_some_and(|(target, _)| target.matches(good, categories))
         })
     }

@@ -8,6 +8,12 @@ use crate::game::module::Module;
 
 use super::helpers::*;
 use super::{ActiveDecree, DecreeKind, LawAction, ModuleStats, Nation};
+use super::constants::{
+    EPS, EPS_TIGHT, GOODWILL_BUDGET_SHARE, GOODWILL_DAYS, GOODWILL_LEGITIMACY_DELTA,
+    GOODWILL_LEGITIMACY_PUSH, GOODWILL_SENTIMENT_DELTA, LOCKOUT_CYCLES, MIN_CASH_BUFFER,
+    MIN_COMPLIANCE, MIN_REVIEW_RECESS_DAYS, REFORM_DAYS, REFORM_LEGITIMACY_DELTA,
+    SPECIAL_TAX_DAYS, SPECIAL_TAX_LEGITIMACY_DELTA,
+};
 
 impl Nation {
     /// Authority cost to enact a brand-new law module.
@@ -34,7 +40,7 @@ impl Nation {
     }
 
     pub(super) fn set_law_lockout(&mut self, key: String, day: u64) {
-        let span = (3.0 * self.law_review_cooldown() as f64).round() as u64;
+        let span = (LOCKOUT_CYCLES as f64 * self.law_review_cooldown() as f64).round() as u64;
         self.law_lockouts.insert(key, day.saturating_add(span));
     }
 
@@ -73,19 +79,19 @@ impl Nation {
             return false;
         }
         let duration = match kind {
-            DecreeKind::SpecialTax { .. } => 20,
-            DecreeKind::GoodwillDisbursement => 1,
-            DecreeKind::BureaucracyReform => 30,
-            DecreeKind::MilitaryReform => 30,
+            DecreeKind::SpecialTax { .. } => SPECIAL_TAX_DAYS,
+            DecreeKind::GoodwillDisbursement => GOODWILL_DAYS,
+            DecreeKind::BureaucracyReform => REFORM_DAYS,
+            DecreeKind::MilitaryReform => REFORM_DAYS,
         };
         let leg_delta = match kind {
-            DecreeKind::SpecialTax { .. } => -0.02,
-            DecreeKind::GoodwillDisbursement => 0.04,
-            DecreeKind::BureaucracyReform | DecreeKind::MilitaryReform => 0.01,
+            DecreeKind::SpecialTax { .. } => SPECIAL_TAX_LEGITIMACY_DELTA,
+            DecreeKind::GoodwillDisbursement => GOODWILL_LEGITIMACY_DELTA,
+            DecreeKind::BureaucracyReform | DecreeKind::MilitaryReform => REFORM_LEGITIMACY_DELTA,
         };
         let cooldown = self.law_review_cooldown();
-        self.next_law_review_day = day.saturating_add((cooldown / 2).max(10));
-        self.decree_lockouts.insert(key.to_string(), day.saturating_add(cooldown.saturating_mul(3)));
+        self.next_law_review_day = day.saturating_add((cooldown / 2).max(MIN_REVIEW_RECESS_DAYS));
+        self.decree_lockouts.insert(key.to_string(), day.saturating_add(cooldown.saturating_mul(LOCKOUT_CYCLES)));
         self.active_decrees.push(ActiveDecree {
             kind,
             enacted_day: day,
@@ -114,7 +120,7 @@ impl Nation {
         let mut goodwill_disbursed = 0.0;
         let mut pop_ids: Vec<usize> = pops.keys().copied().collect();
         pop_ids.sort_unstable();
-        let compliance = self.legitimacy.clamp(0.2, 1.0);
+        let compliance = self.legitimacy.clamp(MIN_COMPLIANCE, 1.0);
 
         let kinds: Vec<DecreeKind> = self
             .active_decrees
@@ -126,13 +132,13 @@ impl Nation {
         for kind in kinds {
             match kind {
                 DecreeKind::SpecialTax { rate } => {
-                    let daily_rate = (rate.max(0.0) / 20.0) * compliance;
+                    let daily_rate = (rate.max(0.0) / SPECIAL_TAX_DAYS as f64) * compliance;
                     if daily_rate > 0.0 {
                         for &pid in &pop_ids {
                             let Some(pop) = pops.get_mut(&pid) else { continue; };
                             let cash = pop.holding(coin);
                             let owed = (cash * daily_rate).max(0.0);
-                            if owed > 1e-12 {
+                            if owed > EPS_TIGHT {
                                 let paid = pop.pay_up_to(coin, owed);
                                 if paid > 0.0 {
                                     self.receive(coin, paid);
@@ -144,15 +150,15 @@ impl Nation {
                 }
                 DecreeKind::GoodwillDisbursement => {
                     let buffer_target =
-                        (self.revenue_ema * self.personality.gov_buffer_days()).max(10.0);
+                        (self.revenue_ema * self.personality.gov_buffer_days()).max(MIN_CASH_BUFFER);
                     let surplus = (self.holding(coin) - buffer_target).max(0.0);
-                    let budget = (surplus * 0.12).min(self.holding(coin));
+                    let budget = (surplus * GOODWILL_BUDGET_SHARE).min(self.holding(coin));
                     let total_hh: f64 = pop_ids
                         .iter()
                         .filter_map(|pid| pops.get(pid))
                         .map(|p| p.demographics.household.count.max(0.0))
                         .sum();
-                    if budget > 1e-9 && total_hh > 0.0 {
+                    if budget > EPS && total_hh > 0.0 {
                         for &pid in &pop_ids {
                             let Some(pop) = pops.get_mut(&pid) else { continue; };
                             let hh = pop.demographics.household.count.max(0.0);
@@ -167,20 +173,20 @@ impl Nation {
                                 pop.sentiment.apply_mods_simultaniously([
                                     crate::game::sentiment::SentimentMod::Flat {
                                         kind: crate::game::sentiment::SentimentKind::Happiness,
-                                        delta: 0.03,
+                                        delta: GOODWILL_SENTIMENT_DELTA,
                                     },
                                     crate::game::sentiment::SentimentMod::Flat {
                                         kind: crate::game::sentiment::SentimentKind::Hope,
-                                        delta: 0.03,
+                                        delta: GOODWILL_SENTIMENT_DELTA,
                                     },
                                     crate::game::sentiment::SentimentMod::Flat {
                                         kind: crate::game::sentiment::SentimentKind::Anger,
-                                        delta: -0.03,
+                                        delta: -GOODWILL_SENTIMENT_DELTA,
                                     },
                                 ]);
                             }
                         }
-                        self.legitimacy_push += 0.04;
+                        self.legitimacy_push += GOODWILL_LEGITIMACY_PUSH;
                     }
                 }
                 DecreeKind::BureaucracyReform | DecreeKind::MilitaryReform => {}

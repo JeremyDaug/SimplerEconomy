@@ -10,6 +10,11 @@ use crate::game::module::{Module, Price, PublicPricing};
 use super::Nation;
 #[cfg(doc)]
 use super::DecreeKind;
+use super::constants::{
+    ARMOR_GOOD, BLADES_GOOD, DEFAULT_ENFORCEMENT_SHARE, DEFAULT_GEAR_DECAY_RATE, EPS_TIGHT,
+    MAX_SUBSIDY_UNITS, MILITARY_GOODS, MILITARY_REFORM_READINESS, MIN_NET_COST_SHARE,
+    MIN_QUOTE_PRICE, UNPRICED_RESALE_SHARE,
+};
 
 /// # Nation
 ///
@@ -72,7 +77,7 @@ impl Default for Military {
             training: 1.0,
             morale: 1.0,
             drafting: false,
-            enforcement_share: 0.50,
+            enforcement_share: DEFAULT_ENFORCEMENT_SHARE,
         }
     }
 }
@@ -168,10 +173,10 @@ impl Military {
         let (force, armor) = self.stabilized_ratings(blades, armor);
         self.force += MILITARY_RATING_RATE * (force * scale - self.force);
         self.armor += MILITARY_RATING_RATE * (armor * scale - self.armor);
-        if self.force < 1e-12 {
+        if self.force < EPS_TIGHT {
             self.force = 0.0;
         }
-        if self.armor < 1e-12 {
+        if self.armor < EPS_TIGHT {
             self.armor = 0.0;
         }
     }
@@ -221,14 +226,14 @@ impl Nation {
     /// Effective combat manpower, including any active [`DecreeKind::MilitaryReform`]
     /// readiness bonus (+15%).
     pub fn effective_military_size(&self) -> f64 {
-        let mult = if self.has_military_reform() { 1.15 } else { 1.0 };
+        let mult = if self.has_military_reform() { MILITARY_REFORM_READINESS } else { 1.0 };
         self.military.effective_size() * mult
     }
 
     pub fn update_military_ratings(&mut self) {
-        let blades = self.holding(17);
-        let armor = self.holding(116);
-        let scale = if self.has_military_reform() { 1.15 } else { 1.0 };
+        let blades = self.holding(BLADES_GOOD);
+        let armor = self.holding(ARMOR_GOOD);
+        let scale = if self.has_military_reform() { MILITARY_REFORM_READINESS } else { 1.0 };
         self.military.roll_ratings_scaled(blades, armor, scale);
     }
 
@@ -297,9 +302,9 @@ impl Nation {
     /// armor (116), and supplies (117) at their decay rate and market price.
     pub fn soldier_gear_upkeep(&self, market: &Market, factuals: &Factuals) -> f64 {
         let mut gear = 0.0;
-        for good in [17usize, 116, 117] {
-            let decay = factuals.goods.get(&good).map(|g| g.decay_rate).unwrap_or(0.05);
-            let price = market.price(good).max(0.01);
+        for good in MILITARY_GOODS {
+            let decay = factuals.goods.get(&good).map(|g| g.decay_rate).unwrap_or(DEFAULT_GEAR_DECAY_RATE);
+            let price = market.price(good).max(MIN_QUOTE_PRICE);
             gear += decay * price;
         }
         gear
@@ -366,18 +371,18 @@ impl Nation {
                 ..
             } = m
             {
-                let mp = market.price(*good).max(0.01);
+                let mp = market.price(*good).max(MIN_QUOTE_PRICE);
                 let resale = match pricing {
                     PublicPricing::Competitive => mp,
-                    PublicPricing::Margin(margin) => (mp * (1.0 + *margin)).max(0.01),
+                    PublicPricing::Margin(margin) => (mp * (1.0 + *margin)).max(MIN_QUOTE_PRICE),
                     PublicPricing::Fixed(price) => match price {
-                        Price::Static(v) => (*v).max(0.01),
-                        _ => mp * 0.7,
+                        Price::Static(v) => (*v).max(MIN_QUOTE_PRICE),
+                        _ => mp * UNPRICED_RESALE_SHARE,
                     },
                     PublicPricing::Free => 0.0,
                 };
-                let net_cost = (mp - resale).max(mp * 0.1).max(0.01);
-                *target_units = (per_mod / net_cost).clamp(0.0, 5000.0);
+                let net_cost = (mp - resale).max(mp * MIN_NET_COST_SHARE).max(MIN_QUOTE_PRICE);
+                *target_units = (per_mod / net_cost).clamp(0.0, MAX_SUBSIDY_UNITS);
             }
         }
     }

@@ -7,6 +7,40 @@ use crate::game::module::{AppliesTo, Module, Price, PublicPricing, TaxKind};
 
 use super::helpers::*;
 use super::{DecreeKind, LawAction, LawChange, Nation};
+use super::constants::{
+    ADMIN_STRAINED_EFFECTIVENESS, BAN_ENACT_LEGITIMACY_DELTA, BAN_MIN_INTERVENTION,
+    BAN_SCORE_AGG, BAN_SCORE_BASE, BAN_SCORE_INTV, CLASH_AUTHORITY_MARGIN,
+    CLASH_MAX_CENTRALIZATION, CLASH_MAX_INTERVENTION, CLASH_REPEAL_LEGITIMACY_DELTA,
+    CLOSE_SCORE_BAND, CRANKED_RATE_PERCENT, CRANKED_RATE_POLL, CRANKED_RATE_WEALTH,
+    DECREE_AUTHORITY_MARGIN, DEREGULATION_AUTHORITY_MARGIN, DEREGULATION_BIAS,
+    DEREGULATION_LEGITIMACY_DELTA, DISBURSEMENT_SURPLUS_MULT, DIVERSIFY_LOAD_ALLOWANCE,
+    DRIFT_REPEAL_MIN_NOVELTY, DUD_REPEAL_LEGITIMACY_DELTA, EMERGENCY_REPEAL_LEGITIMACY_DELTA,
+    ENACT_AUTHORITY_MARGIN, ENACT_MIN_LEGITIMACY, ENFORCEMENT_GOOD, EPS, EPS_LOOSE,
+    EXPENSE_REPEAL_LEGITIMACY_DELTA, EXPORT_SUBVENTION_DEFICIT_BONUS, EXPORT_SUBVENTION_MIN_AGG,
+    EXPORT_SUBVENTION_MIN_CEN, EXPORT_SUBVENTION_RATE, EXPORT_SUBVENTION_SCORE_AGG,
+    EXPORT_SUBVENTION_SCORE_BASE, EXPORT_SUBVENTION_SCORE_CEN, FALLBACK_COIN,
+    FLUSH_TREASURY_MULT, HOUSEHOLDS_PER_ADMIN_UNIT, IMPORT_SUBVENTION_RATE,
+    IMPORT_SUBVENTION_SCORE_BASE, IMPORT_SUBVENTION_SCORE_INTV, INCOME_CENTRALIZED,
+    INCOME_MIN_CENTRALIZATION, INCOME_RATE, INCOME_RATE_CENTRALIZED, INCOME_SCORE_BASE,
+    INCOME_SCORE_CEN, MILITARY_STRAINED_ENFORCEMENT_SHARE, MILITARY_STRAINED_HELD_SHARE,
+    MIN_CASH_BUFFER, MIN_PEACETIME_REVIEW_COOLDOWN, MIN_TAX_AGE_FOR_REPEAL,
+    MODIFY_AUTHORITY_MARGIN, PICK_DAY_STRIDE, POLL_RATE, POLL_SCORE_AGG, POLL_SCORE_BASE,
+    POLL_SCORE_CEN, PRESSURE_DECREE, PRESSURE_IMPLEMENT, PRESSURE_MODIFY, PRESSURE_REPEAL,
+    PROVISION_ENACT_LEGITIMACY_DELTA, PROVISION_MIN_INTERVENTION, PROVISION_RESALE_MARGIN,
+    PROVISION_SCORE_BASE, PROVISION_SCORE_CEN, PROVISION_SCORE_INTV, REPEAL_AUTHORITY_MARGIN,
+    REVIEW_COOLDOWN_BASE_DAYS, REVIEW_COOLDOWN_NOVELTY_SPAN, SALES_RATE, SALES_SCORE_BASE,
+    SALES_SCORE_MODERATION, SPECIAL_TAX_DECREE_RATE, STAPLE_GOODS, STARVED_EFFECTIVENESS,
+    STATE_OWNED_MIN_CEN, STATE_OWNED_MIN_INTV, STRESS_DEBT_BRAKE, STRESS_SCORE_BONUS,
+    STRESS_TREASURY_SHARE, SUBVENTION_ENACT_LEGITIMACY_DELTA, SUBVENTION_MIN_INTERVENTION,
+    TARIFF_DEFICIT_BONUS, TARIFF_ENACT_LEGITIMACY_DELTA, TARIFF_RATE, TARIFF_SCORE_AGG,
+    TARIFF_SCORE_BASE, TARIFF_SCORE_CEN, TARIFF_SCORE_INTV, TAX_APPETITE_AXIS,
+    TAX_CUT_LEGITIMACY_DELTA, TAX_CUT_UNREST_THRESHOLD, TAX_ENACT_LEGITIMACY_DELTA,
+    TAX_RAISE_LEGITIMACY_DELTA, TAX_RAISE_MIN_LEGITIMACY, TRADE_DEFICIT_IMBALANCE,
+    TRADE_DEFICIT_MIN_INTERVENTION, TRADE_DEFICIT_RANGE, UNDERPERFORMING_EFFECTIVENESS,
+    UNREST_REPEAL_LEGITIMACY_DELTA, UNREST_THRESHOLD, VAT_MIN_CENTRALIZATION, VAT_RATE,
+    VAT_SCORE_BASE, VAT_SCORE_CEN, VERY_FLUSH_MULT, WEALTH_FLOOR, WEALTH_MIN_INTERVENTION,
+    WEALTH_RATE, WEALTH_SCORE_BASE, WEALTH_SCORE_CEN, WEALTH_SCORE_INTV,
+};
 
 impl Nation {
     pub(super) fn apply_law_change(
@@ -19,14 +53,14 @@ impl Nation {
         households: f64,
     ) {
         let (cost, pressure_scale) = match action {
-            LawAction::Implemented => (Self::IMPLEMENT_LAW_AUTHORITY_COST, 0.50),
-            LawAction::Repealed => (Self::REPEAL_LAW_AUTHORITY_COST, 0.25),
-            LawAction::Modified => (Self::MODIFY_LAW_AUTHORITY_COST, 0.10),
+            LawAction::Implemented => (Self::IMPLEMENT_LAW_AUTHORITY_COST, PRESSURE_IMPLEMENT),
+            LawAction::Repealed => (Self::REPEAL_LAW_AUTHORITY_COST, PRESSURE_REPEAL),
+            LawAction::Modified => (Self::MODIFY_LAW_AUTHORITY_COST, PRESSURE_MODIFY),
             LawAction::Defaulted => (0.0, 0.0),
-            LawAction::Decreed => (Self::DECREE_AUTHORITY_COST, 0.10),
+            LawAction::Decreed => (Self::DECREE_AUTHORITY_COST, PRESSURE_DECREE),
         };
         let actual_cost = self.authority.clamp(0.0, cost);
-        let base = (households / 100.0).max(1.0);
+        let base = (households / HOUSEHOLDS_PER_ADMIN_UNIT).max(1.0);
         self.authority = (self.authority - actual_cost).clamp(0.0, 1.0);
         self.enforcement_pressure += base * pressure_scale;
         self.legitimacy_push += leg_delta;
@@ -46,11 +80,11 @@ impl Nation {
     /// cut in half with no peacetime minimum-days floor (down to `1` day).
     pub fn law_review_cooldown(&self) -> u64 {
         let nov01 = (self.personality.novelty.clamp(-1.0, 1.0) + 1.0) * 0.5;
-        let base = (50.0 - 30.0 * nov01).round().max(1.0) as u64;
+        let base = (REVIEW_COOLDOWN_BASE_DAYS - REVIEW_COOLDOWN_NOVELTY_SPAN * nov01).round().max(1.0) as u64;
         if self.in_budgetary_crisis() {
             (base / 2).max(1)
         } else {
-            base.max(20)
+            base.max(MIN_PEACETIME_REVIEW_COOLDOWN)
         }
     }
 
@@ -92,11 +126,11 @@ impl Nation {
         self.next_law_review_day = day.saturating_add(cooldown);
 
         self.ensure_module_stats();
-        let coin = market.principal().unwrap_or(5);
-        let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(10.0);
+        let coin = market.principal().unwrap_or(FALLBACK_COIN);
+        let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(MIN_CASH_BUFFER);
         let treasury = self.holding(coin);
-        let fiscal_stress = in_crisis || self.debt_brake < 0.90 || treasury < buffer_target * 0.5;
-        let treasury_flush = !in_crisis && self.debt <= 1e-6 && treasury > buffer_target * 2.0;
+        let fiscal_stress = in_crisis || self.debt_brake < STRESS_DEBT_BRAKE || treasury < buffer_target * STRESS_TREASURY_SHARE;
+        let treasury_flush = !in_crisis && self.debt <= EPS_LOOSE && treasury > buffer_target * FLUSH_TREASURY_MULT;
         let revenue_tax_count = self.modules.iter().filter(|m| Self::is_revenue_tax(m)).count();
         let cen = self.personality.centralization.clamp(-1.0, 1.0);
         let intv = self.personality.intervention.clamp(-1.0, 1.0);
@@ -131,7 +165,7 @@ impl Nation {
                     LawAction::Repealed,
                     summary,
                     "full default emergency spending repeal (authority trigger waived)".to_string(),
-                    -0.02,
+                    EMERGENCY_REPEAL_LEGITIMACY_DELTA,
                     households,
                 );
                 return true;
@@ -143,7 +177,7 @@ impl Nation {
         //     net_ema <= 0.0) so the state immediately cuts bleeding expenses.
         if in_crisis
             && self.modules.len() > 1
-            && (in_default || self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.05)
+            && (in_default || self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + REPEAL_AUTHORITY_MARGIN)
         {
             let expense_idx = self
                 .modules
@@ -178,7 +212,7 @@ impl Nation {
                     LawAction::Repealed,
                     summary,
                     "budgetary crisis expense repeal (lockout lifted)".to_string(),
-                    -0.01,
+                    EXPENSE_REPEAL_LEGITIMACY_DELTA,
                     households,
                 );
                 return true;
@@ -187,7 +221,7 @@ impl Nation {
 
         // 1. Repeal a dud/starved established tax or relieve acute unrest.
         if self.modules.len() > 1
-            && (in_default || self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.05)
+            && (in_default || self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + REPEAL_AUTHORITY_MARGIN)
         {
             let dud_idx = self
                 .modules
@@ -204,9 +238,9 @@ impl Nation {
                     // Always keep a 20-day floor for revenue taxes and require that
                     // the tax actually ran (effectiveness > 0.10) before calling it a
                     // negative-net-return dud, preventing crisis flip-flop loops.
-                    st.days_active >= 20
-                        && ((st.effectiveness > 0.10 && st.net_ema() < 0.0)
-                            || (!in_crisis && st.effectiveness < 0.25))
+                    st.days_active >= MIN_TAX_AGE_FOR_REPEAL
+                        && ((st.effectiveness > STARVED_EFFECTIVENESS && st.net_ema() < 0.0)
+                            || (!in_crisis && st.effectiveness < UNDERPERFORMING_EFFECTIVENESS))
                 })
                 .min_by(|&(ia, _), &(ib, _)| {
                     let sa = &self.module_stats[ia];
@@ -229,11 +263,11 @@ impl Nation {
                     format!("admin starved ({:.0}% effective)", st.effectiveness * 100.0)
                 };
                 self.set_law_lockout(removed.lockout_key(), day);
-                self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.03, households);
+                self.apply_law_change(day, LawAction::Repealed, summary, reason, DUD_REPEAL_LEGITIMACY_DELTA, households);
                 return true;
             }
 
-            if !in_default && (self.legitimacy < 0.35 || avg_mood < 0.35) {
+            if !in_default && (self.legitimacy < UNREST_THRESHOLD || avg_mood < UNREST_THRESHOLD) {
                 let repeal_idx = self
                     .modules
                     .iter()
@@ -258,7 +292,7 @@ impl Nation {
                         self.legitimacy, avg_mood
                     );
                     self.set_law_lockout(removed.lockout_key(), day);
-                    self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.04, households);
+                    self.apply_law_change(day, LawAction::Repealed, summary, reason, UNREST_REPEAL_LEGITIMACY_DELTA, households);
                     return true;
                 }
             }
@@ -267,8 +301,8 @@ impl Nation {
             // non-aggressive governments actively shrink the state when not under fiscal stress.
             if !in_default
                 && !fiscal_stress
-                && shrink_bias > 0.20
-                && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.10
+                && shrink_bias > DEREGULATION_BIAS
+                && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + DEREGULATION_AUTHORITY_MARGIN
             {
                 let shrink_idx = self
                     .modules
@@ -290,7 +324,7 @@ impl Nation {
                     let summary = describe_module(&removed, factuals);
                     let reason = format!("small-state deregulation (shrink bias {:+.2})", shrink_bias);
                     self.set_law_lockout(removed.lockout_key(), day);
-                    self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.02, households);
+                    self.apply_law_change(day, LawAction::Repealed, summary, reason, DEREGULATION_LEGITIMACY_DELTA, households);
                     return true;
                 }
             }
@@ -304,21 +338,21 @@ impl Nation {
         //    its tax base instead of cranking a single narrow levy to 25%.
         let should_diversify_tax = fiscal_stress
             && revenue_tax_count == 1
-            && (in_default || self.tax_load() + 0.03 <= self.tax_capacity(fiscal_stress))
+            && (in_default || self.tax_load() + DIVERSIFY_LOAD_ALLOWANCE <= self.tax_capacity(fiscal_stress))
             && (in_default
-                || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
-                    && self.legitimacy >= 0.40))
+                || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + ENACT_AUTHORITY_MARGIN
+                    && self.legitimacy >= ENACT_MIN_LEGITIMACY))
             && self.modules.iter().any(|m| match m {
                 Module::SalesTax { kind: TaxKind::Percent, rate: Price::Static(r), .. }
                 | Module::Vat { rate: Price::Static(r) }
-                | Module::IncomeTax { rate: Price::Static(r) } => *r >= 0.14 - 1e-9,
-                Module::PollTax { rate: Price::Static(r), .. } => *r >= 0.25 - 1e-9,
-                Module::WealthTax { rate: Price::Static(r), .. } => *r >= 0.02 - 1e-9,
+                | Module::IncomeTax { rate: Price::Static(r) } => *r >= CRANKED_RATE_PERCENT - EPS,
+                Module::PollTax { rate: Price::Static(r), .. } => *r >= CRANKED_RATE_POLL - EPS,
+                Module::WealthTax { rate: Price::Static(r), .. } => *r >= CRANKED_RATE_WEALTH - EPS,
                 _ => false,
             });
 
-        if in_default || self.authority >= Self::MODIFY_LAW_AUTHORITY_COST + 0.15 {
-            if fiscal_stress && !should_diversify_tax && (in_default || self.legitimacy >= 0.45) {
+        if in_default || self.authority >= Self::MODIFY_LAW_AUTHORITY_COST + MODIFY_AUTHORITY_MARGIN {
+            if fiscal_stress && !should_diversify_tax && (in_default || self.legitimacy >= TAX_RAISE_MIN_LEGITIMACY) {
                 let best_idx = self
                     .modules
                     .iter()
@@ -346,11 +380,11 @@ impl Nation {
                                 treasury
                             )
                         };
-                        self.apply_law_change(day, LawAction::Modified, desc, reason, -0.02, households);
+                        self.apply_law_change(day, LawAction::Modified, desc, reason, TAX_RAISE_LEGITIMACY_DELTA, households);
                         return true;
                     }
                 }
-            } else if !fiscal_stress && (treasury_flush || self.legitimacy < 0.45 || avg_mood < 0.45) {
+            } else if !fiscal_stress && (treasury_flush || self.legitimacy < TAX_CUT_UNREST_THRESHOLD || avg_mood < TAX_CUT_UNREST_THRESHOLD) {
                 let high_idx = self
                     .modules
                     .iter()
@@ -371,7 +405,7 @@ impl Nation {
                         } else {
                             format!("ease tax burden (leg {:.2}, mood {:.2})", self.legitimacy, avg_mood)
                         };
-                        self.apply_law_change(day, LawAction::Modified, desc, reason, 0.02, households);
+                        self.apply_law_change(day, LawAction::Modified, desc, reason, TAX_CUT_LEGITIMACY_DELTA, households);
                         return true;
                     }
                 }
@@ -386,26 +420,26 @@ impl Nation {
         //    capacity ([Self::tax_capacity]); see [Self::law_fits_capacity].
         //    Small-state rulers still resist expanding once they hold a tax.
         let small_state_restraint =
-            !in_default && !fiscal_stress && revenue_tax_count > 0 && shrink_bias > 0.20;
+            !in_default && !fiscal_stress && revenue_tax_count > 0 && shrink_bias > DEREGULATION_BIAS;
 
         if !small_state_restraint {
             let can_enact_tax = in_default
-                || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
-                    && self.legitimacy >= 0.40);
+                || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + ENACT_AUTHORITY_MARGIN
+                    && self.legitimacy >= ENACT_MIN_LEGITIMACY);
             let can_enact_non_tax = !in_default
                 && !fiscal_stress
-                && self.debt_brake >= 0.90
-                && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
-                && self.legitimacy >= 0.40;
+                && self.debt_brake >= STRESS_DEBT_BRAKE
+                && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + ENACT_AUTHORITY_MARGIN
+                && self.legitimacy >= ENACT_MIN_LEGITIMACY;
             let trade_imbalance = market.external.as_ref().map_or(0.0, |ext| ext.trade_imbalance);
-            let trade_deficit = trade_imbalance > 0.2 && intv >= -0.35;
+            let trade_deficit = trade_imbalance > TRADE_DEFICIT_IMBALANCE && intv >= TRADE_DEFICIT_MIN_INTERVENTION;
             let wants_tax = in_default
                 || fiscal_stress
                 || trade_deficit
                 || revenue_tax_count < 2
-                || cen > 0.15
-                || intv > 0.15
-                || agg > 0.15;
+                || cen > TAX_APPETITE_AXIS
+                || intv > TAX_APPETITE_AXIS
+                || agg > TAX_APPETITE_AXIS;
 
             let candidates: Vec<_> = self
                 .score_law_candidates(
@@ -432,10 +466,10 @@ impl Nation {
             {
                 let close: Vec<_> = candidates
                     .into_iter()
-                    .filter(|c| c.3 >= best_score - 0.12 && c.3 > 0.0)
+                    .filter(|c| c.3 >= best_score - CLOSE_SCORE_BAND && c.3 > 0.0)
                     .collect();
                 if !close.is_empty() {
-                    let pick = ((day / 10) + self.law_history.len() as u64) as usize % close.len();
+                    let pick = ((day / PICK_DAY_STRIDE) + self.law_history.len() as u64) as usize % close.len();
                     let (module, mut reason, leg_delta, _) = close.into_iter().nth(pick).unwrap();
                     if in_default {
                         reason = format!("full default emergency tax ({reason})");
@@ -452,10 +486,10 @@ impl Nation {
 
         // 4. Personality drift repeal: prune laws that strongly clash with drifted personality.
         if self.modules.len() > 1
-            && self.personality.novelty > 0.20
-            && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + 0.15
+            && self.personality.novelty > DRIFT_REPEAL_MIN_NOVELTY
+            && self.authority >= Self::REPEAL_LAW_AUTHORITY_COST + CLASH_AUTHORITY_MARGIN
         {
-            let clash_idx = if self.personality.intervention < -0.35 {
+            let clash_idx = if self.personality.intervention < CLASH_MAX_INTERVENTION {
                 self.modules
                     .iter()
                     .enumerate()
@@ -463,7 +497,7 @@ impl Nation {
                         matches!(m, Module::PublicProvision { .. } | Module::Ban { .. } | Module::Tariff { .. } | Module::Subvention { .. })
                             && can_repeal_idx(self, idx)
                     })
-            } else if self.personality.centralization < -0.45 && revenue_tax_count > 1 {
+            } else if self.personality.centralization < CLASH_MAX_CENTRALIZATION && revenue_tax_count > 1 {
                 self.modules
                     .iter()
                     .enumerate()
@@ -482,25 +516,25 @@ impl Nation {
                     self.personality.centralization, self.personality.intervention
                 );
                 self.set_law_lockout(removed.lockout_key(), day);
-                self.apply_law_change(day, LawAction::Repealed, summary, reason, 0.01, households);
+                self.apply_law_change(day, LawAction::Repealed, summary, reason, CLASH_REPEAL_LEGITIMACY_DELTA, households);
                 return true;
             }
         }
 
         // 5. Decrees (instant / temporary laws) as a tactical tool or holding-pattern
         //    buffer when no structural law change was needed or available.
-        if !in_default && self.authority >= Self::DECREE_AUTHORITY_COST + 0.12 {
+        if !in_default && self.authority >= Self::DECREE_AUTHORITY_COST + DECREE_AUTHORITY_MARGIN {
             let (_, e_need) = self.bureaucracy_needs(households);
             // Base admin_strained on actual module effectiveness rather than decayed
             // end-of-day holding(111) (bureaucracy decays 100%/day).
-            let admin_strained = self.module_stats.iter().any(|st| st.effectiveness < 0.70);
+            let admin_strained = self.module_stats.iter().any(|st| st.effectiveness < ADMIN_STRAINED_EFFECTIVENESS);
             let mil_strained = self.military.size > 0.0
-                && (self.military.enforcement_share > 0.45
-                    || (e_need > 0.0 && self.holding(112) < e_need * 0.80));
+                && (self.military.enforcement_share > MILITARY_STRAINED_ENFORCEMENT_SHARE
+                    || (e_need > 0.0 && self.holding(ENFORCEMENT_GOOD) < e_need * MILITARY_STRAINED_HELD_SHARE));
             let has_disbursement_surplus =
-                !fiscal_stress && self.debt <= 1e-6 && treasury > buffer_target * 1.15;
+                !fiscal_stress && self.debt <= EPS_LOOSE && treasury > buffer_target * DISBURSEMENT_SURPLUS_MULT;
             let very_flush =
-                has_disbursement_surplus && treasury > buffer_target * 1.6;
+                has_disbursement_surplus && treasury > buffer_target * VERY_FLUSH_MULT;
 
             let mut decree_pick: Option<(DecreeKind, String)> = None;
             if fiscal_stress
@@ -508,7 +542,7 @@ impl Nation {
                 && !self.is_decree_locked_out("SpecialTax", day)
             {
                 decree_pick = Some((
-                    DecreeKind::SpecialTax { rate: 0.03 },
+                    DecreeKind::SpecialTax { rate: SPECIAL_TAX_DECREE_RATE },
                     format!("temporary fiscal bridge (treasury {:.1})", treasury),
                 ));
             } else if very_flush
@@ -576,7 +610,7 @@ impl Nation {
         let cen = self.personality.centralization.clamp(-1.0, 1.0);
         let intv = self.personality.intervention.clamp(-1.0, 1.0);
         let agg = self.personality.aggression.clamp(-1.0, 1.0);
-        let stress_bonus = if fiscal_stress { 0.15 } else { 0.0 };
+        let stress_bonus = if fiscal_stress { STRESS_SCORE_BONUS } else { 0.0 };
         let why = if fiscal_stress { "fiscal need" } else { "state policy" };
         let mut out: Vec<(Module, String, f64, f64)> = Vec::new();
 
@@ -590,50 +624,50 @@ impl Nation {
             });
 
             if !has_broad_sales {
-                let score = 0.55 + 0.10 * (1.0 - cen.abs()) + stress_bonus;
+                let score = SALES_SCORE_BASE + SALES_SCORE_MODERATION * (1.0 - cen.abs()) + stress_bonus;
                 out.push((
                     Module::SalesTax {
                         target: crate::game::module::GoodTarget::default(),
-                        rate: Price::Static(0.05),
+                        rate: Price::Static(SALES_RATE),
                         kind: TaxKind::Percent,
                         applies_to: AppliesTo::Both,
                         bureaucracy_cost: 0.0,
                     },
                     format!("{why} (general sales levy)"),
-                    -0.03,
+                    TAX_ENACT_LEGITIMACY_DELTA,
                     score,
                 ));
             }
             if !has_poll {
-                let score = 0.58 - 0.15 * cen + 0.10 * agg + stress_bonus;
+                let score = POLL_SCORE_BASE - POLL_SCORE_CEN * cen + POLL_SCORE_AGG * agg + stress_bonus;
                 out.push((
                     Module::PollTax {
                         target: crate::game::household::HouseholdTarget::ADULT,
-                        rate: Price::Static(0.10),
+                        rate: Price::Static(POLL_RATE),
                         applies_to: AppliesTo::Pops,
                     },
                     format!("{why} (broad poll levy)"),
-                    -0.03,
+                    TAX_ENACT_LEGITIMACY_DELTA,
                     score,
                 ));
             }
-            if !has_income && (cen >= -0.25 || in_default) {
-                let rate = if cen > 0.25 { 0.06 } else { 0.05 };
-                let score = 0.56 + 0.35 * cen + stress_bonus;
+            if !has_income && (cen >= INCOME_MIN_CENTRALIZATION || in_default) {
+                let rate = if cen > INCOME_CENTRALIZED { INCOME_RATE_CENTRALIZED } else { INCOME_RATE };
+                let score = INCOME_SCORE_BASE + INCOME_SCORE_CEN * cen + stress_bonus;
                 out.push((
                     Module::IncomeTax { rate: Price::Static(rate) },
                     format!("{why} (income levy, cen {cen:+.2})"),
-                    -0.03,
+                    TAX_ENACT_LEGITIMACY_DELTA,
                     score,
                 ));
             }
             // VAT is soft-locked to centralizing governments (cen >= 0.15).
-            if !has_vat && (cen >= 0.15 || (in_default && cen >= 0.0)) {
-                let score = 0.45 + 0.70 * cen + stress_bonus;
+            if !has_vat && (cen >= VAT_MIN_CENTRALIZATION || (in_default && cen >= 0.0)) {
+                let score = VAT_SCORE_BASE + VAT_SCORE_CEN * cen + stress_bonus;
                 out.push((
-                    Module::Vat { rate: Price::Static(0.06) },
+                    Module::Vat { rate: Price::Static(VAT_RATE) },
                     format!("{why} (centralizing VAT, cen {cen:+.2})"),
-                    -0.03,
+                    TAX_ENACT_LEGITIMACY_DELTA,
                     score,
                 ));
             }
@@ -650,36 +684,36 @@ impl Nation {
                 // tariff score proportionally, allowing even moderate/neutral
                 // rulers to respond to a severe trade deficit while still
                 // respecting strongly free-trade rulers (intv < -0.35).
-                let deficit_bonus = if trade_imbalance > 0.2 && intv >= -0.35 {
-                    ((trade_imbalance - 0.2) / 0.8).clamp(0.0, 1.0) * 0.35
+                let deficit_bonus = if trade_imbalance > TRADE_DEFICIT_IMBALANCE && intv >= TRADE_DEFICIT_MIN_INTERVENTION {
+                    ((trade_imbalance - TRADE_DEFICIT_IMBALANCE) / TRADE_DEFICIT_RANGE).clamp(0.0, 1.0) * TARIFF_DEFICIT_BONUS
                 } else {
                     0.0
                 };
-                let score = 0.40 + 0.45 * intv + 0.20 * cen + 0.10 * agg + stress_bonus + deficit_bonus;
+                let score = TARIFF_SCORE_BASE + TARIFF_SCORE_INTV * intv + TARIFF_SCORE_CEN * cen + TARIFF_SCORE_AGG * agg + stress_bonus + deficit_bonus;
                 let reason = if deficit_bonus > 0.0 {
                     format!("{why} (trade deficit import tariff, imbalance {trade_imbalance:+.2}, intv {intv:+.2})")
                 } else {
                     format!("{why} (protectionist import tariff, intv {intv:+.2}, cen {cen:+.2})")
                 };
                 out.push((
-                    Module::Tariff { good: None, rate: 0.05, import: true, export: false },
+                    Module::Tariff { good: None, rate: TARIFF_RATE, import: true, export: false },
                     reason,
-                    -0.02,
+                    TARIFF_ENACT_LEGITIMACY_DELTA,
                     score,
                 ));
             }
             // WealthTax is soft-locked to interventionist governments (intv >= 0.10).
-            if !has_wealth && intv >= 0.10 {
-                let score = 0.42 + 0.65 * intv + 0.15 * cen + stress_bonus;
+            if !has_wealth && intv >= WEALTH_MIN_INTERVENTION {
+                let score = WEALTH_SCORE_BASE + WEALTH_SCORE_INTV * intv + WEALTH_SCORE_CEN * cen + stress_bonus;
                 out.push((
                     Module::WealthTax {
                         target: crate::game::module::GoodTarget::default(),
-                        rate: Price::Static(0.01),
-                        floor: 20.0,
+                        rate: Price::Static(WEALTH_RATE),
+                        floor: WEALTH_FLOOR,
                         applies_to: AppliesTo::Both,
                     },
                     format!("{why} (interventionist wealth levy, intv {intv:+.2})"),
-                    -0.03,
+                    TAX_ENACT_LEGITIMACY_DELTA,
                     score,
                 ));
             }
@@ -692,9 +726,9 @@ impl Nation {
             // TODO(future): allow centralizing + interventionist governments to
             // nationalize / take over an existing private firm instead of only
             // founding a new public firm.
-            let state_owned = cen > 0.25 && intv > 0.25;
-            if intv >= -0.10 {
-                for candidate in [3usize, 1] {
+            let state_owned = cen > STATE_OWNED_MIN_CEN && intv > STATE_OWNED_MIN_INTV;
+            if intv >= PROVISION_MIN_INTERVENTION {
+                for candidate in STAPLE_GOODS {
                     if !factuals.goods.contains_key(&candidate) {
                         continue;
                     }
@@ -706,25 +740,25 @@ impl Nation {
                             (
                                 Some(0usize),
                                 format!("state-owned staple enterprise (cen {cen:+.2}, intv {intv:+.2})"),
-                                0.60 + 0.40 * cen + 0.45 * intv,
+                                PROVISION_SCORE_BASE + PROVISION_SCORE_CEN * cen + PROVISION_SCORE_INTV * intv,
                             )
                         } else {
                             (
                                 None,
                                 format!("staple market provision (intv {intv:+.2})"),
-                                0.60 + 0.45 * intv,
+                                PROVISION_SCORE_BASE + PROVISION_SCORE_INTV * intv,
                             )
                         };
                         out.push((
                             Module::PublicProvision {
                                 good: candidate,
                                 target_units: if state_owned { 1.0 } else { 0.0 },
-                                pricing: PublicPricing::Margin(-0.15),
+                                pricing: PublicPricing::Margin(PROVISION_RESALE_MARGIN),
                                 allow_debt: false,
                                 owned_firm,
                             },
                             reason,
-                            0.02,
+                            PROVISION_ENACT_LEGITIMACY_DELTA,
                             score,
                         ));
                         break;
@@ -733,7 +767,7 @@ impl Nation {
             }
 
             // Moral/luxury Ban is strongly soft-locked to interventionist governments (intv >= 0.30).
-            if intv >= 0.30 {
+            if intv >= BAN_MIN_INTERVENTION {
                 const NON_ESSENTIAL: &[&str] = &["jewelry", "bronze_mirror", "beer"];
                 for &name in NON_ESSENTIAL {
                     let Some((&good_id, _)) = factuals
@@ -751,7 +785,7 @@ impl Nation {
                         m.sales_tax().is_some_and(|(t, _, _, _, _)| t.goods.contains(&good_id))
                     });
                     if !already_banned && !directly_taxed {
-                        let score = 0.40 + 0.55 * intv + 0.15 * agg;
+                        let score = BAN_SCORE_BASE + BAN_SCORE_INTV * intv + BAN_SCORE_AGG * agg;
                         out.push((
                             Module::Ban {
                                 target: crate::game::module::GoodTarget {
@@ -761,7 +795,7 @@ impl Nation {
                                 bureaucracy_cost: 0.0,
                             },
                             format!("interventionist moral ban (intv {intv:+.2})"),
-                            -0.02,
+                            BAN_ENACT_LEGITIMACY_DELTA,
                             score,
                         ));
                         break;
@@ -777,9 +811,9 @@ impl Nation {
             // (mercantilist) ruler subsidizes exports in general, and a persistent
             // deficit lifts that score since exports bring coin in.
             if factuals.external_market.is_some() {
-                let draining = trade_imbalance > 0.2;
-                if intv >= 0.10 && !draining {
-                    for candidate in [3usize, 1] {
+                let draining = trade_imbalance > TRADE_DEFICIT_IMBALANCE;
+                if intv >= SUBVENTION_MIN_INTERVENTION && !draining {
+                    for candidate in STAPLE_GOODS {
                         if !factuals.goods.contains_key(&candidate) {
                             continue;
                         }
@@ -787,11 +821,11 @@ impl Nation {
                             m.subvention().is_some_and(|(g, _, i, _)| g == Some(candidate) && i)
                         });
                         if !already {
-                            let score = 0.30 + 0.45 * intv;
+                            let score = IMPORT_SUBVENTION_SCORE_BASE + IMPORT_SUBVENTION_SCORE_INTV * intv;
                             out.push((
-                                Module::Subvention { good: Some(candidate), rate: 0.10, import: true, export: false },
+                                Module::Subvention { good: Some(candidate), rate: IMPORT_SUBVENTION_RATE, import: true, export: false },
                                 format!("staple import subvention (intv {intv:+.2})"),
-                                0.02,
+                                SUBVENTION_ENACT_LEGITIMACY_DELTA,
                                 score,
                             ));
                             break;
@@ -802,17 +836,17 @@ impl Nation {
                     .modules
                     .iter()
                     .any(|m| matches!(m, Module::Subvention { good: None, export: true, .. }));
-                if !has_export_subvention && cen > 0.15 && agg > 0.10 {
+                if !has_export_subvention && cen > EXPORT_SUBVENTION_MIN_CEN && agg > EXPORT_SUBVENTION_MIN_AGG {
                     let deficit_bonus = if draining {
-                        ((trade_imbalance - 0.2) / 0.8).clamp(0.0, 1.0) * 0.20
+                        ((trade_imbalance - TRADE_DEFICIT_IMBALANCE) / TRADE_DEFICIT_RANGE).clamp(0.0, 1.0) * EXPORT_SUBVENTION_DEFICIT_BONUS
                     } else {
                         0.0
                     };
-                    let score = 0.30 + 0.30 * agg + 0.20 * cen + deficit_bonus;
+                    let score = EXPORT_SUBVENTION_SCORE_BASE + EXPORT_SUBVENTION_SCORE_AGG * agg + EXPORT_SUBVENTION_SCORE_CEN * cen + deficit_bonus;
                     out.push((
-                        Module::Subvention { good: None, rate: 0.05, import: false, export: true },
+                        Module::Subvention { good: None, rate: EXPORT_SUBVENTION_RATE, import: false, export: true },
                         format!("mercantilist export subvention (cen {cen:+.2}, agg {agg:+.2})"),
-                        0.02,
+                        SUBVENTION_ENACT_LEGITIMACY_DELTA,
                         score,
                     ));
                 }

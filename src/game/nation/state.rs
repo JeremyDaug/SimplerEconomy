@@ -7,6 +7,10 @@ use crate::game::factuals::Factuals;
 use crate::game::personality::Personality;
 
 use super::Nation;
+use super::constants::{
+    ANGER_LEGITIMACY_WEIGHT, AUTHORITY_DRIFT_RATE, CONTENT_BASELINE, ENFORCEMENT_GOOD,
+    EPS_TIGHT, HAPPINESS_LEGITIMACY_WEIGHT, LEGITIMACY_DRIFT_RATE,
+};
 
 impl Nation {
     /// # Holding
@@ -63,7 +67,7 @@ impl Nation {
                 }
             }
         }
-        self.property.retain(|_, qty| *qty > 1e-12);
+        self.property.retain(|_, qty| *qty > EPS_TIGHT);
         decayed
     }
 
@@ -84,11 +88,11 @@ impl Nation {
             let angry = pop.sentiment.anger();
             // Content baseline 0.75, happiness adds up to 0.25, anger
             // subtracts up to 0.5.
-            let score = (0.75 + 0.25 * happy - 0.5 * angry).clamp(0.0, 1.0);
+            let score = (CONTENT_BASELINE + HAPPINESS_LEGITIMACY_WEIGHT * happy - ANGER_LEGITIMACY_WEIGHT * angry).clamp(0.0, 1.0);
             sum += score * h;
             weight += h;
         }
-        if weight <= 0.0 { 0.75 } else { sum / weight }
+        if weight <= 0.0 { CONTENT_BASELINE } else { sum / weight }
     }
 
     /// # Authority Target
@@ -100,7 +104,7 @@ impl Nation {
     /// target of 1.0; holding less pulls authority down proportionally.
     /// When `need <= 0`, returns 1.0. Drifts; does not snap.
     pub fn authority_target(&self, households: f64) -> f64 {
-        let held = self.holding(112).max(0.0);
+        let held = self.holding(ENFORCEMENT_GOOD).max(0.0);
         let (_, enforcement_need) = self.bureaucracy_needs(households);
         let need = enforcement_need + self.enforcement_pressure;
         if need <= 0.0 {
@@ -115,7 +119,7 @@ impl Nation {
     pub fn drift_authority(&mut self, target: f64) {
         let target = target.clamp(0.0, 1.0);
         let target = (target + self.authority_push).clamp(0.0, 1.0);
-        self.authority += (target - self.authority) * 0.1;
+        self.authority += (target - self.authority) * AUTHORITY_DRIFT_RATE;
         self.enforcement_pressure = 0.0;
         self.authority_push = 0.0;
     }
@@ -131,7 +135,7 @@ impl Nation {
         let target = target.clamp(0.0, 1.0);
         let target = (target + self.legitimacy_push).clamp(0.0, 1.0);
         self.legitimacy_push = 0.0;
-        self.legitimacy += 0.1 * (target - self.legitimacy);
+        self.legitimacy += LEGITIMACY_DRIFT_RATE * (target - self.legitimacy);
         self.legitimacy = self.legitimacy.clamp(0.0, 1.0);
     }
 

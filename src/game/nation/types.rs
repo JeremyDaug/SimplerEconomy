@@ -3,6 +3,7 @@
 
 #[cfg(doc)]
 use super::Nation;
+use super::constants::{MIN_ADMIN_WEIGHT_FOR_EFFICIENCY};
 
 /// One day's income and expenses for a nation.
 #[derive(Debug, Clone, Default)]
@@ -86,7 +87,7 @@ impl ModuleStats {
 
     /// Rolling net return per unit of administrative weight.
     pub fn efficiency(&self, admin_weight: f64) -> f64 {
-        self.net_ema() / admin_weight.max(0.1)
+        self.net_ema() / admin_weight.max(MIN_ADMIN_WEIGHT_FOR_EFFICIENCY)
     }
 }
 

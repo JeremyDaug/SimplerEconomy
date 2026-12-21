@@ -2,6 +2,10 @@
 
 use crate::game::factuals::Factuals;
 use crate::game::module::{Module, Price, TaxKind};
+use super::constants::{
+    EPS, RATE_BOUNDS_BORDER, RATE_BOUNDS_PERCENT_TAX, RATE_BOUNDS_PER_HEAD_TAX,
+    RATE_BOUNDS_WEALTH_TAX,
+};
 
 /// Picks a process in `factuals` that produces `good`.
 /// Prefers non-subsistence, non-institution, non-labor processes (highest
@@ -215,10 +219,10 @@ pub(super) fn tax_rate_bounds(module: &Module) -> Option<(f64, f64, f64)> {
     match module {
         Module::SalesTax { kind: TaxKind::Percent, .. }
         | Module::Vat { .. }
-        | Module::IncomeTax { .. } => Some((0.02, 0.25, 0.02)),
-        Module::WealthTax { .. } => Some((0.005, 0.05, 0.005)),
-        Module::PollTax { .. } | Module::BabyTax { .. } => Some((0.05, 0.50, 0.05)),
-        Module::Tariff { .. } | Module::Subvention { .. } => Some((0.02, 0.50, 0.02)),
+        | Module::IncomeTax { .. } => Some(RATE_BOUNDS_PERCENT_TAX),
+        Module::WealthTax { .. } => Some(RATE_BOUNDS_WEALTH_TAX),
+        Module::PollTax { .. } | Module::BabyTax { .. } => Some(RATE_BOUNDS_PER_HEAD_TAX),
+        Module::Tariff { .. } | Module::Subvention { .. } => Some(RATE_BOUNDS_BORDER),
         _ => None,
     }
 }
@@ -232,7 +236,7 @@ pub(super) fn tax_rate_can_step(module: &Module, up: bool) -> bool {
     }
     let Some(cur) = tax_static_rate(module) else { return false; };
     let Some((min_r, max_r, _)) = tax_rate_bounds(module) else { return false; };
-    if up { cur + 1e-9 < max_r } else { cur - 1e-9 > min_r }
+    if up { cur + EPS < max_r } else { cur - EPS > min_r }
 }
 
 pub(super) fn step_tax_rate(module: &mut Module, up: bool, factuals: &Factuals) -> Option<String> {
@@ -249,7 +253,7 @@ pub(super) fn step_tax_rate(module: &mut Module, up: bool, factuals: &Factuals) 
     };
     let old = *rate_slot;
     let next = if up { (old + step).min(max_r) } else { (old - step).max(min_r) };
-    if (next - old).abs() < 1e-9 {
+    if (next - old).abs() < EPS {
         return None;
     }
     *rate_slot = next;

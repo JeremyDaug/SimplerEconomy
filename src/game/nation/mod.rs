@@ -8,8 +8,13 @@ use std::collections::{BTreeMap, HashMap};
 use crate::game::actor::Actor;
 use crate::game::module::Module;
 use crate::game::personality::Personality;
+use constants::{
+    BASE_INTEREST_RATE, DEFAULT_AUTHORITY, DEFAULT_LEGITIMACY, DEFAULT_RULER_SHARE,
+    FIRST_LAW_REVIEW_DAY,
+};
 
 mod admin;
+mod constants;
 mod debt;
 mod firms;
 mod helpers;
@@ -133,11 +138,11 @@ impl Nation {
             property: BTreeMap::new(),
             modules: Vec::new(),
             ruler: None,
-            ruler_share: 0.1,
-            legitimacy: 0.5,
-            authority: 0.5,
+            ruler_share: DEFAULT_RULER_SHARE,
+            legitimacy: DEFAULT_LEGITIMACY,
+            authority: DEFAULT_AUTHORITY,
             debt: 0.0,
-            interest_rate: 0.05 / 50.0,
+            interest_rate: BASE_INTEREST_RATE,
             debt_crisis: false,
             interest_crisis: false,
             full_default_days: 0,
@@ -155,7 +160,7 @@ impl Nation {
             buy_bids: BTreeMap::new(),
             module_stats: Vec::new(),
             law_history: Vec::new(),
-            next_law_review_day: 30,
+            next_law_review_day: FIRST_LAW_REVIEW_DAY,
             bureaucracy_firm: None,
             law_lockouts: BTreeMap::new(),
             active_decrees: Vec::new(),

@@ -257,9 +257,9 @@ pub(crate) fn run_trade_phase(
         });
     let unmet_handling = (wanted_handling - ext.today.handling_units).max(0.0);
     {
-        let deal_step = factuals.config.deal.step.max(0.01);
+        let deal_step = factuals.config.deal.step.max(MIN_DEAL_STEP);
         let mut ups: Vec<(f64, f64)> = Vec::new();
-        if unmet_handling > 1e-6 {
+        if unmet_handling > EPS_LOOSE {
             for cand in &candidates {
                 if cand.left < 1.0 || cand.op.band.handling_units <= 0.0 {
                     continue;
@@ -298,7 +298,7 @@ pub(crate) fn run_trade_phase(
     // Fix C: A merchant with nothing to do for long enough winds up, except on
     // a port dry spell (opportunities existed, but zero port_handling was
     // available in the market that day).
-    let port_dry_spell = has_dock && !candidates.is_empty() && handling_supply_before <= 1e-6;
+    let port_dry_spell = has_dock && !candidates.is_empty() && handling_supply_before <= EPS_LOOSE;
     let idle_limit = ext.merchant_idle_days;
     for &at in &locals {
         let firm = &mut firms[at];

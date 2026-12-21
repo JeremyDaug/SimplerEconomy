@@ -16,7 +16,7 @@ pub fn max_affordable_handling(gross_margin: f64, handling_units: f64) -> f64 {
     if handling_units <= 0.0 || !gross_margin.is_finite() {
         return 0.0;
     }
-    (gross_margin / handling_units * 0.5).max(0.0)
+    (gross_margin / handling_units * HANDLING_MARGIN_SHARE).max(0.0)
 }
 
 /// # Port Handling Bid
@@ -57,7 +57,7 @@ pub fn port_handling_bid(
             return Some(((weighted / weight_sum).max(MIN_PRICE), true));
         }
     }
-    if handling_sold <= 1e-6 && best_affordable.is_some_and(|best| price > best) {
+    if handling_sold <= EPS_LOOSE && best_affordable.is_some_and(|best| price > best) {
         return Some(((price * (1.0 - deal_step)).max(MIN_PRICE), false));
     }
     None

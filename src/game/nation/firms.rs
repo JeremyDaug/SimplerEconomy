@@ -6,6 +6,10 @@ use crate::game::market::Market;
 
 use super::Nation;
 use super::helpers::*;
+use super::constants::{
+    BUREAUCRACY_GOOD, BUREAUCRACY_PROCESS, CHANCELLERY_MIN_FLOAT, CHANCELLERY_RESERVE,
+    CHANCELLERY_SEED_CAP, CHANCELLERY_SEED_SHARE, NATION_SHARE_FRACTION,
+};
 
 impl Nation {
     /// # Cover Firm Losses
@@ -65,7 +69,7 @@ impl Nation {
                 factuals.goods.insert(share, s);
             }
             let whole = crate::game::good::SHARES_PER_FIRM.floor();
-            let nation_shares = (whole * 0.6).floor().max(1.0);
+            let nation_shares = (whole * NATION_SHARE_FRACTION).floor().max(1.0);
             self.receive(share, nation_shares);
             firm.property.entry(share).or_default().quantity += (whole - nation_shares).max(0.0);
             firm.shares_outstanding = nation_shares;
@@ -109,10 +113,10 @@ impl Nation {
         if needs_bureaucracy_firm {
             let proc_id = factuals
                 .processes
-                .get(&121)
-                .filter(|p| p.outputs.iter().any(|o| o.good == 111))
+                .get(&BUREAUCRACY_PROCESS)
+                .filter(|p| p.outputs.iter().any(|o| o.good == BUREAUCRACY_GOOD))
                 .map(|p| p.id)
-                .or_else(|| pick_provision_process(factuals, 111));
+                .or_else(|| pick_provision_process(factuals, BUREAUCRACY_GOOD));
             if let Some(process_id) = proc_id {
                 let id = *next_id;
                 *next_id += 1;
@@ -127,7 +131,7 @@ impl Nation {
                     factuals.goods.insert(share, s);
                 }
                 let whole = crate::game::good::SHARES_PER_FIRM.floor();
-                let nation_shares = (whole * 0.6).floor().max(1.0);
+                let nation_shares = (whole * NATION_SHARE_FRACTION).floor().max(1.0);
                 self.receive(share, nation_shares);
                 firm.property.entry(share).or_default().quantity += (whole - nation_shares).max(0.0);
                 firm.shares_outstanding = nation_shares;
@@ -148,7 +152,7 @@ impl Nation {
                 });
                 // Modest coin-conserving operating seed from treasury if available.
                 if let Some(coin) = market.principal() {
-                    let seed = (self.holding(coin) * 0.10).min(5.0);
+                    let seed = (self.holding(coin) * CHANCELLERY_SEED_SHARE).min(CHANCELLERY_SEED_CAP);
                     if seed > 0.0 {
                         let paid = self.pay_out(coin, seed);
                         if paid > 0.0 {
@@ -243,7 +247,7 @@ impl Nation {
                 if !firm.dead {
                     let expenses = firm.budget.input_cost + firm.budget.wage;
                     let loss = (expenses - firm.budget.sold_value).max(0.0);
-                    let min_float = 10.0;
+                    let min_float = CHANCELLERY_MIN_FLOAT;
                     let float_top_up = if !self.in_full_default() {
                         (min_float - (firm.holding(coin) + loss)).max(0.0)
                     } else {
@@ -267,7 +271,7 @@ impl Nation {
                         // Remit surplus coin above a working-capital reserve back to the state treasury
                         // (Market::pay_dividends only pays Actor::Pop owners, so state-owned chancellery
                         // profits would otherwise stay trapped on the firm).
-                        let reserve = 50.0;
+                        let reserve = CHANCELLERY_RESERVE;
                         let surplus = (firm.holding(coin) - reserve).max(0.0);
                         if surplus > 0.0 {
                             let remitted = firm.release_good(coin, surplus);

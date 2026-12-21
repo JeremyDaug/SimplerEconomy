@@ -9,6 +9,15 @@ use crate::game::market::Market;
 use crate::game::pop::SellOffer;
 
 use super::Nation;
+use super::constants::{
+    ADMIN_BID_BOOTSTRAP_CEILING, ADMIN_BID_MIN_CEILING, ADMIN_BID_MIN_EFFECTIVENESS,
+    ADMIN_BID_OPERATING_FLOOR_SHARE, ADMIN_BID_TAX_NEED_FLOOR_SHARE, ADMIN_SPENDING_PRESSURE,
+    ADMIN_SPEND_CAP_SHARE, BID_EASE_FLOOR_SHARE, BID_EASE_TRIGGER, BUREAUCRACY_GOOD,
+    ENFORCEMENT_GOOD, EPS, EPS_LOOSE, EPS_TIGHT, HOUSEHOLDS_PER_ADMIN_UNIT,
+    MILITARY_CEILING_MARKUP, MILITARY_GOODS, MIN_BID, MIN_BID_EASE, MIN_CEILING_UNITS,
+    MIN_MILITARY_CEILING, MIN_QUOTE_PRICE, PROVISION_CEILING_MARKUP,
+    UNBOUNDED_PROVISION_CEILING,
+};
 
 impl Nation {
     /// Coin the nation can put toward a buy today: treasury coin, plus the
@@ -25,7 +34,7 @@ impl Nation {
     /// The nation's bid for `good`, seeded from the market price (at least
     /// 0.01, the floor its buys always paid) on first use.
     fn nation_bid(&mut self, market: &Market, good: usize) -> f64 {
-        let seed = market.price(good).max(0.01);
+        let seed = market.price(good).max(MIN_QUOTE_PRICE);
         let bid = *self.buy_bids.entry(good).or_insert(seed);
         if bid.is_finite() && bid > 0.0 { bid } else { seed }
     }
@@ -48,7 +57,7 @@ impl Nation {
         bid_ceiling: Option<f64>,
     ) {
         let config = &factuals.config.deal;
-        let price = market.price(good).max(0.01);
+        let price = market.price(good).max(MIN_QUOTE_PRICE);
         let cap = bid_ceiling.filter(|c| c.is_finite() && *c > 0.0);
         let mut next = bid;
         if let Some(c) = cap {
@@ -57,8 +66,8 @@ impl Nation {
                 next = c;
             }
         }
-        if unmet && power + 1e-12 >= next {
-            if cap.map_or(true, |c| next + 1e-12 < c) {
+        if unmet && power + EPS_TIGHT >= next {
+            if cap.map_or(true, |c| next + EPS_TIGHT < c) {
                 let step = match gap {
                     Some(gap) if gap.is_finite() && gap > 0.0 => (gap + config.step).min(config.step_max),
                     _ => config.step_max,
@@ -75,14 +84,14 @@ impl Nation {
         } else if !unmet {
             // Order filled: gently minimize cost when the bid sits near the soft ceiling.
             if let Some(c) = cap {
-                if next > c * 0.85 {
-                    let ease = config.step.max(0.02);
-                    next = (next * (1.0 - ease)).max(price * 0.5).max(1e-9);
+                if next > c * BID_EASE_TRIGGER {
+                    let ease = config.step.max(MIN_BID_EASE);
+                    next = (next * (1.0 - ease)).max(price * BID_EASE_FLOOR_SHARE).max(MIN_BID);
                 }
             }
         }
         if config.quote_pull_strength > 0.0 {
-            next = crate::game::deal::market_pull(next, price, config.quote_pull_strength, config.quote_pull_scale).max(1e-9);
+            next = crate::game::deal::market_pull(next, price, config.quote_pull_strength, config.quote_pull_scale).max(MIN_BID);
         }
         if let Some(c) = cap {
             next = next.min(c);
@@ -126,7 +135,7 @@ impl Nation {
         }
         let deal_on = factuals.config.deal.enabled;
         let tick = factuals.config.market.price_tick;
-        let price = market.price(good).max(0.01);
+        let price = market.price(good).max(MIN_QUOTE_PRICE);
         let cap = bid_ceiling.filter(|c| c.is_finite() && *c > 0.0);
         let raw_bid = if deal_on { self.nation_bid(market, good) } else { price };
         let bid = match cap {
@@ -144,13 +153,13 @@ impl Nation {
         let mut priced_out = false;
         let mut min_gap: Option<f64> = None;
         for offer in offers.iter_mut() {
-            if still <= 1e-12 { break; }
+            if still <= EPS_TIGHT { break; }
             if offer.good != good || offer.amount <= 0.0 {
                 continue;
             }
             let ask = if deal_on { market.deal_asks.get(&(offer.seller, good)).copied() } else { None };
             let pay = match ask {
-                Some(ask) if ask > bid + 1e-12 => {
+                Some(ask) if ask > bid + EPS_TIGHT => {
                     priced_out = true;
                     let gap = (ask - bid) / price;
                     min_gap = Some(min_gap.map_or(gap, |g: f64| g.min(gap)));
@@ -171,7 +180,7 @@ impl Nation {
         }
         // Unmet for bid stepping: affordable units it sought but did not get.
         // A shortfall only because the purse could not pay is not a reason to raise.
-        let unmet = sought > 0.0 && bought + 1e-9 < sought;
+        let unmet = sought > 0.0 && bought + EPS < sought;
 
         if let Some(book) = book {
             if sought > 0.0 {
@@ -184,7 +193,7 @@ impl Nation {
                 *book.deal.traded_value.entry(good).or_insert(0.0) += paid_total;
             }
             let unmet_sought = (sought - bought).max(0.0);
-            if unmet_sought > 1e-9 {
+            if unmet_sought > EPS {
                 if priced_out {
                     let row = book.deal.priced_out.entry(good).or_insert((0.0, 0.0, 0));
                     row.0 += unmet_sought;
@@ -289,7 +298,7 @@ impl Nation {
                 row.spend_aged_first(take);
                 row.quantity -= take;
                 row.sold += take;
-                debug_assert!(row.quantity + 1e-9 >= row.reserved);
+                debug_assert!(row.quantity + EPS >= row.reserved);
                 pop.receive_payment(coin, paid);
             }
             Actor::Firm(id) => {
@@ -299,7 +308,7 @@ impl Nation {
                     row.spend_aged_first(take);
                     row.quantity -= take;
                     row.sold += take;
-                    debug_assert!(row.quantity + 1e-9 >= row.reserve);
+                    debug_assert!(row.quantity + EPS >= row.reserve);
                 }
                 firm.budget.sold_value += paid;
                 firm.receive_good(coin, paid);
@@ -341,12 +350,12 @@ impl Nation {
     /// modest operating floor so they can still function. Before first tax
     /// collection (Day-1 bootstrap), falls back to a safe 5.0 coin/unit cap.
     pub fn admin_bid_ceiling(&self, good: usize, households: f64) -> f64 {
-        let base = (households / 100.0).max(0.0);
+        let base = (households / HOUSEHOLDS_PER_ADMIN_UNIT).max(0.0);
         let (total_b_need, total_e_need) = self.bureaucracy_needs(households);
-        let good_total_need = if good == 111 {
-            total_b_need.max(1e-6)
+        let good_total_need = if good == BUREAUCRACY_GOOD {
+            total_b_need.max(EPS_LOOSE)
         } else {
-            total_e_need.max(1e-6)
+            total_e_need.max(EPS_LOOSE)
         };
 
         let mut rev_sum = 0.0;
@@ -362,7 +371,7 @@ impl Nation {
                     .get(idx)
                     .map(|st| st.effectiveness)
                     .unwrap_or(1.0)
-                    .max(0.25);
+                    .max(ADMIN_BID_MIN_EFFECTIVENESS);
                 effective_tax_weight += w * eff;
                 if let Some(st) = self.module_stats.get(idx) {
                     rev_sum += st.revenue_ema.max(0.0);
@@ -374,13 +383,13 @@ impl Nation {
         let total_weight = tax_weight_sum + spend_weight_sum;
 
         // Bootstrap fallback before first tax collection.
-        if rev_sum <= 1e-6 && self.revenue_ema <= 1e-6 {
-            return 5.0;
+        if rev_sum <= EPS_LOOSE && self.revenue_ema <= EPS_LOOSE {
+            return ADMIN_BID_BOOTSTRAP_CEILING;
         }
 
-        let tax_admin_need = if good == 111 {
+        let tax_admin_need = if good == BUREAUCRACY_GOOD {
             if effective_tax_weight > 0.0 {
-                (base * effective_tax_weight).max(base * 0.25).max(1e-6)
+                (base * effective_tax_weight).max(base * ADMIN_BID_TAX_NEED_FLOOR_SHARE).max(EPS_LOOSE)
             } else {
                 0.0
             }
@@ -390,10 +399,10 @@ impl Nation {
             0.0
         };
 
-        let soft_cap = if tax_admin_need > 1e-6 && rev_sum > 1e-6 {
-            0.75 * (rev_sum / tax_admin_need)
+        let soft_cap = if tax_admin_need > EPS_LOOSE && rev_sum > EPS_LOOSE {
+            ADMIN_SPEND_CAP_SHARE * (rev_sum / tax_admin_need)
         } else {
-            0.75 * (self.revenue_ema.max(rev_sum) / good_total_need)
+            ADMIN_SPEND_CAP_SHARE * (self.revenue_ema.max(rev_sum) / good_total_need)
         };
 
         let spending_share = if total_weight > 0.0 {
@@ -401,9 +410,9 @@ impl Nation {
         } else {
             0.0
         };
-        let pressured = soft_cap * (1.0 - 0.35 * spending_share);
-        let operating_floor = ((self.revenue_ema.max(rev_sum) / good_total_need) * 0.25).max(0.25);
-        pressured.max(operating_floor).max(0.25)
+        let pressured = soft_cap * (1.0 - ADMIN_SPENDING_PRESSURE * spending_share);
+        let operating_floor = ((self.revenue_ema.max(rev_sum) / good_total_need) * ADMIN_BID_OPERATING_FLOOR_SHARE).max(ADMIN_BID_MIN_CEILING);
+        pressured.max(operating_floor).max(ADMIN_BID_MIN_CEILING)
     }
 
     /// [`Self::buy_admin_goods`] with the day's `factuals` and the day's
@@ -424,7 +433,7 @@ impl Nation {
         let (bureaucracy, enforcement) = self.bureaucracy_needs(households);
         let mut minted = 0.0;
         // 111 bureaucracy, 112 enforcement
-        for (good, need) in [(111usize, bureaucracy), (112, enforcement)] {
+        for (good, need) in [(BUREAUCRACY_GOOD, bureaucracy), (ENFORCEMENT_GOOD, enforcement)] {
             if need <= 0.0 { continue; }
             let have = self.holding(good);
             let still = (need - have).max(0.0);
@@ -489,12 +498,12 @@ impl Nation {
         let (_, military_budget, _) = self.budget_envelope(coin);
         let mut minted = 0.0;
         // 17 blades (force 1), 116 armor (armor 1), 117 supplies
-        for good in [17usize, 116, 117] {
+        for good in MILITARY_GOODS {
             let have = self.holding(good);
             let still = (need - have).max(0.0);
             if still <= 0.0 { continue; }
-            let ceiling = (((military_budget / 3.0) / still.max(0.1)).max(1.0) * 2.0)
-                .min(military_budget.max(10.0));
+            let ceiling = (((military_budget / MILITARY_GOODS.len() as f64) / still.max(MIN_CEILING_UNITS)).max(1.0) * MILITARY_CEILING_MARKUP)
+                .min(military_budget.max(MIN_MILITARY_CEILING));
             let (m, _) = self.nation_buy(
                 market,
                 factuals,
@@ -579,15 +588,15 @@ impl Nation {
                 .clamp(0.0, 1.0);
             let effective_target = target * eff;
             let still = (effective_target - self.holding(good)).max(0.0);
-            if still > 0.0 && rem_budget > 1e-6 {
+            if still > 0.0 && rem_budget > EPS_LOOSE {
                 let before_bought = self.last_day.goods_bought;
-                let est_px = market.price(good).max(0.01);
+                let est_px = market.price(good).max(MIN_QUOTE_PRICE);
                 let ceiling = if rem_budget.is_finite() {
                     (rem_budget / still.max(1.0))
-                        .max(est_px * 1.25)
+                        .max(est_px * PROVISION_CEILING_MARKUP)
                         .min(rem_budget)
                 } else {
-                    (est_px * 1.25).max(5.0)
+                    (est_px * PROVISION_CEILING_MARKUP).max(UNBOUNDED_PROVISION_CEILING)
                 };
                 let unit_px = if factuals.config.deal.enabled {
                     self.nation_bid(market, good).min(ceiling).max(est_px)
@@ -600,7 +609,7 @@ impl Nation {
                     still
                 };
                 let eff_allow_debt = allow_debt && !in_crisis;
-                if affordable_units > 1e-9 {
+                if affordable_units > EPS {
                     let (m, _) = self.nation_buy(
                         market,
                         factuals,
