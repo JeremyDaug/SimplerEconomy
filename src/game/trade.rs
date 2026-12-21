@@ -234,7 +234,9 @@ pub struct ExternalMarketData {
     pub crew_per_handling: f64,
     /// Share a trade must clear the band edge by before it is worth doing.
     pub min_margin: f64,
-    /// Chance a day that a pop founds a merchant firm, while arbitrage pays.
+    /// Opt-out switch for local merchants: `0.0` keeps founding off, anything
+    /// above lets them be founded as a normal founding candidate while
+    /// arbitrage pays. Not a daily chance any more; kept so data files load.
     pub merchant_found_chance: f64,
     /// Days of its basic needs a founder puts into a merchant.
     pub merchant_capital_days: f64,
@@ -698,8 +700,10 @@ pub struct ExternalMarket {
     pub crew_per_handling: f64,
     /// Share a trade must clear the band edge by.
     pub min_margin: f64,
-    /// Base daily chance of founding a merchant while arbitrage pays, raised by
-    /// `ExternalMarket::trade_potential` when a merchant is founded.
+    /// Opt-out switch for local merchants: `0.0` keeps founding off, anything
+    /// above lets merchants compete as a founding candidate beside the
+    /// production processes, scored by `ExternalMarket::trade_potential`. It is no
+    /// longer a daily chance (kept so existing data files still load).
     pub merchant_found_chance: f64,
     /// Days of basic needs a merchant founder puts in.
     pub merchant_capital_days: f64,
@@ -787,22 +791,31 @@ impl ExternalMarket {
         }
     }
 
-    /// # Trade Potential
+    /// # First Batch Cost
     ///
-    /// How profitable the day's [`Self::opportunities`] are, read like the
-    /// profit margin of a process: the return on the coin a trader would lay
-    /// out. It is the profit of every profitable opportunity over its cost,
-    /// each weighted by the whole units the day's depth lets trade
-    /// ([`Opportunity::units`]):
+    /// The coin a merchant needs to run a real first trade batch: the cost of
+    /// up to 10 units, with every cost in [`Opportunity::unit_cost`] (handling and
+    /// local crew at `time_price` included), of the cheapest opportunity that
+    /// has a whole unit to trade. `0.0` when there is none.
+    pub fn first_batch_cost(&self, time_price: f64) -> f64 {
+        let need = self
+            .opportunities
+            .iter()
+            .filter(|op| op.units >= 1.0)
+            .map(|op| op.unit_cost(self.crew_per_handling, time_price) * op.units.min(10.0))
+            .fold(f64::INFINITY, f64::min);
+        if need.is_finite() { need } else { 0.0 }
+    }
+
+    /// # Trade Terms
     ///
-    /// `trade_potential = Σ(units × unit_profit) / Σ(units × unit_cost)`
-    ///
-    /// with both from [`Opportunity::unit_profit`] / [`Opportunity::unit_cost`]
-    /// (handling, local crew at `time_price` and tariffs included). A 0.30 is a
-    /// 30% return on the capital. It is `0.0` with no opportunities, or when
-    /// none has both positive units and positive profit, and it rises with
-    /// any opportunity's margin.
-    pub fn trade_potential(&self, time_price: f64) -> f64 {
+    /// The day's profitable [`Self::opportunities`] in the terms a process is
+    /// scored on: the daily `(profit, cost)`, each opportunity's units (the
+    /// whole units the day's depth lets trade, [`Opportunity::units`]) times its
+    /// [`Opportunity::unit_profit`] and [`Opportunity::unit_cost`] at `time_price`,
+    /// summed. Opportunities with no units, no cost or no profit add nothing.
+    /// `(0.0, 0.0)` when there are none.
+    pub fn trade_terms(&self, time_price: f64) -> (f64, f64) {
         let (mut profit, mut cost) = (0.0, 0.0);
         for op in &self.opportunities {
             let units = op.units.max(0.0);
@@ -814,6 +827,27 @@ impl ExternalMarket {
             profit += units * unit_profit;
             cost += units * unit_cost;
         }
+        (profit, cost)
+    }
+
+    /// # Trade Potential
+    ///
+    /// How profitable the day's [`Self::opportunities`] are, read like the
+    /// profit margin of a process: the return on the coin a trader would lay
+    /// out. It is the profit of every profitable opportunity over its cost,
+    /// each weighted by the whole units the day's depth lets trade
+    /// ([`Opportunity::units`]):
+    ///
+    /// `trade_potential = Σ(units × unit_profit) / Σ(units × unit_cost)`
+    ///
+    /// with both from [`Opportunity::unit_profit`] / [`Opportunity::unit_cost`],
+    /// summed by [`Self::trade_terms`] (handling, local crew at `time_price` and
+    /// tariffs included). A 0.30 is a
+    /// 30% return on the capital. It is `0.0` with no opportunities, or when
+    /// none has both positive units and positive profit, and it rises with
+    /// any opportunity's margin.
+    pub fn trade_potential(&self, time_price: f64) -> f64 {
+        let (profit, cost) = self.trade_terms(time_price);
         if cost > 0.0 { profit / cost } else { 0.0 }
     }
 

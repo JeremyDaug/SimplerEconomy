@@ -135,7 +135,6 @@ impl PlayState {
         self.record_keeping();
         self.planning(&mut day);
         self.found_firm();
-        self.found_merchant();
         // Drift firm personalities toward current owners.
         for firm in self.actors.firms.values_mut() {
             let owners: Vec<_> = self.market.ownership.iter()

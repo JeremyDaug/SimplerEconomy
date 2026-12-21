@@ -44,8 +44,10 @@ min_bulk = 0.1
 crew_per_handling = 0.25
 # Share a trade must clear the band edge by.
 min_margin = 0.02
-# Chance a day that a pop founds a merchant while arbitrage pays, the days of
-# basic needs a founder puts in, and idle days before a merchant winds up.
+# Opt-out switch for local merchants (0.0 turns them off; anything above lets
+# them be founded like a normal firm while trade pays, scored by trade
+# potential; it is no longer a daily chance), the days of basic needs a
+# founder puts in, and idle days before a merchant winds up.
 merchant_found_chance = 0.02
 merchant_capital_days = 40.0
 merchant_idle_days = 60

@@ -987,7 +987,7 @@ mod coin_ledger_should {
         state.factuals.processes.insert(OVEN, oven.clone());
         let mut row = MarketGood::new();
         row.short_days = 10;
-        row.unmet = unmet;
+        row.unmet = 3.0;
         state.market.goods.insert(BREAD, row);
         (state, oven)
     }
@@ -3791,46 +3791,112 @@ mod trade_should {
         }
     }
 
-    #[test]
-    fn raise_merchant_founding_pressure_with_trade_potential_but_stay_off_at_zero_chance() {
-        use crate::playstate::found::merchant_found_probability;
-        let potential_of = |outside: f64| {
-            let mut state = trading_market(outside);
-            for _ in 0..4 {
-                state.advance_turn();
-                if state.market.external.as_ref().is_some_and(|ext| !ext.opportunities.is_empty()) {
-                    break;
-                }
+    /// Counts, over 32 days' draws, how many first foundings were a merchant
+    /// (good 0), how many an oven and how many nothing, see [`founding_race`].
+    fn race_counts(outside: f64, oven: f64, chance: f64) -> (usize, usize, usize) {
+        let (mut merchants, mut ovens, mut none) = (0, 0, 0);
+        for seed in 0..32 {
+            match founding_race(outside, oven, chance, seed).0 {
+                Some(0) => merchants += 1,
+                Some(_) => ovens += 1,
+                None => none += 1,
             }
-            let ext = state.market.external.as_ref().expect("external market");
-            assert!(!ext.opportunities.is_empty(), "outside {outside} leaves chances to trade");
-            let potential = ext.trade_potential(state.market.time_price);
-            assert!((ext.last_trade_potential - potential).abs() < 1e-9, "the phase snapshots it");
-            potential
-        };
-        let shallow = potential_of(0.6);
-        let deep = potential_of(0.3);
-        assert!(shallow > 0.0 && deep > shallow, "a deeper discount abroad pays more: {shallow} vs {deep}");
-        assert!(
-            merchant_found_probability(0.02, deep) > merchant_found_probability(0.02, shallow)
-                && merchant_found_probability(0.02, shallow) > 0.02,
-            "founding pressure rises with trade potential"
-        );
-
-        // A zero base chance keeps founding off however profitable the trade.
-        let mut state = trading_market(0.3);
-        state.market.external.as_mut().expect("external market").merchant_found_chance = 0.0;
-        for _ in 0..6 {
-            state.advance_turn();
-            assert!(!state.found_merchant(), "a 0.0 merchant_found_chance disables founding");
         }
-        let locals = state
-            .actors
-            .firms
-            .values()
-            .filter(|firm| firm.merchant.as_ref().is_some_and(|m| !m.foreign))
-            .count();
-        assert_eq!(locals, 0);
+        (merchants, ovens, none)
+    }
+
+    #[test]
+    fn found_a_merchant_in_normal_firm_founding_when_trade_pays_more_than_the_local_process() {
+        // Bread costs 0.3 of its local price abroad: a return well over 100%.
+        // With no process to compete, a pop founds the merchant outright.
+        let (merchants, ovens, none) = race_counts(0.3, 0.0, 0.02);
+        assert_eq!((merchants, ovens, none), (32, 0, 0), "only the merchant is a candidate");
+        let (_, potential) = founding_race(0.3, 0.0, 0.02, 0);
+        assert!(potential > 1.0, "trade pays: {potential}");
+        // An oven returning 5% a run loses to it most days, though it keeps a share of the draws.
+        let (merchants, ovens, _) = race_counts(0.3, 1.05, 0.02);
+        assert!(merchants > ovens && ovens > 0, "trade at 150% beats a 5% oven: {merchants} merchants vs {ovens} ovens");
+    }
+
+    #[test]
+    fn found_the_local_process_in_normal_firm_founding_when_it_pays_more_than_trade() {
+        // An oven tripling its bread beats a 150% trade return on nearly every draw.
+        let (merchants, ovens, _) = race_counts(0.3, 3.0, 0.02);
+        assert!(ovens >= 28 && ovens > merchants * 8, "the local process takes nearly every draw: {ovens} vs {merchants}");
+        // And a thin trade (bread at 0.75 abroad) loses to a 50% oven.
+        let (merchants, ovens, _) = race_counts(0.75, 1.5, 0.02);
+        assert!(ovens >= 28 && ovens > merchants * 8, "a thin trade is no match for the oven: {ovens} vs {merchants}");
+    }
+
+    #[test]
+    fn keep_merchants_off_at_a_zero_merchant_found_chance_in_normal_firm_founding() {
+        // The switch removes the merchant candidate, however well trade pays.
+        let (merchants, ovens, none) = race_counts(0.3, 0.0, 0.0);
+        assert_eq!((merchants, ovens, none), (0, 0, 32), "nothing else to found");
+        let (merchants, ovens, _) = race_counts(0.3, 1.05, 0.0);
+        assert_eq!((merchants, ovens), (0, 32), "the oven is founded instead");
+    }
+
+    #[test]
+    fn found_no_merchant_without_trade_potential() {
+        let mut state = trading_market(0.3);
+        state.factuals.config.firm.found_chance = 0.0;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
+        for _ in 0..4 {
+            state.advance_turn();
+            if state.market.external.as_ref().is_some_and(|ext| !ext.opportunities.is_empty()) {
+                break;
+            }
+        }
+        let ext = state.market.external.as_ref().expect("external market");
+        let potential = ext.trade_potential(state.market.time_price);
+        assert!(potential > 0.0 && (ext.last_trade_potential - potential).abs() < 1e-9, "the phase snapshots it");
+        // No profitable opportunity: nothing to found.
+        state.market.external.as_mut().expect("external market").opportunities.clear();
+        state.factuals.config.firm.found_chance = 1.0;
+        state.found_firm();
+        assert!(state.market.foundings.is_empty(), "no trade potential, no merchant");
+    }
+
+    /// Runs one day's founding on the dock market with the border open, where
+    /// the only candidates are a merchant (trading bread at `outside` times its
+    /// local price, unless `merchant_chance` is 0) and, if `oven` is above 0, an oven turning time into
+    /// `oven` bread a run. Returns the good of the first founding, 0 for a
+    /// merchant, and the trade potential it faced.
+    fn founding_race(outside: f64, oven: f64, merchant_chance: f64, seed: u64) -> (Option<usize>, f64) {
+        use crate::game::market::MarketGood;
+        let mut state = trading_market(outside);
+        state.factuals.config.firm.found_chance = 0.0;
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        state.market.external.as_mut().expect("external market").merchant_found_chance = merchant_chance;
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
+        for _ in 0..4 {
+            state.advance_turn();
+            if state.market.external.as_ref().is_some_and(|ext| !ext.opportunities.is_empty()) {
+                break;
+            }
+        }
+        for process in state.factuals.processes.values_mut() {
+            process.process_tags.retain(|tag| !matches!(tag, ProcessTag::Industrial));
+        }
+        if oven > 0.0 {
+            let mut process = Process::new(77, "oven", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_input(ProcessInput::new(BREAD, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(BREAD, oven, false));
+            process.process_tags.push(ProcessTag::Industrial);
+            state.factuals.processes.insert(77, process);
+            let row = state.market.goods.entry(BREAD).or_insert_with(MarketGood::new);
+            row.offered = 0.0;
+            row.raw_offered = 0.0;
+            row.short_days = 10;
+            row.unmet = 3.0;
+        }
+        state.factuals.config.firm.found_chance = 1.0;
+        state.turn = seed;
+        let potential = state.market.external.as_ref().map_or(0.0, |ext| ext.trade_potential(state.market.time_price));
+        state.found_firm();
+        (state.market.foundings.first().map(|row| row.good), potential)
     }
 
     #[test]

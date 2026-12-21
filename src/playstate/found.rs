@@ -27,29 +27,28 @@ use std::collections::{HashMap, HashSet};
 
 /// Most local merchants the AI founds at once.
 pub(crate) const MAX_MERCHANTS: usize = 6;
-/// How strongly [`ExternalMarket::trade_potential`] lifts the daily merchant
-/// founding chance: the base chance is multiplied by
-/// `1 + MERCHANT_POTENTIAL_GAIN × potential`, so a 30% return (0.30) makes a
-/// founding 7× as likely as the base chance, and a 5% return doubles it.
-///
-/// [`ExternalMarket::trade_potential`]: crate::game::trade::ExternalMarket::trade_potential
-pub(crate) const MERCHANT_POTENTIAL_GAIN: f64 = 20.0;
-/// Trade potential above this (a 100% return) adds no further founding pressure.
-pub(crate) const MERCHANT_POTENTIAL_CAP: f64 = 1.0;
+/// Stands for the merchant in a founding candidate's `process` slot, see
+/// [`PlayState::found_once`]; no real process has this id. A merchant is
+/// recorded under good 0, which no firm makes, so it closes no good to others.
+const MERCHANT_CANDIDATE: usize = usize::MAX;
 
-/// The effective daily chance of founding a merchant: `base_chance` raised by
-/// `trade_potential`, `(base × (1 + gain × potential)).clamp(0, 1)`.
-/// A base chance of 0 stays 0, so founding can still be switched off, and a
-/// base of 1 stays 1.
-pub(crate) fn merchant_found_probability(base_chance: f64, trade_potential: f64) -> f64 {
-    let base = base_chance.clamp(0.0, 1.0);
-    if base <= 0.0 {
-        return 0.0;
-    }
-    let potential = if trade_potential.is_finite() { trade_potential.clamp(0.0, MERCHANT_POTENTIAL_CAP) } else { 0.0 };
-    (base * (1.0 + MERCHANT_POTENTIAL_GAIN * potential)).clamp(0.0, 1.0)
+/// A local merchant as a founding candidate: the trade's profit and cost on
+/// the same terms as a process, see [`PlayState::merchant_candidate`].
+#[derive(Debug, Clone, Copy)]
+struct MerchantCandidate {
+    /// Coin a real first batch needs, see [`ExternalMarket::first_batch_cost`].
+    ///
+    /// [`ExternalMarket::first_batch_cost`]: crate::game::trade::ExternalMarket::first_batch_cost
+    batch: f64,
+    /// Expected profit a day, see [`ExternalMarket::trade_terms`].
+    ///
+    /// [`ExternalMarket::trade_terms`]: crate::game::trade::ExternalMarket::trade_terms
+    margin: f64,
+    /// The selection terms: that profit on that day's cost, so the return on
+    /// cost is exactly the trade potential, as a process's is its margin over
+    /// its spend.
+    terms: crate::game::market::SelectTerms,
 }
-
 
 impl PlayState {
     /// # Found Firm
@@ -126,6 +125,25 @@ impl PlayState {
     /// the founding is pushed onto [`Market::foundings`]. Coin only moves
     /// between listed actors, so the ledger books nothing. Returns whether a
     /// firm was founded.
+    ///
+    /// # Merchants
+    ///
+    /// While the market has an external market that allows local merchants
+    /// (`merchant_found_chance` above 0), with profitable opportunities, see
+    /// [`crate::game::trade::ExternalMarket::trade_potential`], and fewer live
+    /// local merchants than it has opportunities (at most [`MAX_MERCHANTS`]), a
+    /// merchant is one more candidate beside the processes, see
+    /// [`Self::merchant_candidate`]. It is scored by [`selection_scores`] with the
+    /// processes: its profit and spend are the day's, see
+    /// [`crate::game::trade::ExternalMarket::trade_terms`], so its return on cost is the trade
+    /// potential, the same scale as a process's margin over spend. Founders,
+    /// cooldowns, the household split, the owner split and the draw are those
+    /// of any firm. It is viable for a founder that can fund
+    /// the larger of `merchant_capital_days` of its owner share's basic needs and
+    /// the first batch (or the former alone if it cannot fund the batch), with a
+    /// margin above `firm.found_min_margin`. It has no line and no labor for the
+    /// owner, see [`Self::open_merchant`]. The day's roll is the same one as for
+    /// any firm, so no separate chance applies.
     fn found_once(&mut self, rng: &mut StdRng, base: f64, today: &mut HashMap<usize, u32>) -> bool {
         let config = &self.factuals.config;
         let found_share = config.firm.found_share;
@@ -138,6 +156,7 @@ impl PlayState {
         let cooldown = config.firm.found_cooldown_days;
         let good_cooldown = f64::from(config.firm.found_good_cooldown_days);
         let wage_days = config.firm.owner_wage_basic_days;
+        let capital_days = self.market.external.as_ref().map_or(0.0, |ext| ext.merchant_capital_days);
         let good_repeat = config.firm.found_good_repeat_factor.clamp(0.0, 1.0);
         let Some(principal) = self.market.principal() else {
             return false;
@@ -181,6 +200,10 @@ impl PlayState {
                 continue;
             }
             goods.push((output.good, id, terms));
+        }
+        let merchant = self.merchant_candidate();
+        if let Some(m) = merchant {
+            goods.push((0, MERCHANT_CANDIDATE, m.terms));
         }
         let terms: Vec<crate::game::market::SelectTerms> = goods.iter().map(|row| row.2).collect();
         let scores = crate::game::market::selection_scores(
@@ -238,6 +261,15 @@ impl PlayState {
                     let wage = wage_days * day * share;
                     let mut viable = Vec::new();
                     for &(weight, good, process) in &scored {
+                        if process == MERCHANT_CANDIDATE {
+                            if let Some(m) = merchant {
+                                let base_cost = capital_days * day * share;
+                                if let Some(cost) = merchant_cost(base_cost, m.batch, spare, m.margin, min_margin) {
+                                    viable.push((weight, cost, good, process));
+                                }
+                            }
+                            continue;
+                        }
                         let row = &self.factuals.processes[&process];
                         let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
                         let margin = founding_margin(row, target, &self.market, &self.factuals, wage, &floors);
@@ -263,6 +295,15 @@ impl PlayState {
                     let wage = wage_days * half_day;
                     let mut viable = Vec::new();
                     for &(weight, good, process) in &scored {
+                        if process == MERCHANT_CANDIDATE {
+                            if let Some(m) = merchant {
+                                let base_cost = capital_days * half_day;
+                                if let Some(cost) = merchant_cost(base_cost, m.batch, capital, m.margin, min_margin) {
+                                    viable.push((weight, cost, good, process));
+                                }
+                            }
+                            continue;
+                        }
                         let row = &self.factuals.processes[&process];
                         let cost = founding_cost(row, target, &self.market, &self.factuals, wage, viable_days);
                         let margin = founding_margin(row, target, &self.market, &self.factuals, wage, &floors);
@@ -316,64 +357,68 @@ impl PlayState {
                     Some(owner) => Some(owner),
                     None => self.actors.pops.get_mut(&chosen.pop),
                 };
-                if let Some(worker) = worker {
+                if let Some(worker) = worker.filter(|_| process != MERCHANT_CANDIDATE) {
                     give_owner_labor(worker, &self.factuals, process, target);
                 }
                 if let Some(owner) = owner {
                     self.market.pops.insert(pop_id);
                     self.actors.pops.insert(pop_id, owner);
                 }
-                self.open_firm(chosen.pop, pop_id, good, process, cost, false);
+                if process == MERCHANT_CANDIDATE {
+                    self.open_merchant(chosen.pop, pop_id, cost, false);
+                } else {
+                    self.open_firm(chosen.pop, pop_id, good, process, cost, false);
+                }
             }
             Kind::Split => {
                 let removed = self.market.pop_removals().iter().map(|row| row.id);
                 let child_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
                 let mut child = self.actors.pops.get_mut(&chosen.pop).expect("splitting owner is present").split_half(child_id);
                 child.pay_out(principal, cost);
-                give_owner_labor(&mut child, &self.factuals, process, target);
+                if process != MERCHANT_CANDIDATE {
+                    give_owner_labor(&mut child, &self.factuals, process, target);
+                }
                 self.market.pops.insert(child_id);
                 self.actors.pops.insert(child_id, child);
-                self.open_firm(chosen.pop, child_id, good, process, cost, true);
+                if process == MERCHANT_CANDIDATE {
+                    self.open_merchant(chosen.pop, child_id, cost, true);
+                } else {
+                    self.open_firm(chosen.pop, child_id, good, process, cost, true);
+                }
             }
         }
         true
     }
 
-    /// # Found Merchant
+    /// # Merchant Candidate
     ///
-    /// Lets a pop with spare coin found a local merchant firm while trading
-    /// across the border pays.
+    /// The local merchant as a founding candidate for [`Self::found_once`], if
+    /// one may be founded today.
     ///
-    /// Nothing happens without an external market, a principal currency, a
-    /// `merchant_found_chance` above 0, or any chance to trade left over
-    /// from the last trade phase, see [`crate::game::trade::ExternalMarket::opportunities`].
-    /// Live local merchants are held to the number of those chances, at
-    /// most [`MAX_MERCHANTS`]. A generator seeded by the turn draws the
-    /// chance, which is `merchant_found_chance` raised by the opportunities'
-    /// [`trade_potential`](crate::game::trade::ExternalMarket::trade_potential),
-    /// see [`merchant_found_probability`], so merchants emerge faster the more the
-    /// border trade pays. The founder is the listed pop with the most spare coin (its
-    /// principal less `pop.starting_coin_days` of [`Pop::day_savings`], lowest id
-    /// first on a tie) that holds no shares, has not founded in the last
-    /// `firm.found_cooldown_days` days, and can split a share of its
-    /// households off, see [`split_households`]. It puts
-    /// `merchant_capital_days` of that owner share's basic needs into the
-    /// firm. Coin only moves between listed actors, so the ledger books
-    /// nothing. Returns whether a merchant was founded.
-    pub(crate) fn found_merchant(&mut self) -> bool {
-        let Some(principal) = self.market.principal() else {
-            return false;
-        };
-        let Some(ext) = self.market.external.as_ref() else {
-            return false;
-        };
-        let base_chance = ext.merchant_found_chance.clamp(0.0, 1.0);
-        if base_chance <= 0.0 || ext.opportunities.is_empty() {
-            return false;
+    /// Needs a principal currency, an external market that allows merchants
+    /// (`merchant_found_chance` above 0), a positive
+    /// [`trade_potential`](crate::game::trade::ExternalMarket::trade_potential) and a
+    /// first batch to fund, see [`crate::game::trade::ExternalMarket::first_batch_cost`],
+    /// and fewer live local merchants than it has opportunities, at most
+    /// [`MAX_MERCHANTS`]. Its profit and spend a day are those of every
+    /// profitable opportunity, see [`crate::game::trade::ExternalMarket::trade_terms`], so
+    /// its return on cost is the potential, as a process's is its margin over its spend. Its
+    /// salability is the middle 0.5, it has no demand gap and no pressure.
+    ///
+    /// TODO(future): once multi-level firms exist, an existing firm that finds
+    /// most of its output is exported (or its inputs imported) should be able
+    /// to grow by adding a trade arm, instead of only a new firm being founded.
+    fn merchant_candidate(&self) -> Option<MerchantCandidate> {
+        self.market.principal()?;
+        let ext = self.market.external.as_ref()?;
+        if ext.merchant_found_chance <= 0.0 || ext.opportunities.is_empty() {
+            return None;
         }
-        // Founding pressure rises with how profitable the trade is, so merchants
-        // emerge when arbitrage pays instead of on a flat daily roll.
-        let chance = merchant_found_probability(base_chance, ext.trade_potential(self.market.time_price));
+        let potential = ext.trade_potential(self.market.time_price);
+        let batch = ext.first_batch_cost(self.market.time_price);
+        if !(potential > 0.0 && batch > 0.0) {
+            return None;
+        }
         let live = self
             .actors
             .firms
@@ -381,80 +426,27 @@ impl PlayState {
             .filter(|firm| !firm.is_dead() && firm.merchant.as_ref().is_some_and(|m| !m.foreign))
             .count();
         if live >= ext.opportunities.len().min(MAX_MERCHANTS) {
-            return false;
+            return None;
         }
-        let mut rng = StdRng::seed_from_u64(self.turn ^ 0x3E2C_4A17);
-        if rng.r#gen::<f64>() >= chance {
-            return false;
-        }
-        let capital_days = ext.merchant_capital_days;
-        // Estimate the working capital needed for a real first trade batch
-        // (up to 10 units of the cheapest current opportunity, including
-        // handling and local crew). When the founder has enough spare coin,
-        // seed the merchant with at least that much so it can trade on Day 1.
-        let batch_need = ext
-            .opportunities
-            .iter()
-            .filter(|op| op.units >= 1.0)
-            .map(|op| {
-                let unit_cost = op.unit_cost(ext.crew_per_handling, self.market.time_price);
-                unit_cost.max(0.0) * op.units.min(10.0)
-            })
-            .fold(f64::INFINITY, f64::min);
-        let batch_need = if batch_need.is_finite() { batch_need } else { 0.0 };
-        let config = &self.factuals.config;
-        let (found_share, owner_households) = (config.firm.found_share, config.firm.found_owner_households);
-        let (min_households, reserve_days, cooldown) =
-            (config.pop.split_min_households, config.pop.starting_coin_days, config.firm.found_cooldown_days);
-        let turn = self.turn;
-        let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
-        ids.sort_unstable();
-        let mut best: Option<(f64, usize, f64, f64)> = None;
-        // TODO(future): once multi-level firms exist, an existing firm that finds
-        // most of its output is exported (or its inputs imported) should also
-        // be able to grow by adding a trade arm, instead of only a shareless pop
-        // founding a stand-alone merchant here.
-        for id in ids {
-            let Some(pop) = self.actors.pops.get(&id) else { continue };
-            let founded_recently = self
-                .market
-                .foundings
-                .iter()
-                .any(|row| row.founder == id && turn.saturating_sub(row.turn) < u64::from(cooldown));
-            if founded_recently || self.market.holds_shares(id) {
-                continue;
-            }
-            let count = pop.demographics.household.count;
-            let Some(households) = split_households(found_share, count, min_households) else { continue };
-            let households = households.min(owner_households);
-            let day = pop.day_savings(&self.market);
-            let spare = pop.holding(principal) - reserve_days * day;
-            let base_cost = capital_days * day * households / count;
-            let target_cost = base_cost.max(batch_need);
-            let cost = if spare + 1e-9 >= target_cost { target_cost } else { base_cost };
-            if cost > 0.0 && spare + 1e-9 >= cost && best.is_none_or(|(most, ..)| spare > most) {
-                best = Some((spare, id, households, cost));
-            }
-        }
-        let Some((_, founder, households, cost)) = best else {
-            return false;
-        };
-        let removed = self.market.pop_removals().iter().map(|row| row.id);
-        let owner_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
-        let currencies = self.market.currencies.clone();
-        let payer = self.actors.pops.get_mut(&founder).expect("founder is present");
-        payer.pay_out(principal, cost);
-        let owner = payer.split_off(owner_id, households, &currencies, &[]);
-        self.market.pops.insert(owner_id);
-        self.actors.pops.insert(owner_id, owner);
-        self.open_merchant(founder, owner_id, cost);
-        true
+        let (margin, spend) = ext.trade_terms(self.market.time_price);
+        Some(MerchantCandidate {
+            batch,
+            margin,
+            terms: crate::game::market::SelectTerms {
+                profit: margin,
+                spend,
+                salability: 0.5,
+                gap_runs: 0.0,
+                pressure: 1.0,
+            },
+        })
     }
 
     /// # Open Merchant
     ///
     /// Starts a merchant firm owned by pop `owner`, with `capital` of the
-    /// principal already paid out of `founder`'s side.
+    /// principal already paid out of `founder`'s side. `owner_split` marks the
+    /// owner split route, as for [`Self::open_firm`].
     ///
     /// The firm takes the next free id and has no production line, only a
     /// [`crate::game::trade::Merchant`] mark, so it never starves. It holds
@@ -463,7 +455,7 @@ impl PlayState {
     /// market's events and on [`Market::foundings`] under good 0, which no
     /// firm ever makes, so it does not close a good to the other founders.
     /// Returns the firm id.
-    pub(crate) fn open_merchant(&mut self, founder: usize, owner: usize, capital: f64) -> usize {
+    pub(crate) fn open_merchant(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
         let Some(principal) = self.market.principal() else {
             return 0;
         };
@@ -474,7 +466,9 @@ impl PlayState {
             firm_id += 1;
         }
         self.market.events.lock().unwrap().push(crate::game::market::SimEvent::FoundFirm { pop: founder, firm: firm_id });
-        self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: owner });
+        if owner != founder {
+            self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: owner });
+        }
         let mut firm = Firm::new(firm_id, "merchants".to_string());
         firm.property.insert(principal, FirmPRow::new().with_quantity(capital));
         firm.starting_capital = Some(capital);
@@ -491,7 +485,7 @@ impl PlayState {
             owner,
             founder,
             good: 0,
-            owner_split: false,
+            owner_split,
         });
         self.actors.firms.insert(firm_id, firm);
         if let Some(owner_pop) = self.actors.pops.get_mut(&owner) {
@@ -1185,6 +1179,21 @@ fn materials_offered(process: &crate::game::process::Process, market: &Market) -
     }).all(|input| market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0))
 }
 
+
+/// The capital a merchant founding costs a founder holding `funds`, or `None`
+/// when it is not viable.
+///
+/// `base` is the founder's share of the basic-needs days the merchant is
+/// seeded with. A founder that can fund the larger of that and the first
+/// trade `batch` pays it, so the merchant can trade on its first day;
+/// otherwise it pays `base` alone. Not viable on no cost, on funds short of the
+/// cost, or on a `margin` no better than `min_margin`, the test a process
+/// meets too.
+fn merchant_cost(base: f64, batch: f64, funds: f64, margin: f64, min_margin: f64) -> Option<f64> {
+    let target = base.max(batch);
+    let cost = if funds + 1e-9 >= target { target } else { base };
+    (cost > 0.0 && funds + 1e-9 >= cost && margin > min_margin).then_some(cost)
+}
 
 fn weighted_cost(items: &[(f64, f64, usize, usize)], rng: &mut impl Rng) -> Option<(f64, f64, usize, usize)> {
     let total: f64 = items.iter().map(|(weight, _, _, _)| weight.max(0.0)).sum();
@@ -2026,38 +2035,4 @@ pub(crate) fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize
         }
     }
     taken
-}
-
-#[cfg(test)]
-mod merchant_found_probability_should {
-    use super::*;
-
-    #[test]
-    fn stay_off_at_a_zero_base_chance_however_profitable_the_trade() {
-        for potential in [0.0, 0.3, 1.0, 50.0, f64::NAN] {
-            assert_eq!(merchant_found_probability(0.0, potential), 0.0);
-        }
-    }
-
-    #[test]
-    fn keep_the_base_chance_without_trade_potential_and_guarantee_at_one() {
-        assert!((merchant_found_probability(0.02, 0.0) - 0.02).abs() < 1e-12);
-        assert!((merchant_found_probability(0.02, -0.5) - 0.02).abs() < 1e-12);
-        assert_eq!(merchant_found_probability(1.0, 0.0), 1.0);
-        assert_eq!(merchant_found_probability(1.0, 0.7), 1.0);
-    }
-
-    #[test]
-    fn rise_with_trade_potential_up_to_the_cap() {
-        let mut last = merchant_found_probability(0.02, 0.0);
-        for potential in [0.05, 0.1, 0.2, 0.3, 0.5, 1.0] {
-            let next = merchant_found_probability(0.02, potential);
-            assert!(next > last, "{potential}: {next} should beat {last}");
-            last = next;
-        }
-        assert!((merchant_found_probability(0.02, 0.30) - 0.14).abs() < 1e-12, "a 30% return is 7x the base");
-        assert!((merchant_found_probability(0.02, 0.05) - 0.04).abs() < 1e-12, "a 5% return doubles it");
-        assert_eq!(merchant_found_probability(0.02, 5.0), merchant_found_probability(0.02, 1.0), "capped");
-        assert!(merchant_found_probability(0.5, 1.0) <= 1.0);
-    }
 }
