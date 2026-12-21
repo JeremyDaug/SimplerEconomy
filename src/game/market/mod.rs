@@ -214,6 +214,10 @@ pub struct Market {
     /// Units and coin value each seller gave today, by seller and good.
     /// Filled by [`Self::write_deal_day`] so taxes can read it after the shops.
     pub sold: HashMap<(Actor, usize), (f64, f64)>,
+    /// The outside world this market trades with, see
+    /// [`crate::game::trade::ExternalMarket`]. `None` means no trade across
+    /// the border.
+    pub external: Option<crate::game::trade::ExternalMarket>,
 }
 
 /// A special good whose holders this market records.
@@ -403,6 +407,7 @@ impl Market {
             deal_mean_coin: 0.0,
             deal_stats: crate::game::deal::DealStats::default(),
             sold: HashMap::new(),
+            external: None,
         }
     }
 
@@ -458,10 +463,11 @@ impl Market {
         }
         // No firm's buffer holds more than its share of the coin on the
         // market, so the buffers together never ask for more coin than exists.
-        let live = firms.iter().filter(|firm| !firm.is_dead()).count().max(1);
+        let live = firms.iter().filter(|firm| !firm.is_dead() && !firm.is_foreign_trader()).count().max(1);
         let reserve_cap = factuals.config.firm.reserve_coin_share * coin_total(pops, firms, &tender) / live as f64;
         let bills: Vec<(usize, f64, Vec<(usize, f64)>)> = firms
             .iter()
+            .filter(|firm| !firm.is_foreign_trader())
             .map(|firm| {
                 let subject = OwnershipSubject::Firm(firm.id);
                 let profit = firm_profit(firm);
@@ -760,6 +766,21 @@ impl Market {
                     *nation_kept.entry(good).or_insert(0.0) += kept;
                 }
             }
+        }
+        // Trade across the border: merchants and foreign traders buy port
+        // handling and goods off the posted offers and post their imports.
+        if self.external.is_some() {
+            crate::game::trade::run_trade_phase(
+                self,
+                factuals,
+                pops,
+                firms,
+                &mut offers,
+                nation.as_deref_mut(),
+                banned,
+                &mut early_sales,
+                &mut book,
+            );
         }
         // Only whole buy steps exist to the market: a fraction stays with its
         // holder.

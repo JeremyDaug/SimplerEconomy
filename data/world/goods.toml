@@ -1,6 +1,12 @@
 # World data: goods (factuals).
 # Human-editable. Starting prices, pops, and firms are initialization data, not here.
 #
+# Labor and local services (time, cargo, clerical_work, bureaucracy,
+# enforcement, craftsmanship) are restricted so they stay in their market and
+# are never traded across the border, see crate::game::trade::is_tradeable.
+# TODO(future): offshoring, telecommunications and telework can relax the
+# service restrictions so some of these can be imported or exported.
+#
 # Tags (optional): "restricted", "immobile", "exposure", "untradeable", "skill",
 # "industrial", "research", "money", "auctioned", or { transport = 1.0 }.
 # Restricted stays in its market. A trade on that tile can still move it.
@@ -27,7 +33,7 @@ name = "time"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = [{ transport = 1.0 }]
+tags = ["restricted", { transport = 1.0 }]
 
 [[goods]]
 id = 1
@@ -389,7 +395,7 @@ name = "cargo"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = [{ transport = 4.0 }]
+tags = ["restricted", { transport = 4.0 }]
 
 # Land. The first auctioned good. One unit is one plot of usable land.
 # Restricted and immobile so it stays in its market. Auctioned so it clears
@@ -508,7 +514,7 @@ name = "clerical_work"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = []
+tags = ["restricted"]
 
 # Bureaucracy. Produced from clerical work (and later other goods).
 # The nation buys it to meet its bureaucracy need.
@@ -518,7 +524,7 @@ name = "bureaucracy"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = []
+tags = ["restricted"]
 
 # Enforcement. Direct good for now. The nation buys it to meet its
 # enforcement need. Can grow a secondary production step later.
@@ -528,7 +534,7 @@ name = "enforcement"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = []
+tags = ["restricted"]
 
 # Paper. Input to bureaucracy. Made from wood.
 [[goods]]
@@ -546,7 +552,7 @@ name = "craftsmanship"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
-tags = []
+tags = ["restricted"]
 
 # Armor. Per-man defensive rating when equipped.
 [[goods]]
@@ -565,3 +571,39 @@ mass = 1.0
 volume = 0.002
 decay_rate = 0.05
 tags = []
+
+# Shoreline. Finite plots of coast a dock can stand on. Mirrors land: restricted
+# and immobile so it stays in its market, auctioned so it clears only on the
+# end-of-day highest-bid walk. It never decays and no process makes it, so the
+# plots a scenario hands out are the most docks the coast can hold.
+[[goods]]
+id = 118
+name = "shoreline"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["auctioned", "restricted", "immobile"]
+
+# A day's use of one plot of shoreline. Mirrors land use but carries no
+# land_use tag, so subsistence never rents it. Produced from held shoreline by
+# the Internal shoreline-use process, rented out by its owner, and spent by a
+# dock. Gone by night.
+[[goods]]
+id = 119
+name = "shoreline use"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Port handling. A day's dock throughput: loading, unloading and storing cargo
+# at the border. Made by competing dock firms, and bought by merchants and
+# foreign traders to move goods across the border. Gone by night, so a dock's
+# capacity is use-it-or-lose-it. Local, so it is never itself traded abroad.
+[[goods]]
+id = 120
+name = "port_handling"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]

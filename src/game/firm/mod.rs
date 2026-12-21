@@ -535,6 +535,10 @@ pub struct Firm {
     /// it, see `firm.chronic_security_weight`, and adds to its good's shortage
     /// pressure. See [`Self::chronic_inputs`].
     pub chronic: HashMap<usize, Vec<usize>>,
+    /// Set when this firm trades across the border instead of producing,
+    /// see [`crate::game::trade::Merchant`]. A merchant has no production
+    /// line, so it never starves.
+    pub merchant: Option<crate::game::trade::Merchant>,
 }
 
 /// What one production line made and bought on a day.
@@ -817,6 +821,7 @@ impl Firm {
             catch_up: HashMap::new(),
             catch_up_order: HashMap::new(),
             chronic: HashMap::new(),
+            merchant: None,
         }
     }
 
@@ -1221,6 +1226,15 @@ impl Firm {
         }
         let total: f64 = self.margins.iter().sum();
         Some(total / self.margins.len() as f64)
+    }
+
+    /// # Is Foreign Trader
+    ///
+    /// Whether this is the day's transient foreign trading firm, see
+    /// [`crate::game::trade::foreign_trader`]. It has no owners, so the
+    /// market pays it no owner wage or dividend.
+    pub fn is_foreign_trader(&self) -> bool {
+        self.merchant.as_ref().is_some_and(|merchant| merchant.foreign)
     }
 
     /// # Is Dead

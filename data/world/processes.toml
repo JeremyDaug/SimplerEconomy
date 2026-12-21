@@ -935,3 +935,39 @@ inputs = [
 outputs = [
     { good = 112, amount = 1.0 },
 ]
+
+# Open shoreline-use process. Mirrors land use (process 95): anyone holding
+# auctioned shoreline can run it. Baseline is free (capital only), optional
+# time upkeep boosts the yield. Tagged Internal so it needs no firm line.
+[[processes]]
+id = 128
+name = "shoreline use"
+complexity = 0.5
+tags = ["internal"]
+inputs = [
+    { good = 118, amount = 1.0, type = "capital" },
+    { good = 0, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [
+    { good = 119, amount = 1.0 },
+]
+
+# Port handling. Dock and wharf firms run this. One plot of shoreline use and
+# two craftsmanship (the longshoremen's labor, made from local time) handle 20
+# units of cargo capacity. A wood tool is optional capital, and wood
+# optional upkeep, each raising the throughput. Industrial, so the firm
+# founder can open it wherever port handling is dear. A shoreline or labor
+# shortage throttles it, because the input is the limit.
+[[processes]]
+id = 129
+name = "port handling"
+tags = ["industrial"]
+inputs = [
+    { good = 119, amount = 1.0 },
+    { good = 114, amount = 2.0 },
+    { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
+    { good = 7, amount = 0.2, optional = true, optional_effects = [{ output = 0.1 }] },
+]
+outputs = [
+    { good = 120, amount = 20.0 },
+]

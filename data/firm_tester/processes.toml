@@ -905,3 +905,17 @@ inputs = [
 outputs = [
     { good = 117, amount = 5.0 },
 ]
+
+# The Shoreline Landowner rents out its shoreline the way the Landowner
+# rents its land. One plot of shoreline is held, used and returned, and the
+# shoreline stays with the firm while its use is sold. Id 130 sits clear of
+# the world's processes, see the port handling process of data/world.
+[[processes]]
+id = 130
+name = "rent shoreline"
+inputs = [
+    { good = 118, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 119, amount = 1.0 },
+]

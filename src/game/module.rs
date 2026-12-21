@@ -313,6 +313,32 @@ pub enum Module {
         #[serde(default)]
         owned_firm: Option<usize>,
     },
+    /// A tariff on goods crossing the border.
+    ///
+    /// Widens the price band around the external price, see
+    /// [`crate::game::trade::PriceBand`], and collects `rate` of the external
+    /// value of each unit traded, from the trader at the border, into the
+    /// treasury. `good` names one good, or `None` for every tradeable good. `import`
+    /// and `export` say which direction it hits. The rate is a share, so 0.1 is
+    /// 10%, and it is scaled by the module's administrative effectiveness.
+    /// A revenue module: it needs both bureaucracy and enforcement.
+    Tariff {
+        /// The good taxed, or `None` for all tradeable goods.
+        #[serde(default)]
+        good: Option<usize>,
+        /// Share of the external value.
+        rate: f64,
+        /// Whether imports pay it.
+        #[serde(default = "yes")]
+        import: bool,
+        /// Whether exports pay it.
+        #[serde(default)]
+        export: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn one() -> f64 {
@@ -389,6 +415,14 @@ impl Module {
     pub fn monopoly_charter(&self) -> Option<(&GoodTarget, crate::game::actor::Actor)> {
         match self {
             Self::MonopolyCharter { target, holder } => Some((target, *holder)),
+            _ => None,
+        }
+    }
+
+    /// The tariff module, if this is one: good, rate, imports, exports.
+    pub fn tariff(&self) -> Option<(Option<usize>, f64, bool, bool)> {
+        match self {
+            Self::Tariff { good, rate, import, export } => Some((*good, *rate, *import, *export)),
             _ => None,
         }
     }
@@ -485,6 +519,16 @@ impl Module {
             Self::Services { process, .. } => format!("Services:{process}"),
             Self::Research { .. } => "Research".to_string(),
             Self::Festival { .. } => "Festival".to_string(),
+            Self::Tariff { good, import, export, .. } => {
+                let scope = good.map_or("all".to_string(), |g| format!("g{g}"));
+                let dir = match (import, export) {
+                    (true, true) => "both",
+                    (true, false) => "import",
+                    (false, true) => "export",
+                    (false, false) => "none",
+                };
+                format!("Tariff:{scope}:{dir}")
+            }
         }
     }
 }

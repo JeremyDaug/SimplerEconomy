@@ -241,6 +241,10 @@ struct FirmLineRow {
 pub(crate) fn load_scenario(dir: &Path, factuals: &mut Factuals) -> Result<Scenario, ScenarioError> {
     load_goods(&dir.join("goods.toml"), factuals)?;
     load_processes(&dir.join("processes.toml"), factuals)?;
+    // The scenario's external market lays over the world's, when it has one.
+    factuals
+        .merge_external_market(dir.join("external_market.toml"))
+        .map_err(|err| ScenarioError::new(err.to_string()))?;
     let goods = name_index(
         factuals.goods.iter().map(|(id, good)| (*id, good.name.as_str())),
         "good",

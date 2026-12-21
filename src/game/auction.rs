@@ -130,7 +130,10 @@ fn private_daily(actor: crate::game::actor::Actor, pops: &[Pop], firms: &[Firm],
     }
 }
 fn daily_land_stream(market: &Market, factuals: &Factuals, good: usize) -> f64 {
-    let Some(use_good) = factuals.land_use() else {
+    // Land and shoreline each turn into their own use good by their own process.
+    let Some((use_good, process_id)) = crate::game::land_use::use_pair(factuals, good)
+        .or_else(|| factuals.land_use().map(|use_good| (use_good, crate::game::land_use::LAND_USE_PROCESS)))
+    else {
         return NOTIONAL_DAILY_RENT;
     };
     let price = market.price(use_good);
@@ -139,7 +142,7 @@ fn daily_land_stream(market: &Market, factuals: &Factuals, good: usize) -> f64 {
     }
     // Prefer the process yield when the land-use process is loaded.
     let yield_per = factuals
-        .get_process(crate::game::land_use::LAND_USE_PROCESS)
+        .get_process(process_id)
         .and_then(|p| p.outputs.iter().find(|o| o.good == use_good))
         .map(|o| o.amount)
         .unwrap_or(1.0);
