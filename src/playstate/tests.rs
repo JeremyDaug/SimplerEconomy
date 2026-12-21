@@ -3719,7 +3719,7 @@ mod trade_should {
         ext.volatility = 0.0;
         ext.mean_reversion = 0.0;
         ext.merchant_found_chance = 1.0;
-        ext.goods.insert(BREAD, ExternalGood { base_price: outside, price: outside, transport_rate: 0.1 });
+        ext.goods.insert(BREAD, ExternalGood::new(outside, 0.1, ext.default_capacity));
         state.market.external = Some(ext);
         state
     }
@@ -3857,7 +3857,7 @@ mod trade_should {
         let mut state = closed_market();
         let mut ext = ExternalMarket::new();
         ext.merchant_idle_days = 3;
-        ext.goods.insert(BREAD, ExternalGood { base_price: 1.0, price: 1.0, transport_rate: 0.1 });
+        ext.goods.insert(BREAD, ExternalGood::new(1.0, 0.1, ext.default_capacity));
         state.market.external = Some(ext);
         state.factuals.goods.insert(PORT_HANDLING, good(PORT_HANDLING, 1.0, &[GoodTag::Restricted]));
         let mut firm = crate::game::firm::Firm::new(9, "merchants".into());
@@ -3890,7 +3890,7 @@ mod trade_should {
     fn open_the_outside_market_from_the_loaded_data_on_the_first_day() {
         let mut state = dock_market();
         let mut data = crate::game::trade::ExternalMarketData::default();
-        data.goods.insert(BREAD, crate::game::trade::ExternalGoodData { base_price: 1.5, transport_rate: None });
+        data.goods.insert(BREAD, crate::game::trade::ExternalGoodData { base_price: 1.5, transport_rate: None, capacity: None });
         state.factuals.external_market = Some(data);
         state.advance_turn();
         let ext = state.market.external.as_ref().expect("opened from the data");

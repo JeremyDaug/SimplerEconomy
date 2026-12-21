@@ -359,6 +359,29 @@ impl PlayState {
             return false;
         }
         let capital_days = ext.merchant_capital_days;
+        // Estimate the working capital needed for a real first trade batch
+        // (up to 10 units of the cheapest current opportunity, including
+        // handling and local crew). When the founder has enough spare coin,
+        // seed the merchant with at least that much so it can trade on Day 1.
+        let batch_need = ext
+            .opportunities
+            .iter()
+            .filter(|op| op.units >= 1.0)
+            .map(|op| {
+                let crew_cost = op.band.handling_units * ext.crew_per_handling * self.market.time_price;
+                let unit_cost = match op.direction {
+                    crate::game::trade::TradeDirection::Import => op.band.import_cost + crew_cost,
+                    crate::game::trade::TradeDirection::Export => {
+                        op.local_price
+                            + op.band.ext_price * op.band.export_tariff
+                            + op.band.handling_price * op.band.handling_units
+                            + crew_cost
+                    }
+                };
+                unit_cost.max(0.0) * op.units.min(10.0)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let batch_need = if batch_need.is_finite() { batch_need } else { 0.0 };
         let config = &self.factuals.config;
         let (found_share, owner_households) = (config.firm.found_share, config.firm.found_owner_households);
         let (min_households, reserve_days, cooldown) =
@@ -382,7 +405,9 @@ impl PlayState {
             let households = households.min(owner_households);
             let day = pop.day_savings(&self.market);
             let spare = pop.holding(principal) - reserve_days * day;
-            let cost = capital_days * day * households / count;
+            let base_cost = capital_days * day * households / count;
+            let target_cost = base_cost.max(batch_need);
+            let cost = if spare + 1e-9 >= target_cost { target_cost } else { base_cost };
             if cost > 0.0 && spare + 1e-9 >= cost && best.is_none_or(|(most, ..)| spare > most) {
                 best = Some((spare, id, households, cost));
             }

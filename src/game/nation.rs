@@ -3354,8 +3354,11 @@ impl Nation {
                 && self.debt_brake >= 0.90
                 && self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
                 && self.legitimacy >= 0.40;
+            let trade_imbalance = market.external.as_ref().map_or(0.0, |ext| ext.trade_imbalance);
+            let trade_deficit = trade_imbalance > 0.2 && intv >= -0.35;
             let wants_tax = in_default
                 || fiscal_stress
+                || trade_deficit
                 || revenue_tax_count < 2
                 || cen > 0.15
                 || intv > 0.15
@@ -3367,6 +3370,7 @@ impl Nation {
                     in_default,
                     can_enact_tax && wants_tax,
                     can_enact_non_tax,
+                    trade_imbalance,
                     factuals,
                 )
                 .into_iter()
@@ -3521,6 +3525,7 @@ impl Nation {
         in_default: bool,
         allow_tax: bool,
         allow_non_tax: bool,
+        trade_imbalance: f64,
         factuals: &Factuals,
     ) -> Vec<(Module, String, f64, f64)> {
         let cen = self.personality.centralization.clamp(-1.0, 1.0);
@@ -3596,10 +3601,24 @@ impl Nation {
                 .iter()
                 .any(|m| matches!(m, Module::Tariff { good: None, import: true, .. }));
             if factuals.external_market.is_some() && !has_import_tariff {
-                let score = 0.40 + 0.45 * intv + 0.20 * cen + 0.10 * agg + stress_bonus;
+                // Persistent import coin drain (trade_imbalance > 0.2) lifts the
+                // tariff score proportionally, allowing even moderate/neutral
+                // rulers to respond to a severe trade deficit while still
+                // respecting strongly free-trade rulers (intv < -0.35).
+                let deficit_bonus = if trade_imbalance > 0.2 && intv >= -0.35 {
+                    ((trade_imbalance - 0.2) / 0.8).clamp(0.0, 1.0) * 0.35
+                } else {
+                    0.0
+                };
+                let score = 0.40 + 0.45 * intv + 0.20 * cen + 0.10 * agg + stress_bonus + deficit_bonus;
+                let reason = if deficit_bonus > 0.0 {
+                    format!("{why} (trade deficit import tariff, imbalance {trade_imbalance:+.2}, intv {intv:+.2})")
+                } else {
+                    format!("{why} (protectionist import tariff, intv {intv:+.2}, cen {cen:+.2})")
+                };
                 out.push((
                     Module::Tariff { good: None, rate: 0.05, import: true, export: false },
-                    format!("{why} (protectionist import tariff, intv {intv:+.2}, cen {cen:+.2})"),
+                    reason,
                     -0.02,
                     score,
                 ));
@@ -6412,12 +6431,33 @@ mod tariff_should {
         matches!(module, Module::Tariff { good: None, import: true, .. })
     }
 
-    fn tariff_score(nation: &Nation, factuals: &Factuals, stress: bool) -> Option<f64> {
+    fn tariff_score_with_imbalance(nation: &Nation, factuals: &Factuals, stress: bool, trade_imbalance: f64) -> Option<f64> {
         nation
-            .score_law_candidates(stress, false, true, false, factuals)
+            .score_law_candidates(stress, false, true, false, trade_imbalance, factuals)
             .into_iter()
             .find(|c| is_import_tariff(&c.0))
             .map(|c| c.3)
+    }
+
+    fn tariff_score(nation: &Nation, factuals: &Factuals, stress: bool) -> Option<f64> {
+        tariff_score_with_imbalance(nation, factuals, stress, 0.0)
+    }
+
+    #[test]
+    fn boost_tariff_score_under_trade_deficit_except_for_free_traders() {
+        let factuals = with_external(true);
+        let neutral = Nation::new(1, "Neutral");
+        let balanced = tariff_score_with_imbalance(&neutral, &factuals, false, 0.0).expect("candidate");
+        let mild = tariff_score_with_imbalance(&neutral, &factuals, false, 0.2).expect("candidate");
+        let severe = tariff_score_with_imbalance(&neutral, &factuals, false, 0.8).expect("candidate");
+        near(balanced, mild);
+        assert!(severe > balanced + 0.20, "severe trade deficit should boost tariff score: {balanced} -> {severe}");
+
+        let mut free_trader = Nation::new(2, "FreeTrader");
+        free_trader.personality.intervention = -0.5;
+        let ft_balanced = tariff_score_with_imbalance(&free_trader, &factuals, false, 0.0).expect("candidate");
+        let ft_severe = tariff_score_with_imbalance(&free_trader, &factuals, false, 0.9).expect("candidate");
+        near(ft_balanced, ft_severe);
     }
 
     #[test]

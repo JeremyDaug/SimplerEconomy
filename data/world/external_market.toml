@@ -23,8 +23,18 @@ transport_rate = 0.10
 # An external price moves a thousandth as fast as a local one from the same
 # net trade, the outside world being that much larger.
 amv_sensitivity_divisor = 1000.0
-# Daily random step, as a share of base.
+# Legacy daily random step, kept for compatibility with scenario overrides.
 volatility = 0.002
+# 3-layer global price momentum: each interval (days) rolls a value in
+# [-momentum_range, +momentum_range], and all three layers are summed daily.
+momentum_intervals = [1, 10, 50]
+momentum_range = 0.02
+# Global market daily capacity per good before net trade accelerates price
+# movement. Imports and exports stay infinite; volume past capacity pushes
+# prices faster with every step.
+# TODO(future): derive capacity and base prices from a globe_stats abstraction
+# (global pops, owners, firms, production and consumption).
+default_capacity = 500.0
 # Share of the gap to base that closes each day.
 mean_reversion = 0.02
 # Port handling units per unit of bulk, and the least bulk a unit counts as.

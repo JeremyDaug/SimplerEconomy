@@ -75,6 +75,34 @@ const FLOOR_DECAY: f64 = 0.97;
 /// The external price is held within this many times its base, either way.
 const PRICE_SWING: f64 = 10.0;
 
+/// External price threshold below which random momentum rolls bias upward so
+/// the global market can never bottom out like a local market.
+pub const PRICE_FLOOR_THRESHOLD: f64 = 0.1;
+
+/// Hard positive floor for external prices when base is tiny.
+const PRICE_HARD_FLOOR: f64 = 0.01;
+
+/// Default refresh intervals (in days) for the 3 global price momentum layers.
+pub const DEFAULT_MOMENTUM_INTERVALS: [u64; 3] = [1, 10, 50];
+
+/// Default per-layer random momentum roll range (+/-2%).
+pub const DEFAULT_MOMENTUM_RANGE: f64 = 0.02;
+
+/// Default daily volume per good the global market absorbs before price
+/// movement accelerates.
+/// TODO(future): derive global market capacity and base prices from a
+/// `globe_stats` abstraction (global pops, owners, firms, production and
+/// consumption).
+pub const DEFAULT_CAPACITY: f64 = 500.0;
+
+/// Daily cap on the fractional price push from net trade flow, so extreme
+/// single-day volume can never NaN or blow up.
+const MAX_FLOW_STEP: f64 = 0.25;
+
+/// Exponential moving average weight for rolling border coin flows used in
+/// [`ExternalMarket::trade_imbalance`].
+const IMBALANCE_EMA_ALPHA: f64 = 0.10;
+
 /// # Is Tradeable
 ///
 /// Whether `good` may cross the border of `market`.
@@ -108,6 +136,10 @@ pub struct ExternalGoodData {
     pub base_price: f64,
     /// This good's transport rate, or `None` for the market's.
     pub transport_rate: Option<f64>,
+    /// Daily net volume this good's global market absorbs before price
+    /// movement accelerates, or `None` for [`ExternalMarketData::default_capacity`].
+    /// TODO(future): derive from `globe_stats` global production/consumption.
+    pub capacity: Option<f64>,
 }
 
 /// # External Market Data
@@ -125,8 +157,17 @@ pub struct ExternalMarketData {
     /// How many times slower the external price moves than a local one
     /// from the same net trade.
     pub amv_sensitivity_divisor: f64,
-    /// Daily random step of an external price, as a share of its base.
+    /// Legacy daily random step of an external price, kept for compatibility.
     pub volatility: f64,
+    /// Refresh intervals (in days) for the 3 global price momentum layers.
+    pub momentum_intervals: [u64; 3],
+    /// Per-layer random momentum roll range (+/- this fraction, default 0.02).
+    pub momentum_range: f64,
+    /// Default daily net volume per good the global market absorbs before
+    /// price movement accelerates.
+    /// TODO(future): derive from `globe_stats` (global pops, owners, firms,
+    /// production and consumption).
+    pub default_capacity: f64,
     /// Share of the gap to its base an external price closes each day.
     pub mean_reversion: f64,
     /// Units of port handling one unit of bulk needs.
@@ -154,6 +195,9 @@ impl Default for ExternalMarketData {
             transport_rate: 0.10,
             amv_sensitivity_divisor: 1000.0,
             volatility: 0.002,
+            momentum_intervals: DEFAULT_MOMENTUM_INTERVALS,
+            momentum_range: DEFAULT_MOMENTUM_RANGE,
+            default_capacity: DEFAULT_CAPACITY,
             mean_reversion: 0.02,
             handling_per_bulk: 0.05,
             min_bulk: 0.1,
@@ -199,6 +243,8 @@ struct ExternalGoodRow {
     base_price: f64,
     #[serde(default)]
     transport_rate: Option<f64>,
+    #[serde(default)]
+    capacity: Option<f64>,
 }
 
 /// An external market file. Every key is optional, so a scenario can
@@ -209,6 +255,12 @@ struct ExternalFile {
     transport_rate: Option<f64>,
     amv_sensitivity_divisor: Option<f64>,
     volatility: Option<f64>,
+    #[serde(default)]
+    momentum_intervals: Option<[u64; 3]>,
+    #[serde(default)]
+    momentum_range: Option<f64>,
+    #[serde(default)]
+    default_capacity: Option<f64>,
     mean_reversion: Option<f64>,
     handling_per_bulk: Option<f64>,
     min_bulk: Option<f64>,
@@ -285,6 +337,18 @@ impl ExternalMarketData {
         if let Some(v) = file.volatility {
             next.volatility = check_range("volatility", v, 0.0, 1.0)?;
         }
+        if let Some(v) = file.momentum_intervals {
+            if v.iter().any(|&d| d == 0) {
+                return Err(ExternalMarketLoadError::Invalid("momentum_intervals must each be >= 1".into()));
+            }
+            next.momentum_intervals = v;
+        }
+        if let Some(v) = file.momentum_range {
+            next.momentum_range = check_range("momentum_range", v, 0.0, 0.5)?;
+        }
+        if let Some(v) = file.default_capacity {
+            next.default_capacity = check_range("default_capacity", v, 1.0, 1e12)?;
+        }
         if let Some(v) = file.mean_reversion {
             next.mean_reversion = check_range("mean_reversion", v, 0.0, 1.0)?;
         }
@@ -325,7 +389,11 @@ impl ExternalMarketData {
                 Some(v) => Some(check_range("transport_rate", v, 0.0, 0.9)?),
                 None => None,
             };
-            next.goods.insert(id, ExternalGoodData { base_price: row.base_price, transport_rate });
+            let capacity = match row.capacity {
+                Some(v) => Some(check_range("capacity", v, 1.0, 1e12)?),
+                None => None,
+            };
+            next.goods.insert(id, ExternalGoodData { base_price: row.base_price, transport_rate, capacity });
         }
         *self = next;
         Ok(())
@@ -345,6 +413,19 @@ pub struct ExternalGood {
     pub price: f64,
     /// This good's transport rate, each way.
     pub transport_rate: f64,
+    /// Daily net volume this good's global market absorbs before price
+    /// movement accelerates.
+    /// TODO(future): link to `globe_stats` global production and consumption.
+    pub capacity: f64,
+    /// Active random momentum values for the 3 refresh-interval layers.
+    pub momentum: [f64; 3],
+}
+
+impl ExternalGood {
+    /// Creates a live external good starting at `base_price` with zero momentum.
+    pub fn new(base_price: f64, transport_rate: f64, capacity: f64) -> Self {
+        Self { base_price, price: base_price, transport_rate, capacity, momentum: [0.0; 3] }
+    }
 }
 
 /// One good's trade in a day, in units.
@@ -505,8 +586,16 @@ pub struct ExternalMarket {
     pub transport_rate: f64,
     /// How many times slower an external price moves than a local one.
     pub amv_sensitivity_divisor: f64,
-    /// Daily random step, as a share of base.
+    /// Legacy daily random step, as a share of base.
     pub volatility: f64,
+    /// Refresh intervals (in days) for the 3 global price momentum layers.
+    pub momentum_intervals: [u64; 3],
+    /// Per-layer random momentum roll range (+/- this fraction).
+    pub momentum_range: f64,
+    /// Default daily net volume per good the global market absorbs before
+    /// price movement accelerates.
+    /// TODO(future): connect to `globe_stats` global pops/firms/consumption.
+    pub default_capacity: f64,
     /// Share of the gap to base closed a day.
     pub mean_reversion: f64,
     /// Port handling units per unit of bulk.
@@ -529,6 +618,15 @@ pub struct ExternalMarket {
     pub total: TradeDayStats,
     /// Days of trade run.
     pub days: u64,
+    /// Rolling EMA of daily border coin inflow.
+    pub rolling_border_in: f64,
+    /// Rolling EMA of daily border coin outflow.
+    pub rolling_border_out: f64,
+    /// Signed rolling trade imbalance in `[-1.0, +1.0]`: `+1.0` = pure import
+    /// coin drain, `-1.0` = pure export coin inflow, `0.0` = balanced or idle.
+    pub trade_imbalance: f64,
+    /// Last day count folded into `trade_imbalance`, to avoid double counting.
+    imbalance_days: u64,
     /// Today's chances to trade, best gap first.
     pub opportunities: Vec<Opportunity>,
 }
@@ -557,11 +655,11 @@ impl ExternalMarket {
             .map(|(&id, row)| {
                 (
                     id,
-                    ExternalGood {
-                        base_price: row.base_price,
-                        price: row.base_price,
-                        transport_rate: row.transport_rate.unwrap_or(data.transport_rate),
-                    },
+                    ExternalGood::new(
+                        row.base_price,
+                        row.transport_rate.unwrap_or(data.transport_rate),
+                        row.capacity.unwrap_or(data.default_capacity),
+                    ),
                 )
             })
             .collect();
@@ -570,6 +668,9 @@ impl ExternalMarket {
             transport_rate: data.transport_rate,
             amv_sensitivity_divisor: data.amv_sensitivity_divisor,
             volatility: data.volatility,
+            momentum_intervals: data.momentum_intervals,
+            momentum_range: data.momentum_range,
+            default_capacity: data.default_capacity,
             mean_reversion: data.mean_reversion,
             handling_per_bulk: data.handling_per_bulk,
             min_bulk: data.min_bulk,
@@ -581,6 +682,10 @@ impl ExternalMarket {
             today: TradeDayStats::default(),
             total: TradeDayStats::default(),
             days: 0,
+            rolling_border_in: 0.0,
+            rolling_border_out: 0.0,
+            trade_imbalance: 0.0,
+            imbalance_days: 0,
             opportunities: Vec::new(),
         }
     }
@@ -661,6 +766,75 @@ impl ExternalMarket {
         (price * (1.0 + LOCAL_AMV_STEP * imbalance / divisor.max(1.0))).max(MIN_PRICE)
     }
 
+    /// # Flow Step With Capacity
+    ///
+    /// The external price after `net_import` units were imported net of
+    /// exports, accounting for the global market's daily `capacity`.
+    ///
+    /// Imports and exports are never hard-capped by `capacity`. Within
+    /// `capacity`, the external price takes the gentle [`Self::flow_step`]
+    /// nudge. Once `|net_import|` exceeds `capacity`, every step past
+    /// `capacity` accelerates the price movement quadratically (up on heavy
+    /// net imports, down on heavy net exports), clamped to `+/-MAX_FLOW_STEP`
+    /// per day so extreme volume never NaNs or blows up.
+    pub fn flow_step_with_capacity(
+        price: f64,
+        net_import: f64,
+        depth: f64,
+        divisor: f64,
+        capacity: f64,
+    ) -> f64 {
+        let cap = capacity.max(1.0);
+        let imbalance = (net_import / depth.max(1.0)).clamp(-1.0, 1.0);
+        let gentle = LOCAL_AMV_STEP * imbalance / divisor.max(1.0);
+        let abs_net = net_import.abs();
+        let accel = if abs_net > cap {
+            let excess = (abs_net - cap) / cap;
+            0.005 * (excess + excess * excess) * net_import.signum()
+        } else {
+            0.0
+        };
+        let step = (gentle + accel).clamp(-MAX_FLOW_STEP, MAX_FLOW_STEP);
+        (price * (1.0 + step)).max(MIN_PRICE)
+    }
+
+    /// # Roll Momentum Layer
+    ///
+    /// Rolls one layer's momentum value in `[-range, +range]`. When `price`
+    /// dips below [`PRICE_FLOOR_THRESHOLD`] (`0.1`), the probability of an
+    /// upward roll increases smoothly toward 95% as price approaches 0, so the
+    /// global market can never bottom out like a local market.
+    pub fn roll_momentum_layer(rng: &mut impl Rng, price: f64, range: f64) -> f64 {
+        if !(range.is_finite() && range > 0.0) {
+            return 0.0;
+        }
+        let bias = if price < PRICE_FLOOR_THRESHOLD {
+            ((PRICE_FLOOR_THRESHOLD - price) / PRICE_FLOOR_THRESHOLD).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p_up = 0.5 + 0.45 * bias;
+        let magnitude = rng.r#gen::<f64>() * range;
+        if rng.r#gen::<f64>() < p_up { magnitude } else { -magnitude }
+    }
+
+    /// # Update Trade Imbalance
+    ///
+    /// Folds one day's total border coin inflow and outflow into the rolling
+    /// EMA and recomputes [`Self::trade_imbalance`] in `[-1.0, +1.0]`.
+    pub fn update_trade_imbalance(&mut self, border_in: f64, border_out: f64) {
+        self.rolling_border_in =
+            (1.0 - IMBALANCE_EMA_ALPHA) * self.rolling_border_in + IMBALANCE_EMA_ALPHA * border_in.max(0.0);
+        self.rolling_border_out =
+            (1.0 - IMBALANCE_EMA_ALPHA) * self.rolling_border_out + IMBALANCE_EMA_ALPHA * border_out.max(0.0);
+        let total = self.rolling_border_in + self.rolling_border_out;
+        self.trade_imbalance = if total > 1e-9 {
+            ((self.rolling_border_out - self.rolling_border_in) / total).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
     /// # Sweep Foreign Trader
     ///
     /// Sweeps the foreign trader out over the border at the day's close and
@@ -675,27 +849,40 @@ impl ExternalMarket {
         sweep_foreign_trader(market, trader, &mut swept);
         self.today.add(&swept);
         self.total.add(&swept);
+        if self.days > self.imbalance_days {
+            self.update_trade_imbalance(self.today.border_in_total(), self.today.border_out_total());
+            self.imbalance_days = self.days;
+        }
     }
 
     /// # Step Prices
     ///
     /// Moves every external price one day.
     ///
-    /// Each good takes [`Self::walk_step`] with a noise drawn from a
-    /// generator seeded by `seed` and the good, then [`Self::flow_step`] on its
-    /// net import in `net_import` against its depth in `depth`. A good
-    /// missing from either map has no flow.
+    /// Each good refreshes any of its 3 momentum layers whose interval divides
+    /// [`Self::days`] (default 1, 10, and 50 days, rolling in `+/-momentum_range`
+    /// with an upward bias when `price < 0.1`), sums all three layers daily
+    /// alongside gentle mean reversion toward `base_price`, and then applies
+    /// [`Self::flow_step_with_capacity`] on its net import in `net_import`.
     pub fn step_prices(&mut self, seed: u64, net_import: &BTreeMap<usize, f64>, depth: &BTreeMap<usize, f64>) {
-        let (reversion, volatility, divisor) = (self.mean_reversion, self.volatility, self.amv_sensitivity_divisor);
+        let (reversion, divisor) = (self.mean_reversion, self.amv_sensitivity_divisor);
+        let (intervals, range, day) = (self.momentum_intervals, self.momentum_range, self.days);
         for (&good, row) in self.goods.iter_mut() {
             let mut rng = StdRng::seed_from_u64(seed ^ (good as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-            // A sum of three uniforms, centered and scaled to about -1..=1.
-            let noise = (rng.r#gen::<f64>() + rng.r#gen::<f64>() + rng.r#gen::<f64>() - 1.5) * (2.0 / 3.0);
-            let mut price = Self::walk_step(row.price, row.base_price, reversion, volatility, noise);
+            for (layer, &interval) in intervals.iter().enumerate() {
+                if interval > 0 && day % interval == 0 {
+                    row.momentum[layer] = Self::roll_momentum_layer(&mut rng, row.price, range);
+                }
+            }
+            let combined = row.momentum[0] + row.momentum[1] + row.momentum[2];
+            let floor = (row.base_price / PRICE_SWING).max(PRICE_HARD_FLOOR).max(MIN_PRICE);
+            let ceil = (row.base_price * PRICE_SWING).max(floor);
+            let mut price = (row.price * (1.0 + combined) + reversion * (row.base_price - row.price))
+                .clamp(floor, ceil);
             let net = net_import.get(&good).copied().unwrap_or(0.0);
             if net != 0.0 {
-                let depth = depth.get(&good).copied().unwrap_or(1.0);
-                price = Self::flow_step(price, net, depth, divisor).clamp(row.base_price / PRICE_SWING, row.base_price * PRICE_SWING);
+                let d = depth.get(&good).copied().unwrap_or(1.0);
+                price = Self::flow_step_with_capacity(price, net, d, divisor, row.capacity).clamp(floor, ceil);
             }
             row.price = price;
         }
@@ -1143,6 +1330,13 @@ impl Phase<'_> {
         let landed = ((spent + if foreign { ext_cost } else { 0.0 }) / units).max(MIN_PRICE);
         let floor = trader.deal.ask_floor.entry(good).or_insert(landed);
         *floor = landed.max(MIN_PRICE);
+        if foreign {
+            // Foreign traders price imports competitively near external landed
+            // cost + margin rather than piggybacking on an inflated local price
+            // and repatriating the entire domestic spread abroad.
+            let parity_ask = (landed * (1.0 + self.ext.min_margin)).max(MIN_PRICE);
+            trader.deal.ask_abs.insert(good, parity_ask);
+        }
         let held = trader.property.get(&good).map(|row| row.available()).unwrap_or(0.0);
         self.offers.push(SellOffer { seller: buyer, good, amount: held });
         let stats = &mut self.ext.today;
@@ -1217,9 +1411,18 @@ impl Phase<'_> {
                 None => units -= 1.0,
             }
         }
-        let Some((plan, h_paid, c_paid)) = done else {
+        let Some((mut plan, h_paid, c_paid)) = done else {
             return 0.0;
         };
+        if foreign {
+            // Foreign exporters bid competitively near external net parity
+            // instead of taking collapsed local asks and sweeping the entire
+            // export spread out of the economy.
+            let parity_bid = ((sell_unit - overhead) / (1.0 + self.ext.min_margin)).max(MIN_PRICE);
+            for fill in &mut plan {
+                fill.price = fill.price.max(parity_bid);
+            }
+        }
         let (taken, paid) = self.execute_fills(trader, good, &plan, foreign);
         if taken < 1.0 {
             return 0.0;
@@ -1295,6 +1498,10 @@ pub(crate) fn run_trade_phase(
         market.external = Some(ext);
         return;
     }
+    if ext.days > ext.imbalance_days {
+        ext.update_trade_imbalance(ext.today.border_in_total(), ext.today.border_out_total());
+        ext.imbalance_days = ext.days;
+    }
     ext.today = TradeDayStats::default();
     ext.opportunities.clear();
     // Merchants hold unsold imports from yesterday: list them again, and let a
@@ -1320,6 +1527,11 @@ pub(crate) fn run_trade_phase(
     }
     // Asks first, so every purchase below meets the day's real asks.
     market.post_asks(factuals, pops, firms, offers);
+    let handling_supply_before: f64 = offers
+        .iter()
+        .filter(|offer| offer.good == PORT_HANDLING && offer.amount > 0.0)
+        .map(|offer| offer_available(offer, pops, firms))
+        .sum();
     let handling_price = offers
         .iter()
         .filter(|offer| offer.good == PORT_HANDLING && offer.amount > 0.0)
@@ -1413,7 +1625,70 @@ pub(crate) fn run_trade_phase(
             }
         }
     }
-    // A merchant with nothing to do for long enough winds up.
+    // Fix B: When port_handling demand exceeded supply, record a bounded
+    // scarcity stand-in bid and buyer-side outcomes so port_handling reprices
+    // upward above Dock break-even instead of staying flat during shortages.
+    let unmet_handling = (wanted_handling - ext.today.handling_units).max(0.0);
+    if unmet_handling > 1e-6 {
+        let mut weighted_bid = 0.0;
+        let mut weight_sum = 0.0;
+        let deal_step = factuals.config.deal.step.max(0.01);
+        for cand in &candidates {
+            if cand.left < 1.0 || cand.op.band.handling_units <= 0.0 {
+                continue;
+            }
+            let gross_margin = match cand.op.direction {
+                TradeDirection::Import => {
+                    cand.op.local_price
+                        - cand.op.band.ext_price * (1.0 + cand.op.band.transport_rate + cand.op.band.import_tariff)
+                }
+                TradeDirection::Export => {
+                    cand.op.band.ext_price * (1.0 - cand.op.band.transport_rate - cand.op.band.export_tariff)
+                        - cand.op.local_price
+                }
+            };
+            let margin_per_h = (gross_margin / cand.op.band.handling_units).max(0.0);
+            if margin_per_h <= handling_price {
+                continue;
+            }
+            // Willing bid is half the gross trade margin per unit of handling,
+            // capped at 2x current handling price so one outlier good cannot
+            // spike port_handling wildly in a single tick.
+            let willing = (margin_per_h * 0.5)
+                .min(handling_price.max(MIN_PRICE) * 2.0)
+                .max(handling_price * (1.0 + deal_step));
+            let w = cand.left * cand.op.band.handling_units;
+            weighted_bid += willing * w;
+            weight_sum += w;
+        }
+        if weight_sum > 0.0 {
+            let scarcity_bid = (weighted_bid / weight_sum).max(MIN_PRICE);
+            let entry = book.deal.stand_in.entry(PORT_HANDLING).or_insert((0.0, 0));
+            entry.0 += scarcity_bid;
+            entry.1 += 1;
+            for &at in &locals {
+                let buyer = Actor::Firm(firms[at].id);
+                let out = book.deal.outcomes.entry((buyer, PORT_HANDLING)).or_default();
+                out.wanted += unmet_handling / locals.len().max(1) as f64;
+                out.raise = true;
+                out.no_seller = true;
+            }
+        }
+    }
+    // Fix C: A merchant with nothing to do for long enough winds up, except on
+    // a port dry spell (opportunities existed, but zero port_handling was
+    // available in the market that day).
+    let has_dock = ext.total.handling_units > 0.0
+        || firms.iter().any(|f| {
+            !f.is_dead()
+                && f.production_line.iter().any(|line| {
+                    factuals
+                        .processes
+                        .get(&line.process)
+                        .is_some_and(|p| p.outputs.iter().any(|o| o.good == PORT_HANDLING))
+                })
+        });
+    let port_dry_spell = has_dock && !candidates.is_empty() && handling_supply_before <= 1e-6;
     let idle_limit = ext.merchant_idle_days;
     for &at in &locals {
         let firm = &mut firms[at];
@@ -1427,7 +1702,7 @@ pub(crate) fn run_trade_phase(
         if let Some(m) = firm.merchant.as_mut() {
             if traded || stock >= 1.0 {
                 m.idle_days = 0;
-            } else {
+            } else if !port_dry_spell {
                 m.idle_days += 1;
                 if m.idle_days >= idle_limit && idle_limit > 0 {
                     firm.dead = true;
@@ -1517,7 +1792,7 @@ mod trade_should {
         let mut ext = ExternalMarket::new();
         ext.volatility = 0.0;
         ext.mean_reversion = 0.0;
-        ext.goods.insert(BREAD, ExternalGood { base_price: outside, price: outside, transport_rate: 0.1 });
+        ext.goods.insert(BREAD, ExternalGood::new(outside, 0.1, ext.default_capacity));
         market.external = Some(ext);
         let mut pop = Pop::new(1);
         pop.property.insert(TIME, PopPRow::new(1000.0));
@@ -1760,17 +2035,19 @@ mod trade_should {
     fn step_the_same_walk_from_the_same_seed() {
         let make = || {
             let mut ext = ExternalMarket::new();
-            ext.goods.insert(BREAD, ExternalGood { base_price: 1.0, price: 1.0, transport_rate: 0.1 });
+            ext.goods.insert(BREAD, ExternalGood::new(1.0, 0.1, ext.default_capacity));
             ext
         };
         let (mut a, mut b) = (make(), make());
         for day in 0..50u64 {
             a.step_prices(day, &BTreeMap::new(), &BTreeMap::new());
             b.step_prices(day, &BTreeMap::new(), &BTreeMap::new());
+            a.days += 1;
+            b.days += 1;
         }
         assert_eq!(a, b);
-        assert!(a.goods[&BREAD].price != 1.0, "noise moves the price");
-        assert!((a.goods[&BREAD].price - 1.0).abs() < 0.2, "and it stays near base");
+        assert!(a.goods[&BREAD].price != 1.0, "momentum moves the price");
+        assert!((0.3..=3.0).contains(&a.goods[&BREAD].price), "and it stays bounded, got {}", a.goods[&BREAD].price);
     }
 
     #[test]
@@ -1815,9 +2092,11 @@ mod trade_should {
         near(w.stats.foreign_units, 40.0);
         let baker = w.firms.iter().find(|f| f.id == BAKER).unwrap();
         near(baker.holding(BREAD), 160.0);
-        near(baker.holding(COIN), 12.0);
-        // The border paid the baker 12 and the dock 0.02.
-        near(w.stats.border_in[&COIN], 12.02);
+        // Foreign exporter bids at competitive export parity:
+        // (0.5 * 0.9 - 0.01 * 0.05) / 1.02 per unit, lifting local sellers above collapsed asks.
+        let parity_bid = (0.5 * 0.9 - 0.01 * 0.05) / 1.02;
+        near(baker.holding(COIN), 40.0 * parity_bid);
+        near(w.stats.border_in[&COIN], 40.0 * parity_bid + 0.02);
         assert!(w.stats.border_out.is_empty());
     }
 
@@ -2022,5 +2301,152 @@ mod trade_should {
         near(trader.holding(BREAD), 0.0);
         assert!(trader.is_foreign_trader());
         assert_eq!(trader.id, FOREIGN_TRADER_ID);
+    }
+
+    #[test]
+    fn move_global_prices_with_three_layer_momentum_and_floor_guardrail() {
+        let mut ext = ExternalMarket::new();
+        ext.goods.insert(BREAD, ExternalGood::new(0.20, 0.1, ext.default_capacity));
+        // A low-priced good starting below 0.1 tests the upward-bias floor guardrail.
+        const CHEAP: usize = 3;
+        ext.goods.insert(CHEAP, ExternalGood::new(0.05, 0.1, ext.default_capacity));
+
+        let mut min_bread = f64::INFINITY;
+        let mut max_bread = 0.0_f64;
+        let mut min_cheap = f64::INFINITY;
+        for day in 0..1000u64 {
+            ext.step_prices(day ^ 0xA5A5_1234, &BTreeMap::new(), &BTreeMap::new());
+            ext.days += 1;
+            let pb = ext.goods[&BREAD].price;
+            let pc = ext.goods[&CHEAP].price;
+            assert!(pb.is_finite() && pc.is_finite());
+            min_bread = min_bread.min(pb);
+            max_bread = max_bread.max(pb);
+            min_cheap = min_cheap.min(pc);
+        }
+        // Noticeable movement (far more than the old +/-0.6%), without pinning or bottoming out.
+        assert!(max_bread - min_bread > 0.05, "3-layer momentum should move prices noticeably: {min_bread}..{max_bread}");
+        assert!(min_bread >= 0.02 && max_bread <= 2.0, "bread stayed in reasonable bounds: {min_bread}..{max_bread}");
+        assert!(min_cheap >= PRICE_HARD_FLOOR, "cheap good never bottomed out below floor: {min_cheap}");
+
+        // Directly verify upward bias below 0.1 vs neutral above 0.1.
+        let mut rng_low = StdRng::seed_from_u64(999);
+        let mut rng_high = StdRng::seed_from_u64(999);
+        let ups_low = (0..1000).filter(|_| ExternalMarket::roll_momentum_layer(&mut rng_low, 0.02, 0.02) > 0.0).count();
+        let ups_high = (0..1000).filter(|_| ExternalMarket::roll_momentum_layer(&mut rng_high, 0.50, 0.02) > 0.0).count();
+        assert!(ups_low > 750, "below 0.1 should strongly bias rolls upward, got {ups_low}/1000");
+        assert!((440..=560).contains(&ups_high), "above 0.1 should be ~50/50, got {ups_high}/1000");
+    }
+
+    #[test]
+    fn accelerate_external_price_movement_past_global_capacity() {
+        let cap = 500.0;
+        let within_imp = ExternalMarket::flow_step_with_capacity(1.0, 250.0, 500.0, 1000.0, cap) - 1.0;
+        let over_1x_imp = ExternalMarket::flow_step_with_capacity(1.0, 1000.0, 500.0, 1000.0, cap) - 1.0;
+        let over_2x_imp = ExternalMarket::flow_step_with_capacity(1.0, 1500.0, 500.0, 1000.0, cap) - 1.0;
+        assert!(within_imp > 0.0 && over_1x_imp > within_imp * 10.0, "past capacity accelerates: {within_imp} vs {over_1x_imp}");
+        assert!(over_2x_imp > over_1x_imp * 2.0, "second step past capacity accelerates further: {over_1x_imp} vs {over_2x_imp}");
+
+        let over_1x_exp = 1.0 - ExternalMarket::flow_step_with_capacity(1.0, -1000.0, 500.0, 1000.0, cap);
+        let over_2x_exp = 1.0 - ExternalMarket::flow_step_with_capacity(1.0, -1500.0, 500.0, 1000.0, cap);
+        assert!(over_1x_exp > 0.0 && over_2x_exp > over_1x_exp * 2.0, "exports accelerate downward past capacity");
+
+        // Extreme volume stays clamped and finite.
+        let extreme = ExternalMarket::flow_step_with_capacity(1.0, 1e9, 500.0, 1000.0, cap);
+        assert!(extreme.is_finite() && extreme <= 1.0 + MAX_FLOW_STEP + 1e-9);
+    }
+
+    #[test]
+    fn price_foreign_imports_at_competitive_landed_parity() {
+        let mut w = world(2.0, 0.5);
+        w.factuals.config.deal.enabled = true;
+        w.firms.push(foreign_trader());
+        let mut sales = HashMap::new();
+        let mut book = ShopBook::default();
+        run_trade_phase(
+            &mut w.market,
+            &w.factuals,
+            &mut w.pops,
+            &mut w.firms,
+            &mut w.offers,
+            Some(&mut w.nation),
+            &HashSet::new(),
+            &mut sales,
+            &mut book,
+        );
+        // post_asks runs right after run_trade_phase in market_day; verify it preserves parity ask.
+        w.market.post_asks(&w.factuals, &mut w.pops, &mut w.firms, &w.offers);
+        let foreign = w.firms.iter().find(|f| f.id == FOREIGN_TRADER_ID).expect("foreign trader");
+        let ask = foreign.deal.ask_abs.get(&BREAD).copied().expect("foreign parity ask set");
+        let landed = foreign.deal.ask_floor[&BREAD];
+        near(ask, landed * 1.02);
+        let posted_ask = w.market.deal_asks[&(Actor::Firm(FOREIGN_TRADER_ID), BREAD)];
+        assert!(posted_ask < 0.65, "posted foreign ask ({posted_ask}) stays near landed parity, not inflated local price (2.0)");
+    }
+
+    #[test]
+    fn record_port_handling_scarcity_bid_and_push_price_up_on_shortage() {
+        let mut w = world(1.0, 0.5).with_merchant(1000.0);
+        // Remove all port_handling offers to create a pure shortage.
+        w.offers.retain(|o| o.good != PORT_HANDLING);
+        let mut sales = HashMap::new();
+        let mut book = ShopBook::default();
+        run_trade_phase(
+            &mut w.market,
+            &w.factuals,
+            &mut w.pops,
+            &mut w.firms,
+            &mut w.offers,
+            Some(&mut w.nation),
+            &HashSet::new(),
+            &mut sales,
+            &mut book,
+        );
+        let (bid_sum, count) = book.deal.stand_in.get(&PORT_HANDLING).copied().expect("scarcity stand_in recorded");
+        assert_eq!(count, 1);
+        assert!(bid_sum > w.market.price(PORT_HANDLING), "scarcity bid ({bid_sum}) exceeds current handling price");
+        let merch_out = book.deal.outcomes.get(&(Actor::Firm(MERCHANT), PORT_HANDLING)).expect("merchant outcome recorded");
+        assert!(merch_out.raise && merch_out.no_seller && merch_out.wanted > 0.0);
+    }
+
+    #[test]
+    fn protect_local_merchant_idle_days_during_port_dry_spell() {
+        let mut w = world(1.0, 0.5).with_merchant(1000.0);
+        let ext = w.market.external.as_mut().unwrap();
+        ext.merchant_idle_days = 2;
+        ext.total.handling_units = 10.0;
+        // Zero port_handling available despite a profitable import opportunity.
+        w.offers.retain(|o| o.good != PORT_HANDLING);
+        for _ in 0..5 {
+            let mut sales = HashMap::new();
+            let mut book = ShopBook::default();
+            run_trade_phase(
+                &mut w.market,
+                &w.factuals,
+                &mut w.pops,
+                &mut w.firms,
+                &mut w.offers,
+                Some(&mut w.nation),
+                &HashSet::new(),
+                &mut sales,
+                &mut book,
+            );
+        }
+        assert!(!w.merchant().is_dead(), "merchant survives port dry spell while opportunities exist");
+        assert_eq!(w.merchant().merchant.as_ref().unwrap().idle_days, 0);
+    }
+
+    #[test]
+    fn track_rolling_trade_imbalance_from_border_coin_flows() {
+        let mut ext = ExternalMarket::new();
+        near(ext.trade_imbalance, 0.0);
+        for _ in 0..20 {
+            ext.update_trade_imbalance(10.0, 90.0);
+        }
+        assert!(ext.trade_imbalance > 0.75, "heavy import drain yields positive imbalance: {}", ext.trade_imbalance);
+        for _ in 0..60 {
+            ext.update_trade_imbalance(90.0, 10.0);
+        }
+        assert!(ext.trade_imbalance < -0.70, "heavy export inflow flips imbalance negative: {}", ext.trade_imbalance);
     }
 }
