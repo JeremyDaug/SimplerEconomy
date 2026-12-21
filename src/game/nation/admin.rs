@@ -6,15 +6,16 @@ use crate::game::module::Module;
 
 use super::{Military, Nation};
 use super::constants::{
-    ADMIN_WEIGHT_BABY_TAX, ADMIN_WEIGHT_BAN, ADMIN_WEIGHT_BORDER, ADMIN_WEIGHT_CHARTER,
-    ADMIN_WEIGHT_INCOME_TAX, ADMIN_WEIGHT_POLL_TAX, ADMIN_WEIGHT_PUBLIC_PROVISION,
-    ADMIN_WEIGHT_SALES_TAX, ADMIN_WEIGHT_VAT, ADMIN_WEIGHT_WEALTH_TAX, AUTHORITY_COMFORT,
-    BUREAUCRACY_GOOD, BUREAUCRACY_REFORM_BONUS, BUREAUCRACY_REFORM_NEED_FACTOR,
-    COURT_BASELINE_SHARE, ENFORCEMENT_FLOOR_AGG, ENFORCEMENT_FLOOR_BASE, ENFORCEMENT_FLOOR_CEN,
-    ENFORCEMENT_FLOOR_MAX, ENFORCEMENT_FLOOR_MIN, ENFORCEMENT_GOOD, ENFORCEMENT_WEIGHT_BORDER,
-    EPS, EPS_TIGHT, ESTABLISHED_LAW_DAYS, HOUSEHOLDS_PER_ADMIN_UNIT,
-    LOW_LEGITIMACY_ENFORCEMENT_EXTRA, MILITARY_REFORM_NEED_FACTOR, STARVED_EFFECTIVENESS,
-    UNTESTED_TAX_SCORE,
+    ADMIN_HEALTHY_COVERAGE, ADMIN_MIN_COVERAGE, ADMIN_MIN_MODULE_EFFECTIVENESS,
+    ADMIN_MIN_PROJECTED_COVERAGE, ADMIN_WEIGHT_BABY_TAX, ADMIN_WEIGHT_BAN, ADMIN_WEIGHT_BORDER,
+    ADMIN_WEIGHT_CHARTER, ADMIN_WEIGHT_INCOME_TAX, ADMIN_WEIGHT_POLL_TAX,
+    ADMIN_WEIGHT_PUBLIC_PROVISION, ADMIN_WEIGHT_SALES_TAX, ADMIN_WEIGHT_VAT,
+    ADMIN_WEIGHT_WEALTH_TAX, AUTHORITY_COMFORT, BUREAUCRACY_GOOD, BUREAUCRACY_REFORM_BONUS,
+    BUREAUCRACY_REFORM_NEED_FACTOR, COURT_BASELINE_SHARE, EMERGENCY_TAX_MAX_ADMIN_WEIGHT,
+    ENFORCEMENT_FLOOR_AGG, ENFORCEMENT_FLOOR_BASE, ENFORCEMENT_FLOOR_CEN, ENFORCEMENT_FLOOR_MAX,
+    ENFORCEMENT_FLOOR_MIN, ENFORCEMENT_GOOD, ENFORCEMENT_WEIGHT_BORDER, EPS, EPS_TIGHT,
+    ESTABLISHED_LAW_DAYS, HOUSEHOLDS_PER_ADMIN_UNIT, LOW_LEGITIMACY_ENFORCEMENT_EXTRA,
+    MILITARY_REFORM_NEED_FACTOR, STARVED_EFFECTIVENESS, UNTESTED_TAX_SCORE,
 };
 
 impl Nation {
@@ -80,25 +81,25 @@ impl Nation {
     /// Minimum admin-weighted mean module effectiveness a state must hold
     /// before it may enact further (non-emergency) laws. Below this the
     /// bureaucracy is already failing to staff what it has.
-    pub const ADMIN_MIN_COVERAGE: f64 = 0.85;
+    pub const ADMIN_MIN_COVERAGE: f64 = ADMIN_MIN_COVERAGE;
 
     /// A single admin-weighted module below this effectiveness means the
     /// bureaucracy is strained (same threshold as the
     /// `BureaucracyReform` decree trigger).
-    pub const ADMIN_MIN_MODULE_EFFECTIVENESS: f64 = 0.70;
+    pub const ADMIN_MIN_MODULE_EFFECTIVENESS: f64 = ADMIN_MIN_MODULE_EFFECTIVENESS;
 
     /// Mean effectiveness below which the marginal projection in
     /// [`Self::admin_can_support`] is applied (a fully funded state is trusted
     /// to have headroom; a partly strained one is not).
-    pub const ADMIN_HEALTHY_COVERAGE: f64 = 0.98;
+    pub const ADMIN_HEALTHY_COVERAGE: f64 = ADMIN_HEALTHY_COVERAGE;
 
     /// Lowest projected coverage a partly strained state tolerates after a
     /// new law's extra bureaucracy/enforcement need is added.
-    pub const ADMIN_MIN_PROJECTED_COVERAGE: f64 = 0.60;
+    pub const ADMIN_MIN_PROJECTED_COVERAGE: f64 = ADMIN_MIN_PROJECTED_COVERAGE;
 
     /// Heaviest admin weight an emergency (fiscal stress) revenue tax may carry
     /// to bypass the bureaucratic-strain gate.
-    pub const EMERGENCY_TAX_MAX_ADMIN_WEIGHT: f64 = 1.0;
+    pub const EMERGENCY_TAX_MAX_ADMIN_WEIGHT: f64 = EMERGENCY_TAX_MAX_ADMIN_WEIGHT;
 
     /// Admin-weighted mean effectiveness (`0.0..=1.0`) of the modules that
     /// consume bureaucracy. `1.0` when no module carries admin weight.

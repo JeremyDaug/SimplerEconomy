@@ -116,6 +116,29 @@ pub(super) const ADMIN_WEIGHT_BORDER: f64 = 0.8;
 /// base need.
 pub(super) const ENFORCEMENT_WEIGHT_BORDER: f64 = 0.5;
 
+/// Minimum admin-weighted mean module effectiveness a state must hold
+/// before it may enact further (non-emergency) laws. Below this the
+/// bureaucracy is already failing to staff what it has.
+pub(super) const ADMIN_MIN_COVERAGE: f64 = 0.85;
+
+/// A single admin-weighted module below this effectiveness means the
+/// bureaucracy is strained (same threshold as the BureaucracyReform
+/// decree trigger).
+pub(super) const ADMIN_MIN_MODULE_EFFECTIVENESS: f64 = 0.70;
+
+/// Mean effectiveness below which the marginal projection in
+/// `admin_can_support` is applied (a fully funded state is trusted
+/// to have headroom; a partly strained one is not).
+pub(super) const ADMIN_HEALTHY_COVERAGE: f64 = 0.98;
+
+/// Lowest projected coverage a partly strained state tolerates after a
+/// new law's extra bureaucracy/enforcement need is added.
+pub(super) const ADMIN_MIN_PROJECTED_COVERAGE: f64 = 0.60;
+
+/// Heaviest admin weight an emergency (fiscal stress) revenue tax may carry
+/// to bypass the bureaucratic-strain gate.
+pub(super) const EMERGENCY_TAX_MAX_ADMIN_WEIGHT: f64 = 1.0;
+
 /// Share of its normal bureaucracy need a nation under a bureaucracy reform
 /// decree has to cover (20% cheaper).
 pub(super) const BUREAUCRACY_REFORM_NEED_FACTOR: f64 = 0.80;
