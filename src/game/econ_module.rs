@@ -53,7 +53,7 @@ mod tests;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 
-pub use bank::{Bank, BankStats, Loan};
+pub use bank::{firm_min_deposit_rate, pop_min_deposit_rate, Bank, BankStats, Loan};
 pub use bank_phase::run_bank_phase;
 pub use constants::*;
 pub use domestic_merchant::{

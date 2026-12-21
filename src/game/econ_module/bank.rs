@@ -9,7 +9,11 @@ use crate::game::market::Market;
 use crate::game::pop::Pop;
 
 use super::constants::{
-    BANK_BOND_RATE_DISCOUNT, BANK_DEFAULT_RESERVE_RATIO, BANK_IDLE_CLOSE_DAYS,
+    BANK_ACTOR_MIN_RATE_FLOOR, BANK_BOND_RATE_DISCOUNT, BANK_DEFAULT_RESERVE_RATIO,
+    BANK_DEPOSIT_FULL_SHARE, BANK_DEPOSIT_WANT_SHARE, BANK_FIRM_AGGRESSIVE_MIN_RATE,
+    BANK_FIRM_PASSIVE_MIN_RATE, BANK_INTEREST_COVER, BANK_POP_MAX_MIN_RATE,
+    BANK_POP_NEUTRAL_MIN_RATE, BANK_SEED_DEPOSIT_MIN, BANK_SEED_DEPOSIT_MULT,
+    BANK_TARGET_UTILIZATION, BANK_IDLE_CLOSE_DAYS,
     BANK_INITIAL_DEPOSIT_RATE, BANK_INITIAL_LOAN_RATE, BANK_LIQUIDITY_BUFFER,
     BANK_LOSS_CLOSE_DAYS, BANK_MAX_DEPOSIT_RATE, BANK_MAX_LOAN_RATE, BANK_MIN_AMOUNT,
     BANK_MIN_CAPITAL_DAYS, BANK_MIN_DEPOSIT_RATE, BANK_MIN_LOAN_RATE, BANK_MIN_SPREAD,
@@ -181,6 +185,38 @@ impl Bank {
         (cash.max(0.0) - floor).max(0.0)
     }
 
+    /// Own equity: cash plus loans plus sovereign bonds minus deposit claims.
+    pub fn equity(&self, cash: f64, bonds_held: f64) -> f64 {
+        cash.max(0.0) + self.total_loans() + bonds_held.max(0.0) - self.total_deposits()
+    }
+
+    /// Largest total deposit book this bank will carry.
+    ///
+    /// A bank with few earning assets still takes a seed pool (twice its own
+    /// equity, at least [`BANK_SEED_DEPOSIT_MIN`]) so it can start lending.
+    /// Once operating, deposits are capped at `earning_assets /
+    /// BANK_TARGET_UTILIZATION` and, at a positive deposit rate, at the amount
+    /// whose interest the earning assets can cover.
+    pub fn deposit_capacity(&self, cash: f64, bonds_held: f64) -> f64 {
+        let seed = (self.equity(cash, bonds_held).max(0.0) * BANK_SEED_DEPOSIT_MULT)
+            .max(BANK_SEED_DEPOSIT_MIN);
+        let bonds = bonds_held.max(0.0);
+        let loans = self.total_loans();
+        let util_cap = (loans + bonds) / BANK_TARGET_UTILIZATION;
+        let operating = if self.deposit_rate > 0.0 {
+            let income = loans * self.loan_rate + bonds * self.bond_rate();
+            util_cap.min(income * BANK_INTEREST_COVER / self.deposit_rate)
+        } else {
+            util_cap
+        };
+        operating.max(seed)
+    }
+
+    /// Deposits this bank can still accept today (zero when full).
+    pub fn deposit_room(&self, cash: f64, bonds_held: f64) -> f64 {
+        (self.deposit_capacity(cash, bonds_held) - self.total_deposits()).max(0.0)
+    }
+
     /// Daily interest rate this bank requires to buy sovereign bonds.
     /// Priced below private loans (lower risk) while preserving a positive spread
     /// over `deposit_rate`.
@@ -232,18 +268,33 @@ impl Bank {
 
     /// Nudges `deposit_rate` and `loan_rate` in response to reserve tightness,
     /// queued withdrawals, idle liquidity, and loan arrears.
-    pub fn adjust_rates(&mut self, cash: f64) {
+    pub fn adjust_rates(&mut self, cash: f64, bonds_held: f64) {
         let deposits = self.total_deposits();
         let pending = self.total_pending_withdrawals();
         let has_arrears = self.loans.iter().any(|l| l.arrears > 0);
+        let capacity = self.deposit_capacity(cash, bonds_held);
+        let earning = self.total_loans() + bonds_held.max(0.0);
+        let full = deposits > BANK_MIN_AMOUNT && deposits >= capacity * BANK_DEPOSIT_FULL_SHARE;
+        let bleeding = self.day_net < -BANK_MIN_AMOUNT;
 
         if pending > BANK_MIN_AMOUNT || (deposits > BANK_MIN_AMOUNT && cash < deposits * (self.reserve_ratio + 0.10)) {
             // Tight liquidity: attract deposits and ration credit.
             self.deposit_rate += BANK_RATE_STEP;
             self.loan_rate += BANK_RATE_STEP * 1.5;
+        } else if full {
+            // Too many deposits for the book to carry: signal depositors to
+            // leave (down to zero, where every actor's minimum rate trips).
+            self.deposit_rate -= BANK_RATE_STEP;
+        } else if earning > BANK_MIN_AMOUNT
+            && deposits < capacity * BANK_DEPOSIT_WANT_SHARE
+            && self.deposit_rate < BANK_INITIAL_DEPOSIT_RATE
+        {
+            // Lending out more than it holds in deposits: court depositors.
+            self.deposit_rate += BANK_RATE_STEP * 0.5;
         } else if deposits > BANK_MIN_AMOUNT && cash > deposits * (self.reserve_ratio + 0.35) {
-            // Flush with idle cash: lower rates to attract borrowers.
-            self.deposit_rate -= BANK_RATE_STEP * 0.5;
+            // Flush with idle cash: lower rates to attract borrowers, and cut
+            // the deposit rate harder when idle deposits are costing money.
+            self.deposit_rate -= if bleeding { BANK_RATE_STEP } else { BANK_RATE_STEP * 0.5 };
             self.loan_rate -= BANK_RATE_STEP;
         } else if deposits <= BANK_MIN_AMOUNT && cash > BANK_VIABLE_CAPITAL * 2.0 && self.loans.is_empty() {
             // No depositors or borrowers yet: gently nudge deposit rate up and loan rate down.
@@ -412,4 +463,37 @@ impl Bank {
             profit,
         })
     }
+}
+
+/// Daily deposit rate below which `pop` will not keep coin in a bank.
+///
+/// Strictly positive. Neutral pops (time preference 1, aggression 0) want
+/// [`BANK_POP_NEUTRAL_MIN_RATE`]. Patient pops (time preference above 1) accept
+/// less, impatient pops (below 1) want more, and aggressive pops want a
+/// premium on top. Clamped to
+/// [`BANK_ACTOR_MIN_RATE_FLOOR`]..=[`BANK_POP_MAX_MIN_RATE`].
+pub fn pop_min_deposit_rate(pop: &Pop) -> f64 {
+    let tp = if pop.time_preference.is_finite() { pop.time_preference.clamp(0.5, 2.0) } else { 1.0 };
+    let aggression = if pop.personality.aggression.is_finite() {
+        pop.personality.aggression.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    (BANK_POP_NEUTRAL_MIN_RATE / tp * (1.0 + 0.5 * aggression))
+        .clamp(BANK_ACTOR_MIN_RATE_FLOOR, BANK_POP_MAX_MIN_RATE)
+}
+
+/// Daily deposit rate below which `firm` will not keep coin in a bank.
+///
+/// Strictly positive, rising linearly with aggression from
+/// [`BANK_FIRM_PASSIVE_MIN_RATE`] (aggression -1) to
+/// [`BANK_FIRM_AGGRESSIVE_MIN_RATE`] (aggression 1).
+pub fn firm_min_deposit_rate(firm: &Firm) -> f64 {
+    let aggression = if firm.personality.aggression.is_finite() {
+        firm.personality.aggression.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = (aggression + 1.0) * 0.5;
+    BANK_FIRM_PASSIVE_MIN_RATE + (BANK_FIRM_AGGRESSIVE_MIN_RATE - BANK_FIRM_PASSIVE_MIN_RATE) * t
 }

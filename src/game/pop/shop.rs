@@ -2489,7 +2489,7 @@ fn save_days(
     let target = days * pops[buyer_at].day_savings(market);
     pops[buyer_at].records.save_target = target;
     let auction = auction_savings(&pops[buyer_at], market, ctx.factuals);
-    if target <= 0.0 || savings_primary(&pops[buyer_at], market) + auction + 1e-9 >= target {
+    if target <= 0.0 || savings_held(&pops[buyer_at], market) + auction + 1e-9 >= target {
         set_effective(pops, buyer_at, market);
         return Walk::Done;
     }
@@ -2499,7 +2499,7 @@ fn save_days(
     if walk.is_broke() {
         return walk;
     }
-    if savings_primary(&pops[buyer_at], market) + auction_savings(&pops[buyer_at], market, ctx.factuals) + 1e-9 >= target {
+    if savings_held(&pops[buyer_at], market) + auction_savings(&pops[buyer_at], market, ctx.factuals) + 1e-9 >= target {
         Walk::Done
     } else {
         Walk::Short
@@ -2529,7 +2529,7 @@ fn buy_durable(
             .then(left.cmp(&right))
     });
     for currency in currencies {
-        let held = savings_primary(&pops[buyer_at], market);
+        let held = savings_held(&pops[buyer_at], market);
         if held + 1e-9 >= target {
             break;
         }
@@ -2564,7 +2564,7 @@ fn buy_durable(
 fn park_loose(pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, target: f64) {
     let (market, factuals) = (ctx.market, ctx.factuals);
     for currency in tender_order(market, factuals) {
-        let held = savings_primary(&pops[buyer_at], market);
+        let held = savings_held(&pops[buyer_at], market);
         if held + 1e-9 >= target {
             break;
         }
@@ -2585,9 +2585,22 @@ fn park_loose(pops: &mut [Pop], buyer_at: usize, ctx: &mut ShopCtx<'_>, target: 
 
 /// # Set Effective
 ///
-/// Stores [`savings_primary`] on the buyer's [`Pop::effective_savings`].
+/// Stores [`savings_held`] on the buyer's [`Pop::effective_savings`].
 fn set_effective(pops: &mut [Pop], buyer_at: usize, market: &Market) {
-    pops[buyer_at].effective_savings = savings_primary(&pops[buyer_at], market);
+    pops[buyer_at].effective_savings = savings_held(&pops[buyer_at], market);
+}
+
+/// # Savings Held
+///
+/// Currency already saved plus the pop's bank deposits, at [`Market::price`].
+///
+/// Deposits are real coin held inside a bank firm and cached on
+/// [`Pop::bank_deposits`] by the bank phase. The cache is counted here and
+/// is never added to the pop's property, so no coin is double counted. A
+/// deposit is not repriced: it is held in the principal coin, whose value
+/// is fixed at 1.
+fn savings_held(pop: &Pop, market: &Market) -> f64 {
+    savings_primary(pop, market) + pop.bank_deposits()
 }
 
 /// # Savings Primary

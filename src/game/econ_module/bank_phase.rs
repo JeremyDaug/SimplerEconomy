@@ -12,10 +12,11 @@ use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::market::Market;
+use crate::game::nation::Nation;
 use crate::game::pop::Pop;
 use crate::game::trade::FOREIGN_TRADER_ID;
 
-use super::bank::{Bank, Loan};
+use super::bank::{firm_min_deposit_rate, pop_min_deposit_rate, Bank, Loan};
 use super::constants::{
     BANK_FIRM_DEPOSIT_BUFFER_MULT, BANK_MIN_AMOUNT, BANK_POP_DEPOSIT_BUFFER_DAYS,
     BANK_POP_WITHDRAW_DAYS, LOAN_DEFAULT_DAYS, LOAN_DEFAULT_TERM_DAYS, LOAN_FIRM_MAX_LEVERAGE,
@@ -123,20 +124,114 @@ fn transfer_to_bank(
     }
 }
 
-/// Runs the daily banking phase across all live bank firms in `firms`.
-///
-/// Order:
-/// 1. Withdrawals (queued first, then new; pro-rated if bank cash is short).
-/// 2. Deposits (spare coin from pops and non-bank firms).
-/// 3. Loan repayments and defaults.
-/// 4. New loans (firms and pops).
-/// 5. Deposit interest (paid in cash above required reserves, or capitalized).
-/// 6. Rate adjustment and streak updates.
+/// One bank's slot in the day's deposit queue: its posted rate and how many
+/// more deposits it can accept today.
+struct DepositSlot {
+    idx: usize,
+    rate: f64,
+    room: f64,
+}
+
+/// Sovereign bond principal held by each bank firm, keyed by firm id.
+fn bonds_by_bank(nation: Option<&Nation>) -> BTreeMap<usize, f64> {
+    let mut out = BTreeMap::new();
+    if let Some(nation) = nation {
+        for bond in &nation.bonds {
+            if let Actor::Firm(id) = bond.holder {
+                *out.entry(id).or_insert(0.0) += bond.principal.max(0.0);
+            }
+        }
+    }
+    out
+}
+
+/// Refreshes every pop's cached [`Pop::bank_deposits`] from the bank books
+/// (zero when no bank holds a claim for it). The cache is read-only
+/// bookkeeping for shopping's savings target. The coin itself stays inside the
+/// bank firm.
+fn refresh_pop_bank_deposits(pops: &mut [Pop], firms: &[Firm]) {
+    let mut by_pop: BTreeMap<usize, f64> = BTreeMap::new();
+    for firm in firms.iter().filter(|f| !f.is_dead() && f.is_bank()) {
+        if let Some(bank) = firm_bank(firm) {
+            for (actor, bal) in &bank.deposits {
+                if let Actor::Pop(pid) = actor {
+                    *by_pop.entry(*pid).or_insert(0.0) += bal.max(0.0);
+                }
+            }
+        }
+    }
+    for pop in pops.iter_mut() {
+        pop.set_bank_deposits(by_pop.get(&pop.id).copied().unwrap_or(0.0));
+    }
+}
+
+/// Places up to `want` of `actor`'s spare coin in the highest-rate banks that
+/// meet `min_rate` and still have deposit room, respecting each bank's
+/// remaining room so one day's rush cannot overflow its cap.
+fn deposit_spare(
+    actor: Actor,
+    mut want: f64,
+    min_rate: f64,
+    slots: &mut [DepositSlot],
+    coin: usize,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+) {
+    for slot in slots.iter_mut() {
+        if want <= BANK_MIN_AMOUNT {
+            break;
+        }
+        if slot.rate < min_rate || slot.room <= BANK_MIN_AMOUNT {
+            continue;
+        }
+        let offer = want.min(slot.room);
+        let actual = transfer_to_bank(slot.idx, actor, coin, offer, pops, firms);
+        if actual > 0.0 {
+            if let Some(bank) = firm_bank_mut(&mut firms[slot.idx]) {
+                *bank.deposits.entry(actor).or_insert(0.0) += actual;
+                bank.stats.deposits_received += actual;
+            }
+            slot.room = (slot.room - actual).max(0.0);
+        }
+        if actual + BANK_MIN_AMOUNT < offer {
+            // The actor could not cover the offer: nothing more to place.
+            break;
+        }
+        want -= actual;
+    }
+}
+
+/// Runs the daily banking phase across all live bank firms in `firms`, then
+/// refreshes each pop's cached bank deposit balance. `nation` supplies the
+/// sovereign bonds each bank holds (earning assets for deposit capacity).
 pub fn run_bank_phase(
     market: &Market,
     factuals: &Factuals,
     pops: &mut [Pop],
     firms: &mut [Firm],
+    nation: Option<&Nation>,
+) {
+    bank_day(market, factuals, pops, firms, nation);
+    refresh_pop_bank_deposits(pops, firms);
+}
+
+/// The banking day itself.
+///
+/// Order:
+/// 1. Withdrawals (queued first, then new, including rate-triggered full
+///    withdrawals; pro-rated if bank cash is short).
+/// 2. Deposits (spare coin from pops and non-bank firms, into banks that meet
+///    the actor's minimum rate and have deposit room).
+/// 3. Loan repayments and defaults.
+/// 4. New loans (firms and pops).
+/// 5. Deposit interest (paid in cash above required reserves, or capitalized).
+/// 6. Rate adjustment and streak updates.
+fn bank_day(
+    market: &Market,
+    factuals: &Factuals,
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+    nation: Option<&Nation>,
 ) {
     let Some(coin) = market.principal() else {
         return;
@@ -168,6 +263,7 @@ pub fn run_bank_phase(
         let depositors: Vec<(Actor, f64)> = firm_bank(&firms[bank_idx])
             .map(|b| b.deposits.iter().map(|(&a, &v)| (a, v)).collect())
             .unwrap_or_default();
+        let bank_rate = firm_bank(&firms[bank_idx]).map(|b| b.deposit_rate).unwrap_or(0.0);
 
         let mut new_requests: Vec<(Actor, f64)> = Vec::new();
         for (actor, bal) in depositors {
@@ -179,6 +275,10 @@ pub fn run_bank_phase(
                     .iter()
                     .find(|p| p.id == pid)
                     .map(|p| {
+                        // A rate below the pop's minimum pulls the whole deposit.
+                        if bank_rate < pop_min_deposit_rate(p) {
+                            return bal;
+                        }
                         let need = p.day_savings(market) * BANK_POP_WITHDRAW_DAYS;
                         (need - p.holding(coin)).max(0.0)
                     })
@@ -187,6 +287,9 @@ pub fn run_bank_phase(
                     .iter()
                     .find(|f| f.id == fid && !f.is_dead())
                     .map(|f| {
+                        if bank_rate < firm_min_deposit_rate(f) {
+                            return bal;
+                        }
                         let need = f.reserve_target + f.line_fund + f.plan.fund + f.day_cost().unwrap_or(0.0);
                         (need - f.holding(coin)).max(0.0)
                     })
@@ -252,45 +355,44 @@ pub fn run_bank_phase(
     // -----------------------------------------------------------------------
     // 2. Deposits (spare coin from pops and non-bank firms)
     // -----------------------------------------------------------------------
-    // Pick the healthy live bank (no queued withdrawals) offering the highest deposit rate.
-    let best_deposit_bank = bank_indices
+    // Healthy banks (no queued withdrawals), highest deposit rate first. Each
+    // accepts deposits only up to its remaining deposit room, and an actor only
+    // deposits where the rate meets its own minimum.
+    let bonds = bonds_by_bank(nation);
+    let mut slots: Vec<DepositSlot> = bank_indices
         .iter()
         .copied()
-        .filter(|&idx| {
-            firm_bank(&firms[idx])
-                .map(|b| b.total_pending_withdrawals() <= BANK_MIN_AMOUNT)
-                .unwrap_or(false)
+        .filter_map(|idx| {
+            let cash = firms[idx].holding(coin);
+            let held = bonds.get(&firms[idx].id).copied().unwrap_or(0.0);
+            let bank = firm_bank(&firms[idx])?;
+            (bank.total_pending_withdrawals() <= BANK_MIN_AMOUNT).then(|| DepositSlot {
+                idx,
+                rate: bank.deposit_rate,
+                room: bank.deposit_room(cash, held),
+            })
         })
-        .max_by(|&a, &b| {
-            let ra = firm_bank(&firms[a]).map(|bk| bk.deposit_rate).unwrap_or(0.0);
-            let rb = firm_bank(&firms[b]).map(|bk| bk.deposit_rate).unwrap_or(0.0);
-            ra.total_cmp(&rb).then_with(|| firms[b].id.cmp(&firms[a].id))
-        });
+        .collect();
+    slots.sort_by(|a, b| b.rate.total_cmp(&a.rate).then_with(|| firms[a.idx].id.cmp(&firms[b.idx].id)));
 
-    if let Some(bank_idx) = best_deposit_bank {
+    if slots.iter().any(|slot| slot.room > BANK_MIN_AMOUNT) {
         // Pop deposits (sorted by pop id).
-        let mut pop_deposits: Vec<(usize, f64)> = pops
+        let mut pop_deposits: Vec<(usize, f64, f64)> = pops
             .iter()
             .filter_map(|p| {
                 let keep = p.day_savings(market) * BANK_POP_DEPOSIT_BUFFER_DAYS;
                 let spare = (p.holding(coin) - keep).max(0.0);
                 let dep = spare * 0.5;
-                (dep > BANK_MIN_AMOUNT).then_some((p.id, dep))
+                (dep > BANK_MIN_AMOUNT).then_some((p.id, dep, pop_min_deposit_rate(p)))
             })
             .collect();
-        pop_deposits.sort_by_key(|(id, _)| *id);
-        for (pid, dep) in pop_deposits {
-            let actual = transfer_to_bank(bank_idx, Actor::Pop(pid), coin, dep, pops, firms);
-            if actual > 0.0 {
-                if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
-                    *bank.deposits.entry(Actor::Pop(pid)).or_insert(0.0) += actual;
-                    bank.stats.deposits_received += actual;
-                }
-            }
+        pop_deposits.sort_by_key(|(id, _, _)| *id);
+        for (pid, dep, min_rate) in pop_deposits {
+            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, pops, firms);
         }
 
         // Non-bank firm deposits (sorted by firm id).
-        let mut firm_deposits: Vec<(usize, f64)> = firms
+        let mut firm_deposits: Vec<(usize, f64, f64)> = firms
             .iter()
             .filter(|f| !f.is_dead() && f.id != FOREIGN_TRADER_ID && !f.is_bank())
             .filter_map(|f| {
@@ -301,18 +403,12 @@ pub fn run_bank_phase(
                     + econ_res;
                 let spare = (f.holding(coin) - keep).max(0.0);
                 let dep = spare * 0.5;
-                (dep > BANK_MIN_AMOUNT).then_some((f.id, dep))
+                (dep > BANK_MIN_AMOUNT).then_some((f.id, dep, firm_min_deposit_rate(f)))
             })
             .collect();
-        firm_deposits.sort_by_key(|(id, _)| *id);
-        for (fid, dep) in firm_deposits {
-            let actual = transfer_to_bank(bank_idx, Actor::Firm(fid), coin, dep, pops, firms);
-            if actual > 0.0 {
-                if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
-                    *bank.deposits.entry(Actor::Firm(fid)).or_insert(0.0) += actual;
-                    bank.stats.deposits_received += actual;
-                }
-            }
+        firm_deposits.sort_by_key(|(id, _, _)| *id);
+        for (fid, dep, min_rate) in firm_deposits {
+            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, pops, firms);
         }
     }
 
@@ -539,8 +635,9 @@ pub fn run_bank_phase(
     // -----------------------------------------------------------------------
     for &bank_idx in &bank_indices {
         let cash = firms[bank_idx].holding(coin);
+        let held = bonds.get(&firms[bank_idx].id).copied().unwrap_or(0.0);
         if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
-            bank.adjust_rates(cash);
+            bank.adjust_rates(cash, held);
             bank.update_streaks(cash);
         }
     }

@@ -205,8 +205,10 @@ pub const BANK_INITIAL_DEPOSIT_RATE: f64 = 0.0005;
 /// Starting daily loan interest rate (0.15%/day ≈ 7.5% per 50 days).
 pub const BANK_INITIAL_LOAN_RATE: f64 = 0.0015;
 
-/// Floor on a bank's daily deposit rate.
-pub const BANK_MIN_DEPOSIT_RATE: f64 = 0.0001;
+/// Floor on a bank's daily deposit rate. Zero lets a bank flooded with idle
+/// deposits signal "please withdraw": every actor's minimum acceptable rate is
+/// strictly positive, so depositors leave at a zero rate.
+pub const BANK_MIN_DEPOSIT_RATE: f64 = 0.0;
 
 /// Ceiling on a bank's daily deposit rate.
 pub const BANK_MAX_DEPOSIT_RATE: f64 = 0.005;
@@ -238,6 +240,45 @@ pub const BANK_RATE_STEP: f64 = 0.00005;
 /// Discount applied to a bank's loan rate when pricing sovereign bonds
 /// (sovereign debt carries lower pricing than private loans).
 pub const BANK_BOND_RATE_DISCOUNT: f64 = 0.85;
+
+/// A bank's seed deposit capacity as a multiple of its own equity
+/// (cash + loans + bonds - deposits), so a brand-new bank with no loans can
+/// still take a starter pool of deposits and begin lending.
+pub const BANK_SEED_DEPOSIT_MULT: f64 = 2.0;
+
+/// Smallest seed deposit capacity, regardless of equity.
+pub const BANK_SEED_DEPOSIT_MIN: f64 = 40.0;
+
+/// Target share of deposits that a bank wants out in earning assets (loans and
+/// bonds). Operating deposit capacity is `earning_assets / this`.
+pub const BANK_TARGET_UTILIZATION: f64 = 0.6;
+
+/// Share of the bank's daily earning-asset interest that deposit interest may
+/// consume when sizing deposit capacity (only applies at a positive deposit rate).
+pub const BANK_INTEREST_COVER: f64 = 0.8;
+
+/// Share of deposit capacity above which a bank counts as full and cuts its
+/// deposit rate by a full step.
+pub const BANK_DEPOSIT_FULL_SHARE: f64 = 0.95;
+
+/// Below this share of deposit capacity a bank with earning assets wants more
+/// deposits and nudges its deposit rate back up (to the initial rate at most).
+pub const BANK_DEPOSIT_WANT_SHARE: f64 = 0.5;
+
+/// Lowest daily deposit rate any actor accepts (strictly positive).
+pub const BANK_ACTOR_MIN_RATE_FLOOR: f64 = 0.0001;
+
+/// Daily deposit rate a neutral pop (time preference 1, aggression 0) requires.
+pub const BANK_POP_NEUTRAL_MIN_RATE: f64 = 0.00025;
+
+/// Highest daily deposit rate a pop can require.
+pub const BANK_POP_MAX_MIN_RATE: f64 = 0.0008;
+
+/// Daily deposit rate the most passive firm requires.
+pub const BANK_FIRM_PASSIVE_MIN_RATE: f64 = 0.0001;
+
+/// Daily deposit rate the most aggressive firm requires.
+pub const BANK_FIRM_AGGRESSIVE_MIN_RATE: f64 = 0.0006;
 
 /// Default amortization term for bank loans, in days.
 pub const LOAN_DEFAULT_TERM_DAYS: u32 = 30;

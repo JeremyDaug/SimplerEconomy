@@ -785,7 +785,7 @@ impl Market {
         // Banking phase: withdrawals, deposits, loan repayments & defaults,
         // new loans, deposit interest, and rate adjustment — before border
         // trade and open-market shopping so borrowers have cash on hand.
-        crate::game::econ_module::run_bank_phase(self, factuals, pops, firms);
+        crate::game::econ_module::run_bank_phase(self, factuals, pops, firms, nation.as_deref());
         // Trade across the border: merchants and foreign traders buy port
         // handling and goods off the posted offers and post their imports.
         if self.external.is_some() {
