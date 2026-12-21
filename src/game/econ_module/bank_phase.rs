@@ -16,7 +16,7 @@ use crate::game::nation::Nation;
 use crate::game::pop::Pop;
 use crate::game::trade::FOREIGN_TRADER_ID;
 
-use super::bank::{firm_min_deposit_rate, overhead_goods, pop_min_deposit_rate, Bank, Loan};
+use super::bank::{firm_min_deposit_rate, overhead_goods, pop_min_deposit_rate, Bank, Loan, LoanKind};
 use super::constants::{
     BANK_CLERICAL_WEIGHT, BANK_FIRM_DEPOSIT_BUFFER_MULT, BANK_MIN_AMOUNT, BANK_MIN_OVERHEAD_CAPACITY, BANK_POP_DEPOSIT_BUFFER_DAYS,
     BANK_POP_WITHDRAW_DAYS, BANK_RATE_WITHDRAW_DUST, BANK_RATE_WITHDRAW_SHARE,
@@ -512,7 +512,9 @@ fn bank_day(
     let mut existing_debt: BTreeMap<Actor, f64> = BTreeMap::new();
     for &bank_idx in &bank_indices {
         if let Some(bank) = firm_bank(&firms[bank_idx]) {
-            for loan in &bank.loans {
+            // Investment loans have their own cap and do not use up the
+            // working-capital room.
+            for loan in bank.loans.iter().filter(|l| l.kind == LoanKind::WorkingCapital) {
                 *existing_debt.entry(loan.borrower).or_insert(0.0) += loan.principal;
             }
         }

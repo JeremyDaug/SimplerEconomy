@@ -44,6 +44,7 @@ mod bank;
 mod bank_phase;
 mod constants;
 mod domestic_merchant;
+mod investment;
 mod market_phase;
 #[cfg(test)]
 mod bank_tests;
@@ -53,7 +54,11 @@ mod tests;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 
-pub use bank::{firm_min_deposit_rate, pop_min_deposit_rate, Bank, BankStats, Loan};
+pub use bank::{firm_min_deposit_rate, pop_min_deposit_rate, Bank, BankStats, Loan, LoanKind};
+pub use investment::{
+    grant_investment_loan, investment_debt, investment_debt_cap, investment_offer, investment_pays, investment_safety_margin,
+    InvestmentOffer,
+};
 pub use bank_phase::run_bank_phase;
 pub use constants::*;
 pub use domestic_merchant::{

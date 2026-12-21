@@ -2330,6 +2330,96 @@ mod add_lines_should {
         }
     }
 
+    /// The bakery with a small smoothed profit, an owner with no coin, and a
+    /// bank holding 1000 coin whose loan rate is the default 0.15% a day.
+    fn bakery_with_a_bank() -> PlayState {
+        let mut state = bakery_market();
+        state.factuals.config.firm.add_line_chance = 1.0;
+        state.factuals.config.firm.add_line_factor = 1.0;
+        state.factuals.config.pop.starting_coin_days = 0.0;
+        let firm = state.actors.firms.get_mut(&1).unwrap();
+        // A profitable day, but a smoothed profit too small to fund the line.
+        firm.budget.sold_value = 10.0;
+        firm.profit_avg = Some(0.05);
+        firm.costs = vec![10.0];
+        state.market.goods.get_mut(&BEER).unwrap().shortage_pressure = state.factuals.config.market.pressure_select_min;
+        let mut bank = crate::game::firm::Firm::new(90, "Bank".into());
+        bank.receive_good(COIN, 1000.0);
+        bank.econ_modules.push(crate::game::econ_module::EconomicModule::new_bank());
+        state.market.firms.insert(90);
+        state.actors.firms.insert(90, bank);
+        state
+    }
+
+    #[test]
+    fn borrow_from_a_bank_for_a_line_neither_the_firm_nor_its_owner_can_pay() {
+        use crate::game::econ_module::{LoanKind, LOAN_INVESTMENT_TERM_DAYS};
+        let mut state = bakery_with_a_bank();
+        let (cost, margin) = {
+            let row = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market)
+                .into_iter()
+                .find(|row| row.process == BREW)
+                .unwrap();
+            (row.cost, row.margin)
+        };
+        let spare = state.actors.firms[&1].free_surplus(state.factuals.config.firm.line_ramp_days)
+            * state.factuals.config.firm.found_viable_days;
+        assert!(cost > spare, "the firm cannot fund it: cost {cost} spare {spare}");
+        let gap = cost - spare;
+        let before: f64 = state.actors.firms.values().map(|f| f.holding(COIN)).sum();
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line[1].process, BREW);
+        // The gap came from the bank as real coin, earmarked in the line fund,
+        // and the owner paid nothing in.
+        near(firm.line_fund, gap);
+        near(firm.owner_funded, 0.0);
+        near(firm.holding(COIN), 100.0 + gap);
+        assert!(state.market.reinvestments.is_empty());
+        near(state.actors.firms[&90].holding(COIN), 1000.0 - gap);
+        let after: f64 = state.actors.firms.values().map(|f| f.holding(COIN)).sum();
+        near(after, before);
+        let bank = state.actors.firms[&90].bank().unwrap();
+        assert_eq!(bank.loans.len(), 1);
+        assert_eq!(bank.loans[0].kind, LoanKind::Investment);
+        assert_eq!(bank.loans[0].term_days, LOAN_INVESTMENT_TERM_DAYS);
+        near(bank.loans[0].principal, gap);
+        near(bank.stats.investment_loans_originated, gap);
+        assert!(margin > 0.0);
+
+        // A bank that charges too much for the line's margin is not borrowed from.
+        let mut state = bakery_with_a_bank();
+        state.actors.firms.get_mut(&90).unwrap().bank_mut().unwrap().loan_rate = 0.5;
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        near(state.actors.firms[&1].line_fund, 0.0);
+        assert!(state.actors.firms[&90].bank().unwrap().loans.is_empty());
+
+        // A very passive firm self-funds, so it adds nothing it cannot pay for.
+        let mut state = bakery_with_a_bank();
+        state.actors.firms.get_mut(&1).unwrap().personality.aggression = -1.0;
+        state.add_firm_lines();
+        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert!(state.actors.firms[&90].bank().unwrap().loans.is_empty());
+
+        // A firm that made no profit today does not borrow to expand.
+        let mut state = bakery_with_a_bank();
+        state.actors.firms.get_mut(&1).unwrap().budget.sold_value = 0.0;
+        state.add_firm_lines();
+        assert!(state.actors.firms[&90].bank().unwrap().loans.is_empty());
+        near(state.actors.firms[&1].line_fund, 0.0);
+
+        // An owner with coin pays first and the bank is not asked.
+        let mut state = bakery_with_a_bank();
+        state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(1000.0));
+        state.actors.firms.get_mut(&1).unwrap().budget.sold_value = 0.0;
+        state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(0.0);
+        state.add_firm_lines();
+        assert_eq!(state.market.reinvestments.len(), 1);
+        assert!(state.actors.firms[&90].bank().unwrap().loans.is_empty());
+    }
+
     #[test]
     fn add_no_line_to_a_settling_firm_whoever_would_pay() {
         let mut state = bakery_market();
