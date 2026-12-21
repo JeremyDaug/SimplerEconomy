@@ -193,6 +193,9 @@ pub struct NationDay {
     /// Tariff coin collected at the border today, see [`Nation::receive_tariff`].
     /// It is already in the treasury, and it counts toward `tax_collected`.
     pub tariff_collected: f64,
+    /// Subvention coin paid to traders at the border today, see
+    /// [`Nation::pay_subvention`]. It left the treasury and counts in [`Self::expenses`].
+    pub subvention_paid: f64,
 }
 
 impl NationDay {
@@ -204,6 +207,7 @@ impl NationDay {
             + self.goods_bought
             + self.debt_paid
             + self.ruler_dividend
+            + self.subvention_paid
     }
 }
 
@@ -664,6 +668,83 @@ impl Nation {
         }
     }
 
+    /// # Subvention Rates
+    ///
+    /// The shares of external value the treasury pays on `good`, as
+    /// `(import, export)`: the mirror of [`Self::tariff_rates`].
+    ///
+    /// Each [`Module::Subvention`] that covers `good` adds its rate, scaled by the
+    /// module's administrative effectiveness, to the directions it pays. A
+    /// module below 25% effectiveness pays nothing. Each direction is held to
+    /// 0.9, so a landed cost can never go below a tenth of the external price.
+    pub fn subvention_rates(&self, good: usize, categories: &[String]) -> (f64, f64) {
+        let _ = categories;
+        let mut import = 0.0;
+        let mut export = 0.0;
+        for (idx, module) in self.modules.iter().enumerate() {
+            let Some((target, rate, imports, exports)) = module.subvention() else {
+                continue;
+            };
+            if target.is_some_and(|g| g != good) {
+                continue;
+            }
+            let eff = self.module_effectiveness(idx);
+            if eff < 0.25 || rate <= 0.0 {
+                continue;
+            }
+            if imports {
+                import += rate * eff;
+            }
+            if exports {
+                export += rate * eff;
+            }
+        }
+        (import.min(0.9), export.min(0.9))
+    }
+
+    /// # Pay Subvention
+    ///
+    /// Pays up to `amount` coin of subvention on `good` out of the treasury.
+    ///
+    /// Only the coin the treasury holds is paid: nothing is printed and the
+    /// treasury never goes below 0. The coin leaves the treasury, goes onto
+    /// [`NationDay::subvention_paid`], and is charged to the subvention modules that
+    /// cover the good and the direction, split by their effective rates, onto
+    /// each module's `today_cost`. Returns the coin paid, which the caller hands
+    /// to the trader.
+    pub fn pay_subvention(&mut self, coin: usize, good: usize, categories: &[String], import: bool, amount: f64) -> f64 {
+        let _ = categories;
+        if !(amount > 0.0) {
+            return 0.0;
+        }
+        self.ensure_module_stats();
+        let paid = self.pay_out(coin, amount);
+        if !(paid > 0.0) {
+            return 0.0;
+        }
+        self.last_day.subvention_paid += paid;
+        let mut shares: Vec<(usize, f64)> = Vec::new();
+        for (idx, module) in self.modules.iter().enumerate() {
+            let Some((target, rate, imports, exports)) = module.subvention() else {
+                continue;
+            };
+            if target.is_some_and(|g| g != good) || !(if import { imports } else { exports }) {
+                continue;
+            }
+            let weight = rate * self.module_effectiveness(idx);
+            if weight > 0.0 {
+                shares.push((idx, weight));
+            }
+        }
+        let total: f64 = shares.iter().map(|(_, w)| w).sum();
+        if total > 0.0 {
+            for (idx, weight) in shares {
+                self.module_stats[idx].today_cost += paid * weight / total;
+            }
+        }
+        paid
+    }
+
     /// # May Sell
     ///
     /// Whether `seller` is allowed to sell `good`.
@@ -910,7 +991,7 @@ impl Nation {
             Module::Ban { .. } => 0.6,
             Module::Charter { .. } | Module::MonopolyCharter { .. } => 0.4,
             Module::PublicProvision { .. } => 0.5,
-            Module::Tariff { .. } => 0.8,
+            Module::Tariff { .. } | Module::Subvention { .. } => 0.8,
             _ => 0.0,
         }
     }
@@ -920,9 +1001,17 @@ impl Nation {
     /// well as bureaucracy; no other module adds any.
     pub fn module_enforcement_weight(module: &Module) -> f64 {
         match module {
-            Module::Tariff { .. } => 0.5,
+            Module::Tariff { .. } | Module::Subvention { .. } => 0.5,
             _ => 0.0,
         }
+    }
+
+    /// True if `module` is a provision (spending) law that pays coin out of the
+    /// treasury rather than collecting it: [`Module::PublicProvision`] and
+    /// [`Module::Subvention`]. It is never a revenue tax and adds nothing to
+    /// [`Self::tax_load`].
+    pub fn is_provision_law(module: &Module) -> bool {
+        matches!(module, Module::PublicProvision { .. } | Module::Subvention { .. })
     }
 
     /// True if `module` is a tax that collects coin revenue directly.
@@ -2909,11 +2998,30 @@ impl Nation {
         }
     }
 
-    /// Appends `module` and a matching default [`ModuleStats`].
+    /// Appends `module` and a matching default [`ModuleStats`], unless it
+    /// conflicts with a module already held, see [`Self::try_push_module`]; a
+    /// conflicting module is dropped.
     pub fn push_module(&mut self, module: Module) {
+        let _ = self.try_push_module(module);
+    }
+
+    /// Appends `module` and a matching default [`ModuleStats`], or refuses
+    /// when [`Self::has_conflicting_trade_module`] says it cannot stand beside a
+    /// module held. Returns whether it was added.
+    pub fn try_push_module(&mut self, module: Module) -> bool {
+        if self.has_conflicting_trade_module(&module) {
+            return false;
+        }
         self.ensure_module_stats();
         self.modules.push(module);
         self.module_stats.push(ModuleStats::default());
+        true
+    }
+
+    /// Whether `candidate` conflicts with any module held, see
+    /// [`conflicts_with_trade_module`].
+    pub fn has_conflicting_trade_module(&self, candidate: &Module) -> bool {
+        self.modules.iter().any(|held| conflicts_with_trade_module(held, candidate))
     }
 
     /// Removes the module and its stats at `idx`. Returns `None` if out of bounds.
@@ -3224,6 +3332,7 @@ impl Nation {
                 .modules
                 .iter()
                 .position(|m| matches!(m, Module::PublicProvision { .. }))
+                .or_else(|| self.modules.iter().position(|m| matches!(m, Module::Subvention { .. })))
             {
                 let removed = self.remove_module(idx).expect("checked idx");
                 let summary = describe_module(&removed, factuals);
@@ -3253,12 +3362,12 @@ impl Nation {
                 .enumerate()
                 .filter(|&(idx, m)| {
                     !Self::is_revenue_tax(m)
-                        && (matches!(m, Module::PublicProvision { .. })
+                        && (Self::is_provision_law(m)
                             || self.module_stats[idx].net_ema() <= 0.0)
                 })
                 .min_by(|&(ia, ma), &(ib, mb)| {
-                    let prov_a = matches!(ma, Module::PublicProvision { .. });
-                    let prov_b = matches!(mb, Module::PublicProvision { .. });
+                    let prov_a = Self::is_provision_law(ma);
+                    let prov_b = Self::is_provision_law(mb);
                     prov_b
                         .cmp(&prov_a)
                         .then_with(|| {
@@ -3380,7 +3489,7 @@ impl Nation {
                     .max_by_key(|&(idx, m)| {
                         let prio: u8 = match m {
                             Module::Ban { .. } => 4,
-                            Module::PublicProvision { .. } | Module::Tariff { .. } => 3,
+                            Module::PublicProvision { .. } | Module::Tariff { .. } | Module::Subvention { .. } => 3,
                             Module::Vat { .. } | Module::WealthTax { .. } | Module::IncomeTax { .. } => 2,
                             _ => 1,
                         };
@@ -3524,6 +3633,7 @@ impl Nation {
                         || !self.is_law_locked_out(&c.0.lockout_key(), day)
                 })
                 .filter(|c| self.law_fits_capacity(&c.0, in_default, fiscal_stress))
+                .filter(|c| !self.has_conflicting_trade_module(&c.0))
                 .collect();
             if let Some(best_score) = candidates
                 .iter()
@@ -3561,7 +3671,7 @@ impl Nation {
                     .iter()
                     .enumerate()
                     .position(|(idx, m)| {
-                        matches!(m, Module::PublicProvision { .. } | Module::Ban { .. } | Module::Tariff { .. })
+                        matches!(m, Module::PublicProvision { .. } | Module::Ban { .. } | Module::Tariff { .. } | Module::Subvention { .. })
                             && can_repeal_idx(self, idx)
                     })
             } else if self.personality.centralization < -0.45 && revenue_tax_count > 1 {
@@ -3869,6 +3979,55 @@ impl Nation {
                     }
                 }
             }
+
+            // Border subventions, only when the world has an external market.
+            // They are spending laws, so they ride with the non-tax candidates
+            // and the treasury pays them out of what it holds. An interventionist
+            // ruler subsidizes imports of a staple good (food security) unless
+            // the coin is already draining out; a centralizing, aggressive
+            // (mercantilist) ruler subsidizes exports in general, and a persistent
+            // deficit lifts that score since exports bring coin in.
+            if factuals.external_market.is_some() {
+                let draining = trade_imbalance > 0.2;
+                if intv >= 0.10 && !draining {
+                    for candidate in [3usize, 1] {
+                        if !factuals.goods.contains_key(&candidate) {
+                            continue;
+                        }
+                        let already = self.modules.iter().any(|m| {
+                            m.subvention().is_some_and(|(g, _, i, _)| g == Some(candidate) && i)
+                        });
+                        if !already {
+                            let score = 0.30 + 0.45 * intv;
+                            out.push((
+                                Module::Subvention { good: Some(candidate), rate: 0.10, import: true, export: false },
+                                format!("staple import subvention (intv {intv:+.2})"),
+                                0.02,
+                                score,
+                            ));
+                            break;
+                        }
+                    }
+                }
+                let has_export_subvention = self
+                    .modules
+                    .iter()
+                    .any(|m| matches!(m, Module::Subvention { good: None, export: true, .. }));
+                if !has_export_subvention && cen > 0.15 && agg > 0.10 {
+                    let deficit_bonus = if draining {
+                        ((trade_imbalance - 0.2) / 0.8).clamp(0.0, 1.0) * 0.20
+                    } else {
+                        0.0
+                    };
+                    let score = 0.30 + 0.30 * agg + 0.20 * cen + deficit_bonus;
+                    out.push((
+                        Module::Subvention { good: None, rate: 0.05, import: false, export: true },
+                        format!("mercantilist export subvention (cen {cen:+.2}, agg {agg:+.2})"),
+                        0.02,
+                        score,
+                    ));
+                }
+            }
         }
 
         out
@@ -4042,8 +4201,36 @@ fn describe_module(module: &Module, factuals: &Factuals) -> String {
             };
             format!("Tariff ({scope}, {dir}, {:.1}%)", rate * 100.0)
         }
+        Module::Subvention { good, rate, import, export } => {
+            let scope = good.map_or("all goods".to_string(), |g| good_label(factuals, g));
+            let dir = match (import, export) {
+                (true, true) => "import & export",
+                (true, false) => "import",
+                (false, true) => "export",
+                (false, false) => "none",
+            };
+            format!("Subvention ({scope}, {dir}, {:.1}%)", rate * 100.0)
+        }
         _ => "Module".to_string(),
     }
+}
+
+/// Whether two modules cannot stand together at the border.
+///
+/// A tariff takes coin on a good crossing the line and a subvention pays coin
+/// on it, so a specific tariff and a specific subvention conflict when, and
+/// only when, they name the same good and both hit the same direction, import
+/// or export. An import tariff on bread bars an import subvention on bread but
+/// not an export tariff or subvention on it. A blanket module (`good: None`)
+/// conflicts with nothing, nor does any other pair of modules. Symmetric.
+pub fn conflicts_with_trade_module(a: &Module, b: &Module) -> bool {
+    let pair = |tariff: &Module, subvention: &Module| -> bool {
+        let (Some((Some(g1), _, i1, e1)), Some((Some(g2), _, i2, e2))) = (tariff.tariff(), subvention.subvention()) else {
+            return false;
+        };
+        g1 == g2 && ((i1 && i2) || (e1 && e2))
+    };
+    pair(a, b) || pair(b, a)
 }
 
 fn tax_static_rate(module: &Module) -> Option<f64> {
@@ -4054,7 +4241,7 @@ fn tax_static_rate(module: &Module) -> Option<f64> {
         | Module::WealthTax { rate: Price::Static(v), .. }
         | Module::PollTax { rate: Price::Static(v), .. }
         | Module::BabyTax { rate: Price::Static(v) } => Some(*v),
-        Module::Tariff { rate, .. } => Some(*rate),
+        Module::Tariff { rate, .. } | Module::Subvention { rate, .. } => Some(*rate),
         _ => None,
     }
 }
@@ -4067,12 +4254,18 @@ fn tax_rate_bounds(module: &Module) -> Option<(f64, f64, f64)> {
         | Module::IncomeTax { .. } => Some((0.02, 0.25, 0.02)),
         Module::WealthTax { .. } => Some((0.005, 0.05, 0.005)),
         Module::PollTax { .. } | Module::BabyTax { .. } => Some((0.05, 0.50, 0.05)),
-        Module::Tariff { .. } => Some((0.02, 0.50, 0.02)),
+        Module::Tariff { .. } | Module::Subvention { .. } => Some((0.02, 0.50, 0.02)),
         _ => None,
     }
 }
 
 fn tax_rate_can_step(module: &Module, up: bool) -> bool {
+    // A subvention is spending, not a tax: the review never nudges it with the
+    // tax rates (raising it under stress or lowering it to ease a burden would
+    // both be wrong). It is enacted and repealed whole.
+    if matches!(module, Module::Subvention { .. }) {
+        return false;
+    }
     let Some(cur) = tax_static_rate(module) else { return false; };
     let Some((min_r, max_r, _)) = tax_rate_bounds(module) else { return false; };
     if up { cur + 1e-9 < max_r } else { cur - 1e-9 > min_r }
@@ -4081,7 +4274,7 @@ fn tax_rate_can_step(module: &Module, up: bool) -> bool {
 fn step_tax_rate(module: &mut Module, up: bool, factuals: &Factuals) -> Option<String> {
     let (min_r, max_r, step) = tax_rate_bounds(module)?;
     let rate_slot = match module {
-        Module::Tariff { rate, .. } => rate,
+        Module::Tariff { rate, .. } | Module::Subvention { rate, .. } => rate,
         Module::SalesTax { rate: Price::Static(v), .. }
         | Module::Vat { rate: Price::Static(v) }
         | Module::IncomeTax { rate: Price::Static(v) }
@@ -6889,5 +7082,281 @@ mod tariff_should {
         near(nation.tax_capacity(false), 0.33);
         near(Nation::module_tax_load(&tariff(None, 0.05, true, false)), 0.025);
         near(Nation::module_tax_load(&tariff(Some(3), 0.10, true, true)), 0.05);
+    }
+}
+
+#[cfg(test)]
+mod subvention_should {
+    use super::*;
+    use crate::game::good::Good;
+    use crate::game::module::{GoodTarget, Module, Price, TaxKind};
+    use crate::game::trade::ExternalMarketData;
+
+    const COIN: usize = 1;
+
+    fn tariff(good: Option<usize>, import: bool, export: bool) -> Module {
+        Module::Tariff { good, rate: 0.10, import, export }
+    }
+    fn subvention(good: Option<usize>, import: bool, export: bool) -> Module {
+        Module::Subvention { good, rate: 0.10, import, export }
+    }
+
+    fn near(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} is not {expected}");
+    }
+
+    fn world(external: bool) -> Factuals {
+        let mut factuals = Factuals::new();
+        for (id, name) in [(1usize, "wheat"), (3, "bread")] {
+            factuals.goods.insert(
+                id,
+                Good {
+                    id,
+                    name: name.into(),
+                    class: None,
+                    decay_rate: 0.0,
+                    wear_rate: 0.0,
+                    decay_result: HashMap::new(),
+                    mass: 1.0,
+                    volume: 0.0,
+                    tags: Default::default(),
+                    categories: vec![],
+                },
+            );
+        }
+        if external {
+            factuals.external_market = Some(ExternalMarketData::default());
+        }
+        factuals
+    }
+
+    fn candidates(nation: &Nation, factuals: &Factuals, imbalance: f64) -> Vec<(Module, String, f64, f64)> {
+        nation
+            .score_law_candidates(false, false, false, true, imbalance, factuals)
+            .into_iter()
+            .filter(|c| matches!(c.0, Module::Subvention { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn conflict_only_for_the_same_specific_good_and_direction() {
+        let both = |a: &Module, b: &Module| {
+            let ab = conflicts_with_trade_module(a, b);
+            assert_eq!(ab, conflicts_with_trade_module(b, a), "the rule is symmetric");
+            ab
+        };
+        // An import tariff on bread bars an import subvention on bread...
+        assert!(both(&tariff(Some(3), true, false), &subvention(Some(3), true, false)));
+        // ...but not an export one, nor one on another good.
+        assert!(!both(&tariff(Some(3), true, false), &subvention(Some(3), false, true)));
+        assert!(!both(&tariff(Some(3), true, false), &subvention(Some(4), true, false)));
+        assert!(!both(&tariff(Some(3), false, true), &subvention(Some(3), true, false)));
+        assert!(both(&tariff(Some(3), false, true), &subvention(Some(3), false, true)));
+        // A two-way law overlaps a one-way law of either direction.
+        assert!(both(&tariff(Some(3), true, true), &subvention(Some(3), false, true)));
+        assert!(both(&tariff(Some(3), true, false), &subvention(Some(3), true, true)));
+        // A blanket tariff does not block a specific subvention, nor the reverse, nor a blanket one.
+        assert!(!both(&tariff(None, true, true), &subvention(Some(3), true, true)));
+        assert!(!both(&tariff(Some(3), true, true), &subvention(None, true, true)));
+        assert!(!both(&tariff(None, true, true), &subvention(None, true, true)));
+        // Two tariffs, or two subventions, never conflict with each other.
+        assert!(!both(&tariff(Some(3), true, false), &tariff(Some(3), true, false)));
+        assert!(!both(&subvention(Some(3), true, false), &subvention(Some(3), true, false)));
+        // Nor does anything else.
+        assert!(!both(&Module::IncomeTax { rate: Price::Static(0.1) }, &subvention(Some(3), true, true)));
+    }
+
+    #[test]
+    fn refuse_to_enact_a_conflicting_law_either_way_round() {
+        let mut nation = Nation::new(1, "Kingdom");
+        assert!(nation.try_push_module(tariff(Some(3), true, false)));
+        assert!(!nation.try_push_module(subvention(Some(3), true, false)));
+        nation.push_module(subvention(Some(3), true, true));
+        assert_eq!(nation.modules.len(), 1, "push_module drops a conflicting law");
+        assert!(nation.try_push_module(subvention(Some(3), false, true)));
+        assert!(nation.try_push_module(subvention(None, true, false)));
+        assert_eq!(nation.modules.len(), 3);
+        assert_eq!(nation.module_stats.len(), 3);
+        assert!(!nation.try_push_module(tariff(Some(3), false, true)));
+        assert!(nation.has_conflicting_trade_module(&tariff(Some(3), false, true)));
+        assert!(!nation.has_conflicting_trade_module(&tariff(Some(4), true, true)));
+    }
+
+    #[test]
+    fn sum_the_covering_subventions_scale_and_cap_them() {
+        let mut nation = Nation::new(1, "Kingdom");
+        assert_eq!(nation.subvention_rates(3, &[]), (0.0, 0.0));
+        nation.push_module(subvention(None, true, false));
+        nation.push_module(Module::Subvention { good: Some(3), rate: 0.05, import: true, export: true });
+        nation.push_module(subvention(Some(4), true, true));
+        let (import, export) = nation.subvention_rates(3, &[]);
+        near(import, 0.15);
+        near(export, 0.05);
+        near(nation.subvention_rates(5, &[]).0, 0.10);
+        nation.module_stats[0].effectiveness = 0.5;
+        near(nation.subvention_rates(3, &[]).0, 0.05 + 0.05);
+        nation.module_stats[0].effectiveness = 0.2;
+        near(nation.subvention_rates(3, &[]).0, 0.05, );
+        let mut big = Nation::new(2, "Big");
+        big.push_module(Module::Subvention { good: None, rate: 0.8, import: true, export: true });
+        big.push_module(Module::Subvention { good: None, rate: 0.8, import: true, export: true });
+        assert_eq!(big.subvention_rates(3, &[]), (0.9, 0.9));
+    }
+
+    #[test]
+    fn pay_only_the_coin_the_treasury_holds_and_charge_the_module() {
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.push_module(subvention(Some(3), true, false));
+        nation.push_module(Module::Subvention { good: None, rate: 0.30, import: true, export: false });
+        nation.receive(COIN, 10.0);
+        // Costs split by effective rate, 0.10 to 0.30.
+        near(nation.pay_subvention(COIN, 3, &[], true, 4.0), 4.0);
+        near(nation.holding(COIN), 6.0);
+        near(nation.module_stats[0].today_cost, 1.0);
+        near(nation.module_stats[1].today_cost, 3.0);
+        near(nation.last_day.subvention_paid, 4.0);
+        // A payment is capped at what is held: nothing is printed.
+        near(nation.pay_subvention(COIN, 3, &[], true, 50.0), 6.0);
+        near(nation.holding(COIN), 0.0);
+        near(nation.pay_subvention(COIN, 3, &[], true, 5.0), 0.0);
+        near(nation.last_day.subvention_paid, 10.0);
+        assert!(nation.last_day.expenses() >= 10.0, "paid subvention is spending");
+        // A direction no law pays is charged to nothing.
+        nation.receive(COIN, 1.0);
+        let before: f64 = nation.module_stats.iter().map(|s| s.today_cost).sum();
+        nation.pay_subvention(COIN, 3, &[], false, 1.0);
+        near(nation.module_stats.iter().map(|s| s.today_cost).sum::<f64>(), before);
+    }
+
+    #[test]
+    fn treat_a_subvention_as_a_provision_not_a_revenue_tax() {
+        let module = subvention(Some(3), true, false);
+        assert!(Nation::is_provision_law(&module));
+        assert!(Nation::is_provision_law(&Module::PublicProvision {
+            good: 3,
+            pricing: PublicPricing::Competitive,
+            target_units: 1.0,
+            owned_firm: None,
+            allow_debt: false,
+        }));
+        assert!(!Nation::is_provision_law(&tariff(Some(3), true, false)));
+        assert!(!Nation::is_revenue_tax(&module));
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.push_module(module);
+        near(nation.tax_load(), 0.0);
+        // It is spending: the review never steps its rate like a tax.
+        assert!(!tax_rate_can_step(&subvention(None, true, false), true));
+        assert!(!tax_rate_can_step(&subvention(None, true, false), false));
+    }
+
+    #[test]
+    fn close_a_subvention_with_the_other_spending_laws_on_default() {
+        let mut nation = Nation::new(1, "CollapseRealm");
+        nation.debt = 500.0;
+        nation.debt_crisis = true;
+        nation.interest_crisis = true;
+        nation.push_module(Module::SalesTax {
+            target: GoodTarget::default(),
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(subvention(Some(3), true, false));
+        nation.complete_default(100);
+        assert_eq!(nation.modules.len(), 1, "only the revenue tax stays");
+        assert!(Nation::is_revenue_tax(&nation.modules[0]));
+        assert!(nation.law_history.last().unwrap().summary.contains("closed 1 spending law(s)"));
+    }
+
+    #[test]
+    fn offer_subventions_only_with_an_external_market() {
+        let mut nation = Nation::new(1, "Interventionist");
+        nation.personality.intervention = 0.6;
+        assert!(candidates(&nation, &world(false), 0.0).is_empty(), "no external market, no border law");
+        let found = candidates(&nation, &world(true), 0.0);
+        assert_eq!(found.len(), 1);
+        assert!(matches!(found[0].0, Module::Subvention { good: Some(3), import: true, export: false, .. }));
+        near(found[0].3, 0.30 + 0.45 * 0.6);
+    }
+
+    #[test]
+    fn score_a_staple_import_subvention_for_the_interventionist_only() {
+        let factuals = world(true);
+        let mut nation = Nation::new(1, "Midpoint");
+        assert!(candidates(&nation, &factuals, 0.0).is_empty(), "a neutral ruler does not subsidize");
+        nation.personality.intervention = 0.2;
+        let mild = candidates(&nation, &factuals, 0.0)[0].3;
+        nation.personality.intervention = 0.9;
+        let keen = candidates(&nation, &factuals, 0.0)[0].3;
+        assert!(keen > mild);
+        // Coin already draining out: no more import subsidy.
+        assert!(candidates(&nation, &factuals, 0.6).is_empty());
+        // Already paid on bread: it moves on to the next staple, then to none.
+        nation.push_module(subvention(Some(3), true, false));
+        let next = candidates(&nation, &factuals, 0.0);
+        assert!(matches!(next[0].0, Module::Subvention { good: Some(1), .. }));
+        nation.push_module(subvention(Some(1), true, false));
+        assert!(candidates(&nation, &factuals, 0.0).is_empty());
+    }
+
+    #[test]
+    fn score_a_blanket_export_subvention_for_the_mercantilist_and_lift_it_in_deficit() {
+        let factuals = world(true);
+        let mut nation = Nation::new(1, "Mercantile");
+        nation.personality.centralization = 0.5;
+        nation.personality.aggression = 0.5;
+        let score = |n: &Nation, imbalance: f64| {
+            candidates(n, &factuals, imbalance)
+                .into_iter()
+                .find(|c| matches!(c.0, Module::Subvention { good: None, export: true, .. }))
+                .map(|c| c.3)
+        };
+        near(score(&nation, 0.0).unwrap(), 0.30 + 0.30 * 0.5 + 0.20 * 0.5);
+        assert!(score(&nation, 0.8).unwrap() > score(&nation, 0.0).unwrap() + 0.1);
+        nation.personality.aggression = 0.0;
+        assert!(score(&nation, 0.0).is_none(), "a peaceable ruler does not");
+        nation.personality.aggression = 0.5;
+        nation.push_module(subvention(None, false, true));
+        assert!(score(&nation, 0.0).is_none(), "not offered again once held");
+    }
+
+    #[test]
+    fn repeal_a_subvention_in_budgetary_crisis_like_any_spending_law() {
+        let coin = 0usize;
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        let factuals = Factuals::new();
+        let mut nation = Nation::new(1, "CrisisRealm");
+        nation.authority = 0.90;
+        nation.legitimacy = 0.80;
+        nation.revenue_ema = 20.0;
+        nation.debt_crisis = true;
+        // The state keeps at least one law, so a tax stands beside the subvention.
+        nation.push_module(Module::SalesTax {
+            target: GoodTarget::default(),
+            rate: Price::Static(0.10),
+            kind: TaxKind::Percent,
+            applies_to: AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(subvention(Some(3), true, false));
+        nation.module_stats[0].days_active = 40;
+        nation.module_stats[1].days_active = 40;
+        nation.module_stats[1].cost_ema = 5.0;
+        nation.next_law_review_day = 50;
+        assert!(nation.review_laws(50, 0.80, 200.0, &market, &factuals));
+        assert!(
+            !nation.modules.iter().any(|m| matches!(m, Module::Subvention { .. })),
+            "a crisis closes a spending law, a subvention included"
+        );
+        assert_eq!(nation.law_history.last().unwrap().action, LawAction::Repealed);
+    }
+
+    #[test]
+    fn describe_a_subvention() {
+        let factuals = world(true);
+        let text = describe_module(&subvention(Some(3), true, false), &factuals);
+        assert!(text.contains("Subvention") && text.contains("import") && text.contains("10.0%"), "{text}");
     }
 }

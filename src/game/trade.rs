@@ -511,6 +511,10 @@ pub struct TradeDayStats {
     pub import_tariffs: f64,
     /// Tariff coin the nation took on exports.
     pub export_tariffs: f64,
+    /// Subvention coin the nation paid traders on imports.
+    pub import_subventions: f64,
+    /// Subvention coin the nation paid traders on exports.
+    pub export_subventions: f64,
     /// Units traded by local merchants.
     pub local_units: f64,
     /// Units traded by foreign traders.
@@ -562,6 +566,8 @@ impl TradeDayStats {
         self.export_value += other.export_value;
         self.import_tariffs += other.import_tariffs;
         self.export_tariffs += other.export_tariffs;
+        self.import_subventions += other.import_subventions;
+        self.export_subventions += other.export_subventions;
         self.local_units += other.local_units;
         self.foreign_units += other.foreign_units;
         self.handling_units += other.handling_units;
@@ -592,8 +598,9 @@ pub enum TradeDirection {
 ///
 /// The prices a local price floats within for one good.
 ///
-/// `import_cost = ext * (1 + transport + import_tariff) + handling_price *
-/// handling_units` and `export_net = ext * (1 - transport - export_tariff) -
+/// `import_cost = ext * (1 + transport + import_tariff - import_subvention) +
+/// handling_price * handling_units` and
+/// `export_net = ext * (1 - transport - export_tariff + export_subvention) -
 /// handling_price * handling_units`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PriceBand {
@@ -605,6 +612,10 @@ pub struct PriceBand {
     pub import_tariff: f64,
     /// Tariff share on an export.
     pub export_tariff: f64,
+    /// Subvention share the treasury pays on an import (mirror of the tariff).
+    pub import_subvention: f64,
+    /// Subvention share the treasury pays on an export.
+    pub export_subvention: f64,
     /// Units of port handling one unit of the good needs.
     pub handling_units: f64,
     /// Coin per unit of port handling.
@@ -615,6 +626,20 @@ pub struct PriceBand {
     /// What an exporter nets from one unit, the local price under which
     /// exporting pays.
     pub export_net: f64,
+}
+
+impl PriceBand {
+    /// What an import costs per unit before the port fee: outside price,
+    /// transport and tariff, less the subvention. Never below 0.
+    pub fn import_before_fee(&self) -> f64 {
+        self.ext_price * (1.0 + self.transport_rate + self.import_tariff - self.import_subvention).max(0.0)
+    }
+
+    /// What an export nets per unit before the port fee: outside price less
+    /// transport and tariff, plus the subvention.
+    pub fn export_before_fee(&self) -> f64 {
+        self.ext_price * (1.0 - self.transport_rate - self.export_tariff + self.export_subvention)
+    }
 }
 
 /// One good's chance to trade today.
@@ -664,7 +689,9 @@ impl Opportunity {
         let cost = self.unit_cost(crew_per_handling, time_price);
         match self.direction {
             TradeDirection::Import => self.local_price - cost,
-            TradeDirection::Export => self.band.ext_price * (1.0 - self.band.transport_rate) - cost,
+            TradeDirection::Export => {
+                self.band.ext_price * (1.0 - self.band.transport_rate + self.band.export_subvention) - cost
+            }
         }
     }
 }
@@ -880,16 +907,40 @@ impl ExternalMarket {
         handling_price: f64,
         bulk: f64,
     ) -> Option<PriceBand> {
+        self.band_with_subvention(good, import_tariff, export_tariff, 0.0, 0.0, handling_price, bulk)
+    }
+
+    /// # Band With Subvention
+    ///
+    /// [`Self::band`] with the nation's subvention shares as well:
+    /// `import_subvention` lowers the landed cost of an import and
+    /// `export_subvention` raises what an export nets, each by that share of the
+    /// external price. The import cost is never below 0.
+    #[allow(clippy::too_many_arguments)]
+    pub fn band_with_subvention(
+        &self,
+        good: usize,
+        import_tariff: f64,
+        export_tariff: f64,
+        import_subvention: f64,
+        export_subvention: f64,
+        handling_price: f64,
+        bulk: f64,
+    ) -> Option<PriceBand> {
         let row = self.goods.get(&good)?;
         let handling_units = self.handling_units(bulk);
         let fee = handling_price.max(0.0) * handling_units;
-        let import_cost = row.price * (1.0 + row.transport_rate + import_tariff.max(0.0)) + fee;
-        let export_net = row.price * (1.0 - row.transport_rate - export_tariff.max(0.0)) - fee;
+        let (import_tariff, export_tariff) = (import_tariff.max(0.0), export_tariff.max(0.0));
+        let (import_subvention, export_subvention) = (import_subvention.max(0.0), export_subvention.max(0.0));
+        let import_cost = row.price * (1.0 + row.transport_rate + import_tariff - import_subvention).max(0.0) + fee;
+        let export_net = row.price * (1.0 - row.transport_rate - export_tariff + export_subvention) - fee;
         Some(PriceBand {
             ext_price: row.price,
             transport_rate: row.transport_rate,
-            import_tariff: import_tariff.max(0.0),
-            export_tariff: export_tariff.max(0.0),
+            import_tariff,
+            export_tariff,
+            import_subvention,
+            export_subvention,
             handling_units,
             handling_price,
             import_cost,
@@ -1331,6 +1382,48 @@ impl Phase<'_> {
         paid
     }
 
+    /// # Pay Subvention
+    ///
+    /// The nation pays `trader` up to `amount` coin of subvention on `good`.
+    ///
+    /// The mirror of [`Self::pay_tariff`]: the coin comes out of the treasury
+    /// (only what it holds, see [`Nation::pay_subvention`]) and goes into the
+    /// trader's holdings. A local merchant keeps it, a domestic transfer. A
+    /// foreign trader's holding is swept back across the border at the end of
+    /// the day and booked as `border_out`, so the coin ledger stays balanced.
+    /// With no nation nothing is paid. Returns the coin paid.
+    fn pay_subvention(&mut self, trader: &mut Firm, good: usize, amount: f64, import: bool) -> f64 {
+        if amount <= 0.0 {
+            return 0.0;
+        }
+        let coin = self.coin;
+        let Some(nation) = self.nation.as_deref_mut() else {
+            return 0.0;
+        };
+        let categories = self.factuals.get_good(good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+        let paid = nation.pay_subvention(coin, good, categories, import, amount);
+        if paid > 0.0 {
+            trader.receive_good(coin, paid);
+            if import {
+                self.ext.today.import_subventions += paid;
+            } else {
+                self.ext.today.export_subventions += paid;
+            }
+        }
+        paid
+    }
+
+    /// Most units the treasury can still pay `per_unit` coin of subvention on,
+    /// or infinite when none is owed. A subsidy never counts on coin that is
+    /// not there.
+    fn subvention_units(&self, per_unit: f64) -> f64 {
+        if per_unit <= 0.0 {
+            return f64::INFINITY;
+        }
+        let treasury = self.nation.as_deref().map_or(0.0, |n| n.holding(self.coin));
+        (treasury / per_unit).floor()
+    }
+
     /// # Trade One
     ///
     /// `trader` (the firm at `at`) trades up to `max_units` of one
@@ -1432,15 +1525,27 @@ impl Phase<'_> {
         // The landed cost of a unit at today's cheapest handling and crew.
         let ext_unit = band.ext_price * (1.0 + band.transport_rate);
         let tariff_unit = band.ext_price * band.import_tariff;
+        let subvention_unit = band.ext_price * band.import_subvention;
         let crew_price = self.market.time_price * crew;
-        let unit_cost = if foreign { band.import_cost } else { ext_unit + tariff_unit + band.handling_price * h + crew_price };
+        let unit_cost = if foreign {
+            band.import_cost
+        } else {
+            (ext_unit + tariff_unit - subvention_unit).max(MIN_PRICE) + band.handling_price * h + crew_price
+        };
         if cand.op.local_price <= unit_cost * (1.0 + self.ext.min_margin * 0.5) {
+            return 0.0;
+        }
+        // The treasury pays the subvention only on the units it has coin for.
+        units = units.min(self.subvention_units(subvention_unit));
+        if units < 1.0 {
             return 0.0;
         }
         if !foreign {
             let cash = trader.holding(self.coin);
             // A unit also costs the handling and crew; the plan checks them in full.
-            units = units.min((cash / unit_cost).floor());
+            // The subsidy comes after the purchase, so it is not counted on to pay for it.
+            let cash_unit = (unit_cost + subvention_unit).max(MIN_PRICE);
+            units = units.min((cash / cash_unit).floor());
             if units < 1.0 {
                 return 0.0;
             }
@@ -1454,7 +1559,7 @@ impl Phase<'_> {
             let ext_cost = ext_unit * units;
             let tariff = tariff_unit * units;
             if !foreign && ext_cost + tariff > trader.holding(self.coin) {
-                units = ((trader.holding(self.coin)) / unit_cost).floor() - 1.0;
+                units = ((trader.holding(self.coin)) / (unit_cost + subvention_unit).max(MIN_PRICE)).floor() - 1.0;
                 continue;
             }
             match self.buy_handling_and_crew(trader, units, h, foreign) {
@@ -1481,11 +1586,13 @@ impl Phase<'_> {
         }
         let tariff = self.pay_tariff(trader, good, tariff_unit * units, true, foreign);
         spent += tariff;
-        trader.budget.input_cost += (spent - h_paid - c_paid).max(0.0);
+        // The subvention comes back from the treasury and cuts the landed cost.
+        let subsidy = self.pay_subvention(trader, good, subvention_unit * units, true);
+        trader.budget.input_cost += (spent - h_paid - c_paid - subsidy).max(0.0);
         // Land the goods, and post all that the trader holds for sale.
         trader.receive_good(good, units);
         // A foreign trader's goods were paid for abroad, but they still cost that much to land.
-        let landed = ((spent + if foreign { ext_cost } else { 0.0 }) / units).max(MIN_PRICE);
+        let landed = ((spent - subsidy + if foreign { ext_cost } else { 0.0 }) / units).max(MIN_PRICE);
         let floor = trader.deal.ask_floor.entry(good).or_insert(landed);
         *floor = landed.max(MIN_PRICE);
         if foreign {
@@ -1533,12 +1640,20 @@ impl Phase<'_> {
         if units < 1.0 {
             return 0.0;
         }
+        // The treasury pays the subvention only on the units it has coin for.
+        let subvention_unit = band.ext_price * band.export_subvention;
+        units = units.min(self.subvention_units(subvention_unit));
+        if units < 1.0 {
+            return 0.0;
+        }
         let tariff_unit = band.ext_price * band.export_tariff;
         let crew_price = self.market.time_price * crew;
         // The most a unit may cost here for the export still to pay.
         let sell_unit = band.ext_price * (1.0 - band.transport_rate);
+        // What a unit costs up front; the subvention comes only after the sale.
         let overhead = tariff_unit + band.handling_price * h + crew_price;
-        let max_price = (sell_unit - overhead) / (1.0 + self.ext.min_margin * 0.5);
+        let net_overhead = overhead - subvention_unit;
+        let max_price = (sell_unit - net_overhead) / (1.0 + self.ext.min_margin * 0.5);
         if max_price <= MIN_PRICE {
             return 0.0;
         }
@@ -1576,7 +1691,7 @@ impl Phase<'_> {
             // Foreign exporters bid competitively near external net parity
             // instead of taking collapsed local asks and sweeping the entire
             // export spread out of the economy.
-            let parity_bid = ((sell_unit - overhead) / (1.0 + self.ext.min_margin)).max(MIN_PRICE);
+            let parity_bid = ((sell_unit - net_overhead) / (1.0 + self.ext.min_margin)).max(MIN_PRICE);
             for fill in &mut plan {
                 fill.price = fill.price.max(parity_bid);
             }
@@ -1586,7 +1701,8 @@ impl Phase<'_> {
             return 0.0;
         }
         let tariff = self.pay_tariff(trader, good, tariff_unit * taken, false, foreign);
-        trader.budget.input_cost += paid + tariff;
+        let subsidy = self.pay_subvention(trader, good, subvention_unit * taken, false);
+        trader.budget.input_cost += (paid + tariff - subsidy).max(0.0);
         let coin = self.coin;
         if !foreign {
             // The goods are sold abroad, and the price comes in over the border.
@@ -1709,7 +1825,20 @@ pub(crate) fn run_trade_phase(
         };
         let local_price = market.price(good);
         let (import_tariff, export_tariff) = nation.as_deref().map_or((0.0, 0.0), |n| n.tariff_rates(good, &row.categories));
-        let Some(band) = ext.band(good, import_tariff, export_tariff, handling_price, row.bulk()) else {
+        // An empty treasury pays nothing, so no one counts on a subvention then.
+        let (import_subvention, export_subvention) = nation
+            .as_deref()
+            .filter(|n| n.holding(coin) > 0.0)
+            .map_or((0.0, 0.0), |n| n.subvention_rates(good, &row.categories));
+        let Some(band) = ext.band_with_subvention(
+            good,
+            import_tariff,
+            export_tariff,
+            import_subvention,
+            export_subvention,
+            handling_price,
+            row.bulk(),
+        ) else {
             continue;
         };
         let depth = market.goods.get(&good).map_or(1.0, |m| m.sought_avg.max(m.volume)).max(1.0);
@@ -1761,11 +1890,24 @@ pub(crate) fn run_trade_phase(
         };
         let local_price = market.price(good);
         let (import_tariff, export_tariff) = nation.as_deref().map_or((0.0, 0.0), |n| n.tariff_rates(good, &row.categories));
-        let Some(band) = ext.band(good, import_tariff, export_tariff, 0.0, row.bulk()) else {
+        // An empty treasury pays nothing, so no one counts on a subvention then.
+        let (import_subvention, export_subvention) = nation
+            .as_deref()
+            .filter(|n| n.holding(coin) > 0.0)
+            .map_or((0.0, 0.0), |n| n.subvention_rates(good, &row.categories));
+        let Some(band) = ext.band_with_subvention(
+            good,
+            import_tariff,
+            export_tariff,
+            import_subvention,
+            export_subvention,
+            0.0,
+            row.bulk(),
+        ) else {
             continue;
         };
-        let import_margin = local_price - band.ext_price * (1.0 + band.transport_rate + band.import_tariff);
-        let export_margin = band.ext_price * (1.0 - band.transport_rate - band.export_tariff) - local_price;
+        let import_margin = local_price - band.import_before_fee();
+        let export_margin = band.export_before_fee() - local_price;
         let on_offer: f64 = offers.iter().filter(|offer| offer.good == good).map(|offer| offer.amount).sum();
         let gross = if export_margin > import_margin && on_offer * EXPORT_SHARE >= 1.0 { export_margin } else { import_margin };
         let afford = max_affordable_handling(gross, band.handling_units);
@@ -1836,10 +1978,10 @@ pub(crate) fn run_trade_phase(
                 let gross_margin = match cand.op.direction {
                     TradeDirection::Import => {
                         cand.op.local_price
-                            - cand.op.band.ext_price * (1.0 + cand.op.band.transport_rate + cand.op.band.import_tariff)
+                            - cand.op.band.import_before_fee()
                     }
                     TradeDirection::Export => {
-                        cand.op.band.ext_price * (1.0 - cand.op.band.transport_rate - cand.op.band.export_tariff)
+                        cand.op.band.export_before_fee()
                             - cand.op.local_price
                     }
                 };
@@ -2013,6 +2155,13 @@ mod trade_should {
 
         fn with_tariff(mut self, rate: f64, import: bool, export: bool) -> Self {
             self.nation.push_module(Module::Tariff { good: None, rate, import, export });
+            self
+        }
+
+        /// The treasury holds `coin` coin, and a blanket subvention on bread is enacted.
+        fn with_subvention(mut self, treasury: f64, rate: f64, import: bool, export: bool) -> Self {
+            self.nation.receive(COIN, treasury);
+            self.nation.push_module(Module::Subvention { good: Some(BREAD), rate, import, export });
             self
         }
 
@@ -2356,6 +2505,108 @@ mod trade_should {
         near(poor.stats.local_units + poor.stats.foreign_units, 40.0);
         near(poor.stats.foreign_share(), poor.stats.foreign_units / 40.0);
         assert!(poor.merchant().holding(COIN) >= 0.0);
+    }
+
+    #[test]
+    fn widen_the_price_band_with_a_subvention() {
+        let mut ext = ExternalMarket::new();
+        ext.goods.insert(BREAD, ExternalGood::new(1.0, 0.1, ext.default_capacity));
+        let open = ext.band(BREAD, 0.0, 0.0, 0.0, 1.0).expect("band");
+        let paid = ext.band_with_subvention(BREAD, 0.0, 0.0, 0.10, 0.20, 0.0, 1.0).expect("band");
+        near(open.import_cost, 1.1);
+        near(paid.import_cost, 1.0);
+        near(open.export_net, 0.9);
+        near(paid.export_net, 1.1);
+        near(paid.import_before_fee(), 1.0);
+        near(paid.export_before_fee(), 1.1);
+        // A subsidy never takes an import below free.
+        let huge = ext.band_with_subvention(BREAD, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0).expect("band");
+        near(huge.import_cost, 0.0);
+        // It sets against a tariff in the same band.
+        let both = ext.band_with_subvention(BREAD, 0.10, 0.0, 0.05, 0.0, 0.0, 1.0).expect("band");
+        near(both.import_cost, 1.15);
+    }
+
+    #[test]
+    fn pay_a_local_merchant_an_import_subvention_out_of_the_treasury() {
+        let mut w = world(1.0, 0.5).with_merchant(1000.0).with_subvention(100.0, 0.10, true, false);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.local_units, 40.0);
+        // 10% of 0.5 outside price on 40 units.
+        near(w.stats.import_subventions, 2.0);
+        near(w.stats.export_subventions, 0.0);
+        near(w.nation.holding(COIN), 98.0);
+        near(w.nation.last_day.subvention_paid, 2.0);
+        near(w.merchant().holding(COIN), 1000.0 - 22.0 - 0.02 - 0.5 + 2.0);
+        // The treasury's payment is charged to the module.
+        near(w.nation.module_stats[0].today_cost, 2.0);
+        let floor = w.merchant().deal.ask_floor[&BREAD];
+        assert!(floor < 0.5 * 1.1 + 0.02, "the subsidy lowers the landed cost, got {floor}");
+    }
+
+    #[test]
+    fn pay_a_local_merchant_an_export_subvention_out_of_the_treasury() {
+        let mut w = world(0.3, 0.5).with_bread_on_offer().with_merchant(1000.0).with_subvention(100.0, 0.10, false, true);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.local_units, 40.0);
+        near(w.stats.export_subventions, 2.0);
+        near(w.stats.import_subventions, 0.0);
+        near(w.nation.holding(COIN), 98.0);
+        near(w.merchant().holding(COIN), 1000.0 + 18.0 + 2.0 - 12.0 - 0.02 - 0.5);
+    }
+
+    #[test]
+    fn pay_a_foreign_importer_a_subvention_and_book_it_over_the_border() {
+        let mut w = world(1.0, 0.5).with_subvention(100.0, 0.10, true, false);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.foreign_units, 40.0);
+        near(w.stats.import_subventions, 2.0);
+        near(w.nation.holding(COIN), 98.0);
+        // The foreign trader holds the coin at day's end and it is swept out.
+        assert!(w.stats.border_out_total() >= 2.0 - 1e-9, "the subsidy leaves as border_out");
+    }
+
+    #[test]
+    fn pay_a_foreign_exporter_a_subvention_and_book_it_over_the_border() {
+        let mut w = world(0.3, 0.5).with_bread_on_offer().with_subvention(100.0, 0.10, false, true);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(w.stats.foreign_units, 40.0);
+        near(w.stats.export_subventions, 2.0);
+        near(w.nation.holding(COIN), 98.0);
+    }
+
+    #[test]
+    fn never_pay_a_subvention_the_treasury_cannot_cover() {
+        // 1 coin covers 20 units at 0.05 a unit.
+        let mut w = world(1.0, 0.5).with_merchant(1000.0).with_subvention(1.0, 0.10, true, false);
+        let off = w.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        assert!(w.stats.import_subventions <= 1.0 + 1e-9);
+        assert!(w.nation.holding(COIN) >= 0.0);
+        assert!(w.stats.local_units + w.stats.foreign_units <= 40.0 + 1e-9);
+        // An empty treasury pays nothing, and trade goes on without it.
+        let mut broke = world(1.0, 0.5).with_merchant(1000.0).with_subvention(0.0, 0.10, true, false);
+        let off = broke.trade();
+        assert!(off.abs() < 1e-9, "every coin is booked, off by {off}");
+        near(broke.stats.import_subventions, 0.0);
+        near(broke.nation.holding(COIN), 0.0);
+        near(broke.stats.local_units, 40.0);
+    }
+
+    #[test]
+    fn make_a_subvention_widen_the_margin_a_tariff_narrows() {
+        // Outside 0.5 lands at 0.55 and sells at 1.0: both trade. Subsidized to 0.50 the import
+        // margin is wider than with no law, and a tariff of the same rate narrows it.
+        let mut ext = ExternalMarket::new();
+        ext.goods.insert(BREAD, ExternalGood::new(0.5, 0.1, ext.default_capacity));
+        let plain = ext.band(BREAD, 0.0, 0.0, 0.0, 1.0).unwrap().import_before_fee();
+        let taxed = ext.band(BREAD, 0.1, 0.0, 0.0, 1.0).unwrap().import_before_fee();
+        let paid = ext.band_with_subvention(BREAD, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0).unwrap().import_before_fee();
+        assert!(taxed > plain && plain > paid);
     }
 
     #[test]

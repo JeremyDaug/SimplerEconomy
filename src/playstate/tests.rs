@@ -3949,6 +3949,32 @@ mod trade_should {
     }
 
     #[test]
+    fn pay_subventions_out_of_the_treasury_and_keep_every_coin_booked() {
+        let mut state = trading_market(0.3);
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.legitimacy = 1.0;
+        nation.ruler = None;
+        nation.receive(DUCKATS, 500.0);
+        nation.push_module(Module::Subvention { good: Some(BREAD), rate: 0.10, import: true, export: true });
+        state.actors.nations.insert(1, nation);
+        let mut paid = 0.0;
+        let mut seen_in_stats = 0.0;
+        for _ in 0..12 {
+            state.actors.nations.get_mut(&1).expect("nation").module_stats[0].effectiveness = 1.0;
+            state.advance_turn();
+            let day = state.ledger.days.last().expect("day");
+            assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9, "turn {} is off", day.turn);
+            let nation = &state.actors.nations[&1];
+            assert!(nation.holding(DUCKATS) >= -1e-9, "the treasury never goes below nothing");
+            let ext = state.market.external.as_ref().expect("external market");
+            paid += nation.last_day.subvention_paid;
+            seen_in_stats += ext.today.import_subventions + ext.today.export_subventions;
+        }
+        assert!(paid > 0.0, "trade drew a subvention");
+        assert!((paid - seen_in_stats).abs() < 1e-6, "the nation and the border agree: {paid} vs {seen_in_stats}");
+    }
+
+    #[test]
     fn found_a_local_merchant_while_trade_pays() {
         let mut state = trading_market(0.3);
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
