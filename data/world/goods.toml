@@ -13,6 +13,11 @@
 # Immobile keeps bulk and leaves that bulk out of a transaction's haul.
 # Auctioned clears only on the end-of-day highest-bid walk, not the open market.
 #
+# Storage (optional): { classes = ["dry_goods"] } puts a good in storage
+# classes. A storage service good carries
+# { service = { protects = [...classes], capacity = units per service unit,
+# decay_multiplier = share of the decay a covered unit still takes } }.
+#
 # Time is id 0 on purpose: it is foundational. Other goods start at 1.
 # 0 still means none for pops, owners, and most other ids.
 # Untradeable so pops cannot buy extra person-days; still transport 1.0.
@@ -42,6 +47,7 @@ mass = 1.0
 volume = 0.0015
 decay_rate = 0.05
 tags = ["money"]
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 2
@@ -49,6 +55,7 @@ name = "water"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.03
+storage = { classes = ["liquids"] }
 
 [[goods]]
 id = 3
@@ -63,6 +70,7 @@ name = "gold"
 mass = 1.0
 volume = 0.00005
 decay_rate = 0.001
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 5
@@ -78,6 +86,7 @@ name = "jewelry"
 mass = 0.05
 volume = 0.00005
 decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 7
@@ -85,6 +94,7 @@ name = "wood"
 mass = 1.0
 volume = 0.003
 decay_rate = 0.18
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 8
@@ -104,6 +114,7 @@ volume = 0.002
 # Wood tools wear the fastest of the tools.
 decay_rate = 0.07
 wear_rate = 0.10
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 10
@@ -111,6 +122,7 @@ name = "buckets"
 mass = 1.0
 volume = 0.008
 decay_rate = 0.15
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 11
@@ -118,6 +130,7 @@ name = "iron"
 mass = 1.0
 volume = 0.00013
 decay_rate = 0.005
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 12
@@ -128,6 +141,7 @@ volume = 0.002
 # daily use, the longest lasting tool open from the start.
 decay_rate = 0.02
 wear_rate = 0.04
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 13
@@ -135,6 +149,7 @@ name = "copper"
 mass = 1.0
 volume = 0.00011
 decay_rate = 0.005
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 14
@@ -142,6 +157,7 @@ name = "tin"
 mass = 1.0
 volume = 0.00014
 decay_rate = 0.005
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 15
@@ -149,6 +165,7 @@ name = "bronze"
 mass = 1.0
 volume = 0.00012
 decay_rate = 0.005
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 16
@@ -159,6 +176,7 @@ volume = 0.002
 # daily use.
 decay_rate = 0.05
 wear_rate = 0.07
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 17
@@ -166,6 +184,7 @@ name = "blades"
 mass = 0.8
 volume = 0.0005
 decay_rate = 0.08
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 18
@@ -173,6 +192,7 @@ name = "bronze_mirror"
 mass = 1.5
 volume = 0.003
 decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 19
@@ -212,6 +232,7 @@ name = "coal"
 mass = 1.0
 volume = 0.0012
 decay_rate = 0.015
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 24
@@ -219,6 +240,7 @@ name = "charcoal"
 mass = 0.5
 volume = 0.002
 decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 25
@@ -226,6 +248,7 @@ name = "beer"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.10
+storage = { classes = ["liquids"] }
 
 [[goods]]
 id = 26
@@ -233,6 +256,7 @@ name = "clay"
 mass = 1.0
 volume = 0.0008
 decay_rate = 0.002
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 27
@@ -240,6 +264,7 @@ name = "pots"
 mass = 1.5
 volume = 0.004
 decay_rate = 0.07
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 28
@@ -338,6 +363,7 @@ name = "cotton"
 mass = 0.2
 volume = 0.002
 decay_rate = 0.12
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 40
@@ -345,6 +371,7 @@ name = "thread"
 mass = 0.1
 volume = 0.0005
 decay_rate = 0.08
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 41
@@ -352,6 +379,7 @@ name = "fabric"
 mass = 0.2
 volume = 0.001
 decay_rate = 0.05
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 42
@@ -359,6 +387,7 @@ name = "clothes"
 mass = 0.4
 volume = 0.003
 decay_rate = 0.03
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 43
@@ -443,6 +472,8 @@ volume = 0.00013
 decay_rate = 0.003
 
 # Idle loses 1.5% a day. A day of use wears 3%, about 33 days of daily use.
+storage = { classes = ["dry_goods"] }
+
 [[goods]]
 id = 102
 name = "steel_tools"
@@ -453,6 +484,8 @@ wear_rate = 0.03
 
 # Heavy shop tools. Idle loses 1% a day, and a day of use wears 2%, about
 # 50 days of daily use, the longest lasting tool.
+storage = { classes = ["dry_goods"] }
+
 [[goods]]
 id = 103
 name = "machine_tools"
@@ -460,6 +493,7 @@ mass = 6.0
 volume = 0.006
 decay_rate = 0.01
 wear_rate = 0.02
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 104
@@ -467,6 +501,7 @@ name = "cutlery"
 mass = 0.3
 volume = 0.0004
 decay_rate = 0.01
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 105
@@ -478,6 +513,8 @@ decay_rate = 0.01
 # Research. Pops make it by labor (process 107) and firms buy it to turn
 # into tech experience, see docs/handoff/tech.md. Like labor it is gone by
 # night if nobody buys it.
+storage = { classes = ["dry_goods"] }
+
 [[goods]]
 id = 107
 name = "research"
@@ -546,6 +583,8 @@ decay_rate = 0.02
 tags = []
 
 # Craftsmanship. Tradeable labor. Used where time cannot be bought.
+storage = { classes = ["dry_goods"] }
+
 [[goods]]
 id = 114
 name = "craftsmanship"
@@ -564,6 +603,8 @@ decay_rate = 0.01
 tags = []
 
 # Military supplies. Food and basics for soldiers.
+storage = { classes = ["dry_goods"] }
+
 [[goods]]
 id = 117
 name = "military_supplies"
@@ -576,6 +617,8 @@ tags = []
 # and immobile so it stays in its market, auctioned so it clears only on the
 # end-of-day highest-bid walk. It never decays and no process makes it, so the
 # plots a scenario hands out are the most docks the coast can hold.
+storage = { classes = ["dry_goods"] }
+
 [[goods]]
 id = 118
 name = "shoreline"
@@ -618,3 +661,21 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["restricted"]
+
+# Warehousing. A day's covered storage: the first storage service. Each unit
+# is a bay that covers 100 units of dry goods for the night and cuts their
+# decay by 80%, see
+# crate::game::storage. Made by warehouse firms and bought on the open market
+# by the actors that hold stock, today the domestic merchants. Gone by night,
+# so a warehouse's capacity is use-it-or-lose-it, and local, so it is never
+# itself traded abroad. A new tier (cold storage, a cistern for the liquids
+# class) is one more good like this with its own classes, capacity and
+# multiplier.
+[[goods]]
+id = 122
+name = "warehousing"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+storage = { service = { protects = ["dry_goods"], capacity = 100.0, decay_multiplier = 0.2 } }

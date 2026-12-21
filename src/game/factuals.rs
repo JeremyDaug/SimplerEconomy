@@ -1374,6 +1374,7 @@ volume = 1.0
             volume: 0.0,
             tags,
             categories: categories.iter().map(|tag| tag.to_string()).collect(),
+            storage: Default::default(),
         }
     }
 

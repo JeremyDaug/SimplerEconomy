@@ -169,13 +169,22 @@ impl Actors {
     /// [`Pop::decay_desires`] on a worker thread, see [`crate::game::par`]. Each firm runs
     /// [`Firm::decay_goods`] on a worker thread, see [`crate::game::par`].
     pub fn decay(&mut self, factuals: &Factuals) -> HashMap<usize, f64> {
+        self.decay_priced(factuals, &|_| 1.0)
+    }
+
+    /// # Decay Priced
+    ///
+    /// [`Self::decay`] with `price` valuing a good, so a firm's storage cover
+    /// goes to the stock with the most value at risk, see
+    /// [`crate::game::storage`].
+    pub fn decay_priced(&mut self, factuals: &Factuals, price: &(dyn Fn(usize) -> f64 + Sync)) -> HashMap<usize, f64> {
         let pops = &mut self.pops;
         let firms = &mut self.firms;
         par::for_each_mut(par::by_id(pops), |pop| {
             pop.decay_goods(factuals);
             pop.decay_desires();
         });
-        par::for_each_mut(par::by_id(firms), |firm| firm.decay_goods(factuals));
+        par::for_each_mut(par::by_id(firms), |firm| firm.decay_goods_priced(factuals, price));
         let mut nation_ids: Vec<usize> = self.nations.keys().copied().collect();
         nation_ids.sort_unstable();
         let mut nation_decayed: HashMap<usize, f64> = HashMap::new();

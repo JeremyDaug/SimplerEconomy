@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use crate::game::config::MIN_PRICE;
 use crate::game::factuals::Factuals;
 use crate::game::market::{Market, SelectTerms};
+use crate::game::storage::{storage_services, value_curve};
 use crate::game::trade::is_tradeable;
 
 use super::constants::*;
@@ -136,6 +137,99 @@ impl FoundingTerms {
     }
 }
 
+/// Units, revenue and cost basis of a stretch of sales.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Bucket {
+    /// Units sold.
+    pub units: f64,
+    /// Coin the units sold for.
+    pub revenue: f64,
+    /// Cost basis of the units.
+    pub cogs: f64,
+}
+
+impl Bucket {
+    fn add(&mut self, units: f64, revenue: f64, cogs: f64) {
+        self.units += units;
+        self.revenue += revenue;
+        self.cogs += cogs;
+    }
+
+    /// # Margin
+    ///
+    /// Revenue less cost basis.
+    pub fn margin(&self) -> f64 {
+        self.revenue - self.cogs
+    }
+}
+
+/// Days of hold age a carried sale is bucketed into, as the top of each
+/// bucket: next day, 2 to 4, 5 to 9, 10 to 20, and older (stale).
+pub const AGE_BUCKET_TOPS: [f64; 4] = [1.0, 4.0, 9.0, MAX_HOLD_DAYS];
+
+/// One good's lifetime trading record.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GoodStats {
+    /// Units bought.
+    pub bought_units: f64,
+    /// Coin paid for them.
+    pub bought_cost: f64,
+    /// Units sold, with the revenue and cost basis.
+    pub sold: Bucket,
+    /// Of those, units bought and sold the same day.
+    pub same_day_units: f64,
+    /// Of those, units sold from a lot older than [`MAX_HOLD_DAYS`].
+    pub stale_units: f64,
+    /// Units that rotted (or were otherwise missing from the host's stock).
+    pub rot_units: f64,
+    /// Cost basis of those units.
+    pub rot_cost: f64,
+}
+
+/// # Merchant Stats
+///
+/// A domestic merchant's lifetime trading record, kept for telemetry and for
+/// tuning. It changes no decision.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MerchantStats {
+    /// The record by good.
+    pub by_good: BTreeMap<usize, GoodStats>,
+    /// Sales of units bought the same day, units sold up to units bought.
+    pub same_day: Bucket,
+    /// Carried sales by hold age, see [`AGE_BUCKET_TOPS`], the last bucket is stale.
+    pub carried: [Bucket; 5],
+    /// Units of storage service bought, by service good.
+    pub storage_units: BTreeMap<usize, f64>,
+    /// Coin paid for storage.
+    pub storage_spend: f64,
+}
+
+impl MerchantStats {
+    /// # Rot
+    ///
+    /// Units and cost basis of everything that rotted.
+    pub fn rot(&self) -> (f64, f64) {
+        self.by_good.values().fold((0.0, 0.0), |acc, g| (acc.0 + g.rot_units, acc.1 + g.rot_cost))
+    }
+
+    /// # Bought
+    ///
+    /// Units and coin of everything bought.
+    pub fn bought(&self) -> (f64, f64) {
+        self.by_good.values().fold((0.0, 0.0), |acc, g| (acc.0 + g.bought_units, acc.1 + g.bought_cost))
+    }
+
+    /// # Sold
+    ///
+    /// Units, revenue and cost basis of everything sold.
+    pub fn sold(&self) -> Bucket {
+        self.by_good.values().fold(Bucket::default(), |mut acc, g| {
+            acc.add(g.sold.units, g.sold.revenue, g.sold.cogs);
+            acc
+        })
+    }
+}
+
 /// # Domestic Merchant
 ///
 /// The books of a merchant that buys dips in storable goods on the home
@@ -172,8 +266,20 @@ pub struct DomesticMerchant {
     pub sold_units: f64,
     /// Cost basis of stock that rotted since the last settled day.
     pending_loss: f64,
+    /// Coin spent on storage services since the last settled day.
+    pending_storage: f64,
     /// Whether the module bought or sold today.
     traded_today: bool,
+    /// Units of each good bought today, see [`Self::close_day`].
+    bought_today: BTreeMap<usize, f64>,
+    /// Each held lot's age as the day opened, before today's buys blend in.
+    carried_age: BTreeMap<usize, f64>,
+    /// Stock held when today's storage was sized, see [`Self::storage_orders`].
+    stock_at_storage: f64,
+    /// Smoothed share of that stock still held at close, if seen yet.
+    overnight_seen: Option<f64>,
+    /// The lifetime trading record.
+    pub stats: MerchantStats,
 }
 
 impl DomesticMerchant {
@@ -257,17 +363,25 @@ impl DomesticMerchant {
             }
         }
         // The books follow the host's real stock; rot and dust are losses.
+        self.carried_age.clear();
+        self.bought_today.clear();
         for (&good, lot) in self.lots.iter_mut() {
             let actual = held(good).max(0.0);
+            let row = self.stats.by_good.entry(good).or_default();
             if lot.held_qty > actual {
                 self.pending_loss += (lot.held_qty - actual) * lot.cost_basis;
+                row.rot_units += lot.held_qty - actual;
+                row.rot_cost += (lot.held_qty - actual) * lot.cost_basis;
                 lot.held_qty = actual;
             }
             if lot.held_qty < MIN_LOT {
                 self.pending_loss += lot.held_qty * lot.cost_basis;
+                row.rot_units += lot.held_qty;
+                row.rot_cost += lot.held_qty * lot.cost_basis;
                 lot.held_qty = 0.0;
             } else {
                 lot.age_days += 1.0;
+                self.carried_age.insert(good, lot.age_days);
             }
         }
         self.lots.retain(|_, lot| lot.held_qty > EPS);
@@ -447,6 +561,81 @@ impl DomesticMerchant {
         lot.held_qty = total;
         self.bought_units += units;
         self.traded_today = true;
+        *self.bought_today.entry(good).or_insert(0.0) += units;
+        let row = self.stats.by_good.entry(good).or_default();
+        row.bought_units += units;
+        row.bought_cost += paid;
+    }
+
+    /// # Overnight Share
+    ///
+    /// The share of the stock held at the day's storage buy that the merchant
+    /// expects to still hold at close, and so to need cover for tonight: the
+    /// smoothed share seen on past days, [`OVERNIGHT_SHARE_INITIAL`] before any.
+    pub fn overnight_share(&self) -> f64 {
+        self.overnight_seen.unwrap_or(OVERNIGHT_SHARE_INITIAL)
+    }
+
+    /// # Storage Orders
+    ///
+    /// What storage service to buy today, after the day's buys and re-offers.
+    ///
+    /// Marks the stock held now, to learn the share of it that survives the
+    /// day, see [`Self::overnight_share`]. Then, for each storage service the
+    /// world has, best cover first, prices the stock expected to sit
+    /// overnight, each lot at [`Self::overnight_share`] of its units, and the
+    /// service's value to it, see [`value_curve`]: the coin of rot one unit of
+    /// service saves. One order per stretch of stock, dearest first, each with
+    /// a limit of [`STORAGE_BID_SHARE`] of its value, so a unit is bought only
+    /// when it costs less than the rot it saves. Units are whole and the spend
+    /// is capped at [`STORAGE_CASH_SHARE`] of `cash`. Stock a service has been
+    /// ordered for is not counted again for the next. Returns the orders.
+    pub fn storage_orders(&mut self, cash: f64, market: &Market, factuals: &Factuals) -> Vec<BuyOrder> {
+        self.stock_at_storage = self.stock_units();
+        let share = self.overnight_share();
+        let mut stock: Vec<(usize, f64)> = self
+            .lots
+            .iter()
+            .filter(|(_, lot)| lot.held_qty >= MIN_LOT)
+            .map(|(&good, lot)| (good, (lot.held_qty * share).floor()))
+            .filter(|(_, units)| *units >= MIN_LOT)
+            .collect();
+        let mut cash_left = cash.max(0.0) * STORAGE_CASH_SHARE;
+        let mut orders = Vec::new();
+        for service in storage_services(factuals) {
+            let capacity = factuals.get_good(service).and_then(|g| g.storage_rule()).map_or(0.0, |rule| rule.capacity);
+            for tier in value_curve(&stock, service, factuals, &|good| market.price(good)) {
+                let limit = tier.value * STORAGE_BID_SHARE;
+                if limit < MIN_PRICE || tier.units <= 0.0 {
+                    continue;
+                }
+                let units = tier.units.ceil().min((cash_left / limit).floor());
+                if units < MIN_LOT {
+                    continue;
+                }
+                cash_left -= units * limit;
+                if let Some(row) = stock.iter_mut().find(|row| row.0 == tier.good) {
+                    row.1 = (row.1 - units * capacity).max(0.0);
+                }
+                orders.push(BuyOrder { good: service, max_price: limit, units });
+            }
+        }
+        orders
+    }
+
+    /// # Record Storage
+    ///
+    /// Books `units` of storage service `service` bought for `paid` coin. The
+    /// units are not a lot: they are not stock to resell, they decay tonight
+    /// on the cover they give. The coin comes off the next settled day's net.
+    /// Does nothing for no units. Returns nothing.
+    pub fn record_storage(&mut self, service: usize, units: f64, paid: f64) {
+        if units <= 0.0 || !paid.is_finite() {
+            return;
+        }
+        *self.stats.storage_units.entry(service).or_insert(0.0) += units;
+        self.stats.storage_spend += paid;
+        self.pending_storage += paid;
     }
 
     /// # Close Day
@@ -473,14 +662,41 @@ impl DomesticMerchant {
                 continue;
             }
             let taken = units.min(lot.held_qty);
-            revenue += value * taken / units;
+            let paid = value * taken / units;
+            revenue += paid;
             cogs += taken * lot.cost_basis;
+            // Stats: units bought today sell first, the rest come from the carried lot.
+            let same = taken.min(self.bought_today.get(&good).copied().unwrap_or(0.0));
+            let carried = taken - same;
+            let basis = lot.cost_basis;
+            let age = self.carried_age.get(&good).copied().unwrap_or(lot.age_days);
+            let row = self.stats.by_good.entry(good).or_default();
+            row.sold.add(taken, paid, taken * basis);
+            row.same_day_units += same;
+            if same > 0.0 {
+                self.stats.same_day.add(same, paid * same / taken, same * basis);
+            }
+            if carried > 0.0 {
+                let at = AGE_BUCKET_TOPS.iter().position(|&top| age <= top).unwrap_or(AGE_BUCKET_TOPS.len());
+                self.stats.carried[at].add(carried, paid * carried / taken, carried * basis);
+                if at == AGE_BUCKET_TOPS.len() {
+                    row.stale_units += carried;
+                }
+            }
             lot.held_qty -= taken;
             self.sold_units += taken;
             self.traded_today = true;
         }
-        self.day_net = revenue - cogs - self.pending_loss;
+        // What survived the day's sales, against what was held when storage was sized.
+        if self.stock_at_storage >= MIN_LOT {
+            let seen = (self.stock_units() / self.stock_at_storage).clamp(0.0, 1.0);
+            let prior = self.overnight_seen.unwrap_or(seen);
+            self.overnight_seen = Some(prior + OVERNIGHT_SHARE_ALPHA * (seen - prior));
+        }
+        self.stock_at_storage = 0.0;
+        self.day_net = revenue - cogs - self.pending_loss - self.pending_storage;
         self.pending_loss = 0.0;
+        self.pending_storage = 0.0;
         self.lifetime_net += self.day_net;
         self.ema_profit += PROFIT_ALPHA * (self.day_net - self.ema_profit);
         self.age_days = self.age_days.saturating_add(1);

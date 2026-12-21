@@ -88,6 +88,7 @@ mod run_subsistence_should {
             volume: 1.0,
             tags,
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -1415,6 +1416,7 @@ mod consume_should {
             volume: 1.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -2231,6 +2233,7 @@ mod decay_should {
             volume: 1.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -3196,6 +3199,7 @@ mod plan_votes_should {
             volume: 0.0,
             tags: HashSet::from([GoodTag::Untradeable]),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(6, skill);
         let value = line_value(&labor, None, &factuals);
@@ -3237,6 +3241,7 @@ mod planning_should {
             volume: 0.0,
             tags: Default::default(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -4312,6 +4317,7 @@ mod buy_should {
             volume: 0.0,
             tags,
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -7143,6 +7149,7 @@ mod split_priced_goods_should {
             volume: 1.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -7285,6 +7292,7 @@ mod durable_inputs_should {
             volume: 0.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -7509,6 +7517,7 @@ mod midday_bid_bump_should {
                 volume: 1.0,
                 tags: HashSet::new(),
                 categories: vec![],
+                storage: Default::default(),
             });
         }
         factuals.goods.get_mut(&COIN).unwrap().tags.insert(GoodTag::Money);

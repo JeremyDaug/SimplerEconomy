@@ -43,6 +43,7 @@ mod coin_ledger_should {
             volume: 0.0,
             tags,
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -1435,6 +1436,7 @@ mod labor_market_should {
                 volume: 0.0,
                 tags: HashSet::new(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         let mut work = Process::new(WORK, "work", 0)
@@ -1790,6 +1792,7 @@ mod add_lines_should {
             volume: 0.0,
             tags: std::collections::HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(TOOL, good(TOOL, 0.02, 0.05));
         factuals.goods.insert(ROCK, good(ROCK, 0.0, 0.0));
@@ -1998,6 +2001,7 @@ mod add_lines_should {
                 volume: 0.0,
                 tags: HashSet::from([GoodTag::Research]),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         assert_eq!(state.factuals.research_good(), Some(RESEARCH));
@@ -2080,6 +2084,7 @@ mod add_lines_should {
             volume: 0.0,
             tags: HashSet::from([GoodTag::Research]),
             categories: categories.iter().map(|tag| tag.to_string()).collect(),
+            storage: Default::default(),
         };
         let mut state = bakery_market();
         state.factuals.goods.insert(GENERAL, research(GENERAL, &[]));
@@ -2169,6 +2174,7 @@ mod add_lines_should {
             volume: 0.0,
             tags: HashSet::from([GoodTag::Research]),
             categories: categories.iter().map(|tag| tag.to_string()).collect(),
+            storage: Default::default(),
         };
         let mut state = bakery_market();
         state.factuals.goods.insert(GENERAL, research(GENERAL, &[]));
@@ -2665,6 +2671,7 @@ mod religion_should {
             volume: 0.0,
             tags: Default::default(),
             categories: vec![],
+            storage: Default::default(),
         };
         state.factuals.goods.insert(SERVICES, services);
         let mut church = InstitutionData::church(1, "church", FAITH);
@@ -2881,6 +2888,7 @@ mod government_should {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         state.factuals.processes.insert(
@@ -2990,6 +2998,7 @@ mod government_should {
                     volume: 0.0,
                     tags: Default::default(),
                     categories: vec![],
+                    storage: Default::default(),
                 },
             );
         }
@@ -3063,6 +3072,7 @@ mod government_should {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         let mut nation = Nation::new(1, "Kingdom");
@@ -3095,6 +3105,7 @@ mod government_should {
                 volume: 0.001,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
 
@@ -3581,6 +3592,7 @@ mod government_should {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         state.factuals.processes.insert(
@@ -3653,6 +3665,7 @@ mod trade_should {
             volume: 0.0,
             tags: tags.iter().cloned().collect(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -4177,6 +4190,47 @@ mod econ_module_should {
 
     fn domestic_merchants(state: &PlayState) -> Vec<usize> {
         state.actors.firms.values().filter(|f| !f.is_dead() && f.is_domestic_merchant()).map(|f| f.id).collect()
+    }
+
+    #[test]
+    fn rank_a_firm_s_nightly_storage_cover_by_the_market_price() {
+        use crate::game::firm::{Firm, FirmPRow};
+        use crate::game::good::{Good, StorageRule};
+        const CAKE: usize = 40;
+        const BAYS: usize = 41;
+        let mut state = dip_market(1.0);
+        let template = state.factuals.goods[&BREAD].clone();
+        let dry = |id: usize, rate: f64| {
+            let mut g = template.clone();
+            g.id = id;
+            g.name = format!("dry{id}");
+            g.decay_rate = rate;
+            g.storage.classes = vec!["dry_goods".into()];
+            g
+        };
+        let cake = dry(CAKE, 0.05);
+        state.factuals.goods.get_mut(&BREAD).expect("bread").decay_rate = 0.05;
+        state.factuals.goods.get_mut(&BREAD).expect("bread").storage.classes = vec!["dry_goods".into()];
+        let mut bays: Good = dry(BAYS, 1.0);
+        bays.storage.classes.clear();
+        bays.storage.service = Some(StorageRule { protects: vec!["dry_goods".into()], capacity: 100.0, decay_multiplier: 0.2 });
+        state.factuals.goods.insert(CAKE, cake);
+        state.factuals.goods.insert(BAYS, bays);
+        // The same rate and stock, but cake is worth five times bread: it is the stock at risk.
+        state.market.set_amv(CAKE, 5.0 * state.market.price(BREAD));
+        let mut firm = Firm::new(900, "stockholder".into());
+        firm.property.insert(BREAD, FirmPRow::new().with_quantity(100.0));
+        firm.property.insert(CAKE, FirmPRow::new().with_quantity(100.0));
+        firm.property.insert(BAYS, FirmPRow::new().with_quantity(1.0));
+        state.market.firms.insert(900);
+        state.actors.firms.insert(900, firm);
+        let mut day = state.open_ledger_day();
+        state.decay(&mut day);
+        let firm = &state.actors.firms[&900];
+        assert!((firm.holding(CAKE) - (100.0 - 100.0 * 0.05 * 0.2)).abs() < 1e-9, "cake is covered: {}", firm.holding(CAKE));
+        assert!((firm.holding(BREAD) - 95.0).abs() < 1e-9, "bread rots in full: {}", firm.holding(BREAD));
+        assert!((firm.storage_log.service_used - 1.0).abs() < 1e-9);
+        assert_eq!(firm.holding(BAYS), 0.0, "the bays are used up tonight");
     }
 
     #[test]

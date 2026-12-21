@@ -29,7 +29,8 @@
 //! - **Liquidity:** [`EconomicModule::reserve_need`] is the working capital the
 //!   host holds back before it pays its owners.
 //! - **Day:** [`EconomicModule::open_day`], [`EconomicModule::sale_plans`] and
-//!   [`EconomicModule::buy_orders`] in the market phase, see
+//!   [`EconomicModule::buy_orders`] and [`EconomicModule::storage_orders`] in the
+//!   market phase, see
 //!   [`run_market_phase`], and [`EconomicModule::close_day`] in the settlement
 //!   after the shops, see [`settle_market_day`].
 //! - **Telemetry:** [`EconomicModule::label`], [`EconomicModule::summary`] and
@@ -49,7 +50,10 @@ use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 
 pub use constants::*;
-pub use domestic_merchant::{is_storable, BuyOrder, DomesticMerchant, FoundingTerms, Lot, SalePlan};
+pub use domestic_merchant::{
+    is_storable, Bucket, BuyOrder, DomesticMerchant, FoundingTerms, GoodStats, Lot, MerchantStats, SalePlan,
+    AGE_BUCKET_TOPS,
+};
 pub(crate) use market_phase::{run_market_phase, settle_market_day};
 
 /// # Economic Module
@@ -87,7 +91,7 @@ impl EconomicModule {
     pub fn summary(&self) -> String {
         match self {
             Self::DomesticMerchant(m) => format!(
-                "stock {:.0} units in {} lots (cost {:.2}), net {:+.3}/day (avg {:+.3}), bought {:.0}, sold {:.0}, idle {}d, losing {}d, thin {}d",
+                "stock {:.0} units in {} lots (cost {:.2}), net {:+.3}/day (avg {:+.3}), bought {:.0}, sold {:.0}, storage spent {:.2}, idle {}d, losing {}d, thin {}d",
                 m.stock_units(),
                 m.lots.values().filter(|lot| lot.held_qty >= MIN_LOT).count(),
                 m.stock_cost(),
@@ -95,6 +99,7 @@ impl EconomicModule {
                 m.ema_profit,
                 m.bought_units,
                 m.sold_units,
+                m.stats.storage_spend,
                 m.idle_days,
                 m.loss_days,
                 m.low_capital_days,
@@ -203,6 +208,26 @@ impl EconomicModule {
     ) -> Vec<SalePlan> {
         match self {
             Self::DomesticMerchant(m) => m.same_day_plans(bought, market, factuals),
+        }
+    }
+
+    /// # Storage Orders
+    ///
+    /// What storage service the module buys today, after its buys and
+    /// re-offers, given the host's `cash`. See [`DomesticMerchant::storage_orders`].
+    pub fn storage_orders(&mut self, cash: f64, market: &Market, factuals: &Factuals) -> Vec<BuyOrder> {
+        match self {
+            Self::DomesticMerchant(m) => m.storage_orders(cash, market, factuals),
+        }
+    }
+
+    /// # Record Storage
+    ///
+    /// Books storage service the host bought for the module. See
+    /// [`DomesticMerchant::record_storage`].
+    pub fn record_storage(&mut self, service: usize, units: f64, paid: f64) {
+        match self {
+            Self::DomesticMerchant(m) => m.record_storage(service, units, paid),
         }
     }
 

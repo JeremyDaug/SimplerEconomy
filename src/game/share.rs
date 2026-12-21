@@ -47,6 +47,7 @@ pub fn abstract_share() -> Good {
         volume: 0.0,
         tags: [GoodTag::Share, GoodTag::Auctioned].into_iter().collect(),
         categories: Default::default(),
+        storage: Default::default(),
     }
 }
 
@@ -390,7 +391,7 @@ mod tests {
         factuals.goods.insert(2, crate::game::good::Good {
             id: 2, name: "widget".into(), class: None, decay_rate: 0.0, wear_rate: 0.0,
             decay_result: Default::default(), mass: 1.0, volume: 0.0,
-            tags: Default::default(), categories: Default::default(),
+            tags: Default::default(), categories: Default::default(), storage: Default::default(),
         });
         let mut pops: HashMap<usize, Pop> = [(1, owner), (2, other)].into_iter().collect();
         let mut firms = HashMap::new();

@@ -159,3 +159,28 @@ pub const SURPLUS_BASE_SHARE: f64 = 0.5;
 /// range, as a border merchant is, see
 /// [`crate::game::market::selection_scores`].
 pub const FOUNDING_SALABILITY: f64 = 0.5;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: storage services
+// ---------------------------------------------------------------------------
+
+/// Share of the rot a unit of a storage service saves that a merchant will pay
+/// for it, see [`super::DomesticMerchant::storage_orders`]. Under 1, so the
+/// merchant keeps a margin on every unit it buys: a unit that costs the whole
+/// of what it saves is not worth the trouble.
+pub const STORAGE_BID_SHARE: f64 = 0.75;
+
+/// Most of its cash a merchant spends on storage in one day, as a share. A
+/// bad read of the stock cannot take the purse that buys the stock.
+pub const STORAGE_CASH_SHARE: f64 = 0.25;
+
+/// Share of the stock a merchant expects to still hold overnight before it has
+/// seen a day close: the guess that is used until the first night is
+/// observed. Half, because most of what a merchant offers sells.
+pub const OVERNIGHT_SHARE_INITIAL: f64 = 0.5;
+
+/// Smoothing of the observed overnight share, the part of the gap to the
+/// day's share taken each day. The share is the stock left at close over the
+/// stock held when storage was bought, so storage is sized to what really
+/// survives the day's sales and not to the whole stock.
+pub const OVERNIGHT_SHARE_ALPHA: f64 = 0.1;

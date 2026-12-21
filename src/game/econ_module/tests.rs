@@ -41,6 +41,7 @@ fn good(id: usize, mass: f64, decay_rate: f64, tags: &[GoodTag]) -> Good {
         volume: 0.0,
         tags: tags.iter().cloned().collect(),
         categories: vec![],
+        storage: Default::default(),
     }
 }
 
@@ -835,4 +836,232 @@ fn wind_a_depleted_merchant_only_firm_down_and_keep_a_funded_one_open() {
     assert!(w.firms[1].econ_modules.is_empty() && w.firms[1].is_dead(), "no line and no module left");
     rich.firms[1].review_econ_modules();
     assert!(!rich.firms[1].is_dead() && rich.firms[1].econ_modules.len() == 1, "a funded merchant stays open");
+}
+
+// ---------------------------------------------------------------------------
+// Storage services
+// ---------------------------------------------------------------------------
+
+const WAREHOUSING: usize = 12;
+const CHARCOAL: usize = 13;
+const WSELL: usize = 101;
+
+impl World {
+    /// Adds the storage world: dry charcoal rotting 4% a day at price 1, and
+    /// the warehousing service, 100 units covered a bay with decay cut to a
+    /// fifth. A warehouse firm holds 10 bays and offers them at `ask`.
+    fn with_warehouse(mut self, ask: f64) -> Self {
+        let mut charcoal = good(CHARCOAL, 1.0, 0.04, &[]);
+        charcoal.storage.classes = vec!["dry_goods".into()];
+        let mut bays = good(WAREHOUSING, 0.0, 1.0, &[GoodTag::Restricted]);
+        bays.storage.service = Some(crate::game::good::StorageRule {
+            protects: vec!["dry_goods".into()],
+            capacity: 100.0,
+            decay_multiplier: 0.2,
+        });
+        self.factuals.goods.insert(CHARCOAL, charcoal);
+        self.factuals.goods.insert(WAREHOUSING, bays);
+        self.market.set_amv(CHARCOAL, 1.0);
+        self.market.set_amv(WAREHOUSING, ask);
+        let mut seller = Firm::new(WSELL, "warehouse".into());
+        seller.property.insert(WAREHOUSING, FirmPRow::new().with_quantity(10.0));
+        self.market.firms.insert(WSELL);
+        self.firms.push(seller);
+        self.offers.push(SellOffer { seller: Actor::Firm(WSELL), good: WAREHOUSING, amount: 10.0 });
+        self
+    }
+
+    /// The merchant holds `units` of charcoal it paid 1.0 a unit for.
+    fn holding_charcoal(mut self, units: f64) -> Self {
+        let firm = self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+        firm.property.insert(CHARCOAL, FirmPRow::new().with_quantity(units));
+        {
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            m.lots.insert(CHARCOAL, Lot { held_qty: units, cost_basis: 1.0, age_days: 3.0 });
+        }
+        self
+    }
+
+    fn market_phase_with_book(&mut self) -> ShopBook {
+        let mut sales = HashMap::new();
+        let mut book = ShopBook::default();
+        run_market_phase(
+            &mut self.market,
+            &self.factuals,
+            &mut self.pops,
+            &mut self.firms,
+            &mut self.offers,
+            None,
+            &HashSet::new(),
+            &mut sales,
+            &mut book,
+        );
+        book
+    }
+
+    fn firm(&self, id: usize) -> &Firm {
+        self.firms.iter().find(|f| f.id == id).expect("firm")
+    }
+}
+
+#[test]
+fn buy_warehousing_when_the_rot_it_saves_is_worth_more_than_the_ask() {
+    // 400 charcoal held, half expected overnight at first: 200 units, 2 bays.
+    // A bay saves 100 * 4% * 1.0 * 0.8 = 3.2 coin, so the limit is 3.2 * 0.75.
+    let mut w = world(1.0).with_merchant(100.0).with_warehouse(1.0).holding_charcoal(400.0);
+    let coin = w.coin();
+    let book = w.market_phase_with_book();
+    near(w.coin(), coin);
+    near(w.merchant().holding(WAREHOUSING), 2.0);
+    near(w.firm(WSELL).holding(WAREHOUSING), 8.0);
+    let spend = w.module().stats.storage_spend;
+    assert!(spend > 0.0 && spend <= 2.0 * 3.2 * STORAGE_BID_SHARE + 1e-9, "spent {spend}");
+    near(100.0 - w.merchant().holding(COIN), spend);
+    // The bays are not stock: no lot, no unit bought.
+    assert!(!w.module().lots.contains_key(&WAREHOUSING));
+    near(w.module().bought_units, 0.0);
+    near(w.module().stats.storage_units[&WAREHOUSING], 2.0);
+    // Filled units count as sought, a firm's demand.
+    near(book.sought[&WAREHOUSING], 2.0);
+    near(book.firm_sought[&WAREHOUSING], 2.0);
+}
+
+#[test]
+fn skip_warehousing_that_costs_more_than_the_rot_it_saves() {
+    // Ask 5.0 against a limit of 2.4: nothing is bought, and the book shows
+    // a buyer priced out at the limit, not a shortage.
+    let mut w = world(1.0).with_merchant(100.0).with_warehouse(5.0).holding_charcoal(400.0);
+    let coin = w.coin();
+    let book = w.market_phase_with_book();
+    near(w.coin(), coin);
+    near(w.merchant().holding(WAREHOUSING), 0.0);
+    near(w.module().stats.storage_spend, 0.0);
+    assert!(book.sought.get(&WAREHOUSING).is_none(), "a price too high is not a shortage");
+    let (short, bids, count) = book.deal.priced_out[&WAREHOUSING];
+    near(short, 2.0);
+    assert_eq!(count, 1);
+    near(bids, 3.2 * STORAGE_BID_SHARE);
+    let (stand_in, n) = book.deal.stand_in[&WAREHOUSING];
+    near(stand_in, 3.2 * STORAGE_BID_SHARE);
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn show_a_gap_for_storage_nobody_sells_yet() {
+    let mut w = world(1.0).with_merchant(100.0).with_warehouse(1.0).holding_charcoal(400.0);
+    w.offers.retain(|o| o.good != WAREHOUSING);
+    let book = w.market_phase_with_book();
+    near(w.merchant().holding(WAREHOUSING), 0.0);
+    // No seller at all: the whole order is sought, and the limit is a stand-in bid.
+    near(book.sought[&WAREHOUSING], 2.0);
+    near(book.wanted[&WAREHOUSING], 2.0);
+    assert!(book.deal.priced_out.get(&WAREHOUSING).is_none());
+    assert_eq!(book.deal.stand_in[&WAREHOUSING].1, 1);
+}
+
+#[test]
+fn buy_no_storage_without_stock_cash_or_a_service() {
+    // No stock: nothing to cover.
+    let mut w = world(1.0).with_merchant(100.0).with_warehouse(1.0);
+    w.market_phase_with_book();
+    near(w.merchant().holding(WAREHOUSING), 0.0);
+    // No cash: the order is cut to the cash share and then to nothing.
+    let mut w = world(1.0).with_merchant(0.5).with_warehouse(1.0).holding_charcoal(400.0);
+    w.market_phase_with_book();
+    near(w.merchant().holding(WAREHOUSING), 0.0);
+    // A world with no storage service has no storage orders at all.
+    let mut w = world(1.0).with_merchant(100.0).holding_charcoal_without_good();
+    w.market_phase_with_book();
+    assert!(w.module().stats.storage_units.is_empty());
+}
+
+impl World {
+    /// Like [`Self::holding_charcoal`] for a world with no charcoal good: iron.
+    fn holding_charcoal_without_good(mut self) -> Self {
+        let firm = self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+        firm.property.insert(IRON, FirmPRow::new().with_quantity(400.0));
+        {
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            m.lots.insert(IRON, Lot { held_qty: 400.0, cost_basis: 1.0, age_days: 3.0 });
+        }
+        self
+    }
+}
+
+#[test]
+fn keep_the_lots_in_step_with_holdings_after_covered_decay() {
+    let mut w = world(1.0).with_merchant(100.0).with_warehouse(1.0).holding_charcoal(400.0);
+    w.market_phase_with_book();
+    let bays = w.merchant().holding(WAREHOUSING);
+    near(bays, 2.0);
+    // Night: the merchant's stock rots under cover of 2 bays, 200 units.
+    let market = w.market.clone();
+    let firm = w.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+    firm.decay_goods_priced(&w.factuals, &|good| market.price(good));
+    // 200 covered units rot at 0.8%, 200 uncovered at 4%.
+    let rot = 200.0 * 0.04 * 0.2 + 200.0 * 0.04;
+    near(firm.holding(CHARCOAL), 400.0 - rot);
+    near(firm.holding(WAREHOUSING), 0.0);
+    near(firm.storage_log.service_used, 2.0);
+    near(firm.storage_log.covered_units, 200.0);
+    near(firm.storage_log.saved_units, 200.0 * 0.04 * 0.8);
+    // Next morning the books follow the holdings exactly, and the rot is the
+    // merchant's loss at cost.
+    let held = firm.holding(CHARCOAL);
+    let mut module = w.module().clone();
+    module.open_day(&w.market, &w.factuals, &|good| if good == CHARCOAL { held } else { 0.0 });
+    near(module.lots[&CHARCOAL].held_qty, held);
+    near(module.stats.by_good[&CHARCOAL].rot_units, rot);
+    near(module.stats.by_good[&CHARCOAL].rot_cost, rot);
+    module.close_day(&|_| (0.0, 0.0), &w.market, &w.factuals);
+    // Today's net carries the rot and the storage bought yesterday.
+    near(module.day_net, -(rot + w.module().stats.storage_spend));
+}
+
+#[test]
+fn net_the_storage_bill_against_a_day_s_profit_and_learn_the_overnight_share() {
+    let mut w = world(1.0).with_merchant(100.0).with_warehouse(1.0).holding_charcoal(400.0);
+    w.market_phase_with_book();
+    let spend = w.module().stats.storage_spend;
+    assert!(spend > 0.0);
+    near(w.module().overnight_share(), OVERNIGHT_SHARE_INITIAL);
+    // Half the stock sells during the day.
+    let mut module = w.module().clone();
+    module.close_day(&|good| if good == CHARCOAL { (200.0, 240.0) } else { (0.0, 0.0) }, &w.market, &w.factuals);
+    near(module.day_net, 240.0 - 200.0 - spend);
+    // Half survived, so the observed share is 0.5 and the smoothed share holds there.
+    near(module.overnight_share(), 0.5);
+    // A day nothing sells pulls it up by the smoothing step.
+    let mut again = module.clone();
+    again.storage_orders(100.0, &w.market, &w.factuals);
+    again.close_day(&|_| (0.0, 0.0), &w.market, &w.factuals);
+    near(again.overnight_share(), 0.5 + OVERNIGHT_SHARE_ALPHA * 0.5);
+}
+
+#[test]
+fn bid_storage_stretch_by_stretch_dearest_first_and_count_stock_once() {
+    // Two dry goods: the pricier one is covered first, and a service that
+    // covers a stretch is not counted again for the next.
+    let mut w = world(1.0).with_merchant(1_000.0).with_warehouse(0.5).holding_charcoal(200.0);
+    let mut gems = good(14, 0.0, 0.04, &[]);
+    gems.storage.classes = vec!["dry_goods".into()];
+    w.factuals.goods.insert(14, gems);
+    w.market.set_amv(14, 5.0);
+    {
+        let firm = w.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+        firm.property.insert(14, FirmPRow::new().with_quantity(100.0));
+        {
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            m.lots.insert(14, Lot { held_qty: 100.0, cost_basis: 5.0, age_days: 3.0 });
+        }
+    }
+    let mut module = w.module().clone();
+    let orders = module.storage_orders(1_000.0, &w.market, &w.factuals);
+    // Gems: 50 expected nights, half a bay worth 100 * 0.04 * 5 * 0.8 = 16 a bay.
+    // Charcoal: 100 expected nights, one bay worth 3.2.
+    assert_eq!(orders.len(), 2);
+    near(orders[0].max_price, 16.0 * STORAGE_BID_SHARE);
+    near(orders[1].max_price, 3.2 * STORAGE_BID_SHARE);
+    assert!(orders.iter().all(|o| o.good == WAREHOUSING));
+    near(orders[0].units + orders[1].units, 2.0);
 }

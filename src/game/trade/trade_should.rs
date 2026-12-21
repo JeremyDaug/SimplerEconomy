@@ -40,6 +40,7 @@ fn good(id: usize, name: &str, mass: f64, tags: &[GoodTag]) -> Good {
         volume: 0.0,
         tags: tags.iter().cloned().collect(),
         categories: vec![],
+        storage: Default::default(),
     }
 }
 

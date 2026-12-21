@@ -780,6 +780,7 @@ mod tests {
             volume: 0.0,
             tags: [GoodTag::Auctioned].into_iter().collect(),
             categories: Default::default(),
+            storage: Default::default(),
         };
         f.goods.insert(68, land);
         f

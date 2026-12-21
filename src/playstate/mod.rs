@@ -1508,7 +1508,8 @@ impl PlayState {
     /// what rotted and the day's depreciation as losses with
     /// [`Firm::book_rot`], priced on the market when it is listed there.
     fn decay(&mut self, day: &mut LedgerDay) {
-        let nation_decayed = self.actors.decay(&self.factuals);
+        let market = &self.market;
+        let nation_decayed = self.actors.decay_priced(&self.factuals, &|good| market.price(good));
         for &coin in &self.market.currencies {
             if let Some(&lost) = nation_decayed.get(&coin) {
                 if lost > 0.0 {

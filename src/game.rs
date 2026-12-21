@@ -5,6 +5,7 @@ pub mod auction_note;
 pub mod auction_record;
 pub mod personality;
 pub mod share;
+pub mod storage;
 pub mod config;
 pub mod culture;
 pub mod deal;

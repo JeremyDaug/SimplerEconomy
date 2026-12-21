@@ -41,6 +41,7 @@ fn world(external: bool) -> Factuals {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
     }

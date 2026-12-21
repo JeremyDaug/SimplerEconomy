@@ -41,6 +41,7 @@ mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 tags = ["industrial"]
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 50
@@ -48,6 +49,7 @@ name = "bronze_jewelry"
 mass = 0.05
 volume = 0.00005
 decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 51
@@ -112,6 +114,7 @@ mass = 3.0
 volume = 0.006
 decay_rate = 0.02
 tags = ["industrial"]
+storage = { classes = ["dry_goods"] }
 
 [[goods]]
 id = 62

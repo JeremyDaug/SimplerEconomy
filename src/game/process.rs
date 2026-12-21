@@ -1853,6 +1853,7 @@ mod processes {
             mass: 1.0,
             volume: 1.0,
             categories: vec![],
+            storage: Default::default(),
             // add any other fields your Good actually has
         }
     }
@@ -3164,6 +3165,7 @@ mod bucket_should {
             mass: 1.0,
             volume: 1.0,
             categories: vec![],
+            storage: Default::default(),
         }
     }
 

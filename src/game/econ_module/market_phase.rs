@@ -61,6 +61,12 @@ struct Fill {
 ///    pops, can then take them the day they were bought, with no night's rot.
 ///    Merchants re-offer after all the buys, so none buys another's re-offer
 ///    the same morning.
+/// 6. **Store.** Last, each trader that holds stock buys storage services, see
+///    [`EconomicModule::storage_orders`], from the cheapest asks at or under
+///    its limit, and books the spend, see [`EconomicModule::record_storage`].
+///    Tonight's decay step spends the bays it holds, see
+///    [`crate::game::storage`]. A short bid counts as a stand-in demand
+///    signal for the founder.
 ///
 /// With no principal currency nothing happens.
 #[allow(clippy::too_many_arguments)]
@@ -180,6 +186,74 @@ pub(crate) fn run_market_phase(
         // The new offers need their asks before the border and the shops meet them.
         market.post_asks(factuals, pops, firms, offers);
     }
+    // Storage: with the day's stock settled, buy the cover that stock needs tonight.
+    for &at in &traders {
+        let mut trader = std::mem::replace(&mut firms[at], Firm::new(usize::MAX, String::new()));
+        let buyer = Actor::Firm(trader.id);
+        let mut modules = std::mem::take(&mut trader.econ_modules);
+        for module in modules.iter_mut().filter(|m| m.trades_on_market()) {
+            for order in module.storage_orders(trader.holding(coin), market, factuals) {
+                let fills = plan_buy(market, pops, firms, offers, &order, trader.holding(coin), buyer);
+                let (units, paid) = execute_fills(coin, &mut trader, pops, firms, offers, order.good, &fills, sales, book);
+                if units > 0.0 {
+                    trader.receive_good(order.good, units);
+                    module.record_storage(order.good, units, paid);
+                }
+                note_storage_demand(market, offers, book, &order, units, buyer);
+            }
+        }
+        trader.econ_modules = modules;
+        firms[at] = trader;
+    }
+}
+
+/// # Note Storage Demand
+///
+/// Puts a storage order on the day's book, so the market and the firm founder
+/// can see demand for a service that has no seller yet.
+///
+/// What a founder reads depends on why the order fell short. Units filled
+/// count as sought and wanted, by a firm. With **no seller at all** the whole
+/// order counts, so a service nobody makes yet shows a gap a founder can fill.
+/// With a seller asking **over the limit** the short units are priced out at
+/// the order's limit price instead, and do not count as sought: the market
+/// has supply, the buyer will not pay for it, and a founder should read that
+/// as a price too high, not a shortage, see [`crate::game::market::Market::expected_price`].
+/// Either way the limit is a stand-in bid, so a price above what the merchant
+/// will pay falls toward it. Returns nothing.
+fn note_storage_demand(
+    market: &Market,
+    offers: &[SellOffer],
+    book: &mut ShopBook,
+    order: &BuyOrder,
+    filled: f64,
+    buyer: Actor,
+) {
+    let good = order.good;
+    let short = (order.units - filled).max(0.0);
+    let asked = offers
+        .iter()
+        .filter(|offer| offer.good == good && offer.amount > 0.0 && offer.seller != buyer)
+        .map(|offer| offer_price(market, offer))
+        .fold(f64::INFINITY, f64::min);
+    let counted = if asked.is_finite() { filled } else { order.units };
+    if counted > 0.0 {
+        *book.sought.entry(good).or_insert(0.0) += counted;
+        *book.firm_sought.entry(good).or_insert(0.0) += counted;
+        *book.wanted.entry(good).or_insert(0.0) += counted;
+    }
+    if short < MIN_LOT {
+        return;
+    }
+    if asked.is_finite() {
+        let row = book.deal.priced_out.entry(good).or_insert((0.0, 0.0, 0));
+        row.0 += short;
+        row.1 += order.max_price;
+        row.2 += 1;
+    }
+    let row = book.deal.stand_in.entry(good).or_insert((0.0, 0));
+    row.0 += order.max_price;
+    row.1 += 1;
 }
 
 /// # Plan Buy

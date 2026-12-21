@@ -188,6 +188,7 @@ mod tests {
             volume: 0.0,
             tags: [GoodTag::Auctioned].into_iter().collect(),
             categories: Default::default(),
+            storage: Default::default(),
         };
         f.goods.insert(LAND, land);
         let use_good = Good {
@@ -201,6 +202,7 @@ mod tests {
             volume: 0.0,
             tags: [GoodTag::LandUse].into_iter().collect(),
             categories: Default::default(),
+            storage: Default::default(),
         };
         f.goods.insert(69, use_good);
         use crate::game::process::{Process, ProcessTag, ProcessInput, ProcessOutput, InputType};
