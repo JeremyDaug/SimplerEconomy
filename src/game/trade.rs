@@ -103,6 +103,61 @@ const MAX_FLOW_STEP: f64 = 0.25;
 /// [`ExternalMarket::trade_imbalance`].
 const IMBALANCE_EMA_ALPHA: f64 = 0.10;
 
+/// # Max Affordable Handling
+///
+/// The most a trade can pay per unit of port handling: half its gross margin
+/// (before the handling fee) over the handling units it takes. 0 for a loss.
+pub fn max_affordable_handling(gross_margin: f64, handling_units: f64) -> f64 {
+    if handling_units <= 0.0 || !gross_margin.is_finite() {
+        return 0.0;
+    }
+    (gross_margin / handling_units * 0.5).max(0.0)
+}
+
+/// # Port Handling Bid
+///
+/// The stand-in bid for port handling, and whether it is a raise, from one
+/// day's trade. Pure, so the price path can be tested day over day.
+///
+/// - **Up.** Short of handling, with a dock to answer, each candidate in
+///   \`ups\` (max affordable per unit, weight) bids one \`deal_step\` above
+///   \`price\`, never above its max affordable. Only candidates that can afford
+///   more than the price bid. The result is their weighted mean, so it can
+///   never exceed the best max affordable.
+/// - **Down.** With no such bid, on a day no handling sold, a price above
+///   \`best_affordable\` (the most any trade could pay) bids one \`deal_step\`
+///   under, floored at [\`MIN_PRICE\`].
+/// - Otherwise no bid: the price holds, with no dock to answer it or nothing
+///   that wants to move it.
+pub fn port_handling_bid(
+    price: f64,
+    deal_step: f64,
+    has_dock: bool,
+    ups: &[(f64, f64)],
+    best_affordable: Option<f64>,
+    handling_sold: f64,
+) -> Option<(f64, bool)> {
+    let price = price.max(MIN_PRICE);
+    if has_dock {
+        let mut weighted = 0.0;
+        let mut weight_sum = 0.0;
+        for &(max_affordable, weight) in ups {
+            if max_affordable <= price || weight <= 0.0 {
+                continue;
+            }
+            weighted += (price * (1.0 + deal_step)).min(max_affordable) * weight;
+            weight_sum += weight;
+        }
+        if weight_sum > 0.0 {
+            return Some(((weighted / weight_sum).max(MIN_PRICE), true));
+        }
+    }
+    if handling_sold <= 1e-6 && best_affordable.is_some_and(|best| price > best) {
+        return Some(((price * (1.0 - deal_step)).max(MIN_PRICE), false));
+    }
+    None
+}
+
 /// # Is Tradeable
 ///
 /// Whether `good` may cross the border of `market`.
@@ -1589,6 +1644,32 @@ pub(crate) fn run_trade_phase(
     ext.opportunities.sort_by(|a, b| {
         b.gap.partial_cmp(&a.gap).unwrap_or(std::cmp::Ordering::Equal).then(a.good.cmp(&b.good))
     });
+    // The most any trade today could pay per unit of handling, before the fee:
+    // half the best gross margin per unit of handling, over every good with a
+    // positive one. It is what keeps a runaway price visible when the fee
+    // itself has choked every candidate off.
+    let mut best_affordable: Option<f64> = None;
+    for (&good, _) in ext.goods.iter() {
+        if banned.contains(&good) || !is_tradeable(factuals, market, good) || market.stored_amv(good).is_none() {
+            continue;
+        }
+        let Some(row) = factuals.get_good(good) else {
+            continue;
+        };
+        let local_price = market.price(good);
+        let (import_tariff, export_tariff) = nation.as_deref().map_or((0.0, 0.0), |n| n.tariff_rates(good, &row.categories));
+        let Some(band) = ext.band(good, import_tariff, export_tariff, 0.0, row.bulk()) else {
+            continue;
+        };
+        let import_margin = local_price - band.ext_price * (1.0 + band.transport_rate + band.import_tariff);
+        let export_margin = band.ext_price * (1.0 - band.transport_rate - band.export_tariff) - local_price;
+        let on_offer: f64 = offers.iter().filter(|offer| offer.good == good).map(|offer| offer.amount).sum();
+        let gross = if export_margin > import_margin && on_offer * EXPORT_SHARE >= 1.0 { export_margin } else { import_margin };
+        let afford = max_affordable_handling(gross, band.handling_units);
+        if afford > 0.0 {
+            best_affordable = Some(best_affordable.map_or(afford, |b| b.max(afford)));
+        }
+    }
     // Port handling wanted is demand the docks and founders can see.
     if wanted_handling > 0.0 {
         *book.sought.entry(PORT_HANDLING).or_insert(0.0) += wanted_handling;
@@ -1625,59 +1706,11 @@ pub(crate) fn run_trade_phase(
             }
         }
     }
-    // Fix B: When port_handling demand exceeded supply, record a bounded
-    // scarcity stand-in bid and buyer-side outcomes so port_handling reprices
-    // upward above Dock break-even instead of staying flat during shortages.
-    let unmet_handling = (wanted_handling - ext.today.handling_units).max(0.0);
-    if unmet_handling > 1e-6 {
-        let mut weighted_bid = 0.0;
-        let mut weight_sum = 0.0;
-        let deal_step = factuals.config.deal.step.max(0.01);
-        for cand in &candidates {
-            if cand.left < 1.0 || cand.op.band.handling_units <= 0.0 {
-                continue;
-            }
-            let gross_margin = match cand.op.direction {
-                TradeDirection::Import => {
-                    cand.op.local_price
-                        - cand.op.band.ext_price * (1.0 + cand.op.band.transport_rate + cand.op.band.import_tariff)
-                }
-                TradeDirection::Export => {
-                    cand.op.band.ext_price * (1.0 - cand.op.band.transport_rate - cand.op.band.export_tariff)
-                        - cand.op.local_price
-                }
-            };
-            let margin_per_h = (gross_margin / cand.op.band.handling_units).max(0.0);
-            if margin_per_h <= handling_price {
-                continue;
-            }
-            // Willing bid is half the gross trade margin per unit of handling,
-            // capped at 2x current handling price so one outlier good cannot
-            // spike port_handling wildly in a single tick.
-            let willing = (margin_per_h * 0.5)
-                .min(handling_price.max(MIN_PRICE) * 2.0)
-                .max(handling_price * (1.0 + deal_step));
-            let w = cand.left * cand.op.band.handling_units;
-            weighted_bid += willing * w;
-            weight_sum += w;
-        }
-        if weight_sum > 0.0 {
-            let scarcity_bid = (weighted_bid / weight_sum).max(MIN_PRICE);
-            let entry = book.deal.stand_in.entry(PORT_HANDLING).or_insert((0.0, 0));
-            entry.0 += scarcity_bid;
-            entry.1 += 1;
-            for &at in &locals {
-                let buyer = Actor::Firm(firms[at].id);
-                let out = book.deal.outcomes.entry((buyer, PORT_HANDLING)).or_default();
-                out.wanted += unmet_handling / locals.len().max(1) as f64;
-                out.raise = true;
-                out.no_seller = true;
-            }
-        }
-    }
-    // Fix C: A merchant with nothing to do for long enough winds up, except on
-    // a port dry spell (opportunities existed, but zero port_handling was
-    // available in the market that day).
+    // Fix B: price port_handling from what the trade can afford. A shortage
+    // steps the price up gently, never past half the best candidate's gross
+    // margin per unit of handling, and only while a dock exists to answer it.
+    // A price above everything any trade could pay, on a day nothing cleared,
+    // steps down instead, so it can never lock the trade out for good.
     let has_dock = ext.total.handling_units > 0.0
         || firms.iter().any(|f| {
             !f.is_dead()
@@ -1688,6 +1721,49 @@ pub(crate) fn run_trade_phase(
                         .is_some_and(|p| p.outputs.iter().any(|o| o.good == PORT_HANDLING))
                 })
         });
+    let unmet_handling = (wanted_handling - ext.today.handling_units).max(0.0);
+    {
+        let deal_step = factuals.config.deal.step.max(0.01);
+        let mut ups: Vec<(f64, f64)> = Vec::new();
+        if unmet_handling > 1e-6 {
+            for cand in &candidates {
+                if cand.left < 1.0 || cand.op.band.handling_units <= 0.0 {
+                    continue;
+                }
+                let gross_margin = match cand.op.direction {
+                    TradeDirection::Import => {
+                        cand.op.local_price
+                            - cand.op.band.ext_price * (1.0 + cand.op.band.transport_rate + cand.op.band.import_tariff)
+                    }
+                    TradeDirection::Export => {
+                        cand.op.band.ext_price * (1.0 - cand.op.band.transport_rate - cand.op.band.export_tariff)
+                            - cand.op.local_price
+                    }
+                };
+                let max_affordable = max_affordable_handling(gross_margin, cand.op.band.handling_units);
+                ups.push((max_affordable, cand.left * cand.op.band.handling_units));
+            }
+        }
+        if let Some((bid, raise)) =
+            port_handling_bid(handling_price, deal_step, has_dock, &ups, best_affordable, ext.today.handling_units)
+        {
+            let entry = book.deal.stand_in.entry(PORT_HANDLING).or_insert((0.0, 0));
+            entry.0 += bid;
+            entry.1 += 1;
+            if raise {
+                for &at in &locals {
+                    let buyer = Actor::Firm(firms[at].id);
+                    let out = book.deal.outcomes.entry((buyer, PORT_HANDLING)).or_default();
+                    out.wanted += unmet_handling / locals.len().max(1) as f64;
+                    out.raise = true;
+                    out.no_seller = true;
+                }
+            }
+        }
+    }
+    // Fix C: A merchant with nothing to do for long enough winds up, except on
+    // a port dry spell (opportunities existed, but zero port_handling was
+    // available in the market that day).
     let port_dry_spell = has_dock && !candidates.is_empty() && handling_supply_before <= 1e-6;
     let idle_limit = ext.merchant_idle_days;
     for &at in &locals {
@@ -2389,6 +2465,8 @@ mod trade_should {
         let mut w = world(1.0, 0.5).with_merchant(1000.0);
         // Remove all port_handling offers to create a pure shortage.
         w.offers.retain(|o| o.good != PORT_HANDLING);
+        // A dock exists to answer the shortage.
+        w.market.external.as_mut().unwrap().total.handling_units = 10.0;
         let mut sales = HashMap::new();
         let mut book = ShopBook::default();
         run_trade_phase(
@@ -2404,9 +2482,88 @@ mod trade_should {
         );
         let (bid_sum, count) = book.deal.stand_in.get(&PORT_HANDLING).copied().expect("scarcity stand_in recorded");
         assert_eq!(count, 1);
-        assert!(bid_sum > w.market.price(PORT_HANDLING), "scarcity bid ({bid_sum}) exceeds current handling price");
+        let price = w.market.price(PORT_HANDLING);
+        assert!(bid_sum > price, "scarcity bid ({bid_sum}) exceeds current handling price");
+        let step = w.factuals.config.deal.step.max(0.01);
+        assert!(bid_sum <= price * (1.0 + step) + 1e-9, "one gentle step only: {bid_sum} vs {price}");
         let merch_out = book.deal.outcomes.get(&(Actor::Firm(MERCHANT), PORT_HANDLING)).expect("merchant outcome recorded");
         assert!(merch_out.raise && merch_out.no_seller && merch_out.wanted > 0.0);
+    }
+
+    #[test]
+    fn leave_port_handling_alone_in_a_shortage_with_no_dock() {
+        let mut w = world(1.0, 0.5).with_merchant(1000.0);
+        w.offers.retain(|o| o.good != PORT_HANDLING);
+        let mut sales = HashMap::new();
+        let mut book = ShopBook::default();
+        run_trade_phase(
+            &mut w.market,
+            &w.factuals,
+            &mut w.pops,
+            &mut w.firms,
+            &mut w.offers,
+            Some(&mut w.nation),
+            &HashSet::new(),
+            &mut sales,
+            &mut book,
+        );
+        assert!(book.deal.stand_in.get(&PORT_HANDLING).is_none(), "no dock, no scarcity bid");
+    }
+
+    #[test]
+    fn climb_port_handling_smoothly_but_never_past_half_the_trade_margin() {
+        let step = 0.05;
+        let margin_per_h = 0.5;
+        let cap = margin_per_h * 0.5;
+        let mut price = 0.05;
+        let mut path = vec![price];
+        for _ in 0..60 {
+            // At the cap there is no bid and the price holds.
+            let bid = port_handling_bid(price, step, true, &[(max_affordable_handling(margin_per_h * 20.0, 20.0), 100.0)], Some(cap), 0.0)
+                .unwrap_or((price, true));
+            assert!(bid.1, "an upward bid is a raise");
+            assert!(bid.0 <= cap + 1e-12, "bid {} never exceeds margin_per_h * 0.5 = {cap}", bid.0);
+            // Stand-in alone moves the price on a day nothing sold.
+            price = bid.0;
+            path.push(price);
+        }
+        assert!(path.windows(2).all(|w| w[1] >= w[0] - 1e-12), "monotone climb");
+        assert!(path.windows(2).all(|w| w[1] <= w[0] * (1.0 + step) + 1e-12), "no jump past one deal step a day");
+        assert!(*path.last().unwrap() > 0.05 * 2.0, "it does rise: {path:?}");
+        assert!(path.iter().all(|p| *p <= cap + 1e-12), "never past the cap: {path:?}");
+        near(*path.last().unwrap(), cap);
+        // At the cap it stops rising.
+        assert!(port_handling_bid(cap, step, true, &[(cap, 100.0)], Some(cap), 0.0).is_none(), "settled at the cap");
+    }
+
+    #[test]
+    fn stop_port_handling_rising_without_a_dock_and_settle_back_down_when_unaffordable() {
+        let step = 0.05;
+        // No dock: nothing to answer a shortage, so no climb.
+        assert!(port_handling_bid(0.05, step, false, &[(0.25, 100.0)], Some(0.25), 0.0).is_none());
+        // A price far above anything a trade can pay steps down day by day, dock or not.
+        for has_dock in [true, false] {
+            let mut price = 15.0;
+            for _ in 0..40 {
+                let (bid, raise) = port_handling_bid(price, step, has_dock, &[], Some(0.25), 0.0).expect("steps down");
+                assert!(!raise);
+                assert!(bid < price && bid >= price * (1.0 - step) - 1e-12 && bid >= MIN_PRICE);
+                price = bid;
+            }
+            // And it holds once it is back within what trade can pay.
+            let mut price = 0.3;
+            while let Some((bid, _)) = port_handling_bid(price, step, has_dock, &[], Some(0.25), 0.0) {
+                price = bid;
+            }
+            assert!(price <= 0.25 + 1e-12 && price > 0.25 * (1.0 - step) - 1e-12, "settles at the trade's limit: {price}");
+        }
+        // A day handling did sell never steps down.
+        assert!(port_handling_bid(15.0, step, true, &[], Some(0.25), 5.0).is_none());
+        // Nothing profitable at all: no signal.
+        assert!(port_handling_bid(15.0, step, true, &[], None, 0.0).is_none());
+        // The floor holds.
+        let (bid, _) = port_handling_bid(MIN_PRICE, step, true, &[], Some(MIN_PRICE / 2.0), 0.0).unwrap();
+        assert!(bid >= MIN_PRICE);
     }
 
     #[test]
