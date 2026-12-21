@@ -382,6 +382,7 @@ fn nation_property_decays_by_good_decay_rate() {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
     }
@@ -1604,6 +1605,7 @@ fn review_laws_personality_spectrum_neutral_small_state_and_centralizing_interve
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
     }

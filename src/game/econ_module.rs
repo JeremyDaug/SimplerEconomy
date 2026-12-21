@@ -1,0 +1,266 @@
+//! Economic modules: pluggable economic activities a host actor can carry.
+//!
+//! [`crate::game::module`] holds the modules of a government or an
+//! institution. This is the same idea for the market's own business: a layer
+//! between an actor and an activity such as trading, so the logic around a
+//! merchant, and in time a bank or a border trader, is standardized and can be
+//! given to any actor instead of being bolted onto `Firm` one `Option` at a
+//! time. A host is a [`crate::game::firm::Firm`] today and is meant to be a
+//! nation or an institution too.
+//!
+//! # Shared host cash and holdings
+//!
+//! The host stays the single owner of its coin and goods, so the coin ledger,
+//! taxes, bankruptcy and owner payouts need no sub-wallets. A module keeps
+//! *books*: its target goods, reference prices, cost basis, held lots and
+//! profit streaks. Any coin a module spends goes to a real counterparty through
+//! the market, and goods and coin are never conjured.
+//!
+//! # Lifecycle
+//!
+//! Every module answers the same small set of questions, so the host, the day
+//! loop and founding need no per-role special case:
+//!
+//! - **Founding:** a module scores itself as a candidate beside the processes
+//!   and the border merchant, see [`DomesticMerchant::founding_terms`].
+//! - **Liveness:** [`EconomicModule::is_active`] and
+//!   [`EconomicModule::should_close`]. A host with no production line stays
+//!   alive while a module is active, and winds down when all are closed.
+//! - **Liquidity:** [`EconomicModule::reserve_need`] is the working capital the
+//!   host holds back before it pays its owners.
+//! - **Day:** [`EconomicModule::open_day`], [`EconomicModule::sale_plans`] and
+//!   [`EconomicModule::buy_orders`] and [`EconomicModule::storage_orders`] in the
+//!   market phase, see
+//!   [`run_market_phase`], and [`EconomicModule::close_day`] in the settlement
+//!   after the shops, see [`settle_market_day`].
+//! - **Telemetry:** [`EconomicModule::label`], [`EconomicModule::summary`] and
+//!   [`EconomicModule::daily_net`].
+//!
+//! Only [`EconomicModule::DomesticMerchant`] exists so far. A bank, the border
+//! trader (today [`crate::game::trade::Merchant`]) and the production line
+//! will follow as variants once these hooks have proven themselves.
+
+mod constants;
+mod domestic_merchant;
+mod market_phase;
+#[cfg(test)]
+mod tests;
+
+use crate::game::factuals::Factuals;
+use crate::game::market::Market;
+
+pub use constants::*;
+pub use domestic_merchant::{
+    is_storable, Bucket, BuyOrder, DomesticMerchant, FoundingTerms, GoodStats, Lot, MerchantStats, SalePlan,
+    AGE_BUCKET_TOPS,
+};
+pub(crate) use market_phase::{run_market_phase, settle_market_day};
+
+/// # Economic Module
+///
+/// One pluggable economic activity of a host actor. See the module docs.
+#[derive(Debug, Clone)]
+pub enum EconomicModule {
+    /// Early-mover arbitrage, storage and logistics on the home market.
+    DomesticMerchant(DomesticMerchant),
+    // Still to come as variants: `Bank`, `BorderTrade` (the border
+    // `Merchant`) and `Production` (the production line).
+}
+
+impl EconomicModule {
+    /// # New Domestic Merchant
+    ///
+    /// A domestic merchant module with no history.
+    pub fn new_domestic_merchant() -> Self {
+        Self::DomesticMerchant(DomesticMerchant::new())
+    }
+
+    /// # Label
+    ///
+    /// A short fixed name for this kind of module, for logs and the visualizer.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::DomesticMerchant(_) => "domestic merchant",
+        }
+    }
+
+    /// # Summary
+    ///
+    /// One line on the module's state, for logs and the visualizer: for a
+    /// domestic merchant its stock, last day's net, smoothed profit and streaks.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::DomesticMerchant(m) => format!(
+                "stock {:.0} units in {} lots (cost {:.2}), net {:+.3}/day (avg {:+.3}), bought {:.0}, sold {:.0}, storage spent {:.2}, idle {}d, losing {}d, thin {}d",
+                m.stock_units(),
+                m.lots.values().filter(|lot| lot.held_qty >= MIN_LOT).count(),
+                m.stock_cost(),
+                m.day_net,
+                m.ema_profit,
+                m.bought_units,
+                m.sold_units,
+                m.stats.storage_spend,
+                m.idle_days,
+                m.loss_days,
+                m.low_capital_days,
+            ),
+        }
+    }
+
+    /// # Daily Net
+    ///
+    /// The module's realized profit on the last settled day, in coin.
+    pub fn daily_net(&self) -> f64 {
+        match self {
+            Self::DomesticMerchant(m) => m.day_net,
+        }
+    }
+
+    /// # Is Active
+    ///
+    /// Whether the module still has business: it has not run out of reason to
+    /// stay open, see [`Self::should_close`]. A host with no production line
+    /// stays alive while any of its modules is active.
+    pub fn is_active(&self) -> bool {
+        !self.should_close()
+    }
+
+    /// # Should Close
+    ///
+    /// Whether the module should be shut down: idle or losing money past its
+    /// grace window with nothing left to run down, or under its viable
+    /// trading equity for too long. See
+    /// [`DomesticMerchant::should_close`].
+    pub fn should_close(&self) -> bool {
+        match self {
+            Self::DomesticMerchant(m) => m.should_close(),
+        }
+    }
+
+    /// # Reserve Need
+    ///
+    /// Working capital the host holds back from its owners for this module.
+    ///
+    /// `cash` is the host's coin, `market` prices the stock and `factuals`
+    /// knows the goods. Never more than `cash`. See
+    /// [`DomesticMerchant::reserve_need`].
+    pub fn reserve_need(&self, cash: f64, market: &Market, factuals: &Factuals) -> f64 {
+        match self {
+            Self::DomesticMerchant(m) => m.reserve_need(cash, market, factuals),
+        }
+    }
+
+    /// # Trades On The Market
+    ///
+    /// Whether this module posts asks and buys off the offers in the market
+    /// phase, see [`run_market_phase`].
+    pub fn trades_on_market(&self) -> bool {
+        match self {
+            Self::DomesticMerchant(_) => true,
+        }
+    }
+
+    /// # Open Day
+    ///
+    /// Starts the market day for the module: seeds and reconciles its books
+    /// against the host's real holdings, `held`. See
+    /// [`DomesticMerchant::open_day`].
+    pub fn open_day(&mut self, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64) {
+        match self {
+            Self::DomesticMerchant(m) => m.open_day(market, factuals, held),
+        }
+    }
+
+    /// # Sale Plans
+    ///
+    /// What the module offers for sale today. See [`DomesticMerchant::sale_plans`].
+    pub fn sale_plans(&self, market: &Market, factuals: &Factuals) -> Vec<SalePlan> {
+        match self {
+            Self::DomesticMerchant(m) => m.sale_plans(market, factuals),
+        }
+    }
+
+    /// # Buy Orders
+    ///
+    /// What the module buys today, given the host's `cash` and the posted
+    /// `supply` of a good. See [`DomesticMerchant::buy_orders`].
+    pub fn buy_orders(
+        &self,
+        cash: f64,
+        market: &Market,
+        factuals: &Factuals,
+        supply: &dyn Fn(usize) -> f64,
+    ) -> Vec<BuyOrder> {
+        match self {
+            Self::DomesticMerchant(m) => m.buy_orders(cash, market, factuals, supply),
+        }
+    }
+
+    /// # Same Day Plans
+    ///
+    /// What the module re-offers today out of the units it bought this
+    /// morning, `bought` by good. See [`DomesticMerchant::same_day_plans`].
+    pub fn same_day_plans(
+        &self,
+        bought: &std::collections::BTreeMap<usize, f64>,
+        market: &Market,
+        factuals: &Factuals,
+    ) -> Vec<SalePlan> {
+        match self {
+            Self::DomesticMerchant(m) => m.same_day_plans(bought, market, factuals),
+        }
+    }
+
+    /// # Storage Orders
+    ///
+    /// What storage service the module buys today, after its buys and
+    /// re-offers, given the host's `cash` and its `held` units of a good. See [`DomesticMerchant::storage_orders`].
+    pub fn storage_orders(
+        &mut self, cash: f64, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64,
+    ) -> Vec<BuyOrder> {
+        match self {
+            Self::DomesticMerchant(m) => m.storage_orders(cash, market, factuals, held),
+        }
+    }
+
+    /// # Record Storage
+    ///
+    /// Books storage service the host bought for the module. See
+    /// [`DomesticMerchant::record_storage`].
+    pub fn record_storage(&mut self, service: usize, units: f64, paid: f64) {
+        match self {
+            Self::DomesticMerchant(m) => m.record_storage(service, units, paid),
+        }
+    }
+
+    /// # Track Capital
+    ///
+    /// Counts the days the module's trading equity, the host's `cash` plus its
+    /// stock, stays under the viable floor. See [`DomesticMerchant::track_capital`].
+    pub fn track_capital(&mut self, cash: f64, market: &Market, factuals: &Factuals) {
+        match self {
+            Self::DomesticMerchant(m) => m.track_capital(cash, market, factuals),
+        }
+    }
+
+    /// # Record Buy
+    ///
+    /// Books a purchase the host made for the module. See
+    /// [`DomesticMerchant::record_buy`].
+    pub fn record_buy(&mut self, good: usize, units: f64, paid: f64) {
+        match self {
+            Self::DomesticMerchant(m) => m.record_buy(good, units, paid),
+        }
+    }
+
+    /// # Close Day
+    ///
+    /// Settles the market day after the shops, given what the host `sold` of
+    /// each good. Returns the cost basis of the goods sold, which the host
+    /// books as the cost of its sales. See [`DomesticMerchant::close_day`].
+    pub fn close_day(&mut self, sold: &dyn Fn(usize) -> (f64, f64), market: &Market, factuals: &Factuals) -> f64 {
+        match self {
+            Self::DomesticMerchant(m) => m.close_day(sold, market, factuals),
+        }
+    }
+}

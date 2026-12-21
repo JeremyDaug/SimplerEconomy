@@ -33,7 +33,7 @@ pub(super) struct Candidate {
 ///
 /// Units `offer`'s seller can give: the offer, held to the seller's unreserved
 /// stock. 0 for a seller that is not in `pops` or `firms`.
-pub(super) fn offer_available(offer: &SellOffer, pops: &[Pop], firms: &[Firm]) -> f64 {
+pub(crate) fn offer_available(offer: &SellOffer, pops: &[Pop], firms: &[Firm]) -> f64 {
     let held = match offer.seller {
         Actor::Pop(id) => pops
             .iter()
@@ -54,7 +54,7 @@ pub(super) fn offer_available(offer: &SellOffer, pops: &[Pop], firms: &[Firm]) -
 ///
 /// What a buyer pays one unit from `offer`: the seller's posted ask, or the
 /// market price when it has none. Time costs [`Market::time_price`].
-pub(super) fn offer_price(market: &Market, offer: &SellOffer) -> f64 {
+pub(crate) fn offer_price(market: &Market, offer: &SellOffer) -> f64 {
     if offer.good == TIME {
         return market.time_price;
     }

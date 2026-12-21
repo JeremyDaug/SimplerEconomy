@@ -539,6 +539,18 @@ pub struct Firm {
     /// see [`crate::game::trade::Merchant`]. A merchant has no production
     /// line, so it never starves.
     pub merchant: Option<crate::game::trade::Merchant>,
+    /// Pluggable economic activities this firm carries, see
+    /// [`crate::game::econ_module::EconomicModule`]. The firm stays the single
+    /// owner of its coin and goods, a module keeps only its own books. A firm
+    /// with no production line stays alive while a module is active, holds back
+    /// the modules' working capital before it pays its owners, see
+    /// [`Self::econ_reserve_need`], and winds down when all are closed, see
+    /// [`Self::review_econ_modules`].
+    pub econ_modules: Vec<crate::game::econ_module::EconomicModule>,
+    /// What last night's storage services did for this firm's stock, see
+    /// [`Self::decay_goods_priced`]. Overwritten each night. Zero when the
+    /// firm held no storage service or nothing for it to cover.
+    pub storage_log: crate::game::storage::NightLog,
 }
 
 /// What one production line made and bought on a day.
@@ -822,6 +834,8 @@ impl Firm {
             catch_up_order: HashMap::new(),
             chronic: HashMap::new(),
             merchant: None,
+            econ_modules: Vec::new(),
+            storage_log: Default::default(),
         }
     }
 
@@ -1237,6 +1251,53 @@ impl Firm {
         self.merchant.as_ref().is_some_and(|merchant| merchant.foreign)
     }
 
+    /// # Is Domestic Merchant
+    ///
+    /// Whether this firm carries a domestic merchant module, see
+    /// [`crate::game::econ_module::DomesticMerchant`].
+    pub fn is_domestic_merchant(&self) -> bool {
+        self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::DomesticMerchant(_)))
+    }
+
+    /// # Econ Reserve Need
+    ///
+    /// Working capital this firm holds back from its owners for its economic
+    /// modules.
+    ///
+    /// `market` names the principal currency and prices the stock, `factuals`
+    /// supplies the goods. The sum of each module's
+    /// [`crate::game::econ_module::EconomicModule::reserve_need`] against the
+    /// firm's coin, never more than that coin. 0 with no modules or no
+    /// principal currency.
+    pub fn econ_reserve_need(&self, market: &Market, factuals: &Factuals) -> f64 {
+        let Some(coin) = market.principal() else {
+            return 0.0;
+        };
+        let cash = self.holding(coin);
+        let need: f64 = self.econ_modules.iter().map(|module| module.reserve_need(cash, market, factuals)).sum();
+        need.min(cash)
+    }
+
+    /// # Review Econ Modules
+    ///
+    /// Closes the economic modules that have run out of reason to stay open.
+    ///
+    /// A module that should close, see
+    /// [`crate::game::econ_module::EconomicModule::should_close`], is dropped.
+    /// A firm with no production line, no border [`Self::merchant`] mark and no
+    /// module left is marked dead, so it is liquidated to its owners like any
+    /// other closed firm. A firm that still has a line keeps running on it.
+    /// Does nothing for a firm that never carried a module.
+    pub fn review_econ_modules(&mut self) {
+        if self.econ_modules.is_empty() {
+            return;
+        }
+        self.econ_modules.retain(|module| module.is_active());
+        if self.econ_modules.is_empty() && self.production_line.is_empty() && self.merchant.is_none() {
+            self.dead = true;
+        }
+    }
+
     /// # Is Dead
     ///
     /// Whether this firm has been marked dead.
@@ -1445,19 +1506,42 @@ impl Firm {
 
     /// # Decay Goods
     ///
+    /// End-of-day decay for this firm's stock, with no price to rank cover by.
+    ///
+    /// The same as [`Self::decay_goods_priced`] with every good worth the
+    /// same, so storage cover goes to the fastest rotting stock first.
+    pub fn decay_goods(&mut self, factuals: &Factuals) {
+        self.decay_goods_priced(factuals, &|_| 1.0);
+    }
+
+    /// # Decay Goods Priced
+    ///
     /// End-of-day decay for this firm's stock.
     ///
-    /// `factuals` supplies each good. `used` returns to `quantity`, less
+    /// `factuals` supplies each good and `price` values one, to rank storage
+    /// cover. `used` returns to `quantity`, less
     /// the good's [`crate::game::good::Good::working_decay`] of it, its wear,
     /// or its decay rate when it has no wear, and none for an Exposure good
     /// with no wear. Then the aging part of
     /// `quantity` that was not used today decays by the good's rate, so a
     /// used unit wears and does not also rot. [`FirmPRow::fresh`]
     /// stays. [`GoodTag::Exposure`] skips decay while the good is owned.
+    ///
+    /// Storage comes first: any storage service good the firm holds, see
+    /// [`crate::game::storage`], covers the aging stock it protects, most value
+    /// at risk first, and a covered unit rots at the reduced rate. The cover is
+    /// written to [`Self::storage_log`]. The service units themselves decay at
+    /// their own rate like any other good.
+    ///
     /// Byproducts are credited into `quantity`. [`FirmPRow::lost`] is the
     /// units that wore or rotted.
-    pub fn decay_goods(&mut self, factuals: &Factuals) {
-        let mut gains: HashMap<usize, f64> = HashMap::new();
+    pub fn decay_goods_priced(&mut self, factuals: &Factuals, price: &dyn Fn(usize) -> f64) {
+        // First pass: units used today come back, and each good's aging pile is found.
+        let mut nights: Vec<(usize, f64, f64)> = Vec::with_capacity(self.property.len());
+        // Storage services on hand tonight: every held unit gives cover, the
+        // fresh and the just bought alike. Only the rot of the service itself
+        // spares the units made today.
+        let mut services: Vec<(usize, f64)> = Vec::new();
         for (&good_id, row) in self.property.iter_mut() {
             debug_assert!(row.used.is_finite() && row.used >= 0.0);
             let good = factuals.find_good(good_id);
@@ -1473,16 +1557,37 @@ impl Firm {
             row.keep_fresh_inside();
             debug_assert!(row.fresh.is_finite() && row.fresh >= 0.0);
             debug_assert!(row.fresh <= row.quantity);
-            let exposure = good.tags.contains(&GoodTag::Exposure);
             // Fresh stock stays whole. Only the older pile rots.
-            let fresh = row.fresh;
-            let aging = (row.quantity - fresh - returned).max(0.0);
+            let aging = (row.quantity - row.fresh - returned).max(0.0);
+            nights.push((good_id, worn, aging));
+            if row.quantity > 0.0 && good.storage_rule().is_some() {
+                services.push((good_id, row.quantity));
+            }
+        }
+        // Storage cover, from any storage service held.
+        let plan = if services.is_empty() {
+            crate::game::storage::CoverPlan::default()
+        } else {
+            let aging: Vec<(usize, f64)> = nights.iter().map(|n| (n.0, n.2)).collect();
+            crate::game::storage::plan_cover(&aging, &services, factuals, price)
+        };
+        let mut log = crate::game::storage::NightLog::default();
+        let mut gains: HashMap<usize, f64> = HashMap::new();
+        for (good_id, worn, aging) in nights {
+            let Some(row) = self.property.get_mut(&good_id) else { continue };
+            let good = factuals.find_good(good_id);
+            let exposure = good.tags.contains(&GoodTag::Exposure);
             debug_assert!(good.decay_rate.is_finite() && good.decay_rate >= 0.0);
             let mut lost = worn;
             if !exposure && good.decay_rate > 0.0 && aging > 0.0 {
-                let rotted = aging * good.decay_rate;
+                let rotted = plan.rot(good_id, aging, good.decay_rate);
                 row.quantity -= rotted;
                 lost += rotted;
+                let saved = plan.saved(good_id, aging, good.decay_rate);
+                if saved > 0.0 {
+                    log.saved_units += saved;
+                    log.saved_value += saved * price(good_id).max(0.0);
+                }
             }
             if lost > 0.0 {
                 for (&byproduct, &ratio) in &good.decay_result {
@@ -1494,6 +1599,9 @@ impl Firm {
             }
             row.lost = lost;
         }
+        log.covered_units = plan.covered.keys().map(|&good| plan.covered_units(good)).sum();
+        log.service_used = plan.used.values().sum();
+        self.storage_log = log;
 
         for (good_id, amount) in gains {
             if amount == 0.0 {

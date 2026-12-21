@@ -35,6 +35,7 @@ mod day_should {
             volume: 1.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -139,6 +140,7 @@ mod day_should {
             volume: 1.0,
             tags: std::collections::HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(OUTPUT, rots);
         factuals.processes.insert(
@@ -1312,6 +1314,7 @@ mod plan_should {
             volume: 1.0,
             tags: std::collections::HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(OUTPUT, rotting);
         let runs = orders(&mut firm, &factuals, 3);
@@ -1337,6 +1340,7 @@ mod plan_should {
             volume: 0.0,
             tags: std::collections::HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(INPUT, labor);
         assert!(crate::game::firm::needs_daily_input(&factuals.processes[&1], &factuals));
@@ -1366,6 +1370,7 @@ mod plan_should {
             volume: 0.0,
             tags: std::collections::HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(INPUT, labor);
     }
@@ -1690,6 +1695,7 @@ mod plan_should {
             volume: 1.0,
             tags: std::collections::HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(OUTPUT, rots);
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() });
@@ -2526,6 +2532,7 @@ pub(crate) mod lines_should {
             volume: 1.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 

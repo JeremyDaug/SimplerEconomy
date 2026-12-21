@@ -43,6 +43,7 @@ mod coin_ledger_should {
             volume: 0.0,
             tags,
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -1435,6 +1436,7 @@ mod labor_market_should {
                 volume: 0.0,
                 tags: HashSet::new(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         let mut work = Process::new(WORK, "work", 0)
@@ -1790,6 +1792,7 @@ mod add_lines_should {
             volume: 0.0,
             tags: std::collections::HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         };
         factuals.goods.insert(TOOL, good(TOOL, 0.02, 0.05));
         factuals.goods.insert(ROCK, good(ROCK, 0.0, 0.0));
@@ -1998,6 +2001,7 @@ mod add_lines_should {
                 volume: 0.0,
                 tags: HashSet::from([GoodTag::Research]),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         assert_eq!(state.factuals.research_good(), Some(RESEARCH));
@@ -2080,6 +2084,7 @@ mod add_lines_should {
             volume: 0.0,
             tags: HashSet::from([GoodTag::Research]),
             categories: categories.iter().map(|tag| tag.to_string()).collect(),
+            storage: Default::default(),
         };
         let mut state = bakery_market();
         state.factuals.goods.insert(GENERAL, research(GENERAL, &[]));
@@ -2169,6 +2174,7 @@ mod add_lines_should {
             volume: 0.0,
             tags: HashSet::from([GoodTag::Research]),
             categories: categories.iter().map(|tag| tag.to_string()).collect(),
+            storage: Default::default(),
         };
         let mut state = bakery_market();
         state.factuals.goods.insert(GENERAL, research(GENERAL, &[]));
@@ -2665,6 +2671,7 @@ mod religion_should {
             volume: 0.0,
             tags: Default::default(),
             categories: vec![],
+            storage: Default::default(),
         };
         state.factuals.goods.insert(SERVICES, services);
         let mut church = InstitutionData::church(1, "church", FAITH);
@@ -2881,6 +2888,7 @@ mod government_should {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         state.factuals.processes.insert(
@@ -2990,6 +2998,7 @@ mod government_should {
                     volume: 0.0,
                     tags: Default::default(),
                     categories: vec![],
+                    storage: Default::default(),
                 },
             );
         }
@@ -3063,6 +3072,7 @@ mod government_should {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         let mut nation = Nation::new(1, "Kingdom");
@@ -3095,6 +3105,7 @@ mod government_should {
                 volume: 0.001,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
 
@@ -3581,6 +3592,7 @@ mod government_should {
                 volume: 0.0,
                 tags: Default::default(),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         state.factuals.processes.insert(
@@ -3653,6 +3665,7 @@ mod trade_should {
             volume: 0.0,
             tags: tags.iter().cloned().collect(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -4141,5 +4154,184 @@ mod trade_should {
         let active = made.iter().filter(|m| **m > 0.0).count();
         assert!(active >= 5, "the dock keeps making port handling across days, made {:?}", made);
         assert!(state.market.goods[&LONGSHOREMAN_LABOR].production > 0.0, "the longshoremen sell longshoreman labor");
+    }
+}
+
+#[cfg(test)]
+mod econ_module_should {
+    use super::coin_ledger_should::{closed_market, BREAD, DUCKATS};
+    use super::PlayState;
+    use crate::game::econ_module::{EconomicModule, RESERVE_SHARE};
+    use crate::game::job::{Job, JobLine};
+    use crate::game::pop_property::PopPRow;
+    use crate::game::process::ProcessTag;
+
+    /// The closed market with no coin decay or minting, the processes closed
+    /// to founding, and pop 2 rich, so only a domestic merchant may be founded.
+    /// Bread has a recent price of 1.0 and 100 on offer, at a price of
+    /// 'price' now.
+    fn dip_market(price: f64) -> PlayState {
+        let mut state = closed_market();
+        state.factuals.goods.get_mut(&DUCKATS).expect("duckats").decay_rate = 0.0;
+        state.actors.pop_mut(1).job = Job::new([JobLine::new(0, None, Vec::new()), JobLine::new(0, None, Vec::new())]);
+        for process in state.factuals.processes.values_mut() {
+            process.process_tags.retain(|tag| !matches!(tag, ProcessTag::Industrial));
+        }
+        state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
+        state.factuals.config.firm.found_chance = 1.0;
+        state.factuals.config.firm.owner_wage_basic_days = 0.0;
+        state.market.set_amv(BREAD, price);
+        let row = state.market.goods.entry(BREAD).or_insert_with(crate::game::market::MarketGood::new);
+        row.recent_price = 1.0;
+        row.offered = 100.0;
+        row.sought_avg = 20.0;
+        state
+    }
+
+    fn domestic_merchants(state: &PlayState) -> Vec<usize> {
+        state.actors.firms.values().filter(|f| !f.is_dead() && f.is_domestic_merchant()).map(|f| f.id).collect()
+    }
+
+    #[test]
+    fn rank_a_firm_s_nightly_storage_cover_by_the_market_price() {
+        use crate::game::firm::{Firm, FirmPRow};
+        use crate::game::good::{Good, StorageRule};
+        const CAKE: usize = 40;
+        const BAYS: usize = 41;
+        let mut state = dip_market(1.0);
+        let template = state.factuals.goods[&BREAD].clone();
+        let dry = |id: usize, rate: f64| {
+            let mut g = template.clone();
+            g.id = id;
+            g.name = format!("dry{id}");
+            g.decay_rate = rate;
+            g.storage.classes = vec!["dry_goods".into()];
+            g
+        };
+        let cake = dry(CAKE, 0.05);
+        state.factuals.goods.get_mut(&BREAD).expect("bread").decay_rate = 0.05;
+        state.factuals.goods.get_mut(&BREAD).expect("bread").storage.classes = vec!["dry_goods".into()];
+        let mut bays: Good = dry(BAYS, 1.0);
+        bays.storage.classes.clear();
+        bays.storage.service = Some(StorageRule { protects: vec!["dry_goods".into()], capacity: 100.0, decay_multiplier: 0.2 });
+        state.factuals.goods.insert(CAKE, cake);
+        state.factuals.goods.insert(BAYS, bays);
+        // The same rate and stock, but cake is worth five times bread: it is the stock at risk.
+        state.market.set_amv(CAKE, 5.0 * state.market.price(BREAD));
+        let mut firm = Firm::new(900, "stockholder".into());
+        firm.property.insert(BREAD, FirmPRow::new().with_quantity(100.0));
+        firm.property.insert(CAKE, FirmPRow::new().with_quantity(100.0));
+        firm.property.insert(BAYS, FirmPRow::new().with_quantity(1.0));
+        state.market.firms.insert(900);
+        state.actors.firms.insert(900, firm);
+        let mut day = state.open_ledger_day();
+        state.decay(&mut day);
+        let firm = &state.actors.firms[&900];
+        assert!((firm.holding(CAKE) - (100.0 - 100.0 * 0.05 * 0.2)).abs() < 1e-9, "cake is covered: {}", firm.holding(CAKE));
+        assert!((firm.holding(BREAD) - 95.0).abs() < 1e-9, "bread rots in full: {}", firm.holding(BREAD));
+        assert!((firm.storage_log.service_used - 1.0).abs() < 1e-9);
+        assert_eq!(firm.holding(BAYS), 0.0, "the bays are used up tonight");
+    }
+
+    #[test]
+    fn found_a_domestic_merchant_on_a_dip_in_a_storable_good() {
+        let mut state = dip_market(0.6);
+        state.found_firm();
+        let merchants = domestic_merchants(&state);
+        assert_eq!(merchants.len(), 1, "one dip, one merchant");
+        let firm = &state.actors.firms[&merchants[0]];
+        assert!(firm.production_line.is_empty() && firm.merchant.is_none());
+        assert!(matches!(firm.econ_modules[..], [EconomicModule::DomesticMerchant(_)]));
+        assert!(state.market.firms.contains(&firm.id), "it is listed on the market");
+        assert!(firm.holding(DUCKATS) > 0.0, "it has its capital");
+        let owners = state.market.owners_of(crate::game::market::OwnershipSubject::Firm(firm.id));
+        assert_eq!(owners.len(), 1);
+        assert!(state.actors.pops.contains_key(&owners[0]), "a pop owns it");
+        assert_eq!(state.market.foundings.len(), 1);
+        // No second one for the same dip.
+        state.found_firm();
+        assert_eq!(domestic_merchants(&state).len(), 1, "the saturation cap is the number of dips");
+    }
+
+    #[test]
+    fn found_no_domestic_merchant_in_a_flat_market() {
+        for price in [1.0, 0.98, 1.5] {
+            let mut state = dip_market(price);
+            for turn in 0..6 {
+                state.turn = turn;
+                state.found_firm();
+            }
+            assert!(domestic_merchants(&state).is_empty(), "no dip at {price}, no merchant");
+            assert!(state.market.foundings.is_empty());
+        }
+    }
+
+    #[test]
+    fn found_no_domestic_merchant_on_a_dip_in_a_good_that_will_not_keep() {
+        let mut state = dip_market(0.6);
+        state.factuals.goods.get_mut(&BREAD).expect("bread").decay_rate = 0.9;
+        state.found_firm();
+        assert!(domestic_merchants(&state).is_empty());
+    }
+
+    #[test]
+    fn keep_a_firm_with_a_module_and_no_line_and_reserve_its_cash_before_paying_the_owner() {
+        let mut state = dip_market(1.0);
+        let id = state.open_domestic_merchant(2, 2, 1_000.0, false);
+        state.actors.firms.get_mut(&id).expect("firm").held_days = 0;
+        state.actors.firms.get_mut(&id).expect("firm").starting_capital = Some(0.0);
+        let start = state.coin_holdings()[&DUCKATS];
+        state.advance_turn();
+        let firm = &state.actors.firms[&id];
+        assert!(!firm.is_dead(), "no line is not starving while a module is active");
+        assert!(
+            firm.holding(DUCKATS) >= RESERVE_SHARE * 1_000.0 - 1e-6,
+            "it kept its reserve: {} of 1000",
+            firm.holding(DUCKATS)
+        );
+        let day = state.ledger.days.last().expect("day");
+        assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9);
+        assert!((day.coins[&DUCKATS].closing - start).abs() <= 1e-9 * start);
+    }
+
+    #[test]
+    fn wind_down_an_idle_domestic_merchant_and_pay_its_cash_to_its_owners() {
+        let mut state = dip_market(1.0);
+        let id = state.open_domestic_merchant(2, 2, 500.0, false);
+        let start = state.coin_holdings()[&DUCKATS];
+        let mut gone = false;
+        for _ in 0..400 {
+            state.advance_turn();
+            let day = state.ledger.days.last().expect("day");
+            assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9, "turn {} is off", day.turn);
+            assert!((day.coins[&DUCKATS].closing - start).abs() <= 1e-9 * start, "turn {}", day.turn);
+            if state.actors.firms.get(&id).is_none_or(|firm| firm.is_dead()) {
+                gone = true;
+                break;
+            }
+        }
+        assert!(gone, "a merchant that trades nothing closes: {:?}", state.actors.firms.get(&id).map(|f| (f.is_dead(), f.econ_modules.iter().map(|m| m.summary()).collect::<Vec<_>>(), f.holding(DUCKATS))));
+    }
+
+    #[test]
+    fn liquidate_a_zombie_merchant_to_its_owner_and_keep_a_funded_one_open() {
+        use crate::game::econ_module::{LOW_CAPITAL_GRACE_DAYS, MIN_VIABLE_EQUITY};
+        let mut state = dip_market(1.0);
+        let poor = state.open_domestic_merchant(2, 2, MIN_VIABLE_EQUITY / 3.0, false);
+        let funded = state.open_domestic_merchant(2, 2, MIN_VIABLE_EQUITY * 10.0, false);
+        let start = state.coin_holdings()[&DUCKATS];
+        let mut closed_on = None;
+        for day in 1..=LOW_CAPITAL_GRACE_DAYS as u64 + 10 {
+            state.advance_turn();
+            let flows = state.ledger.days.last().expect("day").coins[&DUCKATS];
+            assert!(flows.imbalance().abs() < 1e-9, "day {day} is off");
+            assert!((flows.closing - start).abs() <= 1e-9 * start, "no coin made or lost on day {day}");
+            if closed_on.is_none() && state.actors.firms.get(&poor).is_none_or(|firm| firm.is_dead()) {
+                closed_on = Some(day);
+            }
+        }
+        let day = closed_on.expect("the zombie closes");
+        assert!(day >= LOW_CAPITAL_GRACE_DAYS as u64 && day <= LOW_CAPITAL_GRACE_DAYS as u64 + 3, "closed on day {day}");
+        assert!(state.actors.firms.get(&funded).is_some_and(|firm| !firm.is_dead()), "the funded merchant stays");
     }
 }

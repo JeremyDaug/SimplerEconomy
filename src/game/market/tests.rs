@@ -97,6 +97,7 @@ mod orders_should {
             volume: 0.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -1117,6 +1118,7 @@ mod move_prices_should {
                 volume: 0.0,
                 tags: std::collections::HashSet::from([crate::game::good::GoodTag::Auctioned]),
                 categories: vec![],
+                storage: Default::default(),
             },
         );
         factuals.processes.insert(
@@ -1701,6 +1703,7 @@ mod pay_should {
             volume: 0.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 
@@ -2619,6 +2622,7 @@ mod producer_quotes_should {
             volume: 1.0,
             tags: HashSet::new(),
             categories: vec![],
+            storage: Default::default(),
         }
     }
 

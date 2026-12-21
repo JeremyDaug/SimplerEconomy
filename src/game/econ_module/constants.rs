@@ -1,0 +1,193 @@
+//! Tuning knobs for economic modules, see [`super::EconomicModule`].
+//!
+//! Every number a module reads is named here with what it means, so a tuning
+//! pass changes one line and no rule hides in a literal.
+
+// ---------------------------------------------------------------------------
+// Shared
+// ---------------------------------------------------------------------------
+
+/// Float tolerance for "is there any left" tests on units and coin.
+pub const EPS: f64 = 1e-9;
+
+/// The smallest lot a market will move: one whole unit. A smaller remainder is
+/// dust, it cannot be offered, see [`crate::game::market::Market::whole_offers`].
+pub const MIN_LOT: f64 = 1.0;
+
+/// Share of a module host's capital (cash plus stock at cost) held back from
+/// owner payouts as working capital, see
+/// [`super::EconomicModule::reserve_need`]. The rest may leave as excess
+/// dividend, so owners are paid out of profit and idle float, never out of the
+/// stock the module needs to keep trading.
+pub const RESERVE_SHARE: f64 = 0.75;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: what it will trade
+// ---------------------------------------------------------------------------
+
+/// The fastest a good may rot, a share of the stock a day, and still be stored
+/// for a trade. Faster than this and a merchant holding it would lose its
+/// margin to spoilage before it could resell.
+pub const MAX_DAILY_DECAY: f64 = 0.05;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: the margin it needs
+// ---------------------------------------------------------------------------
+
+/// Profit a trade must clear over its carrying costs, as a share of the buy
+/// price. A merchant that buys at `p` needs to resell at
+/// `p * (1 + carry_hurdle)`, see [`super::DomesticMerchant::carry_hurdle`].
+pub const MIN_MARGIN: f64 = 0.06;
+
+/// Days a merchant expects to hold a lot before it resells, used to price the
+/// spoilage and storage a trade has to cover. Short, because the merchant
+/// buys dips that are expected to recover quickly.
+pub const EXPECTED_HOLD_DAYS: f64 = 4.0;
+
+/// Storage and logistics overhead, a share of a unit's value per day held. It
+/// is a *hurdle*, not a charge: no coin is spent on it, because coin only
+/// leaves a host to a real counterparty. A trade has to be wide enough to have
+/// paid for the warehouse and the cart had they existed.
+pub const STORAGE_COST_RATE: f64 = 0.0005;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: how much it will hold
+// ---------------------------------------------------------------------------
+
+/// Warehouse capacity of one domestic merchant, in bulk, see
+/// [`crate::game::good::Good::bulk`] (mass plus 400 times volume). It stops a
+/// merchant from cornering the stock of a heavy good with a small purse.
+pub const STORAGE_BULK_CAPACITY: f64 = 5_000.0;
+
+/// Most of a merchant's capital (cash plus stock at cost) that may sit in one
+/// good, so one bad read of one price cannot take the whole purse.
+pub const MAX_GOOD_SHARE: f64 = 0.5;
+
+/// Most of the units on offer in one good a merchant buys in a day, as a share
+/// of the posted supply. It keeps the merchant from sweeping a market empty
+/// and from paying the whole price move itself.
+pub const MAX_SUPPLY_SHARE: f64 = 0.25;
+
+/// Share of each held lot a merchant offers for sale on a day its price
+/// clears. Selling in slices lets the market absorb the stock without
+/// the merchant dumping its own price.
+pub const SELL_SHARE_PER_DAY: f64 = 0.5;
+
+/// Share of the units a merchant bought this morning that it re-offers the
+/// same day, see [`super::DomesticMerchant::same_day_plans`]. 1 offers all of
+/// them: stock that sells the day it was bought never sleeps in the warehouse,
+/// so it cannot rot, and the merchant is a middleman between the cheapest
+/// seller and the later buyers (firms, pops, border merchants). Units that do
+/// not sell stay held and follow the normal sale plan from tomorrow, so
+/// [`SELL_SHARE_PER_DAY`] still governs the carried stock. The ask is never
+/// under the lot's cost basis plus [`MIN_MARGIN`].
+pub const SAME_DAY_OFFER_SHARE: f64 = 1.0;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: reference prices and stale stock
+// ---------------------------------------------------------------------------
+
+/// Smoothing of the per-good reference price, the share of the gap to today's
+/// price taken each day. Slow, so a dip reads as a dip for days before the
+/// reference follows it down.
+pub const REFERENCE_ALPHA: f64 = 0.05;
+
+/// Days a lot may be held before it counts as stale and is run down whatever
+/// the price, so stock never freezes in a warehouse.
+pub const MAX_HOLD_DAYS: f64 = 20.0;
+
+/// Days over which a stale lot's ask floor falls from cost plus margin to the
+/// price floor. The merchant sheds a growing share of the lot each day too.
+pub const LIQUIDATION_DAYS: f64 = 10.0;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: when it closes
+// ---------------------------------------------------------------------------
+
+/// Days in a row with no trade and no stock before the merchant closes. Long,
+/// because a merchant that waits for a dip is not idle for nothing.
+pub const IDLE_GRACE_DAYS: u32 = 120;
+
+/// Days in a row of a negative smoothed profit (and a lifetime loss) before a
+/// merchant with no stock left closes.
+pub const LOSS_GRACE_DAYS: u32 = 120;
+
+/// Smoothing of the daily profit, the share of the gap to today's net taken
+/// each day.
+pub const PROFIT_ALPHA: f64 = 0.1;
+
+/// The least trading equity, cash plus the held stock at today's prices, that
+/// a merchant needs to be worth running, in coin of the principal currency. A
+/// merchant under it can only buy a few units a day and every trade is a
+/// rounding error, so it is a zombie. About a fifth of a typical founding
+/// capital (see [`FOUNDING_CAPITAL_DAYS`]) in the shipped worlds. Counted in
+/// coin, so a world with a very different money scale tunes it here.
+pub const MIN_VIABLE_EQUITY: f64 = 30.0;
+
+/// Days in a row a merchant's trading equity may stay under
+/// [`MIN_VIABLE_EQUITY`] before it closes, whatever stock it still holds. The
+/// firm is then liquidated to its owners like any other closed firm, goods
+/// and coin both, so nothing is burned. Long enough for a lean patch between
+/// a purchase and its sale, short enough that a depleted merchant does not
+/// limp along for months.
+pub const LOW_CAPITAL_GRACE_DAYS: u32 = 30;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: founding
+// ---------------------------------------------------------------------------
+
+/// Most domestic merchants alive at once, however many dips there are. Keeps
+/// the world from filling with identical arbitrageurs who would trade away
+/// each other's margin.
+pub const MAX_DOMESTIC_MERCHANTS: usize = 4;
+
+/// Days of its owner share's basic needs a new domestic merchant is seeded
+/// with, the same standard as a border merchant, see
+/// [`crate::game::trade::ExternalMarket::merchant_capital_days`].
+pub const FOUNDING_CAPITAL_DAYS: f64 = 40.0;
+
+/// Most units of a good a founding scan counts for the first batch, so the
+/// batch is a real first trade and not the whole market.
+pub const FIRST_BATCH_MAX_UNITS: f64 = 10.0;
+
+/// Share of the founding scan's unit size that does not depend on surplus: a
+/// dip with no surplus still counts half, a dip with a full surplus counts in
+/// full.
+pub const SURPLUS_BASE_SHARE: f64 = 0.5;
+
+/// The salability a domestic merchant is scored with, the middle of the
+/// range, as a border merchant is, see
+/// [`crate::game::market::selection_scores`].
+pub const FOUNDING_SALABILITY: f64 = 0.5;
+
+// ---------------------------------------------------------------------------
+// Domestic merchant: storage services
+// ---------------------------------------------------------------------------
+
+/// Share of the rot a unit of a storage service saves that a merchant will pay
+/// for it, see [`super::DomesticMerchant::storage_orders`]. Under 1, so the
+/// merchant keeps a margin on every unit it buys: a unit that costs the whole
+/// of what it saves is not worth the trouble.
+pub const STORAGE_BID_SHARE: f64 = 0.75;
+
+/// Most nights a merchant counts a durable storage unit's life at when it
+/// values it, see [`super::DomesticMerchant::storage_orders`]. A bucket or pot
+/// lasts a hundred nights or more, but a merchant that stocks the shelf pays
+/// back inside this horizon, not over the whole life, so it does not sink its
+/// cash into containers it may not need that long.
+pub const PAYBACK_CAP_DAYS: f64 = 30.0;
+
+/// Most of its cash a merchant spends on storage in one day, as a share. A
+/// bad read of the stock cannot take the purse that buys the stock.
+pub const STORAGE_CASH_SHARE: f64 = 0.25;
+
+/// Share of the stock a merchant expects to still hold overnight before it has
+/// seen a day close: the guess that is used until the first night is
+/// observed. Half, because most of what a merchant offers sells.
+pub const OVERNIGHT_SHARE_INITIAL: f64 = 0.5;
+
+/// Smoothing of the observed overnight share, the part of the gap to the
+/// day's share taken each day. The share is the stock left at close over the
+/// stock held when storage was bought, so storage is sized to what really
+/// survives the day's sales and not to the whole stock.
+pub const OVERNIGHT_SHARE_ALPHA: f64 = 0.1;

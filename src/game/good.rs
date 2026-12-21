@@ -83,6 +83,46 @@ pub struct Good {
     /// goods which share a primary category.
     #[serde(default)]
     pub categories: Vec<String>,
+
+    /// Storage: the classes this good belongs to for storage services, and,
+    /// when the good is itself a storage service, what it does. See
+    /// [GoodStorage] and [crate::game::storage].
+    #[serde(default)]
+    pub storage: GoodStorage,
+}
+
+/// # Good Storage
+///
+/// How a good takes part in storage services, see [crate::game::storage].
+///
+/// Both halves are data. A stored good lists the **classes** it belongs to
+/// (for example `dry_goods`), and a storage service good, such as
+/// `warehousing`, carries a [StorageRule] naming the classes it protects. A
+/// new storage tier (cold storage, a granary) is one more service good with
+/// its own rule, and no code.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GoodStorage {
+    /// Storage classes this good belongs to. Empty means no storage service
+    /// protects it.
+    pub classes: Vec<String>,
+    /// Present when this good is a storage service.
+    pub service: Option<StorageRule>,
+}
+
+/// # Storage Rule
+///
+/// What one unit of a storage service good does for the stock its holder
+/// keeps overnight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageRule {
+    /// Storage classes of goods the service protects.
+    pub protects: Vec<String>,
+    /// Units of protected goods one unit of the service covers for a night.
+    pub capacity: f64,
+    /// What a covered unit's nightly decay is multiplied by, in `[0, 1]`: 0.2
+    /// cuts the decay by 80%, 1 does nothing.
+    pub decay_multiplier: f64,
 }
 
 impl Good {
@@ -156,6 +196,36 @@ impl Good {
     pub fn with_categories(mut self, categories: Vec<String>) -> Self {
         self.categories = categories;
         self
+    }
+
+    /// # With Storage Classes
+    ///
+    /// Puts this good in the given storage classes, see [GoodStorage].
+    pub fn with_storage_classes(mut self, classes: &[&str]) -> Self {
+        self.storage.classes = classes.iter().map(|c| c.to_string()).collect();
+        self
+    }
+
+    /// # With Storage Service
+    ///
+    /// Makes this good a storage service with `rule`, see [StorageRule].
+    pub fn with_storage_service(mut self, rule: StorageRule) -> Self {
+        self.storage.service = Some(rule);
+        self
+    }
+
+    /// # Storage Rule
+    ///
+    /// The rule of this good if it is a storage service.
+    pub fn storage_rule(&self) -> Option<&StorageRule> {
+        self.storage.service.as_ref()
+    }
+
+    /// # Is Stored In
+    ///
+    /// Whether this good is in any of the storage `classes`.
+    pub fn is_stored_in(&self, classes: &[String]) -> bool {
+        self.storage.classes.iter().any(|class| classes.contains(class))
     }
 
     /// Sets the Transport tag to this efficiency, replacing any previous one.

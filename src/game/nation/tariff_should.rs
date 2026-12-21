@@ -36,6 +36,7 @@ fn with_external(on: bool) -> Factuals {
             volume: 0.0,
             tags: Default::default(),
             categories: vec![],
+            storage: Default::default(),
         },
     );
     if on {
