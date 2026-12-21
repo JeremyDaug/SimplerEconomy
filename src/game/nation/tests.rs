@@ -103,7 +103,7 @@ fn wealth_tax_respects_good_target() {
 
     let factuals = Factuals::new();
 
-    nation.fill_wealth_tax(&mut actors, &market, &factuals, 1.0);
+    nation.fill_actor_taxes(&mut actors, &market, &factuals, 1.0);
     // Only good 1: 10 * 2.0 * 0.1 = 2.0. Good 2 is ignored.
     let tax = actors.pops[&10].pending_tax;
     assert!((tax - 2.0).abs() < 1e-9, "expected 2.0, got {tax}");
@@ -443,19 +443,123 @@ fn wealth_tax_includes_pop_savings_and_baby_tax_clears_live_births() {
     market.set_amv(coin, 1.0);
     let factuals = Factuals::new();
 
-    // WealthTax must tax all 30 coin (property + savings) => 3.0.
-    nation.fill_wealth_tax(&mut actors, &market, &factuals, 1.0);
-    assert!((actors.pops[&10].pending_tax - 3.0).abs() < 1e-9, "wealth tax must include savings");
-
-    // BabyTax taxes 0.5 * 4.0 * 2.0 = 4.0 and clears live_births so it cannot double-tax.
-    actors.pops.get_mut(&10).unwrap().pending_tax = 0.0;
-    nation.fill_baby_tax(&mut actors, 1.0);
-    assert!((actors.pops[&10].pending_tax - 4.0).abs() < 1e-9);
+    // WealthTax must tax all 30 coin (property + savings) => 3.0, and BabyTax
+    // taxes 0.5 * 4.0 * 2.0 = 4.0 in the same walk.
+    nation.fill_actor_taxes(&mut actors, &market, &factuals, 1.0);
+    assert!((actors.pops[&10].pending_tax - 7.0).abs() < 1e-9, "wealth tax must include savings");
+    // BabyTax clears live_births so it cannot double-tax.
     assert_eq!(actors.pops[&10].demographics.household.live_births, 0.0);
 
-    // Second call must add nothing.
-    nation.fill_baby_tax(&mut actors, 1.0);
-    assert!((actors.pops[&10].pending_tax - 4.0).abs() < 1e-9);
+    // Second call must add only the wealth tax again, nothing from the baby tax.
+    actors.pops.get_mut(&10).unwrap().pending_tax = 0.0;
+    nation.fill_actor_taxes(&mut actors, &market, &factuals, 1.0);
+    assert!((actors.pops[&10].pending_tax - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn actor_taxes_share_one_walk_and_attribute_revenue_per_module() {
+    use crate::game::actors::Actors;
+    use crate::game::firm::FirmPRow;
+    use crate::game::household::HouseholdTarget;
+    use crate::game::pop_property::PopPRow;
+
+    let coin = 1usize;
+    let mut nation = Nation::new(1, "Test");
+    nation.legitimacy = 1.0; // compliance 1.0: everything assessed is demanded
+    nation.modules.push(Module::PollTax {
+        target: HouseholdTarget::HOUSEHOLD,
+        rate: Price::Static(1.0),
+        applies_to: AppliesTo::Pops,
+    });
+    nation.modules.push(Module::WealthTax {
+        target: GoodTarget::default(),
+        rate: Price::Static(0.1),
+        floor: 0.0,
+        applies_to: AppliesTo::Both,
+    });
+    nation.modules.push(Module::IncomeTax { rate: Price::Static(0.5) });
+    nation.modules.push(Module::BabyTax { rate: Price::Static(2.0) });
+
+    // Rich pop: 4 households, 0.5 live births, 100 coin, 10 wages.
+    // poll 4.0, baby 0.5 * 4 * 2 = 4.0, wealth 10.0, income 5.0.
+    let mut rich = crate::game::pop::Pop::new(10);
+    rich.demographics.household.count = 4.0;
+    rich.demographics.household.live_births = 0.5;
+    rich.property.insert(coin, PopPRow::new(100.0));
+    rich.records.owner_pay = 10.0;
+
+    // Cash-constrained pop: 2 households, 3 coin, 4 wages.
+    // poll 2.0, wealth 0.3, income 2.0 = 4.3 assessed but only 3 coin to pay.
+    let mut poor = crate::game::pop::Pop::new(11);
+    poor.demographics.household.count = 2.0;
+    poor.property.insert(coin, PopPRow::new(3.0));
+    poor.records.owner_pay = 4.0;
+
+    // Firm: only the wealth tax reaches it: 50 coin * 0.1 = 5.0.
+    let mut firm = crate::game::firm::Firm::new(20, "Shop".to_string());
+    firm.property.insert(coin, FirmPRow { quantity: 50.0, ..Default::default() });
+
+    let mut actors = Actors::new();
+    actors.pops.insert(10, rich);
+    actors.pops.insert(11, poor);
+    actors.firms.insert(20, firm);
+
+    let mut market = crate::game::market::Market::new(1);
+    market.currencies.push(coin);
+    market.set_amv(coin, 1.0);
+    let factuals = crate::game::factuals::Factuals::new();
+
+    nation.fill_actor_taxes(&mut actors, &market, &factuals, 1.0);
+    assert!((actors.pops[&10].pending_tax - 23.0).abs() < 1e-9);
+    assert!((actors.pops[&11].pending_tax - 4.3).abs() < 1e-9);
+    assert!((actors.firms[&20].pending_tax - 5.0).abs() < 1e-9);
+    assert_eq!(actors.pops[&10].demographics.household.live_births, 0.0);
+
+    // Collection settles each actor once. The rich pop and the firm pay in
+    // full; the poor pop pays its 3 coin, split across modules by what each
+    // assessed (2.0 poll, 0.3 wealth, 2.0 income out of 4.3).
+    let collected = nation.collect_taxes(coin, &mut actors);
+    assert!((collected - 31.0).abs() < 1e-9, "collected {collected}");
+    assert!((nation.holding(coin) - 31.0).abs() < 1e-9);
+    assert_eq!(actors.pops[&11].property[&coin].quantity, 0.0);
+    let revenue: Vec<f64> = nation.module_stats.iter().map(|s| s.today_revenue).collect();
+    let expected = [
+        4.0 + 3.0 * 2.0 / 4.3,         // poll
+        10.0 + 3.0 * 0.3 / 4.3 + 5.0,  // wealth: rich pop, poor pop, firm
+        5.0 + 3.0 * 2.0 / 4.3,         // income
+        4.0,                           // baby
+    ];
+    for (got, want) in revenue.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-9, "module revenue {got} != {want}");
+    }
+    let total: f64 = revenue.iter().sum();
+    assert!((total - collected).abs() < 1e-9, "per-module revenue must add up to the total");
+    assert_eq!(actors.pops[&10].pending_tax, 0.0);
+    assert_eq!(actors.pops[&11].pending_tax, 0.0);
+    assert_eq!(actors.firms[&20].pending_tax, 0.0);
+}
+
+#[test]
+fn fill_vat_applies_every_vat_module_in_one_firm_walk() {
+    use crate::game::actors::Actors;
+
+    let mut nation = Nation::new(1, "Test");
+    nation.modules.push(Module::Vat { rate: Price::Static(0.1) });
+    nation.modules.push(Module::Vat { rate: Price::Static(0.2) });
+    let mut firm = crate::game::firm::Firm::new(20, "Shop".to_string());
+    firm.budget.output_value = 100.0;
+    firm.budget.input_cost = 60.0;
+    let mut actors = Actors::new();
+    actors.firms.insert(20, firm);
+
+    nation.fill_vat(&mut actors, 1.0);
+    // Value added 40: 40 * 0.1 + 40 * 0.2 = 12.
+    assert!((actors.firms[&20].pending_tax - 12.0).abs() < 1e-9);
+    // An ineffective module is skipped.
+    actors.firms.get_mut(&20).unwrap().pending_tax = 0.0;
+    nation.module_stats[0].effectiveness = 0.0;
+    nation.fill_vat(&mut actors, 1.0);
+    assert!((actors.firms[&20].pending_tax - 8.0).abs() < 1e-9);
 }
 
 #[test]
@@ -611,7 +715,9 @@ fn poll_tax_household_target_counts_households_not_people() {
         rate: Price::Static(1.0),
         applies_to: AppliesTo::Pops,
     });
-    nation.fill_poll_tax(&mut actors, 1.0);
+    let market = crate::game::market::Market::new(1);
+    let factuals = crate::game::factuals::Factuals::new();
+    nation.fill_actor_taxes(&mut actors, &market, &factuals, 1.0);
     assert!((actors.pops[&10].pending_tax - 4.0).abs() < 1e-9, "HOUSEHOLD target must count h.count (4), not people (20)");
 
     // Compare against ANY which counts all 20 people.
@@ -622,7 +728,7 @@ fn poll_tax_household_target_counts_households_not_people() {
         rate: Price::Static(1.0),
         applies_to: AppliesTo::Pops,
     });
-    nation.fill_poll_tax(&mut actors, 1.0);
+    nation.fill_actor_taxes(&mut actors, &market, &factuals, 1.0);
     assert!((actors.pops[&10].pending_tax - 20.0).abs() < 1e-9);
 }
 

@@ -749,10 +749,7 @@ impl PlayState {
             nation.allocate_admin_capacity(households, &self.market);
             nation.record_provision_sales(&self.market.sold);
             nation.fill_tax_bags(&self.market.sold, days_needs, &mut self.actors, &self.factuals);
-            nation.fill_poll_tax(&mut self.actors, days_needs);
-            nation.fill_baby_tax(&mut self.actors, days_needs);
-            nation.fill_wealth_tax(&mut self.actors, &self.market, &self.factuals, days_needs);
-            nation.fill_income_tax(&mut self.actors, days_needs);
+            nation.fill_actor_taxes(&mut self.actors, &self.market, &self.factuals, days_needs);
             // Tariffs were paid into the treasury at the border in the market day.
             let collected = nation.collect_taxes(coin, &mut self.actors) + nation.last_day.tariff_collected;
             nation.last_day.tax_collected = collected;

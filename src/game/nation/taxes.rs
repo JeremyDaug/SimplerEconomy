@@ -1,21 +1,101 @@
 //! Tax bags and collection, and the load a tax law puts on the economy.
+//!
+//! Assessment is a set of single walks: one over the day's sales for sales
+//! taxes ([`Nation::fill_tax_bags`]), one over the pops and firms for every
+//! per-actor tax at once ([`Nation::fill_actor_taxes`]), and one over the firms
+//! for VAT ([`Nation::fill_vat`]). Each walk visits an actor once and applies the
+//! active taxes to it in module order, so no collection is swept once per tax.
 
 use std::collections::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
-use crate::game::module::{AppliesTo, Module, Price, TaxKind};
+use crate::game::household::HouseholdTarget;
+use crate::game::module::{AppliesTo, GoodTarget, Module, Price, TaxKind};
 
 use super::Nation;
 use super::helpers::*;
 
+/// An active sales tax, resolved for the day: its module index, target,
+/// resolved rate, kind and scope, and the effectiveness it is scaled by.
+struct SalesTaxPlan {
+    idx: usize,
+    target: GoodTarget,
+    rate: f64,
+    kind: TaxKind,
+    applies_to: AppliesTo,
+    eff: f64,
+}
+
+/// An active poll tax, resolved for the day.
+struct PollTaxPlan {
+    idx: usize,
+    target: HouseholdTarget,
+    rate: f64,
+    eff: f64,
+}
+
+/// An active baby tax; `eff_rate` is the rate already scaled by effectiveness.
+struct BabyTaxPlan {
+    idx: usize,
+    eff_rate: f64,
+}
+
+/// An active wealth tax, resolved for the day, with which actor kinds it hits.
+struct WealthTaxPlan {
+    idx: usize,
+    target: GoodTarget,
+    rate: f64,
+    floor: f64,
+    eff: f64,
+    on_pops: bool,
+    on_firms: bool,
+}
+
+/// An active income tax or VAT: module index, resolved rate and effectiveness.
+struct RateTaxPlan {
+    idx: usize,
+    rate: f64,
+    eff: f64,
+}
+
 impl Nation {
+    /// The module index, resolved rate and effectiveness of every module that
+    /// `rate_of` picks a rate from, in module order. Modules that are
+    /// ineffective (effectiveness <= 0) or whose rate resolves to <= 0 are left out.
+    fn active_rate_taxes(
+        &self,
+        days_needs: f64,
+        rate_of: impl Fn(&Module) -> Option<&Price>,
+    ) -> Vec<RateTaxPlan> {
+        (0..self.modules.len())
+            .filter_map(|idx| {
+                let eff = self.module_effectiveness(idx);
+                if eff <= 0.0 {
+                    return None;
+                }
+                let rate = rate_of(&self.modules[idx])?.resolve(days_needs).unwrap_or(0.0);
+                (rate > 0.0).then_some(RateTaxPlan { idx, rate, eff })
+            })
+            .collect()
+    }
+
+    /// Adds an assessment to an actor's pending bag and notes it against the
+    /// module it came from. Nothing happens for an assessment of <= 0.
+    fn book_assessment(&mut self, actor: Actor, idx: usize, owed: f64, pending: &mut f64) {
+        if owed > 0.0 {
+            *pending += owed;
+            self.record_pending_tax(actor, idx, owed);
+        }
+    }
+
     /// # Fill Tax Bags
     ///
-    /// Walks the day's sales and adds owed tax to each seller's own bag.
+    /// Walks the day's sales once and adds owed tax to each seller's own bag.
     ///
     /// `sold` is `DealDay::sold`: (seller, good) -> (units, value).
-    /// Only matching SalesTax modules contribute. The bag lives on the
+    /// Only matching SalesTax modules contribute; each sale is checked against
+    /// every active sales tax in module order. The bag lives on the
     /// seller (pop or firm). Enforcement cost is recorded but not applied.
     /// `factuals` supplies goods so category matching can run.
     pub fn fill_tax_bags(
@@ -26,30 +106,38 @@ impl Nation {
         factuals: &Factuals,
     ) {
         self.ensure_module_stats();
-        let len = self.modules.len();
-        for idx in 0..len {
-            let eff = self.module_effectiveness(idx);
-            if eff <= 0.0 {
-                continue;
-            }
-            let Some((target, rate, kind, applies_to, _cost)) = self.modules[idx].sales_tax() else {
-                continue;
-            };
-            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
-            if rate_val <= 0.0 {
-                continue;
-            }
-            let target = target.clone();
-            for (&(seller, sale_good), &(units, value)) in sold {
-                let categories = factuals
-                    .goods
-                    .get(&sale_good)
-                    .map(|g| g.categories.as_slice())
-                    .unwrap_or(&[]);
-                if !target.matches(sale_good, categories) {
+        let plans: Vec<SalesTaxPlan> = (0..self.modules.len())
+            .filter_map(|idx| {
+                let eff = self.module_effectiveness(idx);
+                if eff <= 0.0 {
+                    return None;
+                }
+                let (target, rate, kind, applies_to, _cost) = self.modules[idx].sales_tax()?;
+                let rate = rate.resolve(days_needs).unwrap_or(0.0);
+                (rate > 0.0).then(|| SalesTaxPlan {
+                    idx,
+                    target: target.clone(),
+                    rate,
+                    kind,
+                    applies_to,
+                    eff,
+                })
+            })
+            .collect();
+        if plans.is_empty() {
+            return;
+        }
+        for (&(seller, sale_good), &(units, value)) in sold {
+            let categories = factuals
+                .goods
+                .get(&sale_good)
+                .map(|g| g.categories.as_slice())
+                .unwrap_or(&[]);
+            for plan in &plans {
+                if !plan.target.matches(sale_good, categories) {
                     continue;
                 }
-                let matches = match applies_to {
+                let matches = match plan.applies_to {
                     AppliesTo::Both => true,
                     AppliesTo::Pops => matches!(seller, Actor::Pop(_)),
                     AppliesTo::Firms => matches!(seller, Actor::Firm(_)),
@@ -57,24 +145,19 @@ impl Nation {
                 if !matches {
                     continue;
                 }
-                let owed = match kind {
-                    TaxKind::Percent => value * rate_val,
-                    TaxKind::Flat => units * rate_val,
-                } * eff;
-                if owed <= 0.0 {
-                    continue;
-                }
+                let owed = match plan.kind {
+                    TaxKind::Percent => value * plan.rate,
+                    TaxKind::Flat => units * plan.rate,
+                } * plan.eff;
                 match seller {
                     Actor::Pop(id) => {
                         if let Some(pop) = actors.pops.get_mut(&id) {
-                            pop.pending_tax += owed;
-                            self.record_pending_tax(Actor::Pop(id), idx, owed);
+                            self.book_assessment(Actor::Pop(id), plan.idx, owed, &mut pop.pending_tax);
                         }
                     }
                     Actor::Firm(id) => {
                         if let Some(firm) = actors.firms.get_mut(&id) {
-                            firm.pending_tax += owed;
-                            self.record_pending_tax(Actor::Firm(id), idx, owed);
+                            self.book_assessment(Actor::Firm(id), plan.idx, owed, &mut firm.pending_tax);
                         }
                     }
                     _ => {}
@@ -83,76 +166,121 @@ impl Nation {
         }
     }
 
-    /// # Fill Wealth Tax
+    /// # Fill Actor Taxes
     ///
-    /// Charges rate × max(0, property value - floor) on each matching actor.
-    /// Value is holdings at market price. Floor keeps actors from being
-    /// taxed into nothing.
-    pub fn fill_wealth_tax(
+    /// Assesses every per-actor tax in one walk over the pops and one over
+    /// the firms: poll, baby, wealth and income tax.
+    ///
+    /// Each actor is visited once and the active taxes are applied to it in a
+    /// fixed order: poll tax, baby tax, wealth tax, income tax, each kind in
+    /// module order. Every assessment is added to the actor's bag and noted
+    /// against its module, so each module's revenue is still tracked on its
+    /// own. Assessment never looks at cash, so no tax depends on another's
+    /// result; what an actor can actually pay is settled later, once, by
+    /// [`Self::collect_taxes`].
+    ///
+    /// - **Poll tax:** rate × people in the targeted age and sex bands, on pops.
+    /// - **Baby tax:** rate × live births × household count on every pop, and
+    ///   the pop's live births are then cleared so they are not taxed twice.
+    /// - **Wealth tax:** rate × max(0, property value - floor) on each
+    ///   matching actor. Value is holdings at market price. The floor keeps
+    ///   actors from being taxed into nothing; for pops it is per household.
+    /// - **Income tax:** rate × wages received (`pop.records.owner_pay`),
+    ///   the owner wage and dividend paid that day. Firms are not charged.
+    pub fn fill_actor_taxes(
         &mut self,
         actors: &mut crate::game::actors::Actors,
         market: &crate::game::market::Market,
-        factuals: &crate::game::factuals::Factuals,
+        factuals: &Factuals,
         days_needs: f64,
     ) {
         self.ensure_module_stats();
-        let len = self.modules.len();
-        for idx in 0..len {
+        let mut poll: Vec<PollTaxPlan> = Vec::new();
+        let mut baby: Vec<BabyTaxPlan> = Vec::new();
+        let mut wealth: Vec<WealthTaxPlan> = Vec::new();
+        let mut income: Vec<RateTaxPlan> = Vec::new();
+        for idx in 0..self.modules.len() {
             let eff = self.module_effectiveness(idx);
-            if eff <= 0.0 { continue; }
-            let Some((target, rate, floor, applies_to)) = self.modules[idx].wealth_tax() else { continue; };
-            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
-            if rate_val <= 0.0 { continue; }
-            let target = target.clone();
-            if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Pops) {
-                for (&pop_id, pop) in actors.pops.iter_mut() {
-                    let value = pop_wealth(pop, market, &target, factuals);
-                    let exempt = floor * pop.demographics.household.count.max(0.0);
-                    let taxable = (value - exempt).max(0.0);
-                    let owed = taxable * rate_val * eff;
-                    if owed > 0.0 {
-                        pop.pending_tax += owed;
-                        self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
+            if eff <= 0.0 {
+                continue;
+            }
+            let module = &self.modules[idx];
+            if let Some((target, rate, applies_to)) = module.poll_tax() {
+                if !matches!(applies_to, AppliesTo::Both | AppliesTo::Pops) {
+                    continue;
+                }
+                let rate = rate.resolve(days_needs).unwrap_or(0.0);
+                if rate > 0.0 {
+                    poll.push(PollTaxPlan { idx, target, rate, eff });
+                }
+            } else if let Some(rate) = module.baby_tax() {
+                if let Some(rate) = rate.resolve(days_needs) {
+                    if rate > 0.0 {
+                        baby.push(BabyTaxPlan { idx, eff_rate: rate * eff });
                     }
                 }
-            }
-            if matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Firms) {
-                for (&firm_id, firm) in actors.firms.iter_mut() {
-                    let value = firm_wealth(firm, market, &target, factuals);
-                    let taxable = (value - floor).max(0.0);
-                    let owed = taxable * rate_val * eff;
-                    if owed > 0.0 {
-                        firm.pending_tax += owed;
-                        self.record_pending_tax(Actor::Firm(firm_id), idx, owed);
-                    }
+            } else if let Some((target, rate, floor, applies_to)) = module.wealth_tax() {
+                let rate = rate.resolve(days_needs).unwrap_or(0.0);
+                if rate > 0.0 {
+                    wealth.push(WealthTaxPlan {
+                        idx,
+                        target: target.clone(),
+                        rate,
+                        floor,
+                        eff,
+                        on_pops: matches!(applies_to, AppliesTo::Both | AppliesTo::Pops),
+                        on_firms: matches!(applies_to, AppliesTo::Both | AppliesTo::Firms),
+                    });
+                }
+            } else if let Some(rate) = module.income_tax() {
+                let rate = rate.resolve(days_needs).unwrap_or(0.0);
+                if rate > 0.0 {
+                    income.push(RateTaxPlan { idx, rate, eff });
                 }
             }
         }
-    }
-
-    /// # Fill Income Tax
-    ///
-    /// Charges rate × wages received (`pop.records.owner_pay`) on each pop.
-    /// Owner wage and dividend paid that day. Firms are not charged.
-    pub fn fill_income_tax(
-        &mut self,
-        actors: &mut crate::game::actors::Actors,
-        days_needs: f64,
-    ) {
-        self.ensure_module_stats();
-        let len = self.modules.len();
-        for idx in 0..len {
-            let eff = self.module_effectiveness(idx);
-            if eff <= 0.0 { continue; }
-            let Some(rate) = self.modules[idx].income_tax() else { continue; };
-            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
-            if rate_val <= 0.0 { continue; }
+        if !poll.is_empty() || !baby.is_empty() || wealth.iter().any(|w| w.on_pops) || !income.is_empty() {
             for (&pop_id, pop) in actors.pops.iter_mut() {
-                let wages = pop.records.owner_pay;
-                let owed = wages * rate_val * eff;
-                if owed > 0.0 {
-                    pop.pending_tax += owed;
-                    self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
+                let actor = Actor::Pop(pop_id);
+                for plan in &poll {
+                    let count = targeted_people(&pop.demographics.household, plan.target);
+                    let owed = count * plan.rate * plan.eff;
+                    self.book_assessment(actor, plan.idx, owed, &mut pop.pending_tax);
+                }
+                if !baby.is_empty() {
+                    let live = pop.demographics.household.live_births;
+                    if live > 0.0 {
+                        let births = live * pop.demographics.household.count.max(0.0);
+                        if births > 0.0 {
+                            for plan in &baby {
+                                let owed = births * plan.eff_rate;
+                                self.book_assessment(actor, plan.idx, owed, &mut pop.pending_tax);
+                            }
+                        }
+                        pop.demographics.household.live_births = 0.0;
+                    }
+                }
+                for plan in wealth.iter().filter(|w| w.on_pops) {
+                    let value = pop_wealth(pop, market, &plan.target, factuals);
+                    let exempt = plan.floor * pop.demographics.household.count.max(0.0);
+                    let taxable = (value - exempt).max(0.0);
+                    let owed = taxable * plan.rate * plan.eff;
+                    self.book_assessment(actor, plan.idx, owed, &mut pop.pending_tax);
+                }
+                for plan in &income {
+                    let owed = pop.records.owner_pay * plan.rate * plan.eff;
+                    self.book_assessment(actor, plan.idx, owed, &mut pop.pending_tax);
+                }
+            }
+        }
+        if wealth.iter().any(|w| w.on_firms) {
+            for (&firm_id, firm) in actors.firms.iter_mut() {
+                let actor = Actor::Firm(firm_id);
+                for plan in wealth.iter().filter(|w| w.on_firms) {
+                    let value = firm_wealth(firm, market, &plan.target, factuals);
+                    let taxable = (value - plan.floor).max(0.0);
+                    let owed = taxable * plan.rate * plan.eff;
+                    self.book_assessment(actor, plan.idx, owed, &mut firm.pending_tax);
                 }
             }
         }
@@ -160,7 +288,8 @@ impl Nation {
 
     /// # Fill VAT
     ///
-    /// Charges rate × max(0, output_value − input_cost) on each firm.
+    /// Charges rate × max(0, output_value − input_cost) on each firm, in one
+    /// walk over the firms that applies every active VAT module in order.
     /// Production value, already scaled by the runs done. Not sales.
     pub fn fill_vat(
         &mut self,
@@ -168,87 +297,15 @@ impl Nation {
         days_needs: f64,
     ) {
         self.ensure_module_stats();
-        let len = self.modules.len();
-        for idx in 0..len {
-            let eff = self.module_effectiveness(idx);
-            if eff <= 0.0 { continue; }
-            let Some(rate) = self.modules[idx].vat() else { continue; };
-            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
-            if rate_val <= 0.0 { continue; }
-            for (&firm_id, firm) in actors.firms.iter_mut() {
-                let added = (firm.budget.output_value - firm.budget.input_cost).max(0.0);
-                let owed = added * rate_val * eff;
-                if owed > 0.0 {
-                    firm.pending_tax += owed;
-                    self.record_pending_tax(Actor::Firm(firm_id), idx, owed);
-                }
-            }
-        }
-    }
-
-    /// # Fill Baby Tax
-    ///
-    /// For each BabyTax module, charges rate × live births × household
-    /// count on every pop. Live births are those that survived infant
-    /// mortality this update.
-    pub fn fill_baby_tax(&mut self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
-        self.ensure_module_stats();
-        let active: Vec<(usize, f64)> = self
-            .modules
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, m)| {
-                let eff = self.module_effectiveness(idx);
-                if eff <= 0.0 { return None; }
-                let rate = m.baby_tax()?.resolve(days_needs)?;
-                (rate > 0.0).then_some((idx, rate * eff))
-            })
-            .collect();
-        if active.is_empty() {
+        let plans = self.active_rate_taxes(days_needs, Module::vat);
+        if plans.is_empty() {
             return;
         }
-        for (&pop_id, pop) in actors.pops.iter_mut() {
-            let live = pop.demographics.household.live_births;
-            if live > 0.0 {
-                let births = live * pop.demographics.household.count.max(0.0);
-                if births > 0.0 {
-                    for &(idx, eff_rate) in &active {
-                        let owed = births * eff_rate;
-                        if owed > 0.0 {
-                            pop.pending_tax += owed;
-                            self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
-                        }
-                    }
-                }
-                pop.demographics.household.live_births = 0.0;
-            }
-        }
-    }
-
-    /// # Fill Poll Tax
-    ///
-    /// For each PollTax module, counts matching people in each pop
-    /// (household count × targeted age/sex bands) and adds rate × count
-    /// to the pop's pending_tax.
-    pub fn fill_poll_tax(&mut self, actors: &mut crate::game::actors::Actors, days_needs: f64) {
-        self.ensure_module_stats();
-        let len = self.modules.len();
-        for idx in 0..len {
-            let eff = self.module_effectiveness(idx);
-            if eff <= 0.0 { continue; }
-            let Some((target, rate, applies_to)) = self.modules[idx].poll_tax() else { continue; };
-            if !matches!(applies_to, crate::game::module::AppliesTo::Both | crate::game::module::AppliesTo::Pops) {
-                continue;
-            }
-            let rate_val = rate.resolve(days_needs).unwrap_or(0.0);
-            if rate_val <= 0.0 { continue; }
-            for (&pop_id, pop) in actors.pops.iter_mut() {
-                let count = targeted_people(&pop.demographics.household, target);
-                let owed = count * rate_val * eff;
-                if owed > 0.0 {
-                    pop.pending_tax += owed;
-                    self.record_pending_tax(Actor::Pop(pop_id), idx, owed);
-                }
+        for (&firm_id, firm) in actors.firms.iter_mut() {
+            let added = (firm.budget.output_value - firm.budget.input_cost).max(0.0);
+            for plan in &plans {
+                let owed = added * plan.rate * plan.eff;
+                self.book_assessment(Actor::Firm(firm_id), plan.idx, owed, &mut firm.pending_tax);
             }
         }
     }
@@ -275,20 +332,7 @@ impl Nation {
             }
             let owed = pop.pending_tax * compliance;
             let paid = pop.pay_up_to(coin, owed);
-            if paid > 0.0 {
-                self.receive(coin, paid);
-                collected += paid;
-                if let Some(entries) = pending_map.get(&Actor::Pop(pop_id)) {
-                    let sum: f64 = entries.iter().map(|(_, v)| *v).sum();
-                    if sum > 0.0 {
-                        for &(idx, part) in entries {
-                            if let Some(stats) = self.module_stats.get_mut(idx) {
-                                stats.today_revenue += paid * (part / sum);
-                            }
-                        }
-                    }
-                }
-            }
+            collected += self.bank_payment(coin, paid, pending_map.get(&Actor::Pop(pop_id)));
             pop.pending_tax = 0.0;
         }
         // Collect from firms. Dodged and unpaid portions do not carry over.
@@ -298,23 +342,33 @@ impl Nation {
             }
             let owed = firm.pending_tax * compliance;
             let paid = firm.release_good(coin, owed);
-            if paid > 0.0 {
-                self.receive(coin, paid);
-                collected += paid;
-                if let Some(entries) = pending_map.get(&Actor::Firm(firm_id)) {
-                    let sum: f64 = entries.iter().map(|(_, v)| *v).sum();
-                    if sum > 0.0 {
-                        for &(idx, part) in entries {
-                            if let Some(stats) = self.module_stats.get_mut(idx) {
-                                stats.today_revenue += paid * (part / sum);
-                            }
-                        }
-                    }
-                }
-            }
+            collected += self.bank_payment(coin, paid, pending_map.get(&Actor::Firm(firm_id)));
             firm.pending_tax = 0.0;
         }
         collected
+    }
+
+    /// Takes one actor's payment into the treasury and credits it to the
+    /// modules that assessed it, in proportion to what each assessed.
+    ///
+    /// The assessed entries are the actor's (module index, owed) pairs. Returns
+    /// the amount banked, 0 when nothing was paid.
+    fn bank_payment(&mut self, coin: usize, paid: f64, assessed: Option<&Vec<(usize, f64)>>) -> f64 {
+        if paid <= 0.0 {
+            return 0.0;
+        }
+        self.receive(coin, paid);
+        if let Some(entries) = assessed {
+            let sum: f64 = entries.iter().map(|(_, v)| *v).sum();
+            if sum > 0.0 {
+                for &(idx, part) in entries {
+                    if let Some(stats) = self.module_stats.get_mut(idx) {
+                        stats.today_revenue += paid * (part / sum);
+                    }
+                }
+            }
+        }
+        paid
     }
 
     /// Nominal ad-valorem-equivalent tax load of one revenue-tax module.
