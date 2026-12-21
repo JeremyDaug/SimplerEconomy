@@ -27,6 +27,29 @@ use std::collections::{HashMap, HashSet};
 
 /// Most local merchants the AI founds at once.
 pub(crate) const MAX_MERCHANTS: usize = 6;
+/// How strongly [`ExternalMarket::trade_potential`] lifts the daily merchant
+/// founding chance: the base chance is multiplied by
+/// `1 + MERCHANT_POTENTIAL_GAIN × potential`, so a 30% return (0.30) makes a
+/// founding 7× as likely as the base chance, and a 5% return doubles it.
+///
+/// [`ExternalMarket::trade_potential`]: crate::game::trade::ExternalMarket::trade_potential
+pub(crate) const MERCHANT_POTENTIAL_GAIN: f64 = 20.0;
+/// Trade potential above this (a 100% return) adds no further founding pressure.
+pub(crate) const MERCHANT_POTENTIAL_CAP: f64 = 1.0;
+
+/// The effective daily chance of founding a merchant: `base_chance` raised by
+/// `trade_potential`, `(base × (1 + gain × potential)).clamp(0, 1)`.
+/// A base chance of 0 stays 0, so founding can still be switched off, and a
+/// base of 1 stays 1.
+pub(crate) fn merchant_found_probability(base_chance: f64, trade_potential: f64) -> f64 {
+    let base = base_chance.clamp(0.0, 1.0);
+    if base <= 0.0 {
+        return 0.0;
+    }
+    let potential = if trade_potential.is_finite() { trade_potential.clamp(0.0, MERCHANT_POTENTIAL_CAP) } else { 0.0 };
+    (base * (1.0 + MERCHANT_POTENTIAL_GAIN * potential)).clamp(0.0, 1.0)
+}
+
 
 impl PlayState {
     /// # Found Firm
@@ -326,7 +349,10 @@ impl PlayState {
     /// from the last trade phase, see [`crate::game::trade::ExternalMarket::opportunities`].
     /// Live local merchants are held to the number of those chances, at
     /// most [`MAX_MERCHANTS`]. A generator seeded by the turn draws the
-    /// chance. The founder is the listed pop with the most spare coin (its
+    /// chance, which is `merchant_found_chance` raised by the opportunities'
+    /// [`trade_potential`](crate::game::trade::ExternalMarket::trade_potential),
+    /// see [`merchant_found_probability`], so merchants emerge faster the more the
+    /// border trade pays. The founder is the listed pop with the most spare coin (its
     /// principal less `pop.starting_coin_days` of [`Pop::day_savings`], lowest id
     /// first on a tie) that holds no shares, has not founded in the last
     /// `firm.found_cooldown_days` days, and can split a share of its
@@ -341,10 +367,13 @@ impl PlayState {
         let Some(ext) = self.market.external.as_ref() else {
             return false;
         };
-        let chance = ext.merchant_found_chance.clamp(0.0, 1.0);
-        if chance <= 0.0 || ext.opportunities.is_empty() {
+        let base_chance = ext.merchant_found_chance.clamp(0.0, 1.0);
+        if base_chance <= 0.0 || ext.opportunities.is_empty() {
             return false;
         }
+        // Founding pressure rises with how profitable the trade is, so merchants
+        // emerge when arbitrage pays instead of on a flat daily roll.
+        let chance = merchant_found_probability(base_chance, ext.trade_potential(self.market.time_price));
         let live = self
             .actors
             .firms
@@ -368,16 +397,7 @@ impl PlayState {
             .iter()
             .filter(|op| op.units >= 1.0)
             .map(|op| {
-                let crew_cost = op.band.handling_units * ext.crew_per_handling * self.market.time_price;
-                let unit_cost = match op.direction {
-                    crate::game::trade::TradeDirection::Import => op.band.import_cost + crew_cost,
-                    crate::game::trade::TradeDirection::Export => {
-                        op.local_price
-                            + op.band.ext_price * op.band.export_tariff
-                            + op.band.handling_price * op.band.handling_units
-                            + crew_cost
-                    }
-                };
+                let unit_cost = op.unit_cost(ext.crew_per_handling, self.market.time_price);
                 unit_cost.max(0.0) * op.units.min(10.0)
             })
             .fold(f64::INFINITY, f64::min);
@@ -390,6 +410,10 @@ impl PlayState {
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         let mut best: Option<(f64, usize, f64, f64)> = None;
+        // TODO(future): once multi-level firms exist, an existing firm that finds
+        // most of its output is exported (or its inputs imported) should also
+        // be able to grow by adding a trade arm, instead of only a shareless pop
+        // founding a stand-alone merchant here.
         for id in ids {
             let Some(pop) = self.actors.pops.get(&id) else { continue };
             let founded_recently = self
@@ -2004,3 +2028,36 @@ pub(crate) fn take_listed<T>(all: &mut HashMap<usize, T>, listed: &HashSet<usize
     taken
 }
 
+#[cfg(test)]
+mod merchant_found_probability_should {
+    use super::*;
+
+    #[test]
+    fn stay_off_at_a_zero_base_chance_however_profitable_the_trade() {
+        for potential in [0.0, 0.3, 1.0, 50.0, f64::NAN] {
+            assert_eq!(merchant_found_probability(0.0, potential), 0.0);
+        }
+    }
+
+    #[test]
+    fn keep_the_base_chance_without_trade_potential_and_guarantee_at_one() {
+        assert!((merchant_found_probability(0.02, 0.0) - 0.02).abs() < 1e-12);
+        assert!((merchant_found_probability(0.02, -0.5) - 0.02).abs() < 1e-12);
+        assert_eq!(merchant_found_probability(1.0, 0.0), 1.0);
+        assert_eq!(merchant_found_probability(1.0, 0.7), 1.0);
+    }
+
+    #[test]
+    fn rise_with_trade_potential_up_to_the_cap() {
+        let mut last = merchant_found_probability(0.02, 0.0);
+        for potential in [0.05, 0.1, 0.2, 0.3, 0.5, 1.0] {
+            let next = merchant_found_probability(0.02, potential);
+            assert!(next > last, "{potential}: {next} should beat {last}");
+            last = next;
+        }
+        assert!((merchant_found_probability(0.02, 0.30) - 0.14).abs() < 1e-12, "a 30% return is 7x the base");
+        assert!((merchant_found_probability(0.02, 0.05) - 0.04).abs() < 1e-12, "a 5% return doubles it");
+        assert_eq!(merchant_found_probability(0.02, 5.0), merchant_found_probability(0.02, 1.0), "capped");
+        assert!(merchant_found_probability(0.5, 1.0) <= 1.0);
+    }
+}

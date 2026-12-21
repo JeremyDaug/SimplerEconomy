@@ -939,6 +939,159 @@ impl Nation {
         )
     }
 
+
+    /// Minimum admin-weighted mean module effectiveness a state must hold
+    /// before it may enact further (non-emergency) laws. Below this the
+    /// bureaucracy is already failing to staff what it has.
+    pub const ADMIN_MIN_COVERAGE: f64 = 0.85;
+    /// A single admin-weighted module below this effectiveness means the
+    /// bureaucracy is strained (same threshold as the
+    /// `BureaucracyReform` decree trigger).
+    pub const ADMIN_MIN_MODULE_EFFECTIVENESS: f64 = 0.70;
+    /// Mean effectiveness below which the marginal projection in
+    /// [`Self::admin_can_support`] is applied (a fully funded state is trusted
+    /// to have headroom; a partly strained one is not).
+    pub const ADMIN_HEALTHY_COVERAGE: f64 = 0.98;
+    /// Lowest projected coverage a partly strained state tolerates after a
+    /// new law's extra bureaucracy/enforcement need is added.
+    pub const ADMIN_MIN_PROJECTED_COVERAGE: f64 = 0.60;
+    /// Heaviest admin weight an emergency (fiscal stress) revenue tax may carry
+    /// to bypass the bureaucratic-strain gate.
+    pub const EMERGENCY_TAX_MAX_ADMIN_WEIGHT: f64 = 1.0;
+
+    /// Admin-weighted mean effectiveness (`0.0..=1.0`) of the modules that
+    /// consume bureaucracy. `1.0` when no module carries admin weight.
+    pub fn admin_coverage(&self) -> f64 {
+        let mut weight = 0.0;
+        let mut funded = 0.0;
+        for (idx, m) in self.modules.iter().enumerate() {
+            let w = Self::module_admin_weight(m);
+            if w > 0.0 {
+                weight += w;
+                funded += w * self.module_effectiveness(idx);
+            }
+        }
+        if weight > 0.0 { (funded / weight).clamp(0.0, 1.0) } else { 1.0 }
+    }
+
+    /// Lowest effectiveness among modules that consume bureaucracy (`1.0` if none).
+    pub fn min_admin_effectiveness(&self) -> f64 {
+        self.modules
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| Self::module_admin_weight(m) > 0.0)
+            .map(|(idx, _)| self.module_effectiveness(idx))
+            .fold(1.0, f64::min)
+    }
+
+    /// Coverage projected after adding `extra`, assuming today's funded supply
+    /// stays fixed: `coverage × need_now / need_after`, taking the tighter of
+    /// bureaucracy and enforcement.
+    pub fn projected_admin_coverage(&self, extra: &Module) -> f64 {
+        let complexity: f64 = self.modules.iter().map(Self::module_admin_weight).sum();
+        let b_ratio = (1.0 + complexity) / (1.0 + complexity + Self::module_admin_weight(extra));
+        let enf_scale = 1.0 + 2.0 * (1.0 - self.legitimacy.clamp(0.0, 1.0));
+        let enf_c: f64 = self.modules.iter().map(Self::module_enforcement_weight).sum();
+        let e_ratio = (enf_scale + enf_c) / (enf_scale + enf_c + Self::module_enforcement_weight(extra));
+        self.admin_coverage() * b_ratio.min(e_ratio)
+    }
+
+    /// Bureaucratic-strain gate: can the state's administration absorb `extra`?
+    ///
+    /// - refuses when admin-weighted mean effectiveness is below
+    ///   [`Self::ADMIN_MIN_COVERAGE`] (0.85) or any admin module is below
+    ///   [`Self::ADMIN_MIN_MODULE_EFFECTIVENESS`] (0.70);
+    /// - when mean effectiveness is under [`Self::ADMIN_HEALTHY_COVERAGE`]
+    ///   (0.98), also refuses if [`Self::projected_admin_coverage`] would drop
+    ///   below [`Self::ADMIN_MIN_PROJECTED_COVERAGE`] (0.60).
+    pub fn admin_can_support(&self, extra: &Module) -> bool {
+        let coverage = self.admin_coverage();
+        if coverage < Self::ADMIN_MIN_COVERAGE
+            || self.min_admin_effectiveness() < Self::ADMIN_MIN_MODULE_EFFECTIVENESS
+        {
+            return false;
+        }
+        if coverage < Self::ADMIN_HEALTHY_COVERAGE
+            && self.projected_admin_coverage(extra) < Self::ADMIN_MIN_PROJECTED_COVERAGE
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Nominal ad-valorem-equivalent tax load of one revenue-tax module.
+    ///
+    /// Percent sales tax, VAT and income tax count their rate; wealth tax counts
+    /// twice its rate (it hits stocks); a tariff counts half its rate per
+    /// direction (it only touches border trade; half again if good-specific);
+    /// per-head poll / baby taxes and flat sales taxes count a flat `0.03`.
+    /// Non-tax modules count `0.0`.
+    pub fn module_tax_load(module: &Module) -> f64 {
+        let rate_of = |p: &Price| match p {
+            Price::Static(r) => r.max(0.0),
+            Price::Unit { amount, .. } => (amount * 0.1).max(0.0),
+        };
+        match module {
+            Module::SalesTax { rate, kind: TaxKind::Percent, .. } => rate_of(rate),
+            Module::SalesTax { .. } | Module::PollTax { .. } | Module::BabyTax { .. } => 0.03,
+            Module::Vat { rate } | Module::IncomeTax { rate } => rate_of(rate),
+            Module::WealthTax { rate, .. } => 2.0 * rate_of(rate),
+            Module::Tariff { good, rate, import, export } => {
+                let dirs = (*import as u8 + *export as u8).max(1) as f64;
+                let scope = if good.is_some() { 0.5 } else { 1.0 };
+                0.5 * rate.max(0.0) * dirs * scope
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Sum of [`Self::module_tax_load`] over the active revenue taxes.
+    pub fn tax_load(&self) -> f64 {
+        self.modules
+            .iter()
+            .filter(|m| Self::is_revenue_tax(m))
+            .map(Self::module_tax_load)
+            .sum()
+    }
+
+    /// Maximal taxation capacity: the tax load this state can sustain.
+    ///
+    /// `(0.20 + 0.06·cen + 0.04·intv + 0.03·agg)` clamped to `0.10..=0.35`,
+    /// scaled by `(0.6 + 0.4·legitimacy)`, and by `1.25` under fiscal stress.
+    pub fn tax_capacity(&self, fiscal_stress: bool) -> f64 {
+        let cen = self.personality.centralization.clamp(-1.0, 1.0);
+        let intv = self.personality.intervention.clamp(-1.0, 1.0);
+        let agg = self.personality.aggression.clamp(-1.0, 1.0);
+        let base = (0.20 + 0.06 * cen + 0.04 * intv + 0.03 * agg).clamp(0.10, 0.35);
+        let stress = if fiscal_stress { 1.25 } else { 1.0 };
+        base * (0.6 + 0.4 * self.legitimacy.clamp(0.0, 1.0)) * stress
+    }
+
+    /// Whether the state has the capacity to enact `module`.
+    ///
+    /// - Full default: revenue taxes bypass both gates (last-chance rescue).
+    /// - Fiscal stress: revenue taxes with admin weight up to
+    ///   [`Self::EMERGENCY_TAX_MAX_ADMIN_WEIGHT`] bypass the bureaucratic-strain
+    ///   gate (a cheap tax is the cure, not the strain).
+    /// - Otherwise [`Self::admin_can_support`] must hold, and a revenue tax must
+    ///   also fit `tax_load + new_load <= tax_capacity`.
+    pub fn law_fits_capacity(&self, module: &Module, in_default: bool, fiscal_stress: bool) -> bool {
+        let is_tax = Self::is_revenue_tax(module);
+        if in_default && is_tax {
+            return true;
+        }
+        let emergency_tax = fiscal_stress
+            && is_tax
+            && Self::module_admin_weight(module) <= Self::EMERGENCY_TAX_MAX_ADMIN_WEIGHT;
+        if !emergency_tax && !self.admin_can_support(module) {
+            return false;
+        }
+        if is_tax && self.tax_load() + Self::module_tax_load(module) > self.tax_capacity(fiscal_stress) {
+            return false;
+        }
+        true
+    }
+
     pub fn bureaucracy_needs(&self, households: f64) -> (f64, f64) {
         let base = (households / 100.0).max(0.0);
         let complexity: f64 = self.modules.iter().map(Self::module_admin_weight).sum();
@@ -3253,7 +3406,7 @@ impl Nation {
         //    its tax base instead of cranking a single narrow levy to 25%.
         let should_diversify_tax = fiscal_stress
             && revenue_tax_count == 1
-            && self.modules.len() < 6
+            && (in_default || self.tax_load() + 0.03 <= self.tax_capacity(fiscal_stress))
             && (in_default
                 || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
                     && self.legitimacy >= 0.40))
@@ -3330,22 +3483,14 @@ impl Nation {
         // 3. Implement a new personality-spectrum law if capacity and authority allow.
         //    In Full Default, authority and legitimacy triggers are dropped for
         //    enacting revenue-raising taxes, while new spending laws are blocked.
-        //    Max law count scales with state-size preference: small-state rulers
-        //    resist expanding beyond essentials, neutral rulers balance around 4
-        //    laws across both sides, and centralizing/interventionist rulers grow to 6.
-        let max_laws = if in_default || fiscal_stress {
-            6
-        } else if shrink_bias > 0.20 {
-            2
-        } else if cen > 0.25 || intv > 0.25 {
-            6
-        } else {
-            4
-        };
+        //    There is no fixed law count: new laws are gated by bureaucratic strain
+        //    ([Self::admin_can_support]) and, for revenue taxes, by maximal taxation
+        //    capacity ([Self::tax_capacity]); see [Self::law_fits_capacity].
+        //    Small-state rulers still resist expanding once they hold a tax.
         let small_state_restraint =
             !in_default && !fiscal_stress && revenue_tax_count > 0 && shrink_bias > 0.20;
 
-        if self.modules.len() < max_laws && !small_state_restraint {
+        if !small_state_restraint {
             let can_enact_tax = in_default
                 || (self.authority >= Self::IMPLEMENT_LAW_AUTHORITY_COST + 0.15
                     && self.legitimacy >= 0.40);
@@ -3378,6 +3523,7 @@ impl Nation {
                     (in_crisis && Self::is_revenue_tax(&c.0))
                         || !self.is_law_locked_out(&c.0.lockout_key(), day)
                 })
+                .filter(|c| self.law_fits_capacity(&c.0, in_default, fiscal_stress))
                 .collect();
             if let Some(best_score) = candidates
                 .iter()
@@ -5882,7 +6028,7 @@ mod tests {
         nation.debt_crisis = true;
         nation.push_module(Module::SalesTax {
             target: crate::game::module::GoodTarget::default(),
-            rate: Price::Static(0.25), // maxed out so Step 2 yields to Step 3
+            rate: Price::Static(0.14), // high enough that Step 2 yields to Step 3
             kind: TaxKind::Percent,
             applies_to: AppliesTo::Both,
             bureaucracy_cost: 0.0,
@@ -6007,7 +6153,7 @@ mod tests {
         nation.debt = 0.0;
         nation.debt_brake = 1.0;
         // Centralizing/interventionist = 0.0 (neutral), shrink_bias = 0.0.
-        // Fill modules to neutral max_laws (4) with min tax rates so Steps 1-4 are idle
+        // Fill modules with four light laws (min tax rates) so Steps 1-4 are idle
         // and review_laws reaches Step 5 (Decrees).
         nation.push_module(Module::SalesTax {
             target: crate::game::module::GoodTarget::default(),
@@ -6576,5 +6722,159 @@ mod tariff_should {
         assert!(nation.review_laws(100, 0.8, 1000.0, &market(), &factuals));
         assert!(!nation.modules.iter().any(is_import_tariff), "the free-market ruler drops the tariff first");
         assert_eq!(nation.law_history.last().map(|row| row.action), Some(LawAction::Repealed));
+    }
+
+    /// A neutral (0/0/0/0) nation holding 4 modules (3 light taxes and a
+    /// provision), with every admin module fully staffed.
+    fn neutral_four_law_nation() -> Nation {
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.authority = 0.95;
+        nation.legitimacy = 0.8;
+        nation.debt_brake = 1.0;
+        nation.revenue_ema = 10.0;
+        nation.receive(COIN, 200.0);
+        nation.push_module(Module::SalesTax {
+            target: GoodTarget::default(),
+            rate: Price::Static(0.05),
+            kind: TaxKind::Percent,
+            applies_to: crate::game::module::AppliesTo::Both,
+            bureaucracy_cost: 0.0,
+        });
+        nation.push_module(Module::PollTax {
+            target: crate::game::household::HouseholdTarget::ADULT,
+            rate: Price::Static(0.10),
+            applies_to: crate::game::module::AppliesTo::Pops,
+        });
+        nation.push_module(Module::IncomeTax { rate: Price::Static(0.05) });
+        nation.push_module(Module::PublicProvision {
+            good: 3,
+            pricing: crate::game::module::PublicPricing::Competitive,
+            target_units: 10.0,
+            owned_firm: None,
+            allow_debt: false,
+        });
+        for st in &mut nation.module_stats {
+            st.effectiveness = 1.0;
+            st.days_active = 40;
+            st.revenue_ema = 5.0;
+        }
+        nation
+    }
+
+    fn deficit_market() -> Market {
+        let mut market = market();
+        let mut ext = crate::game::trade::ExternalMarket::new();
+        ext.trade_imbalance = 0.8;
+        market.external = Some(ext);
+        market
+    }
+
+    #[test]
+    fn neutral_nation_with_four_laws_and_headroom_adopts_a_tariff_in_an_import_deficit() {
+        let mut factuals = with_external(true);
+        factuals.goods.clear();
+        let mut nation = neutral_four_law_nation();
+        assert_eq!(nation.modules.len(), 4);
+        assert!(nation.tax_load() + 0.025 <= nation.tax_capacity(false), "headroom exists");
+        assert!(nation.review_laws(100, 0.8, 1000.0, &deficit_market(), &factuals));
+        assert!(nation.modules.iter().any(is_import_tariff), "{:?}", nation.law_history.last());
+        assert_eq!(nation.modules.len(), 5, "no fixed law-count ceiling");
+    }
+
+    #[test]
+    fn strained_bureaucracy_refuses_further_non_emergency_laws() {
+        let mut factuals = with_external(true);
+        factuals.goods.clear();
+        let mut nation = neutral_four_law_nation();
+        for st in &mut nation.module_stats {
+            st.effectiveness = 0.5;
+        }
+        assert!(nation.admin_coverage() < Nation::ADMIN_MIN_COVERAGE);
+        assert!(!nation.admin_can_support(&tariff(None, 0.05, true, false)));
+        let before = nation.modules.len();
+        nation.review_laws(100, 0.8, 1000.0, &deficit_market(), &factuals);
+        assert_eq!(nation.modules.len(), before, "strained state enacts nothing: {:?}", nation.law_history.last());
+        assert!(!nation.modules.iter().any(is_import_tariff));
+
+        // One badly starved module alone also counts as strain.
+        let mut one = neutral_four_law_nation();
+        one.module_stats[0].effectiveness = 0.60;
+        assert!(!one.admin_can_support(&tariff(None, 0.05, true, false)));
+
+        // A partly strained state (0.86 coverage) takes a light tariff but refuses a
+        // heavy VAT whose projected coverage falls under the 0.60 floor.
+        let mut partial = neutral_four_law_nation();
+        for st in &mut partial.module_stats {
+            st.effectiveness = 0.86;
+        }
+        let vat = Module::Vat { rate: Price::Static(0.06) };
+        assert!(partial.admin_can_support(&tariff(None, 0.05, true, false)));
+        assert!(partial.projected_admin_coverage(&vat) < Nation::ADMIN_MIN_PROJECTED_COVERAGE);
+        assert!(!partial.admin_can_support(&vat));
+    }
+
+    #[test]
+    fn emergency_revenue_taxes_bypass_bureaucratic_strain_but_not_ordinary_laws() {
+        let mut nation = neutral_four_law_nation();
+        for st in &mut nation.module_stats {
+            st.effectiveness = 0.5;
+        }
+        let poll = Module::PollTax {
+            target: crate::game::household::HouseholdTarget::ADULT,
+            rate: Price::Static(0.10),
+            applies_to: crate::game::module::AppliesTo::Pops,
+        };
+        assert!(!nation.law_fits_capacity(&poll, false, false));
+        assert!(nation.law_fits_capacity(&poll, false, true), "cheap tax under fiscal stress");
+        assert!(!nation.law_fits_capacity(&Module::Vat { rate: Price::Static(0.06) }, false, true), "heavy VAT is no emergency tax");
+        assert!(nation.law_fits_capacity(&Module::Vat { rate: Price::Static(0.06) }, true, true), "full default waives it");
+    }
+
+    #[test]
+    fn nation_at_maximal_taxation_capacity_refuses_more_revenue_taxes() {
+        let mut factuals = with_external(true);
+        factuals.goods.clear();
+        let mut nation = neutral_four_law_nation();
+        // Raise the existing levies until the load sits at the ceiling.
+        for m in nation.modules.iter_mut() {
+            match m {
+                Module::SalesTax { rate, .. } => *rate = Price::Static(0.12),
+                Module::IncomeTax { rate } => *rate = Price::Static(0.08),
+                _ => {}
+            }
+        }
+        let cap = nation.tax_capacity(false);
+        assert!(nation.tax_load() + Nation::module_tax_load(&tariff(None, 0.05, true, false)) > cap, "load {} cap {cap}", nation.tax_load());
+        assert!(!nation.law_fits_capacity(&tariff(None, 0.05, true, false), false, false));
+        assert!(nation.admin_can_support(&tariff(None, 0.05, true, false)), "bureaucracy is fine, only taxes are maxed");
+        nation.review_laws(100, 0.8, 1000.0, &deficit_market(), &factuals);
+        assert!(!nation.modules.iter().any(is_import_tariff), "maxed-out state refuses another revenue tax");
+        assert!(!nation.law_history.iter().any(|row| row.action == LawAction::Implemented));
+        // Non-tax laws are not blocked by tax capacity.
+        let ban = Module::PublicProvision {
+            good: 1,
+            pricing: crate::game::module::PublicPricing::Competitive,
+            target_units: 1.0,
+            owned_firm: None,
+            allow_debt: false,
+        };
+        assert!(nation.law_fits_capacity(&ban, false, false));
+    }
+
+    #[test]
+    fn tax_capacity_scales_with_ruler_and_legitimacy() {
+        let mut nation = Nation::new(1, "Kingdom");
+        nation.legitimacy = 1.0;
+        near(nation.tax_capacity(false), 0.20);
+        nation.legitimacy = 0.0;
+        near(nation.tax_capacity(false), 0.12);
+        nation.legitimacy = 1.0;
+        near(nation.tax_capacity(true), 0.25);
+        nation.personality.centralization = 1.0;
+        nation.personality.intervention = 1.0;
+        nation.personality.aggression = 1.0;
+        near(nation.tax_capacity(false), 0.33);
+        near(Nation::module_tax_load(&tariff(None, 0.05, true, false)), 0.025);
+        near(Nation::module_tax_load(&tariff(Some(3), 0.10, true, true)), 0.05);
     }
 }

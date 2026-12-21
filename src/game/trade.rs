@@ -628,6 +628,43 @@ pub struct Opportunity {
     pub units: f64,
 }
 
+impl Opportunity {
+    /// Local crew cost of landing or shipping one unit: its port handling
+    /// units times `crew_per_handling` days of crew time at `time_price`.
+    pub fn crew_cost(&self, crew_per_handling: f64, time_price: f64) -> f64 {
+        self.band.handling_units * crew_per_handling * time_price
+    }
+
+    /// What one unit costs a trader to trade, all in: for an import the
+    /// landed cost (outside price, transport, tariff, handling fee) plus the
+    /// local crew; for an export the local purchase price plus the export
+    /// tariff, handling fee and local crew.
+    pub fn unit_cost(&self, crew_per_handling: f64, time_price: f64) -> f64 {
+        let crew = self.crew_cost(crew_per_handling, time_price);
+        match self.direction {
+            TradeDirection::Import => self.band.import_cost + crew,
+            TradeDirection::Export => {
+                self.local_price
+                    + self.band.ext_price * self.band.export_tariff
+                    + self.band.handling_price * self.band.handling_units
+                    + crew
+            }
+        }
+        .max(0.0)
+    }
+
+    /// Net coin one unit earns the trader after every cost in
+    /// [`Self::unit_cost`]: the local price less that cost for an import, the
+    /// outside price less transport (what the outside pays) less that cost for an export.
+    pub fn unit_profit(&self, crew_per_handling: f64, time_price: f64) -> f64 {
+        let cost = self.unit_cost(crew_per_handling, time_price);
+        match self.direction {
+            TradeDirection::Import => self.local_price - cost,
+            TradeDirection::Export => self.band.ext_price * (1.0 - self.band.transport_rate) - cost,
+        }
+    }
+}
+
 /// # External Market
 ///
 /// The outside world's prices, and the record of what crossed to it.
@@ -661,7 +698,8 @@ pub struct ExternalMarket {
     pub crew_per_handling: f64,
     /// Share a trade must clear the band edge by.
     pub min_margin: f64,
-    /// Daily chance of founding a merchant while arbitrage pays.
+    /// Base daily chance of founding a merchant while arbitrage pays, raised by
+    /// `ExternalMarket::trade_potential` when a merchant is founded.
     pub merchant_found_chance: f64,
     /// Days of basic needs a merchant founder puts in.
     pub merchant_capital_days: f64,
@@ -684,6 +722,9 @@ pub struct ExternalMarket {
     imbalance_days: u64,
     /// Today's chances to trade, best gap first.
     pub opportunities: Vec<Opportunity>,
+    /// Snapshot of `Self::trade_potential` taken at the end of the last trade
+    /// phase, for telemetry. Zero before any trade phase has run.
+    pub last_trade_potential: f64,
 }
 
 impl Default for ExternalMarket {
@@ -742,8 +783,40 @@ impl ExternalMarket {
             trade_imbalance: 0.0,
             imbalance_days: 0,
             opportunities: Vec::new(),
+            last_trade_potential: 0.0,
         }
     }
+
+    /// # Trade Potential
+    ///
+    /// How profitable the day's [`Self::opportunities`] are, read like the
+    /// profit margin of a process: the return on the coin a trader would lay
+    /// out. It is the profit of every profitable opportunity over its cost,
+    /// each weighted by the whole units the day's depth lets trade
+    /// ([`Opportunity::units`]):
+    ///
+    /// `trade_potential = Σ(units × unit_profit) / Σ(units × unit_cost)`
+    ///
+    /// with both from [`Opportunity::unit_profit`] / [`Opportunity::unit_cost`]
+    /// (handling, local crew at `time_price` and tariffs included). A 0.30 is a
+    /// 30% return on the capital. It is `0.0` with no opportunities, or when
+    /// none has both positive units and positive profit, and it rises with
+    /// any opportunity's margin.
+    pub fn trade_potential(&self, time_price: f64) -> f64 {
+        let (mut profit, mut cost) = (0.0, 0.0);
+        for op in &self.opportunities {
+            let units = op.units.max(0.0);
+            let unit_cost = op.unit_cost(self.crew_per_handling, time_price);
+            let unit_profit = op.unit_profit(self.crew_per_handling, time_price);
+            if units <= 0.0 || unit_cost <= 0.0 || unit_profit <= 0.0 || !unit_profit.is_finite() {
+                continue;
+            }
+            profit += units * unit_profit;
+            cost += units * unit_cost;
+        }
+        if cost > 0.0 { profit / cost } else { 0.0 }
+    }
+
 
     /// # Price
     ///
@@ -1799,6 +1872,7 @@ pub(crate) fn run_trade_phase(
     let today = ext.today.clone();
     ext.total.add(&today);
     ext.days += 1;
+    ext.last_trade_potential = ext.trade_potential(market.time_price);
     market.external = Some(ext);
 }
 
@@ -2605,5 +2679,73 @@ mod trade_should {
             ext.update_trade_imbalance(90.0, 10.0);
         }
         assert!(ext.trade_imbalance < -0.70, "heavy export inflow flips imbalance negative: {}", ext.trade_imbalance);
+    }
+
+    fn potential_market() -> ExternalMarket {
+        let mut ext = ExternalMarket::new();
+        ext.goods.insert(BREAD, ExternalGood::new(1.0, 0.1, ext.default_capacity));
+        ext
+    }
+
+    fn import_op(ext: &ExternalMarket, local_price: f64, units: f64) -> Opportunity {
+        let band = ext.band(BREAD, 0.0, 0.0, 0.0, 1.0).expect("band");
+        Opportunity { good: BREAD, direction: TradeDirection::Import, gap: local_price / band.import_cost - 1.0, local_price, band, units }
+    }
+
+    #[test]
+    fn report_no_trade_potential_without_a_profitable_opportunity() {
+        let mut ext = potential_market();
+        assert_eq!(ext.trade_potential(1.0), 0.0, "no opportunities");
+        // The import costs 1.1 landed; a local price of 1.05 is no opportunity at all.
+        let op = import_op(&ext, 1.05, 10.0);
+        ext.opportunities.push(op);
+        assert_eq!(ext.trade_potential(1.0), 0.0, "an unprofitable one adds nothing");
+        ext.opportunities.clear();
+        ext.opportunities.push(import_op(&ext, 2.0, 0.0));
+        assert_eq!(ext.trade_potential(1.0), 0.0, "no tradeable units");
+    }
+
+    #[test]
+    fn raise_trade_potential_with_the_margin_of_an_opportunity() {
+        let mut last = 0.0;
+        for local in [1.2, 1.4, 1.8, 2.5] {
+            let mut ext = potential_market();
+            let op = import_op(&ext, local, 10.0);
+            ext.opportunities.push(op);
+            let potential = ext.trade_potential(1.0);
+            assert!(potential > last, "local {local}: {potential} should beat {last}");
+            last = potential;
+        }
+        // Exactly the margin ratio: (1.5 - cost) / cost on a single import.
+        let mut ext = potential_market();
+        let op = import_op(&ext, 1.5, 4.0);
+        let cost = op.unit_cost(ext.crew_per_handling, 1.0);
+        ext.opportunities.push(op);
+        assert!((ext.trade_potential(1.0) - (1.5 - cost) / cost).abs() < 1e-12);
+    }
+
+    #[test]
+    fn weight_trade_potential_by_units_and_charge_crew_time_against_it() {
+        let mut ext = potential_market();
+        let rich = import_op(&ext, 2.0, 1.0);
+        let thin = import_op(&ext, 1.3, 9.0);
+        ext.opportunities.push(rich);
+        let rich_only = ext.trade_potential(1.0);
+        ext.opportunities.push(thin);
+        let mixed = ext.trade_potential(1.0);
+        assert!(mixed < rich_only, "a deep, thin trade pulls the average down");
+        assert!(ext.trade_potential(5.0) < mixed, "dearer local crew time cuts the return");
+        // An export counts the same way: outside price less transport over the local price.
+        let mut exp = potential_market();
+        let band = exp.band(BREAD, 0.0, 0.0, 0.0, 1.0).expect("band");
+        exp.opportunities.push(Opportunity {
+            good: BREAD,
+            direction: TradeDirection::Export,
+            gap: band.export_net / 0.5 - 1.0,
+            local_price: 0.5,
+            band,
+            units: 5.0,
+        });
+        assert!(exp.trade_potential(1.0) > 0.5, "buying at 0.5 to sell for 0.9 is a rich export");
     }
 }

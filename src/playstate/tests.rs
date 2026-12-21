@@ -3792,6 +3792,48 @@ mod trade_should {
     }
 
     #[test]
+    fn raise_merchant_founding_pressure_with_trade_potential_but_stay_off_at_zero_chance() {
+        use crate::playstate::found::merchant_found_probability;
+        let potential_of = |outside: f64| {
+            let mut state = trading_market(outside);
+            for _ in 0..4 {
+                state.advance_turn();
+                if state.market.external.as_ref().is_some_and(|ext| !ext.opportunities.is_empty()) {
+                    break;
+                }
+            }
+            let ext = state.market.external.as_ref().expect("external market");
+            assert!(!ext.opportunities.is_empty(), "outside {outside} leaves chances to trade");
+            let potential = ext.trade_potential(state.market.time_price);
+            assert!((ext.last_trade_potential - potential).abs() < 1e-9, "the phase snapshots it");
+            potential
+        };
+        let shallow = potential_of(0.6);
+        let deep = potential_of(0.3);
+        assert!(shallow > 0.0 && deep > shallow, "a deeper discount abroad pays more: {shallow} vs {deep}");
+        assert!(
+            merchant_found_probability(0.02, deep) > merchant_found_probability(0.02, shallow)
+                && merchant_found_probability(0.02, shallow) > 0.02,
+            "founding pressure rises with trade potential"
+        );
+
+        // A zero base chance keeps founding off however profitable the trade.
+        let mut state = trading_market(0.3);
+        state.market.external.as_mut().expect("external market").merchant_found_chance = 0.0;
+        for _ in 0..6 {
+            state.advance_turn();
+            assert!(!state.found_merchant(), "a 0.0 merchant_found_chance disables founding");
+        }
+        let locals = state
+            .actors
+            .firms
+            .values()
+            .filter(|firm| firm.merchant.as_ref().is_some_and(|m| !m.foreign))
+            .count();
+        assert_eq!(locals, 0);
+    }
+
+    #[test]
     fn collect_tariffs_into_the_nation_and_its_revenue() {
         let mut state = trading_market(0.3);
         let mut nation = Nation::new(1, "Kingdom");
