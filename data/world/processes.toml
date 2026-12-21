@@ -953,7 +953,7 @@ outputs = [
 ]
 
 # Port handling. Dock and wharf firms run this. One plot of shoreline use and
-# two craftsmanship (the longshoremen's labor, made from local time) handle 20
+# two longshoreman labor (made from local time) handle 20
 # units of cargo capacity. A wood tool is optional capital, and wood
 # optional upkeep, each raising the throughput. Industrial, so the firm
 # founder can open it wherever port handling is dear. A shoreline or labor
@@ -964,10 +964,23 @@ name = "port handling"
 tags = ["industrial"]
 inputs = [
     { good = 119, amount = 1.0 },
-    { good = 114, amount = 2.0 },
+    { good = 121, amount = 2.0 },
     { bucket = [9, 12, 16, 102, 103], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
     { good = 7, amount = 0.2, optional = true, optional_effects = [{ output = 0.1 }] },
 ]
 outputs = [
     { good = 120, amount = 20.0 },
+]
+
+# Longshoreman labor. A pop that takes it up sells longshoreman labor to the
+# docks that hire it. 1 time makes 1 longshoreman labor.
+[[processes]]
+id = 131
+name = "longshoreman labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 121, amount = 1.0 },
 ]

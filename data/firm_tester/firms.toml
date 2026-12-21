@@ -315,8 +315,12 @@ process = "port handling"
 target = 10
 
 [[firms.stock]]
-good = "craftsmanship"
+good = "longshoreman_labor"
 amount = 20
+
+[[firms.stock]]
+good = "shoreline use"
+amount = 10
 
 [[firms.stock]]
 good = "duckats"

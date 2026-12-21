@@ -590,8 +590,8 @@ inputs = ["woodworking"]
 
 # The shoreline. Pop 42 owns the Shoreline Landowner, which holds the
 # shoreline plots and rents out their use. Pop 43 owns the Dock, which turns
-# shoreline use and craftsmanship into port handling for traders. Pop 44 is
-# the longshoremen, who sell craftsmanship, the labor the Dock hires. Their
+# shoreline use and longshoreman labor into port handling for traders. Pop 44 is
+# the longshoremen, who sell longshoreman labor, the labor the Dock hires. Their
 # wages are paid in local coin from the time they work, so a trade keeps its
 # labor bill at home.
 
@@ -622,5 +622,5 @@ culture = "village"
 households = 50
 
 [[pops.lines]]
-process = "make craftsmanship"
+process = "longshoreman labor"
 target = 20

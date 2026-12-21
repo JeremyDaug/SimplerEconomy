@@ -2,7 +2,7 @@
 # Human-editable. Starting prices, pops, and firms are initialization data, not here.
 #
 # Labor and local services (time, cargo, clerical_work, bureaucracy,
-# enforcement, craftsmanship) are restricted so they stay in their market and
+# enforcement, craftsmanship, longshoreman_labor) are restricted so they stay in their market and
 # are never traded across the border, see crate::game::trade::is_tradeable.
 # TODO(future): offshoring, telecommunications and telework can relax the
 # service restrictions so some of these can be imported or exported.
@@ -603,6 +603,17 @@ tags = ["restricted"]
 [[goods]]
 id = 120
 name = "port_handling"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Longshoreman labor. The dock hands' day's work, made from local time by the
+# longshoreman labor process. The Dock spends it on port handling. Gone by
+# night, and local, so it never crosses the border.
+[[goods]]
+id = 121
+name = "longshoreman_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
