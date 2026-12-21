@@ -210,14 +210,8 @@ pub const BANK_INITIAL_LOAN_RATE: f64 = 0.0015;
 /// strictly positive, so depositors leave at a zero rate.
 pub const BANK_MIN_DEPOSIT_RATE: f64 = 0.0;
 
-/// Ceiling on a bank's daily deposit rate.
-pub const BANK_MAX_DEPOSIT_RATE: f64 = 0.005;
-
 /// Floor on a bank's daily loan rate.
 pub const BANK_MIN_LOAN_RATE: f64 = 0.0005;
-
-/// Ceiling on a bank's daily loan rate.
-pub const BANK_MAX_LOAN_RATE: f64 = 0.015;
 
 /// Minimum spread between a bank's loan rate and deposit rate.
 pub const BANK_MIN_SPREAD: f64 = 0.0004;
@@ -334,9 +328,6 @@ pub const BANK_MIN_CAPITAL_DAYS: u32 = 30;
 
 /// Minimum viable own equity (cash + loans - deposits) for a bank.
 pub const BANK_VIABLE_CAPITAL: f64 = 20.0;
-
-/// Maximum number of live banks in a single market.
-pub const MAX_BANKS: usize = 3;
 
 /// Days of seed capital used when scoring a bank founding candidate.
 pub const BANK_FOUNDING_CAPITAL_DAYS: f64 = 15.0;

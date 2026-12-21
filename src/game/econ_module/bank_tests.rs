@@ -782,3 +782,73 @@ fn pop_bank_deposits_are_cached_from_the_books_without_touching_coin() {
     near(pops[0].bank_deposits(), book);
     near(pops[1].bank_deposits(), 0.0);
 }
+
+#[test]
+fn rates_rise_freely_above_the_old_ceilings_and_keep_their_floors() {
+    // Queued withdrawals keep the bank squeezed: both rates keep climbing, with no ceiling.
+    let mut b = Bank::new();
+    b.deposits.insert(Actor::Pop(1), 100.0);
+    b.pending_withdrawals.insert(Actor::Pop(1), 50.0);
+    for _ in 0..700 {
+        b.adjust_rates(10.0, 0.0);
+    }
+    assert!(b.deposit_rate > 0.005, "deposit rate should pass the old 0.5% cap: {}", b.deposit_rate);
+    assert!(b.loan_rate > 0.015, "loan rate should pass the old 1.5% cap: {}", b.loan_rate);
+    assert!(b.deposit_rate.is_finite() && b.loan_rate.is_finite());
+    assert!(b.loan_rate >= b.deposit_rate + BANK_MIN_SPREAD - 1e-12);
+    assert!(b.bond_rate() > 0.0 && b.bond_rate().is_finite());
+    assert!(b.bond_rate() >= b.deposit_rate + BANK_MIN_SPREAD * 0.5 - 1e-12);
+    // And the floors still hold when rates fall.
+    let mut f = Bank::new();
+    f.deposits.insert(Actor::Pop(1), 100.0);
+    f.loans.push(Loan::new(Actor::Pop(2), 120.0, 0.0015, 30));
+    for _ in 0..2000 {
+        f.adjust_rates(95.0, 0.0);
+    }
+    assert!(f.deposit_rate >= 0.0);
+    assert!(f.loan_rate >= (f.deposit_rate + BANK_MIN_SPREAD).max(0.0005) - 1e-12);
+}
+
+#[test]
+fn non_finite_rates_reset_instead_of_poisoning_the_books() {
+    let mut b = Bank::new();
+    b.deposit_rate = f64::NAN;
+    b.loan_rate = f64::INFINITY;
+    b.adjust_rates(100.0, 0.0);
+    assert!(b.deposit_rate.is_finite() && b.deposit_rate >= 0.0);
+    assert!(b.loan_rate.is_finite() && b.loan_rate >= b.deposit_rate + BANK_MIN_SPREAD - 1e-12);
+    b.loan_rate = f64::INFINITY;
+    assert!(b.bond_rate().is_finite());
+}
+
+#[test]
+fn bank_founding_has_no_count_cap_only_viability_gates() {
+    use std::collections::HashMap;
+    let mut market = base_market();
+    market.goods.entry(BREAD).or_default().volume = 10.0;
+    let mut pops: HashMap<usize, Pop> = HashMap::new();
+    let mut firms: HashMap<usize, Firm> = HashMap::new();
+    // Plenty of spare coin and credit demand: wealthy pops with big spare cash and poor pops that need to borrow.
+    for id in 1..=60usize {
+        let rich = id <= 30;
+        let mut p = pop_with_coin(id, if rich { 500.0 } else { 1.0 }, 10.0);
+        p.demographics.household.count = 1.0;
+        pops.insert(id, p);
+        market.pops.insert(id);
+    }
+    // Even with many live banks already (more than the old cap of 3), another is still scored.
+    for bid in 100..110usize {
+        firms.insert(bid, bank_firm(bid, 50.0));
+        market.firms.insert(bid);
+    }
+    let terms = Bank::founding_terms(&market, &pops, &firms);
+    assert!(terms.is_some(), "no fixed count cap: viability alone gates founding");
+    let with_ten = terms.unwrap();
+    // But each extra live bank dilutes the expected profit.
+    firms.remove(&109);
+    let with_nine = Bank::founding_terms(&market, &pops, &firms).unwrap();
+    assert!(with_nine.profit > with_ten.profit);
+    // No spare coin or no credit demand: not viable.
+    let poor: HashMap<usize, Pop> = pops.iter().map(|(id, _)| (*id, pop_with_coin(*id, 1.0, 10.0))).collect();
+    assert!(Bank::founding_terms(&market, &poor, &firms).is_none());
+}

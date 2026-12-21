@@ -1,5 +1,84 @@
 //! Basic banking economic module: deposits, fractional-reserve lending,
 //! rate adjustment, and sovereign bond pricing.
+//!
+//! # How banking works
+//!
+//! A bank is a [`Firm`] carrying a [`Bank`] module. Depositor coin sits in the
+//! firm's own property (no sub-wallets). `deposits`, `loans` and
+//! `pending_withdrawals` are book claims on it. Every coin move is a 1-to-1
+//! transfer between listed actors, so banking never mints or destroys coin.
+//! [`Bank::reserve_need`] shields 1.05 x deposits from `pay_owners` so depositor
+//! coin is never paid out as dividends. The day runs in
+//! `bank_phase::run_bank_phase`, after the market phase and before border trade:
+//!
+//! 1. **Withdrawals.** Queued requests come first, then new ones. A pop below
+//!    1.5 days of basic needs, or a firm below its reserve + line fund + plan
+//!    fund + day cost, asks for its shortfall (urgent, always honoured first).
+//!    Separately, a depositor leaves over a low rate once `deposit_rate` is
+//!    under 0.75 x its minimum rate (or at a zero rate), pulling 20% of its
+//!    balance a day (35% at a zero rate, all of it at 1 coin or less). If the
+//!    day's requests exceed bank cash the bank pays pro rata and carries the
+//!    rest in `pending_withdrawals`.
+//! 2. **Deposits.** Pops keep 3 days of basic needs and deposit half the
+//!    excess. Non-bank firms keep 1.5 x reserve target + line fund + plan fund
+//!    + module reserve and deposit half the excess. An actor deposits only where
+//!    `deposit_rate >= its minimum` ([`pop_min_deposit_rate`]: 0.0001–0.0008 from
+//!    time preference and aggression, neutral 0.00025. [`firm_min_deposit_rate`]:
+//!    0.0001–0.0006 from aggression), highest rate first, skipping banks with
+//!    queued withdrawals. The gap between the deposit threshold (1.0 x minimum)
+//!    and the leave threshold (0.75 x) is the hysteresis band. A bank accepts
+//!    deposits only up to [`Bank::deposit_room`]: a seed pool of
+//!    `max(2 x equity, 40)`, or once lending, the lower of `earning_assets /
+//!    0.6` and the deposits whose interest 80% of earning-asset income covers.
+//!    Earning assets are loans plus held sovereign bonds.
+//! 3. **Repayment and default.** Each loan is level-payment amortized over 30
+//!    days, `P r / (1 - (1 + r)^-30)`. Each day the bank pulls up to the
+//!    payment (interest first, then principal). A short day adds to `arrears`
+//!    and a full payment resets it. After 10 missed days the remaining
+//!    principal is written off as a bank loss (no coin moves).
+//! 4. **New loans.** A bank can lend only cash above
+//!    `deposits x (reserve 0.25 + buffer 0.05) + pending withdrawals`
+//!    ([`Bank::lendable_cash`]), and one loan is at most 25% of that.
+//!    Borrowers go to the cheapest `loan_rate` first, with total debt across
+//!    banks capped. Firms short of `max(reserve target, 2 x day cost)` borrow up
+//!    to 3 x `max(day cost, 5)` of total debt (minimum loan 1). Pops short of a
+//!    day of basic needs borrow up to 5 days of needs (minimum loan 0.5). This
+//!    is consumption and working-capital credit only. Borrowers do not yet
+//!    compare the rate with a return or with cutting consumption.
+//! 5. **Deposit interest.** Paid in cash from cash above required reserves
+//!    (25% of deposits). When cash is short it is capitalized into balances
+//!    instead, never minted.
+//! 6. **Rates and streaks.** [`Bank::adjust_rates`] moves rates by
+//!    `BANK_RATE_STEP` (0.00005): queued withdrawals or thin reserves raise
+//!    both rates (loan rate a full step with queued withdrawals, half a step
+//!    for thin reserves), a bank near its deposit capacity cuts `deposit_rate`
+//!    a step (down to 0, the "please withdraw" signal), a bank well under
+//!    capacity with earning assets courts deposits back up to the initial
+//!    rate, and idle cash cuts both. Arrears raise the loan rate only when
+//!    more than 10% of principal is late, and with no pressure the loan rate
+//!    relaxes toward the initial 0.0015. There are no upper ceilings.
+//!    The floors are `deposit_rate >= 0`, `loan_rate >= max(deposit_rate +
+//!    0.0004, 0.0005)`, and non-finite values reset to the initial rates.
+//!
+//! **Bonds and foreign debt.** [`Bank::bond_rate`] is
+//! `0.85 x loan_rate`, at least `deposit_rate + 0.0002`. When the nation has a
+//! shortfall within its debt cap it borrows from the cheaper of the cheapest
+//! domestic bank (bank cash above lendable cash, transferred as real coin and
+//! recorded in `Nation.bonds`) and its dynamic foreign rate (`foreign_debt`,
+//! entering and leaving through `border_in`/`border_out`), then the other,
+//! and only then prints fiat debt. A sovereign default writes off bonds as
+//! bank losses.
+//!
+//! **Founding and closing.** [`Bank::founding_terms`] scores a bank as a
+//! candidate beside processes and merchants in `found_once`. There is no cap on
+//! the number of banks, see that function for the gates. A bank closes after
+//! 40 idle days with no obligations, 30 consecutive loss days, or 30 days below
+//! viable equity (20 coin). On closure depositors are paid pro rata out of
+//! cash, remaining loans are cleared, and its bonds are dropped before shares
+//! are liquidated. A dying borrower's deposit is returned and its loans
+//! recovered first. Merged pops migrate their records and pruned pops are
+//! written off. Pops' deposits are cached in `Pop::bank_deposits` each day and
+//! count toward their savings targets and `effective_savings`.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,10 +94,9 @@ use super::constants::{
     BANK_POP_NEUTRAL_MIN_RATE, BANK_SEED_DEPOSIT_MIN, BANK_SEED_DEPOSIT_MULT,
     BANK_TARGET_UTILIZATION, BANK_IDLE_CLOSE_DAYS,
     BANK_INITIAL_DEPOSIT_RATE, BANK_INITIAL_LOAN_RATE, BANK_LIQUIDITY_BUFFER,
-    BANK_LOSS_CLOSE_DAYS, BANK_MAX_DEPOSIT_RATE, BANK_MAX_LOAN_RATE, BANK_MIN_AMOUNT,
+    BANK_LOSS_CLOSE_DAYS, BANK_MIN_AMOUNT,
     BANK_MIN_CAPITAL_DAYS, BANK_MIN_DEPOSIT_RATE, BANK_MIN_LOAN_RATE, BANK_MIN_SPREAD,
     BANK_POP_DEPOSIT_BUFFER_DAYS, BANK_RATE_STEP, BANK_RESERVE_BUFFER, BANK_VIABLE_CAPITAL,
-    MAX_BANKS,
 };
 use super::domestic_merchant::FoundingTerms;
 
@@ -231,9 +309,14 @@ impl Bank {
     /// Priced below private loans (lower risk) while preserving a positive spread
     /// over `deposit_rate`.
     pub fn bond_rate(&self) -> f64 {
-        (self.loan_rate * BANK_BOND_RATE_DISCOUNT)
+        let rate = (self.loan_rate * BANK_BOND_RATE_DISCOUNT)
             .max(self.deposit_rate + BANK_MIN_SPREAD * 0.5)
-            .clamp(BANK_MIN_LOAN_RATE * 0.5, BANK_MAX_LOAN_RATE)
+            .max(BANK_MIN_LOAN_RATE * 0.5);
+        if rate.is_finite() {
+            rate
+        } else {
+            BANK_INITIAL_LOAN_RATE * BANK_BOND_RATE_DISCOUNT
+        }
     }
 
     /// Coin the host firm must hold back from `Market::pay_owners` so
@@ -326,11 +409,19 @@ impl Bank {
             self.loan_rate -= BANK_RATE_STEP * 0.5;
         }
 
-        self.deposit_rate = self.deposit_rate.clamp(BANK_MIN_DEPOSIT_RATE, BANK_MAX_DEPOSIT_RATE);
+        // No upper ceilings: rates may rise as far as liquidity pressure pushes
+        // them. Only lower floors and a finite-number guard remain.
+        if !self.deposit_rate.is_finite() {
+            self.deposit_rate = BANK_INITIAL_DEPOSIT_RATE;
+        }
+        if !self.loan_rate.is_finite() {
+            self.loan_rate = BANK_INITIAL_LOAN_RATE;
+        }
+        self.deposit_rate = self.deposit_rate.max(BANK_MIN_DEPOSIT_RATE);
         self.loan_rate = self
             .loan_rate
             .max(self.deposit_rate + BANK_MIN_SPREAD)
-            .clamp(BANK_MIN_LOAN_RATE, BANK_MAX_LOAN_RATE);
+            .max(BANK_MIN_LOAN_RATE);
     }
 
     /// Updates EMA profit and idle/loss/low-capital streaks at the end of the bank day.
@@ -397,9 +488,23 @@ impl Bank {
         }
     }
 
-    /// Scores founding a new bank in `market`, returning `None` when there is
-    /// not enough spare coin in the economy to support one or the bank cap is
-    /// already reached.
+    /// Scores founding a new bank in `market`, returning `None` when it is not
+    /// viable. There is no cap on the number of banks. The gates are:
+    ///
+    /// 1. some good has traded (an active market);
+    /// 2. spare coin (pops above 3 days of needs, firms above their keep) is at
+    ///    least twice [`BANK_VIABLE_CAPITAL`], and real credit demand (shortfalls
+    ///    against pop needs and firm targets) is at least `BANK_VIABLE_CAPITAL`;
+    /// 3. expected profit is positive: this bank would win `1 / (live banks +
+    ///    1)` of half the spare coin as deposits, lend out all but the reserve
+    ///    ratio of it up to its share of credit demand, at the initial spread.
+    ///    Each extra live bank shrinks the share, so profit per coin of capital
+    ///    falls as banks multiply.
+    ///
+    /// The terms (profit over a batch of `max(20, 10% of expected deposits)`,
+    /// at most 200) then compete with every other founding candidate in
+    /// `found_once` through the usual selection scores, and a founder must be
+    /// able to pay the batch.
     pub fn founding_terms(
         market: &Market,
         pops: &HashMap<usize, Pop>,
@@ -414,16 +519,6 @@ impl Bank {
             .values()
             .filter(|f| !f.is_dead() && f.is_bank())
             .count();
-        let total_households: f64 = market
-            .pops
-            .iter()
-            .filter_map(|id| pops.get(id))
-            .map(|p| p.demographics.household.count.max(0.0))
-            .sum();
-        let cap = ((total_households / 50.0).ceil() as usize).clamp(1, MAX_BANKS);
-        if live_banks >= cap {
-            return None;
-        }
 
         // Sort IDs for bit-for-bit deterministic float summation.
         let mut pop_ids: Vec<usize> = market.pops.iter().copied().collect();
@@ -477,7 +572,7 @@ impl Bank {
         }
         let batch = (BANK_VIABLE_CAPITAL.max(expected_deposits * 0.1)).min(200.0);
         Some(FoundingTerms {
-            opportunities: cap,
+            opportunities: 1,
             batch,
             spend: batch,
             profit,
