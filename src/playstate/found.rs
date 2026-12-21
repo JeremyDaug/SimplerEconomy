@@ -564,7 +564,7 @@ impl PlayState {
                 return None;
             }
         }
-        let terms = Bank::founding_terms(&self.market, &self.actors.pops, &self.actors.firms)?;
+        let terms = Bank::founding_terms(&self.market, &self.actors.pops, &self.actors.firms, &self.factuals)?;
         Some(MerchantCandidate {
             capital_days: BANK_FOUNDING_CAPITAL_DAYS,
             batch: terms.batch,

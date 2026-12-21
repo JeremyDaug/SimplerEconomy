@@ -200,7 +200,7 @@ impl EconomicModule {
     pub fn trades_on_market(&self) -> bool {
         match self {
             Self::DomesticMerchant(_) => true,
-            Self::Bank(_) => false,
+            Self::Bank(_) => true,
         }
     }
 
@@ -301,7 +301,7 @@ impl EconomicModule {
     pub fn record_buy(&mut self, good: usize, units: f64, paid: f64) {
         match self {
             Self::DomesticMerchant(m) => m.record_buy(good, units, paid),
-            Self::Bank(_) => {},
+            Self::Bank(b) => b.record_overhead_buy(paid),
         }
     }
 

@@ -22,7 +22,8 @@ use crate::game::firm::Firm;
 use crate::game::good::Good;
 use crate::game::market::{Market, OwnershipSubject};
 use crate::game::nation::Nation;
-use crate::game::pop::Pop;
+use crate::game::pop::{Pop, SellOffer, ShopBook};
+use crate::game::econ_module::run_market_phase;
 use crate::game::pop_property::PopPRow;
 use crate::playstate::PlayState;
 
@@ -852,25 +853,25 @@ fn founding_world(
 #[test]
 fn founding_is_allowed_with_no_banks_when_there_is_spare_coin_and_credit_demand() {
     let (market, pops, firms) = founding_world(30, 30, 0, 0.0);
-    let terms = Bank::founding_terms(&market, &pops, &firms).expect("first bank should be viable");
+    let terms = Bank::founding_terms(&market, &pops, &firms, &base_factuals()).expect("first bank should be viable");
     assert!(terms.profit > terms.batch * BANK_FOUNDING_MIN_RETURN);
     assert!(terms.batch >= 20.0 && terms.batch <= 200.0);
     // No spare coin: nothing to deposit, no bank.
     let (market, pops, firms) = founding_world(0, 30, 0, 0.0);
-    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    assert!(Bank::founding_terms(&market, &pops, &firms, &base_factuals()).is_none());
     // No credit demand: nobody to lend to, no bank.
     let (market, pops, firms) = founding_world(30, 0, 0, 0.0);
-    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    assert!(Bank::founding_terms(&market, &pops, &firms, &base_factuals()).is_none());
 }
 
 #[test]
 fn founding_is_blocked_when_existing_banks_have_idle_lendable_cash_covering_demand() {
     // Demand is 30 poor pops x 9 = 270. Ten banks hold 50 idle lendable coin each (500), covering it.
     let (market, pops, firms) = founding_world(30, 30, 10, 5.0);
-    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    assert!(Bank::founding_terms(&market, &pops, &firms, &base_factuals()).is_none());
     // Six banks hold 300 idle lendable coin, still more than the 270 demanded.
     let (market, pops, firms) = founding_world(30, 30, 6, 5.0);
-    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    assert!(Bank::founding_terms(&market, &pops, &firms, &base_factuals()).is_none());
 }
 
 #[test]
@@ -878,7 +879,7 @@ fn founding_reopens_when_demand_outstrips_existing_lendable_capacity_with_no_cou
     // Demand is 200 poor pops x 9 = 1,800 against 10 banks x 50 = 500 lendable: 1,300 unmet.
     // Ten live banks (above the old cap of 3) do not stop a new one.
     let (market, pops, firms) = founding_world(30, 200, 10, 5.0);
-    let terms = Bank::founding_terms(&market, &pops, &firms);
+    let terms = Bank::founding_terms(&market, &pops, &firms, &base_factuals());
     assert!(terms.is_some(), "unmet demand reopens founding without a count cap");
     let t = terms.unwrap();
     assert!(t.profit > t.batch * BANK_FOUNDING_MIN_RETURN);
@@ -888,11 +889,235 @@ fn founding_reopens_when_demand_outstrips_existing_lendable_capacity_with_no_cou
 fn founding_is_blocked_when_existing_banks_are_losing_money_or_barely_breaking_even() {
     // Plenty of unmet demand, but the sector is losing money.
     let (market, pops, firms) = founding_world(30, 200, 10, -1.0);
-    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    assert!(Bank::founding_terms(&market, &pops, &firms, &base_factuals()).is_none());
     // Or earning less than the return hurdle on viable capital (0.001 x 20 = 0.02 a day each).
     let (market, pops, firms) = founding_world(30, 200, 10, 0.01);
-    assert!(Bank::founding_terms(&market, &pops, &firms).is_none());
+    assert!(Bank::founding_terms(&market, &pops, &firms, &base_factuals()).is_none());
     // Earning a real return: allowed.
     let (market, pops, firms) = founding_world(30, 200, 10, 0.05);
-    assert!(Bank::founding_terms(&market, &pops, &firms).is_some());
+    assert!(Bank::founding_terms(&market, &pops, &firms, &base_factuals()).is_some());
+}
+
+const CLERICAL: usize = 110;
+const PAPER: usize = 113;
+
+/// Base goods plus clerical work and paper.
+fn overhead_factuals() -> Factuals {
+    let mut f = base_factuals();
+    f.goods.insert(CLERICAL, make_good(CLERICAL, "clerical_work"));
+    f.goods.insert(PAPER, make_good(PAPER, "paper"));
+    f
+}
+
+fn overhead_market(clerical_price: f64, paper_price: f64) -> Market {
+    let mut m = base_market();
+    m.amv.insert(CLERICAL, clerical_price);
+    m.amv.insert(PAPER, paper_price);
+    m
+}
+
+/// A firm selling `units` of clerical work and of paper.
+fn clerk_shop(id: usize, units: f64) -> Firm {
+    let mut f = Firm::new(id, "Clerk Shop".into());
+    f.receive_good(CLERICAL, units);
+    f.receive_good(PAPER, units);
+    f
+}
+
+/// A bank with `cash`, depositors and `loans` loans, so it has books to run.
+fn bank_with_books(id: usize, cash: f64, depositors: usize, loans: usize) -> Firm {
+    let mut f = bank_firm(id, cash);
+    let b = f.bank_mut().unwrap();
+    for k in 0..depositors {
+        b.deposits.insert(Actor::Pop(500 + k), 1.0);
+    }
+    for k in 0..loans {
+        b.loans.push(Loan::new(Actor::Pop(900 + k), 1.0, 0.01, 20));
+    }
+    f
+}
+
+#[test]
+fn overhead_need_scales_with_accounts_and_book_size() {
+    use crate::game::econ_module::{
+        BANK_BASE_CLERICAL, BANK_CLERICAL_PER_ACCOUNT, BANK_CLERICAL_PER_SQRT_BOOK, BANK_PAPER_PER_CLERICAL,
+    };
+    let empty = Bank::new();
+    let (c0, p0) = empty.overhead_need();
+    near(c0, BANK_BASE_CLERICAL);
+    near(p0, c0 * BANK_PAPER_PER_CLERICAL);
+    // More accounts cost more, linearly.
+    let (c_few, _) = bank_with_books(1, 0.0, 5, 5).bank().unwrap().overhead_need();
+    let (c_many, p_many) = bank_with_books(1, 0.0, 50, 50).bank().unwrap().overhead_need();
+    assert!(c_many > c_few && c_few > c0);
+    near(p_many, c_many * BANK_PAPER_PER_CLERICAL);
+    let book = |n: usize| (n as f64) * 1.0 + (n as f64) * 1.0;
+    near(c_many, BANK_BASE_CLERICAL + BANK_CLERICAL_PER_ACCOUNT * 100.0 + BANK_CLERICAL_PER_SQRT_BOOK * book(50).sqrt());
+    // A bigger book on the same accounts costs more, but less than in proportion.
+    let mut big = bank_with_books(1, 0.0, 5, 5);
+    for v in big.bank_mut().unwrap().deposits.values_mut() {
+        *v = 10_000.0;
+    }
+    let (c_big, _) = big.bank().unwrap().overhead_need();
+    assert!(c_big > c_few);
+    let growth = (c_big - BANK_BASE_CLERICAL - BANK_CLERICAL_PER_ACCOUNT * 10.0)
+        / (c_few - BANK_BASE_CLERICAL - BANK_CLERICAL_PER_ACCOUNT * 10.0);
+    assert!(growth < 5_000.0 / 10.0, "sqrt, not linear in the book: {growth}");
+}
+
+#[test]
+fn bank_bids_for_and_consumes_clerical_work_and_paper_without_minting() {
+    let factuals = overhead_factuals();
+    let mut market = overhead_market(0.2, 0.15);
+    let mut pops = vec![pop_with_coin(1, 0.0, 0.0)];
+    // Cash 300 against deposits of 100 and 60 coin of loans: equity is free.
+    let mut bank = bank_with_books(10, 300.0, 100, 60);
+    bank.bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
+    let mut firms = vec![bank, clerk_shop(20, 50.0)];
+    let total_before = total_coin_slice(&pops, &firms);
+    let (clerical_need, paper_need) = firms[0].bank().unwrap().overhead_need();
+    assert!(clerical_need > 0.5, "the test needs a bank with real overhead: {clerical_need}");
+
+    let mut offers = vec![
+        SellOffer { seller: Actor::Firm(20), good: CLERICAL, amount: 50.0 },
+        SellOffer { seller: Actor::Firm(20), good: PAPER, amount: 50.0 },
+    ];
+    let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
+    run_market_phase(
+        &mut market, &factuals, &mut pops, &mut firms, &mut offers, None, &HashSet::new(), &mut sales, &mut book,
+    );
+    near(total_coin_slice(&pops, &firms), total_before);
+    let paid = firms[0].bank().unwrap().overhead_paid_today;
+    assert!(paid > 0.0, "the bank paid for its overhead goods");
+    assert!(firms[0].holding(CLERICAL) >= clerical_need, "bought at least what it needs");
+    assert!(firms[0].holding(PAPER) >= paper_need);
+    // The bank's demand shows on the book as sought units.
+    assert!(book.sought.get(&CLERICAL).copied().unwrap_or(0.0) >= clerical_need);
+
+    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    near(total_coin_slice(&pops, &firms), total_before);
+    let bank = firms[0].bank().unwrap();
+    near(bank.stats.overhead_spent, paid);
+    assert!(bank.day_net <= -paid + 1e-9 + bank.stats.interest_earned, "overhead came off the day's net");
+    assert_eq!(bank.overhead_paid_today, 0.0);
+    near(bank.stats.clerical_consumed, clerical_need);
+    near(bank.stats.paper_consumed, paper_need);
+    near(bank.fulfillment, 1.0);
+}
+
+#[test]
+fn bank_never_spends_depositor_principal_on_overhead() {
+    let factuals = overhead_factuals();
+    let market = overhead_market(0.2, 0.15);
+    // Deposits (100) exceed cash (50): no equity of its own in cash, so no bids.
+    let mut bank = bank_with_books(10, 50.0, 0, 0);
+    bank.bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
+    let b = bank.bank().unwrap();
+    assert_eq!(b.overhead_budget(50.0), 0.0);
+    assert!(b.overhead_orders(50.0, &market, &factuals, &|_| 0.0).is_empty());
+    // Rich in equity: bids, within the budget and for whole units.
+    let rich = bank_with_books(11, 500.0, 40, 40);
+    let b = rich.bank().unwrap();
+    let orders = b.overhead_orders(500.0, &market, &factuals, &|_| 0.0);
+    assert_eq!(orders.len(), 2);
+    for o in &orders {
+        assert!(o.units >= 1.0 && o.units.fract() == 0.0);
+        assert!(o.units * o.max_price <= b.overhead_budget(500.0) + 1e-9);
+    }
+    // Paper on hand covers the paper need: only clerical work is bid for.
+    let (_, paper_need) = b.overhead_need();
+    let orders = b.overhead_orders(500.0, &market, &factuals, &|g| if g == PAPER { paper_need + 1.0 } else { 0.0 });
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].good, CLERICAL);
+    // A world without the goods bids for nothing.
+    assert!(b.overhead_orders(500.0, &market, &base_factuals(), &|_| 0.0).is_empty());
+}
+
+#[test]
+fn missing_overhead_goods_cut_fulfillment_to_the_floor_but_not_deposits() {
+    let factuals = overhead_factuals();
+    let market = overhead_market(0.2, 0.15);
+    let run = |stock: f64| {
+        // Many rich pops with spare coin, so deposit room is what limits deposits.
+        let mut pops: Vec<Pop> = (1..=40).map(|id| pop_with_coin(id, 500.0, 10.0)).collect();
+        pops.push(pop_with_coin(99, 0.0, 10.0));
+        let mut bank = bank_with_books(1000, 400.0, 0, 0);
+        bank.receive_good(CLERICAL, stock);
+        bank.receive_good(PAPER, stock);
+        let mut firms = vec![bank];
+        let total_before = total_coin_slice(&pops, &firms);
+        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        near(total_coin_slice(&pops, &firms), total_before);
+        let b = firms[0].bank().unwrap();
+        (b.fulfillment, b.total_deposits())
+    };
+    let (met, dep_met) = run(100.0);
+    let (unmet, dep_unmet) = run(0.0);
+    near(met, 1.0);
+    near(unmet, crate::game::econ_module::BANK_MIN_OVERHEAD_CAPACITY);
+    // Deposits are not throttled: a deposit throttle left banks lending against
+    // deposits they could not grow, and their rates spiralled.
+    near(dep_unmet, dep_met);
+    // Part met sits between the floor and full.
+    let (half, _) = run(Bank::new().overhead_need().0 * 0.5);
+    assert!(half > unmet && half < met, "partial fulfillment {half}");
+}
+
+#[test]
+fn bought_clerical_work_not_used_today_carries_over_as_credit() {
+    let factuals = overhead_factuals();
+    let market = overhead_market(0.2, 0.15);
+    let mut pops = vec![pop_with_coin(1, 0.0, 0.0)];
+    let mut bank = bank_with_books(10, 300.0, 100, 60);
+    let (need, _) = bank.bank().unwrap().overhead_need();
+    assert!(need > 0.5 && need < 1.0, "the test needs a fractional need: {need}");
+    // A whole unit on hand, more than the day's need.
+    bank.receive_good(CLERICAL, 1.0);
+    let mut firms = vec![bank];
+    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    let b = firms[0].bank().unwrap();
+    near(b.stats.clerical_consumed, need);
+    near(b.clerical_credit, 1.0 - need);
+    near(firms[0].holding(CLERICAL), 0.0);
+    // Tomorrow the credit covers part of the need, so a bid is only for what is short.
+    let b = firms[0].bank().unwrap();
+    let credit = b.clerical_credit;
+    let (need, _) = b.overhead_need();
+    let orders = b.overhead_orders(300.0, &market, &factuals, &|_| 0.0);
+    let clerical_bid = orders.iter().find(|o| o.good == CLERICAL).map_or(0.0, |o| o.units);
+    assert_eq!(clerical_bid, (need - credit).max(0.0).ceil());
+}
+
+#[test]
+fn unmet_overhead_throttles_new_loans() {
+    let factuals = overhead_factuals();
+    let market = overhead_market(0.2, 0.15);
+    let run = |stock: f64| {
+        let mut pops: Vec<Pop> = (1..=30).map(|id| pop_with_coin(id, 0.0, 10.0)).collect();
+        let mut firm_bank = bank_with_books(1000, 100.0, 0, 0);
+        firm_bank.receive_good(CLERICAL, stock);
+        firm_bank.receive_good(PAPER, stock);
+        let mut firms = vec![firm_bank];
+        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        firms[0].bank().unwrap().total_loans()
+    };
+    let met = run(100.0);
+    let unmet = run(0.0);
+    assert!(met > 0.0, "the borrower gets a loan with overhead met");
+    assert!(unmet < met, "unmet overhead cuts lending: {unmet} vs {met}");
+}
+
+#[test]
+fn founding_deducts_the_expected_overhead_from_profit() {
+    let (market, pops, firms) = founding_world(30, 200, 0, 0.0);
+    let free = Bank::founding_terms(&market, &pops, &firms, &base_factuals()).expect("viable with no overhead goods");
+    // The same world with clerical work and paper defined at real prices: profit is lower.
+    let mut priced = market.clone();
+    priced.amv.insert(CLERICAL, 0.2);
+    priced.amv.insert(PAPER, 0.15);
+    let costly = Bank::founding_terms(&priced, &pops, &firms, &overhead_factuals()).expect("still viable");
+    assert!(costly.profit < free.profit, "{} vs {}", costly.profit, free.profit);
+    // Dear enough, the overhead eats the whole return and nobody founds.
+    priced.amv.insert(CLERICAL, 500.0);
+    assert!(Bank::founding_terms(&priced, &pops, &firms, &overhead_factuals()).is_none());
 }

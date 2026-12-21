@@ -329,6 +329,33 @@ pub const BANK_MIN_CAPITAL_DAYS: u32 = 30;
 /// Minimum viable own equity (cash + loans - deposits) for a bank.
 pub const BANK_VIABLE_CAPITAL: f64 = 20.0;
 
+/// Daily clerical work (units) a bank needs just to keep its doors open.
+pub const BANK_BASE_CLERICAL: f64 = 0.1;
+
+/// Daily clerical work (units) per account on a bank's books (each depositor
+/// and each loan).
+pub const BANK_CLERICAL_PER_ACCOUNT: f64 = 0.002;
+
+/// Daily clerical work (units) per square root of the book (deposits plus loan
+/// principal, coin), so a larger book costs more but not in proportion.
+pub const BANK_CLERICAL_PER_SQRT_BOOK: f64 = 0.01;
+
+/// Units of paper a bank needs per unit of clerical work.
+pub const BANK_PAPER_PER_CLERICAL: f64 = 0.25;
+
+/// Weight of the clerical share in a bank's overhead fulfillment (paper gets
+/// the rest).
+pub const BANK_CLERICAL_WEIGHT: f64 = 0.7;
+
+/// Lowest share of its capacity a bank works at when it cannot get its
+/// clerical work and paper. A bootstrap floor so a young bank can still
+/// operate and show demand for them.
+pub const BANK_MIN_OVERHEAD_CAPACITY: f64 = 0.25;
+
+/// A bank bids up to this multiple of the market price for clerical work and
+/// paper.
+pub const BANK_OVERHEAD_PRICE_MULT: f64 = 2.0;
+
 /// Days of seed capital used when scoring a bank founding candidate.
 pub const BANK_FOUNDING_CAPITAL_DAYS: f64 = 15.0;
 

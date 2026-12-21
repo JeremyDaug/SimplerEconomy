@@ -16,9 +16,9 @@ use crate::game::nation::Nation;
 use crate::game::pop::Pop;
 use crate::game::trade::FOREIGN_TRADER_ID;
 
-use super::bank::{firm_min_deposit_rate, pop_min_deposit_rate, Bank, Loan};
+use super::bank::{firm_min_deposit_rate, overhead_goods, pop_min_deposit_rate, Bank, Loan};
 use super::constants::{
-    BANK_FIRM_DEPOSIT_BUFFER_MULT, BANK_MIN_AMOUNT, BANK_POP_DEPOSIT_BUFFER_DAYS,
+    BANK_CLERICAL_WEIGHT, BANK_FIRM_DEPOSIT_BUFFER_MULT, BANK_MIN_AMOUNT, BANK_MIN_OVERHEAD_CAPACITY, BANK_POP_DEPOSIT_BUFFER_DAYS,
     BANK_POP_WITHDRAW_DAYS, BANK_RATE_WITHDRAW_DUST, BANK_RATE_WITHDRAW_SHARE,
     BANK_RATE_WITHDRAW_ZERO_SHARE, BANK_WITHDRAW_HYSTERESIS_MULT, LOAN_DEFAULT_DAYS, LOAN_DEFAULT_TERM_DAYS, LOAN_FIRM_MAX_LEVERAGE,
     LOAN_MAX_SINGLE_SHARE, LOAN_POP_MAX_DAYS_NEEDS,
@@ -267,10 +267,39 @@ fn bank_day(
     }
     bank_indices.sort_by_key(|&idx| firms[idx].id);
 
-    // Reset daily net at the start of each bank's day.
+    // Reset daily net at the start of each bank's day, then settle overhead:
+    // the coin paid for clerical work and paper in the market phase comes off
+    // the day's net, the bank uses what it holds, and the share of its need
+    // that it met sets how much of its capacity it runs at today.
+    let (clerical_good, paper_good) = overhead_goods(factuals);
     for &idx in &bank_indices {
-        if let Some(bank) = firm_bank_mut(&mut firms[idx]) {
+        let Some((paid, clerical_need, paper_need)) = firm_bank_mut(&mut firms[idx]).map(|bank| {
             bank.day_net = 0.0;
+            let (clerical_need, paper_need) = bank.overhead_need();
+            (std::mem::take(&mut bank.overhead_paid_today), clerical_need, paper_need)
+        }) else {
+            continue;
+        };
+        // All the clerical work on hand goes to the bank's backlog credit, and the
+        // day's need is paid from it, so a part-used unit is not wasted.
+        let credit = firm_bank(&firms[idx]).map_or(0.0, |b| b.clerical_credit);
+        let on_hand = clerical_good.map_or(0.0, |g| firms[idx].release_good(g, f64::MAX));
+        let available = credit + on_hand;
+        let clerical = if clerical_good.is_some() { available.min(clerical_need) } else { 0.0 };
+        let paper = paper_good.map_or(0.0, |g| firms[idx].release_good(g, paper_need));
+        let met_share = |got: f64, need: f64| if need > 0.0 { (got / need).min(1.0) } else { 1.0 };
+        let clerical_met = if clerical_good.is_some() { met_share(clerical, clerical_need) } else { 1.0 };
+        let paper_met = if paper_good.is_some() { met_share(paper, paper_need) } else { 1.0 };
+        let met = BANK_CLERICAL_WEIGHT * clerical_met + (1.0 - BANK_CLERICAL_WEIGHT) * paper_met;
+        if let Some(bank) = firm_bank_mut(&mut firms[idx]) {
+            bank.day_net -= paid;
+            bank.clerical_credit = (available - clerical).max(0.0);
+            bank.fulfillment = met.clamp(BANK_MIN_OVERHEAD_CAPACITY, 1.0);
+            bank.stats.overhead_spent += paid;
+            bank.stats.clerical_consumed += clerical;
+            bank.stats.paper_consumed += paper;
+            bank.stats.fulfillment_sum += bank.fulfillment;
+            bank.stats.fulfillment_days += 1;
         }
     }
 
@@ -519,7 +548,7 @@ fn bank_day(
                 break;
             }
             let cash = firms[bank_idx].holding(coin);
-            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash), b.loan_rate)) else {
+            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
                 continue;
             };
             if lendable < 1.0 {
@@ -562,7 +591,7 @@ fn bank_day(
                 break;
             }
             let cash = firms[bank_idx].holding(coin);
-            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash), b.loan_rate)) else {
+            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
                 continue;
             };
             if lendable < 0.5 {
