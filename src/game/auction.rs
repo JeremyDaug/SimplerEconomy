@@ -366,6 +366,10 @@ pub fn default_intents(
             }
         }
         for (firm, &coin) in firms.iter().zip(&firm_coin) {
+            // The foreign trader never joins a domestic property auction.
+            if firm.is_foreign_trader() {
+                continue;
+            }
             let note = firm.auction_notes.get(&good);
             let daily = note.map(|n| n.daily).unwrap_or(land_daily);
             let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
@@ -422,7 +426,13 @@ pub fn run_auctions_with(
     // The intents for each good, grouped once, in the order they were given,
     // so each good's auction reads only its own.
     let mut by_good: FixedHashMap<usize, Vec<&AuctionIntent>> = FixedHashMap::default();
+    // The foreign trader is banned from domestic auctions, so any intent in
+    // its name is dropped, whoever supplied it.
+    let foreign: Vec<usize> = firms.iter().filter(|f| f.is_foreign_trader()).map(|f| f.id).collect();
     for intent in intents {
+        if matches!(intent.actor, Actor::Firm(id) if foreign.contains(&id)) {
+            continue;
+        }
         by_good.entry(intent.good).or_default().push(intent);
     }
 
@@ -482,6 +492,9 @@ fn collect_bids(
         }
     }
     for firm in firms {
+        if firm.is_foreign_trader() {
+            continue;
+        }
         let can_pay = principal.map(|c| firm.holding(c) + 1e-9 >= bid_price).unwrap_or(false);
         if can_pay {
             bids.push(AuctionBid {
@@ -559,6 +572,9 @@ fn collect_asks(
         }
     }
     for firm in firms {
+        if firm.is_foreign_trader() {
+            continue;
+        }
         let held = firm.property.get(&good).map_or(0.0, |row| row.quantity);
         if held < 1.0 {
             continue;
@@ -672,6 +688,15 @@ fn transfer(
     price: f64,
 ) -> bool {
     let Some(principal) = principal else { return false; };
+    // The foreign trader never takes part in a domestic property auction,
+    // on either side, so no permanent property crosses to or from it.
+    let foreign = |actor: Actor| match actor {
+        Actor::Firm(id) => firms.iter().any(|f| f.id == id && f.is_foreign_trader()),
+        _ => false,
+    };
+    if foreign(buyer) || foreign(seller) {
+        return false;
+    }
     let take = |actor: Actor, pops: &mut [Pop], firms: &mut [Firm], g: usize, amt: f64| -> bool {
         match actor {
             Actor::Pop(id) => pops.iter_mut().find(|p| p.id == id).is_some_and(|pop| {
@@ -814,5 +839,73 @@ mod tests {
         assert_eq!(sell_target(&holdings, &prices, 101.0), Some(2));
         // Target 200. Total is 175, under. Sell nothing.
         assert_eq!(sell_target(&holdings, &prices, 200.0), None);
+    }
+
+    /// A cash-rich foreign trader, a thin-coin pop holding the plots, and the
+    /// plots' good id (68 stands in for shoreline or land).
+    fn foreign_trader_with_cash() -> Firm {
+        let mut trader = crate::game::trade::foreign_trader();
+        trader.property.entry(1).or_default().quantity = 1.0e6;
+        trader
+    }
+
+    #[test]
+    fn foreign_trader_gets_no_auction_intent() {
+        let factuals = land_factuals();
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(68, 3.0);
+        let pops = vec![pop_with(1, 68, 5.0, 0.1)];
+        let firms = vec![foreign_trader_with_cash()];
+        let intents = default_intents(&market, &factuals, &pops, &firms);
+        assert!(
+            intents.iter().all(|i| i.actor != Actor::Firm(firms[0].id)),
+            "the foreign trader must not bid or ask in a domestic auction"
+        );
+        assert!(intents.iter().any(|i| i.actor == Actor::Pop(1)), "domestic holders still post");
+    }
+
+    #[test]
+    fn foreign_trader_never_buys_plots_even_with_a_forged_bid_or_no_intents() {
+        use rand::SeedableRng;
+        let factuals = land_factuals();
+        for forged in [false, true] {
+            let mut market = Market::new(1);
+            market.currencies.push(1);
+            market.set_amv(68, 3.0);
+            let mut pops = vec![pop_with(1, 68, 5.0, 0.1)];
+            let mut firms = vec![foreign_trader_with_cash()];
+            let trader_id = firms[0].id;
+            let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+            // Forged: an intent in the trader's name, bidding well over any ask.
+            let intents = if forged {
+                vec![AuctionIntent {
+                    actor: Actor::Firm(trader_id),
+                    good: 68,
+                    bid: Some(1000.0),
+                    reasonable_ask: None,
+                    unreasonable_ask: None,
+                }]
+            } else {
+                Vec::new()
+            };
+            for _ in 0..10 {
+                run_auctions_with(&mut market, &factuals, &mut pops, &mut firms, &mut rng, &intents);
+            }
+            assert_eq!(firms[0].holding(68), 0.0, "the foreign trader bought a plot (forged: {forged})");
+            assert_eq!(pops[0].holding(68), 5.0, "every plot stays in domestic hands (forged: {forged})");
+            assert_eq!(firms[0].holding(1), 1.0e6, "the foreign trader's coin is untouched (forged: {forged})");
+        }
+    }
+
+    #[test]
+    fn transfer_refuses_the_foreign_trader_on_either_side() {
+        let mut pops = vec![pop_with(1, 68, 5.0, 100.0)];
+        let mut firms = vec![foreign_trader_with_cash()];
+        let id = firms[0].id;
+        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Firm(id), Actor::Pop(1), 68, 5.0));
+        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Pop(1), Actor::Firm(id), 68, 5.0));
+        assert_eq!(pops[0].holding(68), 5.0);
+        assert_eq!(firms[0].holding(68), 0.0);
     }
 }
