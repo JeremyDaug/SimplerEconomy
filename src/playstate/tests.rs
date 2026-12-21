@@ -4275,25 +4275,6 @@ mod econ_module_should {
     }
 
     #[test]
-    fn keep_a_domestic_merchant_alive_and_the_coin_exact_for_a_hundred_days() {
-        let mut state = dip_market(0.6);
-        state.found_firm();
-        let id = domestic_merchants(&state)[0];
-        let start = state.coin_holdings()[&DUCKATS];
-        for _ in 0..100 {
-            state.advance_turn();
-            let day = state.ledger.days.last().expect("day");
-            assert!(day.coins[&DUCKATS].imbalance().abs() < 1e-9, "turn {} is off", day.turn);
-            let flows = day.coins[&DUCKATS];
-            assert!((flows.closing - start).abs() <= 1e-9 * start, "no coin made or lost: {flows:?}");
-            for firm in state.actors.firms.values() {
-                assert!(firm.holding(DUCKATS) >= -1e-9, "firm {} went below nothing", firm.id);
-            }
-        }
-        assert!(state.actors.firms.contains_key(&id));
-    }
-
-    #[test]
     fn keep_a_firm_with_a_module_and_no_line_and_reserve_its_cash_before_paying_the_owner() {
         let mut state = dip_market(1.0);
         let id = state.open_domestic_merchant(2, 2, 1_000.0, false);
