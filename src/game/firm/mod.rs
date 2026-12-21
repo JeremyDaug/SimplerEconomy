@@ -539,6 +539,14 @@ pub struct Firm {
     /// see [`crate::game::trade::Merchant`]. A merchant has no production
     /// line, so it never starves.
     pub merchant: Option<crate::game::trade::Merchant>,
+    /// Pluggable economic activities this firm carries, see
+    /// [`crate::game::econ_module::EconomicModule`]. The firm stays the single
+    /// owner of its coin and goods, a module keeps only its own books. A firm
+    /// with no production line stays alive while a module is active, holds back
+    /// the modules' working capital before it pays its owners, see
+    /// [`Self::econ_reserve_need`], and winds down when all are closed, see
+    /// [`Self::review_econ_modules`].
+    pub econ_modules: Vec<crate::game::econ_module::EconomicModule>,
 }
 
 /// What one production line made and bought on a day.
@@ -822,6 +830,7 @@ impl Firm {
             catch_up_order: HashMap::new(),
             chronic: HashMap::new(),
             merchant: None,
+            econ_modules: Vec::new(),
         }
     }
 
@@ -1235,6 +1244,53 @@ impl Firm {
     /// market pays it no owner wage or dividend.
     pub fn is_foreign_trader(&self) -> bool {
         self.merchant.as_ref().is_some_and(|merchant| merchant.foreign)
+    }
+
+    /// # Is Domestic Merchant
+    ///
+    /// Whether this firm carries a domestic merchant module, see
+    /// [`crate::game::econ_module::DomesticMerchant`].
+    pub fn is_domestic_merchant(&self) -> bool {
+        self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::DomesticMerchant(_)))
+    }
+
+    /// # Econ Reserve Need
+    ///
+    /// Working capital this firm holds back from its owners for its economic
+    /// modules.
+    ///
+    /// `market` names the principal currency and prices the stock, `factuals`
+    /// supplies the goods. The sum of each module's
+    /// [`crate::game::econ_module::EconomicModule::reserve_need`] against the
+    /// firm's coin, never more than that coin. 0 with no modules or no
+    /// principal currency.
+    pub fn econ_reserve_need(&self, market: &Market, factuals: &Factuals) -> f64 {
+        let Some(coin) = market.principal() else {
+            return 0.0;
+        };
+        let cash = self.holding(coin);
+        let need: f64 = self.econ_modules.iter().map(|module| module.reserve_need(cash, market, factuals)).sum();
+        need.min(cash)
+    }
+
+    /// # Review Econ Modules
+    ///
+    /// Closes the economic modules that have run out of reason to stay open.
+    ///
+    /// A module that should close, see
+    /// [`crate::game::econ_module::EconomicModule::should_close`], is dropped.
+    /// A firm with no production line, no border [`Self::merchant`] mark and no
+    /// module left is marked dead, so it is liquidated to its owners like any
+    /// other closed firm. A firm that still has a line keeps running on it.
+    /// Does nothing for a firm that never carried a module.
+    pub fn review_econ_modules(&mut self) {
+        if self.econ_modules.is_empty() {
+            return;
+        }
+        self.econ_modules.retain(|module| module.is_active());
+        if self.econ_modules.is_empty() && self.production_line.is_empty() && self.merchant.is_none() {
+            self.dead = true;
+        }
     }
 
     /// # Is Dead

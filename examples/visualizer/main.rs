@@ -4817,6 +4817,12 @@ fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     ui.label(format!("Wage paid: {:.2}", firm.budget.wage));
     ui.label(format!("Dividend: {:.2}", firm.budget.dividend));
     ui.label(format!("Dead: {}", firm.dead));
+    if !firm.econ_modules.is_empty() {
+        ui.label("Economic modules:");
+        for module in &firm.econ_modules {
+            ui.label(format!("  {}: {}", module.label(), module.summary()));
+        }
+    }
     ui.separator();
     let sid = simpler_economy::game::share::share_id(id);
     let treasury = firm.holding(sid);

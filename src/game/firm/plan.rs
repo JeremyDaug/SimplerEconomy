@@ -997,6 +997,12 @@ impl Firm {
         } else {
             0
         };
+        // Economic modules close when idle or losing; a firm with no line and
+        // no module left is dead.
+        self.review_econ_modules();
+        if self.is_dead() {
+            return;
+        }
         let Some(process_id) = self.production_line.first().map(|line| line.process) else {
             return;
         };

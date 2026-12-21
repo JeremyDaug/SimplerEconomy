@@ -577,7 +577,9 @@ impl Market {
             // [`crate::game::firm::Firm::fund_goal`].
             let kept = firms[firm_at].line_fund + firms[firm_at].plan.fund;
             let margin = firms[firm_at].average_margin();
-            let keep = held + reserve + kept;
+            // Working capital the firm's economic modules need stays too.
+            let econ_reserve = firms[firm_at].econ_reserve_need(self, factuals);
+            let keep = held + reserve + kept + econ_reserve;
             let ratio = if keep > 1e-9 {
                 purse / keep
             } else if purse > 1e-9 {
@@ -767,6 +769,19 @@ impl Market {
                 }
             }
         }
+        // Economic modules post what they sell and buy what is cheap, before
+        // trade across the border so its exports can meet their asks.
+        crate::game::econ_module::run_market_phase(
+            self,
+            factuals,
+            pops,
+            firms,
+            &mut offers,
+            nation.as_deref(),
+            banned,
+            &mut early_sales,
+            &mut book,
+        );
         // Trade across the border: merchants and foreign traders buy port
         // handling and goods off the posted offers and post their imports.
         if self.external.is_some() {
@@ -925,6 +940,8 @@ impl Market {
         ));
         // Each buyer and seller moves its differential on how the day went.
         self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
+        // Economic modules settle the day on what their firms sold.
+        crate::game::econ_module::settle_market_day(self, factuals, firms, &book.deal.sold);
         // Auctioned goods clear once at the end of the day.
         day::run_day_phase(self, factuals, pops, firms, rng);
         // Keep auction volume across consolidate, which resets the row.

@@ -31,11 +31,26 @@ pub(crate) const MAX_MERCHANTS: usize = 6;
 /// [`PlayState::found_once`]; no real process has this id. A merchant is
 /// recorded under good 0, which no firm makes, so it closes no good to others.
 const MERCHANT_CANDIDATE: usize = usize::MAX;
+/// Stands for the domestic merchant in a founding candidate's `process` slot,
+/// like [`MERCHANT_CANDIDATE`]: no real process has this id, and it is recorded
+/// under good 0 too.
+const DOMESTIC_MERCHANT_CANDIDATE: usize = usize::MAX - 1;
+
+/// # Is Trader Candidate
+///
+/// Whether a founding candidate's `process` slot stands for a trading firm, a
+/// border merchant or a domestic merchant, and not a real process. A trader has
+/// no line and no labor for its owner.
+fn is_trader_candidate(process: usize) -> bool {
+    process == MERCHANT_CANDIDATE || process == DOMESTIC_MERCHANT_CANDIDATE
+}
 
 /// A local merchant as a founding candidate: the trade's profit and cost on
 /// the same terms as a process, see [`PlayState::merchant_candidate`].
 #[derive(Debug, Clone, Copy)]
 struct MerchantCandidate {
+    /// Days of its owner share's basic needs the merchant is seeded with.
+    capital_days: f64,
     /// Coin a real first batch needs, see [`ExternalMarket::first_batch_cost`].
     ///
     /// [`ExternalMarket::first_batch_cost`]: crate::game::trade::ExternalMarket::first_batch_cost
@@ -157,7 +172,6 @@ impl PlayState {
         let cooldown = config.firm.found_cooldown_days;
         let good_cooldown = f64::from(config.firm.found_good_cooldown_days);
         let wage_days = config.firm.owner_wage_basic_days;
-        let capital_days = self.market.external.as_ref().map_or(0.0, |ext| ext.merchant_capital_days);
         let good_repeat = config.firm.found_good_repeat_factor.clamp(0.0, 1.0);
         let Some(principal) = self.market.principal() else {
             return false;
@@ -206,6 +220,15 @@ impl PlayState {
         if let Some(m) = merchant {
             goods.push((0, MERCHANT_CANDIDATE, m.terms));
         }
+        let domestic = self.domestic_merchant_candidate();
+        if let Some(m) = domestic {
+            goods.push((0, DOMESTIC_MERCHANT_CANDIDATE, m.terms));
+        }
+        let trader = |process: usize| match process {
+            MERCHANT_CANDIDATE => merchant,
+            DOMESTIC_MERCHANT_CANDIDATE => domestic,
+            _ => None,
+        };
         let terms: Vec<crate::game::market::SelectTerms> = goods.iter().map(|row| row.2).collect();
         let scores = crate::game::market::selection_scores(
             &terms, self.factuals.config.firm.select_cap_ratio, self.factuals.config.firm.select_gap_runs_max,
@@ -262,9 +285,9 @@ impl PlayState {
                     let wage = wage_days * day * share;
                     let mut viable = Vec::new();
                     for &(weight, good, process) in &scored {
-                        if process == MERCHANT_CANDIDATE {
-                            if let Some(m) = merchant {
-                                let base_cost = capital_days * day * share;
+                        if is_trader_candidate(process) {
+                            if let Some(m) = trader(process) {
+                                let base_cost = m.capital_days * day * share;
                                 if let Some(cost) = merchant_cost(base_cost, m.batch, spare, m.margin, min_margin) {
                                     viable.push((weight, cost, good, process));
                                 }
@@ -296,9 +319,9 @@ impl PlayState {
                     let wage = wage_days * half_day;
                     let mut viable = Vec::new();
                     for &(weight, good, process) in &scored {
-                        if process == MERCHANT_CANDIDATE {
-                            if let Some(m) = merchant {
-                                let base_cost = capital_days * half_day;
+                        if is_trader_candidate(process) {
+                            if let Some(m) = trader(process) {
+                                let base_cost = m.capital_days * half_day;
                                 if let Some(cost) = merchant_cost(base_cost, m.batch, capital, m.margin, min_margin) {
                                     viable.push((weight, cost, good, process));
                                 }
@@ -358,7 +381,7 @@ impl PlayState {
                     Some(owner) => Some(owner),
                     None => self.actors.pops.get_mut(&chosen.pop),
                 };
-                if let Some(worker) = worker.filter(|_| process != MERCHANT_CANDIDATE) {
+                if let Some(worker) = worker.filter(|_| !is_trader_candidate(process)) {
                     give_owner_labor(worker, &self.factuals, process, target);
                 }
                 if let Some(owner) = owner {
@@ -367,6 +390,8 @@ impl PlayState {
                 }
                 if process == MERCHANT_CANDIDATE {
                     self.open_merchant(chosen.pop, pop_id, cost, false);
+                } else if process == DOMESTIC_MERCHANT_CANDIDATE {
+                    self.open_domestic_merchant(chosen.pop, pop_id, cost, false);
                 } else {
                     self.open_firm(chosen.pop, pop_id, good, process, cost, false);
                 }
@@ -376,13 +401,15 @@ impl PlayState {
                 let child_id = self.actors.pops.keys().copied().chain(removed).max().unwrap_or(0) + 1;
                 let mut child = self.actors.pops.get_mut(&chosen.pop).expect("splitting owner is present").split_half(child_id);
                 child.pay_out(principal, cost);
-                if process != MERCHANT_CANDIDATE {
+                if !is_trader_candidate(process) {
                     give_owner_labor(&mut child, &self.factuals, process, target);
                 }
                 self.market.pops.insert(child_id);
                 self.actors.pops.insert(child_id, child);
                 if process == MERCHANT_CANDIDATE {
                     self.open_merchant(chosen.pop, child_id, cost, true);
+                } else if process == DOMESTIC_MERCHANT_CANDIDATE {
+                    self.open_domestic_merchant(chosen.pop, child_id, cost, true);
                 } else {
                     self.open_firm(chosen.pop, child_id, good, process, cost, true);
                 }
@@ -431,6 +458,7 @@ impl PlayState {
         }
         let (margin, spend) = ext.trade_terms(self.market.time_price);
         Some(MerchantCandidate {
+            capital_days: ext.merchant_capital_days,
             batch,
             margin,
             terms: crate::game::market::SelectTerms {
@@ -443,20 +471,93 @@ impl PlayState {
         })
     }
 
+    /// # Domestic Merchant Candidate
+    ///
+    /// The domestic merchant as a founding candidate for [`Self::found_once`],
+    /// if one may be founded today.
+    ///
+    /// Needs a principal currency and dips in storable goods, see
+    /// [`DomesticMerchant::founding_terms`], on goods a new firm may sell: a good
+    /// a nation bans or charters is left out, as for the processes. Fewer live
+    /// domestic merchants than it has dips, at most
+    /// [`MAX_DOMESTIC_MERCHANTS`], so a market with no dips, such as a flat one
+    /// or a first day with no price history, founds none, and the world does not
+    /// fill with identical merchants. Its profit and spend a day are those of
+    /// every dip, so its return on cost is the founding score, on the same scale
+    /// as a process's margin over its spend. It has no demand gap and no
+    /// pressure, and its salability is the middle.
+    fn domestic_merchant_candidate(&self) -> Option<MerchantCandidate> {
+        use crate::game::econ_module::{DomesticMerchant, FOUNDING_CAPITAL_DAYS, MAX_DOMESTIC_MERCHANTS};
+        self.market.principal()?;
+        let nation = self.actors.nations.values().next();
+        let allowed = |good: usize| {
+            let categories = self.factuals.goods.get(&good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+            nation.is_none_or(|n| !n.is_banned(good, categories) && !n.is_chartered(good, categories))
+        };
+        let terms = DomesticMerchant::founding_terms(&self.market, &self.factuals, &allowed)?;
+        let live = self.actors.firms.values().filter(|firm| !firm.is_dead() && firm.is_domestic_merchant()).count();
+        if live >= terms.opportunities.min(MAX_DOMESTIC_MERCHANTS) {
+            return None;
+        }
+        Some(MerchantCandidate {
+            capital_days: FOUNDING_CAPITAL_DAYS,
+            batch: terms.batch,
+            margin: terms.profit,
+            terms: terms.select_terms(),
+        })
+    }
+
     /// # Open Merchant
     ///
-    /// Starts a merchant firm owned by pop `owner`, with `capital` of the
-    /// principal already paid out of `founder`'s side. `owner_split` marks the
-    /// owner split route, as for [`Self::open_firm`].
+    /// Starts a border merchant firm owned by pop `owner`, with `capital` of
+    /// the principal already paid out of `founder`'s side. `owner_split` marks
+    /// the owner split route, as for [`Self::open_firm`].
     ///
-    /// The firm takes the next free id and has no production line, only a
-    /// [`crate::game::trade::Merchant`] mark, so it never starves. It holds
-    /// its capital out of the excess dividend over `firm.found_hold_days`,
-    /// the `owner` gets the whole of it, and the founding goes on the
-    /// market's events and on [`Market::foundings`] under good 0, which no
-    /// firm ever makes, so it does not close a good to the other founders.
-    /// Returns the firm id.
+    /// It has no production line, only a [`crate::game::trade::Merchant`] mark,
+    /// so it never starves. See [`Self::open_trader`]. Returns the firm id.
     pub(crate) fn open_merchant(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
+        self.open_trader(founder, owner, capital, owner_split, "merchants", |firm| {
+            firm.merchant = Some(crate::game::trade::Merchant::default());
+        })
+    }
+
+    /// # Open Domestic Merchant
+    ///
+    /// Starts a domestic merchant firm owned by pop `owner`, with `capital` of
+    /// the principal already paid out of `founder`'s side. `owner_split` marks
+    /// the owner split route, as for [`Self::open_firm`].
+    ///
+    /// It has no production line, only a
+    /// [`crate::game::econ_module::DomesticMerchant`] module, so it lives while
+    /// the module is active. See [`Self::open_trader`]. Returns the firm id.
+    pub(crate) fn open_domestic_merchant(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
+        self.open_trader(founder, owner, capital, owner_split, "domestic merchants", |firm| {
+            firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_domestic_merchant());
+        })
+    }
+
+    /// # Open Trader
+    ///
+    /// Starts a trading firm named `name` owned by pop `owner`, with `capital`
+    /// of the principal already paid out of `founder`'s side, and lets `mark`
+    /// give it its trade. `owner_split` marks the owner split route, as for
+    /// [`Self::open_firm`].
+    ///
+    /// The firm takes the next free id and has no production line. It holds its
+    /// capital out of the excess dividend over `firm.found_hold_days`, the
+    /// `owner` gets the whole of it, and the founding goes on the market's
+    /// events and on [`Market::foundings`] under good 0, which no firm ever
+    /// makes, so it does not close a good to the other founders. Returns the
+    /// firm id.
+    fn open_trader(
+        &mut self,
+        founder: usize,
+        owner: usize,
+        capital: f64,
+        owner_split: bool,
+        name: &str,
+        mark: impl FnOnce(&mut Firm),
+    ) -> usize {
         let Some(principal) = self.market.principal() else {
             return 0;
         };
@@ -470,11 +571,11 @@ impl PlayState {
         if owner != founder {
             self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: founder, child: owner });
         }
-        let mut firm = Firm::new(firm_id, "merchants".to_string());
+        let mut firm = Firm::new(firm_id, name.to_string());
         firm.property.insert(principal, FirmPRow::new().with_quantity(capital));
         firm.starting_capital = Some(capital);
         firm.held_days = hold_days;
-        firm.merchant = Some(crate::game::trade::Merchant::default());
+        mark(&mut firm);
         let owner_personality = self.actors.pops.get(&owner).map(|pop| pop.personality).unwrap_or_default();
         firm.personality = crate::game::personality::Personality::drawn(self.turn.rotate_left(32) ^ firm_id as u64)
             .inherit(&owner_personality, crate::game::personality::OWNER_SHARE);

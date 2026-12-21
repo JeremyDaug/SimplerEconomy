@@ -63,5 +63,6 @@ pub use merchant::{
     foreign_trader, is_tradeable, max_affordable_handling, port_handling_bid,
     sweep_foreign_trader, Merchant,
 };
+pub(crate) use phase::{offer_available, offer_price};
 pub(crate) use run::run_trade_phase;
 
