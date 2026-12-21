@@ -38,7 +38,7 @@ pub use helpers::conflicts_with_trade_module;
 pub use military::{
     Military, ARMOR_MULTIPLIER, ARMOR_RATING, BLADE_FORCE, BLADE_MULTIPLIER, MILITARY_RATING_RATE,
 };
-pub use types::{ActiveDecree, DecreeKind, LawAction, LawChange, ModuleStats, NationDay};
+pub use types::{ActiveDecree, BondHolding, BorrowOutcome, DebtServiceOutcome, DecreeKind, LawAction, LawChange, ModuleStats, NationDay};
 
 #[derive(Debug, Clone)]
 pub struct Nation {
@@ -58,8 +58,14 @@ pub struct Nation {
     /// Hard power. High suppresses unrest and improves collection/enforcement.
     /// `0..=1`.
     pub authority: f64,
-    /// Outstanding debt (coin the nation has printed and not repaid).
+    /// Outstanding printed fiat debt (last-resort coin printed and not repaid).
     pub debt: f64,
+    /// Domestic government bonds held by domestic actors (typically bank firms).
+    pub bonds: Vec<BondHolding>,
+    /// Outstanding sovereign debt owed to foreign lenders ('the world').
+    pub foreign_debt: f64,
+    /// Dynamic daily interest rate charged by foreign lenders; moves like a price.
+    pub foreign_rate: f64,
     /// Daily interest rate. 5% per 50 days ≈ 0.001 per day.
     pub interest_rate: f64,
     /// True when debt > GDP. Either crisis flag triggers Budgetary Crisis; both trigger Full Default.
@@ -142,6 +148,9 @@ impl Nation {
             legitimacy: DEFAULT_LEGITIMACY,
             authority: DEFAULT_AUTHORITY,
             debt: 0.0,
+            bonds: Vec::new(),
+            foreign_debt: 0.0,
+            foreign_rate: BASE_INTEREST_RATE,
             interest_rate: BASE_INTEREST_RATE,
             debt_crisis: false,
             interest_crisis: false,

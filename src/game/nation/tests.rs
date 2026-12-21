@@ -1959,7 +1959,7 @@ fn public_provision_gates_buy_by_effectiveness_budget_and_crisis_debt() {
     let minted = nation.early_market_day_booked(
         &market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, None,
     );
-    assert_eq!(minted, 0.0);
+    assert_eq!(minted.total(), 0.0);
     assert_eq!(nation.holding(bread), 0.0, "0.0 effectiveness must buy 0 units");
     assert_eq!(nation.last_day.goods_bought, 0.0);
 
@@ -2023,7 +2023,7 @@ fn public_provision_gates_buy_by_effectiveness_budget_and_crisis_debt() {
     let minted3 = nation3.early_market_day_booked(
         &market, &factuals, &mut offers3, &mut pops, &mut firms3, &mut sales3, None,
     );
-    assert_eq!(minted3, 0.0, "must not mint debt for PublicProvision during budgetary crisis");
+    assert_eq!(minted3.total(), 0.0, "must not mint debt for PublicProvision during budgetary crisis");
     assert_eq!(nation3.debt, debt_before, "PublicProvision must not borrow during crisis");
     assert_eq!(nation3.holding(bread), 0.0);
 }
@@ -2241,7 +2241,7 @@ fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() 
     let minted = crisis.buy_admin_goods_booked(
         &market, &factuals, &mut offers, &mut pops, &mut firms, 1000.0, &mut sales, None,
     );
-    assert_eq!(minted, 0.0, "no debt minted for admin goods in budgetary crisis");
+    assert_eq!(minted.total(), 0.0, "no debt minted for admin goods in budgetary crisis");
     assert!((crisis.debt - debt_before).abs() < 1e-9);
 
     // Control: outside crisis the same empty treasury does borrow.
@@ -2252,7 +2252,7 @@ fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() 
     let minted = calm.buy_admin_goods_booked(
         &market, &factuals, &mut offers, &mut pops, &mut firms, 1000.0, &mut sales, None,
     );
-    assert!(minted > 0.0, "outside crisis admin buys may still borrow");
+    assert!(minted.total() > 0.0, "outside crisis admin buys may still borrow");
 
     // Crisis with treasury coin on hand still spends that coin.
     let mut crisis_cash = Nation::new(3, "CrisisAdminCash");
@@ -2264,7 +2264,7 @@ fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() 
     let minted = crisis_cash.buy_admin_goods_booked(
         &market, &factuals, &mut offers, &mut pops, &mut firms, 1000.0, &mut sales, None,
     );
-    assert_eq!(minted, 0.0);
+    assert_eq!(minted.total(), 0.0);
     assert!(crisis_cash.holding(bureaucracy) > 0.0, "crisis still buys admin goods with cash on hand");
 
     // (b) cover_firm_losses: internal bureaucracy firm + state-owned PublicProvision firm.

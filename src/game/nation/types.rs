@@ -169,3 +169,57 @@ pub struct LawChange {
     pub authority_cost: f64,
     pub reason: String,
 }
+
+/// A domestic government bond held by an actor (typically a bank firm).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BondHolding {
+    /// Actor holding this sovereign bond.
+    pub holder: crate::game::actor::Actor,
+    /// Outstanding principal owed by the nation.
+    pub principal: f64,
+    /// Daily coupon interest rate.
+    pub rate: f64,
+}
+
+/// Breakdown of how a government shortfall was financed.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BorrowOutcome {
+    /// Coin borrowed from domestic bank(s) via government bonds (domestic transfer).
+    pub from_banks: f64,
+    /// Coin borrowed from foreign lenders (books `border_in` on `LedgerDay`).
+    pub from_foreign: f64,
+    /// Coin printed as last-resort fiat debt (books `minted` on `LedgerDay`).
+    pub minted: f64,
+}
+
+impl BorrowOutcome {
+    /// Total coin raised across all funding sources.
+    pub fn total(self) -> f64 {
+        self.from_banks + self.from_foreign + self.minted
+    }
+
+    /// Accumulates another borrowing outcome into this one.
+    pub fn add(&mut self, other: Self) {
+        self.from_banks += other.from_banks;
+        self.from_foreign += other.from_foreign;
+        self.minted += other.minted;
+    }
+}
+
+/// Breakdown of daily debt service payments from the treasury.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DebtServiceOutcome {
+    /// Coin paid to domestic bondholders (domestic transfer).
+    pub bonds_paid: f64,
+    /// Coin paid to foreign lenders (books `border_out` on `LedgerDay`).
+    pub foreign_paid: f64,
+    /// Coin paid to retire printed fiat debt (books `destroyed` on `LedgerDay`).
+    pub printed_destroyed: f64,
+}
+
+impl DebtServiceOutcome {
+    /// Total coin paid out of the treasury for debt service.
+    pub fn total(self) -> f64 {
+        self.bonds_paid + self.foreign_paid + self.printed_destroyed
+    }
+}

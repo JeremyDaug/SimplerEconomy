@@ -40,15 +40,21 @@
 //! trader (today [`crate::game::trade::Merchant`]) and the production line
 //! will follow as variants once these hooks have proven themselves.
 
+mod bank;
+mod bank_phase;
 mod constants;
 mod domestic_merchant;
 mod market_phase;
+#[cfg(test)]
+mod bank_tests;
 #[cfg(test)]
 mod tests;
 
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 
+pub use bank::{Bank, BankStats, Loan};
+pub use bank_phase::run_bank_phase;
 pub use constants::*;
 pub use domestic_merchant::{
     is_storable, Bucket, BuyOrder, DomesticMerchant, FoundingTerms, GoodStats, Lot, MerchantStats, SalePlan,
@@ -63,8 +69,10 @@ pub(crate) use market_phase::{run_market_phase, settle_market_day};
 pub enum EconomicModule {
     /// Early-mover arbitrage, storage and logistics on the home market.
     DomesticMerchant(DomesticMerchant),
-    // Still to come as variants: `Bank`, `BorderTrade` (the border
-    // `Merchant`) and `Production` (the production line).
+    /// Deposit-taking and fractional-reserve lending on the home market.
+    Bank(Bank),
+    // Still to come as variants: `BorderTrade` (the border `Merchant`) and
+    // `Production` (the production line).
 }
 
 impl EconomicModule {
@@ -75,12 +83,20 @@ impl EconomicModule {
         Self::DomesticMerchant(DomesticMerchant::new())
     }
 
+    /// # New Bank
+    ///
+    /// A bank module with default rates and reserve ratio.
+    pub fn new_bank() -> Self {
+        Self::Bank(Bank::new())
+    }
+
     /// # Label
     ///
     /// A short fixed name for this kind of module, for logs and the visualizer.
     pub fn label(&self) -> &'static str {
         match self {
             Self::DomesticMerchant(_) => "domestic merchant",
+            Self::Bank(_) => "bank",
         }
     }
 
@@ -104,6 +120,21 @@ impl EconomicModule {
                 m.loss_days,
                 m.low_capital_days,
             ),
+            Self::Bank(b) => format!(
+                "deposits {:.1} ({}), loans {:.1} ({}), rates dep {:.3}% / loan {:.3}% / bond {:.3}%, net {:+.3}/day (avg {:+.3}), queued {:.1}, idle {}d, losing {}d",
+                b.total_deposits(),
+                b.deposits.len(),
+                b.total_loans(),
+                b.loans.len(),
+                b.deposit_rate * 100.0,
+                b.loan_rate * 100.0,
+                b.bond_rate() * 100.0,
+                b.day_net,
+                b.ema_profit,
+                b.total_pending_withdrawals(),
+                b.idle_days,
+                b.loss_days,
+            ),
         }
     }
 
@@ -113,6 +144,7 @@ impl EconomicModule {
     pub fn daily_net(&self) -> f64 {
         match self {
             Self::DomesticMerchant(m) => m.day_net,
+            Self::Bank(b) => b.day_net,
         }
     }
 
@@ -125,6 +157,15 @@ impl EconomicModule {
         !self.should_close()
     }
 
+    /// Whether the module holds unsettled counterparty claims (e.g. bank
+    /// deposits or loans) that must be settled before firm liquidation.
+    pub fn has_unsettled_obligations(&self) -> bool {
+        match self {
+            Self::DomesticMerchant(_) => false,
+            Self::Bank(b) => b.has_unsettled_obligations(),
+        }
+    }
+
     /// # Should Close
     ///
     /// Whether the module should be shut down: idle or losing money past its
@@ -134,6 +175,7 @@ impl EconomicModule {
     pub fn should_close(&self) -> bool {
         match self {
             Self::DomesticMerchant(m) => m.should_close(),
+            Self::Bank(b) => b.should_close(),
         }
     }
 
@@ -147,6 +189,7 @@ impl EconomicModule {
     pub fn reserve_need(&self, cash: f64, market: &Market, factuals: &Factuals) -> f64 {
         match self {
             Self::DomesticMerchant(m) => m.reserve_need(cash, market, factuals),
+            Self::Bank(b) => b.reserve_need(cash),
         }
     }
 
@@ -157,6 +200,7 @@ impl EconomicModule {
     pub fn trades_on_market(&self) -> bool {
         match self {
             Self::DomesticMerchant(_) => true,
+            Self::Bank(_) => false,
         }
     }
 
@@ -168,6 +212,7 @@ impl EconomicModule {
     pub fn open_day(&mut self, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64) {
         match self {
             Self::DomesticMerchant(m) => m.open_day(market, factuals, held),
+            Self::Bank(_) => {},
         }
     }
 
@@ -177,6 +222,7 @@ impl EconomicModule {
     pub fn sale_plans(&self, market: &Market, factuals: &Factuals) -> Vec<SalePlan> {
         match self {
             Self::DomesticMerchant(m) => m.sale_plans(market, factuals),
+            Self::Bank(_) => Vec::new(),
         }
     }
 
@@ -193,6 +239,7 @@ impl EconomicModule {
     ) -> Vec<BuyOrder> {
         match self {
             Self::DomesticMerchant(m) => m.buy_orders(cash, market, factuals, supply),
+            Self::Bank(_) => Vec::new(),
         }
     }
 
@@ -208,6 +255,7 @@ impl EconomicModule {
     ) -> Vec<SalePlan> {
         match self {
             Self::DomesticMerchant(m) => m.same_day_plans(bought, market, factuals),
+            Self::Bank(_) => Vec::new(),
         }
     }
 
@@ -220,6 +268,7 @@ impl EconomicModule {
     ) -> Vec<BuyOrder> {
         match self {
             Self::DomesticMerchant(m) => m.storage_orders(cash, market, factuals, held),
+            Self::Bank(_) => Vec::new(),
         }
     }
 
@@ -230,6 +279,7 @@ impl EconomicModule {
     pub fn record_storage(&mut self, service: usize, units: f64, paid: f64) {
         match self {
             Self::DomesticMerchant(m) => m.record_storage(service, units, paid),
+            Self::Bank(_) => {},
         }
     }
 
@@ -240,6 +290,7 @@ impl EconomicModule {
     pub fn track_capital(&mut self, cash: f64, market: &Market, factuals: &Factuals) {
         match self {
             Self::DomesticMerchant(m) => m.track_capital(cash, market, factuals),
+            Self::Bank(_) => {},
         }
     }
 
@@ -250,6 +301,7 @@ impl EconomicModule {
     pub fn record_buy(&mut self, good: usize, units: f64, paid: f64) {
         match self {
             Self::DomesticMerchant(m) => m.record_buy(good, units, paid),
+            Self::Bank(_) => {},
         }
     }
 
@@ -261,6 +313,7 @@ impl EconomicModule {
     pub fn close_day(&mut self, sold: &dyn Fn(usize) -> (f64, f64), market: &Market, factuals: &Factuals) -> f64 {
         match self {
             Self::DomesticMerchant(m) => m.close_day(sold, market, factuals),
+            Self::Bank(_) => 0.0,
         }
     }
 }

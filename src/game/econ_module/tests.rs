@@ -122,12 +122,14 @@ impl World {
     fn module(&self) -> &DomesticMerchant {
         match &self.merchant().econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
+            EconomicModule::Bank(_) => unreachable!("expected domestic merchant"),
         }
     }
 
     fn module_mut(&mut self) -> &mut DomesticMerchant {
         match &mut self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant").econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
+            EconomicModule::Bank(_) => unreachable!("expected domestic merchant"),
         }
     }
 
@@ -655,7 +657,7 @@ fn keep_a_firm_with_no_line_alive_while_a_module_is_active() {
 fn wind_a_firm_down_when_all_its_modules_close() {
     let w = world(0.6).with_merchant(100.0);
     let mut firm = w.merchant().clone();
-    let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+    let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0] else { unreachable!("expected domestic merchant"); };
     m.idle_days = IDLE_GRACE_DAYS;
     firm.planning(&w.factuals, Some(&w.market));
     assert!(firm.econ_modules.is_empty(), "the closed module is dropped");
@@ -663,7 +665,7 @@ fn wind_a_firm_down_when_all_its_modules_close() {
     // A border merchant mark keeps its own life.
     let mut border = w.merchant().clone();
     border.merchant = Some(crate::game::trade::Merchant::default());
-    let EconomicModule::DomesticMerchant(m) = &mut border.econ_modules[0];
+    let EconomicModule::DomesticMerchant(m) = &mut border.econ_modules[0] else { unreachable!("expected domestic merchant"); };
     m.idle_days = IDLE_GRACE_DAYS;
     border.review_econ_modules();
     assert!(!border.is_dead());
@@ -876,7 +878,7 @@ impl World {
         let firm = self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
         firm.property.insert(CHARCOAL, FirmPRow::new().with_quantity(units));
         {
-            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0] else { unreachable!("expected domestic merchant"); };
             m.lots.insert(CHARCOAL, Lot { held_qty: units, cost_basis: 1.0, age_days: 3.0 });
         }
         self
@@ -981,7 +983,7 @@ impl World {
         let firm = self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
         firm.property.insert(IRON, FirmPRow::new().with_quantity(400.0));
         {
-            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0] else { unreachable!("expected domestic merchant"); };
             m.lots.insert(IRON, Lot { held_qty: 400.0, cost_basis: 1.0, age_days: 3.0 });
         }
         self
@@ -1026,7 +1028,7 @@ impl World {
         let firm = self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
         firm.property.insert(WATER_G, FirmPRow::new().with_quantity(units));
         {
-            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0] else { unreachable!("expected domestic merchant"); };
             m.lots.insert(WATER_G, Lot { held_qty: units, cost_basis: 1.0, age_days: 3.0 });
         }
         self
@@ -1173,7 +1175,7 @@ fn bid_storage_stretch_by_stretch_dearest_first_and_count_stock_once() {
         let firm = w.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
         firm.property.insert(14, FirmPRow::new().with_quantity(100.0));
         {
-            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0];
+            let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0] else { unreachable!("expected domestic merchant"); };
             m.lots.insert(14, Lot { held_qty: 100.0, cost_basis: 5.0, age_days: 3.0 });
         }
     }

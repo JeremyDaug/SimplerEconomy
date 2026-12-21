@@ -216,24 +216,41 @@ impl Nation {
         firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
         coin: usize,
     ) -> f64 {
-        let mut minted = 0.0;
+        self.cover_firm_losses_financed(firms, coin).total()
+    }
+
+    /// Covers operating losses on state-owned firms (PublicProvision and internal
+    /// bureaucracy firm), financing any treasury shortfall through the unified
+    /// lender priority (cheaper of domestic bank bonds vs foreign debt, then
+    /// the other, then last-resort printed debt).
+    pub fn cover_firm_losses_financed(
+        &mut self,
+        firms: &mut std::collections::HashMap<usize, crate::game::firm::Firm>,
+        coin: usize,
+    ) -> super::BorrowOutcome {
+        let mut borrowed = super::BorrowOutcome::default();
         self.ensure_module_stats();
         let covers: Vec<(usize, usize, bool)> = self.modules.iter().enumerate().filter_map(|(idx, m)| {
             m.public_provision().and_then(|(_, _, _, allow_debt, owned)| owned.map(|id| (idx, id, allow_debt)))
         }).collect();
         for (mod_idx, firm_id, allow_debt) in covers {
-            let Some(firm) = firms.get_mut(&firm_id) else { continue; };
-            let expenses = firm.budget.input_cost + firm.budget.wage;
-            let loss = (expenses - firm.budget.sold_value).max(0.0);
+            let Some(loss) = firms.get(&firm_id).map(|firm| {
+                let expenses = firm.budget.input_cost + firm.budget.wage;
+                (expenses - firm.budget.sold_value).max(0.0)
+            }) else {
+                continue;
+            };
             if loss <= 0.0 { continue; }
             let have = self.holding(coin);
             // During a budgetary crisis, cover losses only from treasury coin on hand.
             if loss > have && allow_debt && !self.in_budgetary_crisis() {
-                minted += self.print_debt_capped(coin, loss - have);
+                borrowed.add(self.borrow_shortfall_capped_map(coin, loss - have, firms));
             }
             let paid = self.pay_out(coin, loss);
             if paid > 0.0 {
-                firm.receive_good(coin, paid);
+                if let Some(firm) = firms.get_mut(&firm_id) {
+                    firm.receive_good(coin, paid);
+                }
                 self.last_day.losses_covered += paid;
                 if let Some(stats) = self.module_stats.get_mut(mod_idx) {
                     stats.today_cost += paid;
@@ -243,37 +260,39 @@ impl Nation {
         // Also cover operating losses (and ensure a modest operating float so a Day-1
         // zero-treasury spawn can buy clerical_work and paper) on the internal bureaucracy firm.
         if let Some(firm_id) = self.bureaucracy_firm {
-            if let Some(firm) = firms.get_mut(&firm_id) {
-                if !firm.dead {
-                    let expenses = firm.budget.input_cost + firm.budget.wage;
-                    let loss = (expenses - firm.budget.sold_value).max(0.0);
-                    let min_float = CHANCELLERY_MIN_FLOAT;
-                    let float_top_up = if !self.in_full_default() {
-                        (min_float - (firm.holding(coin) + loss)).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    let need = loss + float_top_up;
-                    if need > 0.0 {
-                        // No new debt for the chancellery during a budgetary crisis;
-                        // it is still funded from treasury coin on hand.
-                        let allow_debt = !self.in_budgetary_crisis();
-                        let have = self.holding(coin);
-                        if need > have && allow_debt {
-                            minted += self.print_debt_capped(coin, need - have);
-                        }
-                        let paid = self.pay_out(coin, need);
-                        if paid > 0.0 {
+            let b_state = firms.get(&firm_id).filter(|f| !f.dead).map(|firm| {
+                let expenses = firm.budget.input_cost + firm.budget.wage;
+                let loss = (expenses - firm.budget.sold_value).max(0.0);
+                let min_float = CHANCELLERY_MIN_FLOAT;
+                let float_top_up = if !self.in_full_default() {
+                    (min_float - (firm.holding(coin) + loss)).max(0.0)
+                } else {
+                    0.0
+                };
+                (loss + float_top_up, firm.holding(coin))
+            });
+            if let Some((need, firm_cash)) = b_state {
+                if need > 0.0 {
+                    // No new debt for the chancellery during a budgetary crisis;
+                    // it is still funded from treasury coin on hand.
+                    let allow_debt = !self.in_budgetary_crisis();
+                    let have = self.holding(coin);
+                    if need > have && allow_debt {
+                        borrowed.add(self.borrow_shortfall_capped_map(coin, need - have, firms));
+                    }
+                    let paid = self.pay_out(coin, need);
+                    if paid > 0.0 {
+                        if let Some(firm) = firms.get_mut(&firm_id) {
                             firm.receive_good(coin, paid);
-                            self.last_day.losses_covered += paid;
                         }
-                    } else {
-                        // Remit surplus coin above a working-capital reserve back to the state treasury
-                        // (Market::pay_dividends only pays Actor::Pop owners, so state-owned chancellery
-                        // profits would otherwise stay trapped on the firm).
-                        let reserve = CHANCELLERY_RESERVE;
-                        let surplus = (firm.holding(coin) - reserve).max(0.0);
-                        if surplus > 0.0 {
+                        self.last_day.losses_covered += paid;
+                    }
+                } else {
+                    // Remit surplus coin above a working-capital reserve back to the state treasury.
+                    let reserve = CHANCELLERY_RESERVE;
+                    let surplus = (firm_cash - reserve).max(0.0);
+                    if surplus > 0.0 {
+                        if let Some(firm) = firms.get_mut(&firm_id) {
                             let remitted = firm.release_good(coin, surplus);
                             if remitted > 0.0 {
                                 self.receive(coin, remitted);
@@ -283,6 +302,6 @@ impl Nation {
                 }
             }
         }
-        minted
+        borrowed
     }
 }

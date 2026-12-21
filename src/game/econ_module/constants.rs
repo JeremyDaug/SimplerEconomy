@@ -191,3 +191,92 @@ pub const OVERNIGHT_SHARE_INITIAL: f64 = 0.5;
 /// stock held when storage was bought, so storage is sized to what really
 /// survives the day's sales and not to the whole stock.
 pub const OVERNIGHT_SHARE_ALPHA: f64 = 0.1;
+
+// ---------------------------------------------------------------------------
+// Bank
+// ---------------------------------------------------------------------------
+
+/// Minimum coin or claim amount treated as nonzero in banking books.
+pub const BANK_MIN_AMOUNT: f64 = 1e-6;
+
+/// Starting daily deposit interest rate (0.05%/day ≈ 2.5% per 50 days).
+pub const BANK_INITIAL_DEPOSIT_RATE: f64 = 0.0005;
+
+/// Starting daily loan interest rate (0.15%/day ≈ 7.5% per 50 days).
+pub const BANK_INITIAL_LOAN_RATE: f64 = 0.0015;
+
+/// Floor on a bank's daily deposit rate.
+pub const BANK_MIN_DEPOSIT_RATE: f64 = 0.0001;
+
+/// Ceiling on a bank's daily deposit rate.
+pub const BANK_MAX_DEPOSIT_RATE: f64 = 0.005;
+
+/// Floor on a bank's daily loan rate.
+pub const BANK_MIN_LOAN_RATE: f64 = 0.0005;
+
+/// Ceiling on a bank's daily loan rate.
+pub const BANK_MAX_LOAN_RATE: f64 = 0.015;
+
+/// Minimum spread between a bank's loan rate and deposit rate.
+pub const BANK_MIN_SPREAD: f64 = 0.0004;
+
+/// Default fractional reserve ratio held against total deposits.
+pub const BANK_DEFAULT_RESERVE_RATIO: f64 = 0.25;
+
+/// Extra buffer on top of deposits shielded by `Bank::reserve_need` so
+/// `Market::pay_owners` never pays out depositor funds as dividends.
+pub const BANK_RESERVE_BUFFER: f64 = 0.05;
+
+/// Extra liquidity cushion above `reserve_ratio * total_deposits` kept before
+/// originating new loans.
+pub const BANK_LIQUIDITY_BUFFER: f64 = 0.05;
+
+/// Daily step size for nudging deposit and loan rates in response to reserve
+/// tightness or idle liquidity.
+pub const BANK_RATE_STEP: f64 = 0.00005;
+
+/// Discount applied to a bank's loan rate when pricing sovereign bonds
+/// (sovereign debt carries lower pricing than private loans).
+pub const BANK_BOND_RATE_DISCOUNT: f64 = 0.85;
+
+/// Default amortization term for bank loans, in days.
+pub const LOAN_DEFAULT_TERM_DAYS: u32 = 30;
+
+/// Consecutive missed payment days before a bank writes off a loan as a loss.
+pub const LOAN_DEFAULT_DAYS: u32 = 10;
+
+/// Maximum firm loan principal as a multiple of daily operating cost.
+pub const LOAN_FIRM_MAX_LEVERAGE: f64 = 3.0;
+
+/// Maximum pop loan principal as a multiple of daily basic needs.
+pub const LOAN_POP_MAX_DAYS_NEEDS: f64 = 5.0;
+
+/// Maximum share of a bank's lendable cash committed to a single new loan.
+pub const LOAN_MAX_SINGLE_SHARE: f64 = 0.25;
+
+/// Days of basic needs a pop keeps on hand before depositing spare coin.
+pub const BANK_POP_DEPOSIT_BUFFER_DAYS: f64 = 3.0;
+
+/// Days of basic needs below which a pop withdraws from its bank deposit.
+pub const BANK_POP_WITHDRAW_DAYS: f64 = 1.5;
+
+/// Multiple of `reserve_target` a firm keeps on hand before depositing idle coin.
+pub const BANK_FIRM_DEPOSIT_BUFFER_MULT: f64 = 1.5;
+
+/// Consecutive idle days (no deposits and no loans) before a bank closes.
+pub const BANK_IDLE_CLOSE_DAYS: u32 = 40;
+
+/// Consecutive losing days before a bank closes.
+pub const BANK_LOSS_CLOSE_DAYS: u32 = 30;
+
+/// Consecutive days below viable equity before a bank closes.
+pub const BANK_MIN_CAPITAL_DAYS: u32 = 30;
+
+/// Minimum viable own equity (cash + loans - deposits) for a bank.
+pub const BANK_VIABLE_CAPITAL: f64 = 20.0;
+
+/// Maximum number of live banks in a single market.
+pub const MAX_BANKS: usize = 3;
+
+/// Days of seed capital used when scoring a bank founding candidate.
+pub const BANK_FOUNDING_CAPITAL_DAYS: f64 = 15.0;

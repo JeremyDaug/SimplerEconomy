@@ -128,10 +128,10 @@ impl Nation {
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
         book: Option<&mut crate::game::pop::ShopBook>,
-    ) -> (f64, f64) {
-        let Some(coin) = market.principal() else { return (0.0, 0.0); };
+    ) -> (super::BorrowOutcome, f64) {
+        let Some(coin) = market.principal() else { return (super::BorrowOutcome::default(), 0.0); };
         if want <= 0.0 {
-            return (0.0, 0.0);
+            return (super::BorrowOutcome::default(), 0.0);
         }
         let deal_on = factuals.config.deal.enabled;
         let tick = factuals.config.market.price_tick;
@@ -146,7 +146,7 @@ impl Nation {
         let affordable = if bid > 0.0 { (power / bid).max(0.0) } else { 0.0 };
         let sought = want.min(affordable);
 
-        let mut minted = 0.0;
+        let mut minted = super::BorrowOutcome::default();
         let mut bought = 0.0;
         let mut paid_total = 0.0;
         let mut still = want;
@@ -170,7 +170,7 @@ impl Nation {
             };
             let before = sales.get(&(offer.seller, good)).map(|e| e.1).unwrap_or(0.0);
             let (take, m) = self.buy_from_offer(offer, good, still, pay, coin, allow_debt, pops, firms, sales);
-            minted += m;
+            minted.add(m);
             if take > 0.0 {
                 let after = sales.get(&(offer.seller, good)).map(|e| e.1).unwrap_or(0.0);
                 paid_total += (after - before).max(0.0);
@@ -235,9 +235,9 @@ impl Nation {
         pops: &mut [crate::game::pop::Pop],
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
-    ) -> (f64, f64) {
+    ) -> (f64, super::BorrowOutcome) {
         if offer.good != good || offer.amount <= 0.0 || still <= 0.0 || price <= 0.0 {
-            return (0.0, 0.0);
+            return (0.0, super::BorrowOutcome::default());
         }
         // Check seller exists and how much unreserved stock it actually holds.
         let available = match offer.seller {
@@ -257,39 +257,39 @@ impl Nation {
         };
         let mut take = still.min(offer.amount).min(available);
         if take <= 0.0 {
-            return (0.0, 0.0);
+            return (0.0, super::BorrowOutcome::default());
         }
         let mut cost = take * price;
         let have = self.holding(coin);
-        let mut minted = 0.0;
+        let mut borrowed = super::BorrowOutcome::default();
         if cost > have {
             if allow_debt {
-                minted = self.print_debt_capped(coin, cost - have);
-                let avail = have + minted;
+                borrowed = self.borrow_shortfall_capped_slice(coin, cost - have, firms);
+                let avail = have + borrowed.total();
                 if avail <= 0.0 {
-                    return (0.0, minted);
+                    return (0.0, borrowed);
                 }
                 if cost > avail {
                     take = take.min(avail / price);
                     if take <= 0.0 {
-                        return (0.0, minted);
+                        return (0.0, borrowed);
                     }
                     cost = take * price;
                 }
             } else {
                 if have <= 0.0 {
-                    return (0.0, 0.0);
+                    return (0.0, super::BorrowOutcome::default());
                 }
                 take = take.min(have / price);
                 if take <= 0.0 {
-                    return (0.0, 0.0);
+                    return (0.0, super::BorrowOutcome::default());
                 }
                 cost = take * price;
             }
         }
         let paid = self.pay_out(coin, cost);
         if paid <= 0.0 {
-            return (0.0, minted);
+            return (0.0, borrowed);
         }
         match offer.seller {
             Actor::Pop(id) => {
@@ -321,7 +321,7 @@ impl Nation {
         let entry = sales.entry((offer.seller, good)).or_insert((0.0, 0.0));
         entry.0 += take;
         entry.1 += paid;
-        (take, minted)
+        (take, borrowed)
     }
 
     /// # Buy Admin Goods
@@ -338,7 +338,7 @@ impl Nation {
         households: f64,
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
     ) -> f64 {
-        self.buy_admin_goods_booked(market, &Factuals::new(), offers, pops, firms, households, sales, None)
+        self.buy_admin_goods_booked(market, &Factuals::new(), offers, pops, firms, households, sales, None).total()
     }
 
     /// Return- and cost-anchored per-unit bid ceiling for bureaucracy (111)
@@ -428,10 +428,10 @@ impl Nation {
         households: f64,
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
         mut book: Option<&mut crate::game::pop::ShopBook>,
-    ) -> f64 {
-        if market.principal().is_none() { return 0.0; }
+    ) -> super::BorrowOutcome {
+        if market.principal().is_none() { return super::BorrowOutcome::default(); }
         let (bureaucracy, enforcement) = self.bureaucracy_needs(households);
-        let mut minted = 0.0;
+        let mut minted = super::BorrowOutcome::default();
         // 111 bureaucracy, 112 enforcement
         for (good, need) in [(BUREAUCRACY_GOOD, bureaucracy), (ENFORCEMENT_GOOD, enforcement)] {
             if need <= 0.0 { continue; }
@@ -453,7 +453,7 @@ impl Nation {
                 sales,
                 book.as_deref_mut(),
             );
-            minted += m;
+            minted.add(m);
         }
         minted
     }
@@ -474,7 +474,7 @@ impl Nation {
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
     ) -> f64 {
-        self.buy_military_goods_booked(market, &Factuals::new(), offers, pops, firms, sales, None)
+        self.buy_military_goods_booked(market, &Factuals::new(), offers, pops, firms, sales, None).total()
     }
 
     /// [`Self::buy_military_goods`] with the day's `factuals` and the day's
@@ -491,12 +491,12 @@ impl Nation {
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
         mut book: Option<&mut crate::game::pop::ShopBook>,
-    ) -> f64 {
-        let Some(coin) = market.principal() else { return 0.0; };
+    ) -> super::BorrowOutcome {
+        let Some(coin) = market.principal() else { return super::BorrowOutcome::default(); };
         let need = self.military.size;
-        if need <= 0.0 { return 0.0; }
+        if need <= 0.0 { return super::BorrowOutcome::default(); }
         let (_, military_budget, _) = self.budget_envelope(coin);
-        let mut minted = 0.0;
+        let mut minted = super::BorrowOutcome::default();
         // 17 blades (force 1), 116 armor (armor 1), 117 supplies
         for good in MILITARY_GOODS {
             let have = self.holding(good);
@@ -517,7 +517,7 @@ impl Nation {
                 sales,
                 book.as_deref_mut(),
             );
-            minted += m;
+            minted.add(m);
         }
         minted
     }
@@ -538,7 +538,7 @@ impl Nation {
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
     ) -> f64 {
-        self.early_market_day_booked(market, factuals, offers, pops, firms, sales, None)
+        self.early_market_day_booked(market, factuals, offers, pops, firms, sales, None).total()
     }
 
     /// [`Self::early_market_day`] logging each provision buy's affordable
@@ -555,8 +555,8 @@ impl Nation {
         firms: &mut [crate::game::firm::Firm],
         sales: &mut HashMap<(Actor, usize), (f64, f64)>,
         mut book: Option<&mut crate::game::pop::ShopBook>,
-    ) -> f64 {
-        let Some(coin) = market.principal() else { return 0.0; };
+    ) -> super::BorrowOutcome {
+        let Some(coin) = market.principal() else { return super::BorrowOutcome::default(); };
         let (_, _, subsidy_budget) = self.budget_envelope(coin);
         self.ensure_module_stats();
         let provisions: Vec<(usize, usize, f64, bool)> = self
@@ -578,7 +578,7 @@ impl Nation {
         } else {
             f64::INFINITY
         };
-        let mut minted = 0.0;
+        let mut minted = super::BorrowOutcome::default();
         for (mod_idx, good, target, allow_debt) in provisions {
             if target <= 0.0 { continue; }
             let eff = self
@@ -630,7 +630,7 @@ impl Nation {
                     if let Some(stats) = self.module_stats.get_mut(mod_idx) {
                         stats.today_cost += spent;
                     }
-                    minted += m;
+                    minted.add(m);
                 }
             }
             let held = self.holding(good);

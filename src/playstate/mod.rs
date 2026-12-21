@@ -102,10 +102,13 @@ impl PlayState {
         self.player_action_phase();
         self.apply_player_demographic_changes();
         self.drift_religions();
-        let market_minted = self.market_day();
-        if market_minted > 0.0 {
-            if let Some(coin) = self.market.principal() {
-                day.coins.entry(coin).or_default().minted += market_minted;
+        let market_borrowed = self.market_day();
+        if let Some(coin) = self.market.principal() {
+            if market_borrowed.minted > 0.0 {
+                day.coins.entry(coin).or_default().minted += market_borrowed.minted;
+            }
+            if market_borrowed.from_foreign > 0.0 {
+                day.coins.entry(coin).or_default().border_in += market_borrowed.from_foreign;
             }
         }
         // Coin that crossed the border in the market day.
@@ -419,7 +422,7 @@ impl PlayState {
     ///
     /// Starts today's ledger, with each currency's opening holdings from
     /// [`Self::coin_holdings`]. Returns that day.
-    fn open_ledger_day(&self) -> LedgerDay {
+    pub(crate) fn open_ledger_day(&self) -> LedgerDay {
         let coins = self
             .coin_holdings()
             .into_iter()
@@ -435,7 +438,7 @@ impl PlayState {
     /// Each currency's production is minted, its consumption is destroyed,
     /// its rot is decayed, and its payments are transfers. These add to
     /// what pruned pops already wrote. Closing is [`Self::coin_holdings`].
-    fn close_ledger_day(&self, day: &mut LedgerDay) {
+    pub(crate) fn close_ledger_day(&self, day: &mut LedgerDay) {
         for (coin, closing) in self.coin_holdings() {
             let flows = day.coins.entry(coin).or_default();
             if let Some(row) = self.market.goods.get(&coin) {
@@ -613,7 +616,7 @@ impl PlayState {
     /// Pops and firms listed on the market are taken out of [`Actors`] for
     /// the day, in ascending id order, and returned after. The rng is
     /// seeded from `turn`. The day is [`Market::market_day`].
-    fn market_day(&mut self) -> f64 {
+    fn market_day(&mut self) -> crate::game::nation::BorrowOutcome {
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
         self.market.day_seed = self.turn ^ (self.market.id as u64);
@@ -756,7 +759,7 @@ impl PlayState {
             nation.update_revenue_ema(collected);
 
             // Accrue interest, service debt from treasury above minimum operating reserve, and update debt brake.
-            let interest = nation.debt * nation.interest_rate;
+            let interest = nation.daily_interest_due();
             nation.accrue_interest();
             nation.last_day.interest_paid = interest;
             // Per-household money: soldier households are paid per household, so
@@ -765,9 +768,12 @@ impl PlayState {
             let common_needs = self.household_tier_needs(1);
             let min_reserve = (nation.military.hired * basic_needs.max(crate::game::nation::Nation::MIN_SOLDIER_WAGE))
                 .max(nation.revenue_ema);
-            let repaid = nation.service_debt(coin, min_reserve);
-            if repaid > 0.0 {
-                day.coins.entry(coin).or_default().destroyed += repaid;
+            let serviced = nation.service_debt_with_firms(coin, min_reserve, &mut self.actors.firms);
+            if serviced.foreign_paid > 0.0 {
+                day.coins.entry(coin).or_default().border_out += serviced.foreign_paid;
+            }
+            if serviced.printed_destroyed > 0.0 {
+                day.coins.entry(coin).or_default().destroyed += serviced.printed_destroyed;
             }
             nation.update_debt_brake();
 
@@ -783,7 +789,7 @@ impl PlayState {
             nation.drift_authority(auth_target);
             // Full Default countdown: if both crisis flags persist past the scaled
             // grace window, complete default (close expenses, cancel debt, regime collapse).
-            let defaulted = nation.step_default_countdown(self.turn, target);
+            let defaulted = nation.step_default_countdown_with_firms(self.turn, target, &mut self.actors.firms);
             // Periodic autocratic law review (accelerated in crisis; waived authority
             // triggers for fiscal rescue in Full Default; skipped on exact collapse day).
             if !defaulted {
@@ -818,9 +824,12 @@ impl PlayState {
 
             // Pay hired soldiers (bounded by debt_cap), agents, and politicos in deterministic pop id order.
             // Wages come from treasury coin on hand; no new debt is printed in a budgetary crisis.
-            let (_, wage_minted) = nation.pay_soldiers_bounded(&mut self.actors.pops, coin, soldier_wage, !nation.in_budgetary_crisis());
-            if wage_minted > 0.0 {
-                day.coins.entry(coin).or_default().minted += wage_minted;
+            let (_, wage_borrowed) = nation.pay_soldiers_financed(&mut self.actors.pops, &mut self.actors.firms, coin, soldier_wage, !nation.in_budgetary_crisis());
+            if wage_borrowed.minted > 0.0 {
+                day.coins.entry(coin).or_default().minted += wage_borrowed.minted;
+            }
+            if wage_borrowed.from_foreign > 0.0 {
+                day.coins.entry(coin).or_default().border_in += wage_borrowed.from_foreign;
             }
             let collected_share = collected * 0.02;
             let mut pop_ids: Vec<usize> = self.actors.pops.keys().copied().collect();
@@ -1047,9 +1056,12 @@ impl PlayState {
             nation.fill_vat(&mut self.actors, days_needs);
             let collected = nation.collect_taxes(coin, &mut self.actors);
             nation.last_day.tax_collected += collected;
-            let minted = nation.cover_firm_losses(&mut self.actors.firms, coin);
-            if minted > 0.0 {
-                day.coins.entry(coin).or_default().minted += minted;
+            let borrowed = nation.cover_firm_losses_financed(&mut self.actors.firms, coin);
+            if borrowed.minted > 0.0 {
+                day.coins.entry(coin).or_default().minted += borrowed.minted;
+            }
+            if borrowed.from_foreign > 0.0 {
+                day.coins.entry(coin).or_default().border_in += borrowed.from_foreign;
             }
             nation.finalize_module_stats();
             self.actors.nations.insert(id, nation);
@@ -1453,7 +1465,7 @@ impl PlayState {
     /// since the market's records will not see it. The market then records
     /// [`Market::prune_under_one`] for its members, and the actors are
     /// dropped.
-    fn prune_pops(&mut self, day: &mut LedgerDay) {
+    pub(crate) fn prune_pops(&mut self, day: &mut LedgerDay) {
         let mut dying: Vec<usize> = self
             .actors
             .pops
@@ -1473,9 +1485,22 @@ impl PlayState {
                         .absorb_property(&mut gone);
                     pops.insert(id, gone);
                     self.market.pass_ownership(id, target);
+                    for firm in self.actors.firms.values_mut() {
+                        if let Some(bank) = firm.bank_mut() {
+                            bank.migrate_actor(
+                                crate::game::actor::Actor::Pop(id),
+                                crate::game::actor::Actor::Pop(target),
+                            );
+                        }
+                    }
                 }
                 None => {
                     self.pass_shares(id, None);
+                    for firm in self.actors.firms.values_mut() {
+                        if let Some(bank) = firm.bank_mut() {
+                            bank.write_off_actor(crate::game::actor::Actor::Pop(id));
+                        }
+                    }
                     if !self.market.pops.contains(&id) {
                         continue;
                     }
@@ -1991,7 +2016,7 @@ impl PlayState {
     /// Coin no one takes, from a firm listed on the market, adds to `day`'s
     /// pruned, so the ledger still balances. The firm then leaves the actors
     /// and the market.
-    fn liquidate_dead_firms(&mut self, day: &mut LedgerDay) {
+    pub(crate) fn liquidate_dead_firms(&mut self, day: &mut LedgerDay) {
         let mut dead: Vec<usize> = self.actors.firms.iter()
             .filter(|(_, f)| f.is_dead())
             .map(|(id, _)| *id)
@@ -2000,6 +2025,131 @@ impl PlayState {
         for id in dead {
             let heir = largest_pop(&self.actors.pops, &self.market, 0);
             if let Some(mut firm) = self.actors.firms.remove(&id) {
+                if let Some(coin) = self.market.principal() {
+                    // 1. If this closing firm is a bank, pay depositors pro rata
+                    //    from its coin before share::liquidate pays shareholders.
+                    if let Some(bank) = firm.bank_mut() {
+                        let deposits: Vec<(crate::game::actor::Actor, f64)> =
+                            bank.deposits.iter().map(|(&a, &v)| (a, v)).collect();
+                        bank.deposits.clear();
+                        bank.pending_withdrawals.clear();
+                        bank.loans.clear();
+                        let total_dep: f64 = deposits.iter().map(|(_, v)| v.max(0.0)).sum();
+                        let avail = firm.holding(coin);
+                        if total_dep > crate::game::econ_module::BANK_MIN_AMOUNT
+                            && avail > crate::game::econ_module::BANK_MIN_AMOUNT
+                        {
+                            let ratio = (avail / total_dep).min(1.0);
+                            for (actor, bal) in deposits {
+                                if bal <= crate::game::econ_module::BANK_MIN_AMOUNT {
+                                    continue;
+                                }
+                                let want = (bal * ratio).min(firm.holding(coin));
+                                if want <= crate::game::econ_module::BANK_MIN_AMOUNT {
+                                    continue;
+                                }
+                                match actor {
+                                    crate::game::actor::Actor::Pop(pid) => {
+                                        if let Some(pop) = self.actors.pops.get_mut(&pid) {
+                                            let paid = firm.release_good(coin, want);
+                                            if paid > 0.0 {
+                                                pop.receive_payment(coin, paid);
+                                            }
+                                        }
+                                    }
+                                    crate::game::actor::Actor::Firm(fid) => {
+                                        if let Some(other) = self.actors.firms.get_mut(&fid) {
+                                            if !other.is_dead() {
+                                                let paid = firm.release_good(coin, want);
+                                                if paid > 0.0 {
+                                                    other.receive_good(coin, paid);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    crate::game::actor::Actor::Nation(nid) => {
+                                        if let Some(nation) = self.actors.nations.get_mut(&nid) {
+                                            let paid = firm.release_good(coin, want);
+                                            if paid > 0.0 {
+                                                nation.receive(coin, paid);
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        // Drop any sovereign bonds held by this closed bank.
+                        for nation in self.actors.nations.values_mut() {
+                            nation.bonds.retain(|b| b.holder != crate::game::actor::Actor::Firm(id));
+                        }
+                    }
+
+                    // 2. If this dying firm held deposits or unpaid loans at live banks,
+                    //    pull its deposit back first, then recover owed loan principal
+                    //    before share::liquidate pays shareholders.
+                    let mut bank_ids: Vec<usize> = self
+                        .actors
+                        .firms
+                        .iter()
+                        .filter(|(_, f)| !f.is_dead() && f.is_bank())
+                        .map(|(&bid, _)| bid)
+                        .collect();
+                    bank_ids.sort_unstable();
+                    let self_actor = crate::game::actor::Actor::Firm(id);
+                    for bid in bank_ids {
+                        let Some(bank_firm) = self.actors.firms.get_mut(&bid) else {
+                            continue;
+                        };
+                        // Return dying firm's deposit from this live bank (up to bank cash).
+                        let dep_bal = bank_firm
+                            .bank_mut()
+                            .and_then(|b| {
+                                b.pending_withdrawals.remove(&self_actor);
+                                b.deposits.remove(&self_actor)
+                            })
+                            .unwrap_or(0.0);
+                        if dep_bal > crate::game::econ_module::BANK_MIN_AMOUNT {
+                            let returned = bank_firm.release_good(coin, dep_bal);
+                            if returned > 0.0 {
+                                firm.receive_good(coin, returned);
+                                if let Some(b) = bank_firm.bank_mut() {
+                                    b.stats.withdrawals_paid += returned;
+                                }
+                            }
+                        }
+                        // Recover unpaid loans owed by this dying firm to this live bank.
+                        let owed: f64 = bank_firm
+                            .bank_mut()
+                            .map(|b| {
+                                let mut sum = 0.0;
+                                b.loans.retain(|loan| {
+                                    if loan.borrower == self_actor {
+                                        sum += loan.principal;
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                });
+                                sum
+                            })
+                            .unwrap_or(0.0);
+                        if owed > crate::game::econ_module::BANK_MIN_AMOUNT {
+                            let recovered = firm.release_good(coin, owed);
+                            if recovered > 0.0 {
+                                bank_firm.receive_good(coin, recovered);
+                            }
+                            let loss = (owed - recovered).max(0.0);
+                            if let Some(b) = bank_firm.bank_mut() {
+                                b.stats.loans_repaid += recovered;
+                                if loss > crate::game::econ_module::BANK_MIN_AMOUNT {
+                                    b.stats.loan_defaults += loss;
+                                    b.day_net -= loss;
+                                }
+                            }
+                        }
+                    }
+                }
                 let left = crate::game::share::liquidate(
                     &mut firm,
                     &self.market,

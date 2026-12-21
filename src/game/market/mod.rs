@@ -693,7 +693,7 @@ impl Market {
         rng: &mut dyn RngCore,
         banned: &std::collections::HashSet<usize>,
         mut nation: Option<&mut crate::game::nation::Nation>,
-    ) -> f64 {
+    ) -> crate::game::nation::BorrowOutcome {
         // Yesterday's sales have already been planned. Review and clear them before the new day.
         for pop in pops.iter_mut() {
             pop.review_offers(&factuals.config.pop);
@@ -730,7 +730,7 @@ impl Market {
                 && !factuals.is_untradeable(offer.good)
                 && !banned.contains(&offer.good)
         });
-        let mut nation_minted = 0.0;
+        let mut nation_minted = crate::game::nation::BorrowOutcome::default();
         let mut early_sales: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
         // The day's book starts before the nation's early buys, so those
         // buys log their sought and unmet units like any other buyer.
@@ -750,7 +750,7 @@ impl Market {
             });
             // Asks for the day, so the nation's buys meet asks like other buyers.
             self.post_asks(factuals, pops, firms, &offers);
-            nation_minted += nation.early_market_day_booked(self, factuals, &mut offers, pops, firms, &mut early_sales, Some(&mut book));
+            nation_minted.add(nation.early_market_day_booked(self, factuals, &mut offers, pops, firms, &mut early_sales, Some(&mut book)));
             let households: f64 = pops.iter().map(|p| p.demographics.household.count).sum();
             let sold_units = |sales: &HashMap<(Actor, usize), (f64, f64)>| -> HashMap<usize, f64> {
                 let mut by_good: HashMap<usize, f64> = HashMap::new();
@@ -760,8 +760,8 @@ impl Market {
                 by_good
             };
             let before_kept = sold_units(&early_sales);
-            nation_minted += nation.buy_admin_goods_booked(self, factuals, &mut offers, pops, firms, households, &mut early_sales, Some(&mut book));
-            nation_minted += nation.buy_military_goods_booked(self, factuals, &mut offers, pops, firms, &mut early_sales, Some(&mut book));
+            nation_minted.add(nation.buy_admin_goods_booked(self, factuals, &mut offers, pops, firms, households, &mut early_sales, Some(&mut book)));
+            nation_minted.add(nation.buy_military_goods_booked(self, factuals, &mut offers, pops, firms, &mut early_sales, Some(&mut book)));
             for (good, units) in sold_units(&early_sales) {
                 let kept = units - before_kept.get(&good).copied().unwrap_or(0.0);
                 if kept > 0.0 {
@@ -782,6 +782,10 @@ impl Market {
             &mut early_sales,
             &mut book,
         );
+        // Banking phase: withdrawals, deposits, loan repayments & defaults,
+        // new loans, deposit interest, and rate adjustment — before border
+        // trade and open-market shopping so borrowers have cash on hand.
+        crate::game::econ_module::run_bank_phase(self, factuals, pops, firms);
         // Trade across the border: merchants and foreign traders buy port
         // handling and goods off the posted offers and post their imports.
         if self.external.is_some() {
