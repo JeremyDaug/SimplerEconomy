@@ -100,8 +100,8 @@ pub struct ManagementState {
     /// Managerial work (units) the firm had to buy on the market at the last
     /// settlement: gross demand less [`Self::owner_buffer`], at least 0.
     pub work_need: f64,
-    /// Managerial work (units a day) the firm's pop owners supplied at the
-    /// last settlement, see [`owner_buffers`].
+    /// Managerial labor (units of the owners' `time`) the firm's pop owners
+    /// gave today, see [`run_owner_management_labor`].
     pub owner_buffer: f64,
     /// Bought managerial work not yet used. Under 1 after a day's use.
     pub work_credit: f64,
@@ -434,21 +434,16 @@ pub fn net_demand(cfg: &ManagementConfig, complexity: f64, owner_buffer: f64) ->
     (overhead_need(cfg, complexity) - owner_buffer.max(0.0)).max(0.0)
 }
 
-/// # Owner Buffers
+/// # Owner Firms
 ///
-/// The pop-owner managerial buffer of every live firm, by firm id.
+/// The live firms each pop owns, by pop id, in firm order.
 ///
 /// A pop owns a firm when it holds units of the firm's share good, or, when
 /// no pop or firm holds any of those units, when it has an ownership row for
-/// the firm (the same rule as [`crate::game::share::holders`]). Each pop that
-/// owns at least one live firm splits `owner_managerial_supply` evenly across
-/// the live firms it owns, and a firm's buffer is the sum of what its pop
-/// owners give it, capped at `owner_managerial_supply`. A pop owning one firm
-/// gives it the whole supply, a pop owning `N` firms gives each `supply / N`,
-/// and a firm owned only by other firms, or by nobody, gets 0.
-pub fn owner_buffers(market: &Market, firms: &[Firm], pops: &[Pop], cfg: &ManagementConfig) -> HashMap<usize, f64> {
-    let live: Vec<&Firm> = firms.iter().filter(|firm| !firm.is_dead()).collect();
-    // Firms each pop owns.
+/// the firm (the same rule as [`crate::game::share::holders`]). Dead firms and
+/// firms that are exempt from management, see [`is_exempt`], are left out.
+pub fn owner_firms(market: &Market, firms: &[Firm], pops: &[Pop]) -> BTreeMap<usize, Vec<usize>> {
+    let live: Vec<&Firm> = firms.iter().filter(|firm| !is_exempt(firm, market)).collect();
     let mut owned: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for firm in &live {
         let share = crate::game::good::SHARE_BASE + firm.id;
@@ -465,17 +460,78 @@ pub fn owner_buffers(market: &Market, firms: &[Firm], pops: &[Pop], cfg: &Manage
             owned.entry(pop).or_default().push(firm.id);
         }
     }
-    let mut buffers: HashMap<usize, f64> = HashMap::new();
-    for firms_owned in owned.values() {
-        let give = cfg.owner_managerial_supply.max(0.0) / firms_owned.len() as f64;
-        for &firm in firms_owned {
-            *buffers.entry(firm).or_insert(0.0) += give;
+    owned
+}
+
+/// # Run Owner Management Labor
+///
+/// Pop owners spend their own `time` (good 0) managing the live firms they
+/// own. Real labor, no coin moves, and nothing is conjured.
+///
+/// Runs once a day at the start of [`Market::market_day`], after pops have
+/// their morning `time` and before the market trades any of it or pops run
+/// their jobs. A unit test that calls [`super::run_management_phase`] directly
+/// calls this first if it wants owner labor.
+///
+/// Each pop that owns at least one live firm can give up to
+/// `min(time held, owner_managerial_supply)` of its time in all, split evenly
+/// across the firms it owns (a pop owning `N` firms gives each at most
+/// `supply / N`). A firm takes no more than its gross need
+/// (`complexity x managerial_work_per_complexity`) less what its other owners
+/// already gave, and no more than `owner_managerial_supply` in all, so no time
+/// is spent past what the firm needs. Owners are served in pop id order, and
+/// a share a firm cannot take is not passed on to the pop's other firms.
+///
+/// The time given is removed from the pop, and what is left stays available
+/// for the pop's own work. Each firm's [`ManagementState::owner_buffer`] is set
+/// to the time its owners gave today (0 when reset here), which
+/// [`super::run_management_phase`] nets off the gross demand. A pop with no
+/// time, and a firm owned only by other firms, give 0.
+pub fn run_owner_management_labor(market: &Market, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm]) {
+    let cfg = &factuals.config.firm.management;
+    for firm in firms.iter_mut() {
+        firm.management.owner_buffer = 0.0;
+    }
+    let owned = owner_firms(market, firms, pops);
+    let supply = cfg.owner_managerial_supply.max(0.0);
+    if supply <= 0.0 {
+        return;
+    }
+    // Gross need of each firm, by id.
+    let mut need: HashMap<usize, f64> = HashMap::new();
+    for firm in firms.iter().filter(|firm| !is_exempt(firm, market)) {
+        need.insert(firm.id, overhead_need(cfg, complexity(firm, factuals, None).total));
+    }
+    let mut pop_ids: Vec<usize> = owned.keys().copied().collect();
+    pop_ids.sort_unstable();
+    for pop_id in pop_ids {
+        let Some(pop_at) = pops.iter().position(|pop| pop.id == pop_id) else { continue };
+        let firms_owned = &owned[&pop_id];
+        let time = pops[pop_at].property.get(&TIME).map_or(0.0, |row| row.quantity).max(0.0);
+        let budget = time.min(supply);
+        if budget <= 0.0 {
+            continue;
+        }
+        let share = budget / firms_owned.len() as f64;
+        let mut given_total = 0.0;
+        for &firm_id in firms_owned {
+            let Some(firm) = firms.iter_mut().find(|firm| firm.id == firm_id) else { continue };
+            let gross = need.get(&firm_id).copied().unwrap_or(0.0);
+            let room = (gross - firm.management.owner_buffer).min(supply - firm.management.owner_buffer).max(0.0);
+            let give = share.min(room).min(budget - given_total).max(0.0);
+            if give > 0.0 {
+                firm.management.owner_buffer += give;
+                given_total += give;
+            }
+        }
+        if given_total > 0.0 {
+            if let Some(row) = pops[pop_at].property.get_mut(&TIME) {
+                let take = given_total.min(row.quantity);
+                row.spend_aged_first(take);
+                row.quantity -= take;
+            }
         }
     }
-    for value in buffers.values_mut() {
-        *value = value.min(cfg.owner_managerial_supply.max(0.0));
-    }
-    buffers
 }
 
 /// # Daily Cost

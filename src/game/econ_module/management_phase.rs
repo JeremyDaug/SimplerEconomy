@@ -10,16 +10,21 @@
 //!
 //! 1. **Score.** The firm's [`ManagementState`] gets today's complexity and its
 //!    need for managerial work.
-//! 2. **Buy.** The firm bids for the whole units it is short of, after its
+//! 2. **In-house stock.** Managerial work the firm already holds, such as
+//!    what its own support line made, is used first: up to what is left of
+//!    the need after its credit is removed from its holdings with
+//!    [`Firm::release_good`], and its own posted offers of the good are cut
+//!    to what it still holds, so it never buys from or sells itself.
+//! 3. **Buy.** The firm bids for the whole units it is short of, after its
 //!    credit, at up to `price_mult` times the market price, and spends no more
 //!    than `cash_share` of its coin. Each unit is paid for with real coin to a
 //!    real seller, so the coin ledger balances, and the sale goes on the day's
 //!    sales and book. The bid shows on the book as demand, at the market price.
-//! 3. **Use.** What it bought joins its credit, the day's need is taken from
+//! 4. **Use.** What it bought joins its credit, the day's need is taken from
 //!    the credit, and the rest carries over. The good is consumed, never
 //!    conjured: the managerial work was someone's stock, and the coin went to
 //!    that someone.
-//! 4. **Book.** The coin paid is booked as the firm's input cost, so its profit
+//! 5. **Book.** The coin paid is booked as the firm's input cost, so its profit
 //!    is after management. Fulfillment is the share of the need met, held
 //!    within `min_fulfillment` to 1.
 //!
@@ -35,7 +40,7 @@ use crate::game::market::Market;
 use crate::game::pop::{Pop, SellOffer, ShopBook};
 
 use super::constants::MIN_LOT;
-use super::management::{complexity, is_exempt, managerial_work_good, net_demand, owner_buffers, ManagementState};
+use super::management::{complexity, is_exempt, managerial_work_good, net_demand, ManagementState};
 use super::market_phase::{execute_fills, note_storage_demand, plan_buy};
 use super::BuyOrder;
 
@@ -60,19 +65,18 @@ pub(crate) fn run_management_phase(
     };
     let cfg = &factuals.config.firm.management;
     let work_good = managerial_work_good(factuals);
-    let buffers = owner_buffers(market, firms, pops, cfg);
     let mut order: Vec<usize> = (0..firms.len()).filter(|&at| !is_exempt(&firms[at], market)).collect();
     order.sort_by_key(|&at| firms[at].id);
     for at in order {
         let score = complexity(&firms[at], factuals, None);
-        let buffer = buffers.get(&firms[at].id).copied().unwrap_or(0.0);
+        // The owners' time given today, see `run_owner_management_labor`.
+        let buffer = firms[at].management.owner_buffer;
         // A good the world lacks is no need.
         let need = if work_good.is_some() { net_demand(cfg, score.total, buffer) } else { 0.0 };
         {
             let state: &mut ManagementState = &mut firms[at].management;
             state.complexity = score.total;
             state.work_need = need;
-            state.owner_buffer = buffer;
             state.paid_today = 0.0;
         }
         let Some(good) = work_good.filter(|_| need > 0.0) else {
@@ -81,12 +85,27 @@ pub(crate) fn run_management_phase(
         };
         // Buy: the whole units short of the credit.
         let mut trader = std::mem::replace(&mut firms[at], Firm::new(usize::MAX, String::new()));
+        // In-house stock first: managerial work the firm made itself (a
+        // support line) is used before any is bought, so a firm never has to
+        // buy its own output. It is removed from the firm's holdings, and its
+        // own offers of it are trimmed to what is left.
+        let own_used = trader
+            .holding(good)
+            .min((need - trader.management.work_credit).max(0.0))
+            .max(0.0);
+        let own_used = if own_used > 0.0 { trader.release_good(good, own_used) } else { 0.0 };
+        if own_used > 0.0 {
+            let left = trader.holding(good);
+            for offer in offers.iter_mut().filter(|o| o.good == good && o.seller == Actor::Firm(trader.id)) {
+                offer.amount = offer.amount.min(left);
+            }
+        }
         let buyer = Actor::Firm(trader.id);
         let budget = cfg.cash_share * trader.holding(coin).max(0.0);
         let (mut got, mut paid) = (0.0, 0.0);
         let max_price = market.price(good) * cfg.price_mult;
         if max_price.is_finite() && max_price > 0.0 && !banned.contains(&good) {
-            let short = (need - trader.management.work_credit).max(0.0).ceil();
+            let short = (need - trader.management.work_credit - own_used).max(0.0).ceil();
             let units = short.min((budget / max_price).floor());
             if units >= MIN_LOT {
                 let buy = BuyOrder { good, max_price, units };
@@ -102,7 +121,7 @@ pub(crate) fn run_management_phase(
         }
         // Use: what was bought joins the credit and the day's need comes off it.
         let state = &mut trader.management;
-        let have = state.work_credit + got;
+        let have = state.work_credit + own_used + got;
         let used = have.min(need);
         state.work_credit = (have - used).max(0.0);
         let met = if need > 0.0 { (used / need).min(1.0) } else { 1.0 };

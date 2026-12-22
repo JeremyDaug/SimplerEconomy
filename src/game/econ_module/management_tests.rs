@@ -131,11 +131,25 @@ fn offers_of(seller: usize, units: f64) -> Vec<SellOffer> {
     vec![SellOffer { seller: Actor::Firm(seller), good: MANAGERIAL, amount: units }]
 }
 
-/// Runs one management day over `firms`.
+/// Runs one management day over `firms`, with no pops. Owner labor is a
+/// separate step, see [`run_owner_management_labor`]; tests that want it call
+/// it first with their owner pops.
 fn day(market: &Market, factuals: &Factuals, firms: &mut [Firm], offers: &mut Vec<SellOffer>) {
     let mut pops: Vec<Pop> = Vec::new();
     let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
     run_management_phase(market, factuals, &mut pops, firms, offers, &HashSet::new(), &mut sales, &mut book);
+}
+
+/// A pop with `time` units of time and `coin` coin.
+fn pop_with(id: usize, time: f64, coin: f64) -> Pop {
+    let mut pop = Pop::new(id);
+    pop.property.insert(TIME, crate::game::pop_property::PopPRow::new(time));
+    pop.property.insert(COIN, crate::game::pop_property::PopPRow::new(coin));
+    pop
+}
+
+fn pop_time(pop: &Pop) -> f64 {
+    pop.property.get(&TIME).map_or(0.0, |row| row.quantity)
 }
 
 fn score(firm: &Firm, factuals: &Factuals) -> f64 {
@@ -147,16 +161,20 @@ fn leave_a_small_single_line_firm_free_of_overhead() {
     let factuals = world(true);
     let mut market = market(2.0);
     let mut firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), manager_shop(20, 50.0)];
-    // One pop owns the firm, so it supplies the whole owner buffer (1.0).
+    // One pop owns the firm and spends 0.25 of its time managing it, which
+    // covers its 0.25 gross demand.
     market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+    let mut pops = vec![pop_with(7, 10.0, 5.0)];
     let total = score(&firms[0], &factuals);
     near(total, 1.0);
     let cfg = &factuals.config.firm.management;
     near(overhead_need(cfg, total), 0.25);
     assert_eq!(net_demand(cfg, total, 1.0), 0.0);
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(pop_time(&pops[0]), 9.75);
     let mut offers = offers_of(20, 50.0);
     day(&market, &factuals, &mut firms, &mut offers);
-    near(firms[0].management.owner_buffer, 1.0);
+    near(firms[0].management.owner_buffer, 0.25);
     let state = &firms[0].management;
     assert_eq!(state.fulfillment, 1.0);
     assert_eq!((state.paid_today, state.work_need), (0.0, 0.0));
@@ -434,50 +452,137 @@ fn boost_managerial_and_clerical_work_with_optional_paper_in_the_world_data() {
 fn give_a_pop_owner_a_managerial_buffer_split_across_its_firms() {
     let factuals = world(true);
     let cfg = factuals.config.firm.management.clone();
-    // One pop owning one small firm: buffer 1.0 covers its 0.25 gross demand.
+    near(cfg.owner_managerial_supply, 1.0);
+    // One pop owning one small firm: it spends 0.25 of its time, the firm's
+    // whole gross demand, and keeps the rest.
     let mut market = market(2.0);
     market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
     let mut firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), manager_shop(20, 50.0)];
-    let buffers = owner_buffers(&market, &firms, &[], &cfg);
-    near(buffers[&1], 1.0);
+    let mut pops = vec![pop_with(7, 10.0, 5.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 0.25);
+    near(pop_time(&pops[0]), 9.75);
+    near(pops[0].property[&COIN].quantity, 5.0);
     let mut offers = offers_of(20, 50.0);
     day(&market, &factuals, &mut firms, &mut offers);
     assert_eq!(firms[0].management.work_need, 0.0);
     assert_eq!(firms[0].management.fulfillment, 1.0);
     assert_eq!(firms[0].holding(COIN), 100.0);
 
-    // One pop owning four firms: 0.25 each.
+    // One pop owning four firms: 1.0 of time split evenly, 0.25 each, and
+    // the pop has 9.0 left.
     let mut market = self::market(2.0);
     let mut firms = Vec::new();
     for id in 1..=4 {
         market.issue_ownership(crate::game::market::OwnershipSubject::Firm(id), 7, 1.0);
         firms.push(firm_with(id, 100.0, &[(SAW, 1.0)]));
     }
-    let buffers = owner_buffers(&market, &firms, &[], &cfg);
-    for id in 1..=4 {
-        near(buffers[&id], 0.25);
+    let mut pops = vec![pop_with(7, 10.0, 0.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    for id in 0..4 {
+        near(firms[id].management.owner_buffer, 0.25);
     }
-    // Twenty shell firms would get 0.05 each.
+    near(pop_time(&pops[0]), 9.0);
+    // Twenty shell firms would get 0.05 each, still 1.0 of time in all.
     let mut market20 = self::market(2.0);
     let mut firms20 = Vec::new();
     for id in 1..=20 {
         market20.issue_ownership(crate::game::market::OwnershipSubject::Firm(id), 7, 1.0);
         firms20.push(firm_with(id, 100.0, &[(SAW, 1.0)]));
     }
-    near(owner_buffers(&market20, &firms20, &[], &cfg)[&3], 0.05);
+    let mut pops20 = vec![pop_with(7, 10.0, 0.0)];
+    run_owner_management_labor(&market20, &factuals, &mut pops20, &mut firms20);
+    near(firms20[2].management.owner_buffer, 0.05);
+    near(pop_time(&pops20[0]), 9.0);
 
     // A firm owned only by another firm gets no buffer.
     let market = self::market(2.0);
     let mut holder = Firm::new(30, "Holding".into());
     holder.receive_good(crate::game::good::SHARE_BASE + 1, 1.0);
-    let firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), holder];
-    assert_eq!(owner_buffers(&market, &firms, &[], &cfg).get(&1).copied().unwrap_or(0.0), 0.0);
+    let mut firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), holder];
+    let mut pops = vec![pop_with(7, 10.0, 0.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    assert_eq!(firms[0].management.owner_buffer, 0.0);
+    near(pop_time(&pops[0]), 10.0);
 
     // Share units held by a pop count as ownership too.
-    let mut owner = Pop::new(9);
+    let mut owner = pop_with(9, 10.0, 0.0);
     owner.property.insert(crate::game::good::SHARE_BASE + 1, crate::game::pop_property::PopPRow::new(1.0));
-    let firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)])];
-    near(owner_buffers(&market, &firms, &[owner], &cfg)[&1], 1.0);
+    let mut firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)])];
+    let mut pops = vec![owner];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 0.25);
+    near(pop_time(&pops[0]), 9.75);
+}
+
+#[test]
+fn a_pop_owner_with_little_time_gives_only_what_it_has() {
+    let factuals = world(true);
+    let mut market = market(2.0);
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+    // No time: no labor, and the firm must buy its whole 0.25 need.
+    let mut firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), manager_shop(20, 50.0)];
+    let mut pops = vec![pop_with(7, 0.0, 5.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    assert_eq!(firms[0].management.owner_buffer, 0.0);
+    let mut offers = offers_of(20, 50.0);
+    day(&market, &factuals, &mut firms, &mut offers);
+    near(firms[0].management.work_need, 0.25);
+    assert!(firms[0].holding(COIN) < 100.0, "the firm buys its work");
+
+    // 0.1 time over two owned firms: 0.05 each, and the pop ends with none.
+    let mut market = self::market(2.0);
+    let mut firms = Vec::new();
+    for id in 1..=2 {
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(id), 7, 1.0);
+        firms.push(firm_with(id, 100.0, &[(SAW, 1.0)]));
+    }
+    let mut pops = vec![pop_with(7, 0.1, 5.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 0.05);
+    near(firms[1].management.owner_buffer, 0.05);
+    near(pop_time(&pops[0]), 0.0);
+    near(pops[0].property[&COIN].quantity, 5.0);
+
+    // A second day starts the buffer over; nothing is carried.
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    assert_eq!(firms[0].management.owner_buffer, 0.0);
+}
+
+#[test]
+fn a_firm_uses_its_own_managerial_work_before_buying() {
+    let factuals = world(true);
+    // A saw with its own support line holding 3 managerial work, and its own
+    // offer of that stock posted on the book.
+    let mut firm = firm_with(1, 100.0, &[(SAW, 16.0), (MANAGE, 1.0)]);
+    firm.receive_good(MANAGERIAL, 3.0);
+    let need = overhead_need(&factuals.config.firm.management, score(&firm, &factuals));
+    assert!(need > 1.0 && need < 3.0, "need {need}");
+    let market = market(2.0);
+    let mut firms = vec![firm, manager_shop(20, 50.0)];
+    let mut offers = offers_of(20, 50.0);
+    offers.push(SellOffer { seller: Actor::Firm(1), good: MANAGERIAL, amount: 3.0 });
+    day(&market, &factuals, &mut firms, &mut offers);
+    near(firms[0].holding(MANAGERIAL), 3.0 - need);
+    near(firms[0].management.work_used, need);
+    assert_eq!(firms[0].management.fulfillment, 1.0);
+    assert_eq!(firms[0].holding(COIN), 100.0, "nothing bought");
+    assert_eq!(offers[0].amount, 50.0, "the shop sold nothing");
+    let own = offers.iter().find(|o| o.seller == Actor::Firm(1)).unwrap();
+    near(own.amount, 3.0 - need);
+
+    // Part of the need in stock: the rest is bought, in whole units.
+    let mut firm = firm_with(1, 100.0, &[(SAW, 16.0)]);
+    firm.receive_good(MANAGERIAL, 0.5);
+    let mut firms = vec![firm, manager_shop(20, 50.0)];
+    let mut offers = offers_of(20, 50.0);
+    day(&market, &factuals, &mut firms, &mut offers);
+    near(firms[0].holding(MANAGERIAL), 0.0);
+    let bought = 50.0 - offers[0].amount;
+    assert!(bought >= (need - 0.5).ceil() - 1e-9, "bought {bought}");
+    assert!(firms[0].holding(COIN) < 100.0);
+    assert_eq!(firms[0].management.fulfillment, 1.0);
+    // (The seller shop has no coin row, so the coin paid is not tracked here.)
 }
 
 #[test]
