@@ -531,6 +531,8 @@ pub struct FirmConfig {
     pub unrelated_line_cost: f64,
     /// Managerial complexity tunables, see [`ManagementConfig`].
     pub management: ManagementConfig,
+    /// Subfirm and holding-company tunables, see [`SubfirmConfig`].
+    pub subfirm: SubfirmConfig,
     /// Days in a row a line after the first may stay at the least target or
     /// fail to fund a run, and, counted apart, days in a row it may fail to
     /// pay for itself, before the firm drops it. 0 never drops a line.
@@ -732,6 +734,7 @@ impl Default for FirmConfig {
             related_shared_weight: FIRM_RELATED_SHARED_WEIGHT,
             unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
             management: ManagementConfig::default(),
+            subfirm: SubfirmConfig::default(),
             line_drop_days: FIRM_LINE_DROP_DAYS,
             line_demand_share: FIRM_LINE_DEMAND_SHARE,
             security_weight: FIRM_SECURITY_WEIGHT,
@@ -858,6 +861,7 @@ impl FirmConfig {
         at_least(problems, "firm.related_shared_weight", self.related_shared_weight, 0.0);
         at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
         self.management.validate(problems);
+        self.subfirm.validate(problems);
         at_least(problems, "firm.line_demand_share", self.line_demand_share, 0.0);
         at_least(problems, "firm.security_weight", self.security_weight, 0.0);
         at_least(problems, "firm.line_chase_sales", self.line_chase_sales, 0.0);
@@ -955,6 +959,95 @@ impl ManagementConfig {
         at_least(problems, "firm.management.price_mult", self.price_mult, 1.0);
         unit_share(problems, "firm.management.cash_share", self.cash_share);
         unit_share(problems, "firm.management.expand_min_fulfillment", self.expand_min_fulfillment);
+    }
+}
+
+/// Subfirm, holding-company, acquisition, liability, and off-market supply tunables.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SubfirmConfig {
+    /// Minimum direct stake at which a held firm counts as an overseen subfirm
+    /// (keeping tiny passive portfolio stakes from triggering `oversight_base_cost`).
+    pub oversight_min_stake: f64,
+    /// High base complexity cost once a firm oversees at least one subfirm.
+    pub oversight_base_cost: f64,
+    /// Flat oversight complexity added per overseen subfirm.
+    pub oversight_per_child: f64,
+    /// Multiplier on `child.own_complexity * effective_control^oversight_control_exp`.
+    pub oversight_scale_k: f64,
+    /// Exponent on `effective_control` in parent oversight complexity.
+    pub oversight_control_exp: f64,
+    /// Minimum parent complexity before a spin-off is considered.
+    pub spinoff_min_complexity: f64,
+    /// Required fractional complexity reduction (`new_parent + oversight < current * (1 - margin)`).
+    pub spinoff_margin: f64,
+    /// Consecutive days spin-off savings must hold before executing.
+    pub spinoff_confirm_days: u32,
+    /// Cooldown days after a spin-off before the parent can spin off again.
+    pub spinoff_cooldown_days: u32,
+    /// Quick stand-up startup capital multiplier for parent-founded subsidiaries.
+    pub direct_found_standup_mult: f64,
+    /// Initial production target multiplier for parent-founded subsidiaries.
+    pub direct_found_target_mult: f64,
+    /// Runway threshold (days of running cost) below which a firm is distressed for rescue buyouts.
+    pub rescue_min_runway_days: f64,
+    /// Maximum fraction of an investor's spare coin spent on a single rescue capital injection.
+    pub rescue_max_cash_share: f64,
+    /// Minimum `effective_control` at which a parent bails out a starving child.
+    pub bailout_control_threshold: f64,
+    /// Maximum fraction of a parent's spare coin transferred in a single bailout.
+    pub bailout_max_cash_share: f64,
+    /// Minimum `effective_control` at which children absorb a collapsing parent's uncovered losses.
+    pub liability_control_threshold: f64,
+    /// Minimum `effective_control` for moderate-tie first-dibs off-market trades.
+    pub first_dibs_min_control: f64,
+    /// Minimum `effective_control` for highly integrated direct internal transfers.
+    pub internal_transfer_min_control: f64,
+}
+
+impl Default for SubfirmConfig {
+    fn default() -> Self {
+        Self {
+            oversight_min_stake: 0.20,
+            oversight_base_cost: 12.0,
+            oversight_per_child: 1.5,
+            oversight_scale_k: 0.35,
+            oversight_control_exp: 1.5,
+            spinoff_min_complexity: 30.0,
+            spinoff_margin: 0.10,
+            spinoff_confirm_days: 5,
+            spinoff_cooldown_days: 30,
+            direct_found_standup_mult: 2.5,
+            direct_found_target_mult: 2.0,
+            rescue_min_runway_days: 3.0,
+            rescue_max_cash_share: 0.30,
+            bailout_control_threshold: 0.60,
+            bailout_max_cash_share: 0.25,
+            liability_control_threshold: 0.60,
+            first_dibs_min_control: 0.30,
+            internal_transfer_min_control: 0.80,
+        }
+    }
+}
+
+impl SubfirmConfig {
+    pub(super) fn validate(&self, problems: &mut Vec<String>) {
+        unit_share(problems, "firm.subfirm.oversight_min_stake", self.oversight_min_stake);
+        at_least(problems, "firm.subfirm.oversight_base_cost", self.oversight_base_cost, 0.0);
+        at_least(problems, "firm.subfirm.oversight_per_child", self.oversight_per_child, 0.0);
+        at_least(problems, "firm.subfirm.oversight_scale_k", self.oversight_scale_k, 0.0);
+        at_least(problems, "firm.subfirm.oversight_control_exp", self.oversight_control_exp, 0.0);
+        at_least(problems, "firm.subfirm.spinoff_min_complexity", self.spinoff_min_complexity, 0.0);
+        unit_share(problems, "firm.subfirm.spinoff_margin", self.spinoff_margin);
+        at_least(problems, "firm.subfirm.direct_found_standup_mult", self.direct_found_standup_mult, 1.0);
+        at_least(problems, "firm.subfirm.direct_found_target_mult", self.direct_found_target_mult, 1.0);
+        at_least(problems, "firm.subfirm.rescue_min_runway_days", self.rescue_min_runway_days, 0.0);
+        unit_share(problems, "firm.subfirm.rescue_max_cash_share", self.rescue_max_cash_share);
+        unit_share(problems, "firm.subfirm.bailout_control_threshold", self.bailout_control_threshold);
+        unit_share(problems, "firm.subfirm.bailout_max_cash_share", self.bailout_max_cash_share);
+        unit_share(problems, "firm.subfirm.liability_control_threshold", self.liability_control_threshold);
+        unit_share(problems, "firm.subfirm.first_dibs_min_control", self.first_dibs_min_control);
+        unit_share(problems, "firm.subfirm.internal_transfer_min_control", self.internal_transfer_min_control);
     }
 }
 

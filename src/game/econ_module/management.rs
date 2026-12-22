@@ -80,7 +80,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::game::pop::Pop;
 
 use crate::game::actor::Actor;
-use crate::game::config::ManagementConfig;
+use crate::game::config::{ManagementConfig, SubfirmConfig};
+use crate::game::ownership_graph::OwnershipGraph;
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::good::TIME;
@@ -95,8 +96,10 @@ use super::EconomicModule;
 /// `Default` is a firm with no overhead working at full fulfillment.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManagementState {
-    /// The complexity score the firm had at the last settlement.
+    /// The complexity score the firm had at the last settlement (own + oversight).
     pub complexity: f64,
+    /// Parent oversight complexity from overseen subsidiaries at the last settlement.
+    pub oversight_complexity: f64,
     /// Managerial work (units) the firm had to buy on the market at the last
     /// settlement: gross demand less [`Self::owner_buffer`], at least 0.
     pub work_need: f64,
@@ -121,6 +124,7 @@ impl Default for ManagementState {
     fn default() -> Self {
         Self {
             complexity: 0.0,
+            oversight_complexity: 0.0,
             work_need: 0.0,
             owner_buffer: 0.0,
             work_credit: 0.0,
@@ -417,6 +421,45 @@ pub fn complexity(firm: &Firm, factuals: &Factuals, extra: Option<(&Process, f64
     Complexity { base_scale, coord_mult, modules: scored.len(), total: base_scale * coord_mult }
 }
 
+/// # Oversight Complexity
+///
+/// Parent oversight complexity from subsidiaries held at or above
+/// `cfg.oversight_min_stake`:
+///
+/// `base_cost + sum_children(per_child + scale_k * child_own_complexity * effective_control^exp)`
+///
+/// Returns `0.0` when the firm has no overseen subsidiaries (keeping tiny
+/// passive portfolio stakes below `oversight_min_stake` free of `base_cost`).
+/// Uses each child's **own** complexity (excluding the child's own oversight)
+/// so there is no double-counting or recursion on ownership cycles.
+pub fn oversight_complexity(
+    parent_id: usize,
+    graph: &OwnershipGraph,
+    own_complexities: &HashMap<usize, f64>,
+    cfg: &SubfirmConfig,
+) -> f64 {
+    let mut overseen = 0usize;
+    let mut per_child_sum = 0.0;
+    for (child_id, stake, ctrl) in graph.children_of(parent_id) {
+        if stake + 1e-12 < cfg.oversight_min_stake {
+            continue;
+        }
+        overseen += 1;
+        let child_own = own_complexities.get(&child_id).copied().unwrap_or(0.0).max(0.0);
+        let ctrl_term = if ctrl > 0.0 {
+            ctrl.powf(cfg.oversight_control_exp.max(0.0))
+        } else {
+            0.0
+        };
+        per_child_sum += cfg.oversight_per_child + cfg.oversight_scale_k * child_own * ctrl_term;
+    }
+    if overseen == 0 {
+        0.0
+    } else {
+        (cfg.oversight_base_cost + per_child_sum).max(0.0)
+    }
+}
+
 /// # Overhead Need
 ///
 /// The gross managerial work (units) a day that a firm of `complexity`
@@ -521,10 +564,17 @@ pub fn run_owner_management_labor(market: &Market, factuals: &Factuals, pops: &m
     let Some(work_good) = managerial_work_good(factuals) else { return };
     let price = market.price(work_good).max(0.0);
     let owned = owner_firms(market, firms, pops);
-    // Gross need of each firm, by id.
-    let mut need: HashMap<usize, f64> = HashMap::new();
+    // Own complexity of each live non-exempt firm, by id (excludes oversight).
+    let mut own_complexities: HashMap<usize, f64> = HashMap::new();
     for firm in firms.iter().filter(|firm| !is_exempt(firm, market)) {
-        need.insert(firm.id, overhead_need(cfg, complexity(firm, factuals, None).total));
+        own_complexities.insert(firm.id, complexity(firm, factuals, None).total);
+    }
+    let sub_cfg = &factuals.config.firm.subfirm;
+    // Gross need of each firm, by id (own + parent oversight).
+    let mut need: HashMap<usize, f64> = HashMap::new();
+    for (&fid, &own) in &own_complexities {
+        let ov = oversight_complexity(fid, &market.ownership_graph, &own_complexities, sub_cfg);
+        need.insert(fid, overhead_need(cfg, own + ov));
     }
     // Where each firm sits, by id.
     let at_of: HashMap<usize, usize> = firms.iter().enumerate().map(|(at, firm)| (firm.id, at)).collect();

@@ -91,7 +91,7 @@ pub use domestic_merchant::{
 };
 pub use management::{
     complexity, daily_cost, is_exempt, is_support_process, managerial_work_good, marginal_cost, overhead_need,
-    net_demand, owner_firms, run_owner_management_labor, Complexity, ManagementState, Relation,
+    net_demand, oversight_complexity, owner_firms, run_owner_management_labor, Complexity, ManagementState, Relation,
 };
 pub(crate) use management_phase::run_management_phase;
 pub(crate) use market_phase::{run_market_phase, settle_market_day};

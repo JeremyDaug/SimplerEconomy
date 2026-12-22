@@ -783,3 +783,59 @@ fn an_unmet_managerial_bid_stands_in_one_deal_step_up_capped_by_what_it_can_bear
     assert!(budget / short < 2.0 * (1.0 + step), "short {short}");
     near(sum / count as f64, budget / short);
 }
+
+#[test]
+fn oversight_complexity_ignores_tiny_stakes_scales_with_control_and_handles_cycles() {
+    use crate::game::config::SubfirmConfig;
+    use crate::game::econ_module::oversight_complexity;
+    use crate::game::firm::FirmPRow;
+    use crate::game::ownership_graph::OwnershipGraph;
+    use crate::game::share::share_id;
+    use std::collections::HashMap;
+
+    let cfg = SubfirmConfig::default();
+    let market = Market::new(1);
+
+    // Firm 1 holds 10% of Firm 2 (below oversight_min_stake 0.20) -> 0 oversight.
+    let mut f1 = Firm::new(1, "Passive".into());
+    f1.personality.centralization = 1.0;
+    f1.property.insert(share_id(2), FirmPRow::new().with_quantity(1.0));
+    let mut pop = Pop::new(1);
+    pop.property.insert(share_id(2), crate::game::pop_property::PopPRow::new(9.0));
+    let f2 = Firm::new(2, "Target".into());
+    let g_tiny = OwnershipGraph::build_from_slices(&market, &[pop], &[f1.clone(), f2.clone()]);
+    let own: HashMap<usize, f64> = [(1, 10.0), (2, 40.0)].into_iter().collect();
+    assert_eq!(oversight_complexity(1, &g_tiny, &own, &cfg), 0.0);
+
+    // Holding company (centralization = -1.0 -> ctrl = 0.0) vs Integrated parent (centralization = 1.0 -> ctrl = 1.0)
+    // both holding 100% of Firm 2 (own complexity 40.0).
+    let mut holding = Firm::new(10, "Holding".into());
+    holding.personality.centralization = -1.0;
+    holding.property.insert(share_id(2), FirmPRow::new().with_quantity(10.0));
+    let g_hold = OwnershipGraph::build_from_slices(&market, &[], &[holding, f2.clone()]);
+    let ov_hold = oversight_complexity(10, &g_hold, &own, &cfg);
+    assert!((ov_hold - (cfg.oversight_base_cost + cfg.oversight_per_child)).abs() < 1e-9);
+
+    let mut integrated = Firm::new(11, "Integrated".into());
+    integrated.personality.centralization = 1.0;
+    integrated.property.insert(share_id(2), FirmPRow::new().with_quantity(10.0));
+    let g_int = OwnershipGraph::build_from_slices(&market, &[], &[integrated, f2.clone()]);
+    let ov_int = oversight_complexity(11, &g_int, &own, &cfg);
+    let expected_int = cfg.oversight_base_cost + cfg.oversight_per_child + cfg.oversight_scale_k * 40.0;
+    assert!((ov_int - expected_int).abs() < 1e-9);
+    assert!(ov_int > ov_hold);
+
+    // Cycle A <-> B: each uses only the other's own complexity, no recursion or double counting.
+    let mut a = Firm::new(20, "A".into());
+    a.personality.centralization = 1.0;
+    a.property.insert(share_id(21), FirmPRow::new().with_quantity(10.0));
+    let mut b = Firm::new(21, "B".into());
+    b.personality.centralization = 1.0;
+    b.property.insert(share_id(20), FirmPRow::new().with_quantity(10.0));
+    let g_cyc = OwnershipGraph::build_from_slices(&market, &[], &[a, b]);
+    let own_cyc: HashMap<usize, f64> = [(20, 25.0), (21, 35.0)].into_iter().collect();
+    let ov_a = oversight_complexity(20, &g_cyc, &own_cyc, &cfg);
+    let ov_b = oversight_complexity(21, &g_cyc, &own_cyc, &cfg);
+    assert!((ov_a - (cfg.oversight_base_cost + cfg.oversight_per_child + cfg.oversight_scale_k * 35.0)).abs() < 1e-9);
+    assert!((ov_b - (cfg.oversight_base_cost + cfg.oversight_per_child + cfg.oversight_scale_k * 25.0)).abs() < 1e-9);
+}

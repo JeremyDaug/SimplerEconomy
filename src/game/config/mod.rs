@@ -912,7 +912,7 @@ mod firm;
 
 pub use pop::PopConfig;
 pub use market::{MarketConfig, DealConfig, MarketPriorityConfig};
-pub use firm::{FirmConfig, ManagementConfig};
+pub use firm::{FirmConfig, ManagementConfig, SubfirmConfig};
 
 fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
     if value.is_finite() {
