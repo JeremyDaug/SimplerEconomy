@@ -331,6 +331,24 @@ pub const LOAN_INVESTMENT_SAFETY_AGGRESSION_SLOPE: f64 = 0.5;
 /// self-funds its expansions.
 pub const LOAN_INVESTMENT_MIN_AGGRESSION: f64 = -0.75;
 
+/// Smallest line-target boost: a bank-funded line opens at this multiple of
+/// the usual starting target, and only when unmet demand covers it.
+pub const LOAN_LINE_BOOST_MIN: f64 = 1.5;
+
+/// Largest line-target boost, reached by an aggressive firm facing demand of
+/// two runs or more.
+pub const LOAN_LINE_BOOST_MAX: f64 = 2.0;
+
+/// Share of the spare coin the most conservative actor (aggression -1) puts
+/// toward early repayment each day; 0 for aggression 0.5 and over.
+pub const BANK_EARLY_PAYDOWN_MAX_SHARE: f64 = 0.75;
+
+/// Aggression at and over which an actor prepays nothing.
+pub const BANK_EARLY_PAYDOWN_ZERO_AGGRESSION: f64 = 0.5;
+
+/// Aggression span (from -1 up to the zero point) the prepayment share falls over.
+pub const BANK_EARLY_PAYDOWN_SPAN: f64 = 1.5;
+
 /// Days of basic needs a pop keeps on hand before depositing spare coin.
 pub const BANK_POP_DEPOSIT_BUFFER_DAYS: f64 = 3.0;
 

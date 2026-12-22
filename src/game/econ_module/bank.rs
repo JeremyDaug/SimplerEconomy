@@ -19,6 +19,17 @@
 //!    balance a day (35% at a zero rate, all of it at 1 coin or less). If the
 //!    day's requests exceed bank cash the bank pays pro rata and carries the
 //!    rest in `pending_withdrawals`.
+//!    **Early paydown** (step 1b, before deposits). A borrower with spare coin
+//!    repays loan principal early rather than depositing it at a lower rate.
+//!    Spare is what a deposit would use: a pop's holding above 3 days of basic
+//!    needs, a firm's above 1.5 x reserve target + line fund + plan fund + module
+//!    reserve. The share it spends is `((0.5 - aggression) / 1.5) x 0.75`
+//!    ([`early_paydown_share`]): 75% for the most conservative actor, 25% for a
+//!    neutral one, nothing from aggression 0.5 up. It is spread over all its
+//!    loans, highest `rate` first (ties to the lower bank id), coin moving
+//!    borrower -> bank. A loan paid off leaves the book; a part-paid one keeps
+//!    its scheduled payment, so it clears early. Counted in
+//!    `BankStats::loans_repaid` and `BankStats::early_repayments`.
 //! 2. **Deposits.** Pops keep 3 days of basic needs and deposit half the
 //!    excess. Non-bank firms keep 1.5 x reserve target + line fund + plan fund
 //!    + module reserve and deposit half the excess. An actor deposits only where
@@ -110,7 +121,17 @@
 //! new line has spent it (the earmark is a claim on the firm's coin, not extra
 //! coin). The bank books a [`Loan`] of kind `LoanKind::Investment` and counts it
 //! in `BankStats::investment_loans_originated`; repayment, arrears and
-//! write-off are the same as any loan. Pops do not borrow to found firms: the
+//! write-off are the same as any loan. **Boosted lines.** A firm that made a
+//! profit, is above its reserve, is not a bank, has aggression above -0.75 and
+//! faces unmet demand of at least 1.5 runs of the line may open it at 1.5x to
+//! 2x its usual starting target ([`line_boost`]: aim `1.5 + 0.5 x aggression`
+//! for aggression above 0, capped by demand in runs and 2.0), after checking the
+//! larger inputs are obtainable. It borrows the boosted cost beyond what it has
+//! for the line (its spare, plus the owner's payment when the owner pays in,
+//! counted once) on the same return gate with the boosted margin. If the loan
+//! is refused it opens the usual 1x line (with the usual loan if it was
+//! bank-funded). Boosted lines are counted in `BankStats::boosted_lines` and
+//! `boost_sum`. Pops do not borrow to found firms: the
 //! new firm has no profit record yet, so the loan would rest on the founder's
 //! income, which is consumption-credit risk. See `econ_module/investment.rs`.
 //!
@@ -248,6 +269,14 @@ pub struct BankStats {
     pub investment_loans_originated: f64,
     /// Number of investment loans originated.
     pub investment_loan_count: u32,
+    /// Investment loans that funded a boosted line (a line opened at
+    /// `LOAN_LINE_BOOST_MIN` to `LOAN_LINE_BOOST_MAX` x the usual target).
+    pub boosted_lines: u32,
+    /// Sum of the boost multipliers of those lines, for the average.
+    pub boost_sum: f64,
+    /// Loan principal repaid early by borrowers with spare coin (also counted
+    /// in `loans_repaid`).
+    pub early_repayments: f64,
     /// Total loan principal repaid by borrowers.
     pub loans_repaid: f64,
     /// Total loan principal written off due to defaults or borrower death.

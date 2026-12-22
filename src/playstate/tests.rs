@@ -2351,26 +2351,33 @@ mod add_lines_should {
         state
     }
 
+
     #[test]
     fn borrow_from_a_bank_for_a_line_neither_the_firm_nor_its_owner_can_pay() {
         use crate::game::econ_module::{LoanKind, LOAN_INVESTMENT_TERM_DAYS};
         let mut state = bakery_with_a_bank();
-        let (cost, margin) = {
+        let (cost, margin, demand_runs) = {
             let row = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market)
                 .into_iter()
                 .find(|row| row.process == BREW)
                 .unwrap();
-            (row.cost, row.margin)
+            (row.cost, row.margin, row.demand / row.run_output)
         };
         let spare = state.actors.firms[&1].free_surplus(state.factuals.config.firm.line_ramp_days)
             * state.factuals.config.firm.found_viable_days;
         assert!(cost > spare, "the firm cannot fund it: cost {cost} spare {spare}");
-        let gap = cost - spare;
+        // Ten runs of unmet demand and a neutral firm: the line leans into
+        // growth at 1.5x, and the loan covers the boosted cost beyond spare.
+        let boost = 1.5;
+        assert!(demand_runs >= 1.5 && margin > 0.0);
+        let found_target = state.factuals.config.firm.found_target;
+        let gap = cost * boost - spare;
         let before: f64 = state.actors.firms.values().map(|f| f.holding(COIN)).sum();
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
         assert_eq!(firm.production_line.len(), 2);
         assert_eq!(firm.production_line[1].process, BREW);
+        near(firm.production_line[1].target.unwrap(), found_target * boost);
         // The gap came from the bank as real coin, earmarked in the line fund,
         // and the owner paid nothing in.
         near(firm.line_fund, gap);
@@ -2386,7 +2393,49 @@ mod add_lines_should {
         assert_eq!(bank.loans[0].term_days, LOAN_INVESTMENT_TERM_DAYS);
         near(bank.loans[0].principal, gap);
         near(bank.stats.investment_loans_originated, gap);
-        assert!(margin > 0.0);
+        assert_eq!(bank.stats.boosted_lines, 1);
+        near(bank.stats.boost_sum, boost);
+
+        // An aggressive firm leans harder: 2x, and borrows for 2x.
+        let mut state = bakery_with_a_bank();
+        state.actors.firms.get_mut(&1).unwrap().personality.aggression = 1.0;
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        near(firm.production_line[1].target.unwrap(), found_target * 2.0);
+        near(firm.line_fund, cost * 2.0 - spare);
+        near(state.actors.firms[&90].bank().unwrap().stats.boost_sum, 2.0);
+
+        // Thin demand (under 1.5 runs) opens the usual 1x line and borrows
+        // only the usual gap.
+        let mut state = bakery_with_a_bank();
+        state.market.goods.get_mut(&BEER).unwrap().unmet = 0.0;
+        state.market.goods.get_mut(&BEER).unwrap().sought = 1.0;
+        let row = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market)
+            .into_iter()
+            .find(|row| row.process == BREW)
+            .expect("still wanted");
+        assert!(row.demand / row.run_output < 1.5, "demand {} run {}", row.demand, row.run_output);
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        near(firm.production_line[1].target.unwrap(), found_target);
+        near(firm.line_fund, cost - spare);
+        assert_eq!(state.actors.firms[&90].bank().unwrap().stats.boosted_lines, 0);
+
+        // A firm with room for the usual loan but not the boosted one (debt
+        // cap of 10 x max(day cost, 5) = 50, with 44 already owed) falls back
+        // to the usual 1x line and loan.
+        let mut state = bakery_with_a_bank();
+        state.actors.firms.get_mut(&90).unwrap().bank_mut().unwrap().loans.push(
+            crate::game::econ_module::Loan::investment(crate::game::actor::Actor::Firm(1), 44.0, 0.0015, LOAN_INVESTMENT_TERM_DAYS),
+        );
+        state.actors.firms.get_mut(&1).unwrap().costs = vec![0.5];
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        near(firm.production_line[1].target.unwrap(), found_target);
+        near(firm.line_fund, cost - spare);
+        assert_eq!(state.actors.firms[&90].bank().unwrap().stats.boosted_lines, 0);
 
         // A bank that charges too much for the line's margin is not borrowed from.
         let mut state = bakery_with_a_bank();
@@ -2418,6 +2467,35 @@ mod add_lines_should {
         state.add_firm_lines();
         assert_eq!(state.market.reinvestments.len(), 1);
         assert!(state.actors.firms[&90].bank().unwrap().loans.is_empty());
+    }
+
+    #[test]
+    fn boost_an_owner_paid_line_with_only_the_extra_from_the_bank() {
+        use crate::game::econ_module::LoanKind;
+        let mut state = bakery_with_a_bank();
+        state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(1000.0));
+        let row = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market)
+            .into_iter()
+            .find(|row| row.process == BREW)
+            .unwrap();
+        let spare = state.actors.firms[&1].free_surplus(state.factuals.config.firm.line_ramp_days)
+            * state.factuals.config.firm.found_viable_days;
+        let found_target = state.factuals.config.firm.found_target;
+        let before: f64 = state.actors.firms.values().map(|f| f.holding(COIN)).sum::<f64>() + 1000.0;
+        // The firm's own surplus cannot pay the line, so its owner does, and
+        // the bank adds only the boosted cost beyond owner payment and spare.
+        state.add_firm_lines();
+        let firm = &state.actors.firms[&1];
+        assert_eq!(firm.production_line.len(), 2);
+        near(firm.production_line[1].target.unwrap(), found_target * 1.5);
+        near(firm.owner_funded, row.cost);
+        let loan = state.actors.firms[&90].bank().unwrap().loans[0].clone();
+        assert_eq!(loan.kind, LoanKind::Investment);
+        near(loan.principal, row.cost * 1.5 - (row.cost + spare));
+        near(firm.line_fund, row.cost + loan.principal);
+        assert_eq!(state.market.reinvestments.len(), 1);
+        let after: f64 = state.actors.firms.values().map(|f| f.holding(COIN)).sum::<f64>() + state.actors.pops[&1].holding(COIN);
+        near(after, before);
     }
 
     #[test]

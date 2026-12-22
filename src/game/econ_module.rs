@@ -56,10 +56,10 @@ use crate::game::market::Market;
 
 pub use bank::{firm_min_deposit_rate, pop_min_deposit_rate, Bank, BankStats, Loan, LoanKind};
 pub use investment::{
-    grant_investment_loan, investment_debt, investment_debt_cap, investment_offer, investment_pays, investment_safety_margin,
+    grant_investment_loan, investment_debt, line_boost, note_boosted_line, investment_debt_cap, investment_offer, investment_pays, investment_safety_margin,
     InvestmentOffer,
 };
-pub use bank_phase::run_bank_phase;
+pub use bank_phase::{early_paydown_share, run_bank_phase};
 pub use constants::*;
 pub use domestic_merchant::{
     is_storable, Bucket, BuyOrder, DomesticMerchant, FoundingTerms, GoodStats, Lot, MerchantStats, SalePlan,

@@ -31,6 +31,10 @@
 //!   [`Firm::line_fund`], the earmark that keeps it out of `pay_owners`, deposits
 //!   and withdrawals, so the new line can spend it. `line_fund` is a claim on the
 //!   firm's coin, not a second pile of coin, so nothing is counted twice.
+//! - **Boost.** A firm that could grow into unmet demand of at least 1.5 runs
+//!   may open the line at 1.5x to 2.0x its usual target (see [`line_boost`]),
+//!   borrowing the larger cost beyond its own funding, on the same return gate
+//!   with the boosted margin. If that loan is refused it opens the usual 1x line.
 //! - **Repayment.** The loan is a [`Loan`] of kind [`LoanKind::Investment`]: a
 //!   60-day level-payment amortization collected by the normal bank day, with
 //!   the same arrears and write-off rules as any loan. It is counted in
@@ -49,7 +53,7 @@ use crate::game::trade::FOREIGN_TRADER_ID;
 
 use super::bank::{Loan, LoanKind};
 use super::constants::{
-    BANK_MIN_AMOUNT, LOAN_INVESTMENT_MAX_LEVERAGE, LOAN_INVESTMENT_MIN_AGGRESSION, LOAN_INVESTMENT_MIN_AMOUNT,
+    LOAN_LINE_BOOST_MAX, LOAN_LINE_BOOST_MIN, BANK_MIN_AMOUNT, LOAN_INVESTMENT_MAX_LEVERAGE, LOAN_INVESTMENT_MIN_AGGRESSION, LOAN_INVESTMENT_MIN_AMOUNT,
     LOAN_INVESTMENT_SAFETY_AGGRESSION_SLOPE, LOAN_INVESTMENT_SAFETY_NEUTRAL, LOAN_INVESTMENT_TERM_DAYS, LOAN_MAX_SINGLE_SHARE,
 };
 
@@ -70,6 +74,37 @@ pub struct InvestmentOffer {
 /// be before a firm of `aggression` (-1..=1) borrows for it.
 pub fn investment_safety_margin(aggression: f64) -> f64 {
     LOAN_INVESTMENT_SAFETY_NEUTRAL - LOAN_INVESTMENT_SAFETY_AGGRESSION_SLOPE * aggression.clamp(-1.0, 1.0)
+}
+
+/// The multiple of the usual starting target a firm opens a bank-funded line
+/// at, or `None` for the usual 1x line.
+///
+/// `demand_runs` is the line's unmet demand over one run's output. It must be
+/// at least [`LOAN_LINE_BOOST_MIN`] (the line is leaned into growth only when
+/// demand supports it), and the boost never passes it or
+/// [`LOAN_LINE_BOOST_MAX`]. A firm of `aggression` at or under
+/// [`LOAN_INVESTMENT_MIN_AGGRESSION`] never boosts. The aim is
+/// `1.5 + 0.5 x aggression` for aggression above 0, so a neutral or passive
+/// firm aims at 1.5 and the most aggressive at 2.0.
+pub fn line_boost(aggression: f64, demand_runs: f64) -> Option<f64> {
+    if !(aggression.is_finite() && demand_runs.is_finite()) || aggression <= LOAN_INVESTMENT_MIN_AGGRESSION {
+        return None;
+    }
+    if demand_runs + 1e-9 < LOAN_LINE_BOOST_MIN {
+        return None;
+    }
+    let aim = LOAN_LINE_BOOST_MIN + (LOAN_LINE_BOOST_MAX - LOAN_LINE_BOOST_MIN) * aggression.clamp(0.0, 1.0);
+    let boost = aim.min(demand_runs.min(LOAN_LINE_BOOST_MAX));
+    (boost + 1e-9 >= LOAN_LINE_BOOST_MIN).then_some(boost)
+}
+
+/// Books that a loan from `bank` funded a line opened at `boost` x the usual
+/// target, in [`crate::game::econ_module::BankStats`].
+pub fn note_boosted_line(firms: &mut HashMap<usize, Firm>, bank: usize, boost: f64) {
+    if let Some(b) = firms.get_mut(&bank).and_then(|f| f.bank_mut()) {
+        b.stats.boosted_lines += 1;
+        b.stats.boost_sum += boost;
+    }
 }
 
 /// Most investment principal a firm with a daily running cost of `day_cost`
