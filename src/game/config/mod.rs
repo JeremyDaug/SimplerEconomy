@@ -651,10 +651,6 @@ pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.25;
 /// still weights the pick.
 pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
 
-/// Managerial work (units a day) a pop owner can supply to the firms it owns
-/// or holds shares in, split evenly across them.
-pub const MGMT_OWNER_MANAGERIAL_SUPPLY: f64 = 1.0;
-
 /// Bank managerial scale per account (depositors plus loans).
 pub const MGMT_BANK_SCALE_PER_ACCOUNT: f64 = 1.0;
 

@@ -875,10 +875,6 @@ impl FirmConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ManagementConfig {
-    /// Managerial work (units a day) a pop owner supplies to the firms it
-    /// owns, split evenly across them, see
-    /// `crate::game::econ_module::management`. Must be `>= 0`.
-    pub owner_managerial_supply: f64,
     /// Bank managerial scale per account (depositors plus loans). Must be
     /// `>= 0`.
     pub bank_scale_per_account: f64,
@@ -916,7 +912,6 @@ impl Default for ManagementConfig {
     /// The `MGMT_*` defaults.
     fn default() -> Self {
         Self {
-            owner_managerial_supply: MGMT_OWNER_MANAGERIAL_SUPPLY,
             bank_scale_per_account: MGMT_BANK_SCALE_PER_ACCOUNT,
             bank_scale_per_coin: MGMT_BANK_SCALE_PER_COIN,
             scale_exponent: MGMT_SCALE_EXPONENT,
@@ -938,7 +933,6 @@ impl ManagementConfig {
     ///
     /// Appends a problem for each bound a field breaks, see the field docs.
     pub(super) fn validate(&self, problems: &mut Vec<String>) {
-        at_least(problems, "firm.management.owner_managerial_supply", self.owner_managerial_supply, 0.0);
         at_least(problems, "firm.management.bank_scale_per_account", self.bank_scale_per_account, 0.0);
         at_least(problems, "firm.management.bank_scale_per_coin", self.bank_scale_per_coin, 0.0);
         if !finite(problems, "firm.management.scale_exponent", self.scale_exponent)

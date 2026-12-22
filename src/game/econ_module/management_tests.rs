@@ -448,11 +448,19 @@ fn boost_managerial_and_clerical_work_with_optional_paper_in_the_world_data() {
     assert!(is_support_process(factuals.get_process(120).unwrap(), &factuals));
 }
 
+/// A saw whose gross managerial need is about `need`: scale^0.75 x 0.25.
+fn saw_needing(id: usize, need: f64) -> Firm {
+    let scale = (need / 0.25).powf(1.0 / 0.75);
+    firm_with(id, 1000.0, &[(SAW, scale)])
+}
+
+fn gross_need(firm: &Firm, factuals: &Factuals) -> f64 {
+    overhead_need(&factuals.config.firm.management, score(firm, factuals))
+}
+
 #[test]
 fn give_a_pop_owner_a_managerial_buffer_split_across_its_firms() {
     let factuals = world(true);
-    let cfg = factuals.config.firm.management.clone();
-    near(cfg.owner_managerial_supply, 1.0);
     // One pop owning one small firm: it spends 0.25 of its time, the firm's
     // whole gross demand, and keeps the rest.
     let mut market = market(2.0);
@@ -469,8 +477,8 @@ fn give_a_pop_owner_a_managerial_buffer_split_across_its_firms() {
     assert_eq!(firms[0].management.fulfillment, 1.0);
     assert_eq!(firms[0].holding(COIN), 100.0);
 
-    // One pop owning four firms: 1.0 of time split evenly, 0.25 each, and
-    // the pop has 9.0 left.
+    // One pop owning four small firms: each needs 0.25, so each gets 0.25
+    // and the pop keeps the rest of its time.
     let mut market = self::market(2.0);
     let mut firms = Vec::new();
     for id in 1..=4 {
@@ -483,17 +491,6 @@ fn give_a_pop_owner_a_managerial_buffer_split_across_its_firms() {
         near(firms[id].management.owner_buffer, 0.25);
     }
     near(pop_time(&pops[0]), 9.0);
-    // Twenty shell firms would get 0.05 each, still 1.0 of time in all.
-    let mut market20 = self::market(2.0);
-    let mut firms20 = Vec::new();
-    for id in 1..=20 {
-        market20.issue_ownership(crate::game::market::OwnershipSubject::Firm(id), 7, 1.0);
-        firms20.push(firm_with(id, 100.0, &[(SAW, 1.0)]));
-    }
-    let mut pops20 = vec![pop_with(7, 10.0, 0.0)];
-    run_owner_management_labor(&market20, &factuals, &mut pops20, &mut firms20);
-    near(firms20[2].management.owner_buffer, 0.05);
-    near(pop_time(&pops20[0]), 9.0);
 
     // A firm owned only by another firm gets no buffer.
     let market = self::market(2.0);
@@ -513,6 +510,82 @@ fn give_a_pop_owner_a_managerial_buffer_split_across_its_firms() {
     run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
     near(firms[0].management.owner_buffer, 0.25);
     near(pop_time(&pops[0]), 9.75);
+}
+
+#[test]
+fn an_owner_with_time_to_spare_covers_a_big_firms_whole_need() {
+    let factuals = world(true);
+    let mut market = market(2.0);
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+    let mut firms = vec![saw_needing(1, 4.0), manager_shop(20, 50.0)];
+    near(gross_need(&firms[0], &factuals), 4.0);
+    let mut pops = vec![pop_with(7, 8.0, 5.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    // Not capped at 1.0: the owner spends the whole 4.0 and keeps 4.0.
+    near(firms[0].management.owner_buffer, 4.0);
+    near(pop_time(&pops[0]), 4.0);
+    near(pops[0].property[&COIN].quantity, 5.0);
+    let mut offers = offers_of(20, 50.0);
+    day(&market, &factuals, &mut firms, &mut offers);
+    assert_eq!(firms[0].management.work_need, 0.0);
+    assert_eq!(firms[0].holding(COIN), 1000.0);
+}
+
+#[test]
+fn a_full_time_owner_manager_leaves_the_rest_for_the_firm_to_buy() {
+    let factuals = world(true);
+    let mut market = market(2.0);
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+    let mut firms = vec![saw_needing(1, 12.0), manager_shop(20, 50.0)];
+    near(gross_need(&firms[0], &factuals), 12.0);
+    let mut pops = vec![pop_with(7, 8.0, 5.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 8.0);
+    near(pop_time(&pops[0]), 0.0);
+    let mut offers = offers_of(20, 50.0);
+    day(&market, &factuals, &mut firms, &mut offers);
+    near(firms[0].management.work_need, 4.0);
+    near(50.0 - offers[0].amount, 4.0);
+    assert_eq!(firms[0].management.fulfillment, 1.0);
+    near(firms[0].holding(COIN), 1000.0 - 4.0 * 2.0);
+    near(pops[0].property[&COIN].quantity, 5.0);
+}
+
+#[test]
+fn an_owner_of_several_firms_water_fills_its_time_without_waste() {
+    let factuals = world(true);
+    // A tiny firm needing 0.2 and a big one needing 5.0; the owner has 8.0
+    // time. An even split would give 4.0 each and waste 3.8 on the tiny one.
+    let mut market = market(2.0);
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(2), 7, 1.0);
+    let mut firms = vec![saw_needing(1, 0.2), saw_needing(2, 5.0)];
+    let mut pops = vec![pop_with(7, 8.0, 0.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 0.2);
+    near(firms[1].management.owner_buffer, 5.0);
+    near(pop_time(&pops[0]), 8.0 - 5.2);
+
+    // Too little time for both: 3.0 time, split evenly, 1.5 each.
+    let mut firms = vec![saw_needing(1, 0.2), saw_needing(2, 5.0)];
+    let mut pops = vec![pop_with(7, 1.0, 0.0)];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 0.2);
+    near(firms[1].management.owner_buffer, 0.8);
+    near(pop_time(&pops[0]), 0.0);
+
+    // Two pop co-owners each with 3.0 time on a firm needing 6.0: together
+    // they cover all 6.0, with no cap per firm.
+    let mut market = self::market(2.0);
+    let mut firms = vec![saw_needing(1, 6.0)];
+    let mut pops = vec![pop_with(7, 3.0, 0.0), pop_with(8, 3.0, 0.0)];
+    for pop in pops.iter_mut() {
+        pop.property.insert(crate::game::good::SHARE_BASE + 1, crate::game::pop_property::PopPRow::new(1.0));
+    }
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 6.0);
+    near(pop_time(&pops[0]), 0.0);
+    near(pop_time(&pops[1]), 0.0);
 }
 
 #[test]

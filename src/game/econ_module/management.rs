@@ -466,63 +466,84 @@ pub fn owner_firms(market: &Market, firms: &[Firm], pops: &[Pop]) -> BTreeMap<us
 /// # Run Owner Management Labor
 ///
 /// Pop owners spend their own `time` (good 0) managing the live firms they
-/// own. Real labor, no coin moves, and nothing is conjured.
+/// own. It is labor like any other: it competes with the pop's regular work
+/// for the same daily `time`, and there is no cap on how much of it a pop
+/// gives. No coin moves, and nothing is conjured. One unit of the owner's
+/// `time` covers one unit of `managerial_work`, as in process 133
+/// `make managerial_work`.
 ///
 /// Runs once a day at the start of [`Market::market_day`], after pops have
 /// their morning `time` and before the market trades any of it or pops run
 /// their jobs. A unit test that calls [`super::run_management_phase`] directly
 /// calls this first if it wants owner labor.
 ///
-/// Each pop that owns at least one live firm can give up to
-/// `min(time held, owner_managerial_supply)` of its time in all, split evenly
-/// across the firms it owns (a pop owning `N` firms gives each at most
-/// `supply / N`). A firm takes no more than its gross need
-/// (`complexity x managerial_work_per_complexity`) less what its other owners
-/// already gave, and no more than `owner_managerial_supply` in all, so no time
-/// is spent past what the firm needs. Owners are served in pop id order, and
-/// a share a firm cannot take is not passed on to the pop's other firms.
+/// # Allocation
 ///
-/// The time given is removed from the pop, and what is left stays available
-/// for the pop's own work. Each firm's [`ManagementState::owner_buffer`] is set
-/// to the time its owners gave today (0 when reset here), which
-/// [`super::run_management_phase`] nets off the gross demand. A pop with no
-/// time, and a firm owned only by other firms, give 0.
+/// Each pop that owns at least one live firm can give up to all the `time` it
+/// holds. Owners are served in pop id order. For one owner, the time is
+/// spread over the firms it owns by water-filling, in rounds:
+///
+/// 1. Each owned firm has room for its gross need
+///    (`complexity x managerial_work_per_complexity`) less what its other
+///    owners already gave. That is the only cap on a firm's
+///    [`ManagementState::owner_buffer`]; several co-owners together can cover
+///    the whole gross need.
+/// 2. The owner's remaining time is split evenly over the owned firms that
+///    still have room. Each gets that share, or its room if that is less.
+/// 3. What a firm could not take stays with the owner and is split again over
+///    the firms still open, until the time runs out or every owned firm is
+///    full.
+///
+/// So a tiny firm never holds back time its owner's bigger firm could use,
+/// and no time is spent past what the firms need. The rest stays on the pop
+/// for its own work.
+///
+/// Each firm's [`ManagementState::owner_buffer`] is set to the time its owners
+/// gave today (0 when reset here), which [`super::run_management_phase`] nets
+/// off the gross demand. A pop with no time, and a firm owned only by other
+/// firms, give 0.
 pub fn run_owner_management_labor(market: &Market, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm]) {
     let cfg = &factuals.config.firm.management;
     for firm in firms.iter_mut() {
         firm.management.owner_buffer = 0.0;
     }
     let owned = owner_firms(market, firms, pops);
-    let supply = cfg.owner_managerial_supply.max(0.0);
-    if supply <= 0.0 {
-        return;
-    }
     // Gross need of each firm, by id.
     let mut need: HashMap<usize, f64> = HashMap::new();
     for firm in firms.iter().filter(|firm| !is_exempt(firm, market)) {
         need.insert(firm.id, overhead_need(cfg, complexity(firm, factuals, None).total));
     }
+    // Where each firm sits, by id.
+    let at_of: HashMap<usize, usize> = firms.iter().enumerate().map(|(at, firm)| (firm.id, at)).collect();
     let mut pop_ids: Vec<usize> = owned.keys().copied().collect();
     pop_ids.sort_unstable();
     for pop_id in pop_ids {
         let Some(pop_at) = pops.iter().position(|pop| pop.id == pop_id) else { continue };
-        let firms_owned = &owned[&pop_id];
-        let time = pops[pop_at].property.get(&TIME).map_or(0.0, |row| row.quantity).max(0.0);
-        let budget = time.min(supply);
-        if budget <= 0.0 {
+        let mut left = pops[pop_at].property.get(&TIME).map_or(0.0, |row| row.quantity).max(0.0);
+        if left <= 0.0 {
             continue;
         }
-        let share = budget / firms_owned.len() as f64;
+        // Owned firms that still have room, and that room.
+        let mut open: Vec<(usize, f64)> = owned[&pop_id]
+            .iter()
+            .filter_map(|id| at_of.get(id).map(|&at| (at, id)))
+            .map(|(at, id)| (at, (need.get(id).copied().unwrap_or(0.0) - firms[at].management.owner_buffer).max(0.0)))
+            .filter(|&(_, room)| room > 1e-12)
+            .collect();
         let mut given_total = 0.0;
-        for &firm_id in firms_owned {
-            let Some(firm) = firms.iter_mut().find(|firm| firm.id == firm_id) else { continue };
-            let gross = need.get(&firm_id).copied().unwrap_or(0.0);
-            let room = (gross - firm.management.owner_buffer).min(supply - firm.management.owner_buffer).max(0.0);
-            let give = share.min(room).min(budget - given_total).max(0.0);
-            if give > 0.0 {
-                firm.management.owner_buffer += give;
+        while left > 1e-12 && !open.is_empty() {
+            let share = left / open.len() as f64;
+            let mut next = Vec::with_capacity(open.len());
+            for (at, room) in open {
+                let give = share.min(room);
+                firms[at].management.owner_buffer += give;
                 given_total += give;
+                left -= give;
+                if room - give > 1e-12 {
+                    next.push((at, room - give));
+                }
             }
+            open = next;
         }
         if given_total > 0.0 {
             if let Some(row) = pops[pop_at].property.get_mut(&TIME) {
