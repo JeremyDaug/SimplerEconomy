@@ -1087,7 +1087,7 @@ pub(crate) fn tender_value(firm: &Firm, tender: &[(usize, f64)]) -> f64 {
 /// [`Firm::budget`]. A loss is 0. Returns that profit.
 pub(crate) fn firm_profit(firm: &Firm) -> f64 {
     let budget = &firm.budget;
-    (budget.sold_value - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage)
+    (budget.sold_value + budget.dividend_income - budget.input_cost - budget.rot_cost - budget.depreciation - budget.wage)
         .max(0.0)
 }
 
@@ -1422,6 +1422,45 @@ pub(crate) fn pay_tender(
             continue;
         }
         pop.receive_payment(*good, taken);
+        *paid_units.entry(*good).or_insert(0.0) += taken;
+        let value = taken * price;
+        owed -= value;
+        paid += value;
+    }
+    paid
+}
+
+/// Pays up to `bill` abstract value in tender goods from `from` firm to `to` firm.
+pub(crate) fn pay_tender_to_firm(
+    from: &mut Firm, to: &mut Firm, tender: &[(usize, f64)], bill: f64,
+    paid_units: &mut HashMap<usize, f64>,
+) -> f64 {
+    if !(bill.is_finite() && bill > 0.0) {
+        return 0.0;
+    }
+    let mut owed = bill;
+    let mut paid = 0.0;
+    for (good, price) in tender {
+        if owed <= 1e-9 {
+            break;
+        }
+        if !(price.is_finite() && *price > 0.0) {
+            continue;
+        }
+        let open = from
+            .property
+            .get(good)
+            .map(|row| row.quantity)
+            .unwrap_or(0.0);
+        let units = grid_down((owed / price).min(open), CURRENCY_STEP);
+        if units <= 0.0 {
+            continue;
+        }
+        let taken = from.release_good(*good, units);
+        if taken <= 0.0 {
+            continue;
+        }
+        to.receive_good(*good, taken);
         *paid_units.entry(*good).or_insert(0.0) += taken;
         let value = taken * price;
         owed -= value;

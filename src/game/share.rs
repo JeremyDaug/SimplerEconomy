@@ -80,6 +80,82 @@ pub fn mint_for_firm(factuals: &mut Factuals, firm: &mut Firm, owner: &mut Pop) 
     id
 }
 
+/// # Mint Firm Shares For Firm Owner
+///
+/// Mints `SHARES_PER_FIRM` whole shares of `child` and gives all of them to
+/// `parent`, so `parent` owns 100% of `child` via live share units.
+pub fn mint_for_firm_owner(factuals: &mut Factuals, child: &mut Firm, parent: &mut Firm) -> usize {
+    ensure_abstract(factuals);
+    let id = share_id(child.id);
+    if !factuals.goods.contains_key(&id) {
+        let mut share = abstract_share();
+        share.id = id;
+        share.name = format!("share of firm {}", child.id);
+        share.class = Some(SHARE_BASE);
+        factuals.goods.insert(id, share);
+    }
+    let whole = SHARES_PER_FIRM.floor().max(1.0);
+    parent.property.entry(id).or_default().quantity += whole;
+    child.shares_outstanding = whole;
+    id
+}
+
+/// # Issue Shares For Capital
+///
+/// `investor` injects `capital` of `coin` into `target` in exchange for newly
+/// issued whole shares priced at `share_price`. Uses `target`'s treasury shares
+/// first and mints above `SHARES_PER_FIRM` if needed. Coin moves from
+/// `investor` to `target` (strictly conserving coin).
+///
+/// Returns `(shares_issued, capital_paid)`. Returns `(0.0, 0.0)` if inputs
+/// are non-positive or `investor` cannot pay for at least one whole share.
+pub fn issue_for_capital(
+    factuals: &mut Factuals,
+    target: &mut Firm,
+    investor: &mut Firm,
+    coin: usize,
+    capital: f64,
+    share_price: f64,
+) -> (f64, f64) {
+    if !(capital.is_finite() && capital > 0.0 && share_price.is_finite() && share_price > 0.0) {
+        return (0.0, 0.0);
+    }
+    let affordable = investor.holding(coin).min(capital);
+    let shares = (affordable / share_price).floor();
+    if shares < 1.0 {
+        return (0.0, 0.0);
+    }
+    let cost = round_coin(shares * share_price);
+    if cost <= 0.0 || investor.holding(coin) + 1e-9 < cost {
+        return (0.0, 0.0);
+    }
+    let paid = investor.release_good(coin, cost);
+    if paid <= 0.0 {
+        return (0.0, 0.0);
+    }
+    target.receive_good(coin, paid);
+
+    ensure_abstract(factuals);
+    let id = share_id(target.id);
+    if !factuals.goods.contains_key(&id) {
+        let mut share = abstract_share();
+        share.id = id;
+        share.name = format!("share of firm {}", target.id);
+        share.class = Some(SHARE_BASE);
+        factuals.goods.insert(id, share);
+    }
+    let treasury = target.property.get(&id).map(|r| r.quantity).unwrap_or(0.0);
+    let from_treasury = shares.min(treasury).floor();
+    if from_treasury > 0.0 {
+        if let Some(row) = target.property.get_mut(&id) {
+            row.quantity = (row.quantity - from_treasury).max(0.0);
+        }
+    }
+    investor.property.entry(id).or_default().quantity += shares;
+    target.shares_outstanding += shares;
+    (shares, paid)
+}
+
 /// Round a coin amount down to the nearest 0.001.
 pub fn round_coin(amount: f64) -> f64 {
     (amount * 1000.0).floor() / 1000.0
@@ -98,7 +174,7 @@ const W_LIQ: f64 = 0.3;
 const W_MKT: f64 = 0.2;
 
 pub fn value_share(firm: &Firm, market: &Market, share_good: usize) -> ShareValue {
-    let shares = SHARES_PER_FIRM.max(1.0);
+    let shares = firm.shares_outstanding.max(SHARES_PER_FIRM).max(1.0);
     let div = firm.budget.dividend / shares;
     // Goods in id order, so the sum comes out the same each run.
     let mut goods: Vec<(usize, f64)> = firm.property.iter().map(|(&good, row)| (good, row.quantity)).collect();
@@ -483,5 +559,53 @@ mod tests {
         assert_eq!(owner.holding(id), 10.0);
         assert_eq!(firm.shares_outstanding, 10.0);
         assert_eq!(firm.holding(id), 0.0);
+    }
+
+    #[test]
+    fn pay_owners_pays_firm_shareholder_and_respects_draw_toggle() {
+        let (mut factuals, market, owner, mut parent) = setup();
+        let mut child = Firm::new(2, "sub".into());
+        child.property.insert(1, FirmPRow::new().with_quantity(100.0));
+        mint_for_firm_owner(&mut factuals, &mut child, &mut parent);
+        assert_eq!(parent.holding(share_id(2)), SHARES_PER_FIRM);
+        assert_eq!(child.shares_outstanding, SHARES_PER_FIRM);
+
+        // Child earned profit 20. Parent draws dividends by default.
+        child.budget.sold_value = 20.0;
+        let mut pops = vec![owner];
+        let mut firms = vec![parent, child];
+        let parent_before = firms[0].holding(1);
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        let parent_after = firms[0].holding(1);
+        assert!(parent_after > parent_before, "parent firm should receive dividend");
+        assert!(firms[0].budget.dividend_income > 0.0, "parent should book dividend_income");
+        assert!(firms[1].budget.dividend > 0.0, "child should book dividend paid");
+
+        // Now turn off draw_subfirm_dividends on parent: child retains its earnings.
+        firms[0].draw_subfirm_dividends = false;
+        firms[1].budget.sold_value = 20.0;
+        let parent_coin_before = firms[0].holding(1);
+        let child_coin_before = firms[1].holding(1);
+        market.pay_owners(&factuals, &mut pops, &mut firms);
+        assert_eq!(firms[0].holding(1), parent_coin_before, "parent with draw off takes no dividend");
+        assert_eq!(firms[1].holding(1), child_coin_before, "child retains earnings when parent draw is off");
+    }
+
+    #[test]
+    fn issue_for_capital_transfers_coin_and_mints_above_ten() {
+        let (mut factuals, _market, _owner, mut target) = setup();
+        let mut investor = Firm::new(2, "investor".into());
+        investor.property.insert(1, FirmPRow::new().with_quantity(500.0));
+        let before_total = target.holding(1) + investor.holding(1);
+
+        // Target has 1 outstanding, 9 in treasury. Issuing 12 shares at 10 coin each
+        // drains 9 treasury shares and mints 3 new shares (total outstanding = 13).
+        let (issued, paid) = issue_for_capital(&mut factuals, &mut target, &mut investor, 1, 120.0, 10.0);
+        assert_eq!(issued, 12.0);
+        assert!((paid - 120.0).abs() < 1e-9);
+        assert_eq!(target.shares_outstanding, 13.0);
+        assert_eq!(target.holding(share_id(1)), 0.0);
+        assert_eq!(investor.holding(share_id(1)), 12.0);
+        assert!(((target.holding(1) + investor.holding(1)) - before_total).abs() < 1e-9);
     }
 }

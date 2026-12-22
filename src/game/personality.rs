@@ -12,7 +12,7 @@
 use rand::RngCore;
 
 /// Four axes, each in [-1, 1].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Personality {
     /// 1 is aggressive, -1 is passive.
     pub aggression: f64,

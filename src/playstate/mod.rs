@@ -27,6 +27,12 @@ pub const RELIGION_SALT: u64 = 0x5E11_6100_5EED;
 /// research over the market's techs, see [`PlayState::institutions_day`].
 pub const CHURCH_RESEARCH_SALT: u64 = 0xC407_2C40_5EED;
 
+/// Deterministic salt for seeding starting pop personalities across `[-1, 1]`.
+pub const POP_PERSONALITY_SALT: u64 = 0x504F_5050_5EED;
+
+/// Deterministic salt for seeding starting firm personalities across `[-1, 1]`.
+pub const FIRM_PERSONALITY_SALT: u64 = 0x4649_524D_5EED;
+
 /// # Play State
 ///
 /// This is the highest level of our game, overseeing a the state of the current game.
@@ -86,6 +92,7 @@ impl PlayState {
     /// see [`Self::check_holders`].
     pub fn advance_turn(&mut self) {
         self.turn += 1;
+        self.market.subfirm_stats = crate::game::subfirm::SubfirmDayStats::default();
         self.market.anchor_prices(&self.factuals);
         if self.turn == 1 {
             self.seed_starting_coin();
@@ -138,19 +145,55 @@ impl PlayState {
         self.record_keeping();
         self.planning(&mut day);
         self.found_firm();
-        // Drift firm personalities toward current owners.
-        for firm in self.actors.firms.values_mut() {
-            let owners: Vec<_> = self.market.ownership.iter()
-                .filter(|row| matches!(row.subject, crate::game::market::OwnershipSubject::Firm(id) if id == firm.id))
-                .filter_map(|row| {
-                    if let crate::game::actor::Actor::Pop(pid) = row.holder {
-                        self.actors.pops.get(&pid).map(|p| (p.personality, row.fraction))
-                    } else { None }
-                })
-                .collect();
-            firm.drift_personality(&owners);
-        }
+        // Refresh ownership graph after founding, then drift firm personalities
+        // 1 step per day using a start-of-drift snapshot (pop -> parent, parent -> child).
+        self.market.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
+            &self.market,
+            &self.actors.pops,
+            &self.actors.firms,
+        );
+        crate::game::ownership_graph::drift_firms_one_step(
+            &self.market.ownership_graph,
+            &self.actors.pops,
+            &mut self.actors.firms,
+        );
         self.add_firm_lines();
+        // Subfirm creation (spin-offs, direct founding) and rescue capital injections.
+        let spinoffs = crate::game::subfirm::run_spinoffs(
+            self.turn,
+            &mut self.factuals,
+            &mut self.market,
+            &mut self.actors.firms,
+        );
+        self.market.subfirm_stats.spinoffs += spinoffs.len();
+        let direct_foundings = crate::game::subfirm::run_direct_subfirm_founding(
+            self.turn,
+            &mut self.factuals,
+            &mut self.market,
+            &mut self.actors.firms,
+        );
+        self.market.subfirm_stats.direct_foundings += direct_foundings.len();
+        let rescue_outcomes = crate::game::subfirm::run_rescue_buyouts(
+            &mut self.factuals,
+            &self.market,
+            &mut self.actors.firms,
+        );
+        for o in &rescue_outcomes {
+            self.market.subfirm_stats.rescue_coin += o.coin_injected;
+            match o.disposition {
+                crate::game::subfirm::RescueDisposition::Rescued => self.market.subfirm_stats.rescue_rescued += 1,
+                crate::game::subfirm::RescueDisposition::Merged => self.market.subfirm_stats.rescue_merged += 1,
+                crate::game::subfirm::RescueDisposition::Liquidated => self.market.subfirm_stats.rescue_liquidated += 1,
+            }
+        }
+        if rescue_outcomes.iter().any(|o| !matches!(o.disposition, crate::game::subfirm::RescueDisposition::Rescued)) {
+            self.liquidate_dead_firms(&mut day);
+        }
+        self.market.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
+            &self.market,
+            &self.actors.pops,
+            &self.actors.firms,
+        );
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
         self.check_holders();
@@ -193,6 +236,52 @@ impl PlayState {
     /// takes: one share to its largest owner and the rest in its treasury.
     /// Each further owner takes one more share out of the treasury. A firm
     /// with no owner is left alone. Firms go in ascending id order.
+    /// # Seed Starting Personalities
+    ///
+    /// Gives starting pops and firms whose personality is still at the neutral
+    /// default a deterministic spread across `[-1, 1]` via `Personality::drawn`,
+    /// so scenarios span passive holding companies through tightly integrated
+    /// conglomerates from day 1. Leaves any explicitly configured personality
+    /// untouched.
+    pub fn seed_starting_personalities(&mut self) {
+        let neutral = crate::game::personality::Personality::default();
+        let mut pop_ids: Vec<usize> = self.actors.pops.keys().copied().collect();
+        pop_ids.sort_unstable();
+        for id in pop_ids {
+            if let Some(pop) = self.actors.pops.get_mut(&id) {
+                if pop.personality == neutral {
+                    pop.personality = crate::game::personality::Personality::drawn(
+                        POP_PERSONALITY_SALT ^ (id as u64),
+                    );
+                }
+            }
+        }
+        let mut firm_ids: Vec<usize> = self.actors.firms.keys().copied().collect();
+        firm_ids.sort_unstable();
+        for id in firm_ids {
+            if let Some(firm) = self.actors.firms.get_mut(&id) {
+                if firm.personality == neutral {
+                    firm.personality = crate::game::personality::Personality::drawn(
+                        FIRM_PERSONALITY_SALT ^ (id as u64),
+                    );
+                }
+            }
+        }
+        let mut nation_ids: Vec<usize> = self.actors.nations.keys().copied().collect();
+        nation_ids.sort_unstable();
+        for id in nation_ids {
+            if let Some(nation) = self.actors.nations.get_mut(&id) {
+                if nation.personality == neutral {
+                    if let Some(ruler_id) = nation.ruler {
+                        if let Some(ruler) = self.actors.pops.get(&ruler_id) {
+                            nation.personality = ruler.personality;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn seed_starting_shares(&mut self) {
         let mut ids: Vec<usize> = self.market.firms.iter().copied().collect();
         ids.sort_unstable();
@@ -1625,6 +1714,16 @@ impl PlayState {
                 }
             }
         }
+        // Integrated parents bail out starving / short-runway children before planning kills them.
+        let bailouts = crate::game::subfirm::run_integrated_bailouts(&self.factuals, &self.market, &mut self.actors.firms);
+        self.market.subfirm_stats.bailouts += bailouts.len();
+        self.market.subfirm_stats.bailout_coin += bailouts.iter().map(|(_, _, amt)| *amt).sum::<f64>();
+        // Refresh cached target profiles for Acquire valuation + vertical supply fit scoring.
+        self.market.target_profiles = crate::game::subfirm::build_target_profiles(
+            &self.factuals,
+            &self.market,
+            &self.actors.firms,
+        );
         self.actors.planning(&self.factuals, &self.market);
         // Cap soldier/conscript enforcement production time to the nation's enforcement_share dial.
         let enforcement_share = self
@@ -1705,7 +1804,12 @@ impl PlayState {
             let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
                 continue;
             };
-            let Some(owner) = self.market.owners_of(OwnershipSubject::Firm(id)).into_iter().next() else {
+            let owner = self
+                .market
+                .ownership_graph
+                .primary_pop_owner(id)
+                .or_else(|| self.market.owners_of(OwnershipSubject::Firm(id)).into_iter().next());
+            let Some(owner) = owner else {
                 continue;
             };
             let mut named: Vec<usize> = Vec::new();
@@ -2016,12 +2120,43 @@ impl PlayState {
     /// pruned, so the ledger still balances. The firm then leaves the actors
     /// and the market.
     pub(crate) fn liquidate_dead_firms(&mut self, day: &mut LedgerDay) {
-        let mut dead: Vec<usize> = self.actors.firms.iter()
-            .filter(|(_, f)| f.is_dead())
-            .map(|(id, _)| *id)
-            .collect();
-        dead.sort_unstable();
-        for id in dead {
+        // Loop because parent collapse loss-sharing can cascade into integrated children.
+        loop {
+            let mut dead: Vec<usize> = self.actors.firms.iter()
+                .filter(|(_, f)| f.is_dead())
+                .map(|(id, _)| *id)
+                .collect();
+            if dead.is_empty() {
+                break;
+            }
+            dead.sort_unstable();
+            // Step 1: Highly integrated children absorb dying parents' uncovered losses.
+            if let Some(coin) = self.market.principal() {
+                for &pid in &dead {
+                    let absorbed = crate::game::subfirm::absorb_parent_collapse_losses(
+                        pid,
+                        coin,
+                        &self.factuals,
+                        &mut self.actors.firms,
+                    );
+                    for (_, amt, collapsed) in absorbed {
+                        self.market.subfirm_stats.parent_collapse_absorptions += 1;
+                        self.market.subfirm_stats.parent_collapse_coin += amt;
+                        if collapsed {
+                            self.market.subfirm_stats.parent_collapse_cascades += 1;
+                        }
+                    }
+                }
+            }
+            // Refresh dead set in case an integrated child collapsed under its parent's losses.
+            let mut all_dead: Vec<usize> = self.actors.firms.iter()
+                .filter(|(_, f)| f.is_dead())
+                .map(|(id, _)| *id)
+                .collect();
+            all_dead.sort_unstable();
+            // Step 2: Liquidate parents before their dying children so shares pass up to live holders.
+            let ordered = crate::game::subfirm::liquidation_order(&all_dead, &self.actors.firms);
+            for id in ordered {
             let heir = largest_pop(&self.actors.pops, &self.market, 0);
             if let Some(mut firm) = self.actors.firms.remove(&id) {
                 if let Some(coin) = self.market.principal() {
@@ -2173,6 +2308,7 @@ impl PlayState {
             self.market.auction_records.remove(&share_good);
             self.actors.firms.remove(&id);
             self.market.firms.remove(&id);
+            }
         }
     }
 }

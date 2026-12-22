@@ -370,6 +370,34 @@ pub fn default_intents(
             if firm.is_foreign_trader() {
                 continue;
             }
+            // Upgraded FirmGoal::Acquire: bid for target firm's shares based on
+            // blended value vs market price and aggression, up to controlling stake.
+            if let Some(crate::game::personality::FirmGoal::Acquire { firm: target_id }) = firm.plan.active() {
+                if good == crate::game::share::share_id(*target_id) && *target_id != firm.id {
+                    if let Some(target_firm) = firms.iter().find(|f| f.id == *target_id && !f.is_dead()) {
+                        let target_cap = (target_firm.shares_outstanding.max(crate::game::good::SHARES_PER_FIRM) * 0.67).ceil();
+                        if firm.holding(good) + 1e-9 < target_cap {
+                            let val = crate::game::share::blended(&crate::game::share::value_share(target_firm, market, good));
+                            let agg = firm.personality.aggression.clamp(-1.0, 1.0);
+                            let mult = 1.0 + 0.15 * agg.max(0.0) + 0.05 * (agg + 1.0);
+                            let desired_bid = (val.max(price) * mult).max(tick);
+                            let keep = firm.reserve_target + firm.line_fund + firm.plan.fund;
+                            let spare = (coin - keep).max(0.0);
+                            let bid_price = desired_bid.min(spare);
+                            if principal.is_some() && bid_price + 1e-9 >= tick && bid_price <= coin + 1e-9 {
+                                intents.push(AuctionIntent {
+                                    actor: Actor::Firm(firm.id),
+                                    good,
+                                    bid: Some(bid_price),
+                                    reasonable_ask: None,
+                                    unreasonable_ask: None,
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             let note = firm.auction_notes.get(&good);
             let daily = note.map(|n| n.daily).unwrap_or(land_daily);
             let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
@@ -908,5 +936,50 @@ mod tests {
         assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Pop(1), Actor::Firm(id), 68, 5.0));
         assert_eq!(pops[0].holding(68), 5.0);
         assert_eq!(firms[0].holding(68), 0.0);
+    }
+
+    #[test]
+    fn acquire_goal_submits_real_auction_bid_and_buys_past_fifty_percent() {
+        let mut factuals = Factuals::new();
+        let coin = 1;
+        factuals.goods.insert(coin, Good {
+            id: coin, name: "coin".into(), class: None, decay_rate: 0.0, wear_rate: 0.0,
+            decay_result: Default::default(), mass: 0.0, volume: 0.0,
+            tags: Default::default(), categories: Default::default(), storage: Default::default(),
+        });
+        let mut market = Market::new(1);
+        market.currencies.push(coin);
+        market.set_amv(coin, 1.0);
+
+        let mut seller = Pop::new(1);
+        seller.property.insert(coin, crate::game::pop_property::PopPRow::new(0.0));
+        let mut target = Firm::new(2, "Target".into());
+        target.property.insert(coin, crate::game::firm::FirmPRow::new().with_quantity(100.0));
+        let share_good = crate::game::share::mint_for_firm(&mut factuals, &mut target, &mut seller);
+        // Give seller 5 shares and acquirer 5 shares (50% already), so buying 1 more crosses 50%.
+        seller.property.get_mut(&share_good).unwrap().quantity = 5.0;
+        target.property.get_mut(&share_good).unwrap().quantity = 0.0;
+        target.shares_outstanding = 10.0;
+        target.budget.dividend = 10.0;
+        market.set_amv(share_good, 20.0);
+        seller.auction_notes.insert(share_good, crate::game::auction_note::AuctionNote { daily: 0.05, days: 5, bid: 15.0, ask: 18.0, ..Default::default() });
+
+        let mut acquirer = Firm::new(1, "Acquirer".into());
+        acquirer.personality.aggression = 0.8;
+        acquirer.property.insert(coin, crate::game::firm::FirmPRow::new().with_quantity(1000.0));
+        acquirer.property.insert(share_good, crate::game::firm::FirmPRow::new().with_quantity(5.0));
+        acquirer.plan.steps = vec![crate::game::personality::FirmGoal::Acquire { firm: 2 }];
+        acquirer.plan.current = 0;
+
+        let mut pops = vec![seller];
+        let mut firms = vec![acquirer, target];
+        let intents = default_intents(&market, &factuals, &pops, &firms);
+        let acq_intent = intents.iter().find(|i| i.actor == Actor::Firm(1) && i.good == share_good);
+        assert!(acq_intent.and_then(|i| i.bid).is_some(), "Acquire goal must emit a real auction bid");
+
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(42);
+        run_auctions_with(&mut market, &factuals, &mut pops, &mut firms, &mut rng, &intents);
+        assert!(firms[0].holding(share_good) >= 6.0, "Acquirer should buy past 50% (got {})", firms[0].holding(share_good));
     }
 }

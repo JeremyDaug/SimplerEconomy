@@ -40,7 +40,7 @@ use crate::game::market::Market;
 use crate::game::pop::{Pop, SellOffer, ShopBook};
 
 use super::constants::MIN_LOT;
-use super::management::{complexity, is_exempt, managerial_work_good, net_demand, ManagementState};
+use super::management::{complexity, is_exempt, managerial_work_good, net_demand, oversight_complexity, ManagementState};
 use super::market_phase::{execute_fills, note_storage_demand, plan_buy};
 use super::BuyOrder;
 
@@ -65,17 +65,28 @@ pub(crate) fn run_management_phase(
     };
     let cfg = &factuals.config.firm.management;
     let work_good = managerial_work_good(factuals);
+    let sub_cfg = &factuals.config.firm.subfirm;
     let mut order: Vec<usize> = (0..firms.len()).filter(|&at| !is_exempt(&firms[at], market)).collect();
     order.sort_by_key(|&at| firms[at].id);
+    // Precompute each firm's own complexity (excluding oversight) so parent
+    // oversight never double-counts or recurses on cycles.
+    let mut own_complexities: HashMap<usize, f64> = HashMap::new();
+    for &at in &order {
+        own_complexities.insert(firms[at].id, complexity(&firms[at], factuals, None).total);
+    }
     for at in order {
-        let score = complexity(&firms[at], factuals, None);
+        let fid = firms[at].id;
+        let own = own_complexities.get(&fid).copied().unwrap_or(0.0);
+        let ov = oversight_complexity(fid, &market.ownership_graph, &own_complexities, sub_cfg);
+        let total_score = own + ov;
         // The owners' time given today, see `run_owner_management_labor`.
         let buffer = firms[at].management.owner_buffer;
         // A good the world lacks is no need.
-        let need = if work_good.is_some() { net_demand(cfg, score.total, buffer) } else { 0.0 };
+        let need = if work_good.is_some() { net_demand(cfg, total_score, buffer) } else { 0.0 };
         {
             let state: &mut ManagementState = &mut firms[at].management;
-            state.complexity = score.total;
+            state.complexity = total_score;
+            state.oversight_complexity = ov;
             state.work_need = need;
             state.paid_today = 0.0;
         }

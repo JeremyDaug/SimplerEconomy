@@ -478,6 +478,9 @@ fn load_pops(
             lines[slot] = build_line(path, line, processes, goods)?;
         }
         let mut pop = Pop::new(row.id);
+        pop.personality = simpler_economy::game::personality::Personality::drawn(
+            simpler_economy::playstate::POP_PERSONALITY_SALT ^ (row.id as u64),
+        );
         // Desire amounts use the household count, so the count is set first.
         if let Some(count) = row.households {
             if !count.is_finite() || count <= 0.0 {

@@ -230,10 +230,10 @@ impl Firm {
                 self.deal.ask_abs.insert(id, (ask * 0.95).max(1.0));
             }
             FirmGoal::Acquire { firm } => {
-                // Bid on one peer's shares up to 5. Industry filter is not
-                // wired; all firms are producers for now.
+                // Accumulate shares toward a controlling stake (supermajority >= 7/10).
                 let id = crate::game::share::share_id(firm);
-                if self.holding(id) + 1e-9 >= 5.0 { return; }
+                let target_shares = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+                if self.holding(id) + 1e-9 >= target_shares { return; }
                 let price = market.price(id).max(1.0);
                 let bid = self.deal.bid_abs.get(&id).copied().unwrap_or(price);
                 self.deal.bid_abs.insert(id, bid * 1.05 + 1.0);
@@ -514,7 +514,8 @@ impl Firm {
             }
             Some(FirmGoal::Reissue) => self.holding(crate::game::share::share_id(self.id)) <= self.plan.aim + 1e-9,
             Some(FirmGoal::Acquire { firm }) => {
-                self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= 5.0
+                let target_shares = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+                self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= target_shares
             }
             Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
             Some(FirmGoal::Research) => true,
@@ -802,6 +803,67 @@ impl Firm {
         self.plan.fund = self.plan.fund.min(coin).max(0.0);
     }
 
+    /// # Pick Acquire Target
+    ///
+    /// Selects the best acquisition candidate firm by combining valuation
+    /// discount (`blended` fundamental value vs market share price) and
+    /// vertical supply fit (upstream supplier / downstream customer overlap),
+    /// with deterministic per-(buyer, target) hash tie-breaking so acquirers do
+    /// not pile onto the lowest firm id.
+    pub fn pick_acquire_target(&self, factuals: &Factuals, market: Option<&Market>) -> Option<usize> {
+        let own = crate::game::share::share_id(self.id);
+        let target_cap = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+
+        let tie_key = |buyer_id: usize, target_id: usize| -> u64 {
+            let mut z = (buyer_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ (target_id as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+
+        if let Some(mkt) = market.filter(|m| !m.target_profiles.is_empty()) {
+            let (my_inputs, my_outputs) = crate::game::subfirm::firm_io_goods(self, factuals, &mkt.currencies);
+            let mut best: Option<(usize, f64, u64)> = None;
+            for (&tid, prof) in &mkt.target_profiles {
+                if tid == self.id || !mkt.firms.contains(&tid) {
+                    continue;
+                }
+                if self.holding(prof.share_good) + 1e-9 >= target_cap {
+                    continue;
+                }
+                let price = prof.market_price.max(1e-6);
+                let val_discount = ((prof.blended_value - price) / price).clamp(-1.0, 3.0);
+                let upstream = prof.outputs.iter().filter(|g| my_inputs.contains(g)).count();
+                let downstream = prof.inputs.iter().filter(|g| my_outputs.contains(g)).count();
+                let vertical = upstream as f64 * 1.5 + downstream as f64 * 1.0;
+                let score = val_discount + vertical;
+                let tk = tie_key(self.id, tid);
+                let better = match best {
+                    None => true,
+                    Some((_, best_score, best_tk)) => {
+                        score > best_score + 1e-9
+                            || ((score - best_score).abs() <= 1e-9 && tk > best_tk)
+                    }
+                };
+                if better {
+                    best = Some((tid, score, tk));
+                }
+            }
+            if let Some((tid, _, _)) = best {
+                return Some(tid);
+            }
+        }
+
+        // Fallback when target_profiles are not populated: deterministic hash tie-break.
+        factuals
+            .each_good()
+            .filter(|g| g.is_share() && g.id != crate::game::good::SHARE_BASE && g.id != own)
+            .map(|g| g.id)
+            .filter(|&g| self.holding(g) + 1e-9 < target_cap)
+            .map(|g| g.saturating_sub(crate::game::good::SHARE_BASE))
+            .max_by_key(|&tid| tie_key(self.id, tid))
+    }
+
     /// # Review Plan
     ///
     /// Reviews the active goal, picks a new one when it is due, and funds it.
@@ -919,15 +981,8 @@ impl Firm {
                 8 => FirmGoal::Reissue,
                 10 => FirmGoal::Research,
                 _ => {
-                    let own = crate::game::share::share_id(self.id);
-                    let target = market.and_then(|m| {
-                        // The lowest share id on offer, so the pick is the same each run.
-                        m.deal_asks.keys().map(|(_, g)| *g).filter(|g| {
-                            *g > crate::game::good::SHARE_BASE && *g != own && self.holding(*g) < 5.0
-                        }).min()
-                    });
-                    if let Some(good) = target {
-                        FirmGoal::Acquire { firm: good.saturating_sub(crate::game::good::SHARE_BASE) }
+                    if let Some(target_firm) = self.pick_acquire_target(factuals, market) {
+                        FirmGoal::Acquire { firm: target_firm }
                     } else {
                         FirmGoal::ReduceCost { process: weak, input }
                     }
