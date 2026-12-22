@@ -103,9 +103,16 @@ pub(crate) fn run_management_phase(
         let buyer = Actor::Firm(trader.id);
         let budget = cfg.cash_share * trader.holding(coin).max(0.0);
         let (mut got, mut paid) = (0.0, 0.0);
-        let max_price = market.price(good) * cfg.price_mult;
+        let price = market.price(good);
+        let short = (need - trader.management.work_credit - own_used).max(0.0).ceil();
+        // A firm that can pay the market price for one unit is not locked out
+        // just because price_mult times the price is over its budget: its
+        // limit is then its budget, at least the market price.
+        let mut max_price = price * cfg.price_mult;
+        if short > 0.0 && price > 0.0 && budget >= price && budget < max_price {
+            max_price = budget;
+        }
         if max_price.is_finite() && max_price > 0.0 && !banned.contains(&good) {
-            let short = (need - trader.management.work_credit - own_used).max(0.0).ceil();
             let units = short.min((budget / max_price).floor());
             if units >= MIN_LOT {
                 let buy = BuyOrder { good, max_price, units };
@@ -113,12 +120,22 @@ pub(crate) fn run_management_phase(
                 let (filled, spent) = execute_fills(coin, &mut trader, pops, firms, offers, good, &fills, sales, book);
                 got += filled;
                 paid += spent;
-                // The bid goes on the book at its limit (price_mult times the
-                // market price), so an unmet bid with no seller pushes the
-                // price up toward what firms will pay, and someone starts
-                // making managerial work. Clerical work gets its price from
-                // the bids that clear against its sellers.
-                note_storage_demand(market, offers, book, &buy, filled, buyer);
+                // An unmet bid goes on the book as a stand-in bid one deal
+                // step (deal.step_max) over the market price, so with no
+                // seller the price climbs a step a day instead of doubling.
+                // It is capped by the firm's limit and by what its daily
+                // management budget can bear per unit it needs
+                // (budget / short), so a firm short of coin cannot push the
+                // price past what it can pay.
+                let step_price = price * (1.0 + factuals.config.deal.step_max);
+                let mut stand_in_price = step_price.min(buy.max_price);
+                if short > 0.0 {
+                    stand_in_price = stand_in_price.min(budget / short);
+                }
+                if stand_in_price.is_finite() && stand_in_price > 0.0 {
+                    let stand_in = BuyOrder { max_price: stand_in_price, ..buy };
+                    note_storage_demand(market, offers, book, &stand_in, filled, buyer);
+                }
             }
         }
         // Use: what was bought joins the credit and the day's need comes off it.

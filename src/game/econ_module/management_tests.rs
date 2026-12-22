@@ -746,3 +746,40 @@ fn reject_out_of_range_management_config() {
     let text = format!("{err:?}");
     assert!(text.contains("firm.management.scale_exponent") && text.contains("firm.management.min_fulfillment"), "{text}");
 }
+
+#[test]
+fn an_unmet_managerial_bid_stands_in_one_deal_step_up_capped_by_what_it_can_bear() {
+    let factuals = world(true);
+    let cfg = factuals.config.firm.management.clone();
+    let step = factuals.config.deal.step_max;
+    near(step, 0.075);
+    near(cfg.cash_share, 0.25);
+    // No owner and no seller: the firm bids and nothing fills.
+    let run = |cash: f64| {
+        let market = self::market(2.0);
+        let mut firms = vec![saw_needing(1, 4.0)];
+        let firms0 = firms[0].holding(COIN);
+        firms[0].release_good(COIN, firms0);
+        firms[0].receive_good(COIN, cash);
+        let mut offers: Vec<SellOffer> = Vec::new();
+        let mut pops: Vec<Pop> = Vec::new();
+        let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
+        run_management_phase(&market, &factuals, &mut pops, &mut firms, &mut offers, &HashSet::new(), &mut sales, &mut book);
+        let short = overhead_need(&cfg, score(&firms[0], &factuals)).ceil();
+        (book.deal.stand_in.get(&MANAGERIAL).copied(), short, firms[0].holding(COIN))
+    };
+    // Ample coin: one deal step over the price, 2.0 x 1.075.
+    let (stand_in, short, coin) = run(1000.0);
+    let (sum, count) = stand_in.expect("stand-in bid recorded");
+    assert_eq!(count, 1);
+    near(sum / count as f64, 2.0 * (1.0 + step));
+    near(coin, 1000.0);
+
+    // Tight coin: budget 0.25 x 8 = 2.0, which buys one unit at the market
+    // price, and the stand-in is capped at budget / short.
+    let (stand_in, short, _) = run(8.0);
+    let (sum, count) = stand_in.expect("stand-in bid recorded");
+    let budget: f64 = 0.25 * 8.0;
+    assert!(budget / short < 2.0 * (1.0 + step), "short {short}");
+    near(sum / count as f64, budget / short);
+}
