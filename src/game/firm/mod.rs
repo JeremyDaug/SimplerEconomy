@@ -40,6 +40,8 @@ pub struct FirmBudget {
     pub wage: f64,
     /// Tender paid as the owner dividend.
     pub dividend: f64,
+    /// Dividends received from subsidiaries owned by this firm.
+    pub dividend_income: f64,
     /// Market value of the goods that rotted overnight, inputs, labor and
     /// unsold output alike, but not the firm's bought capital. It is a pure
     /// loss.
@@ -484,6 +486,10 @@ pub struct Firm {
     pub auction_intent: Vec<crate::game::auction::AuctionIntent>,
     /// Shares currently issued. Whole units only. Set when shares are minted.
     pub shares_outstanding: f64,
+    /// Whether this firm draws dividends from subsidiaries it owns.
+    /// Defaults to `true`; when `false`, its share of subsidiary dividends is
+    /// retained inside the subsidiary.
+    pub draw_subfirm_dividends: bool,
     /// Time preference. 1.0 is neutral. Defaults to the market config.
     pub time_preference: f64,
     /// Weights that bias this firm's plan selection.
@@ -804,6 +810,7 @@ impl Firm {
             auction_notes: std::collections::HashMap::new(),
             auction_intent: Vec::new(),
             shares_outstanding: 0.0,
+            draw_subfirm_dividends: true,
             time_preference: 1.0,
             personality: crate::game::personality::Personality::default(),
             plan: crate::game::personality::FirmPlan::default(),

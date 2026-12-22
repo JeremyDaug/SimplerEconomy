@@ -138,18 +138,18 @@ impl PlayState {
         self.record_keeping();
         self.planning(&mut day);
         self.found_firm();
-        // Drift firm personalities toward current owners.
-        for firm in self.actors.firms.values_mut() {
-            let owners: Vec<_> = self.market.ownership.iter()
-                .filter(|row| matches!(row.subject, crate::game::market::OwnershipSubject::Firm(id) if id == firm.id))
-                .filter_map(|row| {
-                    if let crate::game::actor::Actor::Pop(pid) = row.holder {
-                        self.actors.pops.get(&pid).map(|p| (p.personality, row.fraction))
-                    } else { None }
-                })
-                .collect();
-            firm.drift_personality(&owners);
-        }
+        // Refresh ownership graph after founding, then drift firm personalities
+        // 1 step per day using a start-of-drift snapshot (pop -> parent, parent -> child).
+        self.market.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
+            &self.market,
+            &self.actors.pops,
+            &self.actors.firms,
+        );
+        crate::game::ownership_graph::drift_firms_one_step(
+            &self.market.ownership_graph,
+            &self.actors.pops,
+            &mut self.actors.firms,
+        );
         self.add_firm_lines();
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
@@ -1705,7 +1705,12 @@ impl PlayState {
             let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
                 continue;
             };
-            let Some(owner) = self.market.owners_of(OwnershipSubject::Firm(id)).into_iter().next() else {
+            let owner = self
+                .market
+                .ownership_graph
+                .primary_pop_owner(id)
+                .or_else(|| self.market.owners_of(OwnershipSubject::Firm(id)).into_iter().next());
+            let Some(owner) = owner else {
                 continue;
             };
             let mut named: Vec<usize> = Vec::new();

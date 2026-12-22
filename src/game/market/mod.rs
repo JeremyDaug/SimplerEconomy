@@ -170,6 +170,8 @@ pub struct Market {
     pop_removals: Vec<PopRemoval>,
     /// Rights in special goods. Empty means none are issued.
     pub(crate) ownership: Vec<OwnershipRight>,
+    /// Cached daily ownership & control graph built from live share units.
+    pub ownership_graph: crate::game::ownership_graph::OwnershipGraph,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
@@ -391,6 +393,7 @@ impl Market {
             currencies: Vec::new(),
             pop_removals: Vec::new(),
             ownership: Vec::new(),
+            ownership_graph: crate::game::ownership_graph::OwnershipGraph::default(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
@@ -465,25 +468,48 @@ impl Market {
         // market, so the buffers together never ask for more coin than exists.
         let live = firms.iter().filter(|firm| !firm.is_dead() && !firm.is_foreign_trader()).count().max(1);
         let reserve_cap = factuals.config.firm.reserve_coin_share * coin_total(pops, firms, &tender) / live as f64;
-        let bills: Vec<(usize, f64, Vec<(usize, f64)>)> = firms
+        // Collect live share-unit holders (pops + live firms) for each firm,
+        // falling back to market.ownership pop rows only when no share units exist.
+        let bills: Vec<(usize, f64, Vec<(Actor, f64)>)> = firms
             .iter()
             .filter(|firm| !firm.is_foreign_trader())
             .map(|firm| {
-                let subject = OwnershipSubject::Firm(firm.id);
                 let profit = firm_profit(firm);
-                let holders = self
-                    .ownership
-                    .iter()
-                    .filter_map(|row| match row.holder {
-                        Actor::Pop(pop) if row.subject == subject && pop != 0 && row.fraction > 0.0 => {
-                            Some((pop, row.fraction))
+                let share_good = crate::game::share::share_id(firm.id);
+                let mut raw: Vec<(Actor, f64)> = Vec::new();
+                for pop in pops.iter() {
+                    let held = pop.holding(share_good);
+                    if held > 1e-9 {
+                        raw.push((Actor::Pop(pop.id), held));
+                    }
+                }
+                for other in firms.iter() {
+                    if other.id != firm.id && !other.is_dead() && !other.is_foreign_trader() {
+                        let held = other.holding(share_good);
+                        if held > 1e-9 {
+                            raw.push((Actor::Firm(other.id), held));
                         }
-                        _ => None,
-                    })
-                    .collect();
+                    }
+                }
+                let holders: Vec<(Actor, f64)> = if !raw.is_empty() {
+                    let total: f64 = raw.iter().map(|(_, n)| *n).sum();
+                    raw.into_iter().map(|(a, n)| (a, n / total)).collect()
+                } else {
+                    let subject = OwnershipSubject::Firm(firm.id);
+                    self.ownership
+                        .iter()
+                        .filter_map(|row| match row.holder {
+                            Actor::Pop(pop) if row.subject == subject && pop != 0 && row.fraction > 0.0 => {
+                                Some((Actor::Pop(pop), row.fraction))
+                            }
+                            _ => None,
+                        })
+                        .collect()
+                };
                 (firm.id, profit, holders)
             })
             .collect();
+        let mut div_income_received: HashMap<usize, f64> = HashMap::new();
         for (firm_id, profit, holders) in bills {
             let Some(firm_at) = firms.iter().position(|firm| firm.id == firm_id) else {
                 continue;
@@ -507,45 +533,62 @@ impl Market {
             };
             firms[firm_at].budget = FirmBudget::default();
             let mut full_wage = 0.0;
-            for &(pop, fraction) in &holders {
-                let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
-                    continue;
-                };
-                // The wage is paid before any share of profit.
-                let mut wage_bill = fraction * wage_days * pops[pop_at].day_savings(self);
-                full_wage += wage_bill;
-                if let Some(cap) = cap {
-                    wage_bill = wage_bill.min(fraction * cap);
+            for &(holder, share_frac) in &holders {
+                match holder {
+                    Actor::Pop(pop) => {
+                        let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
+                            continue;
+                        };
+                        // The wage is paid before any share of profit.
+                        let mut wage_bill = share_frac * wage_days * pops[pop_at].day_savings(self);
+                        full_wage += wage_bill;
+                        if let Some(cap) = cap {
+                            wage_bill = wage_bill.min(share_frac * cap);
+                        }
+                        let wage = pay_tender(
+                            &mut firms[firm_at],
+                            &mut pops[pop_at],
+                            &tender,
+                            wage_bill,
+                            &mut paid,
+                        );
+                        firms[firm_at].budget.wage += wage;
+                        pops[pop_at].records.owner_pay += wage;
+                        if wage > 0.0 {
+                            self.events.lock().unwrap().push(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
+                        }
+                        let dividend = pay_tender(
+                            &mut firms[firm_at],
+                            &mut pops[pop_at],
+                            &tender,
+                            crate::game::share::round_coin(share_frac * profit * profit_share),
+                            &mut paid,
+                        );
+                        firms[firm_at].budget.dividend += dividend;
+                        pops[pop_at].records.owner_pay += dividend;
+                    }
+                    Actor::Firm(owner_fid) => {
+                        let Some(owner_at) = firms.iter().position(|f| f.id == owner_fid) else {
+                            continue;
+                        };
+                        if owner_at == firm_at || !firms[owner_at].draw_subfirm_dividends {
+                            continue;
+                        }
+                        let bill = crate::game::share::round_coin(share_frac * profit * profit_share);
+                        let dividend = if firm_at < owner_at {
+                            let (left, right) = firms.split_at_mut(owner_at);
+                            pay_tender_to_firm(&mut left[firm_at], &mut right[0], &tender, bill, &mut paid)
+                        } else {
+                            let (left, right) = firms.split_at_mut(firm_at);
+                            pay_tender_to_firm(&mut right[0], &mut left[owner_at], &tender, bill, &mut paid)
+                        };
+                        firms[firm_at].budget.dividend += dividend;
+                        if dividend > 0.0 {
+                            *div_income_received.entry(owner_fid).or_insert(0.0) += dividend;
+                        }
+                    }
+                    _ => {}
                 }
-                let wage = pay_tender(
-                    &mut firms[firm_at],
-                    &mut pops[pop_at],
-                    &tender,
-                    wage_bill,
-                    &mut paid,
-                );
-                firms[firm_at].budget.wage += wage;
-                pops[pop_at].records.owner_pay += wage;
-                if wage > 0.0 {
-                    self.events.lock().unwrap().push(SimEvent::Dividend { firm: firms[firm_at].id, pop, amount: wage });
-                }
-                // Dividend follows shares, not the ownership fraction.
-                let share_holders = crate::game::share::share_holders(firm_id, pops);
-                let outstanding: f64 = share_holders.iter().map(|(_, n)| n).sum();
-                let share_frac = if outstanding > 0.0 {
-                    share_holders.iter().find(|(id, _)| *id == pop).map(|(_, n)| n / outstanding).unwrap_or(fraction)
-                } else {
-                    fraction
-                };
-                let dividend = pay_tender(
-                    &mut firms[firm_at],
-                    &mut pops[pop_at],
-                    &tender,
-                    crate::game::share::round_coin(share_frac * profit * profit_share),
-                    &mut paid,
-                );
-                firms[firm_at].budget.dividend += dividend;
-                pops[pop_at].records.owner_pay += dividend;
             }
             // Coin above the buffer goes out after the wage and profit dividend.
             // The buffer is days of the firm's own running cost, the higher of
@@ -598,29 +641,52 @@ impl Market {
             }
             let smooth = firms[firm_at].average_dividend();
             let excess = excess_payout(purse, keep, margin, profit_multiple, share, smooth);
-            for &(pop, fraction) in holders.iter().filter(|_| excess > 0.0) {
-                let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
-                    continue;
-                };
-                let share_holders = crate::game::share::share_holders(firm_id, pops);
-                let outstanding: f64 = share_holders.iter().map(|(_, n)| n).sum();
-                let share_frac = if outstanding > 0.0 {
-                    share_holders.iter().find(|(id, _)| *id == pop).map(|(_, n)| n / outstanding).unwrap_or(fraction)
-                } else {
-                    fraction
-                };
-                let dividend = pay_tender(
-                    &mut firms[firm_at],
-                    &mut pops[pop_at],
-                    &tender,
-                    crate::game::share::round_coin(share_frac * excess),
-                    &mut paid,
-                );
-                firms[firm_at].budget.dividend += dividend;
-                pops[pop_at].records.owner_pay += dividend;
+            for &(holder, share_frac) in holders.iter().filter(|_| excess > 0.0) {
+                match holder {
+                    Actor::Pop(pop) => {
+                        let Some(pop_at) = pops.iter().position(|pop_row| pop_row.id == pop) else {
+                            continue;
+                        };
+                        let dividend = pay_tender(
+                            &mut firms[firm_at],
+                            &mut pops[pop_at],
+                            &tender,
+                            crate::game::share::round_coin(share_frac * excess),
+                            &mut paid,
+                        );
+                        firms[firm_at].budget.dividend += dividend;
+                        pops[pop_at].records.owner_pay += dividend;
+                    }
+                    Actor::Firm(owner_fid) => {
+                        let Some(owner_at) = firms.iter().position(|f| f.id == owner_fid) else {
+                            continue;
+                        };
+                        if owner_at == firm_at || !firms[owner_at].draw_subfirm_dividends {
+                            continue;
+                        }
+                        let bill = crate::game::share::round_coin(share_frac * excess);
+                        let dividend = if firm_at < owner_at {
+                            let (left, right) = firms.split_at_mut(owner_at);
+                            pay_tender_to_firm(&mut left[firm_at], &mut right[0], &tender, bill, &mut paid)
+                        } else {
+                            let (left, right) = firms.split_at_mut(firm_at);
+                            pay_tender_to_firm(&mut right[0], &mut left[owner_at], &tender, bill, &mut paid)
+                        };
+                        firms[firm_at].budget.dividend += dividend;
+                        if dividend > 0.0 {
+                            *div_income_received.entry(owner_fid).or_insert(0.0) += dividend;
+                        }
+                    }
+                    _ => {}
+                }
             }
             let smooth_days = factuals.config.firm.dividend_smooth_days as usize;
             firms[firm_at].record_dividend(smooth_days);
+        }
+        for (owner_fid, amount) in div_income_received {
+            if let Some(firm) = firms.iter_mut().find(|f| f.id == owner_fid) {
+                firm.budget.dividend_income += amount;
+            }
         }
         for pop in pops.iter_mut() {
             let hours = pop.time_grant(factuals).max(1.0);
@@ -694,6 +760,8 @@ impl Market {
         banned: &std::collections::HashSet<usize>,
         mut nation: Option<&mut crate::game::nation::Nation>,
     ) -> crate::game::nation::BorrowOutcome {
+        // Refresh ownership graph from live share units before the day's phases.
+        self.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_slices(self, pops, firms);
         // Pop owners spend some of their morning time managing the firms they
         // own, before any of it is traded or worked, see
         // [`crate::game::econ_module::run_owner_management_labor`].
@@ -964,6 +1032,8 @@ impl Market {
         crate::game::econ_module::settle_market_day(self, factuals, firms, &book.deal.sold);
         // Auctioned goods clear once at the end of the day.
         day::run_day_phase(self, factuals, pops, firms, rng);
+        // Refresh ownership graph after share auctions clear.
+        self.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_slices(self, pops, firms);
         // Keep auction volume across consolidate, which resets the row.
         // Only auctioned goods. A regular good still holds yesterday's
         // volume here, and saving that would overwrite today's trades.
@@ -1527,7 +1597,7 @@ use deals::{
     deal_book,
     durable_input,
     lag_buffer,
-    pay_tender,
+    pay_tender, pay_tender_to_firm,
     producer_of,
     reserve_day_cost,
     tender_value,

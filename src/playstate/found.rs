@@ -895,7 +895,11 @@ impl PlayState {
             let self_funds = !(relaxed && (idle_short.is_empty() || firm.profit_surplus() <= 0.0));
             // Its owner may pay in for a line that makes a good buyers have
             // gone short of.
-            let owner = self.market.owners_of(OwnershipSubject::Firm(id)).first().copied();
+            let owner = self
+                .market
+                .ownership_graph
+                .primary_pop_owner(id)
+                .or_else(|| self.market.owners_of(OwnershipSubject::Firm(id)).first().copied());
             let owner_budget = match (owner.and_then(|pop| self.actors.pops.get(&pop)), principal) {
                 (Some(pop), Some(principal)) => {
                     reinvest_share * (pop.holding(principal) - reserve_days * pop.day_savings(&self.market)).max(0.0)
@@ -1154,11 +1158,17 @@ impl PlayState {
         let mut ids: Vec<usize> = self.market.pops.iter().copied().collect();
         ids.sort_unstable();
         // Note who holds no live firm and who has one again.
+        let graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
+            &self.market,
+            &self.actors.pops,
+            &self.actors.firms,
+        );
         for &id in &ids {
             let held = self.market.firms_held_by(id);
-            let live = held
-                .iter()
-                .any(|firm| self.actors.firms.get(firm).is_some_and(|firm| !firm.is_dead()));
+            let live = graph.pop_owns_live_firm(id)
+                || held
+                    .iter()
+                    .any(|firm| self.actors.firms.get(firm).is_some_and(|firm| !firm.is_dead()));
             if live {
                 self.market.idle_owners.remove(&id);
             } else if !held.is_empty() {
