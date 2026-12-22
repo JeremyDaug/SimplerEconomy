@@ -12,7 +12,9 @@ use crate::game::scalingfactor::ScalingFactor;
 use crate::game::actor::Actor;
 use crate::game::desire::Desire;
 use crate::game::econ_module::{
-    firm_min_deposit_rate, pop_min_deposit_rate, run_bank_phase, Bank, EconomicModule, Loan,
+    early_paydown_share, firm_min_deposit_rate, grant_investment_loan, line_boost, investment_debt, investment_offer, investment_pays, investment_safety_margin,
+    pop_min_deposit_rate, run_bank_phase, Bank, EconomicModule, Loan, LoanKind, LOAN_INVESTMENT_MAX_LEVERAGE,
+    LOAN_INVESTMENT_MIN_AGGRESSION, LOAN_INVESTMENT_TERM_DAYS, LOAN_DEFAULT_TERM_DAYS,
     BANK_DEFAULT_RESERVE_RATIO, BANK_FOUNDING_MIN_RETURN, BANK_MIN_DEPOSIT_RATE, BANK_RATE_WITHDRAW_SHARE,
     BANK_RATE_WITHDRAW_ZERO_SHARE, BANK_WITHDRAW_HYSTERESIS_MULT,
     BANK_LIQUIDITY_BUFFER, BANK_MIN_SPREAD, BANK_RESERVE_BUFFER, LOAN_DEFAULT_DAYS,
@@ -1120,4 +1122,310 @@ fn founding_deducts_the_expected_overhead_from_profit() {
     // Dear enough, the overhead eats the whole return and nobody founds.
     priced.amv.insert(CLERICAL, 500.0);
     assert!(Bank::founding_terms(&priced, &pops, &firms, &overhead_factuals()).is_none());
+}
+
+// ---------------------------------------------------------------------------
+// Investment borrowing
+// ---------------------------------------------------------------------------
+
+const INVEST_BANK: usize = 90;
+const INVESTOR: usize = 1;
+
+/// A profitable firm (smoothed profit 5/day, running cost 10/day, so an
+/// investment debt cap of 100) beside a bank holding `bank_cash`.
+fn invest_world(bank_cash: f64, aggression: f64) -> HashMap<usize, Firm> {
+    let mut firm = Firm::new(INVESTOR, "Investor".into());
+    firm.receive_good(COIN, 20.0);
+    firm.costs = vec![10.0];
+    firm.profit_avg = Some(5.0);
+    firm.personality.aggression = aggression;
+    let mut firms = HashMap::new();
+    firms.insert(INVESTOR, firm);
+    firms.insert(INVEST_BANK, bank_firm(INVEST_BANK, bank_cash));
+    firms
+}
+
+fn world_coin(firms: &HashMap<usize, Firm>) -> f64 {
+    firms.values().map(|f| f.holding(COIN)).sum()
+}
+
+#[test]
+fn firm_borrows_to_fund_an_expansion_when_the_return_beats_the_loan() {
+    let mut firms = invest_world(1000.0, 0.0);
+    let before = world_coin(&firms);
+    // A line costing 60 with 10 of the firm's own spare leaves a gap of 50. A
+    // margin of 1.4 a day beats 1.5 x the 60-day payment on 50 (about 1.31).
+    let offer = investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 1.4).expect("offer");
+    assert_eq!(offer.bank, INVEST_BANK);
+    assert_eq!(offer.term_days, LOAN_INVESTMENT_TERM_DAYS);
+    near(offer.amount, 50.0);
+    let cash_before = firms[&INVESTOR].holding(COIN);
+    let lent = grant_investment_loan(&mut firms, INVESTOR, COIN, offer);
+    near(lent, 50.0);
+    // Real coin moved bank -> firm, and the earmark rose by the same amount.
+    near(firms[&INVESTOR].holding(COIN), cash_before + 50.0);
+    near(firms[&INVEST_BANK].holding(COIN), 950.0);
+    near(firms[&INVESTOR].line_fund, 50.0);
+    near(world_coin(&firms), before);
+    assert!(firms[&INVESTOR].line_fund <= firms[&INVESTOR].holding(COIN), "earmark is a claim on held coin");
+    let bank = firms[&INVEST_BANK].bank().unwrap();
+    assert_eq!(bank.loans.len(), 1);
+    let loan = &bank.loans[0];
+    assert_eq!(loan.kind, LoanKind::Investment);
+    assert_eq!(loan.term_days, LOAN_INVESTMENT_TERM_DAYS);
+    near(loan.principal, 50.0);
+    near(bank.stats.investment_loans_originated, 50.0);
+    near(bank.stats.loans_originated, 50.0);
+    assert_eq!(bank.stats.investment_loan_count, 1);
+    near(bank.investment_loans(), 50.0);
+    near(investment_debt(&firms, INVESTOR), 50.0);
+}
+
+#[test]
+fn firm_does_not_borrow_when_the_loan_rate_is_too_dear_for_the_return() {
+    let mut firms = invest_world(1000.0, 0.0);
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 1.4).is_some());
+    // At 5% a day the 50 loan's payment is about 2.6, so the same margin fails.
+    firms.get_mut(&INVEST_BANK).unwrap().bank_mut().unwrap().loan_rate = 0.05;
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 1.4).is_none());
+    // A cheaper second bank is found instead, since banks are tried cheapest first.
+    firms.insert(91, bank_firm(91, 1000.0));
+    let offer = investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 1.4).expect("cheaper bank");
+    assert_eq!(offer.bank, 91);
+    // No margin, or none the firm can show, never borrows.
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 0.0).is_none());
+    // A firm with nothing to fund borrows nothing.
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 60.0, 5.0).is_none());
+    // A firm with no smoothed profit does not borrow, and a bank cannot borrow.
+    firms.get_mut(&INVESTOR).unwrap().profit_avg = Some(0.0);
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 5.0).is_none());
+    assert!(investment_offer(&firms, &firms[&91], COIN, 60.0, 10.0, 5.0).is_none());
+}
+
+#[test]
+fn passive_firms_need_a_wider_margin_and_the_most_passive_self_fund() {
+    near(investment_safety_margin(1.0), 1.0);
+    near(investment_safety_margin(0.0), 1.5);
+    near(investment_safety_margin(-1.0), 2.0);
+    // 50 over 60 days at 0.15% a day costs about 0.872 a day.
+    let pay = Loan::amortized_payment(50.0, 0.0015, 60);
+    assert!((pay - 0.8720).abs() < 1e-3, "payment {pay}");
+    assert!(investment_pays(pay * 1.01, 50.0, 0.0015, 60, 1.0));
+    assert!(!investment_pays(pay * 1.4, 50.0, 0.0015, 60, 0.0));
+    assert!(investment_pays(pay * 1.6, 50.0, 0.0015, 60, 0.0));
+    let margin = 1.4;
+    let borrows = |aggression: f64| {
+        let firms = invest_world(1000.0, aggression);
+        investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, margin).is_some()
+    };
+    assert!(borrows(1.0), "an aggressive firm takes the thin margin");
+    assert!(borrows(0.0));
+    assert!(!borrows(-0.5), "a passive firm wants 1.75 x the payment, which 1.4 is not");
+    // The most passive firm self-funds however good the return.
+    let firms = invest_world(1000.0, LOAN_INVESTMENT_MIN_AGGRESSION - 0.01);
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 1000.0).is_none());
+    let firms = invest_world(1000.0, LOAN_INVESTMENT_MIN_AGGRESSION + 0.01);
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0, 10.0, 1000.0).is_some());
+}
+
+#[test]
+fn investment_debt_is_capped_apart_from_working_capital_debt() {
+    let mut firms = invest_world(100_000.0, 1.0);
+    // Cost 10/day -> cap of 10 x 10 = 100 of investment debt.
+    near(LOAN_INVESTMENT_MAX_LEVERAGE * 10.0, 100.0);
+    let bank = firms.get_mut(&INVEST_BANK).unwrap().bank_mut().unwrap();
+    // Working-capital debt does not use the room.
+    bank.loans.push(Loan::new(Actor::Firm(INVESTOR), 500.0, 0.0015, LOAN_DEFAULT_TERM_DAYS));
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 100.0, 0.0, 50.0).is_some());
+    // Over the cap, nothing; just under it, a loan.
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 100.01, 0.0, 50.0).is_none());
+    let bank = firms.get_mut(&INVEST_BANK).unwrap().bank_mut().unwrap();
+    bank.loans.push(Loan::investment(Actor::Firm(INVESTOR), 80.0, 0.0015, LOAN_INVESTMENT_TERM_DAYS));
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 20.0, 0.0, 50.0).is_some());
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 21.0, 0.0, 50.0).is_none(), "already at its leverage cap");
+}
+
+#[test]
+fn bank_without_the_lendable_cash_for_the_whole_gap_does_not_lend() {
+    // One loan is at most 25% of lendable cash: a bank with 100 lends up to 25.
+    let firms = invest_world(100.0, 1.0);
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 25.0, 0.0, 50.0).is_some());
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 26.0, 0.0, 50.0).is_none());
+    // A refused grant moves nothing.
+    let mut firms = firms;
+    let offer = investment_offer(&firms, &firms[&INVESTOR], COIN, 25.0, 0.0, 50.0).unwrap();
+    firms.get_mut(&INVEST_BANK).unwrap().release_good(COIN, 100.0);
+    let before = world_coin(&firms);
+    near(grant_investment_loan(&mut firms, INVESTOR, COIN, offer), 0.0);
+    near(world_coin(&firms), before);
+    near(firms[&INVESTOR].line_fund, 0.0);
+    assert!(firms[&INVEST_BANK].bank().unwrap().loans.is_empty());
+}
+
+#[test]
+fn investment_loan_amortizes_over_the_long_term_and_conserves_coin() {
+    let factuals = base_factuals();
+    let market = base_market();
+    let mut map = invest_world(1000.0, 1.0);
+    // The borrower is rich enough to pay every day without borrowing more.
+    map.get_mut(&INVESTOR).unwrap().receive_good(COIN, 480.0);
+    let offer = investment_offer(&map, &map[&INVESTOR], COIN, 60.0, 10.0, 5.0).expect("offer");
+    near(grant_investment_loan(&mut map, INVESTOR, COIN, offer), 50.0);
+    let mut firms: Vec<Firm> = map.into_values().collect();
+    firms.sort_by_key(|f| f.id);
+    let mut pops: Vec<Pop> = Vec::new();
+    let total = total_coin_slice(&pops, &firms);
+
+    let rate = firms.iter().find_map(|f| f.bank()).unwrap().loans[0].rate;
+    let level = Loan::amortized_payment(50.0, rate, LOAN_INVESTMENT_TERM_DAYS);
+    assert!(level < Loan::amortized_payment(50.0, rate, LOAN_DEFAULT_TERM_DAYS), "longer term, smaller daily payment");
+    let mut interest = 0.0;
+    let mut repaid = 0.0;
+    for day in 1..=LOAN_INVESTMENT_TERM_DAYS {
+        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        near(total_coin_slice(&pops, &firms), total);
+        let bank = firms.iter().find_map(|f| f.bank()).unwrap();
+        let loan = bank.loans.iter().find(|l| l.kind == LoanKind::Investment);
+        if day < LOAN_INVESTMENT_TERM_DAYS {
+            let loan = loan.expect("still owed before the end of the term");
+            assert_eq!(loan.term_days, LOAN_INVESTMENT_TERM_DAYS);
+            near(loan.daily_payment, level);
+            assert_eq!(loan.arrears, 0);
+        }
+        interest = bank.stats.interest_earned;
+        repaid = bank.stats.loans_repaid;
+    }
+    let bank = firms.iter().find_map(|f| f.bank()).unwrap();
+    assert!(bank.loans.iter().all(|l| l.kind != LoanKind::Investment), "repaid in full on day 60");
+    near(repaid, 50.0);
+    // Sixty level payments are the principal plus the interest.
+    near(interest, level * LOAN_INVESTMENT_TERM_DAYS as f64 - 50.0);
+    near(bank.stats.loan_defaults, 0.0);
+}
+
+#[test]
+fn line_boost_needs_demand_and_a_firm_willing_to_grow() {
+    // Demand under 1.5 runs: no boost, whatever the firm.
+    assert_eq!(line_boost(1.0, 1.49), None);
+    assert_eq!(line_boost(0.0, 0.0), None);
+    // A neutral or passive firm aims at 1.5x, an aggressive one at 2x.
+    near(line_boost(0.0, 5.0).unwrap(), 1.5);
+    near(line_boost(-0.5, 5.0).unwrap(), 1.5);
+    near(line_boost(0.5, 5.0).unwrap(), 1.75);
+    near(line_boost(1.0, 5.0).unwrap(), 2.0);
+    // Demand caps it: 1.6 runs of demand lifts an aggressive firm only to 1.6x.
+    near(line_boost(1.0, 1.6).unwrap(), 1.6);
+    near(line_boost(0.0, 1.5).unwrap(), 1.5);
+    // The most passive firms never boost, and bad numbers do not.
+    assert_eq!(line_boost(LOAN_INVESTMENT_MIN_AGGRESSION, 5.0), None);
+    assert_eq!(line_boost(-1.0, 5.0), None);
+    assert_eq!(line_boost(f64::NAN, 5.0), None);
+    assert_eq!(line_boost(0.0, f64::NAN), None);
+}
+
+#[test]
+fn boosted_cost_and_margin_pass_the_same_return_gate() {
+    // The gate is on the boosted gap and margin. A 1.5x line on cost 60 with 10
+    // spare and margin 1.4 x 1.5 = 2.1 passes where the dear rate fails it.
+    let mut firms = invest_world(1000.0, 0.0);
+    let boost = line_boost(0.0, 5.0).unwrap();
+    let offer = investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0 * boost, 10.0, 1.4 * boost).expect("offer");
+    near(offer.amount, 80.0);
+    firms.get_mut(&INVEST_BANK).unwrap().bank_mut().unwrap().loan_rate = 0.05;
+    assert!(investment_offer(&firms, &firms[&INVESTOR], COIN, 60.0 * boost, 10.0, 1.4 * boost).is_none());
+}
+
+#[test]
+fn early_paydown_share_falls_with_aggression() {
+    near(early_paydown_share(-1.0), 0.75);
+    near(early_paydown_share(0.0), 0.25);
+    near(early_paydown_share(0.5), 0.0);
+    near(early_paydown_share(1.0), 0.0);
+    near(early_paydown_share(f64::NAN), 0.25);
+    assert!(early_paydown_share(-0.5) > early_paydown_share(0.0));
+}
+
+#[test]
+fn conservative_firm_prepays_its_dearest_loan_first_from_windfall_cash() {
+    let factuals = base_factuals();
+    let market = base_market();
+    let mut borrower = Firm::new(1, "Borrower".into());
+    borrower.receive_good(COIN, 200.0);
+    borrower.personality.aggression = -1.0;
+    let mut dear = bank_firm(10, 500.0);
+    let mut cheap = bank_firm(11, 500.0);
+    dear.bank_mut().unwrap().loans.push(Loan::new(Actor::Firm(1), 100.0, 0.003, 30));
+    cheap.bank_mut().unwrap().loans.push(Loan::new(Actor::Firm(1), 100.0, 0.001, 30));
+    let mut firms = vec![borrower, dear, cheap];
+    let mut pops: Vec<Pop> = Vec::new();
+    let total = total_coin_slice(&pops, &firms);
+    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    near(total_coin_slice(&pops, &firms), total);
+    // 200 of spare coin x 75% = 150: the 3%-a-month loan (rate 0.003) is paid
+    // in full, then 50 goes to the cheaper one.
+    let dear = firms[1].bank().unwrap();
+    let cheap = firms[2].bank().unwrap();
+    near(dear.stats.early_repayments, 100.0);
+    near(cheap.stats.early_repayments, 50.0);
+    assert!(dear.loans.is_empty(), "paid in full leaves the book");
+    assert_eq!(cheap.loans.len(), 1);
+    assert!(cheap.loans[0].principal < 50.0, "50 early plus the scheduled payment came off");
+    assert_eq!(cheap.loans[0].arrears, 0);
+    assert!(dear.stats.loans_repaid >= 100.0 && cheap.stats.loans_repaid > 50.0, "early repayment counts as repaid");
+}
+
+#[test]
+fn conservative_pop_prepays_dearest_first_and_aggressive_actors_do_not() {
+    let factuals = base_factuals();
+    let market = base_market();
+    let run = |aggression: f64| {
+        // 100 coin and 10 a day of basic needs: 70 spare over 3 days of needs.
+        let mut pop = pop_with_coin(1, 100.0, 10.0);
+        pop.personality.aggression = aggression;
+        let mut a = bank_firm(10, 500.0);
+        let mut b = bank_firm(11, 500.0);
+        a.bank_mut().unwrap().loans.push(Loan::new(Actor::Pop(1), 30.0, 0.003, 30));
+        b.bank_mut().unwrap().loans.push(Loan::new(Actor::Pop(1), 60.0, 0.001, 30));
+        let mut pops = vec![pop];
+        let mut firms = vec![a, b];
+        let total = total_coin_slice(&pops, &firms);
+        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        near(total_coin_slice(&pops, &firms), total);
+        let early_a = firms[0].bank().unwrap().stats.early_repayments;
+        let early_b = firms[1].bank().unwrap().stats.early_repayments;
+        (early_a, early_b, firms[0].bank().unwrap().loans.len())
+    };
+    // Conservative: 75% of 70 = 52.5. The dear 30 is cleared, 22.5 goes to the other.
+    let (a, b, a_loans) = run(-1.0);
+    near(a, 30.0);
+    near(b, 22.5);
+    assert_eq!(a_loans, 0);
+    // Neutral: 25% of 70 = 17.5, all of it to the dearest loan.
+    let (a, b, a_loans) = run(0.0);
+    near(a, 17.5);
+    near(b, 0.0);
+    assert_eq!(a_loans, 1);
+    // Aggressive (0.5 and over): nothing early.
+    for aggression in [0.5, 1.0] {
+        let (a, b, _) = run(aggression);
+        near(a, 0.0);
+        near(b, 0.0);
+    }
+}
+
+#[test]
+fn early_paydown_keeps_the_deposit_buffers_and_a_firm_line_fund() {
+    let factuals = base_factuals();
+    let market = base_market();
+    // A firm whose coin is all line fund and reserve has no spare to prepay with.
+    let mut borrower = Firm::new(1, "Borrower".into());
+    borrower.receive_good(COIN, 200.0);
+    borrower.personality.aggression = -1.0;
+    borrower.line_fund = 200.0;
+    let mut bank = bank_firm(10, 500.0);
+    bank.bank_mut().unwrap().loans.push(Loan::new(Actor::Firm(1), 100.0, 0.003, 30));
+    let mut firms = vec![borrower, bank];
+    let mut pops: Vec<Pop> = Vec::new();
+    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    near(firms[1].bank().unwrap().stats.early_repayments, 0.0);
 }

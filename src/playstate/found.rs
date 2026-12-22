@@ -3,6 +3,7 @@
 //! Split from playstate.rs.
 
 use super::PlayState;
+use crate::game::econ_module::{grant_investment_loan, investment_offer, line_boost, note_boosted_line};
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
 use crate::game::pop::Pop;
@@ -980,6 +981,27 @@ impl PlayState {
                     .collect();
                 owner_paid = true;
             }
+            // Last, a firm that made a profit today and is above its reserve
+            // may borrow the gap a line costs beyond what it can fund, when
+            // the line's profit pays the loan, see
+            // [`crate::game::econ_module::investment_offer`].
+            let mut bank_funded = false;
+            if viable.is_empty() && !relaxed && above_reserve >= 0.0 {
+                if let Some(coin) = principal {
+                    viable = all
+                        .iter()
+                        .filter(wanted)
+                        .filter(|row| row.cost > spare.max(0.0) + 1e-9)
+                        .filter(|row| obtainable(row))
+                        .filter(|row| investment_offer(&self.actors.firms, firm, coin, row.cost, spare, row.margin).is_some())
+                        .copied()
+                        .collect();
+                    bank_funded = !viable.is_empty();
+                    if bank_funded {
+                        owner_paid = false;
+                    }
+                }
+            }
             let Some(pick) = pick_line(&viable, &mut rng) else {
                 continue;
             };
@@ -988,6 +1010,55 @@ impl PlayState {
             let all_top = all.iter().map(|row| row.weight).fold(0.0, f64::max);
             let chosen = *viable.iter().find(|row| row.process == process).expect("pick is viable");
             let good = factuals.get_process(process).and_then(|row| row.outputs.first()).map_or(0, |row| row.good);
+            // A firm that made a profit, is above its reserve and faces unmet
+            // demand of at least 1.5 runs may lean into growth: open the line
+            // at 1.5x to 2.0x the usual target and borrow the larger cost,
+            // see [`line_boost`]. The loan is the cost beyond what the firm
+            // already has for the line: its spare, plus the owner's payment
+            // when the owner is paying in, counted once. A refused loan leaves
+            // the usual line below.
+            let boost_plan = match (principal, factuals.get_process(process)) {
+                (Some(coin), Some(row))
+                    if !relaxed
+                        && above_reserve >= 0.0
+                        && !firm.is_bank()
+                        && chosen.run_output > 1e-9 =>
+                {
+                    line_boost(firm.personality.aggression, chosen.demand / chosen.run_output)
+                        .filter(|boost| inputs_obtainable(row, target * boost, Some(firm), market, Some(&worked), factuals))
+                        .and_then(|boost| {
+                            let base = spare.max(0.0) + if owner_paid { owner_budget.min(chosen.cost).max(0.0) } else { 0.0 };
+                            investment_offer(&self.actors.firms, firm, coin, chosen.cost * boost, base, chosen.margin * boost)
+                                .map(|offer| (boost, offer))
+                        })
+                }
+                _ => None,
+            };
+            let usual_offer = if bank_funded {
+                principal.and_then(|coin| investment_offer(&self.actors.firms, firm, coin, chosen.cost, spare, chosen.margin))
+            } else {
+                None
+            };
+            // The bank lends the gap into the firm's line fund before the line
+            // is added, so a failed loan leaves the firm as it was.
+            let mut final_target = target;
+            let mut boosted = false;
+            if let (Some((boost, offer)), Some(coin)) = (boost_plan, principal) {
+                if grant_investment_loan(&mut self.actors.firms, id, coin, offer) > 0.0 {
+                    note_boosted_line(&mut self.actors.firms, offer.bank, boost);
+                    final_target = target * boost;
+                    boosted = true;
+                }
+            }
+            if bank_funded && !boosted {
+                let lent = match (usual_offer, principal) {
+                    (Some(offer), Some(coin)) => grant_investment_loan(&mut self.actors.firms, id, coin, offer),
+                    _ => 0.0,
+                };
+                if lent <= 0.0 {
+                    continue;
+                }
+            }
             let paid = match (owner_paid, owner, principal) {
                 (true, Some(pop), Some(principal)) => {
                     let payer = self.actors.pops.get_mut(&pop).expect("owner is present");
@@ -1035,7 +1106,7 @@ impl PlayState {
             });
             firm.production_line.push(ProductionLine {
                 process,
-                target: Some(target),
+                target: Some(final_target),
                 inputs: self.factuals.get_process(process).map(crate::game::firm::optional_goods).unwrap_or_default(),
                 attempted: 0.0,
                 completed: 0.0,

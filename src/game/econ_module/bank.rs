@@ -19,6 +19,17 @@
 //!    balance a day (35% at a zero rate, all of it at 1 coin or less). If the
 //!    day's requests exceed bank cash the bank pays pro rata and carries the
 //!    rest in `pending_withdrawals`.
+//!    **Early paydown** (step 1b, before deposits). A borrower with spare coin
+//!    repays loan principal early rather than depositing it at a lower rate.
+//!    Spare is what a deposit would use: a pop's holding above 3 days of basic
+//!    needs, a firm's above 1.5 x reserve target + line fund + plan fund + module
+//!    reserve. The share it spends is `((0.5 - aggression) / 1.5) x 0.75`
+//!    ([`early_paydown_share`]): 75% for the most conservative actor, 25% for a
+//!    neutral one, nothing from aggression 0.5 up. It is spread over all its
+//!    loans, highest `rate` first (ties to the lower bank id), coin moving
+//!    borrower -> bank. A loan paid off leaves the book; a part-paid one keeps
+//!    its scheduled payment, so it clears early. Counted in
+//!    `BankStats::loans_repaid` and `BankStats::early_repayments`.
 //! 2. **Deposits.** Pops keep 3 days of basic needs and deposit half the
 //!    excess. Non-bank firms keep 1.5 x reserve target + line fund + plan fund
 //!    + module reserve and deposit half the excess. An actor deposits only where
@@ -44,8 +55,11 @@
 //!    banks capped. Firms short of `max(reserve target, 2 x day cost)` borrow up
 //!    to 3 x `max(day cost, 5)` of total debt (minimum loan 1). Pops short of a
 //!    day of basic needs borrow up to 5 days of needs (minimum loan 0.5). This
-//!    is consumption and working-capital credit only. Borrowers do not yet
-//!    compare the rate with a return or with cutting consumption.
+//!    is consumption and working-capital credit (`LoanKind::WorkingCapital`).
+//!    Those borrowers do not compare the rate with a return or with cutting
+//!    consumption. Investment loans are the exception, see **Investment
+//!    borrowing** below. Investment debt does not count against the
+//!    working-capital cap.
 //! 5. **Deposit interest.** Paid in cash from cash above required reserves
 //!    (25% of deposits). When cash is short it is capitalized into balances
 //!    instead, never minted.
@@ -85,6 +99,41 @@
 //! closed. The goods are looked up by name, and a world without them has no
 //! overhead. [`Bank::founding_terms`] takes the expected daily cost of the
 //! entrant's overhead off its expected profit at current prices.
+//!
+//! **Investment borrowing.** A firm may borrow to fund a planned expansion
+//! instead of only to cover a shortfall. The expansion is a new production line
+//! added in `PlayState::add_firm_lines`, which a firm pays for from its free
+//! profit surplus or its owner pays for into `Firm::line_fund`. With neither
+//! available, a firm that made a profit today, has a positive smoothed profit
+//! and is above its reserve target may borrow the gap
+//! (`cost - max(self-funded spare, 0)`, at least 1) from the cheapest bank that
+//! can lend all of it (see [`investment_offer`]). It borrows only if the line's
+//! expected profit a day covers the loan's level daily payment (60-day
+//! amortization, `LOAN_INVESTMENT_TERM_DAYS`) times a safety margin of
+//! `1.5 - 0.5 x aggression`: 1.0 for the most aggressive firm, 2.0 for the most
+//! passive, and a firm at or under aggression -0.75 never borrows to invest. A
+//! dearer `loan_rate` raises the payment and so closes the gate; the rate is not
+//! otherwise negotiated. Investment principal across all banks is capped at
+//! `10 x max(day cost, 5)`, apart from the 3 x working-capital cap, and one
+//! loan is at most 25% of the bank's lendable cash like any other. The coin
+//! moves bank -> firm and the same amount is added to `Firm::line_fund`, the
+//! earmark that keeps it out of dividends, deposits and withdrawals until the
+//! new line has spent it (the earmark is a claim on the firm's coin, not extra
+//! coin). The bank books a [`Loan`] of kind `LoanKind::Investment` and counts it
+//! in `BankStats::investment_loans_originated`; repayment, arrears and
+//! write-off are the same as any loan. **Boosted lines.** A firm that made a
+//! profit, is above its reserve, is not a bank, has aggression above -0.75 and
+//! faces unmet demand of at least 1.5 runs of the line may open it at 1.5x to
+//! 2x its usual starting target ([`line_boost`]: aim `1.5 + 0.5 x aggression`
+//! for aggression above 0, capped by demand in runs and 2.0), after checking the
+//! larger inputs are obtainable. It borrows the boosted cost beyond what it has
+//! for the line (its spare, plus the owner's payment when the owner pays in,
+//! counted once) on the same return gate with the boosted margin. If the loan
+//! is refused it opens the usual 1x line (with the usual loan if it was
+//! bank-funded). Boosted lines are counted in `BankStats::boosted_lines` and
+//! `boost_sum`. Pops do not borrow to found firms: the
+//! new firm has no profit record yet, so the loan would rest on the founder's
+//! income, which is consumption-credit risk. See `econ_module/investment.rs`.
 //!
 //! **Bonds and foreign debt.** [`Bank::bond_rate`] is
 //! `0.85 x loan_rate`, at least `deposit_rate + 0.0002`. When the nation has a
@@ -131,6 +180,18 @@ use super::constants::{
 use super::domestic_merchant::{BuyOrder, FoundingTerms};
 use crate::game::factuals::Factuals;
 
+/// What a loan was lent for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoanKind {
+    /// Short-term credit to cover a shortfall: pop consumption and firm
+    /// working capital, amortized over `LOAN_DEFAULT_TERM_DAYS`.
+    #[default]
+    WorkingCapital,
+    /// Funds a firm's planned expansion, amortized over the longer
+    /// `LOAN_INVESTMENT_TERM_DAYS`, see [`super::investment`].
+    Investment,
+}
+
 /// One active loan on a bank's books.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Loan {
@@ -148,6 +209,8 @@ pub struct Loan {
     pub arrears: u32,
     /// Scheduled daily amortized payment (principal + interest).
     pub daily_payment: f64,
+    /// What the loan was lent for.
+    pub kind: LoanKind,
 }
 
 impl Loan {
@@ -163,7 +226,13 @@ impl Loan {
             age: 0,
             arrears: 0,
             daily_payment,
+            kind: LoanKind::WorkingCapital,
         }
+    }
+
+    /// Creates an investment loan, see [`LoanKind::Investment`].
+    pub fn investment(borrower: Actor, principal: f64, rate: f64, term_days: u32) -> Self {
+        Self { kind: LoanKind::Investment, ..Self::new(borrower, principal, rate, term_days) }
     }
 
     /// Standard level-payment amortization formula: `P * r / (1 - (1 + r)^(-n))`.
@@ -196,6 +265,18 @@ pub struct BankStats {
     pub bond_interest_earned: f64,
     /// Total principal of loans originated.
     pub loans_originated: f64,
+    /// Of `loans_originated`, the principal of investment loans.
+    pub investment_loans_originated: f64,
+    /// Number of investment loans originated.
+    pub investment_loan_count: u32,
+    /// Investment loans that funded a boosted line (a line opened at
+    /// `LOAN_LINE_BOOST_MIN` to `LOAN_LINE_BOOST_MAX` x the usual target).
+    pub boosted_lines: u32,
+    /// Sum of the boost multipliers of those lines, for the average.
+    pub boost_sum: f64,
+    /// Loan principal repaid early by borrowers with spare coin (also counted
+    /// in `loans_repaid`).
+    pub early_repayments: f64,
     /// Total loan principal repaid by borrowers.
     pub loans_repaid: f64,
     /// Total loan principal written off due to defaults or borrower death.
@@ -293,6 +374,11 @@ impl Bank {
     /// Total depositor claims on the bank's books.
     pub fn total_deposits(&self) -> f64 {
         self.deposits.values().copied().filter(|v| *v > 0.0).sum()
+    }
+
+    /// Outstanding principal of investment loans on the bank's books.
+    pub fn investment_loans(&self) -> f64 {
+        self.loans.iter().filter(|l| l.kind == LoanKind::Investment).map(|l| l.principal.max(0.0)).sum()
     }
 
     /// Total outstanding loan principal on the bank's books.

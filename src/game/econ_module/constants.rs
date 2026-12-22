@@ -308,6 +308,47 @@ pub const LOAN_POP_MAX_DAYS_NEEDS: f64 = 5.0;
 /// Maximum share of a bank's lendable cash committed to a single new loan.
 pub const LOAN_MAX_SINGLE_SHARE: f64 = 0.25;
 
+/// Amortization term for investment loans, in days (working-capital and
+/// consumption loans use [`LOAN_DEFAULT_TERM_DAYS`]).
+pub const LOAN_INVESTMENT_TERM_DAYS: u32 = 60;
+
+/// Maximum investment principal a firm may owe, as a multiple of
+/// `max(daily operating cost, 5)`. Kept apart from the working-capital cap.
+pub const LOAN_INVESTMENT_MAX_LEVERAGE: f64 = 10.0;
+
+/// Smallest funding gap worth an investment loan.
+pub const LOAN_INVESTMENT_MIN_AMOUNT: f64 = 1.0;
+
+/// Times its loan payment a neutral (aggression 0) firm needs an expansion's
+/// expected daily profit to be before it borrows for it.
+pub const LOAN_INVESTMENT_SAFETY_NEUTRAL: f64 = 1.5;
+
+/// How much that safety margin falls per point of aggression: 1.0 at +1 and
+/// 2.0 at -1.
+pub const LOAN_INVESTMENT_SAFETY_AGGRESSION_SLOPE: f64 = 0.5;
+
+/// A firm with aggression at or under this never borrows to invest and
+/// self-funds its expansions.
+pub const LOAN_INVESTMENT_MIN_AGGRESSION: f64 = -0.75;
+
+/// Smallest line-target boost: a bank-funded line opens at this multiple of
+/// the usual starting target, and only when unmet demand covers it.
+pub const LOAN_LINE_BOOST_MIN: f64 = 1.5;
+
+/// Largest line-target boost, reached by an aggressive firm facing demand of
+/// two runs or more.
+pub const LOAN_LINE_BOOST_MAX: f64 = 2.0;
+
+/// Share of the spare coin the most conservative actor (aggression -1) puts
+/// toward early repayment each day; 0 for aggression 0.5 and over.
+pub const BANK_EARLY_PAYDOWN_MAX_SHARE: f64 = 0.75;
+
+/// Aggression at and over which an actor prepays nothing.
+pub const BANK_EARLY_PAYDOWN_ZERO_AGGRESSION: f64 = 0.5;
+
+/// Aggression span (from -1 up to the zero point) the prepayment share falls over.
+pub const BANK_EARLY_PAYDOWN_SPAN: f64 = 1.5;
+
 /// Days of basic needs a pop keeps on hand before depositing spare coin.
 pub const BANK_POP_DEPOSIT_BUFFER_DAYS: f64 = 3.0;
 

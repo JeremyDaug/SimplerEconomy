@@ -16,9 +16,9 @@ use crate::game::nation::Nation;
 use crate::game::pop::Pop;
 use crate::game::trade::FOREIGN_TRADER_ID;
 
-use super::bank::{firm_min_deposit_rate, overhead_goods, pop_min_deposit_rate, Bank, Loan};
+use super::bank::{firm_min_deposit_rate, overhead_goods, pop_min_deposit_rate, Bank, Loan, LoanKind};
 use super::constants::{
-    BANK_CLERICAL_WEIGHT, BANK_FIRM_DEPOSIT_BUFFER_MULT, BANK_MIN_AMOUNT, BANK_MIN_OVERHEAD_CAPACITY, BANK_POP_DEPOSIT_BUFFER_DAYS,
+    BANK_CLERICAL_WEIGHT, BANK_EARLY_PAYDOWN_MAX_SHARE, BANK_EARLY_PAYDOWN_SPAN, BANK_EARLY_PAYDOWN_ZERO_AGGRESSION, BANK_FIRM_DEPOSIT_BUFFER_MULT, BANK_MIN_AMOUNT, BANK_MIN_OVERHEAD_CAPACITY, BANK_POP_DEPOSIT_BUFFER_DAYS,
     BANK_POP_WITHDRAW_DAYS, BANK_RATE_WITHDRAW_DUST, BANK_RATE_WITHDRAW_SHARE,
     BANK_RATE_WITHDRAW_ZERO_SHARE, BANK_WITHDRAW_HYSTERESIS_MULT, LOAN_DEFAULT_DAYS, LOAN_DEFAULT_TERM_DAYS, LOAN_FIRM_MAX_LEVERAGE,
     LOAN_MAX_SINGLE_SHARE, LOAN_POP_MAX_DAYS_NEEDS,
@@ -220,6 +220,106 @@ fn deposit_spare(
     }
 }
 
+/// Share of its spare coin an actor of `aggression` puts toward early loan
+/// repayment: 75% for the most conservative (-1), 25% for a neutral actor, and
+/// none from aggression 0.5 up.
+pub fn early_paydown_share(aggression: f64) -> f64 {
+    let aggression = if aggression.is_finite() { aggression.clamp(-1.0, 1.0) } else { 0.0 };
+    ((BANK_EARLY_PAYDOWN_ZERO_AGGRESSION - aggression) / BANK_EARLY_PAYDOWN_SPAN).clamp(0.0, 1.0) * BANK_EARLY_PAYDOWN_MAX_SHARE
+}
+
+/// Lets borrowers with spare coin repay loan principal early, dearest loan
+/// first, before the day's deposits so spare coin is not put at a lower deposit
+/// rate while a dearer loan is owed.
+///
+/// A pop's spare coin is its holding above
+/// `BANK_POP_DEPOSIT_BUFFER_DAYS` of basic needs, and a firm's is its holding
+/// above 1.5 x reserve target + line fund + plan fund + module reserve (the
+/// same buffers deposits keep). The actor spends [`early_paydown_share`] of
+/// it, spread over its loans in every live bank by highest `rate` first (a
+/// tie goes to the lower bank firm id, then the older loan). The coin moves
+/// borrower -> bank and a loan paid in full leaves the book.
+fn early_paydown(
+    market: &Market,
+    factuals: &Factuals,
+    coin: usize,
+    bank_indices: &[usize],
+    pops: &mut [Pop],
+    firms: &mut [Firm],
+) {
+    // Each borrower's loans as (rate, bank firm id, bank index, loan index).
+    let mut owed: BTreeMap<Actor, Vec<(f64, usize, usize, usize)>> = BTreeMap::new();
+    for &bank_idx in bank_indices {
+        let bank_id = firms[bank_idx].id;
+        if let Some(bank) = firm_bank(&firms[bank_idx]) {
+            for (loan_idx, loan) in bank.loans.iter().enumerate() {
+                if loan.principal > BANK_MIN_AMOUNT {
+                    owed.entry(loan.borrower).or_default().push((loan.rate, bank_id, bank_idx, loan_idx));
+                }
+            }
+        }
+    }
+    let mut touched: Vec<usize> = Vec::new();
+    for (actor, mut loans) in owed {
+        let (spare, aggression) = match actor {
+            Actor::Pop(pid) => match pops.iter().find(|p| p.id == pid) {
+                Some(p) => (
+                    (p.holding(coin) - p.day_savings(market) * BANK_POP_DEPOSIT_BUFFER_DAYS).max(0.0),
+                    p.personality.aggression,
+                ),
+                None => continue,
+            },
+            Actor::Firm(fid) => match firms.iter().find(|f| f.id == fid && !f.is_dead() && !f.is_bank()) {
+                Some(f) => {
+                    let keep = f.reserve_target * BANK_FIRM_DEPOSIT_BUFFER_MULT
+                        + f.line_fund
+                        + f.plan.fund
+                        + f.econ_reserve_need(market, factuals);
+                    ((f.holding(coin) - keep).max(0.0), f.personality.aggression)
+                }
+                None => continue,
+            },
+            _ => continue,
+        };
+        let mut budget = spare * early_paydown_share(aggression);
+        if budget <= BANK_MIN_AMOUNT {
+            continue;
+        }
+        loans.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.3.cmp(&b.3)));
+        for (_, _, bank_idx, loan_idx) in loans {
+            if budget <= BANK_MIN_AMOUNT {
+                break;
+            }
+            let Some(principal) = firm_bank(&firms[bank_idx]).and_then(|b| b.loans.get(loan_idx)).map(|l| l.principal) else {
+                continue;
+            };
+            let paid = transfer_to_bank(bank_idx, actor, coin, budget.min(principal), pops, firms);
+            if paid <= 0.0 {
+                continue;
+            }
+            budget -= paid;
+            if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
+                if let Some(loan) = bank.loans.get_mut(loan_idx) {
+                    loan.principal = (loan.principal - paid).max(0.0);
+                    if loan.principal <= BANK_MIN_AMOUNT {
+                        loan.arrears = 0;
+                    }
+                }
+                bank.stats.loans_repaid += paid;
+                bank.stats.early_repayments += paid;
+            }
+            touched.push(bank_idx);
+        }
+    }
+    touched.sort_unstable();
+    touched.dedup();
+    for bank_idx in touched {
+        if let Some(bank) = firm_bank_mut(&mut firms[bank_idx]) {
+            bank.loans.retain(|l| l.principal > BANK_MIN_AMOUNT);
+        }
+    }
+}
+
 /// Runs the daily banking phase across all live bank firms in `firms`, then
 /// refreshes each pop's cached bank deposit balance. `nation` supplies the
 /// sovereign bonds each bank holds (earning assets for deposit capacity).
@@ -396,6 +496,11 @@ fn bank_day(
     }
 
     // -----------------------------------------------------------------------
+    // 1b. Early paydown (spare coin of borrowers, before it is deposited)
+    // -----------------------------------------------------------------------
+    early_paydown(market, factuals, coin, &bank_indices, pops, firms);
+
+    // -----------------------------------------------------------------------
     // 2. Deposits (spare coin from pops and non-bank firms)
     // -----------------------------------------------------------------------
     // Healthy banks (no queued withdrawals), highest deposit rate first. Each
@@ -512,7 +617,9 @@ fn bank_day(
     let mut existing_debt: BTreeMap<Actor, f64> = BTreeMap::new();
     for &bank_idx in &bank_indices {
         if let Some(bank) = firm_bank(&firms[bank_idx]) {
-            for loan in &bank.loans {
+            // Investment loans have their own cap and do not use up the
+            // working-capital room.
+            for loan in bank.loans.iter().filter(|l| l.kind == LoanKind::WorkingCapital) {
                 *existing_debt.entry(loan.borrower).or_insert(0.0) += loan.principal;
             }
         }
