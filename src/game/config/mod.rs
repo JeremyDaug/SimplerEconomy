@@ -651,10 +651,15 @@ pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.25;
 /// still weights the pick.
 pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
 
-/// Managerial complexity at or under which an owner-managed firm owes no
-/// management overhead. One small production line at 1 run scores 1, so a
-/// startup is free and overhead begins once the firm grows past it.
-pub const MGMT_FREE_THRESHOLD: f64 = 1.5;
+/// Managerial work (units a day) a pop owner can supply to the firms it owns
+/// or holds shares in, split evenly across them.
+pub const MGMT_OWNER_MANAGERIAL_SUPPLY: f64 = 1.0;
+
+/// Bank managerial scale per account (depositors plus loans).
+pub const MGMT_BANK_SCALE_PER_ACCOUNT: f64 = 1.0;
+
+/// Bank managerial scale per coin of book (deposits plus loan principal).
+pub const MGMT_BANK_SCALE_PER_COIN: f64 = 0.02;
 
 /// Exponent on each module's activity scale. Under 1, so splitting the same
 /// scale over more modules raises the summed scale (1 x 1000 < 2 x 500 < ...).

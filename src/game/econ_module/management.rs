@@ -46,10 +46,10 @@
 //!
 //! # Overhead
 //!
-//! Complexity at or under `free_threshold` (1.5) is free: the owner does the
-//! work. Above it, `excess = complexity - free_threshold` needs
-//! `managerial_work_per_complexity x excess` units of managerial work a day
-//! (0.25 each). It is bought on the open market with the firm's own coin, see
+//! A firm needs `complexity x managerial_work_per_complexity` units of
+//! managerial work a day (0.25 each): its gross demand. Its pop owners cover
+//! part of it themselves, see **Owner buffer** below, and only the rest is
+//! bought on the market. It is bought on the open market with the firm's own coin, see
 //! [`super::management_phase::run_management_phase`]. Paper is not demanded
 //! here: it is an optional booster of the processes that make managerial and
 //! clerical work.
@@ -75,7 +75,9 @@
 //! bureaucracy firm and public-provision firms, which the nation already
 //! funds), or for a firm that is dead. See [`is_exempt`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use crate::game::pop::Pop;
 
 use crate::game::actor::Actor;
 use crate::game::config::ManagementConfig;
@@ -95,8 +97,12 @@ use super::EconomicModule;
 pub struct ManagementState {
     /// The complexity score the firm had at the last settlement.
     pub complexity: f64,
-    /// Managerial work (units) the firm needed at the last settlement.
+    /// Managerial work (units) the firm had to buy on the market at the last
+    /// settlement: gross demand less [`Self::owner_buffer`], at least 0.
     pub work_need: f64,
+    /// Managerial work (units a day) the firm's pop owners supplied at the
+    /// last settlement, see [`owner_buffers`].
+    pub owner_buffer: f64,
     /// Bought managerial work not yet used. Under 1 after a day's use.
     pub work_credit: f64,
     /// Share of its capacity the firm works at, from `min_fulfillment` to 1.
@@ -116,6 +122,7 @@ impl Default for ManagementState {
         Self {
             complexity: 0.0,
             work_need: 0.0,
+            owner_buffer: 0.0,
             work_credit: 0.0,
             fulfillment: 1.0,
             paid_today: 0.0,
@@ -359,8 +366,12 @@ pub fn complexity(firm: &Firm, factuals: &Factuals, extra: Option<(&Process, f64
                 push(&mut scored, Kind::Border, None, per_day.max(cfg.module_scale_floor));
             }
             EconomicModule::Bank(b) => {
-                let book = b.total_deposits() + b.total_loans();
-                push(&mut scored, Kind::Bank, None, book.max(cfg.module_scale_floor));
+                // Accounts count as the bank's own overhead counts them:
+                // depositors plus loans.
+                let accounts = (b.deposits.len() + b.loans.len()) as f64;
+                let book = (b.total_deposits() + b.total_loans()).max(0.0);
+                let scale = cfg.bank_scale_per_account * accounts + cfg.bank_scale_per_coin * book;
+                push(&mut scored, Kind::Bank, None, scale.max(cfg.module_scale_floor));
             }
         }
     }
@@ -408,32 +419,88 @@ pub fn complexity(firm: &Firm, factuals: &Factuals, extra: Option<(&Process, f64
 
 /// # Overhead Need
 ///
-/// The managerial work (units) a day that a firm of `complexity` needs:
-/// `managerial_work_per_complexity` per point over `free_threshold`. 0 at or
-/// under the threshold.
+/// The gross managerial work (units) a day that a firm of `complexity`
+/// needs: `complexity x managerial_work_per_complexity`, before its owners'
+/// buffer.
 pub fn overhead_need(cfg: &ManagementConfig, complexity: f64) -> f64 {
-    (complexity - cfg.free_threshold).max(0.0) * cfg.managerial_work_per_complexity
+    complexity.max(0.0) * cfg.managerial_work_per_complexity
+}
+
+/// # Net Demand
+///
+/// The managerial work a firm of `complexity` must buy on the market:
+/// `(gross demand - owner_buffer).max(0)`.
+pub fn net_demand(cfg: &ManagementConfig, complexity: f64, owner_buffer: f64) -> f64 {
+    (overhead_need(cfg, complexity) - owner_buffer.max(0.0)).max(0.0)
+}
+
+/// # Owner Buffers
+///
+/// The pop-owner managerial buffer of every live firm, by firm id.
+///
+/// A pop owns a firm when it holds units of the firm's share good, or, when
+/// no pop or firm holds any of those units, when it has an ownership row for
+/// the firm (the same rule as [`crate::game::share::holders`]). Each pop that
+/// owns at least one live firm splits `owner_managerial_supply` evenly across
+/// the live firms it owns, and a firm's buffer is the sum of what its pop
+/// owners give it, capped at `owner_managerial_supply`. A pop owning one firm
+/// gives it the whole supply, a pop owning `N` firms gives each `supply / N`,
+/// and a firm owned only by other firms, or by nobody, gets 0.
+pub fn owner_buffers(market: &Market, firms: &[Firm], pops: &[Pop], cfg: &ManagementConfig) -> HashMap<usize, f64> {
+    let live: Vec<&Firm> = firms.iter().filter(|firm| !firm.is_dead()).collect();
+    // Firms each pop owns.
+    let mut owned: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for firm in &live {
+        let share = crate::game::good::SHARE_BASE + firm.id;
+        let mut pop_holders: Vec<usize> =
+            pops.iter().filter(|pop| pop.holding(share) > 1e-9).map(|pop| pop.id).collect();
+        let any_units = !pop_holders.is_empty()
+            || firms.iter().any(|other| other.id != firm.id && !other.is_dead() && other.holding(share) > 1e-9);
+        if !any_units {
+            pop_holders = market.owners_of(OwnershipSubject::Firm(firm.id));
+        }
+        pop_holders.sort_unstable();
+        pop_holders.dedup();
+        for pop in pop_holders {
+            owned.entry(pop).or_default().push(firm.id);
+        }
+    }
+    let mut buffers: HashMap<usize, f64> = HashMap::new();
+    for firms_owned in owned.values() {
+        let give = cfg.owner_managerial_supply.max(0.0) / firms_owned.len() as f64;
+        for &firm in firms_owned {
+            *buffers.entry(firm).or_insert(0.0) += give;
+        }
+    }
+    for value in buffers.values_mut() {
+        *value = value.min(cfg.owner_managerial_supply.max(0.0));
+    }
+    buffers
 }
 
 /// # Daily Cost
 ///
 /// Coin a day, at `market` prices, of the managerial work a firm of
-/// `complexity` needs. 0 where the world does not define the good.
-pub fn daily_cost(factuals: &Factuals, market: &Market, complexity: f64) -> f64 {
-    let need = overhead_need(&factuals.config.firm.management, complexity);
+/// `complexity` must buy, net of `owner_buffer`. 0 where the world does not
+/// define the good.
+pub fn daily_cost(factuals: &Factuals, market: &Market, complexity: f64, owner_buffer: f64) -> f64 {
+    let need = net_demand(&factuals.config.firm.management, complexity, owner_buffer);
     managerial_work_good(factuals).map_or(0.0, |good| need * market.price(good).max(0.0))
 }
 
 /// # Marginal Cost
 ///
 /// What adding `process` as a line at `runs` planned runs would add to the
-/// firm's daily overhead, in coin at `market` prices. An unrelated line raises
-/// the score more than a related one, so it costs more. 0 for an exempt firm.
+/// firm's daily overhead, in coin at `market` prices, net of the owner buffer
+/// the firm last settled with ([`ManagementState::owner_buffer`]). An
+/// unrelated line raises the score more than a related one, so it costs more.
+/// 0 for an exempt firm.
 pub fn marginal_cost(firm: &Firm, process: &Process, runs: f64, factuals: &Factuals, market: &Market) -> f64 {
     if is_exempt(firm, market) {
         return 0.0;
     }
+    let buffer = firm.management.owner_buffer;
     let before = complexity(firm, factuals, None).total;
     let after = complexity(firm, factuals, Some((process, runs))).total;
-    (daily_cost(factuals, market, after) - daily_cost(factuals, market, before)).max(0.0)
+    (daily_cost(factuals, market, after, buffer) - daily_cost(factuals, market, before, buffer)).max(0.0)
 }

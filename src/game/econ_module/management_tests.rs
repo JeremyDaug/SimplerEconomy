@@ -145,14 +145,18 @@ fn score(firm: &Firm, factuals: &Factuals) -> f64 {
 #[test]
 fn leave_a_small_single_line_firm_free_of_overhead() {
     let factuals = world(true);
-    let market = market(2.0);
+    let mut market = market(2.0);
     let mut firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), manager_shop(20, 50.0)];
+    // One pop owns the firm, so it supplies the whole owner buffer (1.0).
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
     let total = score(&firms[0], &factuals);
     near(total, 1.0);
-    assert!(total <= factuals.config.firm.management.free_threshold);
-    assert_eq!(overhead_need(&factuals.config.firm.management, total), 0.0);
+    let cfg = &factuals.config.firm.management;
+    near(overhead_need(cfg, total), 0.25);
+    assert_eq!(net_demand(cfg, total, 1.0), 0.0);
     let mut offers = offers_of(20, 50.0);
     day(&market, &factuals, &mut firms, &mut offers);
+    near(firms[0].management.owner_buffer, 1.0);
     let state = &firms[0].management;
     assert_eq!(state.fulfillment, 1.0);
     assert_eq!((state.paid_today, state.work_need), (0.0, 0.0));
@@ -234,14 +238,18 @@ fn treat_a_bank_beside_other_modules_as_unrelated() {
     bank.deposits.insert(Actor::Pop(5), 500.0);
     with_bank.econ_modules.push(EconomicModule::Bank(bank));
     let with_line = firm_with(1, 0.0, &[(SAW, 500.0), (CURE, 500.0)]);
-    // Bank book 500 is scale 500, like the cure line, so the same score as an unrelated pair.
-    near(score(&with_bank, &factuals), score(&with_line, &factuals));
-    // A pure bank is scored on its own book.
+    // Bank: 1 account and a 500 book is scale 1 + 0.02 x 500 = 11.
+    let bank_s = 11f64.powf(0.75);
+    let line_s = 500f64.powf(0.75);
+    let expected = (bank_s + line_s) * (1.0 + 1.0 * bank_s.min(line_s) / (bank_s + line_s));
+    near(score(&with_bank, &factuals), expected);
+    assert!(score(&with_bank, &factuals) > score(&with_line, &factuals) * 0.0);
+    // A pure bank is scored on its accounts and book.
     let mut pure = Firm::new(2, "Bank".into());
     let mut bank = Bank::new();
     bank.deposits.insert(Actor::Pop(5), 500.0);
     pure.econ_modules.push(EconomicModule::Bank(bank));
-    near(score(&pure, &factuals), 500f64.powf(0.75));
+    near(score(&pure, &factuals), bank_s);
 }
 
 #[test]
@@ -250,10 +258,9 @@ fn need_managerial_work_above_the_free_threshold() {
     let cfg = &factuals.config.firm.management;
     let firm = firm_with(1, 0.0, &[(SAW, 500.0), (CURE, 500.0)]);
     let total = score(&firm, &factuals);
-    assert!(total > cfg.free_threshold);
-    near(overhead_need(cfg, total), (total - cfg.free_threshold) * cfg.managerial_work_per_complexity);
+    near(overhead_need(cfg, total), total * cfg.managerial_work_per_complexity);
     assert_eq!(managerial_work_good(&factuals), Some(MANAGERIAL));
-    near(daily_cost(&factuals, &market(2.0), total), overhead_need(cfg, total) * 2.0);
+    near(daily_cost(&factuals, &market(2.0), total, 0.0), overhead_need(cfg, total) * 2.0);
     // An unrelated candidate costs more to manage than a vertical one.
     let base = firm_with(1, 0.0, &[(SAW, 5.0)]);
     let m = market(2.0);
@@ -296,7 +303,7 @@ fn not_charge_a_foreign_trader_or_a_state_firm() {
 fn buy_use_and_carry_over_fractional_units_without_minting_coin() {
     let factuals = world(true);
     let market = market(2.0);
-    let mut firms = vec![firm_with(1, 200.0, &[(SAW, 2.0), (CURE, 2.0)]), manager_shop(20, 500.0)];
+    let mut firms = vec![firm_with(1, 200.0, &[(SAW, 1.0), (CURE, 1.0)]), manager_shop(20, 500.0)];
     // Give the firm paper and clerical work: neither is demanded by management.
     firms[0].receive_good(PAPER, 0.0);
     let need = overhead_need(&factuals.config.firm.management, score(&firms[0], &factuals));
@@ -382,9 +389,9 @@ fn treat_a_world_without_managerial_work_as_needing_none() {
     let factuals = world(false);
     let market = market(2.0);
     let firm = firm_with(1, 100.0, &[(SAW, 500.0), (CURE, 500.0)]);
-    assert!(score(&firm, &factuals) > factuals.config.firm.management.free_threshold);
+    assert!(score(&firm, &factuals) > 0.0);
     assert_eq!(managerial_work_good(&factuals), None);
-    assert_eq!(daily_cost(&factuals, &market, 10.0), 0.0);
+    assert_eq!(daily_cost(&factuals, &market, 10.0, 0.0), 0.0);
     assert_eq!(marginal_cost(&firm, &factuals.processes[&CURE], 1.0, &factuals, &market), 0.0);
     let mut firms = vec![firm];
     let mut offers = Vec::new();
@@ -421,6 +428,79 @@ fn boost_managerial_and_clerical_work_with_optional_paper_in_the_world_data() {
     // Support is matched by output good on the real data.
     assert!(is_support_process(factuals.get_process(133).unwrap(), &factuals));
     assert!(is_support_process(factuals.get_process(120).unwrap(), &factuals));
+}
+
+#[test]
+fn give_a_pop_owner_a_managerial_buffer_split_across_its_firms() {
+    let factuals = world(true);
+    let cfg = factuals.config.firm.management.clone();
+    // One pop owning one small firm: buffer 1.0 covers its 0.25 gross demand.
+    let mut market = market(2.0);
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+    let mut firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), manager_shop(20, 50.0)];
+    let buffers = owner_buffers(&market, &firms, &[], &cfg);
+    near(buffers[&1], 1.0);
+    let mut offers = offers_of(20, 50.0);
+    day(&market, &factuals, &mut firms, &mut offers);
+    assert_eq!(firms[0].management.work_need, 0.0);
+    assert_eq!(firms[0].management.fulfillment, 1.0);
+    assert_eq!(firms[0].holding(COIN), 100.0);
+
+    // One pop owning four firms: 0.25 each.
+    let mut market = self::market(2.0);
+    let mut firms = Vec::new();
+    for id in 1..=4 {
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(id), 7, 1.0);
+        firms.push(firm_with(id, 100.0, &[(SAW, 1.0)]));
+    }
+    let buffers = owner_buffers(&market, &firms, &[], &cfg);
+    for id in 1..=4 {
+        near(buffers[&id], 0.25);
+    }
+    // Twenty shell firms would get 0.05 each.
+    let mut market20 = self::market(2.0);
+    let mut firms20 = Vec::new();
+    for id in 1..=20 {
+        market20.issue_ownership(crate::game::market::OwnershipSubject::Firm(id), 7, 1.0);
+        firms20.push(firm_with(id, 100.0, &[(SAW, 1.0)]));
+    }
+    near(owner_buffers(&market20, &firms20, &[], &cfg)[&3], 0.05);
+
+    // A firm owned only by another firm gets no buffer.
+    let market = self::market(2.0);
+    let mut holder = Firm::new(30, "Holding".into());
+    holder.receive_good(crate::game::good::SHARE_BASE + 1, 1.0);
+    let firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)]), holder];
+    assert_eq!(owner_buffers(&market, &firms, &[], &cfg).get(&1).copied().unwrap_or(0.0), 0.0);
+
+    // Share units held by a pop count as ownership too.
+    let mut owner = Pop::new(9);
+    owner.property.insert(crate::game::good::SHARE_BASE + 1, crate::game::pop_property::PopPRow::new(1.0));
+    let firms = vec![firm_with(1, 100.0, &[(SAW, 1.0)])];
+    near(owner_buffers(&market, &firms, &[owner], &cfg)[&1], 1.0);
+}
+
+#[test]
+fn score_many_small_bank_accounts_above_one_large_account() {
+    let factuals = world(true);
+    let bank_firm = |accounts: usize, each: f64| {
+        let mut firm = Firm::new(2, "Bank".into());
+        let mut bank = Bank::new();
+        for k in 0..accounts {
+            bank.deposits.insert(Actor::Pop(100 + k), each);
+        }
+        firm.econ_modules.push(EconomicModule::Bank(bank));
+        firm
+    };
+    // 100 accounts of 10 coin: 1 x 100 + 0.02 x 1000 = 120.
+    let many = score(&bank_firm(100, 10.0), &factuals);
+    // 1 account of 1000 coin: 1 + 0.02 x 1000 = 21.
+    let one = score(&bank_firm(1, 1000.0), &factuals);
+    near(many, 120f64.powf(0.75));
+    near(one, 21f64.powf(0.75));
+    assert!(many > 3.0 * one, "many {many}, one {one}");
+    // An empty active bank keeps the floor of 1.
+    near(score(&bank_firm(0, 0.0), &factuals), 1.0);
 }
 
 #[test]

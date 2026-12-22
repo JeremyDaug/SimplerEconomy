@@ -35,7 +35,7 @@ use crate::game::market::Market;
 use crate::game::pop::{Pop, SellOffer, ShopBook};
 
 use super::constants::MIN_LOT;
-use super::management::{complexity, is_exempt, managerial_work_good, overhead_need, ManagementState};
+use super::management::{complexity, is_exempt, managerial_work_good, net_demand, owner_buffers, ManagementState};
 use super::market_phase::{execute_fills, note_storage_demand, plan_buy};
 use super::BuyOrder;
 
@@ -60,16 +60,19 @@ pub(crate) fn run_management_phase(
     };
     let cfg = &factuals.config.firm.management;
     let work_good = managerial_work_good(factuals);
+    let buffers = owner_buffers(market, firms, pops, cfg);
     let mut order: Vec<usize> = (0..firms.len()).filter(|&at| !is_exempt(&firms[at], market)).collect();
     order.sort_by_key(|&at| firms[at].id);
     for at in order {
         let score = complexity(&firms[at], factuals, None);
+        let buffer = buffers.get(&firms[at].id).copied().unwrap_or(0.0);
         // A good the world lacks is no need.
-        let need = if work_good.is_some() { overhead_need(cfg, score.total) } else { 0.0 };
+        let need = if work_good.is_some() { net_demand(cfg, score.total, buffer) } else { 0.0 };
         {
             let state: &mut ManagementState = &mut firms[at].management;
             state.complexity = score.total;
             state.work_need = need;
+            state.owner_buffer = buffer;
             state.paid_today = 0.0;
         }
         let Some(good) = work_good.filter(|_| need > 0.0) else {

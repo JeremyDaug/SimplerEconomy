@@ -875,8 +875,16 @@ impl FirmConfig {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ManagementConfig {
-    /// Complexity at or under which a firm owes no overhead. Must be `>= 0`.
-    pub free_threshold: f64,
+    /// Managerial work (units a day) a pop owner supplies to the firms it
+    /// owns, split evenly across them, see
+    /// `crate::game::econ_module::management`. Must be `>= 0`.
+    pub owner_managerial_supply: f64,
+    /// Bank managerial scale per account (depositors plus loans). Must be
+    /// `>= 0`.
+    pub bank_scale_per_account: f64,
+    /// Bank managerial scale per coin of book (deposits plus loan
+    /// principal). Must be `>= 0`.
+    pub bank_scale_per_coin: f64,
     /// Exponent on each module's activity scale, `s_i = scale_i ^ exponent`.
     /// Must be above 0 and at most 1, so splitting one scale over more
     /// modules never lowers the summed scale.
@@ -890,7 +898,7 @@ pub struct ManagementConfig {
     /// Activity scale of an active merchant, border merchant or bank that has
     /// no trade, loans or deposits yet. Must be `>= 0`.
     pub module_scale_floor: f64,
-    /// Daily managerial work per point of complexity over the free threshold.
+    /// Daily managerial work per point of complexity (gross demand).
     /// Must be `>= 0`.
     pub managerial_work_per_complexity: f64,
     /// Lowest fulfillment. Must be from 0 to 1.
@@ -908,7 +916,9 @@ impl Default for ManagementConfig {
     /// The `MGMT_*` defaults.
     fn default() -> Self {
         Self {
-            free_threshold: MGMT_FREE_THRESHOLD,
+            owner_managerial_supply: MGMT_OWNER_MANAGERIAL_SUPPLY,
+            bank_scale_per_account: MGMT_BANK_SCALE_PER_ACCOUNT,
+            bank_scale_per_coin: MGMT_BANK_SCALE_PER_COIN,
             scale_exponent: MGMT_SCALE_EXPONENT,
             w_vertical: MGMT_W_VERTICAL,
             w_related: MGMT_W_RELATED,
@@ -928,7 +938,9 @@ impl ManagementConfig {
     ///
     /// Appends a problem for each bound a field breaks, see the field docs.
     pub(super) fn validate(&self, problems: &mut Vec<String>) {
-        at_least(problems, "firm.management.free_threshold", self.free_threshold, 0.0);
+        at_least(problems, "firm.management.owner_managerial_supply", self.owner_managerial_supply, 0.0);
+        at_least(problems, "firm.management.bank_scale_per_account", self.bank_scale_per_account, 0.0);
+        at_least(problems, "firm.management.bank_scale_per_coin", self.bank_scale_per_coin, 0.0);
         if !finite(problems, "firm.management.scale_exponent", self.scale_exponent)
             || self.scale_exponent <= 0.0
             || self.scale_exponent > 1.0

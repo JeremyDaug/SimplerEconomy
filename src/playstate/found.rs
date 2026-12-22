@@ -1694,7 +1694,7 @@ pub(crate) fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: us
 /// firm's lines, see [`line_relation`], and 0 otherwise, plus the marginal
 /// cost of the managerial work the line adds to the firm's overhead
 /// at market prices, see [`crate::game::econ_module::marginal_cost`] (more
-/// for an unrelated line, and 0 below the free complexity threshold). Its margin is
+/// for an unrelated line, and 0 while the firm's owner buffer covers its demand). Its margin is
 /// [`line_margin`] at `firm.found_target` runs, with that cost as the
 /// wage and the units the firm's lines spend a day of each good as its own
 /// use. A margin of at most `firm.found_min_margin` drops the candidate.
