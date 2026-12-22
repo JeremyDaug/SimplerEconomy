@@ -995,6 +995,14 @@ pub struct SubfirmConfig {
     pub direct_found_margin: f64,
     /// Cooldown days after directly founding a subsidiary before the parent may found another.
     pub direct_found_cooldown_days: u32,
+    /// Oversight-complexity credit per vertical supply link between a new subsidiary
+    /// and its parent's (remaining) lines, scaled by the parent's desired integration
+    /// \`(centralization + 1) / 2\`. Lets centralized parents form integrated vertical
+    /// arms even though their oversight is heavier than a holding company's.
+    pub vertical_integration_credit: f64,
+    /// Weight on vertical supply fit (upstream supplier / downstream customer links)
+    /// when a parent picks which process to found directly, scaled by desired integration.
+    pub direct_found_vertical_weight: f64,
     /// Runway threshold (days of running cost) below which a firm is distressed for rescue buyouts.
     pub rescue_min_runway_days: f64,
     /// Maximum fraction of an investor's spare coin spent on a single rescue capital injection.
@@ -1030,6 +1038,8 @@ impl Default for SubfirmConfig {
             direct_found_min_complexity: 35.0,
             direct_found_margin: 0.15,
             direct_found_cooldown_days: 60,
+            vertical_integration_credit: 6.0,
+            direct_found_vertical_weight: 3.0,
             rescue_min_runway_days: 3.0,
             rescue_max_cash_share: 0.30,
             rescue_cooldown_days: 30,
@@ -1055,6 +1065,8 @@ impl SubfirmConfig {
         at_least(problems, "firm.subfirm.direct_found_target_mult", self.direct_found_target_mult, 1.0);
         at_least(problems, "firm.subfirm.direct_found_min_complexity", self.direct_found_min_complexity, 0.0);
         unit_share(problems, "firm.subfirm.direct_found_margin", self.direct_found_margin);
+        at_least(problems, "firm.subfirm.vertical_integration_credit", self.vertical_integration_credit, 0.0);
+        at_least(problems, "firm.subfirm.direct_found_vertical_weight", self.direct_found_vertical_weight, 0.0);
         at_least(problems, "firm.subfirm.rescue_min_runway_days", self.rescue_min_runway_days, 0.0);
         unit_share(problems, "firm.subfirm.rescue_max_cash_share", self.rescue_max_cash_share);
         unit_share(problems, "firm.subfirm.bailout_control_threshold", self.bailout_control_threshold);

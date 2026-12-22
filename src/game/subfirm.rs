@@ -88,6 +88,66 @@ pub fn vertical_fit(buyer: &Firm, target: &Firm, factuals: &Factuals, currencies
     upstream + downstream
 }
 
+/// Counts vertical supply links between \`process\` and a firm's input/output goods:
+/// - upstream: \`process\` outputs a good the firm uses as a required input,
+/// - downstream: \`process\` consumes a good the firm produces.
+pub fn process_vertical_links(
+    process: &Process,
+    firm_inputs: &HashSet<usize>,
+    firm_outputs: &HashSet<usize>,
+    currencies: &[usize],
+) -> usize {
+    let upstream = process
+        .outputs
+        .iter()
+        .filter(|o| o.good != TIME && !currencies.contains(&o.good) && firm_inputs.contains(&o.good))
+        .count();
+    let downstream = process
+        .inputs
+        .iter()
+        .filter(|i| {
+            i.good != TIME && !i.is_optional() && !currencies.contains(&i.good) && firm_outputs.contains(&i.good)
+        })
+        .count();
+    upstream + downstream
+}
+
+/// Input/output goods of \`firm\`'s production lines, ignoring the line at \`skip\`.
+fn firm_io_goods_except(
+    firm: &Firm,
+    skip: Option<usize>,
+    factuals: &Factuals,
+    currencies: &[usize],
+) -> (HashSet<usize>, HashSet<usize>) {
+    if skip.is_none() {
+        return firm_io_goods(firm, factuals, currencies);
+    }
+    let mut probe = firm.clone();
+    probe.remove_production_line(skip.unwrap());
+    firm_io_goods(&probe, factuals, currencies)
+}
+
+/// Oversight-complexity credit a parent gets for a new subsidiary running
+/// \`process\`: \`vertical_integration_credit * desired_integration(parent) * links\`,
+/// where \`links\` counts vertical supply links between \`process\` and the parent's
+/// lines other than \`skip\` (the line being spun off, if any).
+pub fn vertical_integration_credit(
+    parent: &Firm,
+    process: &Process,
+    skip: Option<usize>,
+    factuals: &Factuals,
+    currencies: &[usize],
+    cfg: &SubfirmConfig,
+) -> f64 {
+    let appetite = crate::game::ownership_graph::desired_integration(&parent.personality);
+    if appetite <= 0.0 || cfg.vertical_integration_credit <= 0.0 {
+        return 0.0;
+    }
+    let (inputs, outputs) = firm_io_goods_except(parent, skip, factuals, currencies);
+    let links = process_vertical_links(process, &inputs, &outputs, currencies);
+    cfg.vertical_integration_credit * appetite * links as f64
+}
+
 /// Builds deterministic acquisition target profiles for all live non-exempt firms on `market`.
 pub fn build_target_profiles(
     factuals: &Factuals,
@@ -151,6 +211,7 @@ pub fn best_spinoff_candidate(
     graph: &OwnershipGraph,
     own_complexities: &HashMap<usize, f64>,
     cfg: &SubfirmConfig,
+    currencies: &[usize],
 ) -> Option<(usize, f64)> {
     let lines: Vec<&ProductionLine> = parent.production_lines().collect();
     if lines.len() < 2 || parent.settling || parent.spinoff_cooldown > 0 {
@@ -188,7 +249,11 @@ pub fn best_spinoff_candidate(
         0.0
     };
 
-    let mut best: Option<(usize, f64)> = None;
+    // Integrated parents (desired integration high enough to reach the internal-transfer
+    // tier at full ownership) prefer spinning off a vertically linked line.
+    let appetite = crate::game::ownership_graph::desired_integration(&parent.personality);
+    let prefers_vertical = appetite + 1e-12 >= cfg.internal_transfer_min_control;
+    let mut best: Option<(usize, f64, usize)> = None;
     for (idx, line) in lines.iter().enumerate() {
         if idx == primary_idx {
             continue;
@@ -210,15 +275,27 @@ pub fn best_spinoff_candidate(
 
         let base_add = if has_overseen { 0.0 } else { cfg.oversight_base_cost };
         let inc_ov = base_add + cfg.oversight_per_child + cfg.oversight_scale_k * child_own * ctrl_term;
-        let after_total = new_parent_own + current_ov + inc_ov;
+        // Centralized parents value a vertically linked arm (off-market internal supply),
+        // credited against its oversight cost.
+        let credit = vertical_integration_credit(parent, proc, Some(idx), factuals, currencies, cfg);
+        let after_total = new_parent_own + current_ov + (inc_ov - credit).max(0.0);
         let savings = (current_total - after_total) / current_total.max(1e-9);
         if savings >= cfg.spinoff_margin {
-            if best.is_none_or(|(_, best_s)| savings > best_s) {
-                best = Some((idx, savings));
+            let (inputs, outputs) = firm_io_goods_except(parent, Some(idx), factuals, currencies);
+            let links = if prefers_vertical {
+                process_vertical_links(proc, &inputs, &outputs, currencies)
+            } else {
+                0
+            };
+            let better = best.is_none_or(|(_, best_s, best_links)| {
+                links > best_links || (links == best_links && savings > best_s)
+            });
+            if better {
+                best = Some((idx, savings, links));
             }
         }
     }
-    best
+    best.map(|(idx, savings, _)| (idx, savings))
 }
 
 /// Executes a spin-off of production line `line_idx` from `parent_id` into a
@@ -366,7 +443,7 @@ pub fn run_spinoffs(
             continue;
         }
         if let Some((line_idx, _)) =
-            best_spinoff_candidate(firm, factuals, &market.ownership_graph, &own_complexities, &cfg)
+            best_spinoff_candidate(firm, factuals, &market.ownership_graph, &own_complexities, &cfg, &market.currencies)
         {
             firm.spinoff_streak = firm.spinoff_streak.saturating_add(1);
             if firm.spinoff_streak >= cfg.spinoff_confirm_days.max(1) {
@@ -469,6 +546,11 @@ pub fn direct_found_subfirm(
         + cfg.oversight_per_child
         + cfg.oversight_scale_k * child_own * ctrl_term;
 
+    // Centralized parents value a vertically linked arm (off-market internal supply),
+    // credited against its oversight cost.
+    let credit = vertical_integration_credit(parent, &process, None, factuals, &market.currencies, &cfg);
+    let sub_delta = (sub_delta - credit).max(0.0);
+
     // Require subsidiary oversight to strictly beat internal marginal complexity by direct_found_margin.
     if internal_delta <= sub_delta * (1.0 + cfg.direct_found_margin) {
         return None;
@@ -559,6 +641,11 @@ pub fn run_direct_subfirm_founding(
             continue;
         }
         // Prefer a process that supplies one of the parent's struggling inputs or has strong unmet demand.
+        // Centralized parents also weigh vertical supply fit, so integrated arms line up
+        // with the parent's own inputs/outputs.
+        let appetite = crate::game::ownership_graph::desired_integration(&parent.personality);
+        let vertical_weight = factuals.config.firm.subfirm.direct_found_vertical_weight * appetite;
+        let (parent_inputs, parent_outputs) = firm_io_goods(parent, factuals, &market.currencies);
         let mut best_proc: Option<(usize, f64)> = None;
         for &proc_id in &proc_ids {
             let Some(proc) = factuals.get_process(proc_id) else {
@@ -580,7 +667,8 @@ pub fn run_direct_subfirm_founding(
             };
             let gap = market.demand_gap(out.good, factuals.config.firm.select_want_weight);
             let input_short = parent.input_shortfall(out.good);
-            let score = (gap + input_short * 2.0) * margin;
+            let vertical = process_vertical_links(proc, &parent_inputs, &parent_outputs, &market.currencies) as f64;
+            let score = (gap + input_short * 2.0 + vertical_weight * vertical) * margin;
             if score > 0.0 && best_proc.is_none_or(|(_, s)| score > s) {
                 best_proc = Some((proc_id, score));
             }
@@ -1377,6 +1465,110 @@ mod tests {
         assert!(firms[&1].rescue_cooldown > 0);
         assert!(firms[&2].rescue_cooldown > 0);
         assert!(((firms[&1].holding(1) + firms[&2].holding(1)) - before_coin).abs() < 1e-9);
+    }
+
+    fn vertical_world() -> (Factuals, Market) {
+        let (mut factuals, market) = world_with_two_unrelated_processes();
+        // Process 30: planks (3) -> iron (5). Sawmill (10) outputs planks, so it is
+        // vertically upstream of a carpentry line; smelter (20) is unrelated to it.
+        let mut p30 = Process::new(30, "carpentry", 0);
+        p30.inputs.push(ProcessInput::new(3, 1.0, false, InputType::Destroyed, false));
+        p30.outputs.push(ProcessOutput { good: 5, amount: 1.0, fixed: false });
+        factuals.processes.insert(30, p30);
+        (factuals, market)
+    }
+
+    fn line(process: usize, target: f64) -> ProductionLine {
+        ProductionLine { process, target: Some(target), inputs: vec![], attempted: target, completed: target }
+    }
+
+    #[test]
+    fn centralized_parent_spinoff_prefers_vertical_line_via_integration_credit() {
+        let (mut factuals, mut market) = vertical_world();
+        factuals.config.firm.subfirm.spinoff_min_complexity = 20.0;
+        let build = |centralization: f64| {
+            let mut parent = Firm::new(1, "Parent".into());
+            parent.personality.centralization = centralization;
+            // Primary carpentry line, a larger unrelated smelter line, a smaller vertical sawmill line.
+            parent.add_production_line(line(30, 400.0));
+            parent.add_production_line(line(20, 300.0));
+            parent.add_production_line(line(10, 150.0));
+            parent
+        };
+        let pick = |factuals: &Factuals, market: &Market, parent: &Firm| {
+            let mut own = HashMap::new();
+            own.insert(1, complexity(parent, factuals, None).total);
+            best_spinoff_candidate(parent, factuals, &market.ownership_graph, &own, &factuals.config.firm.subfirm, &market.currencies)
+        };
+
+        let centralized = build(1.0);
+        let sawmill = factuals.get_process(10).unwrap().clone();
+        let credit = vertical_integration_credit(&centralized, &sawmill, Some(2), &factuals, &market.currencies, &factuals.config.firm.subfirm);
+        assert!(credit > 0.0, "vertical sawmill line earns integration credit for a centralized parent");
+        let smelter = factuals.get_process(20).unwrap().clone();
+        assert_eq!(
+            vertical_integration_credit(&centralized, &smelter, Some(1), &factuals, &market.currencies, &factuals.config.firm.subfirm),
+            0.0,
+            "unrelated smelter line earns no credit"
+        );
+        let decentralized = build(-1.0);
+        assert_eq!(
+            vertical_integration_credit(&decentralized, &sawmill, Some(2), &factuals, &market.currencies, &factuals.config.firm.subfirm),
+            0.0,
+            "fully decentralized parent earns no integration credit"
+        );
+
+        let (c_idx, _) = pick(&factuals, &market, &centralized).expect("centralized parent finds a spin-off");
+        assert_eq!(c_idx, 2, "centralized parent spins off the vertical sawmill line");
+        if let Some((d_idx, _)) = pick(&factuals, &market, &decentralized) {
+            assert_eq!(d_idx, 1, "without integration credit the larger unrelated line wins on complexity savings");
+        }
+
+        // Executing the spin-off yields a 100%-owned vertical arm with integrated control.
+        market.firms.insert(1);
+        let mut firms: HashMap<usize, Firm> = [(1, centralized)].into_iter().collect();
+        let child = execute_spinoff(1, c_idx, 7, &mut factuals, &mut market, &mut firms).expect("spinoff");
+        assert_eq!(firms[&child].production_line_at(0).process, 10);
+        let graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+        let ctrl = graph.effective_control.get(&(1, child)).copied().unwrap_or(0.0);
+        assert!(
+            ctrl + 1e-12 >= factuals.config.firm.subfirm.internal_transfer_min_control,
+            "centralized parent's spun-off vertical arm is integrated (ctrl {ctrl})"
+        );
+        assert!(vertical_fit(&firms[&1], &firms[&child], &factuals, &market.currencies) > 0);
+    }
+
+    #[test]
+    fn centralized_parent_direct_founding_prefers_vertical_supplier() {
+        let (mut factuals, mut market) = vertical_world();
+        factuals.config.firm.subfirm.oversight_base_cost = 4.0;
+        factuals.config.firm.found_target = 25.0;
+        let build = |centralization: f64| {
+            let mut parent = Firm::new(1, "Carpenter".into());
+            parent.personality.centralization = centralization;
+            parent.property.insert(1, FirmPRow::new().with_quantity(20_000.0));
+            parent.add_production_line(line(30, 300.0));
+            parent
+        };
+        // Make the unrelated smelter clearly the best by margin/demand so only the
+        // vertical preference can steer a centralized parent to the sawmill.
+        market.set_amv(5, 40.0);
+
+        market.firms.insert(1);
+        let mut firms: HashMap<usize, Firm> = [(1, build(1.0))].into_iter().collect();
+        let created = run_direct_subfirm_founding(3, &mut factuals, &mut market, &mut firms);
+        assert_eq!(created.len(), 1, "centralized parent directly founds a subsidiary");
+        let child = created[0];
+        assert_eq!(firms[&child].production_line_at(0).process, 10, "centralized parent founds its vertical plank supplier");
+        let graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+        let ctrl = graph.effective_control.get(&(1, child)).copied().unwrap_or(0.0);
+        assert!(ctrl + 1e-12 >= factuals.config.firm.subfirm.internal_transfer_min_control, "ctrl {ctrl}");
+
+        let mut firms2: HashMap<usize, Firm> = [(1, build(-1.0))].into_iter().collect();
+        let created2 = run_direct_subfirm_founding(3, &mut factuals, &mut market, &mut firms2);
+        if let Some(&child2) = created2.first() {
+            assert_eq!(firms2[&child2].production_line_at(0).process, 20, "decentralized parent follows plain demand/margin scoring");
+        }
     }
 
     #[test]
