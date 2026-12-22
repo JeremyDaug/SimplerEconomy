@@ -230,10 +230,10 @@ impl Firm {
                 self.deal.ask_abs.insert(id, (ask * 0.95).max(1.0));
             }
             FirmGoal::Acquire { firm } => {
-                // Bid on one peer's shares up to 5. Industry filter is not
-                // wired; all firms are producers for now.
+                // Accumulate shares toward a controlling stake (supermajority >= 7/10).
                 let id = crate::game::share::share_id(firm);
-                if self.holding(id) + 1e-9 >= 5.0 { return; }
+                let target_shares = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+                if self.holding(id) + 1e-9 >= target_shares { return; }
                 let price = market.price(id).max(1.0);
                 let bid = self.deal.bid_abs.get(&id).copied().unwrap_or(price);
                 self.deal.bid_abs.insert(id, bid * 1.05 + 1.0);
@@ -514,7 +514,8 @@ impl Firm {
             }
             Some(FirmGoal::Reissue) => self.holding(crate::game::share::share_id(self.id)) <= self.plan.aim + 1e-9,
             Some(FirmGoal::Acquire { firm }) => {
-                self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= 5.0
+                let target_shares = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+                self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= target_shares
             }
             Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
             Some(FirmGoal::Research) => true,
@@ -920,12 +921,13 @@ impl Firm {
                 10 => FirmGoal::Research,
                 _ => {
                     let own = crate::game::share::share_id(self.id);
-                    let target = market.and_then(|m| {
-                        // The lowest share id on offer, so the pick is the same each run.
-                        m.deal_asks.keys().map(|(_, g)| *g).filter(|g| {
-                            *g > crate::game::good::SHARE_BASE && *g != own && self.holding(*g) < 5.0
-                        }).min()
-                    });
+                    let target_cap = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+                    let target = factuals
+                        .each_good()
+                        .filter(|g| g.is_share() && g.id != crate::game::good::SHARE_BASE && g.id != own)
+                        .map(|g| g.id)
+                        .filter(|&g| self.holding(g) + 1e-9 < target_cap)
+                        .min();
                     if let Some(good) = target {
                         FirmGoal::Acquire { firm: good.saturating_sub(crate::game::good::SHARE_BASE) }
                     } else {

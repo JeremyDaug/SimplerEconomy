@@ -490,6 +490,10 @@ pub struct Firm {
     /// Defaults to `true`; when `false`, its share of subsidiary dividends is
     /// retained inside the subsidiary.
     pub draw_subfirm_dividends: bool,
+    /// Consecutive days a spin-off would have reduced total complexity by `spinoff_margin`.
+    pub spinoff_streak: u32,
+    /// Days remaining before this firm may execute another spin-off.
+    pub spinoff_cooldown: u32,
     /// Time preference. 1.0 is neutral. Defaults to the market config.
     pub time_preference: f64,
     /// Weights that bias this firm's plan selection.
@@ -811,6 +815,8 @@ impl Firm {
             auction_intent: Vec::new(),
             shares_outstanding: 0.0,
             draw_subfirm_dividends: true,
+            spinoff_streak: 0,
+            spinoff_cooldown: 0,
             time_preference: 1.0,
             personality: crate::game::personality::Personality::default(),
             plan: crate::game::personality::FirmPlan::default(),

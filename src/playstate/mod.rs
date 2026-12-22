@@ -151,6 +151,29 @@ impl PlayState {
             &mut self.actors.firms,
         );
         self.add_firm_lines();
+        // Subfirm creation (spin-offs, direct founding) and rescue capital injections.
+        crate::game::subfirm::run_spinoffs(
+            self.turn,
+            &mut self.factuals,
+            &mut self.market,
+            &mut self.actors.firms,
+        );
+        crate::game::subfirm::run_direct_subfirm_founding(
+            self.turn,
+            &mut self.factuals,
+            &mut self.market,
+            &mut self.actors.firms,
+        );
+        crate::game::subfirm::run_rescue_buyouts(
+            &mut self.factuals,
+            &self.market,
+            &mut self.actors.firms,
+        );
+        self.market.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
+            &self.market,
+            &self.actors.pops,
+            &self.actors.firms,
+        );
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
         self.check_holders();

@@ -7,6 +7,7 @@ pub mod ownership_graph;
 pub mod personality;
 pub mod share;
 pub mod storage;
+pub mod subfirm;
 pub mod config;
 pub mod culture;
 pub mod deal;
