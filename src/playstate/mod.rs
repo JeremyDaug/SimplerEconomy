@@ -1648,6 +1648,8 @@ impl PlayState {
                 }
             }
         }
+        // Integrated parents bail out starving / short-runway children before planning kills them.
+        crate::game::subfirm::run_integrated_bailouts(&self.factuals, &self.market, &mut self.actors.firms);
         self.actors.planning(&self.factuals, &self.market);
         // Cap soldier/conscript enforcement production time to the nation's enforcement_share dial.
         let enforcement_share = self
@@ -2044,12 +2046,36 @@ impl PlayState {
     /// pruned, so the ledger still balances. The firm then leaves the actors
     /// and the market.
     pub(crate) fn liquidate_dead_firms(&mut self, day: &mut LedgerDay) {
-        let mut dead: Vec<usize> = self.actors.firms.iter()
-            .filter(|(_, f)| f.is_dead())
-            .map(|(id, _)| *id)
-            .collect();
-        dead.sort_unstable();
-        for id in dead {
+        // Loop because parent collapse loss-sharing can cascade into integrated children.
+        loop {
+            let mut dead: Vec<usize> = self.actors.firms.iter()
+                .filter(|(_, f)| f.is_dead())
+                .map(|(id, _)| *id)
+                .collect();
+            if dead.is_empty() {
+                break;
+            }
+            dead.sort_unstable();
+            // Step 1: Highly integrated children absorb dying parents' uncovered losses.
+            if let Some(coin) = self.market.principal() {
+                for &pid in &dead {
+                    crate::game::subfirm::absorb_parent_collapse_losses(
+                        pid,
+                        coin,
+                        &self.factuals,
+                        &mut self.actors.firms,
+                    );
+                }
+            }
+            // Refresh dead set in case an integrated child collapsed under its parent's losses.
+            let mut all_dead: Vec<usize> = self.actors.firms.iter()
+                .filter(|(_, f)| f.is_dead())
+                .map(|(id, _)| *id)
+                .collect();
+            all_dead.sort_unstable();
+            // Step 2: Liquidate parents before their dying children so shares pass up to live holders.
+            let ordered = crate::game::subfirm::liquidation_order(&all_dead, &self.actors.firms);
+            for id in ordered {
             let heir = largest_pop(&self.actors.pops, &self.market, 0);
             if let Some(mut firm) = self.actors.firms.remove(&id) {
                 if let Some(coin) = self.market.principal() {
@@ -2201,6 +2227,7 @@ impl PlayState {
             self.market.auction_records.remove(&share_good);
             self.actors.firms.remove(&id);
             self.market.firms.remove(&id);
+            }
         }
     }
 }

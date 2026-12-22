@@ -592,6 +592,282 @@ pub fn run_rescue_buyouts(
     results
 }
 
+
+/// Integrated parent bailouts: when a child firm is starving or short of
+/// runway and a live parent has `effective_control >= cfg.bailout_control_threshold`,
+/// the parent transfers spare coin (above its reserve, capped by
+/// `bailout_max_cash_share` scaled by aggression) to keep the child alive.
+///
+/// Strictly conserves coin. Returns `Vec<(parent_id, child_id, amount)>`.
+pub fn run_integrated_bailouts(
+    factuals: &Factuals,
+    market: &Market,
+    firms: &mut HashMap<usize, Firm>,
+) -> Vec<(usize, usize, f64)> {
+    let Some(coin) = market.principal() else {
+        return Vec::new();
+    };
+    let cfg = &factuals.config.firm.subfirm;
+    let mut child_ids: Vec<usize> = market.firms.iter().copied().collect();
+    child_ids.sort_unstable();
+
+    let mut transfers = Vec::new();
+    for child_id in child_ids {
+        let needed = {
+            let Some(child) = firms.get(&child_id) else {
+                continue;
+            };
+            if is_exempt(child, market) || child.is_dead() {
+                continue;
+            }
+            let day_cost = child.day_cost().unwrap_or(0.0);
+            let cash = child.holding(coin);
+            let short = child.starve_days >= 1 || (day_cost > 1e-9 && cash < day_cost * 2.0);
+            if !short {
+                continue;
+            }
+            (day_cost.max(1.0) * 3.0 - cash).max(day_cost.max(1.0))
+        };
+
+        // Rank live parents by effective_control descending, tie-break lowest parent id.
+        let mut parents: Vec<(usize, f64)> = market
+            .ownership_graph
+            .parents_of(child_id)
+            .into_iter()
+            .filter(|&(_, _, ctrl)| ctrl + 1e-12 >= cfg.bailout_control_threshold)
+            .map(|(pid, _, ctrl)| (pid, ctrl))
+            .collect();
+        parents.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let mut remaining = needed;
+        for (parent_id, _ctrl) in parents {
+            if remaining <= 1e-9 || parent_id == child_id {
+                break;
+            }
+            let can_give = {
+                let Some(parent) = firms.get(&parent_id) else {
+                    continue;
+                };
+                if is_exempt(parent, market) || parent.is_dead() {
+                    continue;
+                }
+                let keep = parent.reserve_target
+                    + parent.line_fund
+                    + parent.plan.fund
+                    + parent.econ_reserve_need(market, factuals);
+                let spare = (parent.holding(coin) - keep).max(0.0);
+                let agg_factor = 0.5 + 0.5 * ((parent.personality.aggression.clamp(-1.0, 1.0) + 1.0) * 0.5);
+                (spare * cfg.bailout_max_cash_share * agg_factor).min(spare)
+            };
+            let give = remaining.min(can_give);
+            if give <= 1e-9 {
+                continue;
+            }
+            let mut parent = firms.remove(&parent_id).unwrap();
+            let mut child = firms.remove(&child_id).unwrap();
+            let moved = parent.release_good(coin, give);
+            if moved > 0.0 {
+                child.receive_good(coin, moved);
+                child.starve_days = 0;
+                remaining = (remaining - moved).max(0.0);
+                transfers.push((parent_id, child_id, moved));
+            }
+            firms.insert(parent_id, parent);
+            firms.insert(child_id, child);
+        }
+    }
+    transfers
+}
+
+/// Computes a dying parent firm's total uncovered losses (unpaid bank deposits
+/// if the parent is a bank, unpaid bank loans owed to live banks, pending tax,
+/// and closing operating shortfall beyond the parent's own coin).
+pub fn parent_uncovered_loss(
+    parent_id: usize,
+    coin: usize,
+    firms: &HashMap<usize, Firm>,
+) -> f64 {
+    let Some(parent) = firms.get(&parent_id) else {
+        return 0.0;
+    };
+    let parent_actor = crate::game::actor::Actor::Firm(parent_id);
+    let mut liabilities = 0.0;
+
+    // 1. Depositor obligations if parent is a bank.
+    if let Some(bank) = parent.bank() {
+        liabilities += bank.total_deposits().max(0.0);
+    }
+
+    // 2. Loans owed by parent to live banks (net of parent's deposits at those banks).
+    let mut bank_ids: Vec<usize> = firms
+        .iter()
+        .filter(|(bid, f)| **bid != parent_id && !f.is_dead() && f.is_bank())
+        .map(|(&bid, _)| bid)
+        .collect();
+    bank_ids.sort_unstable();
+    let mut recoverable_deposits = 0.0;
+    for bid in bank_ids {
+        if let Some(bank) = firms.get(&bid).and_then(|f| f.bank()) {
+            recoverable_deposits += bank.deposits.get(&parent_actor).copied().unwrap_or(0.0).max(0.0);
+            for loan in &bank.loans {
+                if loan.borrower == parent_actor {
+                    liabilities += loan.principal.max(0.0);
+                }
+            }
+        }
+    }
+
+    // 3. Closing operating shortfall and pending tax.
+    let b = &parent.budget;
+    let op_shortfall = (b.input_cost + b.rot_cost + b.depreciation + b.wage - b.sold_value - b.dividend_income).max(0.0);
+    liabilities += op_shortfall + parent.pending_tax.max(0.0);
+
+    let parent_cash = parent.holding(coin).max(0.0) + recoverable_deposits;
+    (liabilities - parent_cash).max(0.0)
+}
+
+/// Transfers a dying parent's uncovered losses onto its highly integrated live
+/// children (`effective_control >= cfg.liability_control_threshold`), in
+/// proportion to `effective_control * stake`.
+///
+/// Low-control children keep strict limited liability (untouched).
+/// Coin moves strictly `child -> parent` (before parent settles creditors/estate),
+/// conserving coin. If an integrated child cannot bear its full share and is
+/// drained of coin, it is marked `dead = true` so it collapses with its parent.
+///
+/// Returns `Vec<(child_id, coin_pulled, child_collapsed)>`.
+pub fn absorb_parent_collapse_losses(
+    parent_id: usize,
+    coin: usize,
+    factuals: &Factuals,
+    firms: &mut HashMap<usize, Firm>,
+) -> Vec<(usize, f64, bool)> {
+    let cfg = &factuals.config.firm.subfirm;
+    let uncovered = parent_uncovered_loss(parent_id, coin, firms);
+    if uncovered <= 1e-9 {
+        return Vec::new();
+    }
+    let Some(parent_personality) = firms.get(&parent_id).map(|f| f.personality) else {
+        return Vec::new();
+    };
+
+    // Find live children where parent holds shares and effective_control >= threshold.
+    let mut live_ids: Vec<usize> = firms
+        .iter()
+        .filter(|(id, f)| **id != parent_id && !f.is_dead() && !f.is_foreign_trader())
+        .map(|(&id, _)| id)
+        .collect();
+    live_ids.sort_unstable();
+
+    let mut weighted_children: Vec<(usize, f64)> = Vec::new();
+    for cid in live_ids {
+        let sg = share_id(cid);
+        let parent_shares = firms.get(&parent_id).map(|p| p.holding(sg)).unwrap_or(0.0);
+        if parent_shares <= 1e-9 {
+            continue;
+        }
+        let total_out = firms[&cid].shares_outstanding.max(parent_shares).max(1.0);
+        let stake = (parent_shares / total_out).clamp(0.0, 1.0);
+        let ctrl = compute_effective_control(stake, &parent_personality);
+        if ctrl + 1e-12 >= cfg.liability_control_threshold {
+            let w = ctrl * stake;
+            if w > 1e-12 {
+                weighted_children.push((cid, w));
+            }
+        }
+    }
+
+    let total_w: f64 = weighted_children.iter().map(|(_, w)| *w).sum();
+    if total_w <= 1e-12 {
+        return Vec::new();
+    }
+
+    let mut outcomes = Vec::new();
+    for (cid, w) in weighted_children {
+        let obligation = uncovered * (w / total_w);
+        if obligation <= 1e-9 {
+            continue;
+        }
+        let mut child = firms.remove(&cid).unwrap();
+        let pulled = child.release_good(coin, obligation);
+        let short = pulled + 1e-6 < obligation;
+        let drained = child.holding(coin) <= 1e-6;
+        let collapsed = short && drained;
+        if collapsed {
+            child.dead = true;
+        }
+        firms.insert(cid, child);
+        if pulled > 0.0 {
+            if let Some(parent) = firms.get_mut(&parent_id) {
+                parent.receive_good(coin, pulled);
+            }
+        }
+        outcomes.push((cid, pulled, collapsed));
+    }
+    outcomes
+}
+
+/// Orders a set of dying firm ids so that parents are liquidated BEFORE their
+/// dying children (topological sort by share holdings, tie-breaking by lowest id).
+///
+/// This guarantees that when a parent and child die on the same day, the parent's
+/// shares of the child pass up to the parent's live holders first, and then the
+/// child's liquidation pays those live holders instead of losing goods to a dead firm.
+pub fn liquidation_order(dead_ids: &[usize], firms: &HashMap<usize, Firm>) -> Vec<usize> {
+    let dead_set: HashSet<usize> = dead_ids.iter().copied().collect();
+    let mut in_degree: HashMap<usize, usize> = dead_ids.iter().map(|&id| (id, 0)).collect();
+    let mut edges: HashMap<usize, Vec<usize>> = HashMap::new();
+
+    for &parent_id in dead_ids {
+        let Some(parent) = firms.get(&parent_id) else {
+            continue;
+        };
+        for &child_id in dead_ids {
+            if child_id == parent_id {
+                continue;
+            }
+            if parent.holding(share_id(child_id)) > 1e-9 {
+                edges.entry(parent_id).or_default().push(child_id);
+                *in_degree.entry(child_id).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut ready: std::collections::BTreeSet<usize> = in_degree
+        .iter()
+        .filter(|&(_, &deg)| deg == 0)
+        .map(|(&id, _)| id)
+        .collect();
+    let mut order = Vec::with_capacity(dead_ids.len());
+
+    while let Some(u) = ready.pop_first() {
+        order.push(u);
+        if let Some(children) = edges.get(&u) {
+            for &v in children {
+                if let Some(deg) = in_degree.get_mut(&v) {
+                    *deg = deg.saturating_sub(1);
+                    if *deg == 0 {
+                        ready.insert(v);
+                    }
+                }
+            }
+        }
+    }
+
+    // Any remaining nodes belong to a dead ownership cycle: append in ascending id order.
+    if order.len() < dead_set.len() {
+        let seen: HashSet<usize> = order.iter().copied().collect();
+        let mut rest: Vec<usize> = dead_ids.iter().copied().filter(|id| !seen.contains(id)).collect();
+        rest.sort_unstable();
+        order.extend(rest);
+    }
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,5 +1023,102 @@ mod tests {
         assert_eq!(firms[&2].starve_days, 0);
         assert_eq!(firms[&1].holding(share_id(2)), issued);
         assert!(((firms[&1].holding(1) + firms[&2].holding(1)) - before_coin).abs() < 1e-9);
+    }
+
+    #[test]
+    fn integrated_parent_bails_out_starving_child_conserving_coin() {
+        let (factuals, mut market) = world_with_two_unrelated_processes();
+        let mut parent = Firm::new(1, "Parent".into());
+        parent.personality.centralization = 1.0; // ctrl = 1.0 >= 0.60
+        parent.personality.aggression = 1.0;
+        parent.property.insert(1, FirmPRow::new().with_quantity(1000.0));
+        parent.property.insert(share_id(2), FirmPRow::new().with_quantity(10.0));
+
+        let mut child = Firm::new(2, "Child".into());
+        child.starve_days = 2;
+        child.shares_outstanding = 10.0;
+        child.property.insert(1, FirmPRow::new().with_quantity(0.0));
+        child.costs.push(20.0);
+
+        market.firms.insert(1);
+        market.firms.insert(2);
+        let mut firms: HashMap<usize, Firm> = [(1, parent), (2, child)].into_iter().collect();
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+
+        let before = firms[&1].holding(1) + firms[&2].holding(1);
+        let moved = run_integrated_bailouts(&factuals, &market, &mut firms);
+        assert_eq!(moved.len(), 1);
+        assert!(firms[&2].holding(1) > 0.0);
+        assert_eq!(firms[&2].starve_days, 0);
+        assert!(((firms[&1].holding(1) + firms[&2].holding(1)) - before).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parent_collapse_absorbs_losses_from_integrated_child_but_spares_low_control_child() {
+        let (factuals, _market) = world_with_two_unrelated_processes();
+        // Dying parent has 100 uncovered operating shortfall (input_cost 100, cash 0).
+        let mut parent = Firm::new(1, "DyingParent".into());
+        parent.dead = true;
+        parent.personality.centralization = 1.0;
+        parent.budget.input_cost = 100.0;
+        parent.property.insert(share_id(2), FirmPRow::new().with_quantity(10.0)); // 100% -> ctrl 1.0
+        parent.property.insert(share_id(3), FirmPRow::new().with_quantity(3.0));  // 30% -> cap 0.167 < 0.60
+
+        let mut int_child = Firm::new(2, "IntegratedChild".into());
+        int_child.shares_outstanding = 10.0;
+        int_child.property.insert(1, FirmPRow::new().with_quantity(40.0)); // less than 100 -> collapses!
+
+        let mut low_child = Firm::new(3, "LowControlChild".into());
+        low_child.shares_outstanding = 10.0;
+        low_child.property.insert(1, FirmPRow::new().with_quantity(200.0));
+
+        let mut firms: HashMap<usize, Firm> = [(1, parent), (2, int_child), (3, low_child)].into_iter().collect();
+        let before = firms[&1].holding(1) + firms[&2].holding(1) + firms[&3].holding(1);
+
+        let res = absorb_parent_collapse_losses(1, 1, &factuals, &mut firms);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].0, 2);
+        assert!((res[0].1 - 40.0).abs() < 1e-9);
+        assert!(res[0].2, "drained integrated child should collapse");
+        assert!(firms[&2].is_dead());
+        assert!(!firms[&3].is_dead(), "low-control child keeps strict limited liability");
+        assert_eq!(firms[&3].holding(1), 200.0);
+        assert!((firms[&1].holding(1) - 40.0).abs() < 1e-9);
+        let after = firms[&1].holding(1) + firms[&2].holding(1) + firms[&3].holding(1);
+        assert!((after - before).abs() < 1e-9);
+    }
+
+    #[test]
+    fn same_day_parent_and_child_liquidation_orders_parent_first_with_zero_loss() {
+        let (_factuals, market) = world_with_two_unrelated_processes();
+        let mut pop = crate::game::pop::Pop::new(1);
+        pop.property.insert(1, crate::game::pop_property::PopPRow::new(0.0));
+        pop.property.insert(share_id(10), crate::game::pop_property::PopPRow::new(10.0));
+
+        // Intentionally give child a LOWER id (2) than parent (10) to verify topological order beats id order!
+        let mut parent = Firm::new(10, "Parent".into());
+        parent.dead = true;
+        parent.shares_outstanding = 10.0;
+        parent.property.insert(1, FirmPRow::new().with_quantity(50.0));
+        parent.property.insert(share_id(2), FirmPRow::new().with_quantity(10.0));
+
+        let mut child = Firm::new(2, "Child".into());
+        child.dead = true;
+        child.shares_outstanding = 10.0;
+        child.property.insert(1, FirmPRow::new().with_quantity(75.0));
+
+        let mut pops: HashMap<usize, crate::game::pop::Pop> = [(1, pop)].into_iter().collect();
+        let mut firms: HashMap<usize, Firm> = [(10, parent), (2, child)].into_iter().collect();
+
+        let order = liquidation_order(&[2, 10], &firms);
+        assert_eq!(order, vec![10, 2], "parent must liquidate before dying child");
+
+        for id in order {
+            let mut f = firms.remove(&id).unwrap();
+            let left = crate::game::share::liquidate(&mut f, &market, &mut pops, &mut firms, None);
+            assert!(left.is_empty(), "nothing should be left unowned: {left:?}");
+        }
+        // Pop 1 should receive ALL 125 coin (50 from parent + 75 from child via inherited shares).
+        assert!((pops[&1].holding(1) - 125.0).abs() < 1e-9);
     }
 }
