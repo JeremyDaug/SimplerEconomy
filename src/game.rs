@@ -4,6 +4,7 @@ pub mod auction;
 pub mod auction_note;
 pub mod auction_record;
 pub mod ownership_graph;
+pub mod partnership;
 pub mod personality;
 pub mod share;
 pub mod storage;

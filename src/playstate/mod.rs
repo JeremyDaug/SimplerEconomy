@@ -194,6 +194,22 @@ impl PlayState {
             &self.actors.pops,
             &self.actors.firms,
         );
+        crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
+        let merged_partners = crate::game::partnership::run_partnership_mergers(
+            &self.factuals,
+            &self.market,
+            &mut self.actors.pops,
+            &mut self.actors.firms,
+        );
+        if !merged_partners.is_empty() {
+            self.liquidate_dead_firms(&mut day);
+            self.market.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
+                &self.market,
+                &self.actors.pops,
+                &self.actors.firms,
+            );
+            crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
+        }
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
         self.check_holders();
@@ -1726,7 +1742,13 @@ impl PlayState {
             }
         }
         // Integrated parents bail out starving / short-runway children before planning kills them.
+        for f in self.actors.firms.values_mut() {
+            if f.support_cooldown > 0 {
+                f.support_cooldown = f.support_cooldown.saturating_sub(1);
+            }
+        }
         let bailouts = crate::game::subfirm::run_integrated_bailouts(&self.factuals, &self.market, &mut self.actors.firms);
+        let _partner_support = crate::game::partnership::run_partnership_support(&self.factuals, &self.market, &mut self.actors.firms);
         self.market.subfirm_stats.bailouts += bailouts.len();
         self.market.subfirm_stats.bailout_coin += bailouts.iter().map(|(_, _, amt)| *amt).sum::<f64>();
         // Refresh cached target profiles for Acquire valuation + vertical supply fit scoring.

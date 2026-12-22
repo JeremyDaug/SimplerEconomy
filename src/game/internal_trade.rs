@@ -187,6 +187,19 @@ pub fn run_off_market_supply(
     offers: &mut Vec<SellOffer>,
     banned: &HashSet<usize>,
 ) -> InternalTradeSummary {
+    run_off_market_supply_with_ties(market, factuals, firms, offers, banned, &[])
+}
+
+/// Same as [`run_off_market_supply`], plus additional bidirectional first-dibs
+/// firm pairs (such as active Partnerships and Association/Trust/Guild <-> member links).
+pub fn run_off_market_supply_with_ties(
+    market: &Market,
+    factuals: &Factuals,
+    firms: &mut [Firm],
+    offers: &mut Vec<SellOffer>,
+    banned: &HashSet<usize>,
+    extra_first_dibs_links: &[(usize, usize)],
+) -> InternalTradeSummary {
     let mut summary = InternalTradeSummary::default();
     let Some(coin) = market.principal() else {
         return summary;
@@ -231,6 +244,25 @@ pub fn run_off_market_supply(
             integrated_links.push((parent_id, child_id));
         } else if ctrl + 1e-12 >= cfg.first_dibs_min_control {
             first_dibs_links.push((parent_id, child_id));
+        }
+    }
+
+    // Append extra mutual/partnership bidirectional first-dibs ties (deduplicated).
+    let mut seen_first_dibs: HashSet<(usize, usize)> = first_dibs_links
+        .iter()
+        .map(|&(a, b)| if a < b { (a, b) } else { (b, a) })
+        .collect();
+    let integrated_set: HashSet<(usize, usize)> = integrated_links
+        .iter()
+        .map(|&(a, b)| if a < b { (a, b) } else { (b, a) })
+        .collect();
+    for &(a, b) in extra_first_dibs_links {
+        if a == b || !idx_of.contains_key(&a) || !idx_of.contains_key(&b) {
+            continue;
+        }
+        let norm = if a < b { (a, b) } else { (b, a) };
+        if !integrated_set.contains(&norm) && seen_first_dibs.insert(norm) {
+            first_dibs_links.push((a, b));
         }
     }
 

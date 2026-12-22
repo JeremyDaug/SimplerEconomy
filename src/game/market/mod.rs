@@ -178,6 +178,8 @@ pub struct Market {
     pub target_profiles: std::collections::BTreeMap<usize, crate::game::subfirm::FirmTargetProfile>,
     /// Daily telemetry counters for subfirm, buyout, bailout, collapse, and internal trade activity.
     pub subfirm_stats: crate::game::subfirm::SubfirmDayStats,
+    /// Active partnership firm pairs `(a, b)` with `a < b`, refreshed daily.
+    pub active_partnerships: std::collections::BTreeSet<(usize, usize)>,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
@@ -402,6 +404,7 @@ impl Market {
             ownership_graph: crate::game::ownership_graph::OwnershipGraph::default(),
             target_profiles: std::collections::BTreeMap::new(),
             subfirm_stats: crate::game::subfirm::SubfirmDayStats::default(),
+            active_partnerships: std::collections::BTreeSet::new(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
@@ -812,7 +815,8 @@ impl Market {
         });
         // Off-market internal transfers (highly integrated) and first-dibs supply
         // (moderate ties) between parents and subsidiaries, before open shopping.
-        let it = crate::game::internal_trade::run_off_market_supply(self, factuals, firms, &mut offers, banned);
+        let extra_ties: Vec<(usize, usize)> = self.active_partnerships.iter().copied().collect();
+        let it = crate::game::internal_trade::run_off_market_supply_with_ties(self, factuals, firms, &mut offers, banned, &extra_ties);
         self.subfirm_stats.internal_transfers += it.internal_transfers;
         self.subfirm_stats.first_dibs_trades += it.first_dibs_trades;
         self.subfirm_stats.internal_trade_units += it.units_moved;
