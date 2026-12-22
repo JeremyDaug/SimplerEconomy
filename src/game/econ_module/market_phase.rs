@@ -137,7 +137,7 @@ pub(crate) fn run_market_phase(
                         .sum()
                 };
                 match &*module {
-                    // A bank buys its clerical work and paper, net of what it holds.
+                    // A bank buys its clerical work, net of what it holds.
                     EconomicModule::Bank(bank) => {
                         bank.overhead_orders(trader.holding(coin), market, factuals, &|good| trader.holding(good))
                     }

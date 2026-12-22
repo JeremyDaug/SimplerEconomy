@@ -869,36 +869,33 @@ impl FirmConfig {
 
 /// Managerial complexity tunables.
 ///
-/// A firm's complexity score and the clerical work and paper it costs are
-/// worked out in `crate::game::econ_module::management`. Every field has a
-/// default constant named `MGMT_*` in the config module.
+/// A firm's complexity score and the managerial work it costs are worked out
+/// in `crate::game::econ_module::management`. Every field has a default
+/// constant named `MGMT_*` in the config module.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ManagementConfig {
     /// Complexity at or under which a firm owes no overhead. Must be `>= 0`.
     pub free_threshold: f64,
-    /// Complexity of each production line, domestic merchant or border
-    /// merchant module. Must be `>= 0`.
-    pub module_weight: f64,
-    /// Extra complexity of a production line with no tie to the firm's
-    /// other lines. Must be `>= 0`.
-    pub unrelated_weight: f64,
-    /// Exponent on the summed module weights. Must be `>= 1`, so breadth
-    /// never gets cheaper per module.
-    pub breadth_exponent: f64,
-    /// Complexity per square root of the firm's total planned runs. Must be
-    /// `>= 0`.
-    pub scale_weight: f64,
-    /// Daily clerical work per point of complexity over the free threshold.
+    /// Exponent on each module's activity scale, `s_i = scale_i ^ exponent`.
+    /// Must be above 0 and at most 1, so splitting one scale over more
+    /// modules never lowers the summed scale.
+    pub scale_exponent: f64,
+    /// Coordination weight of a vertically integrated module. Must be `>= 0`.
+    pub w_vertical: f64,
+    /// Coordination weight of a related module. Must be `>= 0`.
+    pub w_related: f64,
+    /// Coordination weight of an unrelated module. Must be `>= 0`.
+    pub w_unrelated: f64,
+    /// Activity scale of an active merchant, border merchant or bank that has
+    /// no trade, loans or deposits yet. Must be `>= 0`.
+    pub module_scale_floor: f64,
+    /// Daily managerial work per point of complexity over the free threshold.
     /// Must be `>= 0`.
-    pub clerical_per_excess: f64,
-    /// Paper per unit of clerical work. Must be `>= 0`.
-    pub paper_per_clerical: f64,
-    /// Weight of the clerical share in fulfillment. Must be from 0 to 1.
-    pub clerical_weight: f64,
+    pub managerial_work_per_complexity: f64,
     /// Lowest fulfillment. Must be from 0 to 1.
     pub min_fulfillment: f64,
-    /// Multiple of the market price a firm bids for clerical work and paper.
+    /// Multiple of the market price a firm bids for managerial work.
     /// Must be `>= 1`.
     pub price_mult: f64,
     /// Most of its coin a firm spends on overhead a day. Must be from 0 to 1.
@@ -912,13 +909,12 @@ impl Default for ManagementConfig {
     fn default() -> Self {
         Self {
             free_threshold: MGMT_FREE_THRESHOLD,
-            module_weight: MGMT_MODULE_WEIGHT,
-            unrelated_weight: MGMT_UNRELATED_WEIGHT,
-            breadth_exponent: MGMT_BREADTH_EXPONENT,
-            scale_weight: MGMT_SCALE_WEIGHT,
-            clerical_per_excess: MGMT_CLERICAL_PER_EXCESS,
-            paper_per_clerical: MGMT_PAPER_PER_CLERICAL,
-            clerical_weight: MGMT_CLERICAL_WEIGHT,
+            scale_exponent: MGMT_SCALE_EXPONENT,
+            w_vertical: MGMT_W_VERTICAL,
+            w_related: MGMT_W_RELATED,
+            w_unrelated: MGMT_W_UNRELATED,
+            module_scale_floor: MGMT_MODULE_SCALE_FLOOR,
+            managerial_work_per_complexity: MGMT_WORK_PER_COMPLEXITY,
             min_fulfillment: MGMT_MIN_FULFILLMENT,
             price_mult: MGMT_PRICE_MULT,
             cash_share: MGMT_CASH_SHARE,
@@ -933,13 +929,22 @@ impl ManagementConfig {
     /// Appends a problem for each bound a field breaks, see the field docs.
     pub(super) fn validate(&self, problems: &mut Vec<String>) {
         at_least(problems, "firm.management.free_threshold", self.free_threshold, 0.0);
-        at_least(problems, "firm.management.module_weight", self.module_weight, 0.0);
-        at_least(problems, "firm.management.unrelated_weight", self.unrelated_weight, 0.0);
-        at_least(problems, "firm.management.breadth_exponent", self.breadth_exponent, 1.0);
-        at_least(problems, "firm.management.scale_weight", self.scale_weight, 0.0);
-        at_least(problems, "firm.management.clerical_per_excess", self.clerical_per_excess, 0.0);
-        at_least(problems, "firm.management.paper_per_clerical", self.paper_per_clerical, 0.0);
-        unit_share(problems, "firm.management.clerical_weight", self.clerical_weight);
+        if !finite(problems, "firm.management.scale_exponent", self.scale_exponent)
+            || self.scale_exponent <= 0.0
+            || self.scale_exponent > 1.0
+        {
+            if self.scale_exponent.is_finite() {
+                problems.push(format!(
+                    "firm.management.scale_exponent must be above 0 and at most 1, got {}",
+                    self.scale_exponent
+                ));
+            }
+        }
+        at_least(problems, "firm.management.w_vertical", self.w_vertical, 0.0);
+        at_least(problems, "firm.management.w_related", self.w_related, 0.0);
+        at_least(problems, "firm.management.w_unrelated", self.w_unrelated, 0.0);
+        at_least(problems, "firm.management.module_scale_floor", self.module_scale_floor, 0.0);
+        at_least(problems, "firm.management.managerial_work_per_complexity", self.managerial_work_per_complexity, 0.0);
         unit_share(problems, "firm.management.min_fulfillment", self.min_fulfillment);
         at_least(problems, "firm.management.price_mult", self.price_mult, 1.0);
         unit_share(problems, "firm.management.cash_share", self.cash_share);

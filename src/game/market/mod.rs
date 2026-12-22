@@ -782,8 +782,8 @@ impl Market {
             &mut early_sales,
             &mut book,
         );
-        // Firms with managerial overhead buy and use their clerical work and
-        // paper, off the same offers.
+        // Firms with managerial overhead buy and use their
+        // managerial work, off the same offers.
         crate::game::econ_module::run_management_phase(
             self,
             factuals,

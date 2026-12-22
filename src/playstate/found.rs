@@ -844,7 +844,7 @@ impl PlayState {
     /// off. A firm adds at most one line a day. The per-line factor is
     /// kept beside the managerial cost: a firm whose management fulfillment is
     /// under `firm.management.expand_min_fulfillment` adds no line, and each
-    /// candidate's margin is net of the clerical work and paper its line
+    /// candidate's margin is net of the managerial work its line
     /// would add to the firm's overhead, see [`line_candidates`].
     ///
     /// When the firm cannot pay for a line itself, its largest owner may:
@@ -882,7 +882,7 @@ impl PlayState {
             if !firm.has_production_lines() || firm.settling {
                 continue;
             }
-            // A firm that cannot get the clerical work and paper its
+            // A firm that cannot get the managerial work its
             // complexity needs is stretched, and adds no line until it can,
             // see [`Firm::management`].
             if firm.management.fulfillment < config.management.expand_min_fulfillment {
@@ -1692,7 +1692,7 @@ pub(crate) fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: us
 /// on `market` or made by the firm. The managerial cost a day is
 /// `firm.unrelated_line_cost` for a candidate with no relation to the
 /// firm's lines, see [`line_relation`], and 0 otherwise, plus the marginal
-/// cost of the clerical work and paper the line adds to the firm's overhead
+/// cost of the managerial work the line adds to the firm's overhead
 /// at market prices, see [`crate::game::econ_module::marginal_cost`] (more
 /// for an unrelated line, and 0 below the free complexity threshold). Its margin is
 /// [`line_margin`] at `firm.found_target` runs, with that cost as the
@@ -1803,7 +1803,7 @@ pub(crate) fn line_candidates_worked(
         }
         let ties = line_relation(process, &firm_lines, factuals);
         // The day's cost of managing the line: the flat unrelated-line cost,
-        // plus the clerical work and paper the firm's complexity would grow
+        // plus the managerial work the firm's complexity would grow
         // by, which is more for an unrelated line, see
         // [`crate::game::econ_module::marginal_cost`].
         let managerial = crate::game::econ_module::marginal_cost(firm, process, target, factuals, market);

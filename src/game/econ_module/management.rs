@@ -1,55 +1,73 @@
-//! Managerial complexity: the clerical work and paper a firm needs to keep
-//! its business in hand.
+//! Managerial complexity: the managerial work a firm needs to keep its
+//! business in hand.
 //!
-//! A small owner-managed firm runs itself. A firm with several lines, or lines
-//! that have nothing to do with each other, or a very large line, needs
-//! clerks and paper too. This module scores that load, turns it into a daily
-//! need for clerical work (good 110) and paper (good 113), and keeps the
-//! firm's overhead books. The daily purchase is in [`super::management_phase`].
+//! A small owner-managed firm runs itself. A firm with several modules, modules
+//! that have nothing to do with each other, or very large modules, needs
+//! management too. This module scores that load, turns it into a daily need
+//! for managerial work (good 115, `managerial_work`), and keeps the firm's
+//! overhead books. The daily purchase is in [`super::management_phase`].
 //!
 //! # Complexity score
 //!
-//! [`complexity`] is `units ^ breadth_exponent + scale_weight x sqrt(total
-//! planned runs)`, where `units` adds up the firm's modules:
+//! [`complexity`] scores the firm's active modules, see [`Complexity`]:
 //!
-//! - Each production line, domestic merchant and (local) border merchant weighs
-//!   `module_weight` (1.0).
-//! - A production line that ties to none of the firm's other lines (see
-//!   [`crate::playstate::line_relation`]: it neither feeds nor is fed by them,
-//!   and shares no input, tag or output category) adds `unrelated_weight`
-//!   (0.5). A firm with one line has none to be unrelated to.
-//! - A [`super::Bank`] adds nothing: it buys and is throttled by its own
-//!   overhead, see [`super::Bank::overhead_need`], so a bank is never charged
-//!   twice. A firm that runs a bank beside other modules is scored on its
-//!   other modules only.
+//! - **Support lines count 0.** A production line whose process puts out
+//!   `managerial_work` or `clerical_work` (matched by the output good, so any
+//!   managerial or clerical process fits) is support for the firm's
+//!   management. It adds nothing and is left out of the coordination set.
+//! - **Per-module scale.** Each other active module has an activity scale:
+//!   a production line's planned runs (its target, or what it attempted today
+//!   when it has no target, at least 1 for a line that has not run yet); a
+//!   domestic merchant's lifetime units bought and sold, spread over its age;
+//!   a border merchant's lifetime imports and exports; a bank's deposits plus
+//!   loan principal. An active merchant or bank with no trade yet counts
+//!   `module_scale_floor` (1). The contribution is concave:
+//!   `s_i = scale_i ^ scale_exponent` (0.75), and `base_scale = sum(s_i)`.
+//! - **Primary and share-weighted compounding.** The primary module is the one
+//!   with the largest `s_i` (ties go to the lowest module index). Every other
+//!   module `i` has `share_i = s_i / base_scale` and a weight `w_i` for how it
+//!   relates to the modules already included (the primary and the modules
+//!   weighed before it, in module order):
+//!   - **Vertical** (`w_vertical`, 0.20): a line whose output is a required
+//!     input of another included line, or the reverse; a merchant trading a
+//!     good the firm makes or spends.
+//!   - **Related** (`w_related`, 0.45): two lines in the same industry
+//!     (categories, output good categories, or a shared spent input other than
+//!     time and labor), or a domestic and a border merchant.
+//!   - **Unrelated** (`w_unrelated`, 1.00): otherwise, and always for a bank
+//!     beside non-bank modules.
 //!
-//! The exponent (1.3) makes each extra module cost more than the last, so
-//! breadth is super-linear. One small line scores about 1.0, two related
-//! lines about 2.5, and five related lines about 8.1.
+//!   `coord_mult = product over non-primary i of (1 + w_i x share_i)`, and
+//!   `raw complexity = base_scale x coord_mult`.
+//!
+//! A lopsided pair such as 950 + 50 costs much less to coordinate than an even
+//! 500 + 500, because the small module is a small share. Splitting one scale
+//! over more equal modules raises the score: `1 x 1000 < 2 x 500 < ...`.
 //!
 //! # Overhead
 //!
-//! Complexity at or under `free_threshold` (1.5) is free:
-//! the owner does the work. Above it, `excess = complexity - free_threshold`
-//! needs `clerical = clerical_per_excess x excess` units of clerical work a day
-//! (0.25 each) and `paper = paper_per_clerical x clerical` (0.25 x clerical).
-//! Those are bought on the open market with the firm's own coin, see
-//! [`super::management_phase::run_management_phase`].
+//! Complexity at or under `free_threshold` (1.5) is free: the owner does the
+//! work. Above it, `excess = complexity - free_threshold` needs
+//! `managerial_work_per_complexity x excess` units of managerial work a day
+//! (0.25 each). It is bought on the open market with the firm's own coin, see
+//! [`super::management_phase::run_management_phase`]. Paper is not demanded
+//! here: it is an optional booster of the processes that make managerial and
+//! clerical work.
 //!
-//! Clerical work rots overnight but comes in whole units, so a part-used unit
-//! carries over as [`ManagementState::clerical_credit`], and paper the same way
-//! in [`ManagementState::paper_credit`], as a bank's does.
+//! Managerial work rots overnight but comes in whole units, so a part-used unit
+//! carries over as [`ManagementState::work_credit`], as a bank's clerical
+//! credit does.
 //!
 //! # Fulfillment
 //!
-//! `fulfillment = 0.7 x clerical met + 0.3 x paper met`, held to
-//! `min_fulfillment` (0.6) at the least and 1.0 at the most. It is 1.0 with no
-//! overhead. [`crate::game::firm::Firm::produce`] scales every line's planned
-//! runs by it, and a firm under `expand_min_fulfillment` (0.85) adds no new
-//! line. It is a slowdown, never a shutdown.
+//! `fulfillment` is the share of the need met, held to `min_fulfillment`
+//! (0.6) at the least and 1.0 at the most, and 1.0 with no overhead.
+//! [`crate::game::firm::Firm::produce`] scales every line's planned runs by
+//! it, and a firm under `expand_min_fulfillment` (0.85) adds no new line. It
+//! is a slowdown, never a shutdown.
 //!
-//! A world without `clerical_work` or `paper` has no overhead in that good, as
-//! with a bank, so a minimal test world is unaffected.
+//! A world without `managerial_work` has no overhead, so a minimal test world
+//! is unaffected.
 //!
 //! # Exemptions
 //!
@@ -57,15 +75,16 @@
 //! bureaucracy firm and public-provision firms, which the nation already
 //! funds), or for a firm that is dead. See [`is_exempt`].
 
+use std::collections::HashSet;
+
 use crate::game::actor::Actor;
 use crate::game::config::ManagementConfig;
 use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
+use crate::game::good::TIME;
 use crate::game::market::{Market, OwnershipSubject};
-use crate::game::process::Process;
-use crate::playstate::line_relation;
+use crate::game::process::{InputType, Process};
 
-use super::bank::overhead_goods;
 use super::EconomicModule;
 
 /// A firm's overhead books.
@@ -76,24 +95,18 @@ use super::EconomicModule;
 pub struct ManagementState {
     /// The complexity score the firm had at the last settlement.
     pub complexity: f64,
-    /// Clerical work (units) the firm needed at the last settlement.
-    pub clerical_need: f64,
-    /// Paper (units) the firm needed at the last settlement.
-    pub paper_need: f64,
-    /// Bought clerical work not yet used. Under 1 after a day's use.
-    pub clerical_credit: f64,
-    /// Bought paper not yet used.
-    pub paper_credit: f64,
+    /// Managerial work (units) the firm needed at the last settlement.
+    pub work_need: f64,
+    /// Bought managerial work not yet used. Under 1 after a day's use.
+    pub work_credit: f64,
     /// Share of its capacity the firm works at, from `min_fulfillment` to 1.
     pub fulfillment: f64,
-    /// Coin paid today for overhead goods.
+    /// Coin paid today for managerial work.
     pub paid_today: f64,
-    /// Coin paid for overhead goods over the firm's life.
+    /// Coin paid for managerial work over the firm's life.
     pub spent_total: f64,
-    /// Clerical work used over the firm's life.
-    pub clerical_used: f64,
-    /// Paper used over the firm's life.
-    pub paper_used: f64,
+    /// Managerial work used over the firm's life.
+    pub work_used: f64,
     /// Days the firm met less than its whole need.
     pub short_days: u32,
 }
@@ -102,15 +115,12 @@ impl Default for ManagementState {
     fn default() -> Self {
         Self {
             complexity: 0.0,
-            clerical_need: 0.0,
-            paper_need: 0.0,
-            clerical_credit: 0.0,
-            paper_credit: 0.0,
+            work_need: 0.0,
+            work_credit: 0.0,
             fulfillment: 1.0,
             paid_today: 0.0,
             spent_total: 0.0,
-            clerical_used: 0.0,
-            paper_used: 0.0,
+            work_used: 0.0,
             short_days: 0,
         }
     }
@@ -119,16 +129,41 @@ impl Default for ManagementState {
 /// The parts of a complexity score, see [`complexity`].
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Complexity {
-    /// Summed module weights, before the exponent.
-    pub units: f64,
-    /// Production lines with no tie to the firm's other lines.
-    pub unrelated: usize,
-    /// `units ^ breadth_exponent`.
-    pub breadth: f64,
-    /// `scale_weight x sqrt(total planned runs)`.
-    pub scale: f64,
-    /// `breadth + scale`. 0 for a firm with nothing to manage.
+    /// `sum(s_i)` over the scored modules.
+    pub base_scale: f64,
+    /// Product of `1 + w_i x share_i` over the non-primary modules.
+    pub coord_mult: f64,
+    /// Modules scored (support lines and inactive modules left out).
+    pub modules: usize,
+    /// `base_scale x coord_mult`. 0 for a firm with nothing to manage.
     pub total: f64,
+}
+
+/// How a module relates to the firm's other modules, from closest to loosest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Relation {
+    /// Feeds or is fed by another module, or trades what the firm makes or uses.
+    Vertical,
+    /// Same industry, a shared spent input, or a merchant of the other kind.
+    Related,
+    /// A distinct domain, or a bank beside non-bank modules.
+    Unrelated,
+}
+
+/// What kind of module a scored module is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Line,
+    Domestic,
+    Border,
+    Bank,
+}
+
+/// One scored module.
+struct Scored {
+    kind: Kind,
+    process: Option<usize>,
+    s: f64,
 }
 
 /// # Is Exempt
@@ -146,83 +181,254 @@ pub fn is_exempt(firm: &Firm, market: &Market) -> bool {
         })
 }
 
+/// The id of the good named `name`, if the world defines it.
+fn good_named(factuals: &Factuals, name: &str) -> Option<usize> {
+    factuals.goods.iter().filter(|(_, g)| g.name == name).map(|(id, _)| *id).min()
+}
+
+/// # Managerial Work Good
+///
+/// The id of `managerial_work`, [`None`] where the world does not define it.
+pub fn managerial_work_good(factuals: &Factuals) -> Option<usize> {
+    good_named(factuals, "managerial_work")
+}
+
+/// Whether `process` is a support process: it puts out `managerial_work` or
+/// `clerical_work`, matched by output good.
+pub fn is_support_process(process: &Process, factuals: &Factuals) -> bool {
+    let support: Vec<usize> =
+        ["managerial_work", "clerical_work"].iter().filter_map(|name| good_named(factuals, name)).collect();
+    process.outputs.iter().any(|output| support.contains(&output.good))
+}
+
+/// Goods a process spends: required destroyed or consumed inputs, not time.
+fn spent(process: &Process) -> HashSet<usize> {
+    process
+        .inputs
+        .iter()
+        .filter(|input| {
+            input.good != TIME
+                && !input.is_optional()
+                && matches!(input.input_type, InputType::Destroyed | InputType::Consumed)
+        })
+        .map(|input| input.good)
+        .collect()
+}
+
+/// Goods a process takes as required inputs, not time.
+fn required(process: &Process) -> HashSet<usize> {
+    process.inputs.iter().filter(|input| input.good != TIME && !input.is_optional()).map(|input| input.good).collect()
+}
+
+fn outputs(process: &Process) -> HashSet<usize> {
+    process.outputs.iter().map(|output| output.good).filter(|&good| good != TIME).collect()
+}
+
+fn is_labor_good(factuals: &Factuals, good: usize) -> bool {
+    factuals.get_good(good).is_some_and(|g| g.name == "labor" || g.name.ends_with("_labor"))
+}
+
+/// How two production lines relate.
+fn line_relation_pair(a: &Process, b: &Process, factuals: &Factuals) -> Relation {
+    let (oa, ob) = (outputs(a), outputs(b));
+    if !oa.is_disjoint(&required(b)) || !ob.is_disjoint(&required(a)) {
+        return Relation::Vertical;
+    }
+    let shared_category = a.categories.iter().any(|c| b.categories.contains(c));
+    let shared_output_category = oa.iter().any(|good| {
+        let cats = factuals.get_good(*good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+        ob.iter().any(|other| {
+            let other_cats = factuals.get_good(*other).map(|g| g.categories.as_slice()).unwrap_or(&[]);
+            cats.iter().any(|c| other_cats.contains(c))
+        })
+    });
+    let shared_input = spent(a).intersection(&spent(b)).any(|&good| !is_labor_good(factuals, good));
+    if shared_category || shared_output_category || shared_input {
+        Relation::Related
+    } else {
+        Relation::Unrelated
+    }
+}
+
+/// Goods the firm's production lines make, and goods they spend.
+fn firm_goods(firm: &Firm, factuals: &Factuals, extra: Option<&Process>) -> (HashSet<usize>, HashSet<usize>) {
+    let mut made = HashSet::new();
+    let mut used = HashSet::new();
+    let processes = firm.production_lines().filter_map(|line| factuals.get_process(line.process)).chain(extra);
+    for process in processes {
+        made.extend(outputs(process));
+        used.extend(spent(process));
+    }
+    (made, used)
+}
+
+/// Goods a domestic merchant deals in: what it holds and what it has priced.
+fn merchant_goods(module: &super::DomesticMerchant) -> HashSet<usize> {
+    module.lots.keys().chain(module.references.keys()).copied().collect()
+}
+
+/// How scored module `a` relates to scored module `b`.
+fn relation(a: &Scored, b: &Scored, firm: &Firm, factuals: &Factuals, extra: Option<&Process>) -> Relation {
+    let process_of = |s: &Scored| -> Option<&Process> {
+        match s.process {
+            Some(usize::MAX) => extra,
+            Some(id) => factuals.get_process(id),
+            None => None,
+        }
+    };
+    match (a.kind, b.kind) {
+        (Kind::Bank, Kind::Bank) => Relation::Related,
+        (Kind::Bank, _) | (_, Kind::Bank) => Relation::Unrelated,
+        (Kind::Line, Kind::Line) => match (process_of(a), process_of(b)) {
+            (Some(pa), Some(pb)) => line_relation_pair(pa, pb, factuals),
+            _ => Relation::Unrelated,
+        },
+        (Kind::Domestic, Kind::Border) | (Kind::Border, Kind::Domestic) => Relation::Related,
+        (Kind::Domestic, Kind::Domestic) | (Kind::Border, Kind::Border) => Relation::Related,
+        (merchant, Kind::Line) | (Kind::Line, merchant) => {
+            let (made, used) = firm_goods(firm, factuals, extra);
+            if merchant == Kind::Border {
+                // A border merchant keeps no record of the goods it trades, so it
+                // is vertical to the firm's production when the firm makes or
+                // spends anything, and related otherwise.
+                return if made.is_empty() && used.is_empty() { Relation::Related } else { Relation::Vertical };
+            }
+            // The domestic merchants' goods: what they hold and have priced.
+            let traded: HashSet<usize> = firm
+                .econ_modules
+                .iter()
+                .filter_map(|m| match m {
+                    EconomicModule::DomesticMerchant(d) => Some(merchant_goods(d)),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            if traded.is_empty() || !traded.is_disjoint(&made) || !traded.is_disjoint(&used) {
+                Relation::Vertical
+            } else {
+                Relation::Related
+            }
+        }
+    }
+}
+
 /// # Complexity
 ///
 /// The managerial complexity of `firm`, see the module docs.
 ///
 /// `extra` adds one more production line, a process and its planned runs,
-/// to see what taking it on would do. Only the firm's non-bank modules are
-/// scored, and the foreign trader scores 0. A firm with no module to score
-/// is 0.
+/// to see what taking it on would do. The foreign trader scores 0, and a firm
+/// with no module to score is 0.
 pub fn complexity(firm: &Firm, factuals: &Factuals, extra: Option<(&Process, f64)>) -> Complexity {
     if firm.is_foreign_trader() {
         return Complexity::default();
     }
     let cfg = &factuals.config.firm.management;
-    let mut lines: Vec<(&Process, f64)> = firm
-        .production_lines()
-        .filter_map(|line| {
-            factuals.get_process(line.process).map(|process| (process, line.target.unwrap_or(line.attempted).max(0.0)))
-        })
-        .collect();
-    if let Some((process, runs)) = extra {
-        lines.push((process, runs.max(0.0)));
-    }
-    let merchants = firm
-        .econ_modules
-        .iter()
-        .filter(|module| matches!(module, EconomicModule::DomesticMerchant(_) | EconomicModule::BorderMerchant(_)))
-        .count();
-    let mut units = (lines.len() + merchants) as f64 * cfg.module_weight;
-    let mut unrelated = 0;
-    if lines.len() >= 2 {
-        for (at, (process, _)) in lines.iter().enumerate() {
-            let others: Vec<&Process> =
-                lines.iter().enumerate().filter(|(k, _)| *k != at).map(|(_, (other, _))| *other).collect();
-            if line_relation(process, &others, factuals).is_none() {
-                unrelated += 1;
+    let exponent = cfg.scale_exponent.clamp(1e-6, 1.0);
+    let firm_days = firm.age.max(1) as f64;
+    let mut scored: Vec<Scored> = Vec::new();
+    let push = |scored: &mut Vec<Scored>, kind: Kind, process: Option<usize>, scale: f64| {
+        let scale = if scale.is_finite() { scale.max(0.0) } else { 0.0 };
+        scored.push(Scored { kind, process, s: scale.max(0.0).powf(exponent) });
+    };
+    for module in &firm.econ_modules {
+        if !module.is_active() {
+            continue;
+        }
+        match module {
+            EconomicModule::Production(line) => {
+                let Some(process) = factuals.get_process(line.process) else { continue };
+                if is_support_process(process, factuals) {
+                    continue;
+                }
+                let scale = match line.target {
+                    Some(target) => target.max(0.0),
+                    None if line.attempted > 0.0 => line.attempted,
+                    None => 1.0,
+                };
+                push(&mut scored, Kind::Line, Some(line.process), scale);
+            }
+            EconomicModule::DomesticMerchant(m) => {
+                let days = m.age_days.max(1) as f64;
+                let per_day = (m.bought_units + m.sold_units).max(0.0) / days;
+                push(&mut scored, Kind::Domestic, None, per_day.max(cfg.module_scale_floor));
+            }
+            EconomicModule::BorderMerchant(m) => {
+                // Lifetime units over the firm's age: an average day's trade.
+                let per_day = (m.imported + m.exported).max(0.0) / firm_days;
+                push(&mut scored, Kind::Border, None, per_day.max(cfg.module_scale_floor));
+            }
+            EconomicModule::Bank(b) => {
+                let book = b.total_deposits() + b.total_loans();
+                push(&mut scored, Kind::Bank, None, book.max(cfg.module_scale_floor));
             }
         }
-        units += unrelated as f64 * cfg.unrelated_weight;
     }
-    if units <= 0.0 {
+    if let Some((process, runs)) = extra {
+        if !is_support_process(process, factuals) {
+            push(&mut scored, Kind::Line, Some(usize::MAX), runs);
+        }
+    }
+    // A module with no scale at all (a line paused at 0) is not managed.
+    scored.retain(|s| s.s > 0.0);
+    if scored.is_empty() {
         return Complexity::default();
     }
-    let runs: f64 = lines.iter().map(|(_, runs)| runs).sum();
-    let breadth = units.powf(cfg.breadth_exponent.max(1.0));
-    let scale = cfg.scale_weight * runs.sqrt();
-    Complexity { units, unrelated, breadth, scale, total: breadth + scale }
+    let base_scale: f64 = scored.iter().map(|s| s.s).sum();
+    // Primary: the largest s_i, ties to the lowest index.
+    let mut primary = 0;
+    for (at, s) in scored.iter().enumerate() {
+        if s.s > scored[primary].s {
+            primary = at;
+        }
+    }
+    let mut included: Vec<usize> = vec![primary];
+    let mut coord_mult = 1.0;
+    let extra_process = extra.map(|(p, _)| p);
+    for at in 0..scored.len() {
+        if at == primary {
+            continue;
+        }
+        let mut best = Relation::Unrelated;
+        for &other in &included {
+            let r = relation(&scored[at], &scored[other], firm, factuals, extra_process);
+            best = best.min(r);
+        }
+        let w = match best {
+            Relation::Vertical => cfg.w_vertical,
+            Relation::Related => cfg.w_related,
+            Relation::Unrelated => cfg.w_unrelated,
+        };
+        let share = if base_scale > 0.0 { scored[at].s / base_scale } else { 0.0 };
+        coord_mult *= 1.0 + w.max(0.0) * share;
+        included.push(at);
+    }
+    Complexity { base_scale, coord_mult, modules: scored.len(), total: base_scale * coord_mult }
 }
 
 /// # Overhead Need
 ///
-/// The `(clerical_work, paper)` units a day that a firm of `complexity`
-/// needs: `clerical_per_excess` per point over `free_threshold`, and
-/// `paper_per_clerical` paper per clerical unit. `(0, 0)` at or under the
-/// threshold.
-pub fn overhead_need(cfg: &ManagementConfig, complexity: f64) -> (f64, f64) {
-    let excess = (complexity - cfg.free_threshold).max(0.0);
-    let clerical = excess * cfg.clerical_per_excess;
-    (clerical, clerical * cfg.paper_per_clerical)
+/// The managerial work (units) a day that a firm of `complexity` needs:
+/// `managerial_work_per_complexity` per point over `free_threshold`. 0 at or
+/// under the threshold.
+pub fn overhead_need(cfg: &ManagementConfig, complexity: f64) -> f64 {
+    (complexity - cfg.free_threshold).max(0.0) * cfg.managerial_work_per_complexity
 }
 
 /// # Daily Cost
 ///
-/// Coin a day, at `market` prices, of the clerical work and paper a firm of
-/// `complexity` needs. A good the world does not define costs nothing.
+/// Coin a day, at `market` prices, of the managerial work a firm of
+/// `complexity` needs. 0 where the world does not define the good.
 pub fn daily_cost(factuals: &Factuals, market: &Market, complexity: f64) -> f64 {
-    let (clerical, paper) = overhead_need(&factuals.config.firm.management, complexity);
-    let (clerical_good, paper_good) = overhead_goods(factuals);
-    clerical_good.map_or(0.0, |good| clerical * market.price(good).max(0.0))
-        + paper_good.map_or(0.0, |good| paper * market.price(good).max(0.0))
+    let need = overhead_need(&factuals.config.firm.management, complexity);
+    managerial_work_good(factuals).map_or(0.0, |good| need * market.price(good).max(0.0))
 }
 
 /// # Marginal Cost
 ///
 /// What adding `process` as a line at `runs` planned runs would add to the
-/// firm's daily overhead, in coin at `market` prices: `delta clerical x
-/// clerical price + delta paper x paper price`. An unrelated line raises the
-/// score more than a related one, so it costs more. 0 for an exempt firm.
+/// firm's daily overhead, in coin at `market` prices. An unrelated line raises
+/// the score more than a related one, so it costs more. 0 for an exempt firm.
 pub fn marginal_cost(firm: &Firm, process: &Process, runs: f64, factuals: &Factuals, market: &Market) -> f64 {
     if is_exempt(firm, market) {
         return 0.0;

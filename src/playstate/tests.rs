@@ -2256,11 +2256,11 @@ mod add_lines_should {
         assert_eq!(processes, vec![MILL]);
     }
 
-    /// [`bakery_market`] with clerical work (110) and paper (113) defined and
-    /// priced at `clerical` and `paper` a unit.
-    fn bakery_with_overhead_goods(clerical: f64, paper: f64) -> PlayState {
+    /// [`bakery_market`] with managerial work (115) defined and priced at
+    /// `price` a unit.
+    fn bakery_with_overhead_goods(price: f64) -> PlayState {
         let mut state = bakery_market();
-        for (id, name, price) in [(110, "clerical_work", clerical), (113, "paper", paper)] {
+        for (id, name, price) in [(115, "managerial_work", price)] {
             state.factuals.goods.insert(id, crate::game::good::Good {
                 id,
                 name: name.into(),
@@ -2289,10 +2289,10 @@ mod add_lines_should {
         let free = rows(&cheap);
         let margin = |rows: &[crate::playstate::LineCandidate], process: usize| rows.iter().find(|row| row.process == process).map(|row| row.margin);
         assert!(margin(&free, MILL).is_some() && margin(&free, BREW).is_some(), "{free:?}");
-        // Dear clerks and paper dock both, the unrelated brewery much more:
+        // Dear managerial work docks both, the unrelated brewery more:
         // a second line is a 2.5-point complexity firm and a third line,
         // unrelated to both, a 4.3-point one.
-        let dear = bakery_with_overhead_goods(5.0, 4.0);
+        let dear = bakery_with_overhead_goods(5.0);
         let costly = rows(&dear);
         let mill = margin(&costly, MILL).expect("the related line still clears");
         near(margin(&free, MILL).unwrap() - mill, crate::game::econ_module::marginal_cost(

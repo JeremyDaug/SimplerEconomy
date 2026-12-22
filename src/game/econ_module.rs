@@ -36,7 +36,7 @@
 //!   [`EconomicModule::daily_net`].
 //!
 //! Beside the modules, a firm with a lot to manage pays managerial overhead in
-//! clerical work and paper, scored from its modules, see [`management`]'s
+//! managerial work, scored from its modules, see [`management`]'s
 //! `complexity` and `run_management_phase`.
 //!
 //! Every business activity of a firm is an [`EconomicModule`] variant:
@@ -90,7 +90,8 @@ pub use domestic_merchant::{
     AGE_BUCKET_TOPS,
 };
 pub use management::{
-    complexity, daily_cost, is_exempt, marginal_cost, overhead_need, Complexity, ManagementState,
+    complexity, daily_cost, is_exempt, is_support_process, managerial_work_good, marginal_cost, overhead_need,
+    Complexity, ManagementState, Relation,
 };
 pub(crate) use management_phase::run_management_phase;
 pub(crate) use market_phase::{run_market_phase, settle_market_day};

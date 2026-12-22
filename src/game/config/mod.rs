@@ -652,43 +652,40 @@ pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.25;
 pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
 
 /// Managerial complexity at or under which an owner-managed firm owes no
-/// management overhead. One small production line scores about 1, so a
-/// startup is free and a second line is where overhead begins.
+/// management overhead. One small production line at 1 run scores 1, so a
+/// startup is free and overhead begins once the firm grows past it.
 pub const MGMT_FREE_THRESHOLD: f64 = 1.5;
 
-/// Complexity of each production line, domestic merchant or border merchant
-/// module a firm runs (before the breadth exponent).
-pub const MGMT_MODULE_WEIGHT: f64 = 1.0;
+/// Exponent on each module's activity scale. Under 1, so splitting the same
+/// scale over more modules raises the summed scale (1 x 1000 < 2 x 500 < ...).
+pub const MGMT_SCALE_EXPONENT: f64 = 0.75;
 
-/// Extra complexity of a production line that ties to none of the firm's
-/// other lines (see `line_relation`), once the firm runs two or more.
-pub const MGMT_UNRELATED_WEIGHT: f64 = 0.5;
+/// Coordination weight of a module vertically integrated with the firm's
+/// other modules (a line that feeds or is fed by another, a merchant trading
+/// what the firm makes or uses).
+pub const MGMT_W_VERTICAL: f64 = 0.20;
 
-/// Exponent on the summed module weights, above 1 so each extra module costs
-/// more than the one before it.
-pub const MGMT_BREADTH_EXPONENT: f64 = 1.3;
+/// Coordination weight of a module related to the firm's other modules (same
+/// industry or a shared spent input, or a domestic and a border merchant).
+pub const MGMT_W_RELATED: f64 = 0.45;
 
-/// Complexity per square root of the firm's total planned runs, so a very
-/// large single line eventually needs clerical staff too.
-pub const MGMT_SCALE_WEIGHT: f64 = 0.05;
+/// Coordination weight of a module unrelated to the firm's other modules (a
+/// distinct domain, or a bank beside non-bank modules).
+pub const MGMT_W_UNRELATED: f64 = 1.00;
 
-/// Daily clerical work (units) per point of complexity above the free
+/// Activity scale given to an active merchant, border merchant or bank with
+/// no trade, loans or deposits yet, so a new module still counts.
+pub const MGMT_MODULE_SCALE_FLOOR: f64 = 1.0;
+
+/// Daily managerial work (units) per point of complexity above the free
 /// threshold.
-pub const MGMT_CLERICAL_PER_EXCESS: f64 = 0.25;
+pub const MGMT_WORK_PER_COMPLEXITY: f64 = 0.25;
 
-/// Units of paper needed per unit of clerical work (same as a bank).
-pub const MGMT_PAPER_PER_CLERICAL: f64 = 0.25;
-
-/// Weight of the clerical share in management fulfillment (paper gets the
-/// rest, same as a bank).
-pub const MGMT_CLERICAL_WEIGHT: f64 = 0.7;
-
-/// Lowest fulfillment, so a shortage of clerks or paper slows a firm and
+/// Lowest fulfillment, so a shortage of managerial work slows a firm and
 /// does not stop it.
 pub const MGMT_MIN_FULFILLMENT: f64 = 0.6;
 
-/// A firm bids up to this multiple of the market price for clerical work
-/// and paper.
+/// A firm bids up to this multiple of the market price for managerial work.
 pub const MGMT_PRICE_MULT: f64 = 2.0;
 
 /// Most of its coin a firm spends on management overhead in one day.

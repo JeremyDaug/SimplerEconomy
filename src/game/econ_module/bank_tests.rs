@@ -942,17 +942,15 @@ fn bank_with_books(id: usize, cash: f64, depositors: usize, loans: usize) -> Fir
 #[test]
 fn overhead_need_scales_with_accounts_and_book_size() {
     use crate::game::econ_module::{
-        BANK_BASE_CLERICAL, BANK_CLERICAL_PER_ACCOUNT, BANK_CLERICAL_PER_SQRT_BOOK, BANK_PAPER_PER_CLERICAL,
+        BANK_BASE_CLERICAL, BANK_CLERICAL_PER_ACCOUNT, BANK_CLERICAL_PER_SQRT_BOOK,
     };
     let empty = Bank::new();
-    let (c0, p0) = empty.overhead_need();
+    let c0 = empty.overhead_need();
     near(c0, BANK_BASE_CLERICAL);
-    near(p0, c0 * BANK_PAPER_PER_CLERICAL);
     // More accounts cost more, linearly.
-    let (c_few, _) = bank_with_books(1, 0.0, 5, 5).bank().unwrap().overhead_need();
-    let (c_many, p_many) = bank_with_books(1, 0.0, 50, 50).bank().unwrap().overhead_need();
+    let c_few = bank_with_books(1, 0.0, 5, 5).bank().unwrap().overhead_need();
+    let c_many = bank_with_books(1, 0.0, 50, 50).bank().unwrap().overhead_need();
     assert!(c_many > c_few && c_few > c0);
-    near(p_many, c_many * BANK_PAPER_PER_CLERICAL);
     let book = |n: usize| (n as f64) * 1.0 + (n as f64) * 1.0;
     near(c_many, BANK_BASE_CLERICAL + BANK_CLERICAL_PER_ACCOUNT * 100.0 + BANK_CLERICAL_PER_SQRT_BOOK * book(50).sqrt());
     // A bigger book on the same accounts costs more, but less than in proportion.
@@ -960,7 +958,7 @@ fn overhead_need_scales_with_accounts_and_book_size() {
     for v in big.bank_mut().unwrap().deposits.values_mut() {
         *v = 10_000.0;
     }
-    let (c_big, _) = big.bank().unwrap().overhead_need();
+    let c_big = big.bank().unwrap().overhead_need();
     assert!(c_big > c_few);
     let growth = (c_big - BANK_BASE_CLERICAL - BANK_CLERICAL_PER_ACCOUNT * 10.0)
         / (c_few - BANK_BASE_CLERICAL - BANK_CLERICAL_PER_ACCOUNT * 10.0);
@@ -968,7 +966,7 @@ fn overhead_need_scales_with_accounts_and_book_size() {
 }
 
 #[test]
-fn bank_bids_for_and_consumes_clerical_work_and_paper_without_minting() {
+fn bank_bids_for_and_consumes_clerical_work_without_minting() {
     let factuals = overhead_factuals();
     let mut market = overhead_market(0.2, 0.15);
     let mut pops = vec![pop_with_coin(1, 0.0, 0.0)];
@@ -977,7 +975,7 @@ fn bank_bids_for_and_consumes_clerical_work_and_paper_without_minting() {
     bank.bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
     let mut firms = vec![bank, clerk_shop(20, 50.0)];
     let total_before = total_coin_slice(&pops, &firms);
-    let (clerical_need, paper_need) = firms[0].bank().unwrap().overhead_need();
+    let clerical_need = firms[0].bank().unwrap().overhead_need();
     assert!(clerical_need > 0.5, "the test needs a bank with real overhead: {clerical_need}");
 
     let mut offers = vec![
@@ -992,7 +990,9 @@ fn bank_bids_for_and_consumes_clerical_work_and_paper_without_minting() {
     let paid = firms[0].bank().unwrap().overhead_paid_today;
     assert!(paid > 0.0, "the bank paid for its overhead goods");
     assert!(firms[0].holding(CLERICAL) >= clerical_need, "bought at least what it needs");
-    assert!(firms[0].holding(PAPER) >= paper_need);
+    // Paper is not a bank overhead any more: none is bought.
+    assert_eq!(firms[0].holding(PAPER), 0.0);
+    assert_eq!(offers[1].amount, 50.0);
     // The bank's demand shows on the book as sought units.
     assert!(book.sought.get(&CLERICAL).copied().unwrap_or(0.0) >= clerical_need);
 
@@ -1003,7 +1003,6 @@ fn bank_bids_for_and_consumes_clerical_work_and_paper_without_minting() {
     assert!(bank.day_net <= -paid + 1e-9 + bank.stats.interest_earned, "overhead came off the day's net");
     assert_eq!(bank.overhead_paid_today, 0.0);
     near(bank.stats.clerical_consumed, clerical_need);
-    near(bank.stats.paper_consumed, paper_need);
     near(bank.fulfillment, 1.0);
 }
 
@@ -1021,16 +1020,17 @@ fn bank_never_spends_depositor_principal_on_overhead() {
     let rich = bank_with_books(11, 500.0, 40, 40);
     let b = rich.bank().unwrap();
     let orders = b.overhead_orders(500.0, &market, &factuals, &|_| 0.0);
-    assert_eq!(orders.len(), 2);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].good, CLERICAL);
     for o in &orders {
         assert!(o.units >= 1.0 && o.units.fract() == 0.0);
         assert!(o.units * o.max_price <= b.overhead_budget(500.0) + 1e-9);
     }
-    // Paper on hand covers the paper need: only clerical work is bid for.
-    let (_, paper_need) = b.overhead_need();
-    let orders = b.overhead_orders(500.0, &market, &factuals, &|g| if g == PAPER { paper_need + 1.0 } else { 0.0 });
-    assert_eq!(orders.len(), 1);
-    assert_eq!(orders[0].good, CLERICAL);
+    // Clerical work on hand and credit cover the need: nothing is bid for.
+    let need = b.overhead_need();
+    assert!(b.overhead_orders(500.0, &market, &factuals, &|g| if g == CLERICAL { need + 1.0 } else { 0.0 }).is_empty());
+    // Paper on hand is no substitute.
+    assert_eq!(b.overhead_orders(500.0, &market, &factuals, &|g| if g == PAPER { 100.0 } else { 0.0 }).len(), 1);
     // A world without the goods bids for nothing.
     assert!(b.overhead_orders(500.0, &market, &base_factuals(), &|_| 0.0).is_empty());
 }
@@ -1061,7 +1061,7 @@ fn missing_overhead_goods_cut_fulfillment_to_the_floor_but_not_deposits() {
     // deposits they could not grow, and their rates spiralled.
     near(dep_unmet, dep_met);
     // Part met sits between the floor and full.
-    let (half, _) = run(Bank::new().overhead_need().0 * 0.5);
+    let half = run(Bank::new().overhead_need() * 0.5).0;
     assert!(half > unmet && half < met, "partial fulfillment {half}");
 }
 
@@ -1071,7 +1071,7 @@ fn bought_clerical_work_not_used_today_carries_over_as_credit() {
     let market = overhead_market(0.2, 0.15);
     let mut pops = vec![pop_with_coin(1, 0.0, 0.0)];
     let mut bank = bank_with_books(10, 300.0, 100, 60);
-    let (need, _) = bank.bank().unwrap().overhead_need();
+    let need = bank.bank().unwrap().overhead_need();
     assert!(need > 0.5 && need < 1.0, "the test needs a fractional need: {need}");
     // A whole unit on hand, more than the day's need.
     bank.receive_good(CLERICAL, 1.0);
@@ -1084,7 +1084,7 @@ fn bought_clerical_work_not_used_today_carries_over_as_credit() {
     // Tomorrow the credit covers part of the need, so a bid is only for what is short.
     let b = firms[0].bank().unwrap();
     let credit = b.clerical_credit;
-    let (need, _) = b.overhead_need();
+    let need = b.overhead_need();
     let orders = b.overhead_orders(300.0, &market, &factuals, &|_| 0.0);
     let clerical_bid = orders.iter().find(|o| o.good == CLERICAL).map_or(0.0, |o| o.units);
     assert_eq!(clerical_bid, (need - credit).max(0.0).ceil());
