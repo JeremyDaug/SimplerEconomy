@@ -535,14 +535,11 @@ pub struct Firm {
     /// it, see `firm.chronic_security_weight`, and adds to its good's shortage
     /// pressure. See [`Self::chronic_inputs`].
     pub chronic: HashMap<usize, Vec<usize>>,
-    /// Set when this firm trades across the border instead of producing,
-    /// see [`crate::game::trade::Merchant`]. A merchant has no production
-    /// line, so it never starves.
-    pub merchant: Option<crate::game::trade::Merchant>,
     /// Pluggable economic activities this firm carries, see
     /// [`crate::game::econ_module::EconomicModule`]. The firm stays the single
     /// owner of its coin and goods, a module keeps only its own books. A firm
-    /// with no production line stays alive while a module is active, holds back
+    /// with no production line stays alive while a module is active (a border
+    /// merchant, see [`Self::border_merchant`], is one such module), holds back
     /// the modules' working capital before it pays its owners, see
     /// [`Self::econ_reserve_need`], and winds down when all are closed, see
     /// [`Self::review_econ_modules`].
@@ -833,7 +830,6 @@ impl Firm {
             catch_up: HashMap::new(),
             catch_up_order: HashMap::new(),
             chronic: HashMap::new(),
-            merchant: None,
             econ_modules: Vec::new(),
             storage_log: Default::default(),
         }
@@ -1248,7 +1244,40 @@ impl Firm {
     /// [`crate::game::trade::foreign_trader`]. It has no owners, so the
     /// market pays it no owner wage or dividend.
     pub fn is_foreign_trader(&self) -> bool {
-        self.merchant.as_ref().is_some_and(|merchant| merchant.foreign)
+        self.border_merchant().is_some_and(|merchant| merchant.foreign)
+    }
+
+    /// # Is Border Merchant
+    ///
+    /// Whether this firm trades across the border, that is it carries a border
+    /// merchant module, see [`crate::game::trade::Merchant`]. True of the
+    /// foreign trader too, see [`Self::is_local_border_merchant`].
+    pub fn is_border_merchant(&self) -> bool {
+        self.border_merchant().is_some()
+    }
+
+    /// # Is Local Border Merchant
+    ///
+    /// Whether this firm carries a border merchant module and is not the
+    /// transient foreign trader.
+    pub fn is_local_border_merchant(&self) -> bool {
+        self.border_merchant().is_some_and(|merchant| !merchant.foreign)
+    }
+
+    /// Shared reference to this firm's border merchant module, if any.
+    pub fn border_merchant(&self) -> Option<&crate::game::econ_module::BorderMerchant> {
+        self.econ_modules.iter().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::BorderMerchant(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// Mutable reference to this firm's border merchant module, if any.
+    pub fn border_merchant_mut(&mut self) -> Option<&mut crate::game::econ_module::BorderMerchant> {
+        self.econ_modules.iter_mut().find_map(|module| match module {
+            crate::game::econ_module::EconomicModule::BorderMerchant(m) => Some(m),
+            _ => None,
+        })
     }
 
     /// # Is Domestic Merchant
@@ -1305,8 +1334,7 @@ impl Firm {
     ///
     /// A module that should close, see
     /// [`crate::game::econ_module::EconomicModule::should_close`], is dropped.
-    /// A firm with no production line, no border [`Self::merchant`] mark and no
-    /// module left is marked dead, so it is liquidated to its owners like any
+    /// A firm with no production line and no module left is marked dead, so it is liquidated to its owners like any
     /// other closed firm. A firm that still has a line keeps running on it.
     /// Does nothing for a firm that never carried a module.
     pub fn review_econ_modules(&mut self) {
@@ -1314,7 +1342,7 @@ impl Firm {
             return;
         }
         let all_closing = self.econ_modules.iter().all(|module| !module.is_active());
-        if all_closing && self.production_line.is_empty() && self.merchant.is_none() {
+        if all_closing && self.production_line.is_empty() {
             // Keep closing bank modules with unsettled deposits/loans attached so
             // liquidate_dead_firms can pay depositors pro rata before shareholders.
             self.econ_modules.retain(|module| module.is_active() || module.has_unsettled_obligations());

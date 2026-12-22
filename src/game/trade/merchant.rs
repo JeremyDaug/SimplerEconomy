@@ -1,5 +1,6 @@
-//! Merchants: the marker for a trading firm, the foreign trader, and the
-//! port-handling arithmetic that decides what a trade can afford.
+//! Merchants: the foreign trader, and the port-handling arithmetic that
+//! decides what a trade can afford. The marker for a trading firm is the
+//! [`Merchant`], a re-export of the border merchant economic module's books.
 
 use crate::game::config::MIN_PRICE;
 use crate::game::factuals::Factuals;
@@ -87,33 +88,22 @@ pub fn is_tradeable(factuals: &Factuals, market: &Market, good: usize) -> bool {
 
 /// # Merchant
 ///
-/// What marks a [`Firm`] as a trader across the border.
-///
-/// A merchant has no production line. It spends its coin on port handling,
+/// What marks a [`Firm`] as a trader across the border: the books of its
+/// [`crate::game::econ_module::EconomicModule::BorderMerchant`] module. A
+/// merchant has no production line. It spends its coin on port handling,
 /// crew, tariffs and the goods themselves, see [`run_trade_phase`].
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Merchant {
-    /// True for the transient foreign trader, which has no owners and works
-    /// on coin paid in from the border.
-    pub foreign: bool,
-    /// Days in a row this merchant traded nothing and held no stock.
-    pub idle_days: u32,
-    /// Units this merchant has imported, over its life.
-    pub imported: f64,
-    /// Units this merchant has exported, over its life.
-    pub exported: f64,
-}
+pub use crate::game::econ_module::BorderMerchant as Merchant;
 
 /// # Foreign Trader
 ///
 /// The day's foreign trading firm, with nothing in hand.
 ///
-/// It is [`FOREIGN_TRADER_ID`], carries a foreign [`Merchant`], and is added
+/// It is [`FOREIGN_TRADER_ID`], carries a foreign [`Merchant`] module, and is added
 /// to the day's firms for the market day only, then swept and dropped, see
 /// [`sweep_foreign_trader`].
 pub fn foreign_trader() -> Firm {
     let mut firm = Firm::new(FOREIGN_TRADER_ID, "foreign traders".to_string());
-    firm.merchant = Some(Merchant { foreign: true, ..Merchant::default() });
+    firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_foreign_trader());
     firm
 }
 

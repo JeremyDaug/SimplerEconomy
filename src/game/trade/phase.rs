@@ -362,7 +362,7 @@ impl Phase<'_> {
     fn import_inner(&mut self, trader: &mut Firm, cand: &Candidate, max_units: f64) -> f64 {
         let good = cand.op.good;
         let band = cand.op.band;
-        let foreign = trader.merchant.as_ref().is_some_and(|m| m.foreign);
+        let foreign = trader.is_foreign_trader();
         let buyer = Actor::Firm(trader.id);
         if let Some(nation) = self.nation.as_deref() {
             let categories = self.factuals.get_good(good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
@@ -465,7 +465,7 @@ impl Phase<'_> {
         stats.import_value += band.ext_price * units;
         if foreign { stats.foreign_units += units } else { stats.local_units += units }
         stats.by_good.entry(good).or_default().import_units += units;
-        if let Some(m) = trader.merchant.as_mut() {
+        if let Some(m) = trader.border_merchant_mut() {
             m.imported += units;
             m.idle_days = 0;
         }
@@ -485,7 +485,7 @@ impl Phase<'_> {
     fn export_inner(&mut self, trader: &mut Firm, cand: &Candidate, max_units: f64) -> f64 {
         let good = cand.op.good;
         let band = cand.op.band;
-        let foreign = trader.merchant.as_ref().is_some_and(|m| m.foreign);
+        let foreign = trader.is_foreign_trader();
         let buyer = Actor::Firm(trader.id);
         let h = band.handling_units;
         let crew = self.crew_per_unit(foreign, h);
@@ -573,7 +573,7 @@ impl Phase<'_> {
         stats.export_value += band.ext_price * taken;
         if foreign { stats.foreign_units += taken } else { stats.local_units += taken }
         stats.by_good.entry(good).or_default().export_units += taken;
-        if let Some(m) = trader.merchant.as_mut() {
+        if let Some(m) = trader.border_merchant_mut() {
             m.exported += taken;
             m.idle_days = 0;
         }
