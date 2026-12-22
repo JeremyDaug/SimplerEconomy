@@ -871,7 +871,7 @@ pub(crate) fn producer_of(
         Actor::Firm(id) => firm_at.get(&id).map(|&at| {
             let firm = &firms[at];
             Producer {
-                processes: firm.production_line.iter().map(|line| line.process).collect(),
+                processes: firm.production_lines().map(|line| line.process).collect(),
                 chronic: firm.chronic_inputs(),
                 aggression: firm.personality.aggression,
                 fire_sale: firm.starve_days > 0,
@@ -1132,8 +1132,7 @@ pub(crate) fn coin_total(pops: &[Pop], firms: &[Firm], tender: &[(usize, f64)]) 
 /// processes, and a line whose process is missing is left out. Returns
 /// each line's process and runs.
 fn planned_runs<'a>(firm: &Firm, factuals: &'a Factuals, floor: f64) -> Vec<(&'a Process, f64)> {
-    firm.production_line
-        .iter()
+    firm.production_lines()
         .enumerate()
         .filter_map(|(at, line)| {
             let process = factuals.get_process(line.process)?;

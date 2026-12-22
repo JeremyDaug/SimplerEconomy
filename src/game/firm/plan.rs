@@ -252,7 +252,7 @@ impl Firm {
     /// read, are passed over. Returns its index, or 0 when none is read.
     pub(crate) fn goal_line(&self, factuals: &Factuals, market: Option<&Market>, best: bool) -> usize {
         let mut pick: Option<(usize, f64)> = None;
-        for (at, line) in self.production_line.iter().enumerate() {
+        for (at, line) in self.production_lines().enumerate() {
             let Some(process) = factuals.get_process(line.process) else { continue; };
             let measure = if best {
                 line_value(process, market, factuals).margin_percent()
@@ -282,12 +282,11 @@ impl Firm {
     /// bought nothing and used nothing. `factuals` supplies the processes;
     /// a missing process takes in nothing and has no relation cost.
     fn line_take(&self, at: usize, wage_share: f64, factuals: &Factuals, market: Option<&Market>) -> (f64, f64) {
-        let process_id = self.production_line[at].process;
+        let process_id = self.production_line_at(at).process;
         let process = factuals.get_process(process_id);
         let managed = process.map_or(0.0, |process| {
             let others: Vec<&Process> = self
-                .production_line
-                .iter()
+                .production_lines()
                 .enumerate()
                 .filter(|&(other, _)| other != at)
                 .filter_map(|(_, line)| factuals.get_process(line.process))
@@ -312,10 +311,10 @@ impl Firm {
     /// prices, see [`line_value`]. `factuals` supplies the processes.
     /// Returns that, or `None` when neither can be read.
     fn line_return(&self, at: usize, factuals: &Factuals, market: Option<&Market>) -> Option<f64> {
-        let process_id = self.production_line.get(at)?.process;
+        let process_id = self.get_production_line(at)?.process;
         let bought = self.line_books.get(&process_id).is_some_and(|book| book.bought > 1e-9);
         if bought {
-            let wage_share = self.budget.wage / self.production_line.len().max(1) as f64;
+            let wage_share = self.budget.wage / self.production_line_count().max(1) as f64;
             let (revenue, cost) = self.line_take(at, wage_share, factuals, market);
             if cost > 1e-9 {
                 return Some(revenue / cost);
@@ -341,11 +340,11 @@ impl Firm {
     /// [`DROP_CLOSE_STREAK`]: crate::game::personality::DROP_CLOSE_STREAK
     fn should_close_line(&self, at: usize, factuals: &Factuals, market: Option<&Market>) -> bool {
         use crate::game::personality::{DROP_CLOSE_RETURN, DROP_CLOSE_STREAK};
-        if at == 0 || at >= self.production_line.len() {
+        if at == 0 || at >= self.production_line_count() {
             return false;
         }
         let poor = self.line_return(at, factuals, market).is_some_and(|ret| ret + 1e-9 < DROP_CLOSE_RETURN);
-        let process_id = self.production_line[at].process;
+        let process_id = self.production_line_at(at).process;
         let limit = factuals.config.firm.line_drop_days as f64;
         let streak = self.line_idle_days.get(&process_id).copied().unwrap_or(0)
             .max(self.line_loss_days.get(&process_id).copied().unwrap_or(0)) as f64;
@@ -364,7 +363,7 @@ impl Firm {
     /// line indexes, and the batch orders and tallies, see
     /// [`Self::plan_batches`], start over.
     fn remove_line(&mut self, at: usize, idle_reason: bool, idle_days: u32, loss_days: u32) {
-        let process_id = self.production_line[at].process;
+        let process_id = self.production_line_at(at).process;
         if idle_reason {
             self.lines_dropped_idle += 1;
         } else {
@@ -395,7 +394,7 @@ impl Firm {
         self.line_loss_days.remove(&process_id);
         self.line_books.remove(&process_id);
         self.line_age.remove(&process_id);
-        self.production_line.remove(at);
+        self.remove_production_line(at);
         // Later lines move down an index, and the orders and tallies go by index.
         self.batch_runs.clear();
         self.batch_tally.clear();
@@ -419,9 +418,9 @@ impl Firm {
         use crate::game::personality::FirmGoal;
         match self.plan.active()? {
             FirmGoal::AddLine { process } | FirmGoal::DropLine { process } => {
-                self.production_line.iter().position(|line| line.process == *process)
+                self.production_lines().position(|line| line.process == *process)
             }
-            FirmGoal::SalesTarget { good, .. } => self.production_line.iter().position(|line| {
+            FirmGoal::SalesTarget { good, .. } => self.production_lines().position(|line| {
                 factuals.get_process(line.process).is_some_and(|p| p.outputs.first().is_some_and(|o| o.good == *good))
             }),
             _ => None,
@@ -465,7 +464,7 @@ impl Firm {
     fn goal_progress(&self) -> Option<(f64, f64)> {
         use crate::game::personality::FirmGoal;
         let target_of = |process: usize| {
-            self.production_line.iter().find(|line| line.process == process).map(|line| line.target.unwrap_or(line.attempted))
+            self.production_lines().find(|line| line.process == process).map(|line| line.target.unwrap_or(line.attempted))
         };
         match self.plan.active()? {
             FirmGoal::SaveFor { days } => Some((self.plan.fund, days * self.day_cost().unwrap_or(1.0))),
@@ -491,11 +490,11 @@ impl Firm {
         use crate::game::personality::FirmGoal;
         match self.plan.active() {
             Some(FirmGoal::AddLine { process }) => {
-                self.production_line.iter().find(|l| l.process == *process)
+                self.production_lines().find(|l| l.process == *process)
                     .is_some_and(|l| l.completed + 1e-9 >= self.plan.aim)
             }
             Some(FirmGoal::DropLine { process }) => {
-                self.production_line.iter().find(|l| l.process == *process)
+                self.production_lines().find(|l| l.process == *process)
                     .is_none_or(|l| l.target.unwrap_or(l.attempted) <= self.plan.aim + 1e-9)
             }
             Some(FirmGoal::SaveFor { days }) => self.plan.fund + 1e-9 >= days * self.day_cost().unwrap_or(1.0),
@@ -554,7 +553,7 @@ impl Firm {
         let aggressive = self.personality.aggression.max(0.0);
         let passive = (-self.personality.aggression).max(0.0);
         let target_of = |firm: &Self, process: usize| {
-            firm.production_line.iter().find(|line| line.process == process).map(|line| line.target.unwrap_or(line.attempted))
+            firm.production_lines().find(|line| line.process == process).map(|line| line.target.unwrap_or(line.attempted))
         };
         match step {
             FirmGoal::AddLine { process } => {
@@ -568,7 +567,7 @@ impl Firm {
                 }
             }
             FirmGoal::DropLine { process } => {
-                let at = self.production_line.iter().position(|line| line.process == process);
+                let at = self.production_lines().position(|line| line.process == process);
                 if let Some(at) = at.filter(|&at| self.should_close_line(at, factuals, market)) {
                     // Really unprofitable or inconsistent: close the line.
                     let idle = self.line_idle_days.get(&process).copied().unwrap_or(0);
@@ -643,7 +642,7 @@ impl Firm {
         use crate::game::personality::{plan_days, FirmGoal, PACE_BOOST};
         let Some(at) = self.goal_line_at(factuals) else { return; };
         let Some(&from) = start.get(at) else { return; };
-        let Some(process) = factuals.get_process(self.production_line[at].process) else { return; };
+        let Some(process) = factuals.get_process(self.production_line_at(at).process) else { return; };
         let (aim, up) = match self.plan.active() {
             Some(FirmGoal::AddLine { .. }) => (self.plan.aim, true),
             Some(FirmGoal::DropLine { .. }) => (self.plan.aim, false),
@@ -677,8 +676,8 @@ impl Firm {
             size = size.ceil();
         }
         let size = size.min(gap);
-        let today = self.production_line[at].target.unwrap_or(from);
-        self.production_line[at].target = Some(if up {
+        let today = self.production_line_at(at).target.unwrap_or(from);
+        self.production_line_at_mut(at).target = Some(if up {
             today.max(from + size)
         } else {
             today.min(from - size).max(FIRM_MIN_TARGET)
@@ -730,8 +729,7 @@ impl Firm {
             return false;
         }
         let sells = self
-            .production_line
-            .iter()
+            .production_lines()
             .filter_map(|line| factuals.get_process(line.process))
             .all(|process| self.sells_through(process, factuals));
         if !sells {
@@ -769,7 +767,7 @@ impl Firm {
         if !self.settling {
             return;
         }
-        for line in &mut self.production_line {
+        for line in self.production_lines_mut() {
             let Some(&(_, from)) = before.iter().find(|(process, _)| *process == line.process) else {
                 continue;
             };
@@ -857,7 +855,7 @@ impl Firm {
             if let Some(kind) = self.plan.active().map(step_kind) {
                 self.plan.stats.abandoned[kind as usize] += 1;
             }
-            let all_ok = self.production_line.iter().all(|l| l.target.unwrap_or(0.0) > 0.0);
+            let all_ok = self.production_lines().all(|l| l.target.unwrap_or(0.0) > 0.0);
             let any_weak = self.starve_days > 0;
             let base = firm_step_weights(&self.personality);
             let mut w = leaned_weights(base, all_ok, any_weak, self.plan.last_kind);
@@ -886,8 +884,8 @@ impl Firm {
             let total: f64 = w.iter().sum();
             let best = self.goal_line(factuals, market, true);
             let worst = self.goal_line(factuals, market, false);
-            let process = self.production_line.get(best).map(|l| l.process).unwrap_or(0);
-            let weak = self.production_line.get(worst).map(|l| l.process).unwrap_or(process);
+            let process = self.get_production_line(best).map(|l| l.process).unwrap_or(0);
+            let weak = self.get_production_line(worst).map(|l| l.process).unwrap_or(process);
             let good = factuals.get_process(process).and_then(|p| p.outputs.first()).map(|o| o.good).unwrap_or(0);
             let input = market.and_then(|m| Self::dearest_input(weak, factuals, m)).unwrap_or(good);
             let pick = if total <= 0.0 { 0 } else {
@@ -1003,14 +1001,14 @@ impl Firm {
         if self.is_dead() {
             return;
         }
-        let Some(process_id) = self.production_line.first().map(|line| line.process) else {
+        let Some(process_id) = self.first_production_line().map(|line| line.process) else {
             return;
         };
         let Some(process) = factuals.get_process(process_id) else {
             return;
         };
         // A line planning under one run need only fund that fraction of a run.
-        let funded = self.production_line[0].target.map_or(1.0, |target| target.clamp(FIRM_MIN_TARGET, 1.0));
+        let funded = self.production_line_at(0).target.map_or(1.0, |target| target.clamp(FIRM_MIN_TARGET, 1.0));
         if !can_fund_one(self, process, market, factuals, funded) {
             self.starve_days = self.starve_days.saturating_add(1);
             self.hold_research_budget();
@@ -1025,8 +1023,7 @@ impl Firm {
         // Each line's target as planning begins, so growth it cannot fund is
         // taken back at the end, see [`Self::hold_unfunded_growth`].
         let before: Vec<(usize, f64)> = self
-            .production_line
-            .iter()
+            .production_lines()
             .map(|line| (line.process, line.target.unwrap_or(line.attempted)))
             .collect();
         if let Some(market) = market {
@@ -1041,12 +1038,12 @@ impl Firm {
         // as it is, not stepped down for a day it was meant to idle.
         let resting = self.is_resting(0);
         let marks = self.day_marks();
-        let current = match self.production_line[0].target {
+        let current = match self.production_line_at(0).target {
             Some(n) => {
                 debug_assert!(n.is_finite() && n >= 0.0);
                 n
             }
-            None => self.production_line[0].attempted,
+            None => self.production_line_at(0).attempted,
         };
         debug_assert!(current.is_finite() && current >= 0.0);
         // Review seeds lines and sets mode/aim from marks so Strategy drives.
@@ -1057,7 +1054,7 @@ impl Firm {
         self.review_plan(factuals, market);
         self.execute_plan(factuals, market);
         // Where each line starts the day, for the goal's step at the end.
-        let start: Vec<f64> = self.production_line.iter().map(|line| line.target.unwrap_or(line.attempted)).collect();
+        let start: Vec<f64> = self.production_lines().map(|line| line.target.unwrap_or(line.attempted)).collect();
         // A line of capital alone steps toward its own aim below, so the
         // marks do not step it here too.
         let next = if self.capital_runs(process).is_some() || resting {
@@ -1075,13 +1072,13 @@ impl Firm {
         // size: such a day earns no marks, and buyers still want more than
         // is offered.
         let next = if output_short(process, market) && self.line_stalled(0, process) { next.max(current) } else { next };
-        self.production_line[0].target = Some(next);
+        self.production_line_at_mut(0).target = Some(next);
         let headroom = factuals.config.firm.demand_headroom;
         let profitable = self.made_a_profit();
         // Lines free to run: their process is there.
         let mut open = Vec::new();
-        for at in 0..self.production_line.len() {
-            let Some(process) = factuals.get_process(self.production_line[at].process) else {
+        for at in 0..self.production_line_count() {
+            let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
                 continue;
             };
             // A run of capital alone costs nothing, so the aim is the capital
@@ -1111,8 +1108,8 @@ impl Firm {
                         runs = runs.min((offered / input.amount) + 1.0);
                     }
                 }
-                let current = self.production_line[at].target
-                    .unwrap_or(self.production_line[at].attempted)
+                let current = self.production_line_at(at).target
+                    .unwrap_or(self.production_line_at(at).attempted)
                     .max(FIRM_MIN_TARGET);
                 let falling = row.is_some_and(|row| row.price_trend < -0.005);
                 let per_run = self.realized_per_run(at, process, market);
@@ -1124,7 +1121,7 @@ impl Firm {
                     let step = if runs > current { self.ramp_step(at, process, market, factuals) } else { FIRM_GAP_STEP };
                     self.gap_step(current, runs, step).max(FIRM_MIN_TARGET)
                 };
-                self.production_line[at].target = Some(next);
+                self.production_line_at_mut(at).target = Some(next);
                 open.push(at);
                 continue;
             }
@@ -1187,10 +1184,10 @@ impl Firm {
             let sells = self.sells_through(process, factuals) || (short && held <= per_run.max(1.0) + 1e-9);
             // Organic growth on a later line is reserved as on the first: at
             // most one run a day, and only while [`Self::may_grow_at`] passes.
-            let now = self.production_line[at].target.unwrap_or(self.production_line[at].attempted);
+            let now = self.production_line_at(at).target.unwrap_or(self.production_line_at(at).attempted);
             let may_grow = at > 0 && self.may_grow_at(at, process, now, market, factuals);
             let ramp = self.ramp_step(at, process, market, factuals);
-            let line = &mut self.production_line[at];
+            let line = self.production_line_at_mut(at);
             // A firm losing money on a good buyers have enough of gives up a run.
             if !profitable && !short && !pushed && market.is_some() && !rested {
                 if let Some(target) = line.target {
@@ -1245,7 +1242,7 @@ impl Firm {
         self.below_cost.clear();
         if let Some(market) = market {
             for &at in &open {
-                let Some(process) = factuals.get_process(self.production_line[at].process) else {
+                let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
                     continue;
                 };
                 let Some(good) = process.outputs.first().map(|output| output.good) else {
@@ -1256,8 +1253,8 @@ impl Firm {
                     continue;
                 }
                 self.below_cost.insert(good);
-                if let Some(target) = self.production_line[at].target {
-                    self.production_line[at].target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
+                if let Some(target) = self.production_line_at(at).target {
+                    self.production_line_at_mut(at).target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
                 }
             }
         }
@@ -1275,7 +1272,7 @@ impl Firm {
         let first_short = open.first().is_some_and(|&at| {
             market.is_some_and(|market| {
                 factuals
-                    .get_process(self.production_line[at].process)
+                    .get_process(self.production_line_at(at).process)
                     .and_then(|process| process.outputs.first())
                     .and_then(|output| market.goods.get(&output.good))
                     .is_some_and(|row| row.short_days > 0)
@@ -1287,12 +1284,12 @@ impl Firm {
             factuals.config.firm.min_line_target
         };
         let working = open.iter().any(|&at| {
-            self.production_line[at]
+            self.production_line_at(at)
                 .target
                 .is_none_or(|target| target + 1e-9 >= floor)
         });
         if let (false, Some(&first)) = (working, open.iter().min()) {
-            self.production_line[first].target = Some(floor);
+            self.production_line_at_mut(first).target = Some(floor);
         }
         self.drop_weak_lines(factuals, market);
         self.plan_batches(factuals, market);
@@ -1324,7 +1321,7 @@ impl Firm {
             if growing == Some(at) {
                 continue;
             }
-            let Some(process) = factuals.get_process(self.production_line[at].process) else {
+            let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
                 continue;
             };
             let Some(good) = process.outputs.first().map(|output| output.good) else {
@@ -1337,8 +1334,8 @@ impl Firm {
                 continue;
             }
             self.deal.under_cost_days.insert(good, 0);
-            if let Some(target) = self.production_line[at].target {
-                self.production_line[at].target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
+            if let Some(target) = self.production_line_at(at).target {
+                self.production_line_at_mut(at).target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
             }
         }
     }
@@ -1357,14 +1354,13 @@ impl Firm {
             (firm_purse(self, market, factuals), purchase_cost(self, process, market, factuals, 1.0))
         });
         let later_bought = self
-            .production_line
-            .iter()
+            .production_lines()
             .skip(1)
             .filter_map(|line| self.line_books.get(&line.process))
             .map(|book| book.bought)
             .sum();
         DeathRecord {
-            lines: self.production_line.len(),
+            lines: self.production_line_count(),
             lines_added: self.lines_added,
             purse,
             need,
@@ -1460,13 +1456,13 @@ impl Firm {
         if limit == 0 {
             return;
         }
-        let lines = self.production_line.len().max(1) as f64;
+        let lines = self.production_line_count().max(1) as f64;
         let wage_share = self.budget.wage / lines;
         let mut at = 1;
-        while at < self.production_line.len() {
-            let process_id = self.production_line[at].process;
-            let target = self.production_line[at].target;
-            let completed = self.production_line[at].completed;
+        while at < self.production_line_count() {
+            let process_id = self.production_line_at(at).process;
+            let target = self.production_line_at(at).target;
+            let completed = self.production_line_at(at).completed;
             if let Some(held) = self.held_lines.get_mut(&process_id) {
                 held.quiet_days = if completed > 1e-9 { 0 } else { held.quiet_days + 1 };
             }
@@ -1530,7 +1526,7 @@ impl Firm {
                 held.days += 1;
                 held.burned += lost;
                 if !resting {
-                    self.production_line[at].target = Some(FIRM_MIN_TARGET);
+                    self.production_line_at_mut(at).target = Some(FIRM_MIN_TARGET);
                 }
                 at += 1;
                 continue;
@@ -1550,7 +1546,7 @@ impl Firm {
     /// [`Self::produce`] read this, so they agree on the day. Returns that
     /// order, or `None` for a line with no target and no batch.
     pub fn run_target(&self, at: usize) -> Option<f64> {
-        self.batch_runs.get(&at).copied().or(self.production_line[at].target)
+        self.batch_runs.get(&at).copied().or(self.production_line_at(at).target)
     }
 
     /// # Is Resting
@@ -1654,9 +1650,9 @@ impl Firm {
     pub fn plan_batches(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let config = &factuals.config.firm;
         self.batch_runs.clear();
-        for at in 0..self.production_line.len() {
-            let rate = self.production_line[at].target.unwrap_or(0.0);
-            let process = factuals.get_process(self.production_line[at].process);
+        for at in 0..self.production_line_count() {
+            let rate = self.production_line_at(at).target.unwrap_or(0.0);
+            let process = factuals.get_process(self.production_line_at(at).process);
             let fractional = rate > 1e-9 && rate < 1.0 - 1e-9;
             let stockless = process.is_some_and(|process| self.capital_runs(process).is_none());
             let daily = stockless && fractional && process.is_some_and(|process| needs_daily_input(process, factuals));
@@ -1744,7 +1740,7 @@ impl Firm {
             return;
         }
         let config = &factuals.config.firm;
-        let line = &self.production_line[at];
+        let line = &self.production_line_at(at);
         let missed = (line.attempted - line.completed).max(0.0);
         let cap = config.backlog_days.max(0.0) * rate.max(0.0);
         let owed = self.catch_up.get(&at).copied().unwrap_or(0.0);
@@ -1834,7 +1830,7 @@ impl Firm {
         let Some(split) = self.gap_split(process, market, factuals) else {
             return 0.0;
         };
-        let Some(line) = self.production_line.get(at) else {
+        let Some(line) = self.get_production_line(at) else {
             return 0.0;
         };
         let runs = line.target.unwrap_or(line.attempted).max(FIRM_MIN_TARGET);
@@ -2074,12 +2070,12 @@ impl Firm {
     /// one run step of it when that much is, else none. A line not in
     /// `before` is left as it is. `factuals` supplies the processes.
     fn hold_unfunded_growth(&mut self, before: &[(usize, f64)], factuals: &Factuals, market: Option<&Market>) {
-        for at in 0..self.production_line.len() {
-            let process_id = self.production_line[at].process;
+        for at in 0..self.production_line_count() {
+            let process_id = self.production_line_at(at).process;
             let Some(&(_, from)) = before.iter().find(|(process, _)| *process == process_id) else {
                 continue;
             };
-            let to = self.production_line[at].target.unwrap_or(self.production_line[at].attempted);
+            let to = self.production_line_at(at).target.unwrap_or(self.production_line_at(at).attempted);
             if to <= from + 1e-9 {
                 continue;
             }
@@ -2091,7 +2087,7 @@ impl Firm {
             }
             let step = from + run_step(from, true);
             let held = if step < to - 1e-9 && self.expansion_funded(process, from, step, market, factuals) { step } else { from };
-            self.production_line[at].target = Some(held);
+            self.production_line_at_mut(at).target = Some(held);
         }
     }
 
@@ -2133,7 +2129,7 @@ impl Firm {
             return output.amount;
         }
         let mut mult = 1.0;
-        let listed = &self.production_line[at].inputs;
+        let listed = &self.production_line_at(at).inputs;
         for input in process.listed_optionals(listed) {
             // The lead member among the members the firm holds, as the run draws it.
             let member = input.lead_by(|good| self.holding(good));
@@ -2205,30 +2201,30 @@ impl Firm {
         // comes off before any later line, so a later line never starves it.
         let mut first_done = false;
         if open.contains(&0) {
-            let line = &self.production_line[0];
+            let line = &self.production_line_at(0);
             if let (Some(target), Some(process)) = (line.target, factuals.get_process(line.process)) {
                 let runs = affordable_runs(self, process, market, factuals, budget, target);
                 self.purse_cut += (target - runs).max(0.0);
                 budget -= purchase_cost(self, process, market, factuals, runs);
-                self.production_line[0].target = Some(runs);
+                self.production_line_at_mut(0).target = Some(runs);
                 first_done = true;
             }
         }
-        let is_new = |firm: &Self, at: usize| at != 0 && firm.is_new_line(firm.production_line[at].process, ramp);
+        let is_new = |firm: &Self, at: usize| at != 0 && firm.is_new_line(firm.production_line_at(at).process, ramp);
         for &at in open {
             if (at == 0 && first_done) || is_new(self, at) {
                 continue;
             }
-            let Some(target) = self.production_line[at].target else {
+            let Some(target) = self.production_line_at(at).target else {
                 continue;
             };
-            let Some(process) = factuals.get_process(self.production_line[at].process) else {
+            let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
                 continue;
             };
             let runs = affordable_runs(self, process, market, factuals, budget, target);
             self.purse_cut += (target - runs).max(0.0);
             budget -= purchase_cost(self, process, market, factuals, runs);
-            self.production_line[at].target = Some(runs);
+            self.production_line_at_mut(at).target = Some(runs);
         }
         // New lines draw on the profit surplus, above the reserve, and on
         // what an owner paid in for them.
@@ -2238,10 +2234,10 @@ impl Firm {
             if !is_new(self, at) {
                 continue;
             }
-            let Some(target) = self.production_line[at].target else {
+            let Some(target) = self.production_line_at(at).target else {
                 continue;
             };
-            let Some(process) = factuals.get_process(self.production_line[at].process) else {
+            let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
                 continue;
             };
             let runs = affordable_runs(self, process, market, factuals, pool.min(budget), target);
@@ -2249,7 +2245,7 @@ impl Firm {
             let cost = purchase_cost(self, process, market, factuals, runs);
             budget -= cost;
             pool = (pool - cost).max(0.0);
-            self.production_line[at].target = Some(runs);
+            self.production_line_at_mut(at).target = Some(runs);
         }
     }
 
@@ -2341,7 +2337,7 @@ impl Firm {
             return false;
         }
         let mut capital = false;
-        for line in &self.production_line {
+        for line in self.production_lines() {
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
             };
@@ -2370,7 +2366,7 @@ impl Firm {
             .is_some();
         let mut makes = false;
         let mut capital = false;
-        for line in &self.production_line {
+        for line in self.production_lines() {
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
             };
@@ -2394,8 +2390,7 @@ impl Firm {
     /// [`crate::game::process::ProcessInput::draw_order`] do not hold, so the
     /// slot is not counted once for each member. Returns the sum.
     pub fn capital_need(&self, factuals: &Factuals, good: usize) -> f64 {
-        self.production_line
-            .iter()
+        self.production_lines()
             .filter_map(|line| {
                 let process = factuals.get_process(line.process)?;
                 let runs = line.target.unwrap_or(line.attempted);
@@ -2548,7 +2543,7 @@ impl Firm {
     /// neither bar earns no selling mark. A firm with no line earns none. Returns that count,
     /// from 0 to 3.
     fn day_marks(&self) -> u8 {
-        let Some(line) = self.production_line.first() else {
+        let Some(line) = self.first_production_line() else {
             return 0;
         };
         let mut marks = 0;

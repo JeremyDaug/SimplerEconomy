@@ -1730,24 +1730,24 @@ fn internal_bureaucracy_firm_spawns_syncs_target_and_has_losses_covered() {
     let total_coin_after_seed = nation.holding(coin) + firms[&b_id].holding(coin);
     assert!((total_coin_after_seed - 100.0).abs() < 1e-9, "seed transfer must conserve coin");
 
-    assert_eq!(firms[&b_id].production_line.len(), 1, "bureaucracy firm must have a ProductionLine");
-    assert_eq!(firms[&b_id].production_line[0].process, 121);
+    assert_eq!(firms[&b_id].production_line_count(), 1, "bureaucracy firm must have a ProductionLine");
+    assert_eq!(firms[&b_id].production_line_at(0).process, 121);
 
     // Sync target_runs and production_line[0].target to bureaucracy_needs(1000.0).0 = 20.0.
     nation.sync_bureaucracy_firm_target(&mut firms, &factuals, 1000.0);
     let expected_target = nation.bureaucracy_needs(1000.0).0;
     assert!((firms[&b_id].strategy.lines[0].target_runs - expected_target).abs() < 1e-9);
     assert!(
-        (firms[&b_id].production_line[0].target.unwrap_or(0.0) - expected_target).abs() < 1e-9,
+        (firms[&b_id].production_line_at(0).target.unwrap_or(0.0) - expected_target).abs() < 1e-9,
         "ProductionLine target must sync with bureaucracy_needs"
     );
 
     // Clearing production_line and re-syncing must restore it.
-    firms.get_mut(&b_id).unwrap().production_line.clear();
+    firms.get_mut(&b_id).unwrap().set_production_lines(vec![]);
     nation.sync_bureaucracy_firm_target(&mut firms, &factuals, 1000.0);
-    assert_eq!(firms[&b_id].production_line.len(), 1);
-    assert_eq!(firms[&b_id].production_line[0].process, 121);
-    assert!((firms[&b_id].production_line[0].target.unwrap_or(0.0) - expected_target).abs() < 1e-9);
+    assert_eq!(firms[&b_id].production_line_count(), 1);
+    assert_eq!(firms[&b_id].production_line_at(0).process, 121);
+    assert!((firms[&b_id].production_line_at(0).target.unwrap_or(0.0) - expected_target).abs() < 1e-9);
 
     // Operating losses on the internal bureaucracy firm are covered by the state.
     let firm = firms.get_mut(&b_id).unwrap();

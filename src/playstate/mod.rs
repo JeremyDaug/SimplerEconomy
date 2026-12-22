@@ -1309,7 +1309,7 @@ impl PlayState {
             // Experience toward a tech the market now knows is spent.
             firm.tech.experience.retain(|&tech, _| !tree.is_known(tech, &[&self.market.tech]));
             let mut runs: BTreeMap<usize, f64> = BTreeMap::new();
-            for line in &firm.production_line {
+            for line in firm.production_lines() {
                 if line.completed > 0.0 {
                     *runs.entry(line.process).or_insert(0.0) += line.completed;
                 }
@@ -1709,7 +1709,7 @@ impl PlayState {
                 continue;
             };
             let mut named: Vec<usize> = Vec::new();
-            for line in &firm.production_line {
+            for line in firm.production_lines() {
                 let Some(process) = self.factuals.get_process(line.process) else { continue };
                 for input in process.inputs.iter().filter(|input| !input.is_optional() && input.good != TIME) {
                     if let Some((labor, _)) = labors.iter().find(|(_, good)| *good == input.good) {
@@ -1795,8 +1795,7 @@ impl PlayState {
                 *gaps.entry(good).or_insert(0.0) += firm.input_gap_units(good);
             }
             let goods: HashSet<usize> = firm
-                .production_line
-                .iter()
+                .production_lines()
                 .filter_map(|line| self.factuals.get_process(line.process))
                 .filter_map(|process| process.outputs.first().map(|output| output.good))
                 .collect();

@@ -760,7 +760,7 @@ fn load_firms(
             production_line.push(build_firm_line(path, line, processes, goods)?);
         }
         let mut firm = Firm::new(row.id, row.name);
-        firm.production_line = production_line;
+        firm.set_production_lines(production_line);
         let mut seen_goods = Vec::new();
         for stock in &row.stock {
             if !stock.amount.is_finite() || stock.amount <= 0.0 {

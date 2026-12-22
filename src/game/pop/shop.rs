@@ -632,10 +632,9 @@ pub(crate) fn shop_firm_with(
         *claimed.entry(good).or_insert(0.0) += units;
     }
     // Reserved units of a bucket's other members cover its current good.
-    fold_bucket_claims(firm.production_line.iter().filter_map(|line| factuals.get_process(line.process)), &mut claimed);
+    fold_bucket_claims(firm.production_lines().filter_map(|line| factuals.get_process(line.process)), &mut claimed);
     let lines: Vec<(usize, Option<f64>, Vec<usize>)> = firm
-        .production_line
-        .iter()
+        .production_lines()
         .enumerate()
         .map(|(at, line)| (line.process, firm.run_target(at), line.inputs.clone()))
         .collect();
@@ -3149,7 +3148,7 @@ fn second_try_firm(
     let Some(current) = terms.as_ref().filter(|terms| terms.recipe && !terms.bumped) else {
         return picked;
     };
-    let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+    let processes: Vec<usize> = firm.production_lines().map(|line| line.process).collect();
     let ceiling = producer_ceiling(processes, HashMap::new(), &firm.deal, good, ctx);
     let bumped = bump_bid(ctx, &*firm, None, good, step, current, cheapest, ceiling);
     let buyer = Actor::Firm(firm.id);

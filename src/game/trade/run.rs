@@ -248,7 +248,7 @@ pub(crate) fn run_trade_phase(
     let has_dock = ext.total.handling_units > 0.0
         || firms.iter().any(|f| {
             !f.is_dead()
-                && f.production_line.iter().any(|line| {
+                && f.production_lines().any(|line| {
                     factuals
                         .processes
                         .get(&line.process)

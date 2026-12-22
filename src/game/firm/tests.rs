@@ -54,7 +54,7 @@ mod day_should {
         if input > 0.0 {
             firm.property.insert(INPUT, FirmPRow::new().with_quantity(input));
         }
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target,
             inputs: vec![],
@@ -89,7 +89,7 @@ mod day_should {
             mill(3.0).with_input(ProcessInput::new(TOOL, 1.0, true, InputType::Capital, false)),
         );
         let mut firm = Firm::new(1, "mill".into());
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],
@@ -148,7 +148,7 @@ mod day_should {
             mill(3.0).with_input(ProcessInput::new(OUTPUT, 1.0, true, InputType::Capital, false)),
         );
         let mut firm = Firm::new(1, "mill".into());
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],
@@ -180,17 +180,17 @@ mod day_should {
         crate::game::techtree::lock_behind(&mut factuals, 7, &[1], &[]);
         let mut market = Market::new(1);
         firm.produce(&factuals, Some(&market));
-        near(firm.production_line[0].completed, 0.0);
+        near(firm.production_line_at(0).completed, 0.0);
         near(firm.property[&INPUT].quantity, 5.0);
         // The firm's own tech opens it.
         firm.tech.unlocked.insert(7);
         firm.produce(&factuals, Some(&market));
-        near(firm.production_line[0].completed, 1.0);
+        near(firm.production_line_at(0).completed, 1.0);
         // So does its market's.
         let (mut other, _) = firm_with(Some(1.0), 5.0);
         market.tech.unlocked.insert(7);
         other.produce(&factuals, Some(&market));
-        near(other.production_line[0].completed, 1.0);
+        near(other.production_line_at(0).completed, 1.0);
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod day_should {
         // quarter of the 3 output, and the line finishes the whole ask.
         let (mut firm, factuals) = firm_with(Some(0.25), 5.0);
         firm.produce(&factuals, None);
-        let line = &firm.production_line[0];
+        let line = &firm.production_line_at(0);
         near(line.attempted, 0.25);
         near(line.completed, 0.25);
         near(firm.property[&INPUT].consumed, 0.25);
@@ -210,7 +210,7 @@ mod day_should {
     fn a_target_records_the_ask_and_the_finish() {
         let (mut firm, factuals) = firm_with(Some(2.0), 5.0);
         firm.produce(&factuals, None);
-        let line = &firm.production_line[0];
+        let line = &firm.production_line_at(0);
         near(line.attempted, 2.0);
         near(line.completed, 2.0);
         near(firm.property[&INPUT].quantity, 3.0);
@@ -224,8 +224,8 @@ mod day_should {
     fn a_short_stock_still_records_the_ask() {
         let (mut firm, factuals) = firm_with(Some(4.0), 1.0);
         firm.produce(&factuals, None);
-        near(firm.production_line[0].attempted, 4.0);
-        near(firm.production_line[0].completed, 1.0);
+        near(firm.production_line_at(0).attempted, 4.0);
+        near(firm.production_line_at(0).completed, 1.0);
         near(firm.property[&INPUT].consumed, 1.0);
         near(firm.property[&OUTPUT].produced, 3.0);
     }
@@ -234,15 +234,15 @@ mod day_should {
     fn an_open_line_runs_the_stock() {
         let (mut firm, factuals) = firm_with(None, 3.5);
         firm.produce(&factuals, None);
-        near(firm.production_line[0].attempted, 3.5);
-        near(firm.production_line[0].completed, 3.5);
+        near(firm.production_line_at(0).attempted, 3.5);
+        near(firm.production_line_at(0).completed, 3.5);
         near(firm.property[&OUTPUT].quantity, 10.5);
     }
 
     #[test]
     fn a_zero_target_and_a_missing_process_record_nothing() {
         let (mut firm, factuals) = firm_with(Some(0.0), 5.0);
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 99,
             target: Some(3.0),
             inputs: vec![],
@@ -250,12 +250,12 @@ mod day_should {
             completed: 4.0,
         });
         firm.produce(&factuals, None);
-        near(firm.production_line[0].attempted, 0.0);
-        near(firm.production_line[0].completed, 0.0);
+        near(firm.production_line_at(0).attempted, 0.0);
+        near(firm.production_line_at(0).completed, 0.0);
         near(firm.property[&INPUT].quantity, 5.0);
         near(firm.property[&INPUT].consumed, 0.0);
-        near(firm.production_line[1].attempted, 0.0);
-        near(firm.production_line[1].completed, 0.0);
+        near(firm.production_line_at(1).attempted, 0.0);
+        near(firm.production_line_at(1).completed, 0.0);
         assert!(firm.property.get(&OUTPUT).is_none());
     }
 
@@ -276,7 +276,7 @@ mod day_should {
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
         firm.property.insert(TOOL, FirmPRow::new().with_quantity(2.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],
@@ -310,7 +310,7 @@ mod day_should {
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
         firm.property.insert(TOOL, FirmPRow::new().with_quantity(2.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],
@@ -343,7 +343,7 @@ mod day_should {
             let mut firm = Firm::new(1, "mill".into());
             firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
             firm.property.insert(TOOL, FirmPRow::new().with_quantity(2.0));
-            firm.production_line.push(ProductionLine {
+            firm.add_production_line(ProductionLine {
                 process: 1,
                 target: Some(1.0),
                 inputs: vec![],
@@ -373,7 +373,7 @@ mod day_should {
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(INPUT, FirmPRow::new().with_quantity(5.0));
         firm.property.insert(TOOL, FirmPRow::new().with_quantity(1.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: None,
             inputs: vec![],
@@ -381,7 +381,7 @@ mod day_should {
             completed: 0.0,
         });
         firm.produce(&factuals, None);
-        near(firm.production_line[0].completed, 1.0);
+        near(firm.production_line_at(0).completed, 1.0);
         near(firm.property[&TOOL].quantity, 0.0);
         near(firm.property[&TOOL].used, 1.0);
         firm.decay_goods(&factuals);
@@ -454,7 +454,7 @@ mod day_should {
         firm.property.insert(INPUT, FirmPRow::new().with_quantity(4.0));
         firm.property.insert(OUTPUT, FirmPRow::new().with_quantity(5.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(2.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(2.0),
             inputs: vec![],
@@ -492,7 +492,7 @@ mod day_should {
                 ..FirmPRow::default()
             },
         );
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(0.0),
             inputs: vec![],
@@ -529,8 +529,8 @@ mod day_should {
     fn spend_the_line_fund_on_new_lines_and_clear_it_after() {
         let line = |process| ProductionLine { process, target: None, inputs: vec![], attempted: 0.0, completed: 0.0 };
         let mut firm = Firm::new(1, "mill".into());
-        firm.production_line.push(line(1));
-        firm.production_line.push(line(2));
+        firm.add_production_line(line(1));
+        firm.add_production_line(line(2));
         firm.line_age.insert(2, 0);
         firm.line_fund = 5.0;
         firm.line_books.insert(1, super::LineBook { bought: 4.0, ..Default::default() });
@@ -565,12 +565,12 @@ mod day_should {
     #[test]
     fn a_dead_firm_records_no_run() {
         let (mut firm, factuals) = firm_with(Some(2.0), 5.0);
-        firm.production_line[0].attempted = 2.0;
-        firm.production_line[0].completed = 2.0;
+        firm.production_line_at_mut(0).attempted = 2.0;
+        firm.production_line_at_mut(0).completed = 2.0;
         firm.dead = true;
         firm.produce(&factuals, None);
-        near(firm.production_line[0].attempted, 0.0);
-        near(firm.production_line[0].completed, 0.0);
+        near(firm.production_line_at(0).attempted, 0.0);
+        near(firm.production_line_at(0).completed, 0.0);
         near(firm.property[&INPUT].quantity, 5.0);
     }
 
@@ -660,7 +660,7 @@ mod plan_should {
         let mut firm = Firm::new(1, "mill".into());
         firm.property
             .insert(INPUT, FirmPRow::new().with_quantity(input_amount));
-        firm.production_line.push(line(target));
+        firm.add_production_line(line(target));
         // Organic planning is tested on its own: a placeholder goal moves no
         // line and draws no other.
         firm.plan.steps = vec![crate::game::personality::FirmGoal::HorizontalIntegrate];
@@ -678,7 +678,7 @@ mod plan_should {
     }
 
     fn ran(firm: &mut Firm, attempted: f64, completed: f64, input: f64, output: f64, sold: f64) {
-        let line = &mut firm.production_line[0];
+        let line = firm.production_line_at_mut(0);
         line.attempted = attempted;
         line.completed = completed;
         firm.budget.input_cost = input;
@@ -717,7 +717,7 @@ mod plan_should {
         );
         market.set_amv(OTHER, other_price);
         market.goods.insert(OTHER, MarketGood::new());
-        firm.production_line.push(ProductionLine { process: 2, target: Some(2.0), inputs: vec![], attempted: 2.0, completed: 2.0 });
+        firm.add_production_line(ProductionLine { process: 2, target: Some(2.0), inputs: vec![], attempted: 2.0, completed: 2.0 });
         (firm, factuals, market)
     }
 
@@ -796,15 +796,15 @@ mod plan_should {
         let (mut firm, mut factuals, market) = two_line_workshop(FirmGoal::DropLine { process: 2 }, 0.2);
         factuals.config.firm.line_drop_days = 10;
         firm.start_goal(&factuals, Some(&market));
-        assert_eq!(firm.production_line.len(), 1);
-        assert_eq!(firm.production_line[0].process, 1);
+        assert_eq!(firm.production_line_count(), 1);
+        assert_eq!(firm.production_line_at(0).process, 1);
         assert_eq!((firm.plan.stats.closes, firm.plan.stats.trims), (1, 0));
         assert!(firm.goal_met());
         // A return of 0.8 is weak but not that: the line is trimmed to 1 run.
         let (mut firm, mut factuals, market) = two_line_workshop(FirmGoal::DropLine { process: 2 }, 0.4);
         factuals.config.firm.line_drop_days = 10;
         firm.start_goal(&factuals, Some(&market));
-        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line_count(), 2);
         near(firm.plan.aim, 1.0);
         assert_eq!((firm.plan.stats.closes, firm.plan.stats.trims), (0, 1));
         // The same weak line, losing 5 of the 10 days that drop it, is
@@ -813,14 +813,14 @@ mod plan_should {
         factuals.config.firm.line_drop_days = 10;
         firm.line_loss_days.insert(2, 5);
         firm.start_goal(&factuals, Some(&market));
-        assert_eq!(firm.production_line.len(), 1);
+        assert_eq!(firm.production_line_count(), 1);
         assert_eq!(firm.lines_dropped_loss, 1);
         // The first line is never closed, however poor: it is trimmed.
         let (mut firm, mut factuals, mut market) = two_line_workshop(FirmGoal::DropLine { process: 1 }, 3.0);
         factuals.config.firm.line_drop_days = 10;
         market.set_amv(OUTPUT, 0.1);
         firm.start_goal(&factuals, Some(&market));
-        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line_count(), 2);
         assert_eq!(firm.plan.stats.trims, 1);
     }
 
@@ -834,7 +834,7 @@ mod plan_should {
         row.sought = 20.0;
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[1].target.unwrap(), 3.0);
+        near(firm.production_line_at(1).target.unwrap(), 3.0);
         // Without the cash to keep a bigger line running, it holds.
         let (mut firm, mut factuals, mut market) = two_line_workshop(crate::game::personality::FirmGoal::HorizontalIntegrate, 3.0);
         factuals.config.firm.growth_runway_days = 10_000.0;
@@ -844,7 +844,7 @@ mod plan_should {
         row.sought = 20.0;
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[1].target.unwrap(), 2.0);
+        near(firm.production_line_at(1).target.unwrap(), 2.0);
     }
 
     #[test]
@@ -881,17 +881,17 @@ mod plan_should {
         };
         let (mut firm, factuals, market) = build(false);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
         let (mut firm, factuals, market) = build(true);
         firm.planning(&factuals, Some(&market));
         assert!(firm.settling);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
         // It still shrinks: a day of no sales steps it down.
         let (mut firm, factuals, market) = build(true);
         ran(&mut firm, 4.0, 4.0, 10.0, 0.0, 0.0);
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), sold: 0.0, sold_trend: Some(0.0), made_trend: Some(8.0), ..FirmPRow::new() });
         firm.planning(&factuals, Some(&market));
-        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9);
+        assert!(firm.production_line_at(0).target.unwrap() <= 4.0 + 1e-9);
     }
 
     #[test]
@@ -904,7 +904,7 @@ mod plan_should {
         firm.plan.aim = 6.0;
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
         // A review never turns a settling firm to Grow or pushes it.
         let (mut firm, factuals, market) = pushing(10.0, 3.0);
         firm.settling = true;
@@ -957,7 +957,7 @@ mod plan_should {
                 let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
                 factuals.config.firm.settle_save_days = 10.0;
                 if with_tech {
-                    let process = firm.production_line[0].process;
+                    let process = firm.production_line_at(0).process;
                     factuals.processes.get_mut(&process).expect("process").categories = vec!["test".into()];
                     let tech = Technology::new(7, "tech 7", 10.0, &["test"]);
                     factuals.tech_tree.insert_techs(std::collections::BTreeMap::from([(7, tech)])).expect("tree");
@@ -1103,7 +1103,7 @@ mod plan_should {
         firm.reserve_target = 1000.0;
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
-        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9, "{:?}", firm.production_line[0].target);
+        assert!(firm.production_line_at(0).target.unwrap() <= 4.0 + 1e-9, "{:?}", firm.production_line_at(0).target);
     }
 
     #[test]
@@ -1115,7 +1115,7 @@ mod plan_should {
         firm.plan.aim = 6.0;
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
         // A line whose recipe does not pay is not grown by the goal.
         let (mut firm, factuals, mut market) = goal_workshop(crate::game::personality::FirmGoal::AddLine { process: 1 });
         market.set_amv(OUTPUT, 0.1);
@@ -1123,7 +1123,7 @@ mod plan_should {
         firm.plan.aim = 6.0;
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.planning(&factuals, Some(&market));
-        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9);
+        assert!(firm.production_line_at(0).target.unwrap() <= 4.0 + 1e-9);
     }
 
     #[test]
@@ -1136,7 +1136,7 @@ mod plan_should {
                 .with_output(ProcessOutput::new(OTHER, 2.0, true)),
         );
         market.set_amv(OTHER, 5.0);
-        firm.production_line.push(ProductionLine { process: 2, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        firm.add_production_line(ProductionLine { process: 2, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
         assert_eq!(firm.goal_line(&factuals, Some(&market), true), 1);
         assert_eq!(firm.goal_line(&factuals, Some(&market), false), 0);
     }
@@ -1149,7 +1149,7 @@ mod plan_should {
         assert!(!firm.goal_met());
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 14.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
         assert!(firm.goal_met());
     }
 
@@ -1250,8 +1250,8 @@ mod plan_should {
         let mut market = Market::new(1);
         market.set_amv(INPUT, 2.0);
         near(firm.planned_input_cost(&factuals, &market, 1.0), 24.0);
-        firm.production_line[0].target = None;
-        firm.production_line[0].attempted = 0.5;
+        firm.production_line_at_mut(0).target = None;
+        firm.production_line_at_mut(0).attempted = 0.5;
         near(firm.planned_input_cost(&factuals, &market, 1.0), 6.0);
     }
 
@@ -1274,8 +1274,8 @@ mod plan_should {
         near(firm.run_target(0).unwrap(), 1.0);
         firm.property.insert(INPUT, FirmPRow::new().with_quantity(1.0));
         firm.produce(&factuals, None);
-        near(firm.production_line[0].attempted, 1.0);
-        near(firm.production_line[0].completed, 1.0);
+        near(firm.production_line_at(0).attempted, 1.0);
+        near(firm.production_line_at(0).completed, 1.0);
     }
 
     #[test]
@@ -1284,7 +1284,7 @@ mod plan_should {
         firm.batch_runs.insert(0, 0.0);
         assert!(firm.is_resting(0));
         firm.produce(&factuals, None);
-        near(firm.production_line[0].attempted, 0.0);
+        near(firm.production_line_at(0).attempted, 0.0);
         near(firm.property[&INPUT].quantity, 1.0);
     }
 
@@ -1511,7 +1511,7 @@ mod plan_should {
         market.goods.insert(OUTPUT, short);
         assert!(super::output_short(&factuals.processes[&1], Some(&market)));
         firm.planning(&factuals, Some(&market));
-        assert!(firm.production_line[0].target.unwrap() >= 0.5 - 1e-9, "{:?}", firm.production_line[0].target);
+        assert!(firm.production_line_at(0).target.unwrap() >= 0.5 - 1e-9, "{:?}", firm.production_line_at(0).target);
         market.goods.get_mut(&OUTPUT).unwrap().short_days = 0;
         assert!(!super::output_short(&factuals.processes[&1], Some(&market)));
     }
@@ -1566,11 +1566,11 @@ mod plan_should {
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(0.5));
         firm.batch_runs.insert(0, 0.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 0.5);
+        near(firm.production_line_at(0).target.unwrap(), 0.5);
         assert!(!firm.is_dead());
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(0.5));
         firm.planning(&factuals, None);
-        assert!(firm.production_line[0].target.unwrap() < 0.5);
+        assert!(firm.production_line_at(0).target.unwrap() < 0.5);
     }
 
     #[test]
@@ -1579,26 +1579,26 @@ mod plan_should {
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
         assert!(!firm.is_dead());
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 0.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 0.5, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.4, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
     }
 
     #[test]
@@ -1609,14 +1609,14 @@ mod plan_should {
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 2.2);
+        near(firm.production_line_at(0).target.unwrap(), 2.2);
 
         // A line with no target takes the demand target.
         let (mut firm, factuals) = workshop(2.0, 1.0, None);
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), ..FirmPRow::new() });
-        firm.production_line.push(line(None));
+        firm.add_production_line(line(None));
         firm.planning(&factuals, None);
-        near(firm.production_line[1].target.unwrap(), 2.2);
+        near(firm.production_line_at(1).target.unwrap(), 2.2);
     }
 
     #[test]
@@ -1634,7 +1634,7 @@ mod plan_should {
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), sold: 4.0, ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
 
         // Sales that do not cover the inputs and the owner wage keep the hold.
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -1643,7 +1643,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.budget.wage = 1.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 2.2);
+        near(firm.production_line_at(0).target.unwrap(), 2.2);
 
         // Sales of 8 miss the inputs and wage of 11, but the day's runs are
         // worth 14, so the short good still frees the line. Two marks hold 4.
@@ -1653,7 +1653,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 14.0, 8.0);
         firm.budget.wage = 1.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
     }
 
     #[test]
@@ -1666,7 +1666,7 @@ mod plan_should {
         firm.property.insert(OUTPUT, stock.clone());
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 0.7);
+        near(firm.production_line_at(0).target.unwrap(), 0.7);
         // Spread over three days, the stock takes 1 off: 1.7 runs.
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
         factuals.config.firm.min_line_target = 0.0;
@@ -1674,7 +1674,7 @@ mod plan_should {
         firm.property.insert(OUTPUT, stock);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 1.7);
+        near(firm.production_line_at(0).target.unwrap(), 1.7);
     }
 
     #[test]
@@ -1701,7 +1701,7 @@ mod plan_should {
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(4.0), quantity: 3.0, ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 2.7);
+        near(firm.production_line_at(0).target.unwrap(), 2.7);
     }
 
     #[test]
@@ -1731,7 +1731,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 15.0);
         firm.budget.wage = 2.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
 
         // With no wage kept back the five coins buy all five runs.
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -1742,7 +1742,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 15.0);
         firm.budget.wage = 2.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
     }
 
     #[test]
@@ -1759,7 +1759,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, None);
         // Poor sell-through alone holds; shrink needs zero marks too.
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         firm.property.insert(1, FirmPRow::new().with_quantity(100.0));
@@ -1770,7 +1770,7 @@ mod plan_should {
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
     }
 
     #[test]
@@ -1779,7 +1779,7 @@ mod plan_should {
         let mut market = Market::new(1);
         market.goods.insert(OUTPUT, MarketGood { price_trend: -0.02, ..MarketGood::new() });
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
-        let process = factuals.get_process(firm.production_line[0].process).unwrap().clone();
+        let process = factuals.get_process(firm.production_line_at(0).process).unwrap().clone();
         firm.property.insert(
             OUTPUT,
             FirmPRow { sold_trend: Some(7.2), made_trend: Some(8.0), ..FirmPRow::new() },
@@ -1809,7 +1809,7 @@ mod plan_should {
     }
 
     fn review(firm: &mut Firm, factuals: &Factuals, market: &Market) {
-        let process = factuals.get_process(firm.production_line[0].process).unwrap().clone();
+        let process = factuals.get_process(firm.production_line_at(0).process).unwrap().clone();
         firm.review_strategy(7, 14.0, 3, 4.0, &process, Some(market), factuals);
     }
 
@@ -1887,7 +1887,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
         assert!(firm.strategy.pushed);
-        near(firm.production_line[0].target.unwrap(), 4.6);
+        near(firm.production_line_at(0).target.unwrap(), 4.6);
         // The same day with the push off is cut to what it sold.
         let (mut firm, mut factuals, mut market) = pushing(10.0, 3.0);
         factuals.config.firm.margin_push_max = 0.0;
@@ -1897,7 +1897,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
         assert!(!firm.strategy.pushed);
-        assert!(firm.production_line[0].target.unwrap() <= 4.0 + 1e-9);
+        assert!(firm.production_line_at(0).target.unwrap() <= 4.0 + 1e-9);
     }
 
     #[test]
@@ -1916,7 +1916,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
         near(firm.unmet_trend.unwrap(), 3.0 / 7.0);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
 
         // Unmet demand that has averaged 3 a day grows the line.
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -1924,7 +1924,7 @@ mod plan_should {
         firm.unmet_trend = Some(3.0);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
 
         // Runs that have been making 4 each, not the recipe's 2, need 4
         // unmet a day, so the same 3 holds 4.
@@ -1934,7 +1934,7 @@ mod plan_should {
         firm.yields.insert(0, 4.0);
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
     }
 
     #[test]
@@ -1955,7 +1955,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 4.0, 10.5, 10.5);
             firm.budget.wage = 1.0;
             firm.planning(&factuals, Some(&market));
-            near(firm.production_line[0].target.unwrap(), runs);
+            near(firm.production_line_at(0).target.unwrap(), runs);
         }
     }
 
@@ -1974,7 +1974,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.budget.wage = 1.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
 
         // A short good keeps the run.
         market.goods.get_mut(&OUTPUT).expect("row").short_days = 1;
@@ -1985,7 +1985,7 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.5);
         firm.budget.wage = 1.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
     }
 
     #[test]
@@ -2013,14 +2013,14 @@ mod plan_should {
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
         ran(&mut firm, 0.05, 0.05, 0.1, 0.1, 0.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
         // Not short, the same firm keeps the small plan.
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(0.05));
         factuals.config.firm.found_target = 3.0;
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
         ran(&mut firm, 0.05, 0.05, 0.1, 0.1, 0.0);
         firm.planning(&factuals, Some(&Market::new(1)));
-        near(firm.production_line[0].target.unwrap(), FIRM_MIN_LINE_TARGET);
+        near(firm.production_line_at(0).target.unwrap(), FIRM_MIN_LINE_TARGET);
     }
 
     #[test]
@@ -2031,7 +2031,7 @@ mod plan_should {
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(1.0), ..FirmPRow::new() });
         ran(&mut firm, 1.0, 1.0, 2.0, 4.4, 4.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 0.275);
+        near(firm.production_line_at(0).target.unwrap(), 0.275);
     }
 
     #[test]
@@ -2060,7 +2060,7 @@ mod plan_should {
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), FIRM_MIN_LINE_TARGET);
+        near(firm.production_line_at(0).target.unwrap(), FIRM_MIN_LINE_TARGET);
 
         // A firm-wide minimum of one run keeps that many.
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -2068,7 +2068,7 @@ mod plan_should {
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 1.0);
+        near(firm.production_line_at(0).target.unwrap(), 1.0);
 
         // Another line still working lets the first one idle.
         let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
@@ -2077,11 +2077,11 @@ mod plan_should {
             Process::new(2, "kiln", 0).with_output(ProcessOutput::new(OTHER, 1.0, false)),
         );
         firm.property.insert(OUTPUT, FirmPRow { sold_avg: Some(0.0), ..FirmPRow::new() });
-        firm.production_line.push(ProductionLine { process: 2, ..line(Some(3.0)) });
+        firm.add_production_line(ProductionLine { process: 2, ..line(Some(3.0)) });
         ran(&mut firm, 4.0, 4.0, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 0.0);
-        near(firm.production_line[1].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 0.0);
+        near(firm.production_line_at(1).target.unwrap(), 3.0);
     }
 
     #[test]
@@ -2103,19 +2103,19 @@ mod plan_should {
         ran(&mut firm, 4.0, 0.0, 0.0, 0.0, 0.0);
         firm.planning(&factuals, None);
         // No marks shrink the line to [`FIRM_SHRINK_AIM`] of its runs.
-        near(firm.production_line[0].target.unwrap(), 4.0 * FIRM_SHRINK_AIM);
+        near(firm.production_line_at(0).target.unwrap(), 4.0 * FIRM_SHRINK_AIM);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(1.0));
         ran(&mut firm, 1.0, 0.0, 0.0, 0.0, 0.0);
         firm.planning(&factuals, None);
         // A line may plan under one run, so one run shrinks too.
-        near(firm.production_line[0].target.unwrap(), FIRM_SHRINK_AIM);
+        near(firm.production_line_at(0).target.unwrap(), FIRM_SHRINK_AIM);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(0.0));
         ran(&mut firm, 0.0, 0.0, 0.0, 0.0, 0.0);
         firm.planning(&factuals, None);
         // An idle firm keeps its first line at the least target.
-        near(firm.production_line[0].target.unwrap(), FIRM_MIN_LINE_TARGET);
+        near(firm.production_line_at(0).target.unwrap(), FIRM_MIN_LINE_TARGET);
     }
 
     #[test]
@@ -2124,13 +2124,13 @@ mod plan_should {
         lasting(&mut firm);
         ran(&mut firm, 4.0, 3.6, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 3.5, 10.0, 10.5, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
     }
 
     #[test]
@@ -2139,31 +2139,31 @@ mod plan_should {
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 4.0, 10.0, 8.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 4.0, 10.0, 7.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 12.0, 13.0, 12.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 5.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 4.0, 12.0, 13.0, 11.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(4.0));
         lasting(&mut firm);
         ran(&mut firm, 4.0, 0.0, 0.0, 0.0, 5.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0 * FIRM_SHRINK_AIM);
+        near(firm.production_line_at(0).target.unwrap(), 4.0 * FIRM_SHRINK_AIM);
     }
 
     #[test]
@@ -2172,13 +2172,13 @@ mod plan_should {
         lasting(&mut firm);
         ran(&mut firm, 1.0, 1.0, 1.0, 2.0, 0.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 1.0);
+        near(firm.production_line_at(0).target.unwrap(), 1.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, None);
         lasting(&mut firm);
         ran(&mut firm, 2.0, 2.0, 1.0, 2.0, 3.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
     }
 
     #[test]
@@ -2195,7 +2195,7 @@ mod plan_should {
         let mut firm = Firm::new(1, "landowner".into());
         firm.property
             .insert(OTHER, FirmPRow::new().with_quantity(7.0));
-        firm.production_line.push(line(Some(1.0)));
+        firm.add_production_line(line(Some(1.0)));
         ran(&mut firm, 1.0, 1.0, 0.0, 2.0, 0.0);
         // Buyers seek far more than the land makes. With no unmet demand a
         // capital line holds where it is, see [`Firm::planning`].
@@ -2203,7 +2203,7 @@ mod plan_should {
         market.goods.insert(OUTPUT, MarketGood { sought: 100.0, ..MarketGood::new() });
         firm.planning(&factuals, Some(&market));
         // Current was 1. A 2.5 gap closes a tenth, at least 1, so it steps to 2.
-        near(firm.production_line[0].target.unwrap(), 2.0);
+        near(firm.production_line_at(0).target.unwrap(), 2.0);
         let (mill, factuals) = workshop(2.0, 1.0, Some(4.0));
         assert_eq!(mill.capital_runs(&factuals.processes[&1]), None);
     }
@@ -2227,7 +2227,7 @@ mod plan_should {
         let mut firm = Firm::new(1, "landowner".into());
         firm.property
             .insert(OTHER, FirmPRow::new().with_quantity(7.0));
-        firm.production_line.push(ProductionLine { inputs: vec![INPUT], ..line(Some(1.0)) });
+        firm.add_production_line(ProductionLine { inputs: vec![INPUT], ..line(Some(1.0)) });
         let mut market = Market::new(1);
         let mut row = MarketGood::new();
         row.sought = 5.0;
@@ -2239,13 +2239,13 @@ mod plan_should {
         market.goods.insert(INPUT, MarketGood { offered: 100.0, ..MarketGood::new() });
         firm.planning(&factuals, Some(&market));
         // Current was 1, aim 5. A tenth of the gap is under 1, so it steps 1.
-        near(firm.production_line[0].target.unwrap(), 2.0);
+        near(firm.production_line_at(0).target.unwrap(), 2.0);
         // Upkeep that costs more than it adds is not counted. Aim is the 7
         // land. Current is now 2, and a gap over half the aim ramps at
         // `firm.gap_step_fast`, a quarter of the 5 gap, so it steps to 3.25.
         market.set_amv(INPUT, 10.0);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 2.0 + 5.0 * factuals.config.firm.gap_step_fast);
+        near(firm.production_line_at(0).target.unwrap(), 2.0 + 5.0 * factuals.config.firm.gap_step_fast);
     }
 
     #[test]
@@ -2262,23 +2262,23 @@ mod plan_should {
         let mut firm = Firm::new(1, "landowner".into());
         firm.property
             .insert(OTHER, FirmPRow::new().with_quantity(7.0));
-        firm.production_line.push(line(Some(1.0)));
+        firm.add_production_line(line(Some(1.0)));
         let mut market = Market::new(1);
         let mut row = MarketGood::new();
         row.sought = 5.0;
         market.goods.insert(OUTPUT, row);
         firm.planning(&factuals, Some(&market));
         // Current was 1, aim 2.5. It steps 1.
-        near(firm.production_line[0].target.unwrap(), 2.0);
+        near(firm.production_line_at(0).target.unwrap(), 2.0);
         // Half that share offers half as much. Aim is 1.25, so it steps down.
         factuals.config.firm.rent_offer_share = 0.5;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 1.25);
+        near(firm.production_line_at(0).target.unwrap(), 1.25);
         // A share of 0 sets no limit. Aim is the 3.5 land. Current is 1.25,
         // so it steps 1.
         factuals.config.firm.rent_offer_share = 0.0;
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 2.25);
+        near(firm.production_line_at(0).target.unwrap(), 2.25);
     }
 
     #[test]
@@ -2295,14 +2295,14 @@ mod plan_should {
         let mut firm = Firm::new(1, "landowner".into());
         firm.property
             .insert(OTHER, FirmPRow::new().with_quantity(7.0));
-        firm.production_line.push(line(Some(1.0)));
+        firm.add_production_line(line(Some(1.0)));
         firm.yields.insert(0, 1.0);
         let mut market = Market::new(1);
         let mut row = MarketGood::new();
         row.sought = 2.0;
         market.goods.insert(OUTPUT, row);
         firm.planning(&factuals, Some(&market));
-        near(firm.production_line[0].target.unwrap(), 2.0);
+        near(firm.production_line_at(0).target.unwrap(), 2.0);
     }
 
     #[test]
@@ -2320,7 +2320,7 @@ mod plan_should {
         let mut firm = Firm::new(1, "landowner".into());
         firm.property
             .insert(OTHER, FirmPRow::new().with_quantity(8.0));
-        firm.production_line.push(line(Some(2.0)));
+        firm.add_production_line(line(Some(2.0)));
         firm.produce(&factuals, None);
         near(firm.yields[&0], 2.0);
         firm.yields.insert(0, 1.0);
@@ -2334,7 +2334,7 @@ mod plan_should {
         lasting(&mut firm);
         ran(&mut firm, 4.0, 0.0, 10.0, 10.0, 10.0);
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
     }
 
     #[test]
@@ -2353,22 +2353,22 @@ mod plan_should {
             .insert(INPUT, FirmPRow::new().with_quantity(1.0));
         firm.property
             .insert(9, FirmPRow::new().with_quantity(0.5));
-        firm.production_line.push(line(Some(3.0)));
+        firm.add_production_line(line(Some(3.0)));
         firm.planning(&factuals, None);
         assert!(!firm.is_dead());
         // With no unmet demand Strategy shrinks to [`FIRM_SHRINK_AIM`] of 3,
         // and a run step down is more than that gap, so it lands on 2.85.
-        near(firm.production_line[0].target.unwrap(), 3.0 * FIRM_SHRINK_AIM);
+        near(firm.production_line_at(0).target.unwrap(), 3.0 * FIRM_SHRINK_AIM);
 
         let mut broke = Firm::new(2, "broke".into());
         broke.property
             .insert(INPUT, FirmPRow::new().with_quantity(1.0));
-        broke.production_line.push(line(Some(3.0)));
+        broke.add_production_line(line(Some(3.0)));
         for _ in 0..super::STARVE_DAYS {
             broke.planning(&factuals, None);
         }
         assert!(broke.is_dead());
-        near(broke.production_line[0].target.unwrap(), 3.0);
+        near(broke.production_line_at(0).target.unwrap(), 3.0);
     }
 
     #[test]
@@ -2392,7 +2392,7 @@ mod plan_should {
             firm.property.insert(INPUT, FirmPRow::new().with_quantity(1.0));
             firm.property.insert(9, FirmPRow::new().with_quantity(1e-12));
             firm.property.insert(1, FirmPRow::new().with_quantity(coin));
-            firm.production_line.push(line(Some(1.0)));
+            firm.add_production_line(line(Some(1.0)));
             firm
         };
         let mut paid = traced(tool_price * 2.0);
@@ -2421,7 +2421,7 @@ mod plan_should {
         ran(&mut firm, 2.0, 2.0, 1.0, 2.0, 2.0);
         firm.planning(&factuals, Some(&market));
         assert!(!firm.is_dead());
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
 
         let (mut firm, factuals) = workshop(2.0, 1.0, Some(2.0));
         firm.property.remove(&INPUT);
@@ -2432,7 +2432,7 @@ mod plan_should {
             firm.planning(&factuals, Some(&market));
         }
         assert!(firm.is_dead());
-        near(firm.production_line[0].target.unwrap(), 2.0);
+        near(firm.production_line_at(0).target.unwrap(), 2.0);
     }
 
     #[test]
@@ -2442,10 +2442,10 @@ mod plan_should {
         ran(&mut firm, 4.0, 4.0, 1.0, 2.0, 2.0);
         firm.dead = true;
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
         assert!(firm.is_dead());
 
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(7.0),
             inputs: vec![],
@@ -2454,11 +2454,11 @@ mod plan_should {
         });
         firm.dead = false;
         firm.planning(&factuals, None);
-        near(firm.production_line[0].target.unwrap(), 5.0);
-        near(firm.production_line[1].target.unwrap(), 7.0);
+        near(firm.production_line_at(0).target.unwrap(), 5.0);
+        near(firm.production_line_at(1).target.unwrap(), 7.0);
 
         let mut idle = Firm::new(2, "idle".into());
-        idle.production_line.push(ProductionLine {
+        idle.add_production_line(ProductionLine {
             process: 99,
             target: Some(3.0),
             inputs: vec![],
@@ -2466,12 +2466,12 @@ mod plan_should {
             completed: 0.0,
         });
         idle.planning(&factuals, None);
-        near(idle.production_line[0].target.unwrap(), 3.0);
+        near(idle.production_line_at(0).target.unwrap(), 3.0);
         assert!(!idle.is_dead());
 
         let mut empty = Firm::new(3, "empty".into());
         empty.planning(&factuals, None);
-        assert!(empty.production_line.is_empty());
+        assert!(!empty.has_production_lines());
         assert!(!empty.is_dead());
     }
 
@@ -2485,13 +2485,13 @@ mod plan_should {
                 .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
         );
         let mut firm = Firm::new(1, "mill".into());
-        firm.production_line.push(line(Some(4.0)));
+        firm.add_production_line(line(Some(4.0)));
         // A firm dies after it fails to fund a run [`super::STARVE_DAYS`] days in a row.
         for _ in 0..super::STARVE_DAYS {
             firm.planning(&factuals, None);
         }
         assert!(firm.is_dead());
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
     }
 }
 
@@ -2576,8 +2576,8 @@ pub(crate) mod lines_should {
         factuals.processes.insert(BAKE, step(BAKE, "bake", FLOUR, BREAD));
         let mut firm = Firm::new(1, "mill and bakery".into());
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(5.0));
-        firm.production_line.push(line(BAKE, 2.0));
-        firm.production_line.push(line(MILL, 2.0));
+        firm.add_production_line(line(BAKE, 2.0));
+        firm.add_production_line(line(MILL, 2.0));
         let mut market = Market::new(1);
         market.currencies.push(COIN);
         market.set_amv(GRAIN, 1.0);
@@ -2627,8 +2627,8 @@ pub(crate) mod lines_should {
         near(firm.property[&BREAD].quantity, 2.0);
         near(firm.property[&FLOUR].quantity, 0.0);
         near(firm.property[&GRAIN].quantity, 3.0);
-        near(firm.production_line[0].completed, 2.0);
-        near(firm.production_line[1].completed, 2.0);
+        near(firm.production_line_at(0).completed, 2.0);
+        near(firm.production_line_at(1).completed, 2.0);
     }
 
     #[test]
@@ -2667,14 +2667,14 @@ pub(crate) mod lines_should {
         factuals.goods.insert(BRICK, good(BRICK));
         factuals.processes.insert(KILN, step(KILN, "kiln", CLAY, BRICK));
         // The mill leads, the kiln has no clay, and the bakery holds flour.
-        firm.production_line = vec![line(MILL, 2.0), line(KILN, 2.0), line(BAKE, 3.0)];
+        firm.set_production_lines(vec![line(MILL, 2.0), line(KILN, 2.0), line(BAKE, 3.0)]);
         firm.property.insert(FLOUR, FirmPRow::new().with_quantity(10.0));
         firm.yields = HashMap::from([(0, 1.0), (1, 2.0), (2, 5.0)]);
         firm.planning(&factuals, None);
-        assert_eq!(firm.production_line.len(), 3);
+        assert_eq!(firm.production_line_count(), 3);
         assert_eq!(firm.line_idle_days.get(&KILN), Some(&1));
         firm.planning(&factuals, None);
-        let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+        let processes: Vec<usize> = firm.production_lines().map(|line| line.process).collect();
         assert_eq!(processes, vec![MILL, BAKE]);
         assert!(!firm.is_dead());
         // The kiln's counts went with it. The bakery, held at its least
@@ -2691,7 +2691,7 @@ pub(crate) mod lines_should {
         // funds, so only the loss counts.
         let (mut firm, mut factuals, market) = mill_and_bakery();
         factuals.config.firm.line_drop_days = 2;
-        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
@@ -2703,12 +2703,12 @@ pub(crate) mod lines_should {
             assert!(book.made_value > 10.0 && book.bought == 0.0, "{book:?}");
             firm.planning(&factuals, Some(&market));
             if day == 1 {
-                assert_eq!(firm.production_line.len(), 2);
+                assert_eq!(firm.production_line_count(), 2);
                 assert_eq!(firm.line_loss_days.get(&BAKE), Some(&1));
                 assert!(firm.line_idle_days.is_empty());
             }
         }
-        let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+        let processes: Vec<usize> = firm.production_lines().map(|line| line.process).collect();
         assert_eq!(processes, vec![MILL]);
         assert_eq!((firm.lines_dropped_loss, firm.lines_dropped_idle), (1, 0));
         assert_eq!(firm.yields, HashMap::from([(0, 1.0)]));
@@ -2726,7 +2726,7 @@ pub(crate) mod lines_should {
         factuals.config.firm.line_drop_days = 2;
         factuals.config.firm.last_supplier_hold_days = hold_days;
         factuals.config.firm.last_supplier_burn_share = 0.10;
-        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(500.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
@@ -2746,8 +2746,8 @@ pub(crate) mod lines_should {
         // The bakery reaches its loss count on day 2, but no other firm
         // makes bread, so it steps down to the least target and stays.
         let firm = unsold_bakery(1, 90, 2);
-        assert_eq!(firm.production_line.len(), 2);
-        near(firm.production_line[1].target.unwrap(), crate::game::config::FIRM_MIN_TARGET);
+        assert_eq!(firm.production_line_count(), 2);
+        near(firm.production_line_at(1).target.unwrap(), crate::game::config::FIRM_MIN_TARGET);
         let held = firm.held_lines[&BAKE];
         assert_eq!(held.days, 1);
         // Its share of the wage, 5, went unpaid by sales.
@@ -2760,7 +2760,7 @@ pub(crate) mod lines_should {
         // Losing 5 a day against a burn limit of a tenth of a purse near
         // 100, it is held no more than two days and then dropped.
         let firm = unsold_bakery(1, 90, 12);
-        let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+        let processes: Vec<usize> = firm.production_lines().map(|line| line.process).collect();
         assert_eq!(processes, vec![MILL]);
         // At the least target with nothing sold it also counts as idle.
         assert_eq!(firm.lines_dropped_loss + firm.lines_dropped_idle, 1);
@@ -2771,11 +2771,11 @@ pub(crate) mod lines_should {
     fn drop_a_losing_line_another_firm_also_supplies_or_with_holding_off() {
         // Another firm makes bread and made more of it than this one did.
         let shared = unsold_bakery(2, 90, 2);
-        assert_eq!(shared.production_line.len(), 1);
+        assert_eq!(shared.production_line_count(), 1);
         assert!(shared.held_lines.is_empty());
         // A hold of 0 days drops the last supplier as any other line.
         let off = unsold_bakery(1, 0, 2);
-        assert_eq!(off.production_line.len(), 1);
+        assert_eq!(off.production_line_count(), 1);
     }
 
     #[test]
@@ -2787,7 +2787,7 @@ pub(crate) mod lines_should {
         factuals.config.firm.line_drop_days = 2;
         factuals.config.firm.last_supplier_hold_days = 5;
         factuals.config.firm.last_supplier_burn_share = 1.0;
-        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(500.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.yields = HashMap::from([(0, 1.0), (1, 1.0)]);
@@ -2814,7 +2814,7 @@ pub(crate) mod lines_should {
         }
         // Held on 5 days in all, then dropped on the next resting day.
         assert_eq!(days, 5);
-        let processes: Vec<usize> = firm.production_line.iter().map(|line| line.process).collect();
+        let processes: Vec<usize> = firm.production_lines().map(|line| line.process).collect();
         assert_eq!(processes, vec![MILL]);
         assert_eq!(firm.lines_dropped_loss + firm.lines_dropped_idle, 1);
     }
@@ -2824,7 +2824,7 @@ pub(crate) mod lines_should {
         // Bread at 2.5 is worth less than the 3 of flour a run spends.
         let (mut firm, factuals, mut market) = mill_and_bakery();
         market.set_amv(BREAD, 2.5);
-        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         let mut bread = FirmPRow::new().with_quantity(40.0);
@@ -2832,7 +2832,7 @@ pub(crate) mod lines_should {
         firm.property.insert(BREAD, bread);
         firm.planning(&factuals, Some(&market));
         assert!(firm.below_cost.contains(&BREAD));
-        assert!(firm.production_line[1].target.unwrap() < 6.0);
+        assert!(firm.production_line_at(1).target.unwrap() < 6.0);
         // It offers a day of its sales, 3, not a share of its 40 loaves.
         let offers = firm.post_sale_offers(&factuals);
         let bread = offers.iter().find(|offer| offer.good == BREAD).unwrap();
@@ -2841,7 +2841,7 @@ pub(crate) mod lines_should {
         let (mut firm, factuals, mut market) = mill_and_bakery();
         market.set_amv(BREAD, 2.5);
         market.goods.entry(BREAD).or_default().short_days = 3;
-        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.planning(&factuals, Some(&market));
         assert!(!firm.below_cost.contains(&BREAD));
@@ -2853,14 +2853,14 @@ pub(crate) mod lines_should {
         // its share of the wage of 5 and stays.
         let (mut firm, mut factuals, market) = mill_and_bakery();
         factuals.config.firm.line_drop_days = 1;
-        firm.production_line = vec![line(MILL, 6.0), line(BAKE, 6.0)];
+        firm.set_production_lines(vec![line(MILL, 6.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.budget.wage = 10.0;
         firm.produce(&factuals, Some(&market));
         firm.property.get_mut(&BREAD).unwrap().sold = 6.0;
         firm.planning(&factuals, Some(&market));
-        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line_count(), 2);
         assert_eq!(firm.lines_dropped_loss, 0);
     }
 
@@ -2871,7 +2871,7 @@ pub(crate) mod lines_should {
         // its grain and its share of the wage.
         let (mut firm, mut factuals, market) = mill_and_bakery();
         factuals.config.firm.line_drop_days = 1;
-        firm.production_line = vec![line(BAKE, 6.0), line(MILL, 6.0)];
+        firm.set_production_lines(vec![line(BAKE, 6.0), line(MILL, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.budget.wage = 4.0;
@@ -2880,7 +2880,7 @@ pub(crate) mod lines_should {
         near(book.internal, 18.0);
         near(book.bought, 6.0);
         firm.planning(&factuals, Some(&market));
-        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line_count(), 2);
         assert_eq!(firm.lines_dropped_loss, 0);
     }
 
@@ -2897,18 +2897,18 @@ pub(crate) mod lines_should {
         market.set_amv(CLAY, 1.0);
         firm.property.clear();
         firm.property.insert(COIN, FirmPRow::new().with_quantity(3.0));
-        firm.production_line = vec![line(MILL, 2.0), line(KILN, 4.0)];
+        firm.set_production_lines(vec![line(MILL, 2.0), line(KILN, 4.0)]);
         near(firm.first_line_cost(&factuals, &market), 2.0);
         firm.cap_to_purse(&factuals, &market, &[1, 0]);
-        near(firm.production_line[0].target.unwrap(), 2.0);
-        near(firm.production_line[1].target.unwrap(), 1.0);
+        near(firm.production_line_at(0).target.unwrap(), 2.0);
+        near(firm.production_line_at(1).target.unwrap(), 1.0);
         // A purse of 1 cannot fund both: the first line keeps what it can.
         firm.property.insert(COIN, FirmPRow::new().with_quantity(1.0));
-        firm.production_line[0].target = Some(2.0);
-        firm.production_line[1].target = Some(4.0);
+        firm.production_line_at_mut(0).target = Some(2.0);
+        firm.production_line_at_mut(1).target = Some(4.0);
         firm.cap_to_purse(&factuals, &market, &[1, 0]);
-        near(firm.production_line[0].target.unwrap(), 1.0);
-        near(firm.production_line[1].target.unwrap(), 0.0);
+        near(firm.production_line_at(0).target.unwrap(), 1.0);
+        near(firm.production_line_at(1).target.unwrap(), 0.0);
     }
 
     #[test]
@@ -2935,10 +2935,10 @@ pub(crate) mod lines_should {
         // The bakery leads at 6 runs and spends 6 flour a day, but the mill
         // behind it, which has sold nothing, runs 2. It steps up toward 6.
         let (mut firm, factuals, _) = mill_and_bakery();
-        firm.production_line = vec![line(BAKE, 6.0), line(MILL, 2.0)];
+        firm.set_production_lines(vec![line(BAKE, 6.0), line(MILL, 2.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.planning(&factuals, None);
-        let mill = firm.production_line[1].target.unwrap();
+        let mill = firm.production_line_at(1).target.unwrap();
         assert!(mill > 2.0 && mill <= 6.0, "{mill}");
     }
 
@@ -2947,10 +2947,10 @@ pub(crate) mod lines_should {
         // The mill leads at 2 runs, the bakery spends 6 flour a day, so the
         // first line steps up too instead of waiting on sales marks.
         let (mut firm, factuals, _) = mill_and_bakery();
-        firm.production_line = vec![line(MILL, 2.0), line(BAKE, 6.0)];
+        firm.set_production_lines(vec![line(MILL, 2.0), line(BAKE, 6.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.planning(&factuals, None);
-        let mill = firm.production_line[0].target.unwrap();
+        let mill = firm.production_line_at(0).target.unwrap();
         assert!(mill > 2.0 && mill <= 6.0, "{mill}");
     }
 
@@ -2962,7 +2962,7 @@ pub(crate) mod lines_should {
         factuals.goods.insert(BRICK, good(BRICK));
         factuals.processes.insert(KILN, step(KILN, "kiln", GRAIN, BRICK));
         market.set_amv(BRICK, 3.0);
-        firm.production_line = vec![line(MILL, 2.0), line(KILN, 2.0)];
+        firm.set_production_lines(vec![line(MILL, 2.0), line(KILN, 2.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(grain));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
         (firm, factuals, market)
@@ -2974,15 +2974,15 @@ pub(crate) mod lines_should {
         // not the first line 2 and the second none.
         let (mut firm, factuals, market) = mill_and_kiln(2.0);
         firm.produce(&factuals, Some(&market));
-        near(firm.production_line[0].completed, 1.0);
-        near(firm.production_line[1].completed, 1.0);
+        near(firm.production_line_at(0).completed, 1.0);
+        near(firm.production_line_at(1).completed, 1.0);
         near(firm.property[&FLOUR].quantity, 1.0);
         near(firm.property[&BRICK].quantity, 1.0);
         // With all 4 on hand both run in full.
         let (mut firm, factuals, market) = mill_and_kiln(4.0);
         firm.produce(&factuals, Some(&market));
-        near(firm.production_line[0].completed, 2.0);
-        near(firm.production_line[1].completed, 2.0);
+        near(firm.production_line_at(0).completed, 2.0);
+        near(firm.production_line_at(1).completed, 2.0);
     }
 
     const WOOD_TOOL: usize = 10;
@@ -3003,7 +3003,7 @@ pub(crate) mod lines_should {
         let tools = ProcessInput::new(WOOD_TOOL, 1.0, false, InputType::Capital, false)
             .with_bucket(vec![WOOD_TOOL, IRON_TOOL]);
         factuals.processes.insert(MILL, step(MILL, "mill", GRAIN, FLOUR).with_input(tools));
-        firm.production_line = vec![line(MILL, 2.0)];
+        firm.set_production_lines(vec![line(MILL, 2.0)]);
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
         (firm, factuals, market)
@@ -3035,7 +3035,7 @@ pub(crate) mod lines_should {
         near(book.sought.get(&WOOD_TOOL).copied().unwrap_or(0.0), 0.0);
         assert!(!book.sought.contains_key(&IRON_TOOL), "{:?}", book.sought);
         firm.produce(&factuals, Some(&market));
-        near(firm.production_line[0].completed, 2.0);
+        near(firm.production_line_at(0).completed, 2.0);
         near(firm.property[&IRON_TOOL].used, 2.0);
     }
 
@@ -3082,7 +3082,7 @@ pub(crate) mod lines_should {
         // A line that makes iron tools makes them for itself, not to depreciate.
         let forge = step(88, "forge", GRAIN, IRON_TOOL);
         factuals.processes.insert(88, forge);
-        firm.production_line.push(line(88, 1.0));
+        firm.add_production_line(line(88, 1.0));
         assert!(!firm.is_depreciated(&factuals, IRON_TOOL));
         assert!(firm.is_own_capital(&factuals, IRON_TOOL));
         assert!(firm.is_depreciated(&factuals, WOOD_TOOL));
@@ -3118,7 +3118,7 @@ pub(crate) mod lines_should {
     fn chase_bread(sold: Option<f64>, makers: u32) -> f64 {
         let (mut firm, factuals, market) = bread_chaser(sold, makers);
         firm.planning(&factuals, Some(&market));
-        firm.production_line[1].target.unwrap()
+        firm.production_line_at(1).target.unwrap()
     }
 
     /// The bakery line of [`chase_bread`]: a mill and a bakery at 1 run
@@ -3127,7 +3127,7 @@ pub(crate) mod lines_should {
     fn bread_chaser(sold: Option<f64>, makers: u32) -> (Firm, Factuals, Market) {
         let (mut firm, mut factuals, mut market) = mill_and_bakery();
         factuals.config.firm.line_chase_share = 0.5;
-        firm.production_line = vec![line(MILL, 2.0), line(BAKE, 1.0)];
+        firm.set_production_lines(vec![line(MILL, 2.0), line(BAKE, 1.0)]);
         firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(50.0));
         if let Some(sold) = sold {
@@ -3173,7 +3173,7 @@ pub(crate) mod lines_should {
     #[test]
     fn write_down_how_a_firm_died_and_whether_it_had_extra_lines() {
         let (mut firm, factuals, market) = mill_and_bakery();
-        firm.production_line = vec![line(BAKE, 2.0)];
+        firm.set_production_lines(vec![line(BAKE, 2.0)]);
         firm.property.clear();
         firm.lines_added = 1;
         // It dies after failing to fund a run [`super::STARVE_DAYS`] days in a row.
@@ -3241,23 +3241,23 @@ pub(crate) mod lines_should {
         // takes both runs from the purse.
         let (mut firm, mut factuals, market) = mill_and_bakery();
         factuals.config.firm.line_ramp_days = 30;
-        firm.production_line = vec![line(BAKE, 2.0), line(MILL, 2.0)];
+        firm.set_production_lines(vec![line(BAKE, 2.0), line(MILL, 2.0)]);
         firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(0.0));
         firm.reserve_target = 0.0;
         firm.line_age.insert(MILL, 0);
         firm.profit_avg = Some(1.0);
         firm.cap_to_purse(&factuals, &market, &[1, 0]);
-        near(firm.production_line[0].target.unwrap(), 2.0);
-        near(firm.production_line[1].target.unwrap(), 1.0);
-        firm.production_line[1].target = Some(2.0);
+        near(firm.production_line_at(0).target.unwrap(), 2.0);
+        near(firm.production_line_at(1).target.unwrap(), 1.0);
+        firm.production_line_at_mut(1).target = Some(2.0);
         firm.profit_avg = Some(0.0);
         firm.cap_to_purse(&factuals, &market, &[1, 0]);
-        near(firm.production_line[1].target.unwrap(), 0.0);
-        firm.production_line[1].target = Some(2.0);
+        near(firm.production_line_at(1).target.unwrap(), 0.0);
+        firm.production_line_at_mut(1).target = Some(2.0);
         firm.line_age.insert(MILL, 30);
         firm.cap_to_purse(&factuals, &market, &[1, 0]);
-        near(firm.production_line[1].target.unwrap(), 2.0);
+        near(firm.production_line_at(1).target.unwrap(), 2.0);
     }
 
     #[test]
@@ -3267,14 +3267,14 @@ pub(crate) mod lines_should {
         // and only one run is bought.
         let (mut firm, mut factuals, market) = mill_and_bakery();
         factuals.config.firm.line_ramp_days = 30;
-        firm.production_line = vec![line(BAKE, 2.0), line(MILL, 2.0)];
+        firm.set_production_lines(vec![line(BAKE, 2.0), line(MILL, 2.0)]);
         firm.property.insert(COIN, FirmPRow::new().with_quantity(1000.0));
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(0.0));
         firm.reserve_target = 999.0;
         firm.line_age.insert(MILL, 0);
         firm.profit_avg = Some(3.0);
         firm.cap_to_purse(&factuals, &market, &[1, 0]);
-        let mill = firm.production_line[1].target.unwrap();
+        let mill = firm.production_line_at(1).target.unwrap();
         assert!(mill <= 1.0 + 1e-9, "{mill}");
     }
 
@@ -3285,11 +3285,11 @@ pub(crate) mod lines_should {
         factuals.goods.insert(CLAY, good(CLAY));
         factuals.goods.insert(BRICK, good(BRICK));
         factuals.processes.insert(KILN, step(KILN, "kiln", CLAY, BRICK));
-        firm.production_line = vec![line(MILL, 2.0), line(KILN, 2.0), line(BAKE, 3.0)];
+        firm.set_production_lines(vec![line(MILL, 2.0), line(KILN, 2.0), line(BAKE, 3.0)]);
         firm.property.insert(FLOUR, FirmPRow::new().with_quantity(10.0));
         firm.line_age.insert(KILN, 0);
         firm.planning(&factuals, None);
-        assert_eq!(firm.production_line.len(), 2);
+        assert_eq!(firm.production_line_count(), 2);
         assert!(!firm.line_age.contains_key(&KILN));
     }
 }
@@ -3319,7 +3319,7 @@ mod margin_cut_should {
                 .with_output(ProcessOutput::new(OUTPUT, 2.0, true)),
         );
         let mut firm = Firm::new(1, "mill".into());
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(4.0),
             inputs: vec![],
@@ -3335,14 +3335,14 @@ mod margin_cut_should {
         let window = Factuals::new().config.deal.margin_window_days;
         let (mut firm, factuals) = mill(window - 1);
         firm.margin_cut(&[0], &factuals);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
         let (mut firm, factuals) = mill(window);
         firm.margin_cut(&[0], &factuals);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
         // The count starts over, so the next cut waits a whole window.
         assert_eq!(firm.deal.under_cost_days[&OUTPUT], 0);
         firm.margin_cut(&[0], &factuals);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
     }
 
     #[test]
@@ -3351,15 +3351,15 @@ mod margin_cut_should {
         let (mut firm, factuals) = mill(window);
         firm.plan.steps = vec![FirmGoal::AddLine { process: 1 }];
         firm.margin_cut(&[0], &factuals);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
         // A drop goal only goes lower, so the cut still runs.
         firm.plan.steps = vec![FirmGoal::DropLine { process: 1 }];
         firm.margin_cut(&[0], &factuals);
-        near(firm.production_line[0].target.unwrap(), 3.0);
+        near(firm.production_line_at(0).target.unwrap(), 3.0);
         let (mut firm, factuals) = mill(window);
         firm.below_cost.insert(OUTPUT);
         firm.margin_cut(&[0], &factuals);
-        near(firm.production_line[0].target.unwrap(), 4.0);
+        near(firm.production_line_at(0).target.unwrap(), 4.0);
     }
 }
 
@@ -3398,7 +3398,7 @@ mod optional_efficiency_should {
 
     fn firm_holding(held: Option<usize>) -> Firm {
         let mut firm = Firm::new(1, "maker".into());
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(2.0),
             inputs: vec![STEEL, MACHINE],
@@ -3456,8 +3456,8 @@ mod optional_efficiency_should {
         let factuals = world(InputType::Capital, 1.0);
         let process = &factuals.processes[&1];
         let mut firm = firm_holding(Some(MACHINE));
-        firm.production_line[0].inputs = vec![STEEL];
-        let inputs = firm.line_inputs(process, &firm.production_line[0].inputs);
+        firm.production_line_at_mut(0).inputs = vec![STEEL];
+        let inputs = firm.line_inputs(process, &firm.production_line_at(0).inputs);
         let result = process.do_process(&inputs, Some(1.0), &factuals);
         near(result.iterations, 1.0);
         near(result.changes[&OUTPUT], 3.5);

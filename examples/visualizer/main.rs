@@ -4821,9 +4821,15 @@ fn show_firm_summary(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     ui.label(format!("Wage paid: {:.2}", firm.budget.wage));
     ui.label(format!("Dividend: {:.2}", firm.budget.dividend));
     ui.label(format!("Dead: {}", firm.dead));
-    if !firm.econ_modules.is_empty() {
+    // Production lines are listed with the firm's lines, not here.
+    let other_modules: Vec<_> = firm
+        .econ_modules
+        .iter()
+        .filter(|module| !matches!(module, simpler_economy::game::econ_module::EconomicModule::Production(_)))
+        .collect();
+    if !other_modules.is_empty() {
         ui.label("Economic modules:");
-        for module in &firm.econ_modules {
+        for module in other_modules {
             ui.label(format!("  {}: {}", module.label(), module.summary()));
         }
     }
@@ -4936,7 +4942,7 @@ fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
                 (firm.plan.fund, days * cost, "coin")
             }
             simpler_economy::game::personality::FirmGoal::AddLine { process } | simpler_economy::game::personality::FirmGoal::DropLine { process } => {
-                let ended = firm.production_line.iter().find(|l| l.process == *process).map(|l| if l.completed > 0.0 { l.completed } else { l.attempted }).unwrap_or(0.0);
+                let ended = firm.production_lines().find(|l| l.process == *process).map(|l| if l.completed > 0.0 { l.completed } else { l.attempted }).unwrap_or(0.0);
                 (ended, firm.plan.aim, "runs")
             }
             simpler_economy::game::personality::FirmGoal::Gather { good, target } => {
@@ -4971,7 +4977,7 @@ fn show_firm_details(ui: &mut egui::Ui, state: &PlayState, id: usize) {
     ui.label(format!("Strategy mode: {:?}    Intent: {:?}", firm.strategy.mode, firm.strategy.intent));
     ui.separator();
     ui.label("Production lines:");
-    for line in &firm.production_line {
+    for line in firm.production_lines() {
         let name = state.factuals.get_process(line.process).map(|p| p.name.as_str()).unwrap_or("?");
         let target = line.target.map(|t| format!("{:.1}", t)).unwrap_or_else(|| "open".to_string());
         ui.label(format!("{}  target={}  completed={:.1}/{:.1}", name, target, line.completed, line.attempted));
@@ -5066,7 +5072,7 @@ fn producers_of(state: &PlayState, good: usize) -> Vec<(usize, bool, f64, f64, f
         }
     }
     for (id, firm) in &state.actors.firms {
-        if firm.production_line.iter().any(|line| makes(line.process)) {
+        if firm.production_lines().any(|line| makes(line.process)) {
             let offered = firm.day_offered.get(&good).copied().unwrap_or(0.0);
             let produced = firm.property.get(&good).map(|r| r.made).unwrap_or(0.0);
             let sold = firm.property.get(&good).map(|r| r.sold).unwrap_or(0.0);

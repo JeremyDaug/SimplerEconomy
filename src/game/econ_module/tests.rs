@@ -122,14 +122,14 @@ impl World {
     fn module(&self) -> &DomesticMerchant {
         match &self.merchant().econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
-            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) => unreachable!("expected domestic merchant"),
+            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) | EconomicModule::Production(_) => unreachable!("expected domestic merchant"),
         }
     }
 
     fn module_mut(&mut self) -> &mut DomesticMerchant {
         match &mut self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant").econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
-            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) => unreachable!("expected domestic merchant"),
+            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) | EconomicModule::Production(_) => unreachable!("expected domestic merchant"),
         }
     }
 
@@ -647,7 +647,7 @@ fn hold_back_working_capital_before_the_owners_are_paid() {
 fn keep_a_firm_with_no_line_alive_while_a_module_is_active() {
     let w = world(0.6).with_merchant(100.0);
     let mut firm = w.merchant().clone();
-    assert!(firm.production_line.is_empty() && firm.is_domestic_merchant());
+    assert!(!firm.has_production_lines() && firm.is_domestic_merchant());
     firm.planning(&w.factuals, Some(&w.market));
     assert!(!firm.is_dead(), "no line is not starving when a module is active");
     assert_eq!(firm.econ_modules.len(), 1);

@@ -78,7 +78,7 @@ impl Nation {
                 target_runs: target_units,
                 status: crate::game::firm::LineStatus::Active,
             });
-            firm.production_line.push(crate::game::firm::ProductionLine {
+            firm.add_production_line(crate::game::firm::ProductionLine {
                 process: process_id,
                 target: Some(target_units),
                 inputs: factuals
@@ -140,7 +140,7 @@ impl Nation {
                     target_runs: 1.0,
                     status: crate::game::firm::LineStatus::Active,
                 });
-                firm.production_line.push(crate::game::firm::ProductionLine {
+                firm.add_production_line(crate::game::firm::ProductionLine {
                     process: process_id,
                     target: Some(1.0),
                     inputs: factuals
@@ -192,10 +192,10 @@ impl Nation {
         if let Some(line) = firm.strategy.lines.first_mut() {
             line.target_runs = target;
         }
-        if let Some(pline) = firm.production_line.first_mut() {
+        if let Some(pline) = firm.first_production_line_mut() {
             pline.target = Some(target);
         } else if let Some(sline) = firm.strategy.lines.first() {
-            firm.production_line.push(crate::game::firm::ProductionLine {
+            firm.add_production_line(crate::game::firm::ProductionLine {
                 process: sline.process,
                 target: Some(target),
                 inputs: factuals
