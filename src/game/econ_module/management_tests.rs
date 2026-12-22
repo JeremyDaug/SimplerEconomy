@@ -589,6 +589,54 @@ fn an_owner_of_several_firms_water_fills_its_time_without_waste() {
 }
 
 #[test]
+fn an_owner_holds_back_leisure_by_the_price_share() {
+    let factuals = world(true);
+    // market price of managerial work is 2.0.
+    let setup = |leisure: f64| {
+        let mut market = self::market(2.0);
+        market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+        let firms = vec![saw_needing(1, 12.0), manager_shop(20, 50.0)];
+        let mut owner = pop_with(7, 8.0, 5.0);
+        owner.records.leisure_rate = leisure;
+        (market, firms, vec![owner])
+    };
+    // No leisure value: all 8.0 time can go to managing.
+    let (market, mut firms, mut pops) = setup(0.0);
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 8.0);
+    near(pop_time(&pops[0]), 0.0);
+
+    // Leisure worth the price: half the time, 4.0, and 4.0 stays.
+    let (market, mut firms, mut pops) = setup(2.0);
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 4.0);
+    near(pop_time(&pops[0]), 4.0);
+    near(pops[0].property[&COIN].quantity, 5.0);
+
+    // Leisure worth 9x the price: a tenth, 0.8, and the firm buys the rest.
+    let (market, mut firms, mut pops) = setup(18.0);
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 0.8);
+    near(pop_time(&pops[0]), 7.2);
+    let mut offers = offers_of(20, 50.0);
+    day(&market, &factuals, &mut firms, &mut offers);
+    near(firms[0].management.work_need, 11.2);
+    near(50.0 - offers[0].amount, 12.0);
+    assert_eq!(firms[0].management.fulfillment, 1.0);
+
+    // A small firm needing less than the offered share takes only its need.
+    let mut market = self::market(2.0);
+    market.issue_ownership(crate::game::market::OwnershipSubject::Firm(1), 7, 1.0);
+    let mut firms = vec![saw_needing(1, 4.0)];
+    let mut owner = pop_with(7, 8.0, 0.0);
+    owner.records.leisure_rate = 2.0;
+    let mut pops = vec![owner];
+    run_owner_management_labor(&market, &factuals, &mut pops, &mut firms);
+    near(firms[0].management.owner_buffer, 4.0);
+    near(pop_time(&pops[0]), 4.0);
+}
+
+#[test]
 fn a_pop_owner_with_little_time_gives_only_what_it_has() {
     let factuals = world(true);
     let mut market = market(2.0);

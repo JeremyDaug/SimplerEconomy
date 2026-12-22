@@ -477,10 +477,21 @@ pub fn owner_firms(market: &Market, firms: &[Firm], pops: &[Pop]) -> BTreeMap<us
 /// their jobs. A unit test that calls [`super::run_management_phase`] directly
 /// calls this first if it wants owner labor.
 ///
+/// # Leisure
+///
+/// Managing competes with leisure as well as with other work. An owner keeps
+/// back the share of its time that leisure out-pays, the same rule as
+/// `Pop::hold_back_leisure`: with `p` the market price of
+/// `managerial_work` and `leisure` the pop's `records.leisure_rate`, it
+/// offers `p / (p + leisure)` of its time. A pop with no leisure rate offers
+/// all of it, and a price of 0 or less offers none. Only the time actually
+/// given is taken from the pop. A world without `managerial_work` has no
+/// owner labor.
+///
 /// # Allocation
 ///
-/// Each pop that owns at least one live firm can give up to all the `time` it
-/// holds. Owners are served in pop id order. For one owner, the time is
+/// Each pop that owns at least one live firm can give up to that leisure
+/// share of the `time` it holds. Owners are served in pop id order. For one owner, the time is
 /// spread over the firms it owns by water-filling, in rounds:
 ///
 /// 1. Each owned firm has room for its gross need
@@ -507,6 +518,8 @@ pub fn run_owner_management_labor(market: &Market, factuals: &Factuals, pops: &m
     for firm in firms.iter_mut() {
         firm.management.owner_buffer = 0.0;
     }
+    let Some(work_good) = managerial_work_good(factuals) else { return };
+    let price = market.price(work_good).max(0.0);
     let owned = owner_firms(market, firms, pops);
     // Gross need of each firm, by id.
     let mut need: HashMap<usize, f64> = HashMap::new();
@@ -519,7 +532,15 @@ pub fn run_owner_management_labor(market: &Market, factuals: &Factuals, pops: &m
     pop_ids.sort_unstable();
     for pop_id in pop_ids {
         let Some(pop_at) = pops.iter().position(|pop| pop.id == pop_id) else { continue };
-        let mut left = pops[pop_at].property.get(&TIME).map_or(0.0, |row| row.quantity).max(0.0);
+        let leisure = pops[pop_at].records.leisure_rate.max(0.0);
+        let leisure_share = if leisure <= 0.0 {
+            1.0
+        } else if price <= 0.0 {
+            0.0
+        } else {
+            price / (price + leisure)
+        };
+        let mut left = pops[pop_at].property.get(&TIME).map_or(0.0, |row| row.quantity).max(0.0) * leisure_share;
         if left <= 0.0 {
             continue;
         }
