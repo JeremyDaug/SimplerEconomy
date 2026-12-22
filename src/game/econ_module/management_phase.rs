@@ -113,10 +113,12 @@ pub(crate) fn run_management_phase(
                 let (filled, spent) = execute_fills(coin, &mut trader, pops, firms, offers, good, &fills, sales, book);
                 got += filled;
                 paid += spent;
-                // The bid shows demand for the good at the market price, so an
-                // unmet bid does not push the price up day after day.
-                let stand_in = BuyOrder { max_price: market.price(good), ..buy };
-                note_storage_demand(market, offers, book, &stand_in, filled, buyer);
+                // The bid goes on the book at its limit (price_mult times the
+                // market price), so an unmet bid with no seller pushes the
+                // price up toward what firms will pay, and someone starts
+                // making managerial work. Clerical work gets its price from
+                // the bids that clear against its sellers.
+                note_storage_demand(market, offers, book, &buy, filled, buyer);
             }
         }
         // Use: what was bought joins the credit and the day's need comes off it.
