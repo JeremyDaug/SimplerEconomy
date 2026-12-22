@@ -802,6 +802,9 @@ impl Market {
                 && !factuals.is_untradeable(offer.good)
                 && !banned.contains(&offer.good)
         });
+        // Off-market internal transfers (highly integrated) and first-dibs supply
+        // (moderate ties) between parents and subsidiaries, before open shopping.
+        crate::game::internal_trade::run_off_market_supply(self, factuals, firms, &mut offers, banned);
         let mut nation_minted = crate::game::nation::BorrowOutcome::default();
         let mut early_sales: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
         // The day's book starts before the nation's early buys, so those

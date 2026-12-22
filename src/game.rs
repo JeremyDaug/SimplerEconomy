@@ -20,6 +20,7 @@ pub mod firm;
 pub mod good;
 pub mod household;
 pub mod institution;
+pub mod internal_trade;
 pub mod job;
 pub mod ledger;
 pub mod market;
