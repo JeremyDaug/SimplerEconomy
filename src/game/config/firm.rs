@@ -989,10 +989,18 @@ pub struct SubfirmConfig {
     pub direct_found_standup_mult: f64,
     /// Initial production target multiplier for parent-founded subsidiaries.
     pub direct_found_target_mult: f64,
+    /// Minimum parent complexity before directly founding a new subsidiary.
+    pub direct_found_min_complexity: f64,
+    /// Required fractional complexity advantage of subsidiary oversight over internal expansion.
+    pub direct_found_margin: f64,
+    /// Cooldown days after directly founding a subsidiary before the parent may found another.
+    pub direct_found_cooldown_days: u32,
     /// Runway threshold (days of running cost) below which a firm is distressed for rescue buyouts.
     pub rescue_min_runway_days: f64,
     /// Maximum fraction of an investor's spare coin spent on a single rescue capital injection.
     pub rescue_max_cash_share: f64,
+    /// Cooldown days after a rescue buyout before the buyer or target participates in another.
+    pub rescue_cooldown_days: u32,
     /// Minimum `effective_control` at which a parent bails out a starving child.
     pub bailout_control_threshold: f64,
     /// Maximum fraction of a parent's spare coin transferred in a single bailout.
@@ -1011,7 +1019,7 @@ impl Default for SubfirmConfig {
             oversight_min_stake: 0.20,
             oversight_base_cost: 12.0,
             oversight_per_child: 1.5,
-            oversight_scale_k: 0.35,
+            oversight_scale_k: 0.20,
             oversight_control_exp: 1.5,
             spinoff_min_complexity: 30.0,
             spinoff_margin: 0.10,
@@ -1019,13 +1027,17 @@ impl Default for SubfirmConfig {
             spinoff_cooldown_days: 30,
             direct_found_standup_mult: 2.5,
             direct_found_target_mult: 2.0,
+            direct_found_min_complexity: 35.0,
+            direct_found_margin: 0.15,
+            direct_found_cooldown_days: 60,
             rescue_min_runway_days: 3.0,
             rescue_max_cash_share: 0.30,
-            bailout_control_threshold: 0.60,
+            rescue_cooldown_days: 30,
+            bailout_control_threshold: 0.55,
             bailout_max_cash_share: 0.25,
-            liability_control_threshold: 0.60,
+            liability_control_threshold: 0.55,
             first_dibs_min_control: 0.30,
-            internal_transfer_min_control: 0.80,
+            internal_transfer_min_control: 0.75,
         }
     }
 }
@@ -1041,6 +1053,8 @@ impl SubfirmConfig {
         unit_share(problems, "firm.subfirm.spinoff_margin", self.spinoff_margin);
         at_least(problems, "firm.subfirm.direct_found_standup_mult", self.direct_found_standup_mult, 1.0);
         at_least(problems, "firm.subfirm.direct_found_target_mult", self.direct_found_target_mult, 1.0);
+        at_least(problems, "firm.subfirm.direct_found_min_complexity", self.direct_found_min_complexity, 0.0);
+        unit_share(problems, "firm.subfirm.direct_found_margin", self.direct_found_margin);
         at_least(problems, "firm.subfirm.rescue_min_runway_days", self.rescue_min_runway_days, 0.0);
         unit_share(problems, "firm.subfirm.rescue_max_cash_share", self.rescue_max_cash_share);
         unit_share(problems, "firm.subfirm.bailout_control_threshold", self.bailout_control_threshold);

@@ -598,6 +598,9 @@ fn load_pops(
             }
         }
         let mut pop = Pop::new(row.id);
+        pop.personality = simpler_economy::game::personality::Personality::drawn(
+            simpler_economy::playstate::POP_PERSONALITY_SALT ^ (row.id as u64),
+        );
         // Desire amounts use the household count, so the count is set first.
         if let Some(count) = row.households {
             if !count.is_finite() || count <= 0.0 {
@@ -760,6 +763,9 @@ fn load_firms(
             production_line.push(build_firm_line(path, line, processes, goods)?);
         }
         let mut firm = Firm::new(row.id, row.name);
+        firm.personality = simpler_economy::game::personality::Personality::drawn(
+            simpler_economy::playstate::FIRM_PERSONALITY_SALT ^ (row.id as u64),
+        );
         firm.set_production_lines(production_line);
         let mut seen_goods = Vec::new();
         for stock in &row.stock {

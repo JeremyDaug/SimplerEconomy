@@ -494,6 +494,10 @@ pub struct Firm {
     pub spinoff_streak: u32,
     /// Days remaining before this firm may execute another spin-off.
     pub spinoff_cooldown: u32,
+    /// Days remaining before this firm may directly found another subsidiary.
+    pub direct_found_cooldown: u32,
+    /// Days remaining before this firm may participate in another rescue buyout.
+    pub rescue_cooldown: u32,
     /// Time preference. 1.0 is neutral. Defaults to the market config.
     pub time_preference: f64,
     /// Weights that bias this firm's plan selection.
@@ -817,6 +821,8 @@ impl Firm {
             draw_subfirm_dividends: true,
             spinoff_streak: 0,
             spinoff_cooldown: 0,
+            direct_found_cooldown: 0,
+            rescue_cooldown: 0,
             time_preference: 1.0,
             personality: crate::game::personality::Personality::default(),
             plan: crate::game::personality::FirmPlan::default(),

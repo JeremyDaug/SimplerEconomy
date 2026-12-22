@@ -4,10 +4,10 @@
 //! ascending-id iteration order, and mint subsidiary shares directly to the
 //! owning firm via live share units.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::game::config::SubfirmConfig;
-use crate::game::econ_module::{complexity, is_exempt, is_support_process, marginal_cost, oversight_complexity};
+use crate::game::econ_module::{complexity, is_exempt, is_support_process, oversight_complexity};
 use crate::game::factuals::Factuals;
 use crate::game::firm::{Firm, FirmPRow, ProductionLine};
 use crate::game::good::TIME;
@@ -17,6 +17,109 @@ use crate::game::personality::{Personality, OWNER_SHARE};
 use crate::game::pop::line_value;
 use crate::game::process::{InputType, Process};
 use crate::game::share::{blended, issue_for_capital, mint_for_firm_owner, share_id, value_share};
+
+/// Daily counters for subfirm, buyout, bailout, collapse, and off-market supply activity.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SubfirmDayStats {
+    pub spinoffs: usize,
+    pub direct_foundings: usize,
+    pub rescue_rescued: usize,
+    pub rescue_merged: usize,
+    pub rescue_liquidated: usize,
+    pub rescue_coin: f64,
+    pub bailouts: usize,
+    pub bailout_coin: f64,
+    pub parent_collapse_absorptions: usize,
+    pub parent_collapse_coin: f64,
+    pub parent_collapse_cascades: usize,
+    pub internal_transfers: usize,
+    pub first_dibs_trades: usize,
+    pub internal_trade_units: f64,
+    pub internal_trade_coin: f64,
+}
+
+/// Snapshot of a live firm's share valuation and production input/output goods
+/// used to score acquisition candidates without cross-firm contention.
+#[derive(Debug, Clone, Default)]
+pub struct FirmTargetProfile {
+    pub firm_id: usize,
+    pub share_good: usize,
+    pub blended_value: f64,
+    pub market_price: f64,
+    pub inputs: HashSet<usize>,
+    pub outputs: HashSet<usize>,
+}
+
+/// Collects a firm's non-time, non-currency required input goods and output goods
+/// across all its production lines.
+pub fn firm_io_goods(
+    firm: &Firm,
+    factuals: &Factuals,
+    currencies: &[usize],
+) -> (HashSet<usize>, HashSet<usize>) {
+    let mut inputs = HashSet::new();
+    let mut outputs = HashSet::new();
+    for line in firm.production_lines() {
+        let Some(proc) = factuals.get_process(line.process) else {
+            continue;
+        };
+        for inp in &proc.inputs {
+            if inp.good != TIME && !inp.is_optional() && !currencies.contains(&inp.good) {
+                inputs.insert(inp.good);
+            }
+        }
+        for out in &proc.outputs {
+            if out.good != TIME && !currencies.contains(&out.good) {
+                outputs.insert(out.good);
+            }
+        }
+    }
+    (inputs, outputs)
+}
+
+/// Counts vertical supply links between `buyer` and `target`:
+/// - upstream: goods `target` produces that `buyer` uses as required inputs,
+/// - downstream: goods `buyer` produces that `target` uses as required inputs.
+pub fn vertical_fit(buyer: &Firm, target: &Firm, factuals: &Factuals, currencies: &[usize]) -> usize {
+    let (b_in, b_out) = firm_io_goods(buyer, factuals, currencies);
+    let (t_in, t_out) = firm_io_goods(target, factuals, currencies);
+    let upstream = t_out.iter().filter(|g| b_in.contains(g)).count();
+    let downstream = t_in.iter().filter(|g| b_out.contains(g)).count();
+    upstream + downstream
+}
+
+/// Builds deterministic acquisition target profiles for all live non-exempt firms on `market`.
+pub fn build_target_profiles(
+    factuals: &Factuals,
+    market: &Market,
+    firms: &HashMap<usize, Firm>,
+) -> BTreeMap<usize, FirmTargetProfile> {
+    let mut profiles = BTreeMap::new();
+    for &id in &market.firms {
+        let Some(firm) = firms.get(&id) else {
+            continue;
+        };
+        if firm.is_dead() || is_exempt(firm, market) {
+            continue;
+        }
+        let sg = share_id(id);
+        let bv = blended(&value_share(firm, market, sg));
+        let mp = market.price(sg).max(0.0);
+        let (inputs, outputs) = firm_io_goods(firm, factuals, &market.currencies);
+        profiles.insert(
+            id,
+            FirmTargetProfile {
+                firm_id: id,
+                share_good: sg,
+                blended_value: bv,
+                market_price: mp,
+                inputs,
+                outputs,
+            },
+        );
+    }
+    profiles
+}
 
 /// Allocates the next unused firm id (skipping ids in `firms`, `market.firms`,
 /// or still referenced by `market.ownership`).
@@ -320,7 +423,7 @@ pub fn direct_found_subfirm(
     }
 
     let parent = firms.get(&parent_id)?;
-    if is_exempt(parent, market) || parent.settling {
+    if is_exempt(parent, market) || parent.settling || parent.direct_found_cooldown > 0 {
         return None;
     }
 
@@ -366,9 +469,8 @@ pub fn direct_found_subfirm(
         + cfg.oversight_per_child
         + cfg.oversight_scale_k * child_own * ctrl_term;
 
-    // Also allow if parent has high internal marginal cost (or vertical cost-cutting motive).
-    let internal_cost = marginal_cost(parent, &process, boosted_target, factuals, market);
-    if internal_delta <= sub_delta && internal_cost <= 0.0 {
+    // Require subsidiary oversight to strictly beat internal marginal complexity by direct_found_margin.
+    if internal_delta <= sub_delta * (1.0 + cfg.direct_found_margin) {
         return None;
     }
 
@@ -401,6 +503,7 @@ pub fn direct_found_subfirm(
     });
     // Quick stand-up: not placed in settling so the subsidiary ramps rapidly.
     mint_for_firm_owner(factuals, &mut child, &mut parent);
+    parent.direct_found_cooldown = cfg.direct_found_cooldown_days;
 
     market.firms.insert(child_id);
     firms.insert(parent_id, parent);
@@ -428,6 +531,16 @@ pub fn run_direct_subfirm_founding(
     let mut proc_ids: Vec<usize> = factuals.processes.keys().copied().collect();
     proc_ids.sort_unstable();
 
+    let min_complexity = factuals.config.firm.subfirm.direct_found_min_complexity;
+    // Tick down direct-founding cooldowns once per day.
+    for &pid in &parent_ids {
+        if let Some(parent) = firms.get_mut(&pid) {
+            if parent.direct_found_cooldown > 0 {
+                parent.direct_found_cooldown = parent.direct_found_cooldown.saturating_sub(1);
+            }
+        }
+    }
+
     let mut created = Vec::new();
     for pid in parent_ids {
         let Some(parent) = firms.get(&pid) else {
@@ -435,13 +548,14 @@ pub fn run_direct_subfirm_founding(
         };
         if is_exempt(parent, market)
             || parent.settling
+            || parent.direct_found_cooldown > 0
             || parent.management.fulfillment < min_ful
             || !parent.has_production_lines()
         {
             continue;
         }
-        // Only firms with meaningful scale consider direct subsidiary founding.
-        if complexity(parent, factuals, None).total < factuals.config.firm.subfirm.spinoff_min_complexity * 0.5 {
+        // Only genuinely complex parents offload new lines into a subsidiary.
+        if complexity(parent, factuals, None).total < min_complexity {
             continue;
         }
         // Prefer a process that supplies one of the parent's struggling inputs or has strong unmet demand.
@@ -498,19 +612,138 @@ pub fn is_distressed(firm: &Firm, market: &Market, cfg: &SubfirmConfig) -> bool 
         && firm.average_margin().is_some_and(|m| m < 0.0)
 }
 
-/// Daily pass for quick capital-injection rescue buyouts.
+/// Post-buyout disposition chosen by a controlling acquirer for a distressed target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RescueDisposition {
+    /// Target is viable; kept alive as a subsidiary.
+    Rescued,
+    /// Target is non-viable but vertically integral; lines, books, coin, and goods
+    /// are absorbed into the buyer and the empty shell is marked dead.
+    Merged,
+    /// Target is non-viable and unrelated/unsalvageable; marked dead for liquidation.
+    Liquidated,
+}
+
+/// Record of one rescue buyout or controlling-parent distressed disposition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RescueOutcome {
+    pub investor_id: usize,
+    pub target_id: usize,
+    pub shares_issued: f64,
+    pub coin_injected: f64,
+    pub disposition: RescueDisposition,
+}
+
+/// Whether a distressed target firm is structurally non-viable rather than
+/// experiencing a brief liquidity crunch.
+pub fn is_non_viable(target: &Firm, factuals: &Factuals, market: &Market) -> bool {
+    if !target.has_production_lines() {
+        return false;
+    }
+    if target.starve_days >= 2 {
+        return true;
+    }
+    let losing = target.average_margin().is_some_and(|m| m < 0.0);
+    if !losing {
+        return false;
+    }
+    if target.starve_days >= 1 {
+        return true;
+    }
+    // Losing firm whose production lines are all unprofitable at current market prices.
+    target.production_lines().all(|line| {
+        factuals
+            .get_process(line.process)
+            .is_none_or(|proc| {
+                let lv = line_value(proc, Some(market), factuals);
+                lv.output <= lv.cost
+            })
+    })
+}
+
+/// Whether `target_id` has any active deposits or unpaid loans at any live bank.
+fn has_open_bank_obligations(target_id: usize, firms: &HashMap<usize, Firm>) -> bool {
+    let target_actor = crate::game::actor::Actor::Firm(target_id);
+    firms.values().any(|f| {
+        !f.is_dead()
+            && f.bank().is_some_and(|b| {
+                b.deposits.get(&target_actor).copied().unwrap_or(0.0) > 1e-9
+                    || b.loans.iter().any(|l| l.borrower == target_actor && l.principal > 1e-9)
+            })
+    })
+}
+
+/// Absorbs `target` into `buyer`: moves non-duplicate production lines, per-process
+/// books, pending tax, and all coin and non-self goods from `target` into `buyer`,
+/// then marks `target` dead so `liquidate_dead_firms` retires its shares cleanly.
 ///
-/// Distressed firms accept capital injections from cash-rich firms in exchange
-/// for newly issued shares priced near `blended` share value (with a 20% distress
-/// discount when starving, floored at 1.0). Coin moves `investor -> target` and
-/// stays inside `target` to keep it alive.
+/// Strictly conserves coin and all goods.
+pub fn merge_firm_into_buyer(buyer: &mut Firm, target: &mut Firm) {
+    let existing_procs: HashSet<usize> = buyer.production_lines().map(|l| l.process).collect();
+    let lines: Vec<ProductionLine> = target.production_lines().cloned().collect();
+    target.set_production_lines(Vec::new());
+
+    for line in lines {
+        let proc_id = line.process;
+        if !existing_procs.contains(&proc_id) {
+            buyer.add_production_line(line);
+            if let Some(book) = target.line_books.remove(&proc_id) {
+                buyer.line_books.insert(proc_id, book);
+            }
+            if let Some(age) = target.line_age.remove(&proc_id) {
+                buyer.line_age.insert(proc_id, age);
+            }
+            if let Some(idle) = target.line_idle_days.remove(&proc_id) {
+                buyer.line_idle_days.insert(proc_id, idle);
+            }
+            if let Some(loss) = target.line_loss_days.remove(&proc_id) {
+                buyer.line_loss_days.insert(proc_id, loss);
+            }
+        }
+    }
+
+    // Transfer all coin and non-self goods (including any 3rd-party shares) to buyer.
+    let self_share = share_id(target.id);
+    let mut goods: Vec<usize> = target.property.keys().copied().collect();
+    goods.sort_unstable();
+    for good in goods {
+        if good == self_share {
+            continue;
+        }
+        let qty = target.holding(good);
+        if qty > 0.0 {
+            let moved = target.release_good(good, qty);
+            if moved > 0.0 {
+                buyer.receive_good(good, moved);
+            }
+        }
+    }
+
+    if target.pending_tax > 0.0 {
+        buyer.pending_tax += target.pending_tax;
+        target.pending_tax = 0.0;
+    }
+    target.dead = true;
+}
+
+/// Daily pass for throttled capital-injection rescue buyouts with post-buyout
+/// merge-or-liquidate disposition for non-viable targets.
 ///
-/// Returns `Vec<(investor_id, target_id, shares_issued, coin_injected)>`.
+/// - Enforces per-buyer and per-target cooldowns (`rescue_cooldown_days`).
+/// - Scores distressed targets by vertical supply fit and valuation discount
+///   rather than picking the lowest id.
+/// - When a controlling buyer (`stake >= 0.50`) acquires or already controls a
+///   non-viable distressed target:
+///   - **Merge/absorb** if vertically integral (`vertical_fit > 0`) and bank-clear.
+///   - **Liquidate** if unrelated or unsalvageable, winding down instead of
+///     propping up a zombie shell.
+///
+/// Strictly conserves coin and goods.
 pub fn run_rescue_buyouts(
     factuals: &mut Factuals,
     market: &Market,
     firms: &mut HashMap<usize, Firm>,
-) -> Vec<(usize, usize, f64, f64)> {
+) -> Vec<RescueOutcome> {
     let Some(coin) = market.principal() else {
         return Vec::new();
     };
@@ -518,31 +751,92 @@ pub fn run_rescue_buyouts(
     let mut ids: Vec<usize> = market.firms.iter().copied().collect();
     ids.sort_unstable();
 
+    // Tick down rescue cooldowns once per day.
+    for &id in &ids {
+        if let Some(f) = firms.get_mut(&id) {
+            if f.rescue_cooldown > 0 {
+                f.rescue_cooldown = f.rescue_cooldown.saturating_sub(1);
+            }
+        }
+    }
+
     let distressed: Vec<usize> = ids
         .iter()
         .copied()
-        .filter(|id| firms.get(id).is_some_and(|f| is_distressed(f, market, &cfg)))
+        .filter(|id| {
+            firms.get(id).is_some_and(|f| {
+                f.rescue_cooldown == 0 && !f.is_bank() && is_distressed(f, market, &cfg)
+            })
+        })
         .collect();
     if distressed.is_empty() {
         return Vec::new();
     }
 
+    let tie_key = |buyer_id: usize, target_id: usize| -> u64 {
+        let mut z = (buyer_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (target_id as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+
     let mut results = Vec::new();
-    let mut rescued: HashSet<usize> = HashSet::new();
+    let mut handled: HashSet<usize> = HashSet::new();
 
     for investor_id in ids {
-        if rescued.len() == distressed.len() {
+        if handled.len() == distressed.len() {
             break;
         }
         let Some(inv) = firms.get(&investor_id) else {
             continue;
         };
-        if is_exempt(inv, market) || inv.is_dead() || is_distressed(inv, market, &cfg) {
+        if is_exempt(inv, market)
+            || inv.is_dead()
+            || inv.rescue_cooldown > 0
+            || is_distressed(inv, market, &cfg)
+        {
             continue;
         }
         if inv.personality.aggression < -0.2 {
             continue;
         }
+
+        // First: if this firm already holds controlling stake (>= 0.50) in a non-viable
+        // distressed subsidiary, dispose of it directly (merge or liquidate) without
+        // throwing additional rescue cash at a zombie shell.
+        let controlled_non_viable = distressed.iter().copied().find(|&tid| {
+            tid != investor_id
+                && !handled.contains(&tid)
+                && market.ownership_graph.stake(crate::game::actor::Actor::Firm(investor_id), tid) >= 0.50
+                && firms.get(&tid).is_some_and(|t| is_non_viable(t, factuals, market))
+        });
+        if let Some(target_id) = controlled_non_viable {
+            let bank_busy = has_open_bank_obligations(target_id, firms);
+            let mut investor = firms.remove(&investor_id).unwrap();
+            let mut target = firms.remove(&target_id).unwrap();
+            let vfit = vertical_fit(&investor, &target, factuals, &market.currencies);
+            let disposition = if vfit > 0 && !bank_busy {
+                merge_firm_into_buyer(&mut investor, &mut target);
+                RescueDisposition::Merged
+            } else {
+                target.dead = true;
+                RescueDisposition::Liquidated
+            };
+            investor.rescue_cooldown = cfg.rescue_cooldown_days;
+            target.rescue_cooldown = cfg.rescue_cooldown_days;
+            handled.insert(target_id);
+            results.push(RescueOutcome {
+                investor_id,
+                target_id,
+                shares_issued: 0.0,
+                coin_injected: 0.0,
+                disposition,
+            });
+            firms.insert(investor_id, investor);
+            firms.insert(target_id, target);
+            continue;
+        }
+
         let keep = inv.reserve_target + inv.line_fund + inv.plan.fund + inv.econ_reserve_need(market, factuals);
         let spare = (inv.holding(coin) - keep).max(0.0);
         let max_spend = spare * cfg.rescue_max_cash_share;
@@ -550,13 +844,42 @@ pub fn run_rescue_buyouts(
             continue;
         }
 
-        // Pick the first unrescued distressed target that this investor doesn't already supermajority-own.
-        let target_id = distressed.iter().copied().find(|&tid| {
-            tid != investor_id
-                && !rescued.contains(&tid)
-                && market.ownership_graph.stake(crate::game::actor::Actor::Firm(investor_id), tid) < 0.67
-        });
-        let Some(target_id) = target_id else {
+        // Score eligible distressed targets by vertical supply fit + valuation discount.
+        let mut best_target: Option<(usize, f64, u64)> = None;
+        for &tid in &distressed {
+            if tid == investor_id || handled.contains(&tid) {
+                continue;
+            }
+            if market.ownership_graph.stake(crate::game::actor::Actor::Firm(investor_id), tid) >= 0.67 {
+                continue;
+            }
+            let target = &firms[&tid];
+            let vfit = vertical_fit(inv, target, factuals, &market.currencies);
+            let non_viable = is_non_viable(target, factuals, market);
+            // Skip spending fresh cash on non-viable unrelated targets unless they have
+            // meaningful asset value (cash + stock) worth stripping.
+            if non_viable && vfit == 0 {
+                let sg = share_id(tid);
+                let bv = blended(&value_share(target, market, sg));
+                if bv <= 1.0 {
+                    continue;
+                }
+            }
+            let sg = share_id(tid);
+            let bv = blended(&value_share(target, market, sg));
+            let mp = market.price(sg).max(1.0);
+            let val_discount = ((bv - mp) / mp).clamp(-1.0, 3.0);
+            let score = vfit as f64 * 1.5 + val_discount - if non_viable { 0.5 } else { 0.0 };
+            let tk = tie_key(investor_id, tid);
+            let better = match best_target {
+                None => true,
+                Some((_, bs, btk)) => score > bs + 1e-9 || ((score - bs).abs() <= 1e-9 && tk > btk),
+            };
+            if better {
+                best_target = Some((tid, score, tk));
+            }
+        }
+        let Some((target_id, _, _)) = best_target else {
             continue;
         };
 
@@ -577,13 +900,41 @@ pub fn run_rescue_buyouts(
             continue;
         }
 
+        let bank_busy = has_open_bank_obligations(target_id, firms);
         let mut investor = firms.remove(&investor_id).unwrap();
         let mut target = firms.remove(&target_id).unwrap();
+        let non_viable = is_non_viable(&target, factuals, market);
         let (issued, paid) = issue_for_capital(factuals, &mut target, &mut investor, coin, capital, share_price);
         if issued >= 1.0 && paid > 0.0 {
-            target.starve_days = 0;
-            rescued.insert(target_id);
-            results.push((investor_id, target_id, issued, paid));
+            let sg = share_id(target_id);
+            let new_stake = if target.shares_outstanding > 1e-9 {
+                investor.holding(sg) / target.shares_outstanding
+            } else {
+                0.0
+            };
+            let disposition = if non_viable && new_stake + 1e-9 >= 0.50 {
+                let vfit = vertical_fit(&investor, &target, factuals, &market.currencies);
+                if vfit > 0 && !bank_busy {
+                    merge_firm_into_buyer(&mut investor, &mut target);
+                    RescueDisposition::Merged
+                } else {
+                    target.dead = true;
+                    RescueDisposition::Liquidated
+                }
+            } else {
+                target.starve_days = 0;
+                RescueDisposition::Rescued
+            };
+            investor.rescue_cooldown = cfg.rescue_cooldown_days;
+            target.rescue_cooldown = cfg.rescue_cooldown_days;
+            handled.insert(target_id);
+            results.push(RescueOutcome {
+                investor_id,
+                target_id,
+                shares_issued: issued,
+                coin_injected: paid,
+                disposition,
+            });
         }
         firms.insert(investor_id, investor);
         firms.insert(target_id, target);
@@ -1016,13 +1367,208 @@ mod tests {
 
         let done = run_rescue_buyouts(&mut factuals, &market, &mut firms);
         assert_eq!(done.len(), 1);
-        let (inv_id, tid, issued, paid) = done[0];
-        assert_eq!((inv_id, tid), (1, 2));
-        assert!(issued >= 1.0);
-        assert!(paid > 0.0);
+        let out = done[0];
+        assert_eq!((out.investor_id, out.target_id), (1, 2));
+        assert_eq!(out.disposition, RescueDisposition::Rescued);
+        assert!(out.shares_issued >= 1.0);
+        assert!(out.coin_injected > 0.0);
         assert_eq!(firms[&2].starve_days, 0);
-        assert_eq!(firms[&1].holding(share_id(2)), issued);
+        assert_eq!(firms[&1].holding(share_id(2)), out.shares_issued);
+        assert!(firms[&1].rescue_cooldown > 0);
+        assert!(firms[&2].rescue_cooldown > 0);
         assert!(((firms[&1].holding(1) + firms[&2].holding(1)) - before_coin).abs() < 1e-9);
+    }
+
+    #[test]
+    fn direct_founding_respects_cooldown_and_complexity_bar() {
+        let (mut factuals, mut market) = world_with_two_unrelated_processes();
+        factuals.config.firm.subfirm.oversight_base_cost = 4.0;
+        factuals.config.firm.subfirm.direct_found_cooldown_days = 15;
+        factuals.config.firm.found_target = 25.0;
+        let mut parent = Firm::new(1, "RichParent".into());
+        parent.personality.centralization = -0.5;
+        parent.property.insert(1, FirmPRow::new().with_quantity(10_000.0));
+        parent.add_production_line(ProductionLine {
+            process: 10,
+            target: Some(300.0),
+            inputs: vec![],
+            attempted: 300.0,
+            completed: 300.0,
+        });
+        market.firms.insert(1);
+        let mut firms: HashMap<usize, Firm> = [(1, parent)].into_iter().collect();
+
+        let first = direct_found_subfirm(1, 20, 5, &mut factuals, &mut market, &mut firms);
+        assert!(first.is_some());
+        assert_eq!(firms[&1].direct_found_cooldown, 15);
+        // Immediate second attempt is blocked by cooldown.
+        assert!(direct_found_subfirm(1, 20, 6, &mut factuals, &mut market, &mut firms).is_none());
+    }
+
+    #[test]
+    fn rescue_buyout_merges_non_viable_vertical_target_conserving_coin_and_goods() {
+        let (mut factuals, mut market) = world_with_two_unrelated_processes();
+        // Add a downstream process 30 that consumes planks (good 3) to make iron (good 5),
+        // making sawmill (process 10, outputs planks) vertically upstream of buyer!
+        let mut p30 = Process::new(30, "carpentry", 0);
+        p30.inputs.push(ProcessInput::new(3, 1.0, false, InputType::Destroyed, false));
+        p30.outputs.push(ProcessOutput { good: 5, amount: 1.0, fixed: false });
+        factuals.processes.insert(30, p30);
+
+        let mut buyer = Firm::new(1, "CarpentryBuyer".into());
+        buyer.personality.aggression = 0.6;
+        buyer.property.insert(1, FirmPRow::new().with_quantity(3000.0));
+        buyer.add_production_line(ProductionLine {
+            process: 30,
+            target: Some(10.0),
+            inputs: vec![],
+            attempted: 10.0,
+            completed: 10.0,
+        });
+
+        let mut target = Firm::new(2, "FailingSawmill".into());
+        target.starve_days = 3; // non-viable
+        target.shares_outstanding = 1.0;
+        target.property.insert(1, FirmPRow::new().with_quantity(15.0));
+        target.property.insert(2, FirmPRow::new().with_quantity(40.0)); // wood inventory
+        target.property.insert(share_id(2), FirmPRow::new().with_quantity(9.0));
+        target.add_production_line(ProductionLine {
+            process: 10,
+            target: Some(5.0),
+            inputs: vec![],
+            attempted: 5.0,
+            completed: 5.0,
+        });
+        target.line_age.insert(10, 22);
+
+        market.firms.insert(1);
+        market.firms.insert(2);
+        let mut firms: HashMap<usize, Firm> = [(1, buyer), (2, target)].into_iter().collect();
+        let before_coin = firms[&1].holding(1) + firms[&2].holding(1);
+        let before_wood = firms[&1].holding(2) + firms[&2].holding(2);
+
+        let done = run_rescue_buyouts(&mut factuals, &market, &mut firms);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].disposition, RescueDisposition::Merged);
+        assert!(firms[&2].is_dead(), "merged shell must be marked dead");
+        assert_eq!(firms[&1].production_line_count(), 2, "buyer absorbed sawmill line");
+        assert_eq!(firms[&1].line_age.get(&10), Some(&22), "per-process state transferred");
+        // Strict coin and good conservation.
+        let after_coin = firms[&1].holding(1) + firms[&2].holding(1);
+        let after_wood = firms[&1].holding(2) + firms[&2].holding(2);
+        assert!((after_coin - before_coin).abs() < 1e-9);
+        assert!((after_wood - before_wood).abs() < 1e-9);
+        assert!((firms[&1].holding(2) - 40.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rescue_buyout_liquidates_non_viable_unrelated_target_conserving_coin_and_goods() {
+        let (mut factuals, mut market) = world_with_two_unrelated_processes();
+        let mut buyer = Firm::new(1, "SawmillBuyer".into());
+        buyer.personality.aggression = 0.6;
+        buyer.property.insert(1, FirmPRow::new().with_quantity(3000.0));
+        buyer.add_production_line(ProductionLine {
+            process: 10,
+            target: Some(10.0),
+            inputs: vec![],
+            attempted: 10.0,
+            completed: 10.0,
+        });
+
+        // Unrelated smelter (process 20) that is non-viable but has positive asset value.
+        let mut target = Firm::new(2, "FailingSmelter".into());
+        target.starve_days = 3;
+        target.shares_outstanding = 1.0;
+        target.property.insert(1, FirmPRow::new().with_quantity(20.0));
+        target.property.insert(4, FirmPRow::new().with_quantity(50.0)); // ore
+        target.property.insert(share_id(2), FirmPRow::new().with_quantity(9.0));
+        target.add_production_line(ProductionLine {
+            process: 20,
+            target: Some(5.0),
+            inputs: vec![],
+            attempted: 5.0,
+            completed: 5.0,
+        });
+
+        let mut pop = crate::game::pop::Pop::new(1);
+        pop.property.insert(share_id(2), crate::game::pop_property::PopPRow::new(1.0));
+        let mut pops: HashMap<usize, crate::game::pop::Pop> = [(1, pop)].into_iter().collect();
+
+        market.firms.insert(1);
+        market.firms.insert(2);
+        let mut firms: HashMap<usize, Firm> = [(1, buyer), (2, target)].into_iter().collect();
+        let before_coin = firms[&1].holding(1) + firms[&2].holding(1) + pops[&1].holding(1);
+        let before_ore = firms[&1].holding(4) + firms[&2].holding(4) + pops[&1].holding(4);
+
+        let done = run_rescue_buyouts(&mut factuals, &market, &mut firms);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].disposition, RescueDisposition::Liquidated);
+        assert!(firms[&2].is_dead(), "non-viable unrelated target must be marked dead for liquidation");
+        assert_eq!(firms[&1].production_line_count(), 1, "buyer did not absorb unrelated line");
+
+        // Liquidate dead target and verify strict coin & ore conservation across buyer + pop.
+        let mut dead_target = firms.remove(&2).unwrap();
+        let left = crate::game::share::liquidate(&mut dead_target, &market, &mut pops, &mut firms, None);
+        assert!(left.is_empty());
+        let after_coin = firms[&1].holding(1) + pops[&1].holding(1);
+        let after_ore = firms[&1].holding(4) + pops[&1].holding(4);
+        assert!((after_coin - before_coin).abs() < 1e-9);
+        assert!((after_ore - before_ore).abs() < 1e-9);
+    }
+
+    #[test]
+    fn acquire_target_prefers_higher_value_and_vertical_fit_over_lowest_id() {
+        let (mut factuals, mut market) = world_with_two_unrelated_processes();
+        // Process 30 consumes planks (3) -> iron (5), so sawmill (process 10, outputs planks)
+        // is vertically upstream of buyer!
+        let mut p30 = Process::new(30, "carpentry", 0);
+        p30.inputs.push(ProcessInput::new(3, 1.0, false, InputType::Destroyed, false));
+        p30.outputs.push(ProcessOutput { good: 5, amount: 1.0, fixed: false });
+        factuals.processes.insert(30, p30);
+
+        let mut buyer = Firm::new(1, "Buyer".into());
+        buyer.add_production_line(ProductionLine {
+            process: 30,
+            target: Some(10.0),
+            inputs: vec![],
+            attempted: 10.0,
+            completed: 10.0,
+        });
+
+        // Lower-ID unrelated firm (id 2): smelter, overpriced shares.
+        let mut unrelated = Firm::new(2, "Unrelated".into());
+        unrelated.shares_outstanding = 10.0;
+        unrelated.property.insert(1, FirmPRow::new().with_quantity(10.0));
+        unrelated.add_production_line(ProductionLine {
+            process: 20,
+            target: Some(5.0),
+            inputs: vec![],
+            attempted: 5.0,
+            completed: 5.0,
+        });
+
+        // Higher-ID vertically related & undervalued firm (id 5): sawmill!
+        let mut supplier = Firm::new(5, "Supplier".into());
+        supplier.shares_outstanding = 10.0;
+        supplier.property.insert(1, FirmPRow::new().with_quantity(500.0));
+        supplier.add_production_line(ProductionLine {
+            process: 10,
+            target: Some(10.0),
+            inputs: vec![],
+            attempted: 10.0,
+            completed: 10.0,
+        });
+
+        market.firms.insert(1);
+        market.firms.insert(2);
+        market.firms.insert(5);
+        market.set_amv(share_id(2), 50.0);
+        market.set_amv(share_id(5), 20.0);
+        let firms: HashMap<usize, Firm> = [(1, buyer.clone()), (2, unrelated), (5, supplier)].into_iter().collect();
+        market.target_profiles = build_target_profiles(&factuals, &market, &firms);
+
+        let picked = buyer.pick_acquire_target(&factuals, Some(&market));
+        assert_eq!(picked, Some(5), "Acquire must prefer higher-value / vertically related target over lowest id");
     }
 
     #[test]

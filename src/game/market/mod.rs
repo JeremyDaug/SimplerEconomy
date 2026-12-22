@@ -172,6 +172,12 @@ pub struct Market {
     pub(crate) ownership: Vec<OwnershipRight>,
     /// Cached daily ownership & control graph built from live share units.
     pub ownership_graph: crate::game::ownership_graph::OwnershipGraph,
+    /// Cached daily target profiles (blended share value, price, inputs/outputs)
+    /// used by `FirmGoal::Acquire` to score acquisition candidates by value and
+    /// vertical supply fit without cross-firm contention during parallel planning.
+    pub target_profiles: std::collections::BTreeMap<usize, crate::game::subfirm::FirmTargetProfile>,
+    /// Daily telemetry counters for subfirm, buyout, bailout, collapse, and internal trade activity.
+    pub subfirm_stats: crate::game::subfirm::SubfirmDayStats,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
@@ -394,6 +400,8 @@ impl Market {
             pop_removals: Vec::new(),
             ownership: Vec::new(),
             ownership_graph: crate::game::ownership_graph::OwnershipGraph::default(),
+            target_profiles: std::collections::BTreeMap::new(),
+            subfirm_stats: crate::game::subfirm::SubfirmDayStats::default(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
@@ -804,7 +812,11 @@ impl Market {
         });
         // Off-market internal transfers (highly integrated) and first-dibs supply
         // (moderate ties) between parents and subsidiaries, before open shopping.
-        crate::game::internal_trade::run_off_market_supply(self, factuals, firms, &mut offers, banned);
+        let it = crate::game::internal_trade::run_off_market_supply(self, factuals, firms, &mut offers, banned);
+        self.subfirm_stats.internal_transfers += it.internal_transfers;
+        self.subfirm_stats.first_dibs_trades += it.first_dibs_trades;
+        self.subfirm_stats.internal_trade_units += it.units_moved;
+        self.subfirm_stats.internal_trade_coin += it.coin_moved;
         let mut nation_minted = crate::game::nation::BorrowOutcome::default();
         let mut early_sales: HashMap<(Actor, usize), (f64, f64)> = HashMap::new();
         // The day's book starts before the nation's early buys, so those
