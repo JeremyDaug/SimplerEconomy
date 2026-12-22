@@ -75,11 +75,11 @@
 //!    The floors are `deposit_rate >= 0`, `loan_rate >= max(deposit_rate +
 //!    0.0004, 0.0005)`, and non-finite values reset to the initial rates.
 //!
-//! **Overhead.** A bank needs clerical work (good 110, `clerical_work`) and
-//! paper (good 113, `paper`) to run its books. [`Bank::overhead_need`] gives
+//! **Overhead.** A bank needs clerical work (good 110, `clerical_work`) to run
+//! its books. Paper is not demanded directly: it is an optional booster of the
+//! clerical work process. [`Bank::overhead_need`] gives
 //! the day's need: `clerical = 0.1 + 0.002 x accounts + 0.01 x sqrt(deposits +
-//! loan principal)` units (accounts are depositors plus loans), and `paper =
-//! 0.25 x clerical`. In the market phase a bank bids for the units it is short
+//! loan principal)` units (accounts are depositors plus loans). In the market phase a bank bids for the units it is short
 //! of, whole units at up to 2 x market price (`Bank::overhead_orders`),
 //! shows the demand on the day's book at the market price (so an unmet bid
 //! does not push the price up), and spends only cash above required reserves
@@ -90,7 +90,7 @@
 //! fractions carry over as `clerical_credit` instead of being thrown away
 //! (without that, small banks paid for 2-3 times what they used and closed).
 //! At the start of the bank day the bank uses what it holds. Its
-//! `fulfillment` is `0.7 x clerical met + 0.3 x paper met`, at least
+//! `fulfillment` is the share of its clerical work met, at least
 //! `BANK_MIN_OVERHEAD_CAPACITY` (0.25, a bootstrap floor, as supply of both
 //! goods is thin early on), and it scales new loan origination. Deposits are
 //! deliberately not throttled: a deposit throttle (tried at floors of 0.25 and
@@ -167,7 +167,7 @@ use crate::game::pop::Pop;
 
 use super::constants::{
     BANK_BASE_CLERICAL, BANK_CLERICAL_PER_ACCOUNT, BANK_CLERICAL_PER_SQRT_BOOK,
-    BANK_OVERHEAD_PRICE_MULT, BANK_PAPER_PER_CLERICAL, BANK_ACTOR_MIN_RATE_FLOOR, BANK_ARREARS_RATE_SHARE, BANK_BOND_RATE_DISCOUNT, BANK_DEFAULT_RESERVE_RATIO,
+    BANK_OVERHEAD_PRICE_MULT, BANK_ACTOR_MIN_RATE_FLOOR, BANK_ARREARS_RATE_SHARE, BANK_BOND_RATE_DISCOUNT, BANK_DEFAULT_RESERVE_RATIO,
     BANK_DEPOSIT_FULL_SHARE, BANK_DEPOSIT_WANT_SHARE, BANK_FIRM_AGGRESSIVE_MIN_RATE,
     BANK_FIRM_PASSIVE_MIN_RATE, BANK_INTEREST_COVER, BANK_POP_MAX_MIN_RATE,
     BANK_POP_NEUTRAL_MIN_RATE, BANK_SEED_DEPOSIT_MIN, BANK_SEED_DEPOSIT_MULT,
@@ -287,12 +287,10 @@ pub struct BankStats {
     pub deposits_received: f64,
     /// Total deposit withdrawals paid out.
     pub withdrawals_paid: f64,
-    /// Total coin spent on clerical work and paper (booked against daily net).
+    /// Total coin spent on clerical work (booked against daily net).
     pub overhead_spent: f64,
     /// Total units of clerical work consumed.
     pub clerical_consumed: f64,
-    /// Total units of paper consumed.
-    pub paper_consumed: f64,
     /// Sum of each day's overhead fulfillment, for the average.
     pub fulfillment_sum: f64,
     /// Days overhead was settled.
@@ -328,7 +326,7 @@ pub struct Bank {
     pub loss_days: u32,
     /// Consecutive days with own equity below [`BANK_VIABLE_CAPITAL`].
     pub low_capital_days: u32,
-    /// Coin paid today for clerical work and paper in the market phase, booked
+    /// Coin paid today for clerical work in the market phase, booked
     /// against `day_net` when the bank phase settles overhead.
     pub overhead_paid_today: f64,
     /// Units of clerical work bought and not yet used. Clerical work is bought
@@ -336,7 +334,7 @@ pub struct Bank {
     /// carries over to the next day's need instead of being thrown away.
     pub clerical_credit: f64,
     /// Share of capacity (`BANK_MIN_OVERHEAD_CAPACITY`..=1) the bank could run
-    /// at today given the clerical work and paper it got. Throttles new
+    /// at today given the clerical work it got. Throttles new
     /// loan origination, not deposits.
     pub fulfillment: f64,
     /// Lifetime telemetry.
@@ -414,21 +412,19 @@ impl Bank {
         (cash.max(0.0) - floor).max(0.0)
     }
 
-    /// Daily clerical work and paper (units) a bank with `accounts` accounts
+    /// Daily clerical work (units) a bank with `accounts` accounts
     /// and a book of `book` coin needs: a base floor plus a per-account and a
-    /// square-root-of-book term, with paper a fixed share of clerical work.
-    /// Returns `(clerical_need, paper_need)`.
-    pub fn overhead_for(accounts: f64, book: f64) -> (f64, f64) {
-        let clerical = BANK_BASE_CLERICAL
+    /// square-root-of-book term.
+    pub fn overhead_for(accounts: f64, book: f64) -> f64 {
+        BANK_BASE_CLERICAL
             + BANK_CLERICAL_PER_ACCOUNT * accounts.max(0.0)
-            + BANK_CLERICAL_PER_SQRT_BOOK * book.max(0.0).sqrt();
-        (clerical, clerical * BANK_PAPER_PER_CLERICAL)
+            + BANK_CLERICAL_PER_SQRT_BOOK * book.max(0.0).sqrt()
     }
 
-    /// Today's `(clerical_need, paper_need)` for this bank's books, see
+    /// Today's clerical work need for this bank's books, see
     /// [`Self::overhead_for`]. Accounts are depositors plus loans, the book is
     /// deposits plus loan principal.
-    pub fn overhead_need(&self) -> (f64, f64) {
+    pub fn overhead_need(&self) -> f64 {
         let accounts = (self.deposits.len() + self.loans.len()) as f64;
         Self::overhead_for(accounts, self.total_deposits() + self.total_loans())
     }
@@ -442,10 +438,10 @@ impl Bank {
             .min(self.equity(cash, 0.0).max(0.0))
     }
 
-    /// What the bank bids for today in the market phase: clerical work and paper,
-    /// whole units short of what it holds (`held`), at up to
+    /// What the bank bids for today in the market phase: clerical work,
+    /// whole units short of what it holds (`held`) and its credit, at up to
     /// [`BANK_OVERHEAD_PRICE_MULT`] times the market price, within
-    /// [`Self::overhead_budget`]. A good the world does not define is skipped.
+    /// [`Self::overhead_budget`]. Empty where the world does not define it.
     pub fn overhead_orders(
         &self,
         cash: f64,
@@ -453,26 +449,20 @@ impl Bank {
         factuals: &Factuals,
         held: &dyn Fn(usize) -> f64,
     ) -> Vec<BuyOrder> {
-        let (clerical, paper) = self.overhead_need();
-        let (clerical_good, paper_good) = overhead_goods(factuals);
-        let mut budget = self.overhead_budget(cash);
-        let mut orders = Vec::new();
-        for (good, need) in [(clerical_good, clerical), (paper_good, paper)] {
-            let Some(good) = good else { continue };
-            let max_price = market.price(good) * BANK_OVERHEAD_PRICE_MULT;
-            if !(max_price.is_finite() && max_price > 0.0) {
-                continue;
-            }
-            let have = held(good) + if Some(good) == clerical_good { self.clerical_credit } else { 0.0 };
-            let short = (need - have).max(0.0).ceil();
-            let units = short.min((budget / max_price).floor());
-            if units < 1.0 {
-                continue;
-            }
-            budget -= units * max_price;
-            orders.push(BuyOrder { good, max_price, units });
+        let clerical = self.overhead_need();
+        let Some(good) = clerical_good(factuals) else { return Vec::new() };
+        let budget = self.overhead_budget(cash);
+        let max_price = market.price(good) * BANK_OVERHEAD_PRICE_MULT;
+        if !(max_price.is_finite() && max_price > 0.0) {
+            return Vec::new();
         }
-        orders
+        let have = held(good) + self.clerical_credit;
+        let short = (clerical - have).max(0.0).ceil();
+        let units = short.min((budget / max_price).floor());
+        if units < 1.0 {
+            return Vec::new();
+        }
+        vec![BuyOrder { good, max_price, units }]
     }
 
     /// Books coin paid for overhead goods in the market phase.
@@ -824,16 +814,14 @@ impl Bank {
         let expected_loans = unmet_demand.min(winnable_deposits * reserve_free);
         let expected_deposits = expected_loans / reserve_free;
         let interest = expected_loans * loan_rate - expected_deposits * deposit_rate;
-        // The entrant also pays for the clerical work and paper its books need
+        // The entrant also pays for the clerical work its books need
         // at today's market prices: its expected accounts are the share of the
         // borrowers and savers it wins.
         let loan_accounts = borrowers * (expected_loans / borrow_demand.max(BANK_MIN_AMOUNT)).min(1.0);
         let deposit_accounts = savers * (expected_deposits / (spare_coin * 0.5).max(BANK_MIN_AMOUNT)).min(1.0);
-        let (clerical, paper) =
+        let clerical =
             Self::overhead_for(loan_accounts + deposit_accounts, expected_deposits + expected_loans);
-        let (clerical_good, paper_good) = overhead_goods(factuals);
-        let overhead = clerical_good.map_or(0.0, |g| clerical * market.price(g).max(0.0))
-            + paper_good.map_or(0.0, |g| paper * market.price(g).max(0.0));
+        let overhead = clerical_good(factuals).map_or(0.0, |g| clerical * market.price(g).max(0.0));
         let profit = interest - overhead;
         let batch = (BANK_VIABLE_CAPITAL.max(expected_deposits * 0.1)).min(200.0);
         if profit <= batch * BANK_FOUNDING_MIN_RETURN {
@@ -848,11 +836,10 @@ impl Bank {
     }
 }
 
-/// The goods ids of clerical work and paper by name, [`None`] where the world
-/// does not define them (a minimal test world). Lowest id wins a duplicate name.
-pub fn overhead_goods(factuals: &Factuals) -> (Option<usize>, Option<usize>) {
-    let find = |name: &str| factuals.goods.iter().filter(|(_, g)| g.name == name).map(|(id, _)| *id).min();
-    (find("clerical_work"), find("paper"))
+/// The goods id of clerical work by name, [`None`] where the world
+/// does not define it (a minimal test world). Lowest id wins a duplicate name.
+pub fn clerical_good(factuals: &Factuals) -> Option<usize> {
+    factuals.goods.iter().filter(|(_, g)| g.name == "clerical_work").map(|(id, _)| *id).min()
 }
 
 /// Daily deposit rate below which `pop` will not keep coin in a bank.

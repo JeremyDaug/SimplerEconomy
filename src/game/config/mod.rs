@@ -651,6 +651,50 @@ pub const FIRM_RELATED_SHARED_WEIGHT: f64 = 1.25;
 /// still weights the pick.
 pub const FIRM_UNRELATED_LINE_COST: f64 = 0.0;
 
+/// Bank managerial scale per account (depositors plus loans).
+pub const MGMT_BANK_SCALE_PER_ACCOUNT: f64 = 1.0;
+
+/// Bank managerial scale per coin of book (deposits plus loan principal).
+pub const MGMT_BANK_SCALE_PER_COIN: f64 = 0.02;
+
+/// Exponent on each module's activity scale. Under 1, so splitting the same
+/// scale over more modules raises the summed scale (1 x 1000 < 2 x 500 < ...).
+pub const MGMT_SCALE_EXPONENT: f64 = 0.75;
+
+/// Coordination weight of a module vertically integrated with the firm's
+/// other modules (a line that feeds or is fed by another, a merchant trading
+/// what the firm makes or uses).
+pub const MGMT_W_VERTICAL: f64 = 0.20;
+
+/// Coordination weight of a module related to the firm's other modules (same
+/// industry or a shared spent input, or a domestic and a border merchant).
+pub const MGMT_W_RELATED: f64 = 0.45;
+
+/// Coordination weight of a module unrelated to the firm's other modules (a
+/// distinct domain, or a bank beside non-bank modules).
+pub const MGMT_W_UNRELATED: f64 = 1.00;
+
+/// Activity scale given to an active merchant, border merchant or bank with
+/// no trade, loans or deposits yet, so a new module still counts.
+pub const MGMT_MODULE_SCALE_FLOOR: f64 = 1.0;
+
+/// Daily managerial work (units) per point of complexity above the free
+/// threshold.
+pub const MGMT_WORK_PER_COMPLEXITY: f64 = 0.25;
+
+/// Lowest fulfillment, so a shortage of managerial work slows a firm and
+/// does not stop it.
+pub const MGMT_MIN_FULFILLMENT: f64 = 0.6;
+
+/// A firm bids up to this multiple of the market price for managerial work.
+pub const MGMT_PRICE_MULT: f64 = 2.0;
+
+/// Most of its coin a firm spends on management overhead in one day.
+pub const MGMT_CASH_SHARE: f64 = 0.25;
+
+/// Fulfillment under which a firm holds off adding another line.
+pub const MGMT_EXPAND_MIN_FULFILLMENT: f64 = 0.85;
+
 /// Days in a row a later line may sit at the least target or fail to fund a
 /// run before the firm drops it.
 pub const FIRM_LINE_DROP_DAYS: u32 = 30;
@@ -868,7 +912,7 @@ mod firm;
 
 pub use pop::PopConfig;
 pub use market::{MarketConfig, DealConfig, MarketPriorityConfig};
-pub use firm::FirmConfig;
+pub use firm::{FirmConfig, ManagementConfig};
 
 fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
     if value.is_finite() {

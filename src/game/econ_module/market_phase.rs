@@ -21,7 +21,7 @@ use super::{BuyOrder, EconomicModule};
 
 /// One offer's share of a planned purchase.
 #[derive(Debug, Clone, Copy)]
-struct Fill {
+pub(super) struct Fill {
     /// Index of the offer in the day's offers.
     offer: usize,
     /// Whole units to take.
@@ -137,7 +137,7 @@ pub(crate) fn run_market_phase(
                         .sum()
                 };
                 match &*module {
-                    // A bank buys its clerical work and paper, net of what it holds.
+                    // A bank buys its clerical work, net of what it holds.
                     EconomicModule::Bank(bank) => {
                         bank.overhead_orders(trader.holding(coin), market, factuals, &|good| trader.holding(good))
                     }
@@ -236,7 +236,7 @@ pub(crate) fn run_market_phase(
 /// as a price too high, not a shortage, see [`crate::game::market::Market::expected_price`].
 /// Either way the limit is a stand-in bid, so a price above what the merchant
 /// will pay falls toward it. Returns nothing.
-fn note_storage_demand(
+pub(super) fn note_storage_demand(
     market: &Market,
     offers: &[SellOffer],
     book: &mut ShopBook,
@@ -278,7 +278,7 @@ fn note_storage_demand(
 /// Offers go cheapest first, `buyer`'s own offers are skipped, an offer asking
 /// more than the order's limit price ends the plan, and `cash` caps the spend.
 /// Each take is cut to whole units. Returns the fills. The plan changes nothing.
-fn plan_buy(
+pub(super) fn plan_buy(
     market: &Market,
     pops: &[Pop],
     firms: &[Firm],
@@ -327,7 +327,7 @@ fn plan_buy(
 /// the `book`, as any buy does, and the offer is reduced by what was taken.
 /// Returns the units and coin that moved.
 #[allow(clippy::too_many_arguments)]
-fn execute_fills(
+pub(super) fn execute_fills(
     coin: usize,
     trader: &mut Firm,
     pops: &mut [Pop],

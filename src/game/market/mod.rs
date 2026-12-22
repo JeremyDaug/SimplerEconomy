@@ -694,6 +694,10 @@ impl Market {
         banned: &std::collections::HashSet<usize>,
         mut nation: Option<&mut crate::game::nation::Nation>,
     ) -> crate::game::nation::BorrowOutcome {
+        // Pop owners spend some of their morning time managing the firms they
+        // own, before any of it is traded or worked, see
+        // [`crate::game::econ_module::run_owner_management_labor`].
+        crate::game::econ_module::run_owner_management_labor(self, factuals, pops, firms);
         // Yesterday's sales have already been planned. Review and clear them before the new day.
         for pop in pops.iter_mut() {
             pop.review_offers(&factuals.config.pop);
@@ -778,6 +782,18 @@ impl Market {
             firms,
             &mut offers,
             nation.as_deref(),
+            banned,
+            &mut early_sales,
+            &mut book,
+        );
+        // Firms with managerial overhead buy and use their
+        // managerial work, off the same offers.
+        crate::game::econ_module::run_management_phase(
+            self,
+            factuals,
+            pops,
+            firms,
+            &mut offers,
             banned,
             &mut early_sales,
             &mut book,

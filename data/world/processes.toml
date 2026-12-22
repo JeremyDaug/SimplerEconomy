@@ -857,16 +857,33 @@ outputs = [
     { good = 107, amount = 1.0 },
 ]
 
-# Clerical work. Labor that feeds bureaucracy.
+# Clerical work. Labor that feeds bureaucracy. 1 time makes 1 clerical work.
+# Paper is an optional booster, spent when used: half a paper a run raises the
+# output by a quarter. Without it the run still makes its base amount.
 [[processes]]
 id = 120
 name = "make clerical_work"
 categories = ["admin"]
 inputs = [
     { good = 0, amount = 1.0 },
+    { good = 113, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
 ]
 outputs = [
     { good = 110, amount = 1.0 },
+]
+
+# Managerial work. Labor that firms buy to manage their complexity. 1 time
+# makes 1 managerial work, and paper boosts it as it does clerical work.
+[[processes]]
+id = 133
+name = "make managerial_work"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 113, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
+]
+outputs = [
+    { good = 115, amount = 1.0 },
 ]
 
 # Craftsmanship. Tradeable labor that replaces time in recipes

@@ -2256,6 +2256,82 @@ mod add_lines_should {
         assert_eq!(processes, vec![MILL]);
     }
 
+    /// [`bakery_market`] with managerial work (115) defined and priced at
+    /// `price` a unit.
+    fn bakery_with_overhead_goods(price: f64) -> PlayState {
+        let mut state = bakery_market();
+        for (id, name, price) in [(115, "managerial_work", price)] {
+            state.factuals.goods.insert(id, crate::game::good::Good {
+                id,
+                name: name.into(),
+                class: None,
+                decay_rate: 0.0,
+                wear_rate: 0.0,
+                decay_result: HashMap::new(),
+                mass: 1.0,
+                volume: 0.0,
+                tags: std::collections::HashSet::new(),
+                categories: vec![],
+                storage: Default::default(),
+            });
+            state.market.set_amv(id, price);
+        }
+        state
+    }
+
+    #[test]
+    fn take_the_marginal_managerial_cost_off_a_candidate_s_margin() {
+        // With no overhead goods in the world the candidates are as they
+        // were: the mill (related) and the brewery (unrelated) both clear
+        // about 2.
+        let cheap = bakery_market();
+        let rows = |state: &PlayState| line_candidates(&state.actors.firms[&1], &state.factuals, &state.market);
+        let free = rows(&cheap);
+        let margin = |rows: &[crate::playstate::LineCandidate], process: usize| rows.iter().find(|row| row.process == process).map(|row| row.margin);
+        assert!(margin(&free, MILL).is_some() && margin(&free, BREW).is_some(), "{free:?}");
+        // Dear managerial work docks both, the unrelated brewery more:
+        // a second line is a 2.5-point complexity firm and a third line,
+        // unrelated to both, a 4.3-point one.
+        let dear = bakery_with_overhead_goods(5.0);
+        let costly = rows(&dear);
+        let mill = margin(&costly, MILL).expect("the related line still clears");
+        near(margin(&free, MILL).unwrap() - mill, crate::game::econ_module::marginal_cost(
+            &dear.actors.firms[&1], &dear.factuals.processes[&MILL], dear.factuals.config.firm.found_target, &dear.factuals, &dear.market,
+        ));
+        assert!(mill < margin(&free, MILL).unwrap());
+        assert_eq!(margin(&costly, BREW), None, "the unrelated line's overhead sinks its margin: {costly:?}");
+        // The related line costs less to manage than the unrelated one.
+        let firm = &dear.actors.firms[&1];
+        let target = dear.factuals.config.firm.found_target;
+        let related = crate::game::econ_module::marginal_cost(firm, &dear.factuals.processes[&MILL], target, &dear.factuals, &dear.market);
+        let unrelated = crate::game::econ_module::marginal_cost(firm, &dear.factuals.processes[&BREW], target, &dear.factuals, &dear.market);
+        assert!(related > 0.0 && unrelated > related, "{related} vs {unrelated}");
+    }
+
+    #[test]
+    fn hold_off_a_new_line_while_management_is_short() {
+        let setup = |fulfillment: f64| {
+            let mut state = bakery_market();
+            state.factuals.config.firm.add_line_chance = 1.0;
+            state.factuals.config.firm.add_line_factor = 1.0;
+            state.factuals.config.pop.starting_coin_days = 0.0;
+            let firm = state.actors.firms.get_mut(&1).unwrap();
+            firm.budget.sold_value = 0.0;
+            firm.profit_avg = Some(0.0);
+            firm.management.fulfillment = fulfillment;
+            state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(100.0));
+            let beer = state.market.goods.get_mut(&BEER).unwrap();
+            beer.short_days = 10;
+            beer.shortage_pressure = state.factuals.config.market.pressure_select_min;
+            state.add_firm_lines();
+            state.actors.firms[&1].production_line_count()
+        };
+        assert_eq!(setup(1.0), 2, "a firm at full fulfillment adds the line");
+        assert_eq!(setup(0.6), 1, "a stretched firm waits");
+        let edge = bakery_market().factuals.config.firm.management.expand_min_fulfillment;
+        assert_eq!(setup(edge), 2, "at the bar it may add");
+    }
+
     #[test]
     fn take_the_chance_down_by_the_factor_for_each_line() {
         let factuals = Factuals::new();

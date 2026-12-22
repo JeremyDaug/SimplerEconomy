@@ -566,6 +566,18 @@ volume = 0.0
 decay_rate = 1.0
 tags = ["restricted"]
 
+# Managerial work. The service firms buy to manage their complexity, see
+# crate::game::econ_module::management. Made from time by the managerial work
+# process, with paper as an optional booster. Gone by night if unused, and
+# local, so it never crosses the border.
+[[goods]]
+id = 115
+name = "managerial_work"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
 # Bureaucracy. Produced from clerical work (and later other goods).
 # The nation buys it to meet its bureaucracy need.
 [[goods]]

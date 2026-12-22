@@ -529,6 +529,8 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_UNRELATED_LINE_COST`].
     pub unrelated_line_cost: f64,
+    /// Managerial complexity tunables, see [`ManagementConfig`].
+    pub management: ManagementConfig,
     /// Days in a row a line after the first may stay at the least target or
     /// fail to fund a run, and, counted apart, days in a row it may fail to
     /// pay for itself, before the firm drops it. 0 never drops a line.
@@ -729,6 +731,7 @@ impl Default for FirmConfig {
             related_tag_weight: FIRM_RELATED_TAG_WEIGHT,
             related_shared_weight: FIRM_RELATED_SHARED_WEIGHT,
             unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
+            management: ManagementConfig::default(),
             line_drop_days: FIRM_LINE_DROP_DAYS,
             line_demand_share: FIRM_LINE_DEMAND_SHARE,
             security_weight: FIRM_SECURITY_WEIGHT,
@@ -854,12 +857,104 @@ impl FirmConfig {
         at_least(problems, "firm.related_tag_weight", self.related_tag_weight, 0.0);
         at_least(problems, "firm.related_shared_weight", self.related_shared_weight, 0.0);
         at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
+        self.management.validate(problems);
         at_least(problems, "firm.line_demand_share", self.line_demand_share, 0.0);
         at_least(problems, "firm.security_weight", self.security_weight, 0.0);
         at_least(problems, "firm.line_chase_sales", self.line_chase_sales, 0.0);
         unit_share(problems, "firm.line_chase_share", self.line_chase_share);
         unit_share(problems, "firm.last_supplier_burn_share", self.last_supplier_burn_share);
         at_least(problems, "firm.below_cost_offer_days", self.below_cost_offer_days, 0.0);
+    }
+}
+
+/// Managerial complexity tunables.
+///
+/// A firm's complexity score and the managerial work it costs are worked out
+/// in `crate::game::econ_module::management`. Every field has a default
+/// constant named `MGMT_*` in the config module.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ManagementConfig {
+    /// Bank managerial scale per account (depositors plus loans). Must be
+    /// `>= 0`.
+    pub bank_scale_per_account: f64,
+    /// Bank managerial scale per coin of book (deposits plus loan
+    /// principal). Must be `>= 0`.
+    pub bank_scale_per_coin: f64,
+    /// Exponent on each module's activity scale, `s_i = scale_i ^ exponent`.
+    /// Must be above 0 and at most 1, so splitting one scale over more
+    /// modules never lowers the summed scale.
+    pub scale_exponent: f64,
+    /// Coordination weight of a vertically integrated module. Must be `>= 0`.
+    pub w_vertical: f64,
+    /// Coordination weight of a related module. Must be `>= 0`.
+    pub w_related: f64,
+    /// Coordination weight of an unrelated module. Must be `>= 0`.
+    pub w_unrelated: f64,
+    /// Activity scale of an active merchant, border merchant or bank that has
+    /// no trade, loans or deposits yet. Must be `>= 0`.
+    pub module_scale_floor: f64,
+    /// Daily managerial work per point of complexity (gross demand).
+    /// Must be `>= 0`.
+    pub managerial_work_per_complexity: f64,
+    /// Lowest fulfillment. Must be from 0 to 1.
+    pub min_fulfillment: f64,
+    /// Multiple of the market price a firm bids for managerial work.
+    /// Must be `>= 1`.
+    pub price_mult: f64,
+    /// Most of its coin a firm spends on overhead a day. Must be from 0 to 1.
+    pub cash_share: f64,
+    /// Fulfillment under which a firm adds no line. Must be from 0 to 1.
+    pub expand_min_fulfillment: f64,
+}
+
+impl Default for ManagementConfig {
+    /// The `MGMT_*` defaults.
+    fn default() -> Self {
+        Self {
+            bank_scale_per_account: MGMT_BANK_SCALE_PER_ACCOUNT,
+            bank_scale_per_coin: MGMT_BANK_SCALE_PER_COIN,
+            scale_exponent: MGMT_SCALE_EXPONENT,
+            w_vertical: MGMT_W_VERTICAL,
+            w_related: MGMT_W_RELATED,
+            w_unrelated: MGMT_W_UNRELATED,
+            module_scale_floor: MGMT_MODULE_SCALE_FLOOR,
+            managerial_work_per_complexity: MGMT_WORK_PER_COMPLEXITY,
+            min_fulfillment: MGMT_MIN_FULFILLMENT,
+            price_mult: MGMT_PRICE_MULT,
+            cash_share: MGMT_CASH_SHARE,
+            expand_min_fulfillment: MGMT_EXPAND_MIN_FULFILLMENT,
+        }
+    }
+}
+
+impl ManagementConfig {
+    /// # Validate
+    ///
+    /// Appends a problem for each bound a field breaks, see the field docs.
+    pub(super) fn validate(&self, problems: &mut Vec<String>) {
+        at_least(problems, "firm.management.bank_scale_per_account", self.bank_scale_per_account, 0.0);
+        at_least(problems, "firm.management.bank_scale_per_coin", self.bank_scale_per_coin, 0.0);
+        if !finite(problems, "firm.management.scale_exponent", self.scale_exponent)
+            || self.scale_exponent <= 0.0
+            || self.scale_exponent > 1.0
+        {
+            if self.scale_exponent.is_finite() {
+                problems.push(format!(
+                    "firm.management.scale_exponent must be above 0 and at most 1, got {}",
+                    self.scale_exponent
+                ));
+            }
+        }
+        at_least(problems, "firm.management.w_vertical", self.w_vertical, 0.0);
+        at_least(problems, "firm.management.w_related", self.w_related, 0.0);
+        at_least(problems, "firm.management.w_unrelated", self.w_unrelated, 0.0);
+        at_least(problems, "firm.management.module_scale_floor", self.module_scale_floor, 0.0);
+        at_least(problems, "firm.management.managerial_work_per_complexity", self.managerial_work_per_complexity, 0.0);
+        unit_share(problems, "firm.management.min_fulfillment", self.min_fulfillment);
+        at_least(problems, "firm.management.price_mult", self.price_mult, 1.0);
+        unit_share(problems, "firm.management.cash_share", self.cash_share);
+        unit_share(problems, "firm.management.expand_min_fulfillment", self.expand_min_fulfillment);
     }
 }
 

@@ -381,20 +381,12 @@ pub const BANK_CLERICAL_PER_ACCOUNT: f64 = 0.002;
 /// principal, coin), so a larger book costs more but not in proportion.
 pub const BANK_CLERICAL_PER_SQRT_BOOK: f64 = 0.01;
 
-/// Units of paper a bank needs per unit of clerical work.
-pub const BANK_PAPER_PER_CLERICAL: f64 = 0.25;
-
-/// Weight of the clerical share in a bank's overhead fulfillment (paper gets
-/// the rest).
-pub const BANK_CLERICAL_WEIGHT: f64 = 0.7;
-
 /// Lowest share of its capacity a bank works at when it cannot get its
-/// clerical work and paper. A bootstrap floor so a young bank can still
+/// clerical work. A bootstrap floor so a young bank can still
 /// operate and show demand for them.
 pub const BANK_MIN_OVERHEAD_CAPACITY: f64 = 0.25;
 
-/// A bank bids up to this multiple of the market price for clerical work and
-/// paper.
+/// A bank bids up to this multiple of the market price for clerical work.
 pub const BANK_OVERHEAD_PRICE_MULT: f64 = 2.0;
 
 /// Days of seed capital used when scoring a bank founding candidate.
