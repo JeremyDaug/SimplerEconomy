@@ -28,6 +28,7 @@ pub mod job;
 pub mod ledger;
 pub mod market;
 pub mod module;
+pub mod mutual;
 pub mod land_use;
 pub mod pop;
 pub mod pop_property;

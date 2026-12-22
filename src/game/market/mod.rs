@@ -815,7 +815,8 @@ impl Market {
         });
         // Off-market internal transfers (highly integrated) and first-dibs supply
         // (moderate ties) between parents and subsidiaries, before open shopping.
-        let extra_ties: Vec<(usize, usize)> = self.active_partnerships.iter().copied().collect();
+        let mut extra_ties: Vec<(usize, usize)> = self.active_partnerships.iter().copied().collect();
+        extra_ties.extend(crate::game::mutual::group_first_dibs_ties(self, factuals, firms));
         let it = crate::game::internal_trade::run_off_market_supply_with_ties(self, factuals, firms, &mut offers, banned, &extra_ties);
         self.subfirm_stats.internal_transfers += it.internal_transfers;
         self.subfirm_stats.first_dibs_trades += it.first_dibs_trades;
