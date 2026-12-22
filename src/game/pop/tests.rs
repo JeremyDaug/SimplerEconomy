@@ -7711,7 +7711,7 @@ mod midday_bid_bump_should {
         let (_, mut market) = world();
         let mut firm = Firm::new(1, "brewery".into());
         firm.property.insert(COIN, FirmPRow::new().with_quantity(coin));
-        firm.production_line.push(ProductionLine { process: BREW, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        firm.add_production_line(ProductionLine { process: BREW, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
         firm.deal.bid_abs.insert(LABOR, 1.00);
         let mut worker = pop_with(2, 0.0);
         worker.property.insert(LABOR, PopPRow::new(10.0));

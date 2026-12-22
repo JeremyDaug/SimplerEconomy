@@ -277,7 +277,6 @@ pub struct Firm {
     /// Coin owed as tax, filled from the day's sales and collected by the
     /// nation. Unpaid remainder is the dodge hook.
     pub pending_tax: f64,
-    pub production_line: Vec<ProductionLine>,
     /// Today's costs and receipts. [`Market::pay_owners`] starts it over.
     pub budget: FirmBudget,
     /// Set when this firm cannot fund one run of its first line.
@@ -537,12 +536,14 @@ pub struct Firm {
     pub chronic: HashMap<usize, Vec<usize>>,
     /// Pluggable economic activities this firm carries, see
     /// [`crate::game::econ_module::EconomicModule`]. The firm stays the single
-    /// owner of its coin and goods, a module keeps only its own books. A firm
-    /// with no production line stays alive while a module is active (a border
-    /// merchant, see [`Self::border_merchant`], is one such module), holds back
-    /// the modules' working capital before it pays its owners, see
-    /// [`Self::econ_reserve_need`], and winds down when all are closed, see
-    /// [`Self::review_econ_modules`].
+    /// owner of its coin and goods, a module keeps only its own books. Its
+    /// production lines are modules too, one
+    /// [`crate::game::econ_module::EconomicModule::Production`] each, read in
+    /// order through [`Self::production_lines`]. A firm stays alive while any
+    /// module is active (a border merchant, see [`Self::border_merchant`], is
+    /// one such module), holds back the modules' working capital before it pays
+    /// its owners, see [`Self::econ_reserve_need`], and winds down when all are
+    /// closed, see [`Self::review_econ_modules`].
     pub econ_modules: Vec<crate::game::econ_module::EconomicModule>,
     /// What last night's storage services did for this firm's stock, see
     /// [`Self::decay_goods_priced`]. Overwritten each night. Zero when the
@@ -692,23 +693,6 @@ pub fn optional_goods(process: &Process) -> Vec<usize> {
         .collect()
 }
 
-#[derive(Debug, Clone)]
-pub struct ProductionLine {
-    pub process: usize,
-    /// Iterations sought. `None` means as many as inputs allow.
-    pub target: Option<f64>,
-    /// Optional inputs the line is allowed to draw.
-    pub inputs: Vec<usize>,
-    /// Iterations this line was asked to run today.
-    ///
-    /// [`Firm::produce`] writes this before the run.
-    pub attempted: f64,
-    /// Iterations this line finished today.
-    ///
-    /// [`Firm::produce`] writes this from the process result.
-    pub completed: f64,
-}
-
 /// Stock of one good held by a firm.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FirmPRow {
@@ -773,7 +757,6 @@ impl Firm {
             tech: crate::game::techtree::TechState::default(),
             property: HashMap::new(),
             pending_tax: 0.0,
-            production_line: vec![],
             budget: FirmBudget::default(),
             dead: false,
             starve_days: 0,
@@ -880,8 +863,7 @@ impl Firm {
             .iter()
             .map(|(&good, &units)| units * market_price(Some(market), good))
             .sum();
-        let total: f64 = self.production_line
-            .iter()
+        let total: f64 = self.production_lines()
             .enumerate()
             .filter_map(|(at, line)| {
                 let process = factuals.get_process(line.process)?;
@@ -907,7 +889,7 @@ impl Firm {
     /// A firm with no first line or a missing process costs nothing.
     /// Returns that cost.
     pub fn first_line_cost(&self, factuals: &Factuals, market: &Market) -> f64 {
-        let Some(line) = self.production_line.first() else {
+        let Some(line) = self.first_production_line() else {
             return 0.0;
         };
         let Some(process) = factuals.get_process(line.process) else {
@@ -930,14 +912,14 @@ impl Firm {
     /// missing, the order is the lines' own order. Returns the line
     /// indexes in run order.
     pub fn line_order(&self, factuals: &Factuals) -> Vec<usize> {
-        let count = self.production_line.len();
+        let count = self.production_line_count();
         let natural: Vec<usize> = (0..count).collect();
         if count < 2 {
             return natural;
         }
         let mut makes = Vec::with_capacity(count);
         let mut spends = Vec::with_capacity(count);
-        for line in &self.production_line {
+        for line in self.production_lines() {
             let Some(process) = factuals.get_process(line.process) else {
                 return natural;
             };
@@ -1019,12 +1001,12 @@ impl Firm {
     /// the good and the units, in run order.
     fn own_takes(&self, factuals: &Factuals) -> Vec<(usize, usize, f64)> {
         let mut taken = Vec::new();
-        if self.production_line.len() < 2 {
+        if self.production_line_count() < 2 {
             return taken;
         }
         let mut pool: HashMap<usize, f64> = HashMap::new();
         for at in self.line_order(factuals) {
-            let line = &self.production_line[at];
+            let line = &self.production_line_at(at);
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
             };
@@ -1069,8 +1051,7 @@ impl Firm {
     /// output, wants nothing. Returns the sum.
     pub fn own_want(&self, factuals: &Factuals, at: usize) -> f64 {
         let Some(good) = self
-            .production_line
-            .get(at)
+            .get_production_line(at)
             .and_then(|line| factuals.get_process(line.process))
             .and_then(|process| process.outputs.first())
             .map(|output| output.good)
@@ -1083,7 +1064,7 @@ impl Firm {
         };
         let mut want = 0.0;
         for &later in &order[place + 1..] {
-            let line = &self.production_line[later];
+            let line = &self.production_line_at(later);
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
             };
@@ -1115,7 +1096,7 @@ impl Firm {
     /// Returns the sum.
     pub fn input_reserve(&self, factuals: &Factuals, market: &Market, floor: f64, days: f64) -> f64 {
         let mut units: HashMap<usize, f64> = HashMap::new();
-        for (at, line) in self.production_line.iter().enumerate() {
+        for (at, line) in self.production_lines().enumerate() {
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
             };
@@ -1154,7 +1135,7 @@ impl Firm {
     /// and `days` of 0 keeps none. A day no line finished a run adds one to
     /// [`Self::idle_run_days`], and any finished run sets it back to 0.
     pub fn record_margin(&mut self, days: usize) {
-        self.idle_run_days = if self.production_line.iter().any(|line| line.completed > 1e-9) {
+        self.idle_run_days = if self.production_lines().any(|line| line.completed > 1e-9) {
             0
         } else {
             self.idle_run_days.saturating_add(1)
@@ -1293,6 +1274,126 @@ impl Firm {
         self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::Bank(_)))
     }
 
+    /// # Production Lines
+    ///
+    /// This firm's production lines in line order: the `Production` modules in
+    /// the order they sit in [`Self::econ_modules`]. Line index `n` everywhere
+    /// means the `n`-th item of this iterator. Takes nothing.
+    pub fn production_lines(&self) -> impl Iterator<Item = &ProductionLine> + Clone + '_ {
+        self.econ_modules.iter().filter_map(|module| match module {
+            crate::game::econ_module::EconomicModule::Production(line) => Some(line),
+            _ => None,
+        })
+    }
+
+    /// # Production Lines Mutable
+    ///
+    /// Mutable form of [`Self::production_lines`], in the same order.
+    pub fn production_lines_mut(&mut self) -> impl Iterator<Item = &mut ProductionLine> + '_ {
+        self.econ_modules.iter_mut().filter_map(|module| match module {
+            crate::game::econ_module::EconomicModule::Production(line) => Some(line),
+            _ => None,
+        })
+    }
+
+    /// # Production Line Count
+    ///
+    /// How many production lines this firm runs.
+    pub fn production_line_count(&self) -> usize {
+        self.production_lines().count()
+    }
+
+    /// # Has Production Lines
+    ///
+    /// Whether this firm runs at least one production line.
+    pub fn has_production_lines(&self) -> bool {
+        self.production_lines().next().is_some()
+    }
+
+    /// # Get Production Line
+    ///
+    /// The line at index `at` in line order, or `None` past the last.
+    pub fn get_production_line(&self, at: usize) -> Option<&ProductionLine> {
+        self.production_lines().nth(at)
+    }
+
+    /// # Get Production Line Mutable
+    ///
+    /// Mutable form of [`Self::get_production_line`].
+    pub fn get_production_line_mut(&mut self, at: usize) -> Option<&mut ProductionLine> {
+        self.production_lines_mut().nth(at)
+    }
+
+    /// # Production Line At
+    ///
+    /// The line at index `at` in line order. Panics past the last line, like
+    /// indexing. See [`Self::get_production_line`] for the checked form.
+    pub fn production_line_at(&self, at: usize) -> &ProductionLine {
+        self.get_production_line(at).expect("production line index in range")
+    }
+
+    /// # Production Line At Mutable
+    ///
+    /// Mutable form of [`Self::production_line_at`]. Panics past the last line.
+    pub fn production_line_at_mut(&mut self, at: usize) -> &mut ProductionLine {
+        self.get_production_line_mut(at).expect("production line index in range")
+    }
+
+    /// # First Production Line
+    ///
+    /// The firm's first line, the one it must fund before any other, if any.
+    pub fn first_production_line(&self) -> Option<&ProductionLine> {
+        self.production_lines().next()
+    }
+
+    /// # First Production Line Mutable
+    ///
+    /// Mutable form of [`Self::first_production_line`].
+    pub fn first_production_line_mut(&mut self) -> Option<&mut ProductionLine> {
+        self.production_lines_mut().next()
+    }
+
+    /// # Add Production Line
+    ///
+    /// Appends `line` as the firm's last line, as a
+    /// [`crate::game::econ_module::EconomicModule::Production`] module. Returns
+    /// nothing.
+    pub fn add_production_line(&mut self, line: ProductionLine) {
+        self.econ_modules.push(crate::game::econ_module::EconomicModule::new_production(line));
+    }
+
+    /// # Remove Production Line
+    ///
+    /// Takes the line at index `at` out of the firm and returns it. Later lines
+    /// move down an index. Panics past the last line. Only the line module goes,
+    /// the line's tallies on the firm stay for the caller to clear, see
+    /// `Firm::remove_line`.
+    pub fn remove_production_line(&mut self, at: usize) -> ProductionLine {
+        let slot = self
+            .econ_modules
+            .iter()
+            .enumerate()
+            .filter(|(_, module)| matches!(module, crate::game::econ_module::EconomicModule::Production(_)))
+            .nth(at)
+            .map(|(slot, _)| slot)
+            .expect("production line index in range");
+        match self.econ_modules.remove(slot) {
+            crate::game::econ_module::EconomicModule::Production(line) => line,
+            _ => unreachable!("slot holds a production module"),
+        }
+    }
+
+    /// # Set Production Lines
+    ///
+    /// Replaces all of the firm's lines with `lines`, in order. The other
+    /// modules keep their place and the new lines go after them.
+    pub fn set_production_lines(&mut self, lines: Vec<ProductionLine>) {
+        self.econ_modules.retain(|module| !matches!(module, crate::game::econ_module::EconomicModule::Production(_)));
+        for line in lines {
+            self.add_production_line(line);
+        }
+    }
+
     /// Shared reference to this firm's bank module, if any.
     pub fn bank(&self) -> Option<&crate::game::econ_module::Bank> {
         self.econ_modules.iter().find_map(|module| match module {
@@ -1334,15 +1435,19 @@ impl Firm {
     ///
     /// A module that should close, see
     /// [`crate::game::econ_module::EconomicModule::should_close`], is dropped.
-    /// A firm with no production line and no module left is marked dead, so it is liquidated to its owners like any
-    /// other closed firm. A firm that still has a line keeps running on it.
-    /// Does nothing for a firm that never carried a module.
+    /// A firm with no active module left, no production line included, is
+    /// marked dead, so it is liquidated to its owners like any other closed
+    /// firm. A firm that still has a line keeps running on it, because a line is
+    /// an active module, see
+    /// [`crate::game::econ_module::EconomicModule::Production`]. Does nothing
+    /// for a firm with no module at all, which includes one whose last line was
+    /// dropped.
     pub fn review_econ_modules(&mut self) {
         if self.econ_modules.is_empty() {
             return;
         }
         let all_closing = self.econ_modules.iter().all(|module| !module.is_active());
-        if all_closing && self.production_line.is_empty() {
+        if all_closing {
             // Keep closing bank modules with unsettled deposits/loans attached so
             // liquidate_dead_firms can pay depositors pro rata before shareholders.
             self.econ_modules.retain(|module| module.is_active() || module.has_unsettled_obligations());
@@ -1547,7 +1652,7 @@ impl Firm {
     /// Returns the set of output good ids.
     pub fn produced_goods(&self, factuals: &Factuals) -> HashSet<usize> {
         let mut goods = HashSet::new();
-        for line in &self.production_line {
+        for line in self.production_lines() {
             let Some(process) = factuals.get_process(line.process) else {
                 continue;
             };
@@ -1941,15 +2046,14 @@ impl Firm {
     pub fn produce(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             // Yesterday's ask would still be on the line.
-            for line in &mut self.production_line {
+            for line in self.production_lines_mut() {
                 line.attempted = 0.0;
                 line.completed = 0.0;
             }
             return;
         }
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
-            .production_line
-            .iter()
+            .production_lines()
             .enumerate()
             .map(|(at, line)| (line.process, self.run_target(at), line.inputs.clone()))
             .collect();
@@ -2047,8 +2151,7 @@ impl Firm {
         if self.line_fund > 0.0 {
             let ramp = factuals.config.firm.line_ramp_days;
             let new: Vec<usize> = self
-                .production_line
-                .iter()
+                .production_lines()
                 .skip(1)
                 .filter(|line| self.is_new_line(line.process, ramp))
                 .map(|line| line.process)
@@ -2130,7 +2233,7 @@ impl Firm {
     /// [`Self::property`]. A missing line or a process with no output is
     /// stalled. Returns that.
     fn line_stalled(&self, at: usize, process: &Process) -> bool {
-        let made = self.production_line.get(at).is_some_and(|line| line.completed > 1e-9);
+        let made = self.get_production_line(at).is_some_and(|line| line.completed > 1e-9);
         let sold = process
             .outputs
             .first()
@@ -2183,8 +2286,7 @@ impl Firm {
             .filter(|output| output.good != TIME)
             .map(|output| {
                 let makers = self
-                    .production_line
-                    .iter()
+                    .production_lines()
                     .filter(|line| {
                         factuals
                             .get_process(line.process)
@@ -2221,7 +2323,7 @@ impl Firm {
             - budget.depreciation
             - budget.wage
             - budget.research;
-        for line in &self.production_line {
+        for line in self.production_lines() {
             if !self.is_new_line(line.process, ramp) {
                 continue;
             }
@@ -2249,7 +2351,7 @@ impl Firm {
     /// them, empty when the firm has nothing left to research.
     pub fn research_targets(&self, factuals: &Factuals, market: &crate::game::techtree::TechState) -> Vec<usize> {
         let mut categories: Vec<String> = Vec::new();
-        for line in &self.production_line {
+        for line in self.production_lines() {
             let Some(process) = factuals.get_process(line.process) else { continue };
             for tag in &process.categories {
                 if !categories.contains(tag) {
@@ -2317,8 +2419,7 @@ impl Firm {
     /// [`LineBook::bought`] comes off, to at least 0. Returns that.
     pub fn free_surplus(&self, ramp_days: u32) -> f64 {
         let spent: f64 = self
-            .production_line
-            .iter()
+            .production_lines()
             .filter(|line| self.is_new_line(line.process, ramp_days))
             .map(|line| self.line_books.get(&line.process).map_or(0.0, |book| book.bought))
             .sum();
@@ -2364,8 +2465,7 @@ impl Firm {
     /// [`Self::reserve_slot`].
     fn reserve_inputs(&mut self, factuals: &Factuals) {
         let lines: Vec<(usize, Option<f64>, Vec<usize>)> = self
-            .production_line
-            .iter()
+            .production_lines()
             .enumerate()
             .map(|(at, line)| (line.process, self.run_target(at), line.inputs.clone()))
             .collect();
@@ -2512,8 +2612,8 @@ impl Firm {
     fn record_run(&mut self, index: usize, attempted: f64, completed: f64) {
         debug_assert!(attempted.is_finite() && attempted >= 0.0);
         debug_assert!(completed.is_finite() && completed >= 0.0);
-        self.production_line[index].attempted = attempted;
-        self.production_line[index].completed = completed;
+        self.production_line_at_mut(index).attempted = attempted;
+        self.production_line_at_mut(index).completed = completed;
     }
 
     /// # Shared Share
@@ -2704,5 +2804,9 @@ mod row;
 mod tests;
 use row::{made_goods, output_price_trend, shared_needs, spent_goods, splits_by_runs};
 pub use row::HeldLine;
+
+/// A firm's production line, kept as an economic module, see
+/// [`crate::game::econ_module::ProductionLine`].
+pub use crate::game::econ_module::ProductionLine;
 #[cfg(test)]
 pub(crate) use tests::lines_should;

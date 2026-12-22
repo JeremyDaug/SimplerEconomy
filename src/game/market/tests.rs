@@ -379,7 +379,7 @@ mod orders_should {
         seller.property.insert(INPUT, PopPRow::new(5.0));
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(5.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(2.0),
             inputs: vec![],
@@ -403,8 +403,8 @@ mod orders_should {
         firms[0].produce(&factuals, Some(&market));
         near(firms[0].budget.input_cost, 2.0);
         near(firms[0].budget.output_value, 8.0);
-        near(firms[0].production_line[0].attempted, 2.0);
-        near(firms[0].production_line[0].completed, 2.0);
+        near(firms[0].production_line_at(0).attempted, 2.0);
+        near(firms[0].production_line_at(0).completed, 2.0);
         near(firms[0].property[&INPUT].quantity, 1.0);
         near(firms[0].property[&INPUT].consumed, 2.0);
         near(firms[0].property[&OUTPUT].quantity, 8.0);
@@ -434,7 +434,7 @@ mod orders_should {
         seller.property.insert(INPUT, PopPRow::new(5.0));
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(1.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(2.0),
             inputs: vec![],
@@ -493,7 +493,7 @@ mod orders_should {
         }
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(100.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],
@@ -553,7 +553,7 @@ mod orders_should {
         seller.property.insert(INPUT_B, PopPRow::new(5.0));
         let mut firm = Firm::new(1, "mill".into());
         firm.property.insert(GRAIN, FirmPRow::new().with_quantity(2.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],
@@ -611,7 +611,7 @@ mod orders_should {
         if held > 0.0 {
             firm.property.insert(TOOL, FirmPRow::new().with_quantity(held));
         }
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],
@@ -660,7 +660,7 @@ mod orders_should {
         // selling tools. It buys labor for the one covered run and its pad,
         // not for the two runs that lack a tool.
         let (factuals, mut market, seller, mut firm) = tool_shop(0.0, 20.0, 1.0);
-        firm.production_line[0].target = Some(3.0);
+        firm.production_line_at_mut(0).target = Some(3.0);
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
@@ -681,7 +681,7 @@ mod orders_should {
                 .with_input(ProcessInput::new(6, 1.0, false, InputType::Capital, true).with_optional(InputEffect::Output(1.0)))
                 .with_output(ProcessOutput::new(5, 4.0, false)),
         );
-        firm.production_line[0].inputs = crate::game::firm::optional_goods(&factuals.processes[&1]);
+        firm.production_line_at_mut(0).inputs = crate::game::firm::optional_goods(&factuals.processes[&1]);
         (factuals, market, seller, firm)
     }
 
@@ -689,7 +689,7 @@ mod orders_should {
     fn a_firm_buys_an_optional_tool_first_but_runs_without_one() {
         // The optional tool lasts, so one grain buys it before the labor.
         let (factuals, mut market, seller, firm) = optional_tool_shop(5.0, 1.0, 0.0);
-        assert_eq!(firm.production_line[0].inputs, vec![6]);
+        assert_eq!(firm.production_line_at(0).inputs, vec![6]);
         let mut pops = [seller];
         let mut firms = [firm];
         let mut rng = StdRng::seed_from_u64(1);
@@ -717,7 +717,7 @@ mod orders_should {
         assert_eq!(market.goods.get(&6).map_or(0.0, |row| row.sought), 0.0);
         near(firms[0].property[&6].quantity, 2.0);
         let (factuals, mut market, seller, mut firm) = tool_shop(10.0, 20.0, 4.0);
-        firm.production_line[0].target = Some(4.0);
+        firm.production_line_at_mut(0).target = Some(4.0);
         firm.deal.bid_fill.insert(6, 0.0);
         let mut pops = [seller];
         let mut firms = [firm];
@@ -773,7 +773,7 @@ mod orders_should {
                 ..FirmPRow::default()
             },
         );
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(0.0),
             inputs: vec![],
@@ -1729,7 +1729,7 @@ mod pay_should {
                 .with_output(ProcessOutput::new(TOOL, 1.0, false)),
         );
         let mut firm = stocked(20.0, 0.0, 0.0, 0.0, 0.0);
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(25.0),
             inputs: Vec::new(),
@@ -1828,7 +1828,7 @@ mod pay_should {
                 .with_output(ProcessOutput::new(GRAIN, 1.0, false)),
         );
         let mut firm = stocked(coin, 0.0, 0.0, 0.0, 0.0);
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(runs),
             inputs: Vec::new(),
@@ -1912,7 +1912,7 @@ mod pay_should {
         }
         factuals.processes.insert(1, process);
         let mut firm = stocked(300.0, held, 0.0, 0.0, 0.0);
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(runs),
             inputs: Vec::new(),
@@ -2738,7 +2738,7 @@ mod producer_quotes_should {
         // Settling the firm, which paid 1.5 for wheat, tapers an unsold ask
         // of 0.8 against a break-even of 3 / 4 = 0.75, its time not counted.
         let mut firms = vec![bakery_firm()];
-        firms[0].production_line[0].process = 3;
+        firms[0].production_line_at_mut(0).process = 3;
         firms[0].deal.ask_abs.insert(BREAD, 0.8);
         let mut market = market;
         market.deal_asks.insert((Actor::Firm(1), BREAD), 0.8);
@@ -2827,7 +2827,7 @@ mod producer_quotes_should {
     /// A firm running the bakery recipe that paid 1.5 for its wheat.
     fn bakery_firm() -> Firm {
         let mut firm = Firm::new(1, "bakery".to_string());
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: 1,
             target: Some(1.0),
             inputs: vec![],

@@ -744,11 +744,11 @@ fn print_banner(state: &PlayState, cap_multiplier: f64) {
 /// A missing process prints its id. A target of 0 prints `off`. No target
 /// prints `open`. A set target prints that number. Returns that text.
 fn firm_lines(factuals: &Factuals, firm: &Firm) -> String {
-    if firm.production_line.is_empty() {
+    if !firm.has_production_lines() {
         return "no lines".to_string();
     }
     let mut names = Vec::new();
-    for line in &firm.production_line {
+    for line in firm.production_lines() {
         let name = factuals
             .get_process(line.process)
             .map(|process| process.name.clone())
@@ -1508,7 +1508,7 @@ fn firm_rows(state: &PlayState) -> Vec<FirmRow> {
         let wage = qty_text(firm.budget.wage);
         let dividend = qty_text(firm.budget.dividend);
         let dead = firm.is_dead();
-        if firm.production_line.is_empty() {
+        if !firm.has_production_lines() {
             rows.push(FirmRow {
                 firm: firm.name.clone(),
                 process: "-".to_string(),
@@ -1526,7 +1526,7 @@ fn firm_rows(state: &PlayState) -> Vec<FirmRow> {
             });
             continue;
         }
-        for line in &firm.production_line {
+        for line in firm.production_lines() {
             rows.push(FirmRow {
                 firm: firm.name.clone(),
                 process: process_name(state, line.process),

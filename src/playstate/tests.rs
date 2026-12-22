@@ -110,7 +110,7 @@ mod coin_ledger_should {
         let mut firm = Firm::new(1, "bakery".into());
         firm.property.insert(DUCKATS, FirmPRow::new().with_quantity(1000.0));
         firm.property.insert(BREAD, FirmPRow::new().with_quantity(30.0));
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process: BAKE,
             target: Some(1.0),
             inputs: Vec::new(),
@@ -177,7 +177,7 @@ mod coin_ledger_should {
                 .with_output(ProcessOutput::new(BREAD, 1.0, false)),
         );
         let id = state.open_firm(2, 2, BREAD, 99, 10.0, false);
-        assert_eq!(state.actors.firms[&id].production_line[0].inputs, vec![77]);
+        assert_eq!(state.actors.firms[&id].production_line_at(0).inputs, vec![77]);
     }
 
     #[test]
@@ -372,8 +372,8 @@ mod coin_ledger_should {
         assert!(paid > 0.0, "{paid}");
         assert_eq!(firm.holding(DUCKATS), paid);
         assert_eq!(firm.held_days, 30);
-        assert_eq!(firm.production_line[0].process, OVEN);
-        assert_eq!(firm.production_line[0].target, Some(1.0));
+        assert_eq!(firm.production_line_at(0).process, OVEN);
+        assert_eq!(firm.production_line_at(0).target, Some(1.0));
         assert!(state.market.firms.contains(&2));
         // One household splits off to own the firm, with its tenth of what is left.
         let owner = state.actors.pop(4);
@@ -864,8 +864,8 @@ mod coin_ledger_should {
             );
             let firm = state.actors.firms.get_mut(&1).expect("bakery");
             firm.property.insert(LAND, FirmPRow::new().with_quantity(10.0));
-            firm.production_line[0].process = RENT;
-            firm.production_line[0].target = Some(5.0);
+            firm.production_line_at_mut(0).process = RENT;
+            firm.production_line_at_mut(0).target = Some(5.0);
             state.actors.pop_mut(3).property.insert(LAND, PopPRow::new(5.0));
             state.turn = 1;
             state.market_day();
@@ -1359,7 +1359,7 @@ mod closed_market_should {
         state.factuals.processes.retain(|_, process| !process.is_subsistence());
         state.factuals.config.firm.stock_offer_share = 1.0;
         state.actors.firm_mut(1).property.get_mut(&BREAD).unwrap().quantity = 2000.0;
-        state.actors.firm_mut(1).production_line.push(ProductionLine {
+        state.actors.firm_mut(1).add_production_line(ProductionLine {
             process: BAKE,
             target: Some(0.0),
             inputs: Vec::new(),
@@ -1465,7 +1465,7 @@ mod labor_market_should {
             state.actors.pops.insert(id, pop);
         }
         let firm = state.actors.firms.get_mut(&1).expect("bakery");
-        firm.production_line[0] = ProductionLine {
+        *firm.production_line_at_mut(0) = ProductionLine {
             process: MILL,
             target: None,
             inputs: Vec::new(),
@@ -1583,7 +1583,7 @@ mod labor_market_should {
         let (mut runs, mut hired, mut sought) = (0.0, 0.0, 0);
         for _ in 0..days {
             state.advance_turn();
-            runs += state.actors.firms[&1].production_line[0].completed;
+            runs += state.actors.firms[&1].production_line_at(0).completed;
             let labor = &state.market.goods[&LABOR];
             hired += labor.volume;
             if labor.sought > 0.0 {
@@ -1835,7 +1835,7 @@ mod add_lines_should {
         beer.unmet = 10.0;
         beer.sought = 10.0;
         market.goods.insert(BEER, beer);
-        firm.production_line = vec![line(BAKE, 2.0)];
+        firm.set_production_lines(vec![line(BAKE, 2.0)]);
         firm.property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         firm.budget.sold_value = 10.0;
         firm.profit_avg = Some(50.0);
@@ -1947,7 +1947,7 @@ mod add_lines_should {
         let mut craft = JobLine::new(WHITTLE, Some(3.0), Vec::new());
         craft.completed = 3.0;
         state.actors.pops.get_mut(&1).unwrap().job = Job::new([craft, JobLine::new(0, None, Vec::new())]);
-        state.actors.firms.get_mut(&1).unwrap().production_line[0].completed = 4.0;
+        state.actors.firms.get_mut(&1).unwrap().production_line_at_mut(0).completed = 4.0;
         // The pop's runs teach the market at the pop rate; the bakery's
         // teach the bakery 1 a run.
         let rate = state.factuals.config.tech.pop_experience_rate;
@@ -1958,7 +1958,7 @@ mod add_lines_should {
         assert!((firm.tech.experience_toward(8) - 4.0).abs() < 1e-9);
         assert_eq!(state.market.tech.experience_toward(8), 0.0);
         // Two more runs pay for ovens, which the bakery alone knows.
-        state.actors.firms.get_mut(&1).unwrap().production_line[0].completed = 2.0;
+        state.actors.firms.get_mut(&1).unwrap().production_line_at_mut(0).completed = 2.0;
         state.actors.pops.get_mut(&1).unwrap().job.lines[0].completed = 0.0;
         state.turn = 5;
         state.learn_by_experience();
@@ -2226,8 +2226,7 @@ mod add_lines_should {
         let firm = &state.actors.firms[&1];
         let factuals = &state.factuals;
         let lines: Vec<&crate::game::process::Process> = firm
-            .production_line
-            .iter()
+            .production_lines()
             .filter_map(|line| factuals.get_process(line.process))
             .collect();
         let ties = line_relation(&factuals.processes[&MILL], &lines, factuals).unwrap();
@@ -2275,9 +2274,9 @@ mod add_lines_should {
         let mut state = bakery_market();
         state.factuals.config.firm.add_line_chance = 1.0;
         state.factuals.config.firm.add_line_factor = 0.0;
-        state.actors.firms.get_mut(&1).unwrap().production_line.push(line(MILL, 1.0));
+        state.actors.firms.get_mut(&1).unwrap().add_production_line(line(MILL, 1.0));
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 2);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 2);
     }
 
     #[test]
@@ -2294,7 +2293,7 @@ mod add_lines_should {
         firm.profit_avg = Some(0.0);
         state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(100.0));
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         assert!(state.market.reinvestments.is_empty());
         state.market.goods.get_mut(&BEER).unwrap().shortage_pressure = state.factuals.config.market.pressure_select_min;
         let cost = line_candidates(&state.actors.firms[&1], &state.factuals, &state.market)
@@ -2304,8 +2303,8 @@ mod add_lines_should {
             .cost;
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        assert_eq!(firm.production_line[1].process, BREW);
+        assert_eq!(firm.production_line_count(), 2);
+        assert_eq!(firm.production_line_at(1).process, BREW);
         near(firm.line_fund, cost);
         near(firm.owner_funded, cost);
         near(firm.property[&COIN].quantity, 100.0 + cost);
@@ -2326,7 +2325,7 @@ mod add_lines_should {
             state.actors.pops.get_mut(&1).unwrap().property.insert(COIN, PopPRow::new(coin));
             state.market.goods.get_mut(&BEER).unwrap().short_days = 10;
             state.add_firm_lines();
-            assert_eq!(state.actors.firms[&1].production_line.len(), 1, "share {share} coin {coin}");
+            assert_eq!(state.actors.firms[&1].production_line_count(), 1, "share {share} coin {coin}");
         }
     }
 
@@ -2375,9 +2374,9 @@ mod add_lines_should {
         let before: f64 = state.actors.firms.values().map(|f| f.holding(COIN)).sum();
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        assert_eq!(firm.production_line[1].process, BREW);
-        near(firm.production_line[1].target.unwrap(), found_target * boost);
+        assert_eq!(firm.production_line_count(), 2);
+        assert_eq!(firm.production_line_at(1).process, BREW);
+        near(firm.production_line_at(1).target.unwrap(), found_target * boost);
         // The gap came from the bank as real coin, earmarked in the line fund,
         // and the owner paid nothing in.
         near(firm.line_fund, gap);
@@ -2401,7 +2400,7 @@ mod add_lines_should {
         state.actors.firms.get_mut(&1).unwrap().personality.aggression = 1.0;
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        near(firm.production_line[1].target.unwrap(), found_target * 2.0);
+        near(firm.production_line_at(1).target.unwrap(), found_target * 2.0);
         near(firm.line_fund, cost * 2.0 - spare);
         near(state.actors.firms[&90].bank().unwrap().stats.boost_sum, 2.0);
 
@@ -2417,8 +2416,8 @@ mod add_lines_should {
         assert!(row.demand / row.run_output < 1.5, "demand {} run {}", row.demand, row.run_output);
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        near(firm.production_line[1].target.unwrap(), found_target);
+        assert_eq!(firm.production_line_count(), 2);
+        near(firm.production_line_at(1).target.unwrap(), found_target);
         near(firm.line_fund, cost - spare);
         assert_eq!(state.actors.firms[&90].bank().unwrap().stats.boosted_lines, 0);
 
@@ -2432,8 +2431,8 @@ mod add_lines_should {
         state.actors.firms.get_mut(&1).unwrap().costs = vec![0.5];
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        near(firm.production_line[1].target.unwrap(), found_target);
+        assert_eq!(firm.production_line_count(), 2);
+        near(firm.production_line_at(1).target.unwrap(), found_target);
         near(firm.line_fund, cost - spare);
         assert_eq!(state.actors.firms[&90].bank().unwrap().stats.boosted_lines, 0);
 
@@ -2441,7 +2440,7 @@ mod add_lines_should {
         let mut state = bakery_with_a_bank();
         state.actors.firms.get_mut(&90).unwrap().bank_mut().unwrap().loan_rate = 0.5;
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         near(state.actors.firms[&1].line_fund, 0.0);
         assert!(state.actors.firms[&90].bank().unwrap().loans.is_empty());
 
@@ -2449,7 +2448,7 @@ mod add_lines_should {
         let mut state = bakery_with_a_bank();
         state.actors.firms.get_mut(&1).unwrap().personality.aggression = -1.0;
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         assert!(state.actors.firms[&90].bank().unwrap().loans.is_empty());
 
         // A firm that made no profit today does not borrow to expand.
@@ -2486,8 +2485,8 @@ mod add_lines_should {
         // the bank adds only the boosted cost beyond owner payment and spare.
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        near(firm.production_line[1].target.unwrap(), found_target * 1.5);
+        assert_eq!(firm.production_line_count(), 2);
+        near(firm.production_line_at(1).target.unwrap(), found_target * 1.5);
         near(firm.owner_funded, row.cost);
         let loan = state.actors.firms[&90].bank().unwrap().loans[0].clone();
         assert_eq!(loan.kind, LoanKind::Investment);
@@ -2507,11 +2506,11 @@ mod add_lines_should {
         state.market.goods.get_mut(&BEER).unwrap().shortage_pressure = state.factuals.config.market.pressure_select_min;
         state.actors.firms.get_mut(&1).unwrap().settling = true;
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         // The same firm, settled, adds the line.
         state.actors.firms.get_mut(&1).unwrap().settling = false;
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 2);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 2);
         // An owner with coin to pay in is held back just the same.
         let mut state = bakery_market();
         state.factuals.config.firm.add_line_chance = 1.0;
@@ -2525,7 +2524,7 @@ mod add_lines_should {
         firm.settling = true;
         state.add_firm_lines();
         assert!(state.market.reinvestments.is_empty());
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
     }
 
     #[test]
@@ -2538,13 +2537,13 @@ mod add_lines_should {
         state.factuals.config.firm.add_line_factor = 1.0;
         state.actors.firms.get_mut(&1).unwrap().budget.sold_value = 0.0;
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         state.market.goods.get_mut(&BEER).unwrap().shortage_pressure = state.factuals.config.market.pressure_select_min;
         assert!(state.idle_short_goods().contains(&BEER));
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        assert_eq!(firm.production_line[1].process, BREW);
+        assert_eq!(firm.production_line_count(), 2);
+        assert_eq!(firm.production_line_at(1).process, BREW);
         // A firm with no smoothed profit adds nothing.
         let mut state = bakery_market();
         state.factuals.config.firm.add_line_chance = 1.0;
@@ -2554,7 +2553,7 @@ mod add_lines_should {
         firm.profit_avg = Some(0.0);
         state.market.goods.get_mut(&BEER).unwrap().short_days = 10;
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
     }
 
     #[test]
@@ -2577,8 +2576,8 @@ mod add_lines_should {
         state.factuals.config.firm.add_line_factor = 1.0;
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        let added = &firm.production_line[1];
+        assert_eq!(firm.production_line_count(), 2);
+        let added = &firm.production_line_at(1);
         assert!([MILL, BREW].contains(&added.process), "{added:?}");
         assert_eq!(added.target, Some(state.factuals.config.firm.found_target));
         assert_eq!(state.actors.pops.len(), 1);
@@ -2595,7 +2594,7 @@ mod add_lines_should {
         state.factuals.config.firm.add_line_factor = 1.0;
         state.actors.firms.get_mut(&1).unwrap().reserve_target = 100.0;
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
     }
 
     #[test]
@@ -2616,8 +2615,8 @@ mod add_lines_should {
         near(mill.demand, 2.0);
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        assert_eq!(firm.production_line[1].process, MILL);
+        assert_eq!(firm.production_line_count(), 2);
+        assert_eq!(firm.production_line_at(1).process, MILL);
         let pick = firm.line_log[0];
         assert_eq!(pick.process, MILL);
         assert_eq!(pick.relation, Some(6.0));
@@ -2637,10 +2636,10 @@ mod add_lines_should {
         near(firm.first_line_cost(&state.factuals, &state.market), 6.0);
         firm.property.insert(COIN, FirmPRow::new().with_quantity(6.0));
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         state.actors.firms.get_mut(&1).unwrap().property.insert(COIN, FirmPRow::new().with_quantity(100.0));
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 2);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 2);
     }
 
     #[test]
@@ -2702,15 +2701,15 @@ mod add_lines_should {
         assert_eq!(mill.reason, crate::game::firm::LineReason::Security);
         // The shortfall alone is demand: the mill passes the gate with no
         // own use and no market demand for flour.
-        state.actors.firms.get_mut(&1).unwrap().production_line[0].target = Some(0.0);
+        state.actors.firms.get_mut(&1).unwrap().production_line_at_mut(0).target = Some(0.0);
         state.factuals.config.firm.add_line_chance = 1.0;
         state.factuals.config.firm.add_line_factor = 1.0;
         state.market.goods.get_mut(&BEER).unwrap().unmet = 0.0;
         state.market.goods.get_mut(&BEER).unwrap().sought = 0.0;
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        assert_eq!(firm.production_line[1].process, MILL);
+        assert_eq!(firm.production_line_count(), 2);
+        assert_eq!(firm.production_line_at(1).process, MILL);
         assert_eq!(firm.line_log[0].reason, crate::game::firm::LineReason::Security);
         near(firm.line_log[0].security_factor, 4.2);
     }
@@ -2726,15 +2725,15 @@ mod add_lines_should {
         state.factuals.config.firm.add_line_factor = 1.0;
         state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(0.5);
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(-3.0);
         state.add_firm_lines();
-        assert_eq!(state.actors.firms[&1].production_line.len(), 1);
+        assert_eq!(state.actors.firms[&1].production_line_count(), 1);
         state.actors.firms.get_mut(&1).unwrap().profit_avg = Some(50.0);
         state.add_firm_lines();
         let firm = &state.actors.firms[&1];
-        assert_eq!(firm.production_line.len(), 2);
-        assert_eq!(firm.line_age.get(&firm.production_line[1].process), Some(&0));
+        assert_eq!(firm.production_line_count(), 2);
+        assert_eq!(firm.line_age.get(&firm.production_line_at(1).process), Some(&0));
     }
 }
 
@@ -3108,8 +3107,8 @@ mod government_should {
         assert!(state.market.firms.contains(&owned_id), "firm must be listed on market");
         let firm = &state.actors.firms[&owned_id];
         assert_eq!(firm.strategy.lines[0].process, 200, "line must use actual process id, not good id");
-        assert_eq!(firm.production_line.len(), 1, "owned firm must have a ProductionLine");
-        assert_eq!(firm.production_line[0].process, 200);
+        assert_eq!(firm.production_line_count(), 1, "owned firm must have a ProductionLine");
+        assert_eq!(firm.production_line_at(0).process, 200);
         assert!(
             state
                 .market
@@ -3876,7 +3875,7 @@ mod trade_should {
         dock.property.insert(SHORELINE, FirmPRow::new().with_quantity(3.0));
         dock.property.insert(SHORELINE_USE, FirmPRow::new().with_quantity(1.0));
         dock.property.insert(LONGSHOREMAN_LABOR, FirmPRow::new().with_quantity(4.0));
-        dock.production_line.push(ProductionLine {
+        dock.add_production_line(ProductionLine {
             process: PORT_HANDLING_PROCESS,
             target: Some(1.0),
             inputs: Vec::new(),
@@ -4175,7 +4174,7 @@ mod trade_should {
         assert!(founded > 0, "a pop founds a merchant while arbitrage pays");
         let merchant = state.actors.firms.values().find(|f| f.is_border_merchant()).expect("merchant");
         assert!(state.market.firms.contains(&merchant.id), "it is listed on the market");
-        assert!(merchant.production_line.is_empty(), "a merchant has no production line");
+        assert!(!merchant.has_production_lines(), "a merchant has no production line");
         assert_eq!(merchant.econ_modules.len(), 1, "its trade is a single border merchant module");
         assert_eq!(merchant.econ_modules[0].label(), "border merchant");
         let idle_limit = state.market.external.as_ref().expect("external market").merchant_idle_days;
@@ -4284,12 +4283,12 @@ mod trade_should {
         let mut landowner = crate::game::firm::Firm::new(12, "Shoreline Landowner".into());
         landowner.property.insert(shoreline, FirmPRow::new().with_quantity(20.0));
         landowner.property.insert(DUCKATS, FirmPRow::new().with_quantity(5000.0));
-        landowner.production_line.push(line(rent, 20.0));
+        landowner.add_production_line(line(rent, 20.0));
         let mut dock = crate::game::firm::Firm::new(13, "Dock".into());
         dock.property.insert(labor, FirmPRow::new().with_quantity(20.0));
         dock.property.insert(shoreline_use, FirmPRow::new().with_quantity(10.0));
         dock.property.insert(DUCKATS, FirmPRow::new().with_quantity(5000.0));
-        dock.production_line.push(line(handling, 10.0));
+        dock.add_production_line(line(handling, 10.0));
         for (firm, owner) in [(landowner, 42usize), (dock, 43)] {
             market.firms.insert(firm.id);
             market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), owner, 1.0);
@@ -4414,7 +4413,7 @@ mod econ_module_should {
         let merchants = domestic_merchants(&state);
         assert_eq!(merchants.len(), 1, "one dip, one merchant");
         let firm = &state.actors.firms[&merchants[0]];
-        assert!(firm.production_line.is_empty() && !firm.is_border_merchant());
+        assert!(!firm.has_production_lines() && !firm.is_border_merchant());
         assert!(matches!(firm.econ_modules[..], [EconomicModule::DomesticMerchant(_)]));
         assert!(state.market.firms.contains(&firm.id), "it is listed on the market");
         assert!(firm.holding(DUCKATS) > 0.0, "it has its capital");

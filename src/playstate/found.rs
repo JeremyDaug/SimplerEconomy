@@ -708,7 +708,7 @@ impl PlayState {
         let owner_personality = self.actors.pops.get(&owner).map(|pop| pop.personality).unwrap_or_default();
         firm.personality = crate::game::personality::Personality::drawn(self.turn.rotate_left(32) ^ firm_id as u64)
             .inherit(&owner_personality, crate::game::personality::OWNER_SHARE);
-        firm.production_line.push(ProductionLine {
+        firm.add_production_line(ProductionLine {
             process,
             target: Some(target),
             inputs: self.factuals.get_process(process).map(crate::game::firm::optional_goods).unwrap_or_default(),
@@ -876,7 +876,7 @@ impl PlayState {
             let roll = rng.r#gen::<f64>();
             // A firm still settling in adds no line, and its owner pays in
             // for none, see [`Firm::settling`].
-            if firm.production_line.is_empty() || firm.settling {
+            if !firm.has_production_lines() || firm.settling {
                 continue;
             }
             // A firm that did not make a profit today may still add a line
@@ -907,7 +907,7 @@ impl PlayState {
                 .filter(wanted)
                 .map(|row| if row.run_output > 1e-9 { (row.demand_market / row.run_output).min(1.0) } else { 0.0 })
                 .fold(0.0, f64::max);
-            if roll >= add_line_chance(&self.factuals, firm.production_line.len(), gap_ratio) {
+            if roll >= add_line_chance(&self.factuals, firm.production_line_count(), gap_ratio) {
                 continue;
             }
             // A new line is a loss at first, so its cost comes out of the
@@ -1085,7 +1085,7 @@ impl PlayState {
                 idle_days: 0,
                 loss_days: 0,
             });
-            firm.production_line.push(ProductionLine {
+            firm.add_production_line(ProductionLine {
                 process,
                 target: Some(final_target),
                 inputs: self.factuals.get_process(process).map(crate::game::firm::optional_goods).unwrap_or_default(),
@@ -1720,15 +1720,14 @@ pub(crate) fn line_candidates_worked(
 ) -> Vec<LineCandidate> {
     let config = &factuals.config.firm;
     let target = config.found_target;
-    let running: HashSet<usize> = firm.production_line.iter().map(|line| line.process).collect();
+    let running: HashSet<usize> = firm.production_lines().map(|line| line.process).collect();
     let made = firm.produced_goods(factuals);
     let firm_lines: Vec<&Process> = firm
-        .production_line
-        .iter()
+        .production_lines()
         .filter_map(|line| factuals.get_process(line.process))
         .collect();
     let mut own_use: HashMap<usize, f64> = HashMap::new();
-    for line in &firm.production_line {
+    for line in firm.production_lines() {
         let Some(process) = factuals.get_process(line.process) else {
             continue;
         };

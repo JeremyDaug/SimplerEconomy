@@ -137,7 +137,7 @@ fn wind_the_firm_down_when_the_border_merchant_closes() {
 #[test]
 fn keep_a_firm_with_a_line_running_when_the_border_merchant_closes() {
     let mut firm = merchant_firm(3);
-    firm.production_line.push(crate::game::firm::ProductionLine { process: 1, target: None, inputs: vec![], attempted: 0.0, completed: 0.0 });
+    firm.add_production_line(crate::game::firm::ProductionLine { process: 1, target: None, inputs: vec![], attempted: 0.0, completed: 0.0 });
     set_idle(&mut firm, 3);
     firm.review_econ_modules();
     assert!(!firm.is_dead(), "the line keeps it alive");
