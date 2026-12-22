@@ -849,3 +849,577 @@ pub fn run_group_dues_and_support(
 
     summary
 }
+
+/// Convenience scenario seeding helper: seeds one **Cooperative** (pooled from
+/// eligible worker pops producing a labor good used by an open industrial
+/// process) and one **Guild** (combining same-industry firms and craftsmen pops)
+/// when matching processes, pops, and firms exist.
+///
+/// Strictly conserves coin. Returns `(Option<coop_id>, Option<guild_id>)`.
+pub fn seed_cooperative_and_guild_examples(
+    turn: u64,
+    factuals: &mut Factuals,
+    market: &mut Market,
+    pops: &mut HashMap<usize, Pop>,
+    firms: &mut HashMap<usize, Firm>,
+) -> (Option<usize>, Option<usize>) {
+    let Some(coin) = market.principal() else {
+        return (None, None);
+    };
+
+    // 1. Seed Cooperative: find an industrial process requiring a labor good
+    //    produced by at least 2 listed pops with spare coin.
+    let mut coop_id = None;
+    let mut proc_ids: Vec<usize> = factuals.processes.keys().copied().collect();
+    proc_ids.sort_unstable();
+    let labor_goods: BTreeSet<usize> = factuals
+        .processes
+        .values()
+        .filter(|p| p.is_labor())
+        .filter_map(|p| p.outputs.first().map(|o| o.good))
+        .collect();
+
+    for &pid in &proc_ids {
+        let Some(proc) = factuals.get_process(pid) else {
+            continue;
+        };
+        if proc.is_labor() || proc.is_subsistence() {
+            continue;
+        }
+        let needed_labor: BTreeSet<usize> = proc
+            .inputs
+            .iter()
+            .filter(|i| !i.is_optional() && labor_goods.contains(&i.good))
+            .map(|i| i.good)
+            .collect();
+        if needed_labor.is_empty() {
+            continue;
+        }
+        let mut workers: Vec<usize> = market
+            .pops
+            .iter()
+            .copied()
+            .filter(|id| {
+                pops.get(id).is_some_and(|p| {
+                    p.holding(coin) >= 10.0
+                        && pop_labor_outputs(p, factuals)
+                            .iter()
+                            .any(|g| needed_labor.contains(g))
+                })
+            })
+            .collect();
+        workers.sort_unstable();
+        if workers.len() >= 2 {
+            workers.truncate(4);
+            coop_id = found_cooperative(pid, &workers, 5.0, turn, factuals, market, pops, firms);
+            if coop_id.is_some() {
+                break;
+            }
+        }
+    }
+
+    // 2. Seed Guild: find a process whose industry matches both live firms and
+    //    at least one craftsman pop with spare coin.
+    let mut guild_id = None;
+    for &pid in &proc_ids {
+        let Some(proc) = factuals.get_process(pid) else {
+            continue;
+        };
+        if proc.is_labor() || proc.is_subsistence() {
+            continue;
+        }
+        let p_ind: BTreeSet<String> = if !proc.categories.is_empty() {
+            proc.categories.iter().cloned().collect()
+        } else if let Some(out) = proc.outputs.first() {
+            [format!("good:{}", out.good)].into_iter().collect()
+        } else {
+            continue;
+        };
+        let mut craft_pops: Vec<usize> = market
+            .pops
+            .iter()
+            .copied()
+            .filter(|id| {
+                pops.get(id).is_some_and(|p| {
+                    p.holding(coin) >= 10.0
+                        && pop_craft_industries(p, factuals)
+                            .iter()
+                            .any(|t| p_ind.contains(t))
+                })
+            })
+            .collect();
+        craft_pops.sort_unstable();
+        if craft_pops.is_empty() {
+            continue;
+        }
+        let mut ind_firms: Vec<usize> = market
+            .firms
+            .iter()
+            .copied()
+            .filter(|id| {
+                firms.get(id).is_some_and(|f| {
+                    !f.is_dead()
+                        && !f.is_membership_restricted()
+                        && f.holding(coin) >= 10.0
+                        && firm_industries(f, factuals).iter().any(|t| p_ind.contains(t))
+                })
+            })
+            .collect();
+        ind_firms.sort_unstable();
+        if !ind_firms.is_empty() {
+            craft_pops.truncate(3);
+            let min_craft = factuals.config.firm.mutual.guild_min_craft_stake.clamp(0.01, 0.99);
+            let max_firms = (((craft_pops.len() as f64) * (1.0 - min_craft) / min_craft).floor() as usize).clamp(1, 3);
+            ind_firms.truncate(max_firms);
+            guild_id = found_guild(
+                pid,
+                &ind_firms,
+                &craft_pops,
+                5.0,
+                turn,
+                factuals,
+                market,
+                pops,
+                firms,
+            );
+            if guild_id.is_some() {
+                break;
+            }
+        }
+    }
+
+    (coop_id, guild_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::auction::{default_intents, run_auctions_with, AuctionIntent};
+    use crate::game::coordination::run_group_price_coordination;
+    use crate::game::econ_module::oversight_complexity;
+    use crate::game::firm::FirmPRow;
+    use crate::game::good::{Good, TIME};
+    use crate::game::internal_trade::run_off_market_supply_with_ties;
+    use crate::game::job::JobLine;
+    use crate::game::partnership::{merge_partnership, mutual_ownership, refresh_partnerships};
+    use crate::game::pop::SellOffer;
+    use crate::game::pop_property::PopPRow;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
+    use crate::game::share::{issue_for_capital, liquidate, share_id};
+    use crate::game::subfirm::{absorb_parent_collapse_losses, build_target_profiles, run_rescue_buyouts};
+    use rand::rngs::StdRng;
+    use rand::SeedableRng;
+
+    fn make_good(id: usize, name: &str) -> Good {
+        Good {
+            id,
+            name: name.into(),
+            class: None,
+            decay_rate: 0.0,
+            wear_rate: 0.0,
+            decay_result: Default::default(),
+            mass: 1.0,
+            volume: 1.0,
+            tags: Default::default(),
+            categories: Default::default(),
+            storage: Default::default(),
+        }
+    }
+
+    fn base_world() -> (Factuals, Market) {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(1, make_good(1, "coin"));
+        factuals.goods.insert(2, make_good(2, "ore"));
+        factuals.goods.insert(3, make_good(3, "iron"));
+        factuals.goods.insert(4, make_good(4, "tools"));
+        factuals.goods.insert(5, make_good(5, "smith_labor"));
+
+        // Labor process 100 -> smith_labor (good 5)
+        let mut p_labor = Process::new(100, "smith_labor", 0);
+        p_labor.inputs.push(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false));
+        p_labor.outputs.push(ProcessOutput { good: 5, amount: 1.0, fixed: false });
+        p_labor.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(100, p_labor);
+
+        // Craft process 101 -> tools (good 4), category "smithing"
+        let mut p_craft = Process::new(101, "craft_tools", 0);
+        p_craft.inputs.push(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false));
+        p_craft.inputs.push(ProcessInput::new(3, 1.0, false, InputType::Destroyed, false));
+        p_craft.outputs.push(ProcessOutput { good: 4, amount: 1.0, fixed: false });
+        p_craft.categories.push("smithing".into());
+        factuals.processes.insert(101, p_craft);
+
+        // Industrial process 102: ore + smith_labor -> iron, category "smithing"
+        let mut p_ind = Process::new(102, "smelt_iron", 0);
+        p_ind.inputs.push(ProcessInput::new(2, 1.0, false, InputType::Destroyed, false));
+        p_ind.inputs.push(ProcessInput::new(5, 1.0, false, InputType::Destroyed, false));
+        p_ind.outputs.push(ProcessOutput { good: 3, amount: 1.0, fixed: false });
+        p_ind.process_tags.push(ProcessTag::Industrial);
+        p_ind.categories.push("smithing".into());
+        factuals.processes.insert(102, p_ind);
+
+        // Industrial process 103: iron -> tools, category "smithing"
+        let mut p_tools = Process::new(103, "forge_tools", 0);
+        p_tools.inputs.push(ProcessInput::new(3, 1.0, false, InputType::Destroyed, false));
+        p_tools.outputs.push(ProcessOutput { good: 4, amount: 1.0, fixed: false });
+        p_tools.process_tags.push(ProcessTag::Industrial);
+        p_tools.categories.push("smithing".into());
+        factuals.processes.insert(103, p_tools);
+
+        let mut market = Market::new(1);
+        market.currencies = vec![1];
+        market.set_amv(1, 1.0);
+        market.set_amv(2, 2.0);
+        market.set_amv(3, 5.0);
+        market.set_amv(4, 12.0);
+        market.set_amv(5, 1.0);
+        (factuals, market)
+    }
+
+    #[test]
+    fn restricted_shares_blocked_in_auctions_acquire_rescue_and_redeemed_on_death() {
+        let (mut factuals, mut market) = base_world();
+        let mut group = Firm::new(10, "Smiths Assoc".into());
+        group.structure = FirmStructure::Association;
+        group.max_shares_per_member = 1.0;
+
+        let mut member = Firm::new(11, "MemberA".into());
+        member.receive_good(1, 200.0);
+        let mut buyer = Firm::new(12, "Acquirer".into());
+        buyer.receive_good(1, 500.0);
+        buyer.personality.aggression = 0.8;
+
+        // Admission respects max_shares_per_member = 1.0 and conserves coin.
+        let (sh, paid) = admit_member_firm(&mut factuals, &mut group, &mut member, 3.0, 20.0, Some(1));
+        assert_eq!(sh, 1.0);
+        assert_eq!(paid, 20.0);
+        assert_eq!(group.shares_outstanding, 1.0);
+        let sg = share_id(10);
+
+        // Even with forged intents AND empty-intent fallback, open auctions must NOT trade restricted shares.
+        let mut pops = vec![Pop::new(1)];
+        pops[0].property.insert(1, PopPRow::new(500.0));
+        let mut firms_vec = vec![group.clone(), member.clone(), buyer.clone()];
+        let def_intents = default_intents(&market, &factuals, &pops, &firms_vec);
+        assert!(!def_intents.iter().any(|i| i.good == sg), "default_intents must skip restricted shares");
+
+        let forged = vec![
+            AuctionIntent { actor: Actor::Firm(12), good: sg, bid: Some(100.0), reasonable_ask: None, unreasonable_ask: None },
+            AuctionIntent { actor: Actor::Firm(11), good: sg, bid: None, reasonable_ask: Some(1.0), unreasonable_ask: None },
+        ];
+        let mut rng = StdRng::seed_from_u64(42);
+        run_auctions_with(&mut market, &factuals, &mut pops, &mut firms_vec, &mut rng, &forged);
+        assert_eq!(firms_vec[2].holding(sg), 0.0, "forged auction bid must not buy restricted share");
+        // Empty-intent fallback must also skip restricted shares.
+        run_auctions_with(&mut market, &factuals, &mut pops, &mut firms_vec, &mut rng, &[]);
+        assert_eq!(firms_vec[2].holding(sg), 0.0, "fallback auction must not trade restricted share");
+
+        // issue_for_capital refuses restricted targets.
+        let (left, right) = firms_vec.split_at_mut(2);
+        let (iss, cap) = issue_for_capital(&mut factuals, &mut left[0], &mut right[0], 1, 50.0, 10.0);
+        assert_eq!((iss, cap), (0.0, 0.0));
+
+        // build_target_profiles & run_rescue_buyouts skip restricted targets.
+        market.firms.extend([10, 11, 12]);
+        let mut firms_map: HashMap<usize, Firm> = [(10, group), (11, member), (12, buyer)].into_iter().collect();
+        firms_map.get_mut(&10).unwrap().starve_days = 2;
+        let profiles = build_target_profiles(&factuals, &market, &firms_map);
+        assert!(!profiles.contains_key(&10), "restricted firm must be excluded from Acquire profiles");
+        let rescues = run_rescue_buyouts(&mut factuals, &market, &mut firms_map);
+        assert!(rescues.is_empty(), "rescue buyouts must skip restricted firms");
+
+        // Member death redeems restricted share back to group treasury instead of passing to outsiders.
+        let mut pop_map: HashMap<usize, Pop> = [(1, Pop::new(1))].into_iter().collect();
+        pop_map.get_mut(&1).unwrap().property.insert(share_id(11), PopPRow::new(10.0));
+        let mut dying_member = firms_map.remove(&11).unwrap();
+        liquidate(&mut dying_member, &market, &mut pop_map, &mut firms_map, Some(1));
+        assert_eq!(pop_map[&1].holding(sg), 0.0, "restricted share must NOT pass to outsider pop");
+        assert_eq!(firms_map[&10].holding(sg), 1.0, "restricted share must redeem to group treasury");
+        assert_eq!(firms_map[&10].shares_outstanding, 0.0);
+        assert!(firms_map[&10].is_dead(), "group with 0 remaining members marks dead");
+    }
+
+    #[test]
+    fn group_firms_exempt_from_parent_oversight_and_collapse_loss_sharing() {
+        let (factuals, mut market) = base_world();
+        let mut member = Firm::new(1, "Member".into());
+        member.personality.centralization = 1.0;
+        member.receive_good(1, 500.0);
+        member.property.insert(share_id(2), FirmPRow::new().with_quantity(10.0));
+
+        let mut group = Firm::new(2, "Trust".into());
+        group.structure = FirmStructure::Trust;
+        group.receive_good(1, 300.0);
+
+        let firms_map: HashMap<usize, Firm> = [(1, member), (2, group)].into_iter().collect();
+        let pops: HashMap<usize, Pop> = HashMap::new();
+        market.firms.extend([1, 2]);
+        let g = OwnershipGraph::build_from_maps(&market, &pops, &firms_map);
+
+        assert_eq!(g.controlling_parent_of(2), None, "group firm must have no controlling parent");
+        let own_c: HashMap<usize, f64> = [(1, 10.0), (2, 50.0)].into_iter().collect();
+        assert_eq!(
+            oversight_complexity(1, &g, &own_c, &factuals.config.firm.subfirm),
+            0.0,
+            "member owning group firm must pay 0 parent oversight"
+        );
+
+        let mut firms_mut = firms_map;
+        firms_mut.get_mut(&1).unwrap().pending_tax = 900.0; // uncovered loss
+        firms_mut.get_mut(&1).unwrap().dead = true;
+        let pulled = absorb_parent_collapse_losses(1, 1, &factuals, &mut firms_mut);
+        assert!(pulled.is_empty(), "group firm must NOT absorb member collapse losses");
+        assert_eq!(firms_mut[&2].holding(1), 300.0);
+    }
+
+    #[test]
+    fn mutual_ownership_with_owner_lookthrough_detects_partnerships_associations_and_trusts() {
+        let (factuals, mut market) = base_world();
+        let mut p1 = Pop::new(1);
+        let mut p2 = Pop::new(2);
+        // Shared owners: Pop 1 holds 60% of F1 and 40% of F2; Pop 2 holds 40% of F1 and 60% of F2.
+        p1.property.insert(share_id(1), PopPRow::new(6.0));
+        p2.property.insert(share_id(1), PopPRow::new(4.0));
+        p1.property.insert(share_id(2), PopPRow::new(4.0));
+        p2.property.insert(share_id(2), PopPRow::new(6.0));
+
+        // One-sided parent->child subsidiary: F1 owns 100% of F3.
+        let mut f1 = Firm::new(1, "F1".into());
+        f1.personality.centralization = 1.0;
+        f1.property.insert(share_id(3), FirmPRow::new().with_quantity(10.0));
+        let f2 = Firm::new(2, "F2".into());
+        let f3 = Firm::new(3, "Child".into());
+
+        let pops: HashMap<usize, Pop> = [(1, p1), (2, p2)].into_iter().collect();
+        let mut firms: HashMap<usize, Firm> = [(1, f1), (2, f2), (3, f3)].into_iter().collect();
+        market.firms.extend([1, 2, 3]);
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+
+        assert!(mutual_ownership(&market.ownership_graph, 1, 2) >= 0.79);
+        assert_eq!(mutual_ownership(&market.ownership_graph, 1, 3), 0.0, "subsidiary is not a partnership");
+
+        let pairs = refresh_partnerships(&factuals, &mut market, &mut firms);
+        assert!(pairs.contains(&(1, 2)));
+        assert!(!pairs.contains(&(1, 3)));
+        assert_eq!(firms[&1].structure, FirmStructure::Partnership);
+        assert_eq!(firms[&2].structure, FirmStructure::Partnership);
+
+        // Association -> Trust upgrade test across 3 same-industry firms + hub firm 20.
+        let mut firms2: HashMap<usize, Firm> = HashMap::new();
+        let mut market2 = market.clone();
+        market2.firms.clear();
+        let mut hub = Firm::new(20, "Hub".into());
+        hub.add_production_line(ProductionLine { process: 102, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        firms2.insert(20, hub);
+        market2.firms.insert(20);
+        for mid in [21, 22, 23] {
+            let mut m = Firm::new(mid, format!("M{}", mid));
+            m.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+            // Small mutual ownership (1/10 = 0.10 >= 0.05 association threshold, < 0.20 trust threshold)
+            m.property.insert(share_id(20), FirmPRow::new().with_quantity(1.0));
+            firms2.insert(mid, m);
+            market2.firms.insert(mid);
+        }
+        let mut pop_hub = Pop::new(9);
+        pop_hub.property.insert(share_id(20), PopPRow::new(7.0));
+        let pops2: HashMap<usize, Pop> = [(9, pop_hub)].into_iter().collect();
+        market2.ownership_graph = OwnershipGraph::build_from_maps(&market2, &pops2, &firms2);
+        classify_mutual_structures(&factuals, &market2, &pops2, &mut firms2);
+        assert_eq!(firms2[&20].structure, FirmStructure::Association);
+
+        // Raise mutual ownership to >= 0.20 -> upgrades Association to Trust!
+        for mid in [21, 22, 23] {
+            firms2.get_mut(&mid).unwrap().property.get_mut(&share_id(20)).unwrap().quantity = 3.0;
+        }
+        let mut pops3 = pops2;
+        pops3.get_mut(&9).unwrap().property.get_mut(&share_id(20)).unwrap().quantity = 1.0;
+        market2.ownership_graph = OwnershipGraph::build_from_maps(&market2, &pops3, &firms2);
+        classify_mutual_structures(&factuals, &market2, &pops3, &mut firms2);
+        assert_eq!(firms2[&20].structure, FirmStructure::Trust);
+    }
+
+    #[test]
+    fn merge_partnership_moves_modules_cancels_cross_shares_compensates_holders_and_conserves_coin() {
+        let (_factuals, mut market) = base_world();
+        let mut p1 = Pop::new(1);
+        let mut p2 = Pop::new(2);
+        p1.property.insert(share_id(1), PopPRow::new(6.0));
+        p2.property.insert(share_id(2), PopPRow::new(6.0));
+
+        let mut f1 = Firm::new(1, "PartnerA".into());
+        f1.shares_outstanding = 10.0;
+        f1.receive_good(1, 100.0);
+        f1.property.insert(share_id(2), FirmPRow::new().with_quantity(4.0));
+        f1.add_production_line(ProductionLine { process: 102, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+
+        let mut f2 = Firm::new(2, "PartnerB".into());
+        f2.shares_outstanding = 10.0;
+        f2.receive_good(1, 80.0);
+        f2.receive_good(3, 15.0);
+        f2.property.insert(share_id(1), FirmPRow::new().with_quantity(4.0));
+        f2.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        f2.econ_modules.push(EconomicModule::new_domestic_merchant());
+
+        let mut pops: HashMap<usize, Pop> = [(1, p1), (2, p2)].into_iter().collect();
+        let mut firms: HashMap<usize, Firm> = [(1, f1), (2, f2)].into_iter().collect();
+        market.firms.extend([1, 2]);
+
+        let coin_before = firms[&1].holding(1) + firms[&2].holding(1);
+        assert!(merge_partnership(1, 2, &market, &mut pops, &mut firms));
+
+        assert!(firms[&2].is_dead());
+        assert_eq!(firms[&1].holding(1) + firms[&2].holding(1), coin_before, "coin must be strictly conserved");
+        assert_eq!(firms[&1].holding(3), 15.0, "goods must move to survivor");
+        assert_eq!(firms[&1].production_line_count(), 2, "non-duplicate production lines must move");
+        assert!(firms[&1].is_domestic_merchant(), "DomesticMerchant module must move to survivor");
+        assert_eq!(firms[&1].holding(share_id(2)), 0.0, "cross-held absorbed shares cancelled");
+        assert!(pops[&2].holding(share_id(1)) >= 1.0, "absorbed partner's shareholder compensated with survivor shares");
+        let actual_out = pops[&1].holding(share_id(1)) + pops[&2].holding(share_id(1));
+        assert!((firms[&1].shares_outstanding - actual_out).abs() < 1e-9, "shares_outstanding matches live holders");
+    }
+
+    #[test]
+    fn cooperative_and_guild_detection_and_seeding_conserve_coin() {
+        let (mut factuals, mut market) = base_world();
+        let mut w1 = Pop::new(1);
+        w1.job.lines[0] = JobLine::new(100, Some(1.0), vec![]); // smith_labor
+        w1.property.insert(1, PopPRow::new(50.0));
+        let mut w2 = Pop::new(2);
+        w2.job.lines[0] = JobLine::new(100, Some(1.0), vec![]);
+        w2.property.insert(1, PopPRow::new(50.0));
+        let mut craft = Pop::new(3);
+        craft.job.lines[0] = JobLine::new(101, Some(1.0), vec![]); // craft_tools ("smithing")
+        craft.property.insert(1, PopPRow::new(50.0));
+
+        let mut existing = Firm::new(1, "Forge".into());
+        existing.receive_good(1, 50.0);
+        existing.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+
+        let mut pops: HashMap<usize, Pop> = [(1, w1), (2, w2), (3, craft)].into_iter().collect();
+        let mut firms: HashMap<usize, Firm> = [(1, existing)].into_iter().collect();
+        market.pops.extend([1, 2, 3]);
+        market.firms.insert(1);
+
+        let coin_before: f64 = pops.values().map(|p| p.holding(1)).sum::<f64>()
+            + firms.values().map(|f| f.holding(1)).sum::<f64>();
+
+        let (cid, gid) = seed_cooperative_and_guild_examples(1, &mut factuals, &mut market, &mut pops, &mut firms);
+        let cid = cid.expect("cooperative seeded");
+        let gid = gid.expect("guild seeded");
+
+        let coin_after: f64 = pops.values().map(|p| p.holding(1)).sum::<f64>()
+            + firms.values().map(|f| f.holding(1)).sum::<f64>();
+        assert!((coin_before - coin_after).abs() < 1e-9, "seeding must conserve coin");
+
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        assert!(cooperative_worker_stake(&firms[&cid], &market.ownership_graph, &factuals, &pops) > 0.50);
+        assert!(guild_craft_stake(&firms[&gid], &market.ownership_graph, &factuals, &pops) >= 0.35);
+        assert_eq!(firms[&cid].structure, FirmStructure::Cooperative);
+        assert_eq!(firms[&gid].structure, FirmStructure::Guild);
+        assert!(firms[&cid].is_membership_restricted());
+        assert!(firms[&gid].is_membership_restricted());
+    }
+
+    #[test]
+    fn group_dues_and_conditional_support_helps_viable_and_refuses_zombie() {
+        let (mut factuals, mut market) = base_world();
+        let mut group = Firm::new(10, "Assoc".into());
+        group.structure = FirmStructure::Association;
+        group.receive_good(1, 200.0);
+
+        let mut profitable = Firm::new(11, "Profitable".into());
+        profitable.receive_good(1, 200.0);
+        profitable.margins = vec![0.25];
+        profitable.budget.sold_value = 100.0;
+        profitable.budget.input_cost = 40.0;
+        let _ = admit_member_firm(&mut factuals, &mut group, &mut profitable, 1.0, 0.0, None);
+
+        let mut viable_squeezed = Firm::new(12, "ViableSqueezed".into());
+        viable_squeezed.receive_good(1, 1.0);
+        viable_squeezed.margins = vec![0.10];
+        viable_squeezed.costs = vec![10.0];
+        viable_squeezed.starve_days = 1;
+        let _ = admit_member_firm(&mut factuals, &mut group, &mut viable_squeezed, 1.0, 0.0, None);
+
+        let mut zombie = Firm::new(13, "Zombie".into());
+        zombie.receive_good(1, 1.0);
+        zombie.margins = vec![-0.40];
+        zombie.costs = vec![10.0];
+        zombie.starve_days = 2;
+        zombie.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        let _ = admit_member_firm(&mut factuals, &mut group, &mut zombie, 1.0, 0.0, None);
+
+        let mut firms: HashMap<usize, Firm> = [(10, group), (11, profitable), (12, viable_squeezed), (13, zombie)].into_iter().collect();
+        market.firms.extend([10, 11, 12, 13]);
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &HashMap::new(), &firms);
+
+        let coin_before: f64 = firms.values().map(|f| f.holding(1)).sum();
+        let fin = run_group_dues_and_support(&factuals, &market, &mut firms);
+        let coin_after: f64 = firms.values().map(|f| f.holding(1)).sum();
+
+        assert!((coin_before - coin_after).abs() < 1e-9, "dues & support must conserve coin");
+        assert_eq!(fin.dues_payments, 1);
+        assert!(fin.dues_coin > 0.0);
+        assert_eq!(fin.support_payments, 1);
+        assert!(firms[&12].holding(1) > 1.0, "viable squeezed member receives support");
+        assert_eq!(firms[&12].starve_days, 0);
+        assert!(firms[&12].support_cooldown > 0);
+        assert_eq!(firms[&13].holding(1), 1.0, "structurally losing zombie must be refused support");
+    }
+
+    #[test]
+    fn membership_first_dibs_works_below_twenty_percent_stake_and_price_drift_scales_by_structure() {
+        let (mut factuals, mut market) = base_world();
+        factuals.config.deal.enabled = true;
+
+        // Group firm 10 (Association) & Group firm 20 (Trust), with small-stake decentralized member.
+        let mut assoc = Firm::new(10, "Assoc".into());
+        assoc.structure = FirmStructure::Association;
+        assoc.deal.ask_abs.insert(4, 20.0);
+        assoc.deal.bid_abs.insert(3, 8.0);
+        assoc.receive_good(3, 5.0);
+
+        let mut member_a = Firm::new(11, "MemA".into());
+        member_a.personality.centralization = -1.0; // decentralized
+        member_a.receive_good(1, 100.0);
+        member_a.deal.ask_abs.insert(4, 10.0);
+        member_a.deal.bid_abs.insert(3, 4.0);
+        member_a.add_production_line(ProductionLine { process: 103, target: Some(2.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        // Give member_a only 1 of 10 shares (10% < 20% control floor!)
+        member_a.property.insert(share_id(10), FirmPRow::new().with_quantity(1.0));
+        let mut pop_other = Pop::new(1);
+        pop_other.property.insert(share_id(10), PopPRow::new(9.0));
+
+        let mut trust = Firm::new(20, "Trust".into());
+        trust.structure = FirmStructure::Trust;
+        trust.deal.ask_abs.insert(4, 20.0);
+        trust.deal.bid_abs.insert(3, 8.0);
+
+        let mut member_t = Firm::new(21, "MemT".into());
+        member_t.deal.ask_abs.insert(4, 10.0);
+        member_t.deal.bid_abs.insert(3, 4.0);
+        member_t.property.insert(share_id(20), FirmPRow::new().with_quantity(1.0));
+
+        let mut firms_vec = vec![assoc, member_a, trust, member_t];
+        market.firms.extend([10, 11, 20, 21]);
+        market.ownership_graph = OwnershipGraph::build_from_slices(&market, &[pop_other], &firms_vec);
+
+        // 1. Membership-keyed first-dibs moves iron (good 3) from assoc -> member_a despite 10% stake & centralization = -1.
+        let ties = group_first_dibs_ties(&market, &factuals, &firms_vec);
+        assert!(ties.contains(&(10, 11)));
+        let mut offers = vec![SellOffer { seller: Actor::Firm(10), good: 3, amount: 5.0 }];
+        let it = run_off_market_supply_with_ties(&market, &factuals, &mut firms_vec, &mut offers, &Default::default(), &ties);
+        assert_eq!(it.first_dibs_trades, 1);
+        assert_eq!(firms_vec[1].holding(3), 2.0);
+
+        // 2. Group price drift pressure moves Trust member further toward group price than Association member.
+        let nudges = run_group_price_coordination(&market, &factuals, &mut firms_vec);
+        assert!(nudges >= 4);
+        let assoc_ask = firms_vec[1].deal.ask_abs[&4];
+        let trust_ask = firms_vec[3].deal.ask_abs[&4];
+        assert!(assoc_ask > 10.0 && assoc_ask < trust_ask && trust_ask < 20.0);
+        let assoc_bid = firms_vec[1].deal.bid_abs[&3];
+        let trust_bid = firms_vec[3].deal.bid_abs[&3];
+        assert!(assoc_bid > 4.0 && assoc_bid < trust_bid && trust_bid < 8.0);
+    }
+}
