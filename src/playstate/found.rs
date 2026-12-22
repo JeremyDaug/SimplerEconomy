@@ -26,8 +26,6 @@ use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::collections::{HashMap, HashSet};
 
-/// Most local merchants the AI founds at once.
-pub(crate) const MAX_MERCHANTS: usize = 6;
 /// Stands for the merchant in a founding candidate's `process` slot, see
 /// [`PlayState::found_once`]; no real process has this id. A merchant is
 /// recorded under good 0, which no firm makes, so it closes no good to others.
@@ -151,7 +149,7 @@ impl PlayState {
     /// see [`ExternalMarketData::enabled`](crate::game::trade::ExternalMarketData::enabled)),
     /// with profitable opportunities, see
     /// [`crate::game::trade::ExternalMarket::trade_potential`], and fewer live
-    /// local merchants than it has opportunities (at most [`MAX_MERCHANTS`]), a
+    /// local merchants than it has opportunities (at most [`crate::game::econ_module::MAX_MERCHANTS`]), a
     /// merchant is one more candidate beside the processes, see
     /// [`Self::merchant_candidate`]. It is scored by [`selection_scores`] with the
     /// processes: its profit and spend are the day's, see
@@ -441,7 +439,7 @@ impl PlayState {
     /// [`trade_potential`](crate::game::trade::ExternalMarket::trade_potential) and a
     /// first batch to fund, see [`crate::game::trade::ExternalMarket::first_batch_cost`],
     /// and fewer live local merchants than it has opportunities, at most
-    /// [`MAX_MERCHANTS`]. Its profit and spend a day are those of every
+    /// [`crate::game::econ_module::MAX_MERCHANTS`]. Its profit and spend a day are those of every
     /// profitable opportunity, see [`crate::game::trade::ExternalMarket::trade_terms`], so
     /// its return on cost is the potential, as a process's is its margin over its spend. Its
     /// salability is the middle 0.5, it has no demand gap and no pressure.
@@ -450,37 +448,17 @@ impl PlayState {
     /// most of its output is exported (or its inputs imported) should be able
     /// to grow by adding a trade arm, instead of only a new firm being founded.
     fn merchant_candidate(&self) -> Option<MerchantCandidate> {
-        self.market.principal()?;
-        let ext = self.market.external.as_ref()?;
-        if ext.opportunities.is_empty() {
+        use crate::game::econ_module::BorderMerchant;
+        let terms = BorderMerchant::founding_terms(&self.market)?;
+        let live = self.actors.firms.values().filter(|firm| !firm.is_dead() && firm.is_local_border_merchant()).count();
+        if live >= BorderMerchant::founding_cap(terms.opportunities) {
             return None;
         }
-        let potential = ext.trade_potential(self.market.time_price);
-        let batch = ext.first_batch_cost(self.market.time_price);
-        if !(potential > 0.0 && batch > 0.0) {
-            return None;
-        }
-        let live = self
-            .actors
-            .firms
-            .values()
-            .filter(|firm| !firm.is_dead() && firm.merchant.as_ref().is_some_and(|m| !m.foreign))
-            .count();
-        if live >= ext.opportunities.len().min(MAX_MERCHANTS) {
-            return None;
-        }
-        let (margin, spend) = ext.trade_terms(self.market.time_price);
         Some(MerchantCandidate {
-            capital_days: ext.merchant_capital_days,
-            batch,
-            margin,
-            terms: crate::game::market::SelectTerms {
-                profit: margin,
-                spend,
-                salability: 0.5,
-                gap_runs: 0.0,
-                pressure: 1.0,
-            },
+            capital_days: BorderMerchant::founding_capital_days(&self.market),
+            batch: terms.batch,
+            margin: terms.profit,
+            terms: terms.select_terms(),
         })
     }
 
@@ -526,11 +504,14 @@ impl PlayState {
     /// the principal already paid out of `founder`'s side. `owner_split` marks
     /// the owner split route, as for [`Self::open_firm`].
     ///
-    /// It has no production line, only a [`crate::game::trade::Merchant`] mark,
-    /// so it never starves. See [`Self::open_trader`]. Returns the firm id.
+    /// It has no production line, only a border merchant module, see
+    /// [`crate::game::econ_module::BorderMerchant`], so it never starves and
+    /// lives until the trade phase winds it up. See [`Self::open_trader`].
+    /// Returns the firm id.
     pub(crate) fn open_merchant(&mut self, founder: usize, owner: usize, capital: f64, owner_split: bool) -> usize {
+        let idle_limit = self.market.external.as_ref().map_or(0, |ext| ext.merchant_idle_days);
         self.open_trader(founder, owner, capital, owner_split, "merchants", |firm| {
-            firm.merchant = Some(crate::game::trade::Merchant::default());
+            firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_border_merchant(idle_limit));
         })
     }
 

@@ -70,7 +70,7 @@ pub(crate) fn run_trade_phase(
     // Merchants hold unsold imports from yesterday: list them again, and let a
     // stuck ask drift down so old stock clears.
     for firm in firms.iter_mut() {
-        if firm.is_dead() || firm.merchant.as_ref().is_none_or(|m| m.foreign) {
+        if firm.is_dead() || !firm.is_local_border_merchant() {
             continue;
         }
         let mut goods: Vec<usize> = firm.property.keys().copied().collect();
@@ -142,7 +142,7 @@ pub(crate) fn run_trade_phase(
             let gap = band.export_net / local_price - 1.0;
             let on_offer: f64 = offers
                 .iter()
-                .filter(|offer| offer.good == good && !matches!(offer.seller, Actor::Firm(id) if firms.iter().any(|f| f.id == id && f.merchant.is_some())))
+                .filter(|offer| offer.good == good && !matches!(offer.seller, Actor::Firm(id) if firms.iter().any(|f| f.id == id && f.is_border_merchant())))
                 .map(|offer| offer.amount)
                 .sum();
             let units = (depth * (gap / GAP_FULL).min(1.0)).min(on_offer * EXPORT_SHARE).floor();
@@ -211,13 +211,13 @@ pub(crate) fn run_trade_phase(
     }
     // Local merchants first, lowest id first, then the foreign trader.
     let mut locals: Vec<usize> = (0..firms.len())
-        .filter(|&at| !firms[at].is_dead() && firms[at].merchant.as_ref().is_some_and(|m| !m.foreign))
+        .filter(|&at| !firms[at].is_dead() && firms[at].is_local_border_merchant())
         .collect();
     locals.sort_by_key(|&at| firms[at].id);
     let foreign_at = firms.iter().position(|f| f.id == FOREIGN_TRADER_ID);
     let traded_before: HashMap<usize, f64> = locals
         .iter()
-        .map(|&at| (firms[at].id, firms[at].merchant.as_ref().map_or(0.0, |m| m.imported + m.exported)))
+        .map(|&at| (firms[at].id, firms[at].border_merchant().map_or(0.0, |m| m.traded())))
         .collect();
     {
         let mut phase = Phase { market, factuals, ext: &mut ext, pops, firms, offers, nation, sales, book, coin };
@@ -302,21 +302,25 @@ pub(crate) fn run_trade_phase(
     let idle_limit = ext.merchant_idle_days;
     for &at in &locals {
         let firm = &mut firms[at];
-        let traded = firm.merchant.as_ref().map_or(0.0, |m| m.imported + m.exported) > traded_before.get(&firm.id).copied().unwrap_or(0.0);
+        let traded = firm.border_merchant().map_or(0.0, |m| m.traded()) > traded_before.get(&firm.id).copied().unwrap_or(0.0);
         let stock: f64 = firm
             .property
             .iter()
             .filter(|(good, _)| **good != TIME && is_tradeable(factuals, market, **good))
             .map(|(_, row)| row.quantity)
             .sum();
-        if let Some(m) = firm.merchant.as_mut() {
-            if traded || stock >= 1.0 {
-                m.idle_days = 0;
-            } else if !port_dry_spell {
-                m.idle_days += 1;
-                if m.idle_days >= idle_limit && idle_limit > 0 {
-                    firm.dead = true;
-                }
+        let Some(m) = firm.border_merchant_mut() else {
+            continue;
+        };
+        m.idle_limit = idle_limit;
+        if traded || stock >= 1.0 {
+            m.idle_days = 0;
+        } else if !port_dry_spell {
+            m.idle_days += 1;
+            if m.should_close() {
+                // The module's own wind-down rule; the firm has no line, so
+                // dropping the closed module marks it dead the same day.
+                firm.review_econ_modules();
             }
         }
     }

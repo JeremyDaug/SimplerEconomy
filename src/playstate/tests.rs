@@ -4036,7 +4036,7 @@ mod trade_should {
             let day = state.ledger.days.last().expect("day");
             assert_eq!(day.coins[&DUCKATS].border_in + day.coins[&DUCKATS].border_out, 0.0, "no coin crosses the border");
         }
-        let merchants = state.actors.firms.values().filter(|firm| firm.merchant.is_some()).count();
+        let merchants = state.actors.firms.values().filter(|firm| firm.is_border_merchant()).count();
         assert_eq!(merchants, 0, "no merchant is founded");
     }
 
@@ -4162,7 +4162,7 @@ mod trade_should {
         state.actors.pop_mut(2).property.insert(DUCKATS, PopPRow::new(100_000.0));
         state.advance_turn();
         let live = |state: &PlayState| {
-            state.actors.firms.values().filter(|f| f.merchant.as_ref().is_some_and(|m| !m.foreign) && !f.is_dead()).count()
+            state.actors.firms.values().filter(|f| f.is_local_border_merchant() && !f.is_dead()).count()
         };
         let mut founded = live(&state);
         for _ in 0..10 {
@@ -4173,9 +4173,13 @@ mod trade_should {
             founded = live(&state);
         }
         assert!(founded > 0, "a pop founds a merchant while arbitrage pays");
-        let merchant = state.actors.firms.values().find(|f| f.merchant.is_some()).expect("merchant");
+        let merchant = state.actors.firms.values().find(|f| f.is_border_merchant()).expect("merchant");
         assert!(state.market.firms.contains(&merchant.id), "it is listed on the market");
         assert!(merchant.production_line.is_empty(), "a merchant has no production line");
+        assert_eq!(merchant.econ_modules.len(), 1, "its trade is a single border merchant module");
+        assert_eq!(merchant.econ_modules[0].label(), "border merchant");
+        let idle_limit = state.market.external.as_ref().expect("external market").merchant_idle_days;
+        assert_eq!(merchant.border_merchant().expect("module").idle_limit, idle_limit, "it winds up on the market's idle limit");
         let owners = state.market.owners_of(crate::game::market::OwnershipSubject::Firm(merchant.id));
         assert_eq!(owners.len(), 1, "a pop owns it");
         assert!(state.actors.pops.contains_key(&owners[0]), "the owner is a pop");
@@ -4197,7 +4201,7 @@ mod trade_should {
         state.market.external = Some(ext);
         state.factuals.goods.insert(PORT_HANDLING, good(PORT_HANDLING, 1.0, &[GoodTag::Restricted]));
         let mut firm = crate::game::firm::Firm::new(9, "merchants".into());
-        firm.merchant = Some(crate::game::trade::Merchant::default());
+        firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_border_merchant(0));
         firm.property.insert(DUCKATS, FirmPRow::new().with_quantity(50.0));
         state.market.firms.insert(9);
         state.market.issue_ownership(crate::game::market::OwnershipSubject::Firm(9), 1, 1.0);
@@ -4209,6 +4213,7 @@ mod trade_should {
         }
         let gone = state.actors.firms.get(&9).is_none_or(|f| f.is_dead());
         assert!(gone, "an idle merchant winds up");
+        assert!(state.actors.firms.get(&9).is_none_or(|f| !f.is_border_merchant()), "its closed module is dropped");
     }
 
     #[test]
@@ -4409,7 +4414,7 @@ mod econ_module_should {
         let merchants = domestic_merchants(&state);
         assert_eq!(merchants.len(), 1, "one dip, one merchant");
         let firm = &state.actors.firms[&merchants[0]];
-        assert!(firm.production_line.is_empty() && firm.merchant.is_none());
+        assert!(firm.production_line.is_empty() && !firm.is_border_merchant());
         assert!(matches!(firm.econ_modules[..], [EconomicModule::DomesticMerchant(_)]));
         assert!(state.market.firms.contains(&firm.id), "it is listed on the market");
         assert!(firm.holding(DUCKATS) > 0.0, "it has its capital");

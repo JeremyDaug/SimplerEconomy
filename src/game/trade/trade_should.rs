@@ -104,7 +104,7 @@ impl World {
     /// A local merchant holding `coin`.
     fn with_merchant(mut self, coin: f64) -> Self {
         let mut firm = Firm::new(MERCHANT, "merchants".into());
-        firm.merchant = Some(Merchant::default());
+        firm.econ_modules.push(crate::game::econ_module::EconomicModule::new_border_merchant(0));
         firm.property.insert(COIN, FirmPRow::new().with_quantity(coin));
         self.firms.push(firm);
         self
@@ -435,7 +435,7 @@ fn let_a_local_merchant_import_and_keep_its_wages_and_profit_at_home() {
     assert!(w.stats.border_in.is_empty());
     near(w.merchant().holding(COIN), 1000.0 - 22.0 - 0.02 - 0.5);
     near(w.merchant().holding(BREAD), 40.0);
-    near(w.merchant().merchant.as_ref().unwrap().imported, 40.0);
+    near(w.merchant().border_merchant().unwrap().imported, 40.0);
     let floor = w.merchant().deal.ask_floor[&BREAD];
     assert!(floor > 0.5, "the ask floor is the landed cost, got {floor}");
 }
@@ -936,7 +936,7 @@ fn protect_local_merchant_idle_days_during_port_dry_spell() {
         );
     }
     assert!(!w.merchant().is_dead(), "merchant survives port dry spell while opportunities exist");
-    assert_eq!(w.merchant().merchant.as_ref().unwrap().idle_days, 0);
+    assert_eq!(w.merchant().border_merchant().unwrap().idle_days, 0);
 }
 
 #[test]
@@ -1019,4 +1019,36 @@ fn weight_trade_potential_by_units_and_charge_crew_time_against_it() {
         units: 5.0,
     });
     assert!(exp.trade_potential(1.0) > 0.5, "buying at 0.5 to sell for 0.9 is a rich export");
+}
+
+#[test]
+fn found_a_border_merchant_only_when_trade_pays_and_a_first_batch_is_fundable() {
+    use crate::game::econ_module::{BorderMerchant, MAX_MERCHANTS};
+    let mut market = Market::new(1);
+    market.currencies.push(COIN);
+    assert!(BorderMerchant::founding_terms(&market).is_none(), "no external market");
+    let mut ext = potential_market();
+    ext.merchant_capital_days = 7.0;
+    market.external = Some(ext.clone());
+    assert!(BorderMerchant::founding_terms(&market).is_none(), "no opportunity");
+    // An unprofitable import adds no potential.
+    let op = import_op(&ext, 1.05, 10.0);
+    ext.opportunities.push(op);
+    market.external = Some(ext.clone());
+    assert!(BorderMerchant::founding_terms(&market).is_none(), "no profit");
+    ext.opportunities.clear();
+    let rich = import_op(&ext, 2.0, 10.0);
+    ext.opportunities.push(rich);
+    ext.opportunities.push(import_op(&ext, 1.5, 4.0));
+    market.external = Some(ext.clone());
+    let terms = BorderMerchant::founding_terms(&market).expect("trade pays");
+    let (profit, spend) = ext.trade_terms(market.time_price);
+    assert_eq!((terms.profit, terms.spend), (profit, spend), "the profit and spend of every opportunity");
+    assert_eq!(terms.opportunities, 2);
+    assert_eq!(terms.batch, ext.first_batch_cost(market.time_price));
+    assert!((terms.score() - ext.trade_potential(market.time_price)).abs() < 1e-12, "its return on cost is the trade potential");
+    let select = terms.select_terms();
+    assert_eq!((select.salability, select.gap_runs, select.pressure), (0.5, 0.0, 1.0));
+    assert_eq!(BorderMerchant::founding_capital_days(&market), 7.0);
+    assert_eq!(BorderMerchant::founding_cap(terms.opportunities), 2.min(MAX_MERCHANTS));
 }

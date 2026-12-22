@@ -3,9 +3,8 @@
 //! [`crate::game::module`] holds the modules of a government or an
 //! institution. This is the same idea for the market's own business: a layer
 //! between an actor and an activity such as trading, so the logic around a
-//! merchant, and in time a bank or a border trader, is standardized and can be
-//! given to any actor instead of being bolted onto `Firm` one `Option` at a
-//! time. A host is a [`crate::game::firm::Firm`] today and is meant to be a
+//! merchant, a bank or a border trader is standardized and can be given to any
+//! actor instead of being bolted onto `Firm` one `Option` at a time. A host is a [`crate::game::firm::Firm`] today and is meant to be a
 //! nation or an institution too.
 //!
 //! # Shared host cash and holdings
@@ -36,18 +35,25 @@
 //! - **Telemetry:** [`EconomicModule::label`], [`EconomicModule::summary`] and
 //!   [`EconomicModule::daily_net`].
 //!
-//! Only [`EconomicModule::DomesticMerchant`] exists so far. A bank, the border
-//! trader (today [`crate::game::trade::Merchant`]) and the production line
-//! will follow as variants once these hooks have proven themselves.
+//! [`EconomicModule::DomesticMerchant`], [`EconomicModule::Bank`] and
+//! [`EconomicModule::BorderMerchant`] exist so far. The border merchant, also
+//! exported as [`crate::game::trade::Merchant`], keeps its books and its life
+//! here but trades in [`crate::game::trade::run_trade_phase`], which needs the
+//! external market, so it takes no part in the domestic market phase. The
+//! production line will follow as a variant once these hooks have proven
+//! themselves.
 
 mod bank;
 mod bank_phase;
+mod border_merchant;
 mod constants;
 mod domestic_merchant;
 mod investment;
 mod market_phase;
 #[cfg(test)]
 mod bank_tests;
+#[cfg(test)]
+mod border_merchant_tests;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +66,7 @@ pub use investment::{
     InvestmentOffer,
 };
 pub use bank_phase::{early_paydown_share, run_bank_phase};
+pub use border_merchant::{BorderMerchant, MAX_MERCHANTS};
 pub use constants::*;
 pub use domestic_merchant::{
     is_storable, Bucket, BuyOrder, DomesticMerchant, FoundingTerms, GoodStats, Lot, MerchantStats, SalePlan,
@@ -76,8 +83,10 @@ pub enum EconomicModule {
     DomesticMerchant(DomesticMerchant),
     /// Deposit-taking and fractional-reserve lending on the home market.
     Bank(Bank),
-    // Still to come as variants: `BorderTrade` (the border `Merchant`) and
-    // `Production` (the production line).
+    /// Trade across the border: imports and exports through the external
+    /// market, run by the trade phase.
+    BorderMerchant(BorderMerchant),
+    // Still to come as a variant: `Production` (the production line).
 }
 
 impl EconomicModule {
@@ -95,6 +104,21 @@ impl EconomicModule {
         Self::Bank(Bank::new())
     }
 
+    /// # New Border Merchant
+    ///
+    /// A local border merchant module with no history that winds up after
+    /// `idle_limit` idle days, 0 for never.
+    pub fn new_border_merchant(idle_limit: u32) -> Self {
+        Self::BorderMerchant(BorderMerchant::new(idle_limit))
+    }
+
+    /// # New Foreign Trader
+    ///
+    /// The border merchant module of the transient foreign trader.
+    pub fn new_foreign_trader() -> Self {
+        Self::BorderMerchant(BorderMerchant::new_foreign())
+    }
+
     /// # Label
     ///
     /// A short fixed name for this kind of module, for logs and the visualizer.
@@ -102,6 +126,8 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(_) => "domestic merchant",
             Self::Bank(_) => "bank",
+            Self::BorderMerchant(m) if m.foreign => "foreign trader",
+            Self::BorderMerchant(_) => "border merchant",
         }
     }
 
@@ -140,16 +166,20 @@ impl EconomicModule {
                 b.idle_days,
                 b.loss_days,
             ),
+            Self::BorderMerchant(m) => m.summary(),
         }
     }
 
     /// # Daily Net
     ///
-    /// The module's realized profit on the last settled day, in coin.
+    /// The module's realized profit on the last settled day, in coin. A border
+    /// merchant keeps no profit books of its own, its trades settle through the
+    /// host's budget and the coin ledger, so it reports 0.
     pub fn daily_net(&self) -> f64 {
         match self {
             Self::DomesticMerchant(m) => m.day_net,
             Self::Bank(b) => b.day_net,
+            Self::BorderMerchant(_) => 0.0,
         }
     }
 
@@ -168,6 +198,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(_) => false,
             Self::Bank(b) => b.has_unsettled_obligations(),
+            Self::BorderMerchant(_) => false,
         }
     }
 
@@ -176,11 +207,13 @@ impl EconomicModule {
     /// Whether the module should be shut down: idle or losing money past its
     /// grace window with nothing left to run down, or under its viable
     /// trading equity for too long. See
-    /// [`DomesticMerchant::should_close`].
+    /// [`DomesticMerchant::should_close`]. A border merchant closes when idle
+    /// for its whole limit, see [`BorderMerchant::should_close`].
     pub fn should_close(&self) -> bool {
         match self {
             Self::DomesticMerchant(m) => m.should_close(),
             Self::Bank(b) => b.should_close(),
+            Self::BorderMerchant(m) => m.should_close(),
         }
     }
 
@@ -195,17 +228,20 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(m) => m.reserve_need(cash, market, factuals),
             Self::Bank(b) => b.reserve_need(cash),
+            Self::BorderMerchant(m) => m.reserve_need().min(cash),
         }
     }
 
     /// # Trades On The Market
     ///
     /// Whether this module posts asks and buys off the offers in the market
-    /// phase, see [`run_market_phase`].
+    /// phase, see [`run_market_phase`]. A border merchant trades in the border
+    /// trade phase instead.
     pub fn trades_on_market(&self) -> bool {
         match self {
             Self::DomesticMerchant(_) => true,
             Self::Bank(_) => true,
+            Self::BorderMerchant(_) => false,
         }
     }
 
@@ -217,7 +253,7 @@ impl EconomicModule {
     pub fn open_day(&mut self, market: &Market, factuals: &Factuals, held: &dyn Fn(usize) -> f64) {
         match self {
             Self::DomesticMerchant(m) => m.open_day(market, factuals, held),
-            Self::Bank(_) => {},
+            Self::Bank(_) | Self::BorderMerchant(_) => {},
         }
     }
 
@@ -227,7 +263,7 @@ impl EconomicModule {
     pub fn sale_plans(&self, market: &Market, factuals: &Factuals) -> Vec<SalePlan> {
         match self {
             Self::DomesticMerchant(m) => m.sale_plans(market, factuals),
-            Self::Bank(_) => Vec::new(),
+            Self::Bank(_) | Self::BorderMerchant(_) => Vec::new(),
         }
     }
 
@@ -244,7 +280,7 @@ impl EconomicModule {
     ) -> Vec<BuyOrder> {
         match self {
             Self::DomesticMerchant(m) => m.buy_orders(cash, market, factuals, supply),
-            Self::Bank(_) => Vec::new(),
+            Self::Bank(_) | Self::BorderMerchant(_) => Vec::new(),
         }
     }
 
@@ -260,7 +296,7 @@ impl EconomicModule {
     ) -> Vec<SalePlan> {
         match self {
             Self::DomesticMerchant(m) => m.same_day_plans(bought, market, factuals),
-            Self::Bank(_) => Vec::new(),
+            Self::Bank(_) | Self::BorderMerchant(_) => Vec::new(),
         }
     }
 
@@ -273,7 +309,7 @@ impl EconomicModule {
     ) -> Vec<BuyOrder> {
         match self {
             Self::DomesticMerchant(m) => m.storage_orders(cash, market, factuals, held),
-            Self::Bank(_) => Vec::new(),
+            Self::Bank(_) | Self::BorderMerchant(_) => Vec::new(),
         }
     }
 
@@ -284,7 +320,7 @@ impl EconomicModule {
     pub fn record_storage(&mut self, service: usize, units: f64, paid: f64) {
         match self {
             Self::DomesticMerchant(m) => m.record_storage(service, units, paid),
-            Self::Bank(_) => {},
+            Self::Bank(_) | Self::BorderMerchant(_) => {},
         }
     }
 
@@ -295,7 +331,7 @@ impl EconomicModule {
     pub fn track_capital(&mut self, cash: f64, market: &Market, factuals: &Factuals) {
         match self {
             Self::DomesticMerchant(m) => m.track_capital(cash, market, factuals),
-            Self::Bank(_) => {},
+            Self::Bank(_) | Self::BorderMerchant(_) => {},
         }
     }
 
@@ -307,6 +343,7 @@ impl EconomicModule {
         match self {
             Self::DomesticMerchant(m) => m.record_buy(good, units, paid),
             Self::Bank(b) => b.record_overhead_buy(paid),
+            Self::BorderMerchant(_) => {},
         }
     }
 
@@ -318,7 +355,7 @@ impl EconomicModule {
     pub fn close_day(&mut self, sold: &dyn Fn(usize) -> (f64, f64), market: &Market, factuals: &Factuals) -> f64 {
         match self {
             Self::DomesticMerchant(m) => m.close_day(sold, market, factuals),
-            Self::Bank(_) => 0.0,
+            Self::Bank(_) | Self::BorderMerchant(_) => 0.0,
         }
     }
 }

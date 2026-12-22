@@ -122,14 +122,14 @@ impl World {
     fn module(&self) -> &DomesticMerchant {
         match &self.merchant().econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
-            EconomicModule::Bank(_) => unreachable!("expected domestic merchant"),
+            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) => unreachable!("expected domestic merchant"),
         }
     }
 
     fn module_mut(&mut self) -> &mut DomesticMerchant {
         match &mut self.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant").econ_modules[0] {
             EconomicModule::DomesticMerchant(m) => m,
-            EconomicModule::Bank(_) => unreachable!("expected domestic merchant"),
+            EconomicModule::Bank(_) | EconomicModule::BorderMerchant(_) => unreachable!("expected domestic merchant"),
         }
     }
 
@@ -662,13 +662,14 @@ fn wind_a_firm_down_when_all_its_modules_close() {
     firm.planning(&w.factuals, Some(&w.market));
     assert!(firm.econ_modules.is_empty(), "the closed module is dropped");
     assert!(firm.is_dead(), "no line and no module left");
-    // A border merchant mark keeps its own life.
+    // An active border merchant module keeps the firm alive.
     let mut border = w.merchant().clone();
-    border.merchant = Some(crate::game::trade::Merchant::default());
+    border.econ_modules.push(EconomicModule::new_border_merchant(0));
     let EconomicModule::DomesticMerchant(m) = &mut border.econ_modules[0] else { unreachable!("expected domestic merchant"); };
     m.idle_days = IDLE_GRACE_DAYS;
     border.review_econ_modules();
     assert!(!border.is_dead());
+    assert!(border.is_border_merchant() && !border.is_domestic_merchant(), "only the closed domestic module is dropped");
     // A firm that never carried a module is untouched.
     let mut plain = Firm::new(5, "plain".into());
     plain.review_econ_modules();
