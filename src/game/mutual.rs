@@ -589,11 +589,13 @@ pub fn found_cooperative(
     coop.max_shares_per_member = factuals.config.firm.mutual.default_max_shares_per_member.max(1.0);
     coop.held_days = factuals.config.firm.found_hold_days;
     coop.personality = Personality::drawn(turn.rotate_left(32) ^ cid as u64);
-    coop.add_production_line(ProductionLine::new(
-        process_id,
-        Some(factuals.config.firm.found_target),
-        Vec::new(),
-    ));
+    coop.add_production_line(ProductionLine {
+        process: process_id,
+        target: Some(factuals.config.firm.found_target),
+        inputs: Vec::new(),
+        attempted: 0.0,
+        completed: 0.0,
+    });
 
     let mut total_capital = 0.0;
     let mut admitted = 0usize;
@@ -653,11 +655,13 @@ pub fn found_guild(
     guild.max_shares_per_member = factuals.config.firm.mutual.default_max_shares_per_member.max(1.0);
     guild.held_days = factuals.config.firm.found_hold_days;
     guild.personality = Personality::drawn(turn.rotate_left(32) ^ gid as u64);
-    guild.add_production_line(ProductionLine::new(
-        process_id,
-        Some(factuals.config.firm.found_target),
-        Vec::new(),
-    ));
+    guild.add_production_line(ProductionLine {
+        process: process_id,
+        target: Some(factuals.config.firm.found_target),
+        inputs: Vec::new(),
+        attempted: 0.0,
+        completed: 0.0,
+    });
     guild.econ_modules.push(EconomicModule::new_domestic_merchant());
 
     let mut total_capital = 0.0;
