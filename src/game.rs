@@ -10,6 +10,7 @@ pub mod share;
 pub mod storage;
 pub mod subfirm;
 pub mod config;
+pub mod coordination;
 pub mod culture;
 pub mod deal;
 pub mod demographic_source;

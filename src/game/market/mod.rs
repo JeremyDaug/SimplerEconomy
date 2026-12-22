@@ -180,6 +180,8 @@ pub struct Market {
     pub subfirm_stats: crate::game::subfirm::SubfirmDayStats,
     /// Active partnership firm pairs `(a, b)` with `a < b`, refreshed daily.
     pub active_partnerships: std::collections::BTreeSet<(usize, usize)>,
+    /// Daily telemetry counters for Partnerships, Associations, Trusts, Guilds, and Cooperatives.
+    pub mutual_stats: crate::game::coordination::MutualDayStats,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
@@ -405,6 +407,7 @@ impl Market {
             target_profiles: std::collections::BTreeMap::new(),
             subfirm_stats: crate::game::subfirm::SubfirmDayStats::default(),
             active_partnerships: std::collections::BTreeSet::new(),
+            mutual_stats: crate::game::coordination::MutualDayStats::default(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
@@ -912,6 +915,9 @@ impl Market {
             *raw_offered.entry(good).or_insert(0.0) += units;
         }
         self.whole_offers(factuals, &mut offers);
+        // Group price drift pressure (Associations, Guilds, Trusts) before asks are posted.
+        let price_nudges = crate::game::coordination::run_group_price_coordination(self, factuals, firms);
+        self.mutual_stats.price_nudges += price_nudges;
         // Each seller's ask for the day, from its own differential.
         self.post_asks(factuals, pops, firms, &offers);
         // Nation resale asks from PublicProvision pricing.

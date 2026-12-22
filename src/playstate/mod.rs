@@ -203,6 +203,7 @@ impl PlayState {
             &mut self.actors.firms,
         );
         if !merged_partners.is_empty() {
+            self.market.mutual_stats.partnership_mergers += merged_partners.len();
             self.liquidate_dead_firms(&mut day);
             self.market.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
                 &self.market,
@@ -211,6 +212,11 @@ impl PlayState {
             );
             crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
         }
+        crate::game::coordination::refresh_structure_counts(
+            &mut self.market.mutual_stats,
+            self.market.active_partnerships.len(),
+            &self.actors.firms,
+        );
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
         self.check_holders();
@@ -1749,8 +1755,16 @@ impl PlayState {
             }
         }
         let bailouts = crate::game::subfirm::run_integrated_bailouts(&self.factuals, &self.market, &mut self.actors.firms);
-        let _partner_support = crate::game::partnership::run_partnership_support(&self.factuals, &self.market, &mut self.actors.firms);
-        let _group_fin = crate::game::mutual::run_group_dues_and_support(&self.factuals, &self.market, &mut self.actors.firms);
+        let partner_support = crate::game::partnership::run_partnership_support(&self.factuals, &self.market, &mut self.actors.firms);
+        for (_, _, amt) in partner_support {
+            self.market.mutual_stats.support_payments += 1;
+            self.market.mutual_stats.support_coin += amt;
+        }
+        let group_fin = crate::game::mutual::run_group_dues_and_support(&self.factuals, &self.market, &mut self.actors.firms);
+        self.market.mutual_stats.dues_payments += group_fin.dues_payments;
+        self.market.mutual_stats.dues_coin += group_fin.dues_coin;
+        self.market.mutual_stats.support_payments += group_fin.support_payments;
+        self.market.mutual_stats.support_coin += group_fin.support_coin;
         self.market.subfirm_stats.bailouts += bailouts.len();
         self.market.subfirm_stats.bailout_coin += bailouts.iter().map(|(_, _, amt)| *amt).sum::<f64>();
         // Refresh cached target profiles for Acquire valuation + vertical supply fit scoring.
