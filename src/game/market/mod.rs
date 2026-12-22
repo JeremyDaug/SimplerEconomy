@@ -782,6 +782,18 @@ impl Market {
             &mut early_sales,
             &mut book,
         );
+        // Firms with managerial overhead buy and use their clerical work and
+        // paper, off the same offers.
+        crate::game::econ_module::run_management_phase(
+            self,
+            factuals,
+            pops,
+            firms,
+            &mut offers,
+            banned,
+            &mut early_sales,
+            &mut book,
+        );
         // Banking phase: withdrawals, deposits, loan repayments & defaults,
         // new loans, deposit interest, and rate adjustment — before border
         // trade and open-market shopping so borrowers have cash on hand.

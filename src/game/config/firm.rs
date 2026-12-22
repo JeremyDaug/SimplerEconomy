@@ -529,6 +529,8 @@ pub struct FirmConfig {
     ///
     /// The default is [`FIRM_UNRELATED_LINE_COST`].
     pub unrelated_line_cost: f64,
+    /// Managerial complexity tunables, see [`ManagementConfig`].
+    pub management: ManagementConfig,
     /// Days in a row a line after the first may stay at the least target or
     /// fail to fund a run, and, counted apart, days in a row it may fail to
     /// pay for itself, before the firm drops it. 0 never drops a line.
@@ -729,6 +731,7 @@ impl Default for FirmConfig {
             related_tag_weight: FIRM_RELATED_TAG_WEIGHT,
             related_shared_weight: FIRM_RELATED_SHARED_WEIGHT,
             unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
+            management: ManagementConfig::default(),
             line_drop_days: FIRM_LINE_DROP_DAYS,
             line_demand_share: FIRM_LINE_DEMAND_SHARE,
             security_weight: FIRM_SECURITY_WEIGHT,
@@ -854,12 +857,93 @@ impl FirmConfig {
         at_least(problems, "firm.related_tag_weight", self.related_tag_weight, 0.0);
         at_least(problems, "firm.related_shared_weight", self.related_shared_weight, 0.0);
         at_least(problems, "firm.unrelated_line_cost", self.unrelated_line_cost, 0.0);
+        self.management.validate(problems);
         at_least(problems, "firm.line_demand_share", self.line_demand_share, 0.0);
         at_least(problems, "firm.security_weight", self.security_weight, 0.0);
         at_least(problems, "firm.line_chase_sales", self.line_chase_sales, 0.0);
         unit_share(problems, "firm.line_chase_share", self.line_chase_share);
         unit_share(problems, "firm.last_supplier_burn_share", self.last_supplier_burn_share);
         at_least(problems, "firm.below_cost_offer_days", self.below_cost_offer_days, 0.0);
+    }
+}
+
+/// Managerial complexity tunables.
+///
+/// A firm's complexity score and the clerical work and paper it costs are
+/// worked out in `crate::game::econ_module::management`. Every field has a
+/// default constant named `MGMT_*` in the config module.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ManagementConfig {
+    /// Complexity at or under which a firm owes no overhead. Must be `>= 0`.
+    pub free_threshold: f64,
+    /// Complexity of each production line, domestic merchant or border
+    /// merchant module. Must be `>= 0`.
+    pub module_weight: f64,
+    /// Extra complexity of a production line with no tie to the firm's
+    /// other lines. Must be `>= 0`.
+    pub unrelated_weight: f64,
+    /// Exponent on the summed module weights. Must be `>= 1`, so breadth
+    /// never gets cheaper per module.
+    pub breadth_exponent: f64,
+    /// Complexity per square root of the firm's total planned runs. Must be
+    /// `>= 0`.
+    pub scale_weight: f64,
+    /// Daily clerical work per point of complexity over the free threshold.
+    /// Must be `>= 0`.
+    pub clerical_per_excess: f64,
+    /// Paper per unit of clerical work. Must be `>= 0`.
+    pub paper_per_clerical: f64,
+    /// Weight of the clerical share in fulfillment. Must be from 0 to 1.
+    pub clerical_weight: f64,
+    /// Lowest fulfillment. Must be from 0 to 1.
+    pub min_fulfillment: f64,
+    /// Multiple of the market price a firm bids for clerical work and paper.
+    /// Must be `>= 1`.
+    pub price_mult: f64,
+    /// Most of its coin a firm spends on overhead a day. Must be from 0 to 1.
+    pub cash_share: f64,
+    /// Fulfillment under which a firm adds no line. Must be from 0 to 1.
+    pub expand_min_fulfillment: f64,
+}
+
+impl Default for ManagementConfig {
+    /// The `MGMT_*` defaults.
+    fn default() -> Self {
+        Self {
+            free_threshold: MGMT_FREE_THRESHOLD,
+            module_weight: MGMT_MODULE_WEIGHT,
+            unrelated_weight: MGMT_UNRELATED_WEIGHT,
+            breadth_exponent: MGMT_BREADTH_EXPONENT,
+            scale_weight: MGMT_SCALE_WEIGHT,
+            clerical_per_excess: MGMT_CLERICAL_PER_EXCESS,
+            paper_per_clerical: MGMT_PAPER_PER_CLERICAL,
+            clerical_weight: MGMT_CLERICAL_WEIGHT,
+            min_fulfillment: MGMT_MIN_FULFILLMENT,
+            price_mult: MGMT_PRICE_MULT,
+            cash_share: MGMT_CASH_SHARE,
+            expand_min_fulfillment: MGMT_EXPAND_MIN_FULFILLMENT,
+        }
+    }
+}
+
+impl ManagementConfig {
+    /// # Validate
+    ///
+    /// Appends a problem for each bound a field breaks, see the field docs.
+    pub(super) fn validate(&self, problems: &mut Vec<String>) {
+        at_least(problems, "firm.management.free_threshold", self.free_threshold, 0.0);
+        at_least(problems, "firm.management.module_weight", self.module_weight, 0.0);
+        at_least(problems, "firm.management.unrelated_weight", self.unrelated_weight, 0.0);
+        at_least(problems, "firm.management.breadth_exponent", self.breadth_exponent, 1.0);
+        at_least(problems, "firm.management.scale_weight", self.scale_weight, 0.0);
+        at_least(problems, "firm.management.clerical_per_excess", self.clerical_per_excess, 0.0);
+        at_least(problems, "firm.management.paper_per_clerical", self.paper_per_clerical, 0.0);
+        unit_share(problems, "firm.management.clerical_weight", self.clerical_weight);
+        unit_share(problems, "firm.management.min_fulfillment", self.min_fulfillment);
+        at_least(problems, "firm.management.price_mult", self.price_mult, 1.0);
+        unit_share(problems, "firm.management.cash_share", self.cash_share);
+        unit_share(problems, "firm.management.expand_min_fulfillment", self.expand_min_fulfillment);
     }
 }
 

@@ -35,6 +35,10 @@
 //! - **Telemetry:** [`EconomicModule::label`], [`EconomicModule::summary`] and
 //!   [`EconomicModule::daily_net`].
 //!
+//! Beside the modules, a firm with a lot to manage pays managerial overhead in
+//! clerical work and paper, scored from its modules, see [`management`]'s
+//! `complexity` and `run_management_phase`.
+//!
 //! Every business activity of a firm is an [`EconomicModule`] variant:
 //! [`EconomicModule::DomesticMerchant`], [`EconomicModule::Bank`],
 //! [`EconomicModule::BorderMerchant`] and [`EconomicModule::Production`]. The
@@ -54,8 +58,12 @@ mod border_merchant;
 mod constants;
 mod domestic_merchant;
 mod investment;
+mod management;
+mod management_phase;
 mod market_phase;
 mod production;
+#[cfg(test)]
+mod management_tests;
 #[cfg(test)]
 mod bank_tests;
 #[cfg(test)]
@@ -81,6 +89,10 @@ pub use domestic_merchant::{
     is_storable, Bucket, BuyOrder, DomesticMerchant, FoundingTerms, GoodStats, Lot, MerchantStats, SalePlan,
     AGE_BUCKET_TOPS,
 };
+pub use management::{
+    complexity, daily_cost, is_exempt, marginal_cost, overhead_need, Complexity, ManagementState,
+};
+pub(crate) use management_phase::run_management_phase;
 pub(crate) use market_phase::{run_market_phase, settle_market_day};
 
 /// # Economic Module

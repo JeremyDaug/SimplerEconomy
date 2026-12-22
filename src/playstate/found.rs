@@ -841,8 +841,11 @@ impl PlayState {
     /// `firm.found_target` runs, the size a new firm starts at, and may
     /// shrink from there to `firm.min_line_target`. The pick is logged on
     /// [`Firm::line_log`]. The firm keeps its owners and no pop is split
-    /// off. A firm adds at most one line a day. The per-line factor stands
-    /// in for a managerial cost that will later rise with each line.
+    /// off. A firm adds at most one line a day. The per-line factor is
+    /// kept beside the managerial cost: a firm whose management fulfillment is
+    /// under `firm.management.expand_min_fulfillment` adds no line, and each
+    /// candidate's margin is net of the clerical work and paper its line
+    /// would add to the firm's overhead, see [`line_candidates`].
     ///
     /// When the firm cannot pay for a line itself, its largest owner may:
     /// a firm whose owner has spare coin, its principal holding less
@@ -877,6 +880,12 @@ impl PlayState {
             // A firm still settling in adds no line, and its owner pays in
             // for none, see [`Firm::settling`].
             if !firm.has_production_lines() || firm.settling {
+                continue;
+            }
+            // A firm that cannot get the clerical work and paper its
+            // complexity needs is stretched, and adds no line until it can,
+            // see [`Firm::management`].
+            if firm.management.fulfillment < config.management.expand_min_fulfillment {
                 continue;
             }
             // A firm that did not make a profit today may still add a line
@@ -1682,7 +1691,10 @@ pub(crate) fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: us
 /// required destroyed or consumed inputs, at least one, are each on offer
 /// on `market` or made by the firm. The managerial cost a day is
 /// `firm.unrelated_line_cost` for a candidate with no relation to the
-/// firm's lines, see [`line_relation`], and 0 otherwise. Its margin is
+/// firm's lines, see [`line_relation`], and 0 otherwise, plus the marginal
+/// cost of the clerical work and paper the line adds to the firm's overhead
+/// at market prices, see [`crate::game::econ_module::marginal_cost`] (more
+/// for an unrelated line, and 0 below the free complexity threshold). Its margin is
 /// [`line_margin`] at `firm.found_target` runs, with that cost as the
 /// wage and the units the firm's lines spend a day of each good as its own
 /// use. A margin of at most `firm.found_min_margin` drops the candidate.
@@ -1790,7 +1802,12 @@ pub(crate) fn line_candidates_worked(
             continue;
         }
         let ties = line_relation(process, &firm_lines, factuals);
-        let wage = if ties.is_none() { config.unrelated_line_cost } else { 0.0 };
+        // The day's cost of managing the line: the flat unrelated-line cost,
+        // plus the clerical work and paper the firm's complexity would grow
+        // by, which is more for an unrelated line, see
+        // [`crate::game::econ_module::marginal_cost`].
+        let managerial = crate::game::econ_module::marginal_cost(firm, process, target, factuals, market);
+        let wage = if ties.is_none() { config.unrelated_line_cost } else { 0.0 } + managerial;
         let (revenue, spend) = line_terms(process, target, market, factuals, wage, &own_buy, floors);
         let margin = revenue - spend;
         if margin <= config.found_min_margin {

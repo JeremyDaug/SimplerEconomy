@@ -549,6 +549,11 @@ pub struct Firm {
     /// [`Self::decay_goods_priced`]. Overwritten each night. Zero when the
     /// firm held no storage service or nothing for it to cover.
     pub storage_log: crate::game::storage::NightLog,
+    /// The firm's managerial overhead books: complexity, the clerical work and
+    /// paper it buys for it, and its fulfillment, see
+    /// [`crate::game::econ_module::ManagementState`]. Fulfillment is 1 until
+    /// the market day settles a shortfall.
+    pub management: crate::game::econ_module::ManagementState,
 }
 
 /// What one production line made and bought on a day.
@@ -815,6 +820,7 @@ impl Firm {
             chronic: HashMap::new(),
             econ_modules: Vec::new(),
             storage_log: Default::default(),
+            management: Default::default(),
         }
     }
 
@@ -2042,7 +2048,10 @@ impl Firm {
     /// [`Self::yields`] one `firm.demand_window_days` share of the way
     /// toward the units of its first output it made per run; the first
     /// such day sets it. Process effects are not stored. A dead firm
-    /// records a run of 0 on every line.
+    /// records a run of 0 on every line. A line with a planned run count runs
+    /// that count times [`Firm::management`]'s fulfillment, so a firm short of
+    /// the clerical work and paper its complexity needs runs slower, see
+    /// [`crate::game::econ_module::complexity`].
     pub fn produce(&mut self, factuals: &Factuals, market: Option<&Market>) {
         if self.is_dead() {
             // Yesterday's ask would still be on the line.
@@ -2100,6 +2109,10 @@ impl Firm {
                             *left = (*left - n * input.amount).max(0.0);
                         }
                     }
+                    // A firm short of the clerical work and paper its
+                    // complexity needs runs every line slower, see
+                    // [`Self::management`].
+                    let share = share * self.management.fulfillment;
                     if n * share <= 1e-12 {
                         self.record_run(index, attempted, 0.0);
                         continue;
