@@ -498,6 +498,12 @@ pub struct Firm {
     pub direct_found_cooldown: u32,
     /// Days remaining before this firm may participate in another rescue buyout.
     pub rescue_cooldown: u32,
+    /// Organizational structure (Standard, Cooperative, Partnership, Association, Trust, Guild).
+    pub structure: crate::game::firm_structure::FirmStructure,
+    /// Maximum shares a single member may hold in this firm (`0.0` = uncapped).
+    pub max_shares_per_member: f64,
+    /// Days remaining before this member firm may receive another group liquidity support payout.
+    pub support_cooldown: u32,
     /// Time preference. 1.0 is neutral. Defaults to the market config.
     pub time_preference: f64,
     /// Weights that bias this firm's plan selection.
@@ -823,6 +829,9 @@ impl Firm {
             spinoff_cooldown: 0,
             direct_found_cooldown: 0,
             rescue_cooldown: 0,
+            structure: crate::game::firm_structure::FirmStructure::Standard,
+            max_shares_per_member: 0.0,
+            support_cooldown: 0,
             time_preference: 1.0,
             personality: crate::game::personality::Personality::default(),
             plan: crate::game::personality::FirmPlan::default(),
@@ -1295,6 +1304,17 @@ impl Firm {
     }
 
     /// Whether this firm carries a bank economic module.
+    /// Whether this firm's shares are membership-restricted (skipped by open
+    /// auctions, `Acquire`, and rescue buyouts, and redeemed on member exit/death).
+    pub fn is_membership_restricted(&self) -> bool {
+        self.structure.is_membership_restricted() || self.max_shares_per_member > 0.0
+    }
+
+    /// Whether this firm is a member-owned group body (`Association`, `Trust`, or `Guild`).
+    pub fn is_group_firm(&self) -> bool {
+        self.structure.is_group()
+    }
+
     pub fn is_bank(&self) -> bool {
         self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::Bank(_)))
     }

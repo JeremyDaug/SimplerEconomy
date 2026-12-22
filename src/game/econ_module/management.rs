@@ -441,7 +441,7 @@ pub fn oversight_complexity(
     let mut overseen = 0usize;
     let mut per_child_sum = 0.0;
     for (child_id, stake, ctrl) in graph.children_of(parent_id) {
-        if stake + 1e-12 < cfg.oversight_min_stake {
+        if graph.group_firms.contains(&child_id) || stake + 1e-12 < cfg.oversight_min_stake {
             continue;
         }
         overseen += 1;

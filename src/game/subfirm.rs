@@ -159,7 +159,7 @@ pub fn build_target_profiles(
         let Some(firm) = firms.get(&id) else {
             continue;
         };
-        if firm.is_dead() || is_exempt(firm, market) {
+        if firm.is_dead() || is_exempt(firm, market) || firm.is_membership_restricted() {
             continue;
         }
         let sg = share_id(id);
@@ -434,7 +434,7 @@ pub fn run_spinoffs(
 
     let mut to_spinoff: Vec<(usize, usize)> = Vec::new();
     for id in ids {
-        let Some(firm) = firms.get_mut(&id).filter(|f| !is_exempt(f, market)) else {
+        let Some(firm) = firms.get_mut(&id).filter(|f| !is_exempt(f, market) && !f.is_group_firm()) else {
             continue;
         };
         if firm.spinoff_cooldown > 0 {
@@ -629,6 +629,7 @@ pub fn run_direct_subfirm_founding(
             continue;
         };
         if is_exempt(parent, market)
+            || parent.is_group_firm()
             || parent.settling
             || parent.direct_found_cooldown > 0
             || parent.management.fulfillment < min_ful
@@ -853,7 +854,7 @@ pub fn run_rescue_buyouts(
         .copied()
         .filter(|id| {
             firms.get(id).is_some_and(|f| {
-                f.rescue_cooldown == 0 && !f.is_bank() && is_distressed(f, market, &cfg)
+                f.rescue_cooldown == 0 && !f.is_bank() && !f.is_membership_restricted() && is_distressed(f, market, &cfg)
             })
         })
         .collect();
@@ -880,6 +881,7 @@ pub fn run_rescue_buyouts(
         };
         if is_exempt(inv, market)
             || inv.is_dead()
+            || inv.is_group_firm()
             || inv.rescue_cooldown > 0
             || is_distressed(inv, market, &cfg)
         {
@@ -1056,7 +1058,7 @@ pub fn run_integrated_bailouts(
             let Some(child) = firms.get(&child_id) else {
                 continue;
             };
-            if is_exempt(child, market) || child.is_dead() {
+            if is_exempt(child, market) || child.is_dead() || child.is_group_firm() {
                 continue;
             }
             let day_cost = child.day_cost().unwrap_or(0.0);
@@ -1091,7 +1093,7 @@ pub fn run_integrated_bailouts(
                 let Some(parent) = firms.get(&parent_id) else {
                     continue;
                 };
-                if is_exempt(parent, market) || parent.is_dead() {
+                if is_exempt(parent, market) || parent.is_dead() || parent.is_group_firm() {
                     continue;
                 }
                 let keep = parent.reserve_target
@@ -1190,14 +1192,14 @@ pub fn absorb_parent_collapse_losses(
     if uncovered <= 1e-9 {
         return Vec::new();
     }
-    let Some(parent_personality) = firms.get(&parent_id).map(|f| f.personality) else {
+    let Some(parent_personality) = firms.get(&parent_id).filter(|f| !f.is_group_firm()).map(|f| f.personality) else {
         return Vec::new();
     };
 
     // Find live children where parent holds shares and effective_control >= threshold.
     let mut live_ids: Vec<usize> = firms
         .iter()
-        .filter(|(id, f)| **id != parent_id && !f.is_dead() && !f.is_foreign_trader())
+        .filter(|(id, f)| **id != parent_id && !f.is_dead() && !f.is_foreign_trader() && !f.is_group_firm())
         .map(|(&id, _)| id)
         .collect();
     live_ids.sort_unstable();

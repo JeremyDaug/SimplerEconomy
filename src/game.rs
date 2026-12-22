@@ -17,6 +17,8 @@ pub mod econ_module;
 pub mod effects;
 pub mod factuals;
 pub mod firm;
+pub mod firm_structure;
+pub mod membership;
 pub mod good;
 pub mod household;
 pub mod institution;

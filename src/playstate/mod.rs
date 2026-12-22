@@ -343,6 +343,17 @@ impl PlayState {
             }
             row.quantity = 0.0;
             row.fresh = 0.0;
+            let is_restricted = self.actors.firms.get(&firm_id).is_some_and(|f| f.is_membership_restricted());
+            if is_restricted {
+                if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+                    firm.property.entry(share).or_default().quantity += held;
+                    firm.shares_outstanding = (firm.shares_outstanding - held).max(0.0);
+                    if firm.shares_outstanding <= 1e-9 {
+                        firm.dead = true;
+                    }
+                }
+                continue;
+            }
             if let Some(heir) = heir {
                 let row = self.actors.pops.get_mut(&heir).expect("heir is present").property.entry(share).or_default();
                 row.quantity += held;

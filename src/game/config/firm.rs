@@ -533,6 +533,8 @@ pub struct FirmConfig {
     pub management: ManagementConfig,
     /// Subfirm and holding-company tunables, see [`SubfirmConfig`].
     pub subfirm: SubfirmConfig,
+    /// Inverted and mutual firm structure tunables, see [`MutualConfig`].
+    pub mutual: MutualConfig,
     /// Days in a row a line after the first may stay at the least target or
     /// fail to fund a run, and, counted apart, days in a row it may fail to
     /// pay for itself, before the firm drops it. 0 never drops a line.
@@ -735,6 +737,7 @@ impl Default for FirmConfig {
             unrelated_line_cost: FIRM_UNRELATED_LINE_COST,
             management: ManagementConfig::default(),
             subfirm: SubfirmConfig::default(),
+            mutual: MutualConfig::default(),
             line_drop_days: FIRM_LINE_DROP_DAYS,
             line_demand_share: FIRM_LINE_DEMAND_SHARE,
             security_weight: FIRM_SECURITY_WEIGHT,
@@ -1048,6 +1051,75 @@ impl Default for SubfirmConfig {
             liability_control_threshold: 0.55,
             first_dibs_min_control: 0.30,
             internal_transfer_min_control: 0.75,
+        }
+    }
+}
+
+
+/// Inverted & mutual firm structure tunables (Partnerships, Associations,
+/// Trusts, Cooperatives, and Guilds).
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct MutualConfig {
+    /// Minimum mutual ownership (direct + owner look-through) in BOTH directions
+    /// for two firms to qualify as a Partnership.
+    pub partnership_min_mutual_stake: f64,
+    /// Minimum mutual ownership in both directions for two partners to merge voluntarily.
+    pub partnership_merge_min_mutual_stake: f64,
+    /// Minimum firm age (days) before a voluntary partnership merger is allowed.
+    pub partnership_merge_min_days: u32,
+    /// Minimum number of same-industry firms sharing small mutual ownership for an Association.
+    pub association_min_members: usize,
+    /// Minimum mutual ownership (including owner look-through) between an Association and its members.
+    pub association_min_mutual_stake: f64,
+    /// Minimum number of same-industry firms for a Trust.
+    pub trust_min_members: usize,
+    /// Minimum mutual ownership (including owner look-through) for a Trust (or Association -> Trust upgrade).
+    pub trust_min_mutual_stake: f64,
+    /// Minimum ownership fraction held by worker pops producing a labor good used by the firm
+    /// for the firm to qualify as a Cooperative (strictly greater than this threshold).
+    pub cooperative_min_worker_stake: f64,
+    /// Minimum ownership fraction held by pops crafting in the same industry as the firm
+    /// for the firm to qualify as a Guild.
+    pub guild_min_craft_stake: f64,
+    /// Default per-member share cap when forming a membership-restricted firm.
+    pub default_max_shares_per_member: f64,
+    /// Fraction of a profitable member firm's daily profit paid as dues into its group firm.
+    pub dues_rate: f64,
+    /// Maximum fraction of a group firm's spare coin transferred to prop up a viable squeezed member.
+    pub support_max_cash_share: f64,
+    /// Cooldown days after a member receives group liquidity support.
+    pub support_cooldown_days: u32,
+    /// Cash runway threshold (days of running cost) below which a viable member may receive support.
+    pub support_min_runway_days: f64,
+    /// Daily price drift pressure rate toward an Association's own price (weaker).
+    pub association_price_drift: f64,
+    /// Daily price drift pressure rate toward a Guild's own price (weaker).
+    pub guild_price_drift: f64,
+    /// Daily price drift pressure rate toward a Trust's own price (stronger).
+    pub trust_price_drift: f64,
+}
+
+impl Default for MutualConfig {
+    fn default() -> Self {
+        Self {
+            partnership_min_mutual_stake: 0.25,
+            partnership_merge_min_mutual_stake: 0.40,
+            partnership_merge_min_days: 30,
+            association_min_members: 3,
+            association_min_mutual_stake: 0.05,
+            trust_min_members: 3,
+            trust_min_mutual_stake: 0.20,
+            cooperative_min_worker_stake: 0.50,
+            guild_min_craft_stake: 0.35,
+            default_max_shares_per_member: 1.0,
+            dues_rate: 0.05,
+            support_max_cash_share: 0.25,
+            support_cooldown_days: 10,
+            support_min_runway_days: 2.0,
+            association_price_drift: 0.03,
+            guild_price_drift: 0.04,
+            trust_price_drift: 0.12,
         }
     }
 }
