@@ -194,6 +194,38 @@ impl PlayState {
             &self.actors.pops,
             &self.actors.firms,
         );
+        crate::game::mutual::classify_mutual_structures(&self.factuals, &self.market, &self.actors.pops, &mut self.actors.firms);
+        crate::game::mutual::recheck_mutual_structures(&mut self.factuals, &self.market, &mut self.actors.pops, &mut self.actors.firms);
+        crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
+        let cofounded = crate::game::mutual::run_association_cofounding(
+            self.turn,
+            &mut self.factuals,
+            &mut self.market,
+            &mut self.actors.pops,
+            &mut self.actors.firms,
+        );
+        self.market.mutual_stats.associations_cofounded += cofounded.len();
+        let merged_partners = crate::game::partnership::run_partnership_mergers(
+            &self.factuals,
+            &self.market,
+            &mut self.actors.pops,
+            &mut self.actors.firms,
+        );
+        if !merged_partners.is_empty() {
+            self.market.mutual_stats.partnership_mergers += merged_partners.len();
+            self.liquidate_dead_firms(&mut day);
+            self.market.ownership_graph = crate::game::ownership_graph::OwnershipGraph::build_from_maps(
+                &self.market,
+                &self.actors.pops,
+                &self.actors.firms,
+            );
+            crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
+        }
+        crate::game::coordination::refresh_structure_counts(
+            &mut self.market.mutual_stats,
+            self.market.active_partnerships.len(),
+            &self.actors.firms,
+        );
         self.merge_idle_owners();
         #[cfg(debug_assertions)]
         self.check_holders();
@@ -343,6 +375,17 @@ impl PlayState {
             }
             row.quantity = 0.0;
             row.fresh = 0.0;
+            let is_restricted = self.actors.firms.get(&firm_id).is_some_and(|f| f.is_membership_restricted());
+            if is_restricted {
+                if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+                    firm.property.entry(share).or_default().quantity += held;
+                    firm.shares_outstanding = (firm.shares_outstanding - held).max(0.0);
+                    if firm.shares_outstanding <= 1e-9 {
+                        firm.dead = true;
+                    }
+                }
+                continue;
+            }
             if let Some(heir) = heir {
                 let row = self.actors.pops.get_mut(&heir).expect("heir is present").property.entry(share).or_default();
                 row.quantity += held;
@@ -1715,7 +1758,22 @@ impl PlayState {
             }
         }
         // Integrated parents bail out starving / short-runway children before planning kills them.
+        for f in self.actors.firms.values_mut() {
+            if f.support_cooldown > 0 {
+                f.support_cooldown = f.support_cooldown.saturating_sub(1);
+            }
+        }
         let bailouts = crate::game::subfirm::run_integrated_bailouts(&self.factuals, &self.market, &mut self.actors.firms);
+        let partner_support = crate::game::partnership::run_partnership_support(&self.factuals, &self.market, &mut self.actors.firms);
+        for (_, _, amt) in partner_support {
+            self.market.mutual_stats.support_payments += 1;
+            self.market.mutual_stats.support_coin += amt;
+        }
+        let group_fin = crate::game::mutual::run_group_dues_and_support(&self.factuals, &self.market, &mut self.actors.firms);
+        self.market.mutual_stats.dues_payments += group_fin.dues_payments;
+        self.market.mutual_stats.dues_coin += group_fin.dues_coin;
+        self.market.mutual_stats.support_payments += group_fin.support_payments;
+        self.market.mutual_stats.support_coin += group_fin.support_coin;
         self.market.subfirm_stats.bailouts += bailouts.len();
         self.market.subfirm_stats.bailout_coin += bailouts.iter().map(|(_, _, amt)| *amt).sum::<f64>();
         // Refresh cached target profiles for Acquire valuation + vertical supply fit scoring.

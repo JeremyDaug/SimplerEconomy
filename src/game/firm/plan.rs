@@ -861,6 +861,7 @@ impl Firm {
             .map(|g| g.id)
             .filter(|&g| self.holding(g) + 1e-9 < target_cap)
             .map(|g| g.saturating_sub(crate::game::good::SHARE_BASE))
+            .filter(|tid| !market.is_some_and(|m| m.ownership_graph.restricted_firms.contains(tid)))
             .max_by_key(|&tid| tie_key(self.id, tid))
     }
 

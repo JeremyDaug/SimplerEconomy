@@ -343,9 +343,14 @@ pub fn default_intents(
     // Each actor's coin is read once for the day, not once per good.
     let pop_coin: Vec<f64> = pops.iter().map(|pop| principal.map(|c| pop.holding(c)).unwrap_or(0.0)).collect();
     let firm_coin: Vec<f64> = firms.iter().map(|firm| principal.map(|c| firm.holding(c)).unwrap_or(0.0)).collect();
+    let restricted_shares: std::collections::HashSet<usize> = firms
+        .iter()
+        .filter(|f| f.is_membership_restricted())
+        .map(|f| crate::game::share::share_id(f.id))
+        .collect();
     intents.reserve(auctioned.len() * (pops.len() + firms.len()) / 2);
     for good in auctioned {
-        if good == TIME || principal == Some(good) {
+        if good == TIME || principal == Some(good) || restricted_shares.contains(&good) {
             continue;
         }
         let price = market.price(good).max(factuals.config.market.price_tick);
@@ -374,7 +379,7 @@ pub fn default_intents(
             // blended value vs market price and aggression, up to controlling stake.
             if let Some(crate::game::personality::FirmGoal::Acquire { firm: target_id }) = firm.plan.active() {
                 if good == crate::game::share::share_id(*target_id) && *target_id != firm.id {
-                    if let Some(target_firm) = firms.iter().find(|f| f.id == *target_id && !f.is_dead()) {
+                    if let Some(target_firm) = firms.iter().find(|f| f.id == *target_id && !f.is_dead() && !f.is_membership_restricted()) {
                         let target_cap = (target_firm.shares_outstanding.max(crate::game::good::SHARES_PER_FIRM) * 0.67).ceil();
                         if firm.holding(good) + 1e-9 < target_cap {
                             let val = crate::game::share::blended(&crate::game::share::value_share(target_firm, market, good));
@@ -464,8 +469,22 @@ pub fn run_auctions_with(
         by_good.entry(intent.good).or_default().push(intent);
     }
 
+    let restricted_shares: std::collections::HashSet<usize> = firms
+        .iter()
+        .filter(|f| f.is_membership_restricted())
+        .map(|f| crate::game::share::share_id(f.id))
+        .collect();
+    // Volume is today's traded units: every auctioned good starts the auction
+    // phase at 0, so a good that is skipped (time, principal, or a
+    // membership-restricted share) or does not clear today reads 0 rather than
+    // carrying a prior day's volume.
+    for &good in &auctioned {
+        if let Some(row) = market.goods.get_mut(&good) {
+            row.volume = 0.0;
+        }
+    }
     for good in auctioned {
-        if good == TIME || market.principal() == Some(good) {
+        if good == TIME || market.principal() == Some(good) || restricted_shares.contains(&good) {
             continue;
         }
         // Seed a starting price if none exists so the first bids have something

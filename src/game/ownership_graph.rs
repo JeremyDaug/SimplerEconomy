@@ -76,6 +76,10 @@ pub struct OwnershipGraph {
     /// `firm_id -> (terminal_actor -> ultimate look-through stake)`.
     /// Terminal actors are non-firm holders (`Pop`, `Nation`, `Institution`).
     pub ultimate: BTreeMap<usize, BTreeMap<Actor, f64>>,
+    /// Live group firms (`Association`, `Trust`, `Guild`) exempt from parent oversight & control.
+    pub group_firms: BTreeSet<usize>,
+    /// Live firms with membership-restricted shares.
+    pub restricted_firms: BTreeSet<usize>,
 }
 
 impl OwnershipGraph {
@@ -119,6 +123,16 @@ impl OwnershipGraph {
         firms: &BTreeMap<usize, &Firm>,
     ) -> Self {
         let mut graph = Self::default();
+
+        // 0. Record group firms and membership-restricted firms.
+        for (&firm_id, firm) in firms {
+            if firm.is_group_firm() {
+                graph.group_firms.insert(firm_id);
+            }
+            if firm.is_membership_restricted() {
+                graph.restricted_firms.insert(firm_id);
+            }
+        }
 
         // 1. Direct stakes from live share units, falling back to market.ownership rows.
         for (&firm_id, _firm) in firms {
@@ -193,7 +207,11 @@ impl OwnershipGraph {
         }
 
         // 3. Controlling parent per child: highest effective_control >= 0.5, ties to lowest parent id.
+        // Group firms (Association, Trust, Guild) are exempt from controlling-parent status.
         for &child_id in firms.keys() {
+            if graph.group_firms.contains(&child_id) {
+                continue;
+            }
             let mut best: Option<(usize, f64)> = None;
             for (&parent_id, children) in &graph.firm_children {
                 if !children.contains_key(&child_id) {

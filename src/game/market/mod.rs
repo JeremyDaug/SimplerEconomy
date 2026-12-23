@@ -178,6 +178,12 @@ pub struct Market {
     pub target_profiles: std::collections::BTreeMap<usize, crate::game::subfirm::FirmTargetProfile>,
     /// Daily telemetry counters for subfirm, buyout, bailout, collapse, and internal trade activity.
     pub subfirm_stats: crate::game::subfirm::SubfirmDayStats,
+    /// Active partnership firm pairs `(a, b)` with `a < b`, refreshed daily.
+    pub active_partnerships: std::collections::BTreeSet<(usize, usize)>,
+    /// Last turn an Association was co-founded in each industry (co-founding cooldown).
+    pub association_cofound_last_day: std::collections::BTreeMap<String, u64>,
+    /// Daily telemetry counters for Partnerships, Associations, Trusts, Guilds, and Cooperatives.
+    pub mutual_stats: crate::game::coordination::MutualDayStats,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
@@ -402,6 +408,9 @@ impl Market {
             ownership_graph: crate::game::ownership_graph::OwnershipGraph::default(),
             target_profiles: std::collections::BTreeMap::new(),
             subfirm_stats: crate::game::subfirm::SubfirmDayStats::default(),
+            active_partnerships: std::collections::BTreeSet::new(),
+            association_cofound_last_day: std::collections::BTreeMap::new(),
+            mutual_stats: crate::game::coordination::MutualDayStats::default(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
@@ -812,7 +821,9 @@ impl Market {
         });
         // Off-market internal transfers (highly integrated) and first-dibs supply
         // (moderate ties) between parents and subsidiaries, before open shopping.
-        let it = crate::game::internal_trade::run_off_market_supply(self, factuals, firms, &mut offers, banned);
+        let mut extra_ties: Vec<(usize, usize)> = self.active_partnerships.iter().copied().collect();
+        extra_ties.extend(crate::game::mutual::group_first_dibs_ties(self, factuals, firms));
+        let it = crate::game::internal_trade::run_off_market_supply_with_ties(self, factuals, firms, &mut offers, banned, &extra_ties);
         self.subfirm_stats.internal_transfers += it.internal_transfers;
         self.subfirm_stats.first_dibs_trades += it.first_dibs_trades;
         self.subfirm_stats.internal_trade_units += it.units_moved;
@@ -907,6 +918,9 @@ impl Market {
             *raw_offered.entry(good).or_insert(0.0) += units;
         }
         self.whole_offers(factuals, &mut offers);
+        // Group price drift pressure (Associations, Guilds, Trusts) before asks are posted.
+        let price_nudges = crate::game::coordination::run_group_price_coordination(self, factuals, firms);
+        self.mutual_stats.price_nudges += price_nudges;
         // Each seller's ask for the day, from its own differential.
         self.post_asks(factuals, pops, firms, &offers);
         // Nation resale asks from PublicProvision pricing.

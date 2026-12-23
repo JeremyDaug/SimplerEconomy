@@ -117,7 +117,9 @@ pub fn issue_for_capital(
     capital: f64,
     share_price: f64,
 ) -> (f64, f64) {
-    if !(capital.is_finite() && capital > 0.0 && share_price.is_finite() && share_price > 0.0) {
+    if target.is_membership_restricted()
+        || !(capital.is_finite() && capital > 0.0 && share_price.is_finite() && share_price > 0.0)
+    {
         return (0.0, 0.0);
     }
     let affordable = investor.holding(coin).min(capital);
@@ -345,6 +347,9 @@ pub fn liquidate(
     heir: Option<usize>,
 ) -> Vec<(usize, f64)> {
     debug_assert!(!firms.contains_key(&firm.id), "the dying firm is out of firms");
+    // Redeem any membership-restricted shares held by this dying firm back into
+    // each live restricted firm's treasury before distributing remaining property.
+    crate::game::membership::redeem_restricted_shares_of_firm(firm, firms);
     let share_good = share_id(firm.id);
     let mut takers: Vec<(Actor, f64)> =
         holders(firm.id, pops, firms, market).into_iter().filter(|(_, weight)| *weight > 0.0).collect();
