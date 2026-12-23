@@ -180,6 +180,8 @@ pub struct Market {
     pub subfirm_stats: crate::game::subfirm::SubfirmDayStats,
     /// Active partnership firm pairs `(a, b)` with `a < b`, refreshed daily.
     pub active_partnerships: std::collections::BTreeSet<(usize, usize)>,
+    /// Last turn an Association was co-founded in each industry (co-founding cooldown).
+    pub association_cofound_last_day: std::collections::BTreeMap<String, u64>,
     /// Daily telemetry counters for Partnerships, Associations, Trusts, Guilds, and Cooperatives.
     pub mutual_stats: crate::game::coordination::MutualDayStats,
     /// Actions this day, for the visualizer. Cleared by the reader.
@@ -407,6 +409,7 @@ impl Market {
             target_profiles: std::collections::BTreeMap::new(),
             subfirm_stats: crate::game::subfirm::SubfirmDayStats::default(),
             active_partnerships: std::collections::BTreeSet::new(),
+            association_cofound_last_day: std::collections::BTreeMap::new(),
             mutual_stats: crate::game::coordination::MutualDayStats::default(),
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),

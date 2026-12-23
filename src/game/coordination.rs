@@ -32,6 +32,8 @@ pub struct MutualDayStats {
     pub support_payments: usize,
     pub support_coin: f64,
     pub price_nudges: usize,
+    /// Associations co-founded by 3+ mutually invested firms (cumulative).
+    pub associations_cofounded: usize,
 }
 
 /// Refreshes the active structure counts in `MutualDayStats` from live firms.

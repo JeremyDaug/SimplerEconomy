@@ -486,11 +486,67 @@ pub fn classify_mutual_structures(
             continue;
         }
 
-        // 3. Association / Trust check: 1 hub firm with small (Association) or high (Trust)
-        //    mutual ownership across >= min_members other firms in the same industry, and the
-        //    hub and those members willing (by live centralization) to coordinate.
-        //    A 2-firm mutual pair stays a Partnership: fewer than min_members (>= 3) linked
-        //    firms never makes a hub an Association or Trust.
+        // 3a. Dedicated group firms (founded / co-founded Associations and Trusts whose
+        //     membership-restricted shares are held by member firms) keep their membership
+        //     from those restricted-share holders; the group need not own equity back in its
+        //     members. An Association whose >= trust_min_members (>= 3) member firms are
+        //     centralizing enough for a Trust, and whose member stakes in the group (or mutual
+        //     stakes with it) clear the Trust bar, upgrades to a Trust.
+        if matches!(firm.structure, FirmStructure::Association | FirmStructure::Trust) {
+            if firm.structure == FirmStructure::Association {
+                let sg = crate::game::share::share_id(id);
+                let mut holders: Vec<usize> = firms
+                    .iter()
+                    .filter(|(fid, f)| **fid != id && !f.is_dead() && f.holding(sg) >= 1.0 - 1e-9)
+                    .map(|(fid, _)| *fid)
+                    .collect();
+                holders.sort_unstable();
+                let hub_ok = firm.personality.centralization + 1e-12 >= cfg.trust_min_centralization;
+                // A willing member counts toward the Trust upgrade when its two-way mutual
+                // ownership with the group clears the Trust bar, or when it is two-way
+                // mutually invested (Trust bar) with at least trust_min_members - 1 other
+                // willing members. Equal membership shares of the group alone do not count.
+                let willing: Vec<usize> = holders
+                    .iter()
+                    .copied()
+                    .filter(|mid| {
+                        firms.get(mid).is_some_and(|f| {
+                            f.personality.centralization + 1e-12 >= cfg.trust_min_centralization
+                        })
+                    })
+                    .collect();
+                let need = cfg.trust_min_members.max(3);
+                let mut trust_members = 0usize;
+                for &mid in &willing {
+                    let with_group = mutual_ownership(&market.ownership_graph, id, mid) + 1e-12
+                        >= cfg.trust_min_mutual_stake;
+                    let linked = willing
+                        .iter()
+                        .filter(|&&o| {
+                            o != mid
+                                && mutual_ownership(&market.ownership_graph, mid, o) + 1e-12
+                                    >= cfg.trust_min_mutual_stake
+                        })
+                        .count();
+                    if with_group || linked + 1 >= need {
+                        trust_members += 1;
+                    }
+                }
+                // TODO(relations): once SimplerEconomy has an actor relationship system, also
+                // require mutual positive relationships before an Association upgrades to a Trust.
+                if hub_ok && trust_members >= cfg.trust_min_members.max(3) {
+                    updates.push((id, FirmStructure::Trust, true));
+                }
+            }
+            continue;
+        }
+
+        // 3b. Organic Association / Trust detection uses strict TWO-WAY mutual ownership
+        //     (min of both directional effective stakes, with majority-owner look-through).
+        //     A one-way holding (e.g. one rich pop owning 100% of A and small stakes in
+        //     B/C/D) is an organization, not a mutual Association. Ordinary firms are not
+        //     turned into group hubs here in the common case; multi-party clusters instead
+        //     co-found a new Association (see run_association_cofounding).
         //    Cooperatives are left alone (a worker-owned firm is not turned into a group hub).
         if firm.structure == FirmStructure::Cooperative {
             continue;
@@ -506,7 +562,6 @@ pub fn classify_mutual_structures(
         // directions) before an Association or Trust forms or a member joins. No proxy
         // relationship score is used until then.
         let hub_ind = industries.get(&id).cloned().unwrap_or_default();
-        // Collect candidate member firms with mutual ownership >= association threshold.
         let mut assoc_by_ind: BTreeMap<String, usize> = BTreeMap::new();
         let mut trust_by_ind: BTreeMap<String, usize> = BTreeMap::new();
         let mut direct_assoc_count = 0usize;
@@ -519,13 +574,10 @@ pub fn classify_mutual_structures(
             let Some(other) = firms.get(&other_id) else {
                 continue;
             };
-            // Existing group firms are not counted as members of another hub.
             if other.is_group_firm() {
                 continue;
             }
             let other_c = other.personality.centralization;
-            // Decentralizing firms may tolerate an Association down to the floor, but
-            // never join a Trust.
             let member_ok_assoc = hub_wants_assoc
                 && other_c + 1e-12 >= cfg.association_min_centralization;
             let member_ok_trust = hub_wants_trust
@@ -533,8 +585,8 @@ pub fn classify_mutual_structures(
             if !member_ok_assoc && !member_ok_trust {
                 continue;
             }
-            let m_score = hub_member_mutual_stake(&market.ownership_graph, id, other_id)
-                .max(mutual_ownership(&market.ownership_graph, id, other_id));
+            // Strict two-way mutual ownership.
+            let m_score = mutual_ownership(&market.ownership_graph, id, other_id);
             if m_score + 1e-12 < cfg.association_min_mutual_stake {
                 continue;
             }
@@ -549,7 +601,6 @@ pub fn classify_mutual_structures(
                     }
                 }
             } else {
-                // Pure-module hub (e.g. shared Bank/Merchant): count shared industry among members.
                 for tag in other_ind {
                     if member_ok_assoc {
                         *assoc_by_ind.entry(tag.clone()).or_insert(0) += 1;
@@ -699,6 +750,156 @@ pub fn found_group_firm(
     market.firms.insert(gid);
     firms.insert(gid, group);
     Some(gid)
+}
+
+
+/// Multi-party mutual Association co-founding.
+///
+/// Finds clusters of `>= association_min_members` (`>= 3`) live `Standard` or
+/// `Partnership` firms in the same industry that are mutually invested two ways
+/// (each pair's `mutual_ownership`, with majority-owner look-through, `>=
+/// association_min_mutual_stake`), are willing (each member `centralization >=
+/// association_min_centralization`, and the cluster average `>=
+/// association_hub_min_centralization`), and are not already members of a live
+/// Association or Trust in that industry. Each cluster mutually co-invests in a
+/// **new** `Association` firm running a `DomesticMerchant` module, via
+/// [`found_group_firm`]: every founder pays `association_cofound_capital_per_member`
+/// (only founders that can afford it join) and receives one membership-restricted
+/// share. Strictly conserves coin. At most one co-founding per industry every
+/// `association_cofound_cooldown_days` days, and none while a live Association or
+/// Trust already covers that industry.
+///
+/// Returns the ids of the Associations founded today.
+pub fn run_association_cofounding(
+    turn: u64,
+    factuals: &mut Factuals,
+    market: &mut Market,
+    pops: &mut HashMap<usize, Pop>,
+    firms: &mut HashMap<usize, Firm>,
+) -> Vec<usize> {
+    let Some(coin) = market.principal() else {
+        return Vec::new();
+    };
+    let cfg = factuals.config.firm.mutual.clone();
+    let min_members = cfg.association_min_members.max(3);
+
+    let mut ids: Vec<usize> = market.firms.iter().copied().collect();
+    ids.sort_unstable();
+
+    // Industries already covered by a live Association or Trust, and the member
+    // firms holding those groups' restricted shares.
+    let mut covered: BTreeSet<String> = BTreeSet::new();
+    let mut grouped_members: BTreeSet<usize> = BTreeSet::new();
+    for &gid in &ids {
+        let Some(g) = firms.get(&gid) else { continue };
+        if g.is_dead() || !matches!(g.structure, FirmStructure::Association | FirmStructure::Trust) {
+            continue;
+        }
+        let sg = crate::game::share::share_id(gid);
+        let mut inds = firm_industries(g, factuals);
+        for &fid in &ids {
+            if fid != gid && firms.get(&fid).is_some_and(|f| !f.is_dead() && f.holding(sg) >= 1.0 - 1e-9) {
+                grouped_members.insert(fid);
+                if let Some(f) = firms.get(&fid) {
+                    inds.extend(firm_industries(f, factuals));
+                }
+            }
+        }
+        covered.extend(inds);
+    }
+
+    // Candidate firms by industry.
+    let mut by_ind: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for &id in &ids {
+        let Some(f) = firms.get(&id) else { continue };
+        if f.is_dead()
+            || is_exempt(f, market)
+            || !matches!(f.structure, FirmStructure::Standard | FirmStructure::Partnership)
+            || grouped_members.contains(&id)
+            || f.personality.centralization + 1e-12 < cfg.association_min_centralization
+        {
+            continue;
+        }
+        for tag in firm_industries(f, factuals) {
+            by_ind.entry(tag).or_default().push(id);
+        }
+    }
+
+    let mut founded = Vec::new();
+    let mut used: BTreeSet<usize> = BTreeSet::new();
+    for (ind, cands) in by_ind {
+        if covered.contains(&ind) {
+            continue;
+        }
+        if let Some(&last) = market.association_cofound_last_day.get(&ind) {
+            if turn < last.saturating_add(cfg.association_cofound_cooldown_days as u64) {
+                continue;
+            }
+        }
+        let cands: Vec<usize> = cands.into_iter().filter(|c| !used.contains(c)).collect();
+        if cands.len() < min_members {
+            continue;
+        }
+        // Greedy clique: start from each candidate, add later candidates mutually
+        // linked two-way with every member already chosen.
+        let mut cluster: Vec<usize> = Vec::new();
+        for (i, &start) in cands.iter().enumerate() {
+            let mut trial = vec![start];
+            for &other in &cands[i + 1..] {
+                let linked = trial.iter().all(|&m| {
+                    mutual_ownership(&market.ownership_graph, m, other) + 1e-12
+                        >= cfg.association_min_mutual_stake
+                });
+                if linked {
+                    trial.push(other);
+                }
+            }
+            if trial.len() >= min_members {
+                cluster = trial;
+                break;
+            }
+        }
+        if cluster.len() < min_members {
+            continue;
+        }
+        let avg_c: f64 = cluster
+            .iter()
+            .map(|id| firms.get(id).map(|f| f.personality.centralization).unwrap_or(0.0))
+            .sum::<f64>()
+            / cluster.len() as f64;
+        if avg_c + 1e-12 < cfg.association_hub_min_centralization {
+            continue;
+        }
+        // TODO(relations): once SimplerEconomy has an actor relationship system, require
+        // mutual positive relationships between every pair of co-founders before they
+        // co-invest in a new Association.
+        let capital = cfg.association_cofound_capital_per_member.max(0.0);
+        let affordable: Vec<usize> = cluster
+            .iter()
+            .copied()
+            .filter(|id| firms.get(id).is_some_and(|f| f.holding(coin) + 1e-9 >= capital))
+            .collect();
+        if affordable.len() < min_members {
+            continue;
+        }
+        if let Some(gid) = found_group_firm(
+            FirmStructure::Association,
+            GroupModuleKind::DomesticMerchant,
+            &affordable,
+            &[],
+            capital,
+            turn,
+            factuals,
+            market,
+            pops,
+            firms,
+        ) {
+            market.association_cofound_last_day.insert(ind, turn);
+            used.extend(affordable.iter().copied());
+            founded.push(gid);
+        }
+    }
+    founded
 }
 
 /// Seeding / founding helper for a **Cooperative**: pools capital from worker
@@ -1392,6 +1593,7 @@ mod tests {
         assert_eq!(firms[&2].structure, FirmStructure::Partnership);
 
         // Association -> Trust upgrade test across 3 same-industry firms + hub firm 20.
+        let mut pops2_extra: Vec<(usize, Pop)> = Vec::new();
         let mut firms2: HashMap<usize, Firm> = HashMap::new();
         let mut market2 = market.clone();
         market2.firms.clear();
@@ -1406,22 +1608,39 @@ mod tests {
             m.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
             // Small mutual ownership (1/10 = 0.10 >= 0.05 association threshold, < 0.20 trust threshold)
             m.property.insert(share_id(20), FirmPRow::new().with_quantity(1.0));
+            m.shares_outstanding = 10.0;
             firms2.insert(mid, m);
+            // Two-way: the hub holds 10% of each member too.
+            firms2.get_mut(&20).unwrap().property.insert(share_id(mid), FirmPRow::new().with_quantity(1.0));
             market2.firms.insert(mid);
         }
         let mut pop_hub = Pop::new(9);
         pop_hub.property.insert(share_id(20), PopPRow::new(7.0));
-        let pops2: HashMap<usize, Pop> = [(9, pop_hub)].into_iter().collect();
+        // Member firms are widely held, so no shared owner is a majority owner of a member.
+        for mid in [21usize, 22, 23] {
+            pop_hub.property.insert(share_id(mid), PopPRow::new(4.5));
+            let mut o2 = Pop::new(100 + mid);
+            o2.property.insert(share_id(mid), PopPRow::new(4.5));
+            pops2_extra.push((100 + mid, o2));
+        }
+        let mut pops2: HashMap<usize, Pop> = [(9, pop_hub)].into_iter().collect();
+        pops2.extend(pops2_extra.drain(..));
+        market2.pops.extend(pops2.keys().copied());
         market2.ownership_graph = OwnershipGraph::build_from_maps(&market2, &pops2, &firms2);
         classify_mutual_structures(&factuals, &market2, &pops2, &mut firms2);
         assert_eq!(firms2[&20].structure, FirmStructure::Association);
 
-        // Raise mutual ownership to >= 0.20 -> upgrades Association to Trust!
+        // Raise two-way mutual ownership to >= 0.20 -> qualifies as Trust.
         for mid in [21, 22, 23] {
             firms2.get_mut(&mid).unwrap().property.get_mut(&share_id(20)).unwrap().quantity = 3.0;
+            firms2.get_mut(&20).unwrap().property.get_mut(&share_id(mid)).unwrap().quantity = 3.0;
         }
         let mut pops3 = pops2;
         pops3.get_mut(&9).unwrap().property.get_mut(&share_id(20)).unwrap().quantity = 1.0;
+        for mid in [21usize, 22, 23] {
+            pops3.get_mut(&9).unwrap().property.get_mut(&share_id(mid)).unwrap().quantity = 3.5;
+            pops3.get_mut(&(100 + mid)).unwrap().property.get_mut(&share_id(mid)).unwrap().quantity = 3.5;
+        }
         market2.ownership_graph = OwnershipGraph::build_from_maps(&market2, &pops3, &firms2);
         classify_mutual_structures(&factuals, &market2, &pops3, &mut firms2);
         assert_eq!(firms2[&20].structure, FirmStructure::Trust);
@@ -1696,12 +1915,18 @@ mod tests {
             m.personality.centralization = member_c;
             m.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
             m.property.insert(share_id(20), FirmPRow::new().with_quantity(member_stake));
+            m.shares_outstanding = 10.0;
             held += member_stake;
             firms.insert(mid, m);
             market.firms.insert(mid);
+            // Two-way mutual ownership: the hub holds the same stake in each member.
+            firms.get_mut(&20).unwrap().property.insert(share_id(mid), FirmPRow::new().with_quantity(member_stake));
         }
         let mut owner = Pop::new(9);
         owner.property.insert(share_id(20), PopPRow::new((10.0 - held).max(0.0)));
+        for &mid in member_ids {
+            owner.property.insert(share_id(mid), PopPRow::new(10.0 - member_stake));
+        }
         let pops: HashMap<usize, Pop> = [(9, owner)].into_iter().collect();
         market.pops.insert(9);
         market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
@@ -1782,6 +2007,115 @@ mod tests {
         let (factuals, market, pops, mut firms) = group_world(&[21, 22, 23], 3.0, 0.5, 0.5);
         classify_mutual_structures(&factuals, &market, &pops, &mut firms);
         assert_eq!(firms[&20].structure, FirmStructure::Trust);
+    }
+
+    #[test]
+    fn one_way_owner_holding_does_not_make_an_association_hub() {
+        let (factuals, mut market) = base_world();
+        // Firm A and firms B, C, D all in smithing.
+        let mut firms: HashMap<usize, Firm> = HashMap::new();
+        for id in [1usize, 2, 3, 4] {
+            let mut f = Firm::new(id, format!("F{}", id));
+            f.shares_outstanding = 10.0;
+            f.personality.centralization = 0.5;
+            f.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+            firms.insert(id, f);
+            market.firms.insert(id);
+        }
+        // Pop A owns 100% of firm A and 15% of B, C, D; B/C/D own 0% of A.
+        let mut pa = Pop::new(1);
+        pa.property.insert(share_id(1), PopPRow::new(10.0));
+        for id in [2usize, 3, 4] {
+            pa.property.insert(share_id(id), PopPRow::new(1.5));
+        }
+        let mut rest = Pop::new(2);
+        for id in [2usize, 3, 4] {
+            rest.property.insert(share_id(id), PopPRow::new(8.5));
+        }
+        let pops: HashMap<usize, Pop> = [(1, pa), (2, rest)].into_iter().collect();
+        market.pops.extend([1, 2]);
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        assert!(crate::game::partnership::effective_stake_via_majority_owners(&market.ownership_graph, 1, 2) > 0.1);
+        assert_eq!(mutual_ownership(&market.ownership_graph, 1, 2), 0.0, "one-way holding is not mutual");
+        classify_mutual_structures(&factuals, &market, &pops, &mut firms);
+        for id in [1usize, 2, 3, 4] {
+            assert_eq!(firms[&id].structure, FirmStructure::Standard, "firm {} must not become a group", id);
+            assert!(!firms[&id].is_membership_restricted());
+        }
+        let mut fm = firms.clone();
+        let mut mk = market.clone();
+        let mut pp = pops.clone();
+        let mut ff = factuals.clone();
+        let founded = run_association_cofounding(10, &mut ff, &mut mk, &mut pp, &mut fm);
+        assert!(founded.is_empty(), "one-way holdings must not co-found an Association");
+    }
+
+    #[test]
+    fn two_way_mutual_cluster_co_founds_restricted_association_conserving_coin() {
+        let (mut factuals, mut market) = base_world();
+        let mut firms: HashMap<usize, Firm> = HashMap::new();
+        for id in [1usize, 2, 3] {
+            let mut f = Firm::new(id, format!("F{}", id));
+            f.shares_outstanding = 10.0;
+            f.personality.centralization = 0.5;
+            f.receive_good(1, 200.0);
+            f.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+            firms.insert(id, f);
+            market.firms.insert(id);
+        }
+        // Each firm holds 10% of each other firm: two-way mutual stakes.
+        for a in [1usize, 2, 3] {
+            for b in [1usize, 2, 3] {
+                if a != b {
+                    firms.get_mut(&a).unwrap().property.insert(share_id(b), FirmPRow::new().with_quantity(1.0));
+                }
+            }
+        }
+        // Widely held firms: no pop is a majority owner, so look-through adds nothing.
+        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        for (k, id) in [1usize, 2, 3].into_iter().enumerate() {
+            for j in 0..2usize {
+                let pid = 10 + k * 2 + j;
+                let mut o = Pop::new(pid);
+                o.property.insert(share_id(id), PopPRow::new(4.0));
+                pops.insert(pid, o);
+            }
+        }
+        market.pops.extend(pops.keys().copied());
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+
+        // Organic classification no longer turns one of the members into the hub.
+        classify_mutual_structures(&factuals, &market, &pops, &mut firms);
+        for id in [1usize, 2, 3] {
+            assert_ne!(firms[&id].structure, FirmStructure::Association);
+        }
+
+        let coin_before: f64 = pops.values().map(|p| p.holding(1)).sum::<f64>()
+            + firms.values().map(|f| f.holding(1)).sum::<f64>();
+        let founded = run_association_cofounding(10, &mut factuals, &mut market, &mut pops, &mut firms);
+        assert_eq!(founded.len(), 1, "cluster co-founds one Association");
+        let gid = founded[0];
+        let g = &firms[&gid];
+        assert_eq!(g.structure, FirmStructure::Association);
+        assert!(g.is_membership_restricted());
+        let sg = share_id(gid);
+        for id in [1usize, 2, 3] {
+            assert_eq!(firms[&id].holding(sg), 1.0, "founder {} holds one restricted share", id);
+            assert_eq!(firms[&id].holding(1), 175.0, "founder {} paid 25", id);
+        }
+        assert_eq!(g.holding(1), 75.0);
+        let coin_after: f64 = pops.values().map(|p| p.holding(1)).sum::<f64>()
+            + firms.values().map(|f| f.holding(1)).sum::<f64>();
+        assert!((coin_before - coin_after).abs() < 1e-9, "co-founding conserves coin");
+
+        // Cooldown / per-industry limit: no second Association right away.
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        let again = run_association_cofounding(11, &mut factuals, &mut market, &mut pops, &mut firms);
+        assert!(again.is_empty());
+
+        // The dedicated Association keeps its structure on later classification days.
+        classify_mutual_structures(&factuals, &market, &pops, &mut firms);
+        assert_eq!(firms[&gid].structure, FirmStructure::Association);
     }
 
     #[test]

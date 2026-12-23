@@ -196,6 +196,14 @@ impl PlayState {
         );
         crate::game::mutual::classify_mutual_structures(&self.factuals, &self.market, &self.actors.pops, &mut self.actors.firms);
         crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
+        let cofounded = crate::game::mutual::run_association_cofounding(
+            self.turn,
+            &mut self.factuals,
+            &mut self.market,
+            &mut self.actors.pops,
+            &mut self.actors.firms,
+        );
+        self.market.mutual_stats.associations_cofounded += cofounded.len();
         let merged_partners = crate::game::partnership::run_partnership_mergers(
             &self.factuals,
             &self.market,
