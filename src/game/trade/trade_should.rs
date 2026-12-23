@@ -1052,3 +1052,25 @@ fn found_a_border_merchant_only_when_trade_pays_and_a_first_batch_is_fundable() 
     assert_eq!(BorderMerchant::founding_capital_days(&market), 7.0);
     assert_eq!(BorderMerchant::founding_cap(terms.opportunities), 2.min(MAX_MERCHANTS));
 }
+
+#[test]
+fn relisting_a_border_merchants_unsold_imports_keeps_one_offer_per_good() {
+    // The merchant already lists the bread it imported yesterday. Listing it
+    // again must not add a second offer: a sale lowers only the first offer
+    // of a seller and good, so a second one would let buyers take more than
+    // the merchant holds.
+    let mut w = world(0.3, 0.5).with_merchant(0.0);
+    let merchant = w.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+    merchant.property.insert(BREAD, FirmPRow::new().with_quantity(30.0));
+    w.offers.push(SellOffer { seller: Actor::Firm(MERCHANT), good: BREAD, amount: 30.0 });
+    w.trade();
+    let listed: Vec<f64> = w
+        .offers
+        .iter()
+        .filter(|o| o.seller == Actor::Firm(MERCHANT) && o.good == BREAD)
+        .map(|o| o.amount)
+        .collect();
+    assert_eq!(listed.len(), 1, "one offer per seller and good, got {listed:?}");
+    let held = w.firms.iter().find(|f| f.id == MERCHANT).unwrap().holding(BREAD);
+    assert!(listed[0] <= held + 1e-9, "offer {} above the {held} held", listed[0]);
+}
