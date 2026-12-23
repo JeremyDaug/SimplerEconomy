@@ -32,7 +32,7 @@ amv_sensitivity_divisor = 1000.0
 volatility = 0.002
 # 3-layer global price momentum: each interval (days) rolls a value in
 # [-momentum_range, +momentum_range], and all three layers are summed daily.
-momentum_intervals = [1, 10, 50]
+momentum_intervals = [8, 17, 51]
 momentum_range = 0.02
 # Global market daily capacity per good before net trade accelerates price
 # movement. Imports and exports stay infinite; volume past capacity pushes

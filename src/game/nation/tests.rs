@@ -609,15 +609,16 @@ fn world_data_has_processes_for_armor_and_military_supplies() {
     // The labor goods live in data/firm_tester, so the recipes do too.
     let world = Factuals::load_from_path(std::path::Path::new("data/world"))
         .expect("data/world loads cleanly");
-    assert!(world.goods.contains_key(&116) && world.goods.contains_key(&117));
+    let armor_good = world.goods.values().find(|g| g.name == "armor").expect("armor good");
+    let supplies_good = world.goods.values().find(|g| g.name == "military_supplies").expect("military_supplies good");
 
     let factuals = world_with_firm_tester();
-    let armor = factuals.processes.get(&126).expect("process 126 (make armor) exists");
-    assert!(armor.outputs.iter().any(|o| o.good == 116));
+    let armor = factuals.processes.values().find(|p| p.name == "make armor").expect("make armor process");
+    assert!(armor.outputs.iter().any(|o| o.good == armor_good.id));
     assert!(armor.is_valid());
 
-    let supplies = factuals.processes.get(&127).expect("process 127 (make military_supplies) exists");
-    assert!(supplies.outputs.iter().any(|o| o.good == 117));
+    let supplies = factuals.processes.values().find(|p| p.name == "make military_supplies").expect("make military_supplies process");
+    assert!(supplies.outputs.iter().any(|o| o.good == supplies_good.id));
     assert!(supplies.is_valid());
 }
 

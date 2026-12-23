@@ -1,6 +1,6 @@
 //! Baseline land-use from held auctioned land.
 //!
-//! The Internal process (id 95) turns one unit of auctioned land into one
+//! The Internal process (id 1) turns one unit of auctioned land into one
 //! unit of land-use per day at no material cost. Optional inputs can raise
 //! the yield later through normal firm planning. This module runs the free
 //! baseline for every holder. The output is marked fresh so it survives
@@ -13,19 +13,19 @@ use crate::game::firm::Firm;
 use crate::game::pop::Pop;
 
 /// Process id of the open land-use recipe. Matches the world data.
-pub const LAND_USE_PROCESS: usize = 95;
+pub const LAND_USE_PROCESS: usize = 1;
 
 /// Land good the process takes as capital.
-pub const LAND: usize = 68;
+pub const LAND: usize = 1;
 
 /// Shoreline good, the auctioned capital of the shoreline-use process.
-pub const SHORELINE: usize = 118;
+pub const SHORELINE: usize = 3;
 
 /// Shoreline-use good, a day's use of one plot of shoreline.
-pub const SHORELINE_USE: usize = 119;
+pub const SHORELINE_USE: usize = 4;
 
 /// Process id of the open shoreline-use recipe. Matches the world data.
-pub const SHORELINE_USE_PROCESS: usize = 128;
+pub const SHORELINE_USE_PROCESS: usize = 2;
 
 /// # Run Baseline Land Use
 ///
@@ -192,7 +192,7 @@ mod tests {
         };
         f.goods.insert(LAND, land);
         let use_good = Good {
-            id: 69,
+            id: 5,
             name: "land use".into(),
             class: None,
             decay_rate: 1.0,
@@ -204,7 +204,7 @@ mod tests {
             categories: Default::default(),
             storage: Default::default(),
         };
-        f.goods.insert(69, use_good);
+        f.goods.insert(5, use_good);
         use crate::game::process::{Process, ProcessTag, ProcessInput, ProcessOutput, InputType};
         let process = Process::new(LAND_USE_PROCESS, "land use", 0)
             .with_input(ProcessInput::new(LAND, 1.0, true, InputType::Capital, false))
@@ -253,7 +253,7 @@ mod tests {
             decay: 0.0,
         });
         // Bought, not fresh.
-        pop.property.insert(69, PopPRow::new(2.0));
+        pop.property.insert(5, PopPRow::new(2.0));
         pop.run_subsistence(&factuals, None);
         // One run per household takes one land use.
         let left = pop.holding(69);

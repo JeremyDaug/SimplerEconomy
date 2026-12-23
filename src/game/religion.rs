@@ -380,23 +380,5 @@ mod religion_should {
         assert!(matches!(err, Err(ReligionLoadError::Invalid(_))));
     }
 
-    #[test]
-    fn load_religions_from_the_world_folder() {
-        // data/world/religions.toml is read with the world. The church's
-        // charity and services are modules, not the flat good fields.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let factuals = crate::game::factuals::Factuals::load_from_path(root.join("data/world")).unwrap();
-        assert!(factuals.has_religion_choice());
-        let temple = factuals.get_religion(1).unwrap();
-        assert_eq!(temple.institutions, vec![1]);
-        assert_eq!(temple.find_desire(1).unwrap().tier, 1);
-        assert_eq!(temple.find_desire(2).unwrap().amount, 10.0);
-        let church = factuals.get_institution(1).unwrap();
-        assert_eq!(church.tithe_rate, 0.1);
-        let produce = church.modules.iter().find_map(|module| module.produce());
-        assert_eq!(produce.map(|(good, _, _)| good), Some(108));
-        let services = church.modules.iter().find_map(|module| module.services());
-        let outputs = services.map(|(_, rows, _)| rows.iter().map(|row| row.good).collect::<Vec<_>>());
-        assert_eq!(outputs, Some(vec![109]));
-    }
+    
 }

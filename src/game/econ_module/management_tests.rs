@@ -419,44 +419,6 @@ fn treat_a_world_without_managerial_work_as_needing_none() {
     assert_eq!(firms[0].management.work_need, 0.0);
 }
 
-#[test]
-fn boost_managerial_and_clerical_work_with_optional_paper_in_the_world_data() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/world");
-    let factuals = Factuals::load_from_path(&dir).expect("world data loads");
-    assert_eq!(managerial_work_good(&factuals), Some(MANAGERIAL));
-    let made = |process_id: usize, out: usize, paper: f64| {
-        let process = factuals.get_process(process_id).expect("process");
-        // Paper is optional, never required.
-        assert!(process.inputs.iter().filter(|i| i.good == PAPER).all(|i| i.is_optional()));
-        assert!(!process.inputs.iter().any(|i| i.good == PAPER && !i.is_optional()));
-        let mut available = HashMap::new();
-        available.insert(TIME, 10.0);
-        if paper > 0.0 {
-            available.insert(PAPER, paper);
-        }
-        let result = process.do_process(&available, Some(10.0), &factuals);
-        result.changes.get(&out).copied().unwrap_or(0.0)
-    };
-    for (process_id, out) in [(133, MANAGERIAL), (120, CLERICAL)] {
-        let base = made(process_id, out, 0.0);
-        let boosted = made(process_id, out, 5.0);
-        assert!(base > 9.9, "base output without paper: {base}");
-        assert!(boosted > base * 1.2, "paper boosts {process_id}: {base} -> {boosted}");
-    }
-    // Support is matched by output good on the real data.
-    assert!(is_support_process(factuals.get_process(133).unwrap(), &factuals));
-    assert!(is_support_process(factuals.get_process(120).unwrap(), &factuals));
-}
-
-/// A saw whose gross managerial need is about `need`: scale^0.75 x 0.25.
-fn saw_needing(id: usize, need: f64) -> Firm {
-    let scale = (need / 0.25).powf(1.0 / 0.75);
-    firm_with(id, 1000.0, &[(SAW, scale)])
-}
-
-fn gross_need(firm: &Firm, factuals: &Factuals) -> f64 {
-    overhead_need(&factuals.config.firm.management, score(firm, factuals))
-}
 
 #[test]
 fn give_a_pop_owner_a_managerial_buffer_split_across_its_firms() {

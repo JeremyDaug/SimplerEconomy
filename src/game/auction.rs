@@ -825,7 +825,7 @@ mod tests {
     fn land_factuals() -> Factuals {
         let mut f = Factuals::new();
         let land = Good {
-            id: 68,
+            id: 1,
             name: "land".into(),
             class: None,
             decay_rate: 0.0,
@@ -837,7 +837,7 @@ mod tests {
             categories: Default::default(),
             storage: Default::default(),
         };
-        f.goods.insert(68, land);
+        f.goods.insert(1, land);
         f
     }
 
@@ -859,7 +859,7 @@ mod tests {
         market.currencies.push(1);
         market.set_amv(68, 3.0);
         // Holder with almost no coin.
-        let pops = vec![pop_with(1, 68, 1.0, 0.1)];
+        let pops = vec![pop_with(1, 1, 1.0, 0.1)];
         let firms = vec![];
         let intents = default_intents(&market, &factuals, &pops, &firms);
         let ask = intents.iter().find(|i| i.actor == Actor::Pop(1)).expect("intent");
@@ -876,7 +876,7 @@ mod tests {
         let mut market = Market::new(1);
         market.currencies.push(1);
         market.set_amv(68, 3.0);
-        let pops = vec![pop_with(1, 68, 1.0, 1000.0), pop_with(2, 68, 1.0, 0.1)];
+        let pops = vec![pop_with(1, 1, 1.0, 1000.0), pop_with(2, 1, 1.0, 0.1)];
         let firms = vec![];
         let intents = default_intents(&market, &factuals, &pops, &firms);
         let ask = |id| intents.iter().find(|i| i.actor == Actor::Pop(id)).expect("intent").reasonable_ask.expect("ask");
@@ -911,7 +911,7 @@ mod tests {
         let mut market = Market::new(1);
         market.currencies.push(1);
         market.set_amv(68, 3.0);
-        let pops = vec![pop_with(1, 68, 5.0, 0.1)];
+        let pops = vec![pop_with(1, 1, 5.0, 0.1)];
         let firms = vec![foreign_trader_with_cash()];
         let intents = default_intents(&market, &factuals, &pops, &firms);
         assert!(
@@ -929,7 +929,7 @@ mod tests {
             let mut market = Market::new(1);
             market.currencies.push(1);
             market.set_amv(68, 3.0);
-            let mut pops = vec![pop_with(1, 68, 5.0, 0.1)];
+            let mut pops = vec![pop_with(1, 1, 5.0, 0.1)];
             let mut firms = vec![foreign_trader_with_cash()];
             let trader_id = firms[0].id;
             let mut rng = rand::rngs::StdRng::seed_from_u64(7);
@@ -937,7 +937,7 @@ mod tests {
             let intents = if forged {
                 vec![AuctionIntent {
                     actor: Actor::Firm(trader_id),
-                    good: 68,
+                    good: 1,
                     bid: Some(1000.0),
                     reasonable_ask: None,
                     unreasonable_ask: None,
@@ -956,11 +956,11 @@ mod tests {
 
     #[test]
     fn transfer_refuses_the_foreign_trader_on_either_side() {
-        let mut pops = vec![pop_with(1, 68, 5.0, 100.0)];
+        let mut pops = vec![pop_with(1, 1, 5.0, 100.0)];
         let mut firms = vec![foreign_trader_with_cash()];
         let id = firms[0].id;
-        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Firm(id), Actor::Pop(1), 68, 5.0));
-        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Pop(1), Actor::Firm(id), 68, 5.0));
+        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Firm(id), Actor::Pop(1), 1, 5.0));
+        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Pop(1), Actor::Firm(id), 1, 5.0));
         assert_eq!(pops[0].holding(68), 5.0);
         assert_eq!(firms[0].holding(68), 0.0);
     }

@@ -3890,8 +3890,8 @@ mod trade_should {
     use crate::game::trade::{ExternalGood, ExternalMarket, PORT_HANDLING};
     use crate::playstate::PlayState;
 
-    const SHORELINE: usize = 118;
-    const SHORELINE_USE: usize = 119;
+    const SHORELINE: usize = 3;
+    const SHORELINE_USE: usize = 4;
     const LONGSHOREMAN_LABOR: usize = 121;
     const LONGSHOREMAN_LABOR_PROCESS: usize = 131;
     const PORT_HANDLING_PROCESS: usize = 129;

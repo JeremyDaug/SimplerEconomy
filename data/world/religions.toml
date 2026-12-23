@@ -22,8 +22,8 @@ attraction = 1.0
 # Believers want religious services (good 109) as a common desire, and
 # a unique charity luxury of 10 per household (good 108).
 desires = [
-    { id = 1, good = 109, amount = 1.0, tier = 1 },
-    { id = 2, good = 108, amount = 10.0, tier = 2 },
+    { id = 1, good = 65, amount = 1.0, tier = 1 },
+    { id = 2, good = 64, amount = 10.0, tier = 2 },
 ]
 
 [[institutions]]
@@ -42,7 +42,7 @@ poor_gift_per_household = 1.0
 # coin cost of one day's basic needs. Services attaches a process; each
 # output may carry a price the same way.
 modules = [
-    { kind = "produce", good = 108, price = { amount = 0.5, unit = "days_needs" }, wealth_per_household = 10.0 },
-    { kind = "services", process = 0, per_household = 1.0, outputs = [{ good = 109 }] },
+    { kind = "produce", good = 64, price = { amount = 0.5, unit = "days_needs" }, wealth_per_household = 10.0 },
+    { kind = "services", process = 0, per_household = 1.0, outputs = [{ good = 65 }] },
     { kind = "research", per_time = 0.05 },
 ]

@@ -33,20 +33,20 @@ pub(super) const ENFORCEMENT_GOOD: usize = 112;
 pub(super) const BUREAUCRACY_PROCESS: usize = 121;
 
 /// Good id of blades, one set of which adds force to a soldier.
-pub(super) const BLADES_GOOD: usize = 17;
+pub(super) const BLADES_GOOD: usize = 29;
 
 /// Good id of armor, one set of which adds protection to a soldier.
-pub(super) const ARMOR_GOOD: usize = 116;
+pub(super) const ARMOR_GOOD: usize = 68;
 
 /// Good id of military supplies, consumed to keep an army in the field.
-pub(super) const SUPPLIES_GOOD: usize = 117;
+pub(super) const SUPPLIES_GOOD: usize = 12;
 
 /// The goods a nation buys and holds for its army, in the order blades,
 /// armor, supplies.
 pub(super) const MILITARY_GOODS: [usize; 3] = [BLADES_GOOD, ARMOR_GOOD, SUPPLIES_GOOD];
 
 /// Good id of the coin to use when the market names no principal currency.
-pub(super) const FALLBACK_COIN: usize = 5;
+pub(super) const FALLBACK_COIN: usize = 57;
 
 /// Households that one unit of bureaucracy (and of enforcement) covers: the
 /// base admin need is households / this.
