@@ -1203,7 +1203,7 @@ mod tests {
         factuals.goods.insert(2, make_good(2, "iron"));
         factuals.processes.insert(100, make_smith_process(100, 2));
 
-        // 1. Partnership gate: 50% mutual ownership with 0.0 relation -> blocked; 0.30 -> forms.
+        // 1. Partnership gate: 50% mutual ownership with 0.0 relation -> blocked; 0.30 -> forms (threshold 0.15).
         let mut market = Market::new(1);
         market.currencies.push(1);
         let mut p1 = Pop::new(1);
@@ -1258,7 +1258,7 @@ mod tests {
         }
         assert_eq!(run_association_cofounding(2, &mut f_mut, &mut m_cf, &mut cf_pops, &mut cf_firms).len(), 1, "high rapport allows co-founding");
 
-        // 3. Direct Standard -> Trust requires 0.35, while Association -> Trust upgrade only needs 0.10.
+        // 3. Direct Standard -> Trust requires 0.25, while Association -> Trust upgrade only needs 0.05.
         let mut m_tr = Market::new(1);
         m_tr.currencies.push(1);
         let mut tr_firms: HashMap<usize, Firm> = HashMap::new();
@@ -1277,8 +1277,8 @@ mod tests {
             tr_firms.insert(mid, m);
             tr_firms.get_mut(&20).unwrap().property.insert(share_id(mid), FirmPRow::new().with_quantity(3.0));
             m_tr.firms.insert(mid);
-            // Set mutual relation to 0.15: above trust_upgrade_min_relation (0.10) but below direct_trust_min_relation (0.35) & association_min_relation (0.25).
-            m_tr.relations.add_mutual_relation(Actor::Firm(20), Actor::Firm(mid), 0.15);
+            // Set mutual relation to 0.08: above trust_upgrade_min_relation (0.05) but below association_min_relation (0.12), direct_trust_min_relation (0.25) & partnership_min_relation (0.15).
+            m_tr.relations.add_mutual_relation(Actor::Firm(20), Actor::Firm(mid), 0.08);
         }
         let mut tr_pops: HashMap<usize, Pop> = HashMap::new();
         for mid in [21usize, 22, 23] {
@@ -1293,12 +1293,12 @@ mod tests {
         m_tr.pops.insert(100);
         m_tr.ownership_graph = OwnershipGraph::build_from_maps(&m_tr, &tr_pops, &tr_firms);
         classify_mutual_structures(&factuals, &m_tr, &tr_pops, &mut tr_firms);
-        assert_eq!(tr_firms[&20].structure, FirmStructure::Standard, "0.15 rapport must block straight-to-Trust");
+        assert_eq!(tr_firms[&20].structure, FirmStructure::Standard, "0.08 rapport must block Association and straight-to-Trust");
 
-        // Once already an Association, the same 0.15 rapport easily upgrades to Trust!
+        // Once already an Association, the same 0.08 rapport easily upgrades to Trust!
         tr_firms.get_mut(&20).unwrap().structure = FirmStructure::Association;
         classify_mutual_structures(&factuals, &m_tr, &tr_pops, &mut tr_firms);
-        assert_eq!(tr_firms[&20].structure, FirmStructure::Trust, "0.15 rapport should allow Association -> Trust upgrade");
+        assert_eq!(tr_firms[&20].structure, FirmStructure::Trust, "0.08 rapport should allow Association -> Trust upgrade");
     }
 
     #[test]

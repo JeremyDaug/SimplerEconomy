@@ -2,6 +2,17 @@
 
 use serde::Deserialize;
 
+/// Default minimum mutual relation (both directions) required to form a Partnership.
+pub const PARTNERSHIP_MIN_RELATION: f64 = 0.15;
+/// Default minimum mutual relation (both directions) required to form or co-found an Association.
+pub const ASSOCIATION_MIN_RELATION: f64 = 0.12;
+/// Default minimum mutual relation (both directions) required for a non-Association to jump straight to a Trust.
+pub const DIRECT_TRUST_MIN_RELATION: f64 = 0.25;
+/// Default easier minimum mutual relation (both directions) for an existing Association to upgrade to a Trust.
+pub const TRUST_UPGRADE_MIN_RELATION: f64 = 0.05;
+/// Default mutual relation seeded between a newly co-founded Association and each of its founders.
+pub const ASSOCIATION_COFOUND_SEED_RELATION: f64 = 0.25;
+
 /// Tunables for [`crate::game::relations::RelationsStore`] and its consumers.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(default)]
@@ -86,10 +97,10 @@ impl Default for RelationsConfig {
             daily_decay: 0.005,
             symmetry_drift: 0.03,
             prune_epsilon: 1e-3,
-            partnership_min_relation: 0.25,
-            association_min_relation: 0.25,
-            direct_trust_min_relation: 0.35,
-            trust_upgrade_min_relation: 0.10,
+            partnership_min_relation: PARTNERSHIP_MIN_RELATION,
+            association_min_relation: ASSOCIATION_MIN_RELATION,
+            direct_trust_min_relation: DIRECT_TRUST_MIN_RELATION,
+            trust_upgrade_min_relation: TRUST_UPGRADE_MIN_RELATION,
             trade_relation_scale: 0.04,
             trade_reputation_scale: 0.004,
             trade_daily_pair_cap: 0.08,

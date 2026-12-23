@@ -1272,7 +1272,7 @@ pub fn run_association_cofounding(
                 g.receive_good(coin, pooled);
                 g.starting_capital = Some(g.holding(coin));
             }
-            let seed_rel = factuals.config.relations.association_min_relation.max(0.25);
+            let seed_rel = factuals.config.relations.association_min_relation.max(crate::game::config::ASSOCIATION_COFOUND_SEED_RELATION);
             for &fid in &affordable {
                 market.relations.add_mutual_relation(
                     crate::game::actor::Actor::Firm(gid),

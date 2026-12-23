@@ -916,7 +916,7 @@ mod relations;
 pub use pop::PopConfig;
 pub use market::{MarketConfig, DealConfig, MarketPriorityConfig};
 pub use firm::{FirmConfig, ManagementConfig, MutualConfig, SubfirmConfig};
-pub use relations::RelationsConfig;
+pub use relations::{RelationsConfig, ASSOCIATION_COFOUND_SEED_RELATION};
 
 fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
     if value.is_finite() {
