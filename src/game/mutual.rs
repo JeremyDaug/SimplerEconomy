@@ -753,6 +753,310 @@ pub fn found_group_firm(
 }
 
 
+
+fn live_pop_owner_stake(
+    firm: &Firm,
+    pops: &HashMap<usize, Pop>,
+    qualifies: impl Fn(&Pop) -> bool,
+) -> PopOwnerStake {
+    let sg = crate::game::share::share_id(firm.id);
+    let out_shares = firm.shares_outstanding;
+    let mut out = PopOwnerStake::default();
+    if out_shares <= 1e-9 {
+        return out;
+    }
+    let mut ids: Vec<usize> = pops.keys().copied().collect();
+    ids.sort_unstable();
+    for pid in ids {
+        let held = pops[&pid].holding(sg);
+        if held <= 1e-9 {
+            continue;
+        }
+        let frac = held / out_shares;
+        out.max_single_pop = out.max_single_pop.max(frac);
+        if qualifies(&pops[&pid]) {
+            out.owners += 1;
+            out.collective += frac;
+        }
+    }
+    out.collective = out.collective.clamp(0.0, 1.0);
+    out
+}
+
+fn live_cooperative_ok(firm: &Firm, factuals: &Factuals, pops: &HashMap<usize, Pop>) -> bool {
+    let cfg = &factuals.config.firm.mutual;
+    let needed = firm_labor_inputs(firm, factuals);
+    if needed.is_empty() {
+        return false;
+    }
+    let s = live_pop_owner_stake(firm, pops, |p| {
+        pop_labor_outputs(p, factuals).iter().any(|g| needed.contains(g))
+    });
+    s.owners >= cfg.cooperative_min_worker_owners.max(1)
+        && s.collective + 1e-12 >= cfg.cooperative_min_worker_stake
+        && s.max_single_pop <= cfg.mutual_max_single_pop_share + 1e-12
+}
+
+fn live_guild_ok(firm: &Firm, factuals: &Factuals, pops: &HashMap<usize, Pop>) -> bool {
+    let cfg = &factuals.config.firm.mutual;
+    let ind = firm_industries(firm, factuals);
+    if ind.is_empty() {
+        return false;
+    }
+    let s = live_pop_owner_stake(firm, pops, |p| {
+        pop_craft_industries(p, factuals).iter().any(|t| ind.contains(t))
+    });
+    s.owners >= cfg.guild_min_craft_owners.max(1)
+        && s.collective + 1e-12 >= cfg.guild_min_craft_stake
+        && s.max_single_pop <= cfg.mutual_max_single_pop_share + 1e-12
+}
+
+fn live_member_firms(group_id: usize, firms: &HashMap<usize, Firm>) -> Vec<usize> {
+    let sg = crate::game::share::share_id(group_id);
+    let mut ids: Vec<usize> = firms
+        .iter()
+        .filter(|(fid, f)| **fid != group_id && !f.is_dead() && f.holding(sg) >= 1.0 - 1e-9)
+        .map(|(fid, _)| *fid)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn dedicated_association_ok(group_id: usize, factuals: &Factuals, firms: &HashMap<usize, Firm>) -> bool {
+    let cfg = &factuals.config.firm.mutual;
+    let Some(group) = firms.get(&group_id) else { return false };
+    if group.personality.centralization + 1e-12 < cfg.association_hub_min_centralization {
+        return false;
+    }
+    let members = live_member_firms(group_id, firms);
+    members.len() >= cfg.association_min_members.max(3)
+        && members.iter().all(|m| {
+            firms[m].personality.centralization + 1e-12 >= cfg.association_min_centralization
+        })
+}
+
+fn dedicated_trust_ok(group_id: usize, factuals: &Factuals, firms: &HashMap<usize, Firm>) -> bool {
+    let cfg = &factuals.config.firm.mutual;
+    let Some(group) = firms.get(&group_id) else { return false };
+    if group.personality.centralization + 1e-12 < cfg.trust_min_centralization {
+        return false;
+    }
+    let members = live_member_firms(group_id, firms);
+    members.len() >= cfg.trust_min_members.max(3)
+        && members.iter().all(|m| {
+            firms[m].personality.centralization + 1e-12 >= cfg.trust_min_centralization
+        })
+}
+
+fn demote_to_standard(firm: &mut Firm) {
+    firm.structure = FirmStructure::Standard;
+    // Clear the membership cap so the firm's shares trade normally again.
+    firm.max_shares_per_member = 0.0;
+}
+
+fn organic_group_links(
+    id: usize,
+    factuals: &Factuals,
+    market: &Market,
+    firms: &HashMap<usize, Firm>,
+    trust: bool,
+) -> usize {
+    let cfg = &factuals.config.firm.mutual;
+    let Some(hub) = firms.get(&id) else { return 0 };
+    let hub_c = hub.personality.centralization;
+    let hub_ok = if trust {
+        hub_c + 1e-12 >= cfg.trust_min_centralization
+    } else {
+        hub_c + 1e-12 >= cfg.association_hub_min_centralization
+    };
+    if !hub_ok {
+        return 0;
+    }
+    let hub_ind = firm_industries(hub, factuals);
+    let stake_min = if trust { cfg.trust_min_mutual_stake } else { cfg.association_min_mutual_stake };
+    let mut count = 0usize;
+    for (&oid, other) in firms {
+        if oid == id || other.is_dead() || is_exempt(other, market) || other.is_group_firm() {
+            continue;
+        }
+        let oc = other.personality.centralization;
+        let ok_c = if trust {
+            oc + 1e-12 >= cfg.trust_min_centralization
+        } else {
+            oc + 1e-12 >= cfg.association_min_centralization
+        };
+        if !ok_c {
+            continue;
+        }
+        if !hub_ind.is_empty() && !firm_industries(other, factuals).iter().any(|t| hub_ind.contains(t)) {
+            continue;
+        }
+        if mutual_ownership(&market.ownership_graph, id, oid) + 1e-12 >= stake_min {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Daily re-check placeholder.
+pub fn recheck_mutual_structures(
+    factuals: &mut Factuals,
+    market: &Market,
+    pops: &mut HashMap<usize, Pop>,
+    firms: &mut HashMap<usize, Firm>,
+) {
+    let cfg = factuals.config.firm.mutual.clone();
+    let mut ids: Vec<usize> = market.firms.iter().copied().collect();
+    ids.sort_unstable();
+    let mut pop_ids: Vec<usize> = pops.keys().copied().collect();
+    pop_ids.sort_unstable();
+
+    for id in ids {
+        let Some(structure) = firms.get(&id).filter(|f| !f.is_dead()).map(|f| f.structure) else {
+            continue;
+        };
+        match structure {
+            FirmStructure::Cooperative => {
+                if live_cooperative_ok(&firms[&id], factuals, pops) {
+                    continue;
+                }
+                let needed = firm_labor_inputs(&firms[&id], factuals);
+                let sg = crate::game::share::share_id(id);
+                for &pid in &pop_ids {
+                    if live_cooperative_ok(&firms[&id], factuals, pops) {
+                        break;
+                    }
+                    let eligible = pops.get(&pid).is_some_and(|p| {
+                        p.holding(sg) < 1.0 - 1e-9
+                            && pop_labor_outputs(p, factuals).iter().any(|g| needed.contains(g))
+                    });
+                    if !eligible {
+                        continue;
+                    }
+                    let mut group = firms.remove(&id).unwrap();
+                    let pop = pops.get_mut(&pid).unwrap();
+                    admit_member_pop(factuals, &mut group, pop, 1.0, 0.0, None);
+                    firms.insert(id, group);
+                }
+                if !live_cooperative_ok(&firms[&id], factuals, pops) {
+                    demote_to_standard(firms.get_mut(&id).unwrap());
+                }
+            }
+            FirmStructure::Guild => {
+                if live_guild_ok(&firms[&id], factuals, pops) {
+                    continue;
+                }
+                let ind = firm_industries(&firms[&id], factuals);
+                let sg = crate::game::share::share_id(id);
+                for &pid in &pop_ids {
+                    if live_guild_ok(&firms[&id], factuals, pops) {
+                        break;
+                    }
+                    let eligible = pops.get(&pid).is_some_and(|p| {
+                        p.holding(sg) < 1.0 - 1e-9
+                            && pop_craft_industries(p, factuals).iter().any(|t| ind.contains(t))
+                    });
+                    if !eligible {
+                        continue;
+                    }
+                    let mut group = firms.remove(&id).unwrap();
+                    let pop = pops.get_mut(&pid).unwrap();
+                    admit_member_pop(factuals, &mut group, pop, 1.0, 0.0, None);
+                    firms.insert(id, group);
+                }
+                if !live_guild_ok(&firms[&id], factuals, pops) {
+                    demote_to_standard(firms.get_mut(&id).unwrap());
+                }
+            }
+            FirmStructure::Association | FirmStructure::Trust => {
+                let members = live_member_firms(id, firms);
+                if members.is_empty() {
+                    let ok_assoc = organic_group_links(id, factuals, market, firms, false)
+                        >= cfg.association_min_members.max(3);
+                    let ok_trust = organic_group_links(id, factuals, market, firms, true)
+                        >= cfg.trust_min_members.max(3);
+                    let f = firms.get_mut(&id).unwrap();
+                    if structure == FirmStructure::Trust && !ok_trust {
+                        if ok_assoc {
+                            f.structure = FirmStructure::Association;
+                        } else {
+                            demote_to_standard(f);
+                        }
+                    } else if structure == FirmStructure::Association && !ok_assoc {
+                        demote_to_standard(f);
+                    }
+                    continue;
+                }
+                let is_trust = structure == FirmStructure::Trust;
+                macro_rules! valid {
+                    ($f:expr) => {
+                        if is_trust {
+                            dedicated_trust_ok(id, factuals, $f)
+                        } else {
+                            dedicated_association_ok(id, factuals, $f)
+                        }
+                    };
+                }
+                if !valid!(firms) {
+                    let group_ind = {
+                        let mut ind = firm_industries(&firms[&id], factuals);
+                        for m in live_member_firms(id, firms) {
+                            ind.extend(firm_industries(&firms[&m], factuals));
+                        }
+                        ind
+                    };
+                    let min_c = if structure == FirmStructure::Trust {
+                        cfg.trust_min_centralization
+                    } else {
+                        cfg.association_min_centralization
+                    };
+                    let sg = crate::game::share::share_id(id);
+                    let mut cands: Vec<usize> = firms
+                        .iter()
+                        .filter(|(fid, f)| {
+                            **fid != id
+                                && !f.is_dead()
+                                && !is_exempt(f, market)
+                                && !f.is_group_firm()
+                                && f.holding(sg) < 1.0 - 1e-9
+                                && f.personality.centralization + 1e-12 >= min_c
+                                && firm_industries(f, factuals).iter().any(|t| group_ind.contains(t))
+                        })
+                        .map(|(fid, _)| *fid)
+                        .collect();
+                    cands.sort_unstable();
+                    for cid in cands {
+                        if valid!(firms) {
+                            break;
+                        }
+                        let linked = live_member_firms(id, firms).iter().any(|&m| {
+                            mutual_ownership(&market.ownership_graph, m, cid) + 1e-12
+                                >= cfg.association_min_mutual_stake
+                        });
+                        if !linked {
+                            continue;
+                        }
+                        let Some(mut cand) = firms.remove(&cid) else { continue };
+                        if let Some(group) = firms.get_mut(&id) {
+                            admit_member_firm(factuals, group, &mut cand, 1.0, 0.0, None);
+                        }
+                        firms.insert(cid, cand);
+                    }
+                }
+                if valid!(firms) {
+                    continue;
+                }
+                if structure == FirmStructure::Trust && dedicated_association_ok(id, factuals, firms) {
+                    firms.get_mut(&id).unwrap().structure = FirmStructure::Association;
+                } else {
+                    demote_to_standard(firms.get_mut(&id).unwrap());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Multi-party mutual Association co-founding.
 ///
 /// Finds clusters of `>= association_min_members` (`>= 3`) live `Standard` or
@@ -763,7 +1067,7 @@ pub fn found_group_firm(
 /// association_hub_min_centralization`), and are not already members of a live
 /// Association or Trust in that industry. Each cluster mutually co-invests in a
 /// **new** `Association` firm running a `DomesticMerchant` module, via
-/// [`found_group_firm`]: every founder pays `association_cofound_capital_per_member`
+/// [`found_group_firm`]: every founder contributes `cofound_purse_fraction` of its own purse
 /// (only founders that can afford it join) and receives one membership-restricted
 /// share. Strictly conserves coin. At most one co-founding per industry every
 /// `association_cofound_cooldown_days` days, and none while a live Association or
@@ -873,12 +1177,8 @@ pub fn run_association_cofounding(
         // TODO(relations): once SimplerEconomy has an actor relationship system, require
         // mutual positive relationships between every pair of co-founders before they
         // co-invest in a new Association.
-        let capital = cfg.association_cofound_capital_per_member.max(0.0);
-        let affordable: Vec<usize> = cluster
-            .iter()
-            .copied()
-            .filter(|id| firms.get(id).is_some_and(|f| f.holding(coin) + 1e-9 >= capital))
-            .collect();
+        let frac = cfg.cofound_purse_fraction.clamp(0.0, 1.0);
+        let affordable: Vec<usize> = cluster.clone();
         if affordable.len() < min_members {
             continue;
         }
@@ -887,13 +1187,30 @@ pub fn run_association_cofounding(
             GroupModuleKind::DomesticMerchant,
             &affordable,
             &[],
-            capital,
+            0.0,
             turn,
             factuals,
             market,
             pops,
             firms,
         ) {
+            // Each founder contributes cofound_purse_fraction of its own purse.
+            let sg = crate::game::share::share_id(gid);
+            let mut pooled = 0.0;
+            for &fid in &affordable {
+                if !firms.get(&fid).is_some_and(|f| f.holding(sg) >= 1.0 - 1e-9) {
+                    continue;
+                }
+                let give = crate::game::share::round_coin(firms[&fid].holding(coin) * frac);
+                if give > 0.0 {
+                    let moved = firms.get_mut(&fid).unwrap().release_good(coin, give);
+                    pooled += moved;
+                }
+            }
+            if let Some(g) = firms.get_mut(&gid) {
+                g.receive_good(coin, pooled);
+                g.starting_capital = Some(g.holding(coin));
+            }
             market.association_cofound_last_day.insert(ind, turn);
             used.extend(affordable.iter().copied());
             founded.push(gid);
@@ -1167,8 +1484,8 @@ pub fn run_group_dues_and_support(
                         + group.econ_reserve_need(market, factuals);
                     let g_spare = (group.holding(coin) - g_keep).max(0.0);
                     let cap = g_spare * cfg.support_max_cash_share;
-                    let want = (day_cost.max(1.0) * (cfg.support_min_runway_days + 1.0) - cash)
-                        .max(day_cost.max(1.0));
+                    let want = (day_cost * (cfg.support_min_runway_days + 1.0) - cash)
+                        .max(day_cost);
                     round_coin(want.min(cap))
                 };
                 if grant <= 1e-9 {
@@ -1254,7 +1571,7 @@ pub fn seed_cooperative_and_guild_examples(
         // A Cooperative needs at least cooperative_min_worker_owners distinct worker pops.
         if workers.len() >= factuals.config.firm.mutual.cooperative_min_worker_owners.max(2) {
             workers.truncate(4);
-            coop_id = found_cooperative(pid, &workers, 5.0, turn, factuals, market, pops, firms);
+            coop_id = found_cooperative(pid, &workers, 0.0, turn, factuals, market, pops, firms);
             if coop_id.is_some() {
                 break;
             }
@@ -1318,7 +1635,7 @@ pub fn seed_cooperative_and_guild_examples(
                 pid,
                 &ind_firms,
                 &craft_pops,
-                5.0,
+                0.0,
                 turn,
                 factuals,
                 market,
@@ -1349,27 +1666,38 @@ pub fn seed_cooperative_and_guild_examples(
         let mut purses: Vec<f64> = donors.iter().map(|id| firms[id].holding(coin)).collect();
         purses.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
         let target = purses.get(purses.len() / 2).copied().unwrap_or(0.0);
-        for id in seeds {
-            let short = target - firms.get(&id).map(|f| f.holding(coin)).unwrap_or(0.0);
-            if short <= 0.0 {
-                continue;
-            }
-            let pool: f64 = donors.iter().map(|d| firms[d].holding(coin)).sum();
-            if pool <= 0.0 {
-                break;
-            }
-            let take = short.min(pool);
-            let mut moved = 0.0;
-            for &d in &donors {
-                let donor = firms.get_mut(&d).unwrap();
-                let part = (take * donor.holding(coin) / pool).min(donor.holding(coin));
-                if part > 0.0 {
-                    moved += donor.release_good(coin, part);
+        // Fund the seeds together: each seed is topped up toward the median, and
+        // the donors give at most half their pool so starting firms keep a purse.
+        let shorts: Vec<(usize, f64)> = seeds
+            .iter()
+            .map(|&id| (id, (target - firms.get(&id).map(|f| f.holding(coin)).unwrap_or(0.0)).max(0.0)))
+            .collect();
+        let want: f64 = shorts.iter().map(|s| s.1).sum();
+        let pool: f64 = donors.iter().map(|d| firms[d].holding(coin)).sum();
+        let budget = want.min(pool * 0.5);
+        if want > 0.0 && budget > 0.0 {
+            let scale = budget / want;
+            for (id, short) in shorts {
+                let take = short * scale;
+                if take <= 0.0 {
+                    continue;
                 }
-            }
-            if let Some(f) = firms.get_mut(&id) {
-                f.receive_good(coin, moved);
-                f.starting_capital = Some(f.holding(coin));
+                let pool_now: f64 = donors.iter().map(|d| firms[d].holding(coin)).sum();
+                if pool_now <= 0.0 {
+                    break;
+                }
+                let mut moved = 0.0;
+                for &d in &donors {
+                    let donor = firms.get_mut(&d).unwrap();
+                    let part = (take * donor.holding(coin) / pool_now).min(donor.holding(coin));
+                    if part > 0.0 {
+                        moved += donor.release_good(coin, part);
+                    }
+                }
+                if let Some(f) = firms.get_mut(&id) {
+                    f.receive_good(coin, moved);
+                    f.starting_capital = Some(f.holding(coin));
+                }
             }
         }
     }
@@ -2028,12 +2356,18 @@ mod tests {
         for id in [2usize, 3, 4] {
             pa.property.insert(share_id(id), PopPRow::new(1.5));
         }
-        let mut rest = Pop::new(2);
-        for id in [2usize, 3, 4] {
-            rest.property.insert(share_id(id), PopPRow::new(8.5));
+        // Each of B, C, D has its own separate owners for the remaining 85%, so
+        // they share no majority owner with each other.
+        let mut pops: HashMap<usize, Pop> = [(1, pa)].into_iter().collect();
+        for (k, id) in [2usize, 3, 4].into_iter().enumerate() {
+            for j in 0..2usize {
+                let pid = 10 + k * 2 + j;
+                let mut o = Pop::new(pid);
+                o.property.insert(share_id(id), PopPRow::new(4.25));
+                pops.insert(pid, o);
+            }
         }
-        let pops: HashMap<usize, Pop> = [(1, pa), (2, rest)].into_iter().collect();
-        market.pops.extend([1, 2]);
+        market.pops.extend(pops.keys().copied());
         market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
         assert!(crate::game::partnership::effective_stake_via_majority_owners(&market.ownership_graph, 1, 2) > 0.1);
         assert_eq!(mutual_ownership(&market.ownership_graph, 1, 2), 0.0, "one-way holding is not mutual");
@@ -2101,9 +2435,9 @@ mod tests {
         let sg = share_id(gid);
         for id in [1usize, 2, 3] {
             assert_eq!(firms[&id].holding(sg), 1.0, "founder {} holds one restricted share", id);
-            assert_eq!(firms[&id].holding(1), 175.0, "founder {} paid 25", id);
+            assert_eq!(firms[&id].holding(1), 194.0, "founder {} paid 3% of its 200 purse", id);
         }
-        assert_eq!(g.holding(1), 75.0);
+        assert_eq!(g.holding(1), 18.0);
         let coin_after: f64 = pops.values().map(|p| p.holding(1)).sum::<f64>()
             + firms.values().map(|f| f.holding(1)).sum::<f64>();
         assert!((coin_before - coin_after).abs() < 1e-9, "co-founding conserves coin");
@@ -2116,6 +2450,167 @@ mod tests {
         // The dedicated Association keeps its structure on later classification days.
         classify_mutual_structures(&factuals, &market, &pops, &mut firms);
         assert_eq!(firms[&gid].structure, FirmStructure::Association);
+    }
+
+    #[test]
+    fn partnership_merge_caps_survivor_restricted_shares_and_redeems_excess() {
+        let (_factuals, mut market) = base_world();
+        let mut group = Firm::new(10, "Assoc".into());
+        group.structure = FirmStructure::Association;
+        group.max_shares_per_member = 1.0;
+        group.shares_outstanding = 3.0;
+        let sg = share_id(10);
+        let mut a = Firm::new(1, "PartnerA".into());
+        a.shares_outstanding = 10.0;
+        a.receive_good(1, 100.0);
+        a.property.insert(sg, FirmPRow::new().with_quantity(1.0));
+        let mut b = Firm::new(2, "PartnerB".into());
+        b.shares_outstanding = 10.0;
+        b.receive_good(1, 100.0);
+        b.property.insert(sg, FirmPRow::new().with_quantity(1.0));
+        group.property.insert(sg, FirmPRow::new().with_quantity(1.0));
+        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let coin_before = a.holding(1) + b.holding(1) + group.holding(1);
+        let mut firms: HashMap<usize, Firm> = [(1, a), (2, b), (10, group)].into_iter().collect();
+        market.firms.extend([1, 2, 10]);
+        assert!(merge_partnership(1, 2, &market, &mut pops, &mut firms));
+        assert_eq!(firms[&1].holding(sg), 1.0, "survivor capped at max_shares_per_member");
+        assert_eq!(firms[&10].holding(sg), 2.0, "excess share redeemed to group treasury");
+        assert_eq!(firms[&10].shares_outstanding, 2.0);
+        let coin_after = firms.values().map(|f| f.holding(1)).sum::<f64>();
+        assert!((coin_before - coin_after).abs() < 1e-9);
+    }
+
+    fn coop_with_workers(holders: &[(usize, f64)], extra_workers: &[usize]) -> (Factuals, Market, HashMap<usize, Pop>, HashMap<usize, Firm>) {
+        let (factuals, mut market) = base_world();
+        let mut coop = Firm::new(1, "Coop".into());
+        coop.structure = FirmStructure::Cooperative;
+        coop.max_shares_per_member = 1.0;
+        coop.add_production_line(ProductionLine { process: 102, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let mut out = 0.0;
+        for &(pid, sh) in holders {
+            let mut p = worker_pop(pid, 0.0);
+            p.property.insert(share_id(1), PopPRow::new(sh));
+            pops.insert(pid, p);
+            out += sh;
+        }
+        for &pid in extra_workers {
+            pops.insert(pid, worker_pop(pid, 0.0));
+        }
+        coop.shares_outstanding = out;
+        let firms: HashMap<usize, Firm> = [(1, coop)].into_iter().collect();
+        market.firms.insert(1);
+        market.pops.extend(pops.keys().copied());
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        (factuals, market, pops, firms)
+    }
+
+    #[test]
+    fn cooperative_recheck_admits_worker_or_reverts_to_standard() {
+        // Two worker pops hold the coop; a third eligible worker pop is available.
+        let (mut factuals, market, mut pops, mut firms) = coop_with_workers(&[(1, 1.0), (2, 1.0)], &[3]);
+        recheck_mutual_structures(&mut factuals, &market, &mut pops, &mut firms);
+        assert_eq!(firms[&1].structure, FirmStructure::Cooperative, "admitted worker restores compliance");
+        assert_eq!(pops[&3].holding(share_id(1)), 1.0);
+        assert!(firms[&1].is_membership_restricted());
+
+        // Two worker pops and no eligible worker pop: revert to Standard, unrestricted.
+        let (mut factuals, market, mut pops, mut firms) = coop_with_workers(&[(1, 1.0), (2, 1.0)], &[]);
+        recheck_mutual_structures(&mut factuals, &market, &mut pops, &mut firms);
+        assert_eq!(firms[&1].structure, FirmStructure::Standard);
+        assert!(!firms[&1].is_membership_restricted(), "shares_restricted == false");
+    }
+
+    fn dedicated_group(structure: FirmStructure, members: &[usize], member_c: f64) -> (Factuals, Market, HashMap<usize, Pop>, HashMap<usize, Firm>) {
+        let (factuals, mut market) = base_world();
+        let mut g = Firm::new(20, "Group".into());
+        g.structure = structure;
+        g.max_shares_per_member = 1.0;
+        g.personality.centralization = 0.5;
+        g.econ_modules.push(EconomicModule::new_domestic_merchant());
+        let mut firms: HashMap<usize, Firm> = [(20, g)].into_iter().collect();
+        market.firms.insert(20);
+        for &mid in members {
+            let mut m = Firm::new(mid, format!("M{}", mid));
+            m.personality.centralization = member_c;
+            m.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+            m.property.insert(share_id(20), FirmPRow::new().with_quantity(1.0));
+            firms.insert(mid, m);
+            market.firms.insert(mid);
+        }
+        firms.get_mut(&20).unwrap().shares_outstanding = members.len() as f64;
+        let pops: HashMap<usize, Pop> = HashMap::new();
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        (factuals, market, pops, firms)
+    }
+
+    #[test]
+    fn trust_steps_down_to_association_and_lonely_association_reverts() {
+        // Trust with 3 members whose centralization (0.0) is below the Trust bar but
+        // still tolerates an Association: step down to Association.
+        let (mut factuals, market, mut pops, mut firms) = dedicated_group(FirmStructure::Trust, &[21, 22, 23], 0.0);
+        recheck_mutual_structures(&mut factuals, &market, &mut pops, &mut firms);
+        assert_eq!(firms[&20].structure, FirmStructure::Association);
+        assert!(firms[&20].is_membership_restricted());
+
+        // Healthy co-founded Association with 3 willing members stays.
+        let (mut factuals, market, mut pops, mut firms) = dedicated_group(FirmStructure::Association, &[21, 22, 23], 0.3);
+        recheck_mutual_structures(&mut factuals, &market, &mut pops, &mut firms);
+        assert_eq!(firms[&20].structure, FirmStructure::Association);
+
+        // Association down to 1 member firm holding everything, no replacement: Standard.
+        let (mut factuals, market, mut pops, mut firms) = dedicated_group(FirmStructure::Association, &[21], 0.3);
+        firms.get_mut(&21).unwrap().property.get_mut(&share_id(20)).unwrap().quantity = 3.0;
+        recheck_mutual_structures(&mut factuals, &market, &mut pops, &mut firms);
+        assert_eq!(firms[&20].structure, FirmStructure::Standard);
+        assert!(!firms[&20].is_membership_restricted(), "shares_restricted == false");
+    }
+
+    #[test]
+    fn cofounding_contribution_scales_with_founder_purse() {
+        let run = |purse: f64| -> (f64, f64) {
+            let (mut factuals, mut market) = base_world();
+            let mut firms: HashMap<usize, Firm> = HashMap::new();
+            for id in [1usize, 2, 3] {
+                let mut f = Firm::new(id, format!("F{}", id));
+                f.shares_outstanding = 10.0;
+                f.personality.centralization = 0.5;
+                f.receive_good(1, purse);
+                f.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+                firms.insert(id, f);
+                market.firms.insert(id);
+            }
+            for a in [1usize, 2, 3] {
+                for b in [1usize, 2, 3] {
+                    if a != b {
+                        firms.get_mut(&a).unwrap().property.insert(share_id(b), FirmPRow::new().with_quantity(1.0));
+                    }
+                }
+            }
+            let mut pops: HashMap<usize, Pop> = HashMap::new();
+            for (k, id) in [1usize, 2, 3].into_iter().enumerate() {
+                for j in 0..2usize {
+                    let pid = 10 + k * 2 + j;
+                    let mut o = Pop::new(pid);
+                    o.property.insert(share_id(id), PopPRow::new(4.0));
+                    pops.insert(pid, o);
+                }
+            }
+            market.pops.extend(pops.keys().copied());
+            market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+            let before: f64 = firms.values().map(|f| f.holding(1)).sum();
+            let founded = run_association_cofounding(10, &mut factuals, &mut market, &mut pops, &mut firms);
+            assert_eq!(founded.len(), 1);
+            let after: f64 = firms.values().map(|f| f.holding(1)).sum();
+            assert!((before - after).abs() < 1e-9, "co-founding conserves coin");
+            (purse - firms[&1].holding(1), firms[&founded[0]].holding(1))
+        };
+        let (paid_small, pooled_small) = run(200.0);
+        let (paid_big, pooled_big) = run(1000.0);
+        assert!((paid_small - 6.0).abs() < 1e-9, "3% of 200 = 6, got {paid_small}");
+        assert!((paid_big - 30.0).abs() < 1e-9, "3% of 1000 = 30, got {paid_big}");
+        assert!((pooled_small - 18.0).abs() < 1e-9 && (pooled_big - 90.0).abs() < 1e-9);
     }
 
     #[test]

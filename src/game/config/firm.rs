@@ -1082,9 +1082,9 @@ pub struct MutualConfig {
     /// Association. Moderately decentralizing firms down to this floor may join; strongly
     /// decentralizing firms refuse.
     pub association_min_centralization: f64,
-    /// Coin each founding member firm contributes when 3+ mutually invested firms co-found
-    /// a new Association.
-    pub association_cofound_capital_per_member: f64,
+    /// Fraction of each founding member firm's own coin purse contributed when 3+ mutually
+    /// invested firms co-found a new Association (relative, so it scales with coin levels).
+    pub cofound_purse_fraction: f64,
     /// Minimum days between Association co-foundings in the same industry.
     pub association_cofound_cooldown_days: u32,
     /// Minimum live `centralization` required of both the hub and each member for a Trust.
@@ -1136,7 +1136,7 @@ impl Default for MutualConfig {
             association_hub_min_centralization: 0.0,
             association_min_centralization: -0.35,
             trust_min_centralization: 0.20,
-            association_cofound_capital_per_member: 25.0,
+            cofound_purse_fraction: 0.03,
             association_cofound_cooldown_days: 30,
             cooperative_min_worker_stake: 2.0 / 3.0,
             cooperative_min_worker_owners: 3,

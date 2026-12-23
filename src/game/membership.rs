@@ -211,3 +211,51 @@ pub fn redeem_restricted_shares_of_firm(
     }
     redeemed_count
 }
+
+/// Caps the membership-restricted shares held by `holder` after it absorbed
+/// another firm: for every live membership-restricted firm whose shares
+/// `holder` now holds above that firm's `max_shares_per_member`, the excess is
+/// redeemed back into the restricted firm's treasury and its
+/// `shares_outstanding` is lowered by the same amount. No coin moves.
+///
+/// If a restricted firm ends up with zero outstanding shares it is marked dead.
+/// Returns the total shares redeemed.
+pub fn cap_restricted_shares_after_merge(
+    holder_id: usize,
+    firms: &mut HashMap<usize, Firm>,
+) -> f64 {
+    let mut targets: Vec<usize> = firms
+        .iter()
+        .filter(|(id, f)| **id != holder_id && !f.is_dead() && f.is_membership_restricted())
+        .map(|(&id, _)| id)
+        .collect();
+    targets.sort_unstable();
+    let mut redeemed = 0.0;
+    for tid in targets {
+        let (cap, sg) = {
+            let g = &firms[&tid];
+            (g.max_shares_per_member, share_id(tid))
+        };
+        if cap <= 0.0 {
+            continue;
+        }
+        let held = firms.get(&holder_id).map(|h| h.holding(sg)).unwrap_or(0.0);
+        let excess = held - cap;
+        if excess <= 1e-9 {
+            continue;
+        }
+        let taken = firms.get_mut(&holder_id).map(|h| h.release_good(sg, excess)).unwrap_or(0.0);
+        if taken <= 0.0 {
+            continue;
+        }
+        if let Some(group) = firms.get_mut(&tid) {
+            group.property.entry(sg).or_default().quantity += taken;
+            group.shares_outstanding = (group.shares_outstanding - taken).max(0.0);
+            if group.shares_outstanding <= 1e-9 {
+                group.dead = true;
+            }
+        }
+        redeemed += taken;
+    }
+    redeemed
+}

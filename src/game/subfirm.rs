@@ -924,6 +924,7 @@ pub fn run_rescue_buyouts(
             });
             firms.insert(investor_id, investor);
             firms.insert(target_id, target);
+            crate::game::membership::cap_restricted_shares_after_merge(investor_id, firms);
             continue;
         }
 
@@ -1028,6 +1029,7 @@ pub fn run_rescue_buyouts(
         }
         firms.insert(investor_id, investor);
         firms.insert(target_id, target);
+            crate::game::membership::cap_restricted_shares_after_merge(investor_id, firms);
     }
 
     results

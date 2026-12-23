@@ -168,8 +168,8 @@ pub fn run_partnership_support(
                     + helper.econ_reserve_need(market, factuals);
                 let spare = (helper.holding(coin) - keep).max(0.0);
                 let max_give = spare * cfg.support_max_cash_share;
-                let want = (day_cost.max(1.0) * (cfg.support_min_runway_days + 1.0) - cash)
-                    .max(day_cost.max(1.0));
+                let want = (day_cost * (cfg.support_min_runway_days + 1.0) - cash)
+                    .max(day_cost);
                 want.min(max_give)
             };
             if need <= 1e-9 {
@@ -382,6 +382,9 @@ pub fn merge_partnership(
     absorbed.dead = true;
     firms.insert(survivor_id, survivor);
     firms.insert(absorbed_id, absorbed);
+    // Membership caps: the survivor keeps at most max_shares_per_member of any
+    // membership-restricted firm; excess shares go back to that firm's treasury.
+    crate::game::membership::cap_restricted_shares_after_merge(survivor_id, firms);
     true
 }
 

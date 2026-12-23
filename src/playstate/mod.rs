@@ -195,6 +195,7 @@ impl PlayState {
             &self.actors.firms,
         );
         crate::game::mutual::classify_mutual_structures(&self.factuals, &self.market, &self.actors.pops, &mut self.actors.firms);
+        crate::game::mutual::recheck_mutual_structures(&mut self.factuals, &self.market, &mut self.actors.pops, &mut self.actors.firms);
         crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
         let cofounded = crate::game::mutual::run_association_cofounding(
             self.turn,
