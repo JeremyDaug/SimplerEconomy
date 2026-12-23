@@ -298,6 +298,25 @@ impl Phase<'_> {
     ///
     /// Crew days `trader` needs per unit of a good that takes `handling`
     /// units of port handling. A foreign crew is not local, so it is 0.
+    fn foreign_rep_blend(&self, trader_id: usize) -> f64 {
+        let merchant_rep = self.market.relations.effective_foreign_reputation(Actor::Firm(trader_id));
+        let nation_rep = self
+            .nation
+            .as_deref()
+            .map_or(0.0, |n| self.market.relations.effective_foreign_reputation(Actor::Nation(n.id)));
+        (0.6 * merchant_rep + 0.4 * nation_rep).clamp(-1.0, 1.0)
+    }
+
+    fn foreign_rep_import_mult(&self, trader_id: usize) -> f64 {
+        let scale = self.factuals.config.relations.foreign_trade_price_scale.clamp(0.0, 0.5);
+        (1.0 - self.foreign_rep_blend(trader_id) * scale).clamp(0.88, 1.12)
+    }
+
+    fn foreign_rep_export_mult(&self, trader_id: usize) -> f64 {
+        let scale = self.factuals.config.relations.foreign_trade_price_scale.clamp(0.0, 0.5);
+        (1.0 + self.foreign_rep_blend(trader_id) * scale).clamp(0.88, 1.12)
+    }
+
     fn crew_per_unit(&self, foreign: bool, handling: f64) -> f64 {
         if foreign { 0.0 } else { handling * self.ext.crew_per_handling }
     }
@@ -366,7 +385,7 @@ impl Phase<'_> {
         let buyer = Actor::Firm(trader.id);
         if let Some(nation) = self.nation.as_deref() {
             let categories = self.factuals.get_good(good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
-            if !nation.may_sell(buyer, good, categories) {
+            if !nation.may_sell_with_ownership(buyer, good, categories, Some(&self.market.ownership_graph)) {
                 return 0.0;
             }
         }
@@ -379,7 +398,8 @@ impl Phase<'_> {
             return 0.0;
         }
         // The landed cost of a unit at today's cheapest handling and crew.
-        let ext_unit = band.ext_price * (1.0 + band.transport_rate);
+        let rep_mult = if foreign { 1.0 } else { self.foreign_rep_import_mult(trader.id) };
+        let ext_unit = band.ext_price * (1.0 + band.transport_rate) * rep_mult;
         let tariff_unit = band.ext_price * band.import_tariff;
         let subvention_unit = band.ext_price * band.import_subvention;
         let crew_price = self.market.time_price * crew;
@@ -505,7 +525,8 @@ impl Phase<'_> {
         let tariff_unit = band.ext_price * band.export_tariff;
         let crew_price = self.market.time_price * crew;
         // The most a unit may cost here for the export still to pay.
-        let sell_unit = band.ext_price * (1.0 - band.transport_rate);
+        let rep_mult = if foreign { 1.0 } else { self.foreign_rep_export_mult(trader.id) };
+        let sell_unit = band.ext_price * (1.0 - band.transport_rate) * rep_mult;
         // What a unit costs up front; the subvention comes only after the sale.
         let overhead = tariff_unit + band.handling_price * h + crew_price;
         let net_overhead = overhead - subvention_unit;

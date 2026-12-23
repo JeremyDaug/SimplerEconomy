@@ -52,6 +52,7 @@ pub struct GameConfig {
     pub process: ProcessConfig,
     pub tech: TechConfig,
     pub religion: ReligionConfig,
+    pub relations: RelationsConfig,
 }
 
 impl GameConfig {
@@ -90,6 +91,7 @@ impl GameConfig {
         self.process.validate(&mut problems);
         self.tech.validate(&mut problems);
         self.religion.validate(&mut problems);
+        self.relations.validate(&mut problems);
         if problems.is_empty() {
             Ok(())
         } else {
@@ -909,10 +911,12 @@ pub const TURNS_PER_YEAR: f64 = 365.0;
 mod pop;
 mod market;
 mod firm;
+mod relations;
 
 pub use pop::PopConfig;
 pub use market::{MarketConfig, DealConfig, MarketPriorityConfig};
 pub use firm::{FirmConfig, ManagementConfig, MutualConfig, SubfirmConfig};
+pub use relations::{RelationsConfig, ASSOCIATION_COFOUND_SEED_RELATION};
 
 fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
     if value.is_finite() {

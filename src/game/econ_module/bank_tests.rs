@@ -109,13 +109,13 @@ fn total_coin_slice(pops: &[Pop], firms: &[Firm]) -> f64 {
 #[test]
 fn deposits_withdrawals_interest_and_coin_conservation() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // Pop 1 has 100 coin and needs 1 bread/day (day_savings = 10, keep = 30 -> spare 70 -> deposits 35).
     let mut pops = vec![pop_with_coin(1, 100.0, 10.0)];
     let mut firms = vec![bank_firm(10, 50.0)];
     let total_before = total_coin_slice(&pops, &firms);
 
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().expect("bank");
     let dep = bank.deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
@@ -126,7 +126,7 @@ fn deposits_withdrawals_interest_and_coin_conservation() {
     let pop_cash = pops[0].holding(COIN);
     pops[0].pay_out(COIN, pop_cash - 2.0);
     let total_mid = total_coin_slice(&pops, &firms);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_mid);
     assert!(pops[0].holding(COIN) >= 14.9, "pop should withdraw to cover basic needs, got {}", pops[0].holding(COIN));
     assert!(firms[0].bank().unwrap().stats.withdrawals_paid > 0.0);
@@ -135,7 +135,7 @@ fn deposits_withdrawals_interest_and_coin_conservation() {
 #[test]
 fn cash_tight_bank_capitalizes_deposit_interest_without_minting() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // Pop 1 has exact buffer so it neither deposits nor withdraws.
     let mut pops = vec![pop_with_coin(1, 20.0, 10.0)];
     // Bank has 100 in deposits, reserve_ratio 0.25 (req = 25), but only 25 cash (zero excess).
@@ -143,7 +143,7 @@ fn cash_tight_bank_capitalizes_deposit_interest_without_minting() {
     firms[0].bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
     let total_before = total_coin_slice(&pops, &firms);
 
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().unwrap();
     let new_dep = bank.deposits[&Actor::Pop(1)];
@@ -154,7 +154,7 @@ fn cash_tight_bank_capitalizes_deposit_interest_without_minting() {
 #[test]
 fn pro_rata_bank_run_queuing_never_overdraws_and_clears_when_cash_returns() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // Two pops with 0 cash each need 15 coin (1.5 * 10), total requested = 30.
     // Bank holds only 12 coin -> pays 40% pro rata (6 each) and queues 9 each.
     let mut pops = vec![pop_with_coin(1, 0.0, 10.0), pop_with_coin(2, 0.0, 10.0)];
@@ -166,7 +166,7 @@ fn pro_rata_bank_run_queuing_never_overdraws_and_clears_when_cash_returns() {
     }
     let total_before = total_coin_slice(&pops, &firms);
 
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     near(firms[0].holding(COIN), 0.0);
     near(pops[0].holding(COIN), 6.0);
@@ -178,7 +178,7 @@ fn pro_rata_bank_run_queuing_never_overdraws_and_clears_when_cash_returns() {
     // Liquidity returns to bank -> queued withdrawals clear.
     firms[0].receive_good(COIN, 40.0);
     let total_mid = total_coin_slice(&pops, &firms);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_mid);
     let b2 = firms[0].bank().unwrap();
     assert!(b2.pending_withdrawals.is_empty(), "queued withdrawals must clear once liquidity returns");
@@ -214,7 +214,7 @@ fn reserve_need_and_reserve_ratio_shield_depositor_funds_from_dividends() {
 #[test]
 fn firm_and_pop_loans_originate_amortize_and_default_after_missed_days() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // Pop 1 is short of basic needs (0 cash, needs 10). Firm 20 is short of working capital.
     let mut pops = vec![pop_with_coin(1, 0.0, 1.0)];
     let mut borrower_firm = Firm::new(20, "Bakery".into());
@@ -222,7 +222,7 @@ fn firm_and_pop_loans_originate_amortize_and_default_after_missed_days() {
     let mut firms = vec![bank_firm(10, 200.0), borrower_firm];
     let total_before = total_coin_slice(&pops, &firms);
 
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let b = firms[0].bank().unwrap();
     assert!(b.loans.iter().any(|l| l.borrower == Actor::Firm(20)), "firm loan should originate");
@@ -232,7 +232,7 @@ fn firm_and_pop_loans_originate_amortize_and_default_after_missed_days() {
 
     // Day 2: both borrowers have cash and make an amortized payment.
     let prin_before = firms[0].bank().unwrap().total_loans();
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let b2 = firms[0].bank().unwrap();
     assert!(b2.stats.interest_earned > 0.0, "bank should earn loan interest");
@@ -245,7 +245,7 @@ fn firm_and_pop_loans_originate_amortize_and_default_after_missed_days() {
     firms2[0].bank_mut().unwrap().loans.push(Loan::new(Actor::Pop(1), 20.0, 0.002, 30));
     let total2 = total_coin_slice(&pops2, &firms2);
     for _ in 0..LOAN_DEFAULT_DAYS {
-        run_bank_phase(&market, &factuals, &mut pops2, &mut firms2, None);
+        run_bank_phase(&mut market, &factuals, &mut pops2, &mut firms2, None);
     }
     near(total_coin_slice(&pops2, &firms2), total2);
     let b_def = firms2[0].bank().unwrap();
@@ -514,7 +514,7 @@ fn bank_at_rate(firm: &mut Firm, rate: f64) {
 #[test]
 fn bank_refuses_deposits_beyond_its_capacity_but_a_new_bank_takes_a_seed_pool() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // Three rich pops would each deposit ~485. A brand-new bank (equity 20, no loans)
     // has a seed capacity of max(2 * 20, 40) = 40 and refuses the rest.
     let mut pops = vec![
@@ -524,7 +524,7 @@ fn bank_refuses_deposits_beyond_its_capacity_but_a_new_bank_takes_a_seed_pool() 
     ];
     let mut firms = vec![bank_firm(10, 20.0)];
     let total_before = total_coin_slice(&pops, &firms);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().unwrap();
     let total = bank.total_deposits();
@@ -540,7 +540,7 @@ fn bank_refuses_deposits_beyond_its_capacity_but_a_new_bank_takes_a_seed_pool() 
         pop_with_coin(3, 1000.0, 10.0),
     ];
     let mut firms = vec![bank_firm(10, 20.0), bank_firm(11, 20.0)];
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     for f in &firms {
         assert!(f.bank().unwrap().total_deposits() <= 40.0 + 1e-6);
     }
@@ -583,7 +583,7 @@ fn full_bank_cuts_deposit_rate_all_the_way_to_zero() {
 #[test]
 fn nobody_deposits_below_their_minimum_rate_and_patient_pops_accept_less() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     let mut patient = pop_with_coin(1, 100.0, 10.0);
     patient.time_preference = 2.0;
     let neutral = pop_with_coin(2, 100.0, 10.0);
@@ -608,7 +608,7 @@ fn nobody_deposits_below_their_minimum_rate_and_patient_pops_accept_less() {
     let mut pops = vec![patient, neutral, impatient];
     let mut firms = vec![bank_firm(10, 500.0)];
     bank_at_rate(&mut firms[0], 0.0002);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     let bank = firms[0].bank().unwrap();
     assert!(bank.deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0) > 30.0, "patient pop deposits");
     assert!(bank.deposits.get(&Actor::Pop(2)).is_none(), "neutral pop refuses 0.02%/day");
@@ -620,7 +620,7 @@ fn nobody_deposits_below_their_minimum_rate_and_patient_pops_accept_less() {
     pops[0].personality.aggression = -1.0;
     let mut firms = vec![bank_firm(10, 500.0)];
     bank_at_rate(&mut firms[0], 0.0);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(firms[0].bank().unwrap().total_deposits(), 0.0);
 }
 
@@ -644,11 +644,11 @@ fn firm_minimum_rate_rises_with_aggression() {
 #[test]
 fn depositors_drain_gradually_at_a_zero_rate_and_take_dust_whole() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     let mut pops = vec![pop_with_coin(1, 100.0, 10.0)];
     let mut firms = vec![bank_firm(10, 50.0)];
     let total_before = total_coin_slice(&pops, &firms);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     let dep = firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
     assert!(dep > 30.0);
 
@@ -656,7 +656,7 @@ fn depositors_drain_gradually_at_a_zero_rate_and_take_dust_whole() {
     // not everything at once.
     bank_at_rate(&mut firms[0], 0.0);
     let cash_before = pops[0].holding(COIN);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let left = firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
     near(left, dep * (1.0 - BANK_RATE_WITHDRAW_ZERO_SHARE));
@@ -666,7 +666,7 @@ fn depositors_drain_gradually_at_a_zero_rate_and_take_dust_whole() {
     // It keeps draining day after day and the last dust leaves whole.
     for _ in 0..30 {
         bank_at_rate(&mut firms[0], 0.0);
-        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     }
     assert!(firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).is_none(), "dust should leave whole");
     near(total_coin_slice(&pops, &firms), total_before);
@@ -676,7 +676,7 @@ fn depositors_drain_gradually_at_a_zero_rate_and_take_dust_whole() {
 #[test]
 fn withdrawal_hysteresis_keeps_depositors_in_the_buffer_band() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // Neutral pop minimum is 0.00025. It leaves only below 0.75 of that (0.0001875).
     assert!(BANK_WITHDRAW_HYSTERESIS_MULT < 1.0);
     let mut pops = vec![pop_with_coin(1, 100.0, 10.0)];
@@ -684,14 +684,14 @@ fn withdrawal_hysteresis_keeps_depositors_in_the_buffer_band() {
     firms[0].bank_mut().unwrap().deposits.insert(Actor::Pop(1), 50.0);
     // Inside the band (0.00020 < min but above 0.75 * min): no withdrawal, and no new deposit either.
     bank_at_rate(&mut firms[0], 0.0002);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0), 50.0);
     near(firms[0].bank().unwrap().stats.withdrawals_paid, 0.0);
     near(firms[0].bank().unwrap().stats.deposits_received, 0.0);
 
     // Below the band: a partial 20% pull.
     bank_at_rate(&mut firms[0], 0.00015);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     let left = firms[0].bank().unwrap().deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
     near(left, 50.0 * (1.0 - BANK_RATE_WITHDRAW_SHARE));
 }
@@ -699,20 +699,20 @@ fn withdrawal_hysteresis_keeps_depositors_in_the_buffer_band() {
 #[test]
 fn shortfall_withdrawals_stay_urgent_and_are_not_throttled_by_the_rate_share() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // Pop is short on needs (needs 15 on hand, has 2) and the bank rate is fine:
     // the full shortfall comes out at once.
     let mut pops = vec![pop_with_coin(1, 2.0, 10.0)];
     let mut firms = vec![bank_firm(10, 500.0)];
     firms[0].bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     assert!(pops[0].holding(COIN) >= 14.9, "got {}", pops[0].holding(COIN));
 }
 
 #[test]
 fn rate_triggered_withdrawal_queues_pro_rata_when_the_bank_is_short_of_cash() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     let mut pops = vec![pop_with_coin(1, 20.0, 10.0)];
     let mut firms = vec![bank_firm(10, 10.0)];
     {
@@ -722,7 +722,7 @@ fn rate_triggered_withdrawal_queues_pro_rata_when_the_bank_is_short_of_cash() {
     }
     // 35% of 100 is requested, but the bank only has 10 coin: coin is conserved and the rest queues.
     let total_before = total_coin_slice(&pops, &firms);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().unwrap();
     near(bank.total_deposits(), 90.0);
@@ -773,11 +773,11 @@ fn loan_rate_does_not_ratchet_on_a_lone_late_loan_but_rises_on_broad_arrears() {
 #[test]
 fn pop_bank_deposits_are_cached_from_the_books_without_touching_coin() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     let mut pops = vec![pop_with_coin(1, 100.0, 10.0), pop_with_coin(2, 0.0, 0.0)];
     let mut firms = vec![bank_firm(10, 50.0)];
     let total_before = total_coin_slice(&pops, &firms);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().unwrap();
     let book = bank.deposits.get(&Actor::Pop(1)).copied().unwrap_or(0.0);
@@ -996,7 +996,7 @@ fn bank_bids_for_and_consumes_clerical_work_without_minting() {
     // The bank's demand shows on the book as sought units.
     assert!(book.sought.get(&CLERICAL).copied().unwrap_or(0.0) >= clerical_need);
 
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total_before);
     let bank = firms[0].bank().unwrap();
     near(bank.stats.overhead_spent, paid);
@@ -1009,7 +1009,7 @@ fn bank_bids_for_and_consumes_clerical_work_without_minting() {
 #[test]
 fn bank_never_spends_depositor_principal_on_overhead() {
     let factuals = overhead_factuals();
-    let market = overhead_market(0.2, 0.15);
+    let mut market = overhead_market(0.2, 0.15);
     // Deposits (100) exceed cash (50): no equity of its own in cash, so no bids.
     let mut bank = bank_with_books(10, 50.0, 0, 0);
     bank.bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
@@ -1038,8 +1038,8 @@ fn bank_never_spends_depositor_principal_on_overhead() {
 #[test]
 fn missing_overhead_goods_cut_fulfillment_to_the_floor_but_not_deposits() {
     let factuals = overhead_factuals();
-    let market = overhead_market(0.2, 0.15);
-    let run = |stock: f64| {
+    let mut market = overhead_market(0.2, 0.15);
+    let mut run = |stock: f64| {
         // Many rich pops with spare coin, so deposit room is what limits deposits.
         let mut pops: Vec<Pop> = (1..=40).map(|id| pop_with_coin(id, 500.0, 10.0)).collect();
         pops.push(pop_with_coin(99, 0.0, 10.0));
@@ -1048,7 +1048,7 @@ fn missing_overhead_goods_cut_fulfillment_to_the_floor_but_not_deposits() {
         bank.receive_good(PAPER, stock);
         let mut firms = vec![bank];
         let total_before = total_coin_slice(&pops, &firms);
-        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
         near(total_coin_slice(&pops, &firms), total_before);
         let b = firms[0].bank().unwrap();
         (b.fulfillment, b.total_deposits())
@@ -1068,7 +1068,7 @@ fn missing_overhead_goods_cut_fulfillment_to_the_floor_but_not_deposits() {
 #[test]
 fn bought_clerical_work_not_used_today_carries_over_as_credit() {
     let factuals = overhead_factuals();
-    let market = overhead_market(0.2, 0.15);
+    let mut market = overhead_market(0.2, 0.15);
     let mut pops = vec![pop_with_coin(1, 0.0, 0.0)];
     let mut bank = bank_with_books(10, 300.0, 100, 60);
     let need = bank.bank().unwrap().overhead_need();
@@ -1076,7 +1076,7 @@ fn bought_clerical_work_not_used_today_carries_over_as_credit() {
     // A whole unit on hand, more than the day's need.
     bank.receive_good(CLERICAL, 1.0);
     let mut firms = vec![bank];
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     let b = firms[0].bank().unwrap();
     near(b.stats.clerical_consumed, need);
     near(b.clerical_credit, 1.0 - need);
@@ -1093,14 +1093,14 @@ fn bought_clerical_work_not_used_today_carries_over_as_credit() {
 #[test]
 fn unmet_overhead_throttles_new_loans() {
     let factuals = overhead_factuals();
-    let market = overhead_market(0.2, 0.15);
-    let run = |stock: f64| {
+    let mut market = overhead_market(0.2, 0.15);
+    let mut run = |stock: f64| {
         let mut pops: Vec<Pop> = (1..=30).map(|id| pop_with_coin(id, 0.0, 10.0)).collect();
         let mut firm_bank = bank_with_books(1000, 100.0, 0, 0);
         firm_bank.receive_good(CLERICAL, stock);
         firm_bank.receive_good(PAPER, stock);
         let mut firms = vec![firm_bank];
-        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
         firms[0].bank().unwrap().total_loans()
     };
     let met = run(100.0);
@@ -1265,7 +1265,7 @@ fn bank_without_the_lendable_cash_for_the_whole_gap_does_not_lend() {
 #[test]
 fn investment_loan_amortizes_over_the_long_term_and_conserves_coin() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     let mut map = invest_world(1000.0, 1.0);
     // The borrower is rich enough to pay every day without borrowing more.
     map.get_mut(&INVESTOR).unwrap().receive_good(COIN, 480.0);
@@ -1282,7 +1282,7 @@ fn investment_loan_amortizes_over_the_long_term_and_conserves_coin() {
     let mut interest = 0.0;
     let mut repaid = 0.0;
     for day in 1..=LOAN_INVESTMENT_TERM_DAYS {
-        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
         near(total_coin_slice(&pops, &firms), total);
         let bank = firms.iter().find_map(|f| f.bank()).unwrap();
         let loan = bank.loans.iter().find(|l| l.kind == LoanKind::Investment);
@@ -1348,7 +1348,7 @@ fn early_paydown_share_falls_with_aggression() {
 #[test]
 fn conservative_firm_prepays_its_dearest_loan_first_from_windfall_cash() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     let mut borrower = Firm::new(1, "Borrower".into());
     borrower.receive_good(COIN, 200.0);
     borrower.personality.aggression = -1.0;
@@ -1359,7 +1359,7 @@ fn conservative_firm_prepays_its_dearest_loan_first_from_windfall_cash() {
     let mut firms = vec![borrower, dear, cheap];
     let mut pops: Vec<Pop> = Vec::new();
     let total = total_coin_slice(&pops, &firms);
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(total_coin_slice(&pops, &firms), total);
     // 200 of spare coin x 75% = 150: the 3%-a-month loan (rate 0.003) is paid
     // in full, then 50 goes to the cheaper one.
@@ -1377,8 +1377,8 @@ fn conservative_firm_prepays_its_dearest_loan_first_from_windfall_cash() {
 #[test]
 fn conservative_pop_prepays_dearest_first_and_aggressive_actors_do_not() {
     let factuals = base_factuals();
-    let market = base_market();
-    let run = |aggression: f64| {
+    let mut market = base_market();
+    let mut run = |aggression: f64| {
         // 100 coin and 10 a day of basic needs: 70 spare over 3 days of needs.
         let mut pop = pop_with_coin(1, 100.0, 10.0);
         pop.personality.aggression = aggression;
@@ -1389,7 +1389,7 @@ fn conservative_pop_prepays_dearest_first_and_aggressive_actors_do_not() {
         let mut pops = vec![pop];
         let mut firms = vec![a, b];
         let total = total_coin_slice(&pops, &firms);
-        run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+        run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
         near(total_coin_slice(&pops, &firms), total);
         let early_a = firms[0].bank().unwrap().stats.early_repayments;
         let early_b = firms[1].bank().unwrap().stats.early_repayments;
@@ -1416,7 +1416,7 @@ fn conservative_pop_prepays_dearest_first_and_aggressive_actors_do_not() {
 #[test]
 fn early_paydown_keeps_the_deposit_buffers_and_a_firm_line_fund() {
     let factuals = base_factuals();
-    let market = base_market();
+    let mut market = base_market();
     // A firm whose coin is all line fund and reserve has no spare to prepay with.
     let mut borrower = Firm::new(1, "Borrower".into());
     borrower.receive_good(COIN, 200.0);
@@ -1426,6 +1426,6 @@ fn early_paydown_keeps_the_deposit_buffers_and_a_firm_line_fund() {
     bank.bank_mut().unwrap().loans.push(Loan::new(Actor::Firm(1), 100.0, 0.003, 30));
     let mut firms = vec![borrower, bank];
     let mut pops: Vec<Pop> = Vec::new();
-    run_bank_phase(&market, &factuals, &mut pops, &mut firms, None);
+    run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
     near(firms[1].bank().unwrap().stats.early_repayments, 0.0);
 }

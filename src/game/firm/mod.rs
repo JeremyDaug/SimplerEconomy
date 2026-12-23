@@ -1545,6 +1545,7 @@ impl Firm {
             avg.novelty += p.novelty * wt;
             avg.centralization += p.centralization * wt;
             avg.intervention += p.intervention * wt;
+            avg.cooperation += p.cooperation * wt;
             wsum += wt;
         }
         if wsum <= 0.0 { return; }
@@ -1552,6 +1553,7 @@ impl Firm {
         avg.novelty /= wsum;
         avg.centralization /= wsum;
         avg.intervention /= wsum;
+        avg.cooperation /= wsum;
         self.personality = self.personality.inherit(&avg, 0.1);
     }
 

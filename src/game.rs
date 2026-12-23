@@ -34,6 +34,7 @@ pub mod land_use;
 pub mod pop;
 pub mod pop_property;
 pub mod process;
+pub mod relations;
 pub mod religion;
 pub mod research;
 pub mod scalingfactor;

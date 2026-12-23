@@ -11,8 +11,8 @@
 
 use rand::RngCore;
 
-/// Four axes, each in [-1, 1].
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Five axes, each in [-1, 1].
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Personality {
     /// 1 is aggressive, -1 is passive.
     pub aggression: f64,
@@ -22,6 +22,11 @@ pub struct Personality {
     pub centralization: f64,
     /// 1 is overbearing / dirigiste, -1 is laissez-faire.
     pub intervention: f64,
+    /// 1 is cooperative, -1 is hostile. Chooses whether a firm befriends or
+    /// antagonizes peers and whether its special offers are generous or squeezing;
+    /// aggression only scales how strongly it acts.
+    #[serde(default)]
+    pub cooperation: f64,
 }
 
 impl Default for Personality {
@@ -31,6 +36,7 @@ impl Default for Personality {
             novelty: 0.0,
             centralization: 0.0,
             intervention: 0.0,
+            cooperation: 0.0,
         }
     }
 }
@@ -55,11 +61,13 @@ impl Personality {
         let novelty = next();
         let centralization = next();
         let intervention = next();
+        let cooperation = next();
         Self {
             aggression,
             novelty,
             centralization,
             intervention,
+            cooperation,
         }
     }
 
@@ -72,6 +80,7 @@ impl Personality {
             novelty: self.novelty.clamp(-1.0, 1.0),
             centralization: self.centralization.clamp(-1.0, 1.0),
             intervention: self.intervention.clamp(-1.0, 1.0),
+            cooperation: self.cooperation.clamp(-1.0, 1.0),
         }
     }
 
@@ -85,6 +94,7 @@ impl Personality {
             novelty: self.novelty + share * (other.novelty - self.novelty),
             centralization: self.centralization + share * (other.centralization - self.centralization),
             intervention: self.intervention + share * (other.intervention - self.intervention),
+            cooperation: self.cooperation + share * (other.cooperation - self.cooperation),
         }
         .clamp()
     }
@@ -604,6 +614,7 @@ mod tests {
             novelty: -2.0,
             centralization: 3.0,
             intervention: -5.0,
+            cooperation: 0.0,
         }
         .clamp();
         assert_eq!(clamped.aggression, 1.0);
@@ -621,12 +632,14 @@ mod tests {
             novelty: 1.0,
             centralization: 1.0,
             intervention: 1.0,
+            cooperation: 0.0,
         };
         let dove = Personality {
             aggression: -1.0,
             novelty: -1.0,
             centralization: -1.0,
             intervention: -1.0,
+            cooperation: 0.0,
         };
         assert!(hawk.gov_military_share() > dove.gov_military_share());
         assert!((0.50..=0.75).contains(&hawk.gov_military_share()));

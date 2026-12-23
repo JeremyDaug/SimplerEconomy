@@ -712,6 +712,7 @@ impl Market {
             })
             .collect();
         for id in gone {
+            self.highest_pop_id = self.highest_pop_id.max(id);
             self.pops.remove(&id);
             self.pop_removals.push(PopRemoval {
                 id,
@@ -727,6 +728,7 @@ impl Market {
     /// The removal is [`PopExit::Merged`]. A pop that is not a member is
     /// left alone. The caller drops the actor.
     pub fn unlist_merged(&mut self, id: usize, into: usize) {
+        self.highest_pop_id = self.highest_pop_id.max(id);
         if self.pops.remove(&id) {
             self.pop_removals.push(PopRemoval {
                 id,

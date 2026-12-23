@@ -193,10 +193,23 @@ fn deposit_spare(
     min_rate: f64,
     slots: &mut [DepositSlot],
     coin: usize,
+    rep_weight: f64,
+    market: &mut Market,
     pops: &mut [Pop],
     firms: &mut [Firm],
 ) {
-    for slot in slots.iter_mut() {
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by(|&a, &b| {
+        let aff_a = market.relations.affinity(actor, Actor::Firm(firms[slots[a].idx].id));
+        let aff_b = market.relations.affinity(actor, Actor::Firm(firms[slots[b].idx].id));
+        let eff_a = slots[a].rate * (1.0 + aff_a * rep_weight).clamp(0.5, 1.5);
+        let eff_b = slots[b].rate * (1.0 + aff_b * rep_weight).clamp(0.5, 1.5);
+        eff_b
+            .total_cmp(&eff_a)
+            .then_with(|| firms[slots[a].idx].id.cmp(&firms[slots[b].idx].id))
+    });
+    for slot_pos in order {
+        let slot = &mut slots[slot_pos];
         if want <= BANK_MIN_AMOUNT {
             break;
         }
@@ -210,6 +223,11 @@ fn deposit_spare(
                 *bank.deposits.entry(actor).or_insert(0.0) += actual;
                 bank.stats.deposits_received += actual;
             }
+            let bank_actor = Actor::Firm(firms[slot.idx].id);
+            let dep_scale = crate::game::relations::actor_scale_from_slices(actor, coin, market, pops, firms, actual);
+            let rel = crate::game::relations::relative_size(actual, dep_scale);
+            market.relations.add_mutual_relation(actor, bank_actor, 0.02 * rel);
+            market.relations.add_local_reputation(bank_actor, 0.008 * rel);
             slot.room = (slot.room - actual).max(0.0);
         }
         if actual + BANK_MIN_AMOUNT < offer {
@@ -324,7 +342,7 @@ fn early_paydown(
 /// refreshes each pop's cached bank deposit balance. `nation` supplies the
 /// sovereign bonds each bank holds (earning assets for deposit capacity).
 pub fn run_bank_phase(
-    market: &Market,
+    market: &mut Market,
     factuals: &Factuals,
     pops: &mut [Pop],
     firms: &mut [Firm],
@@ -346,7 +364,7 @@ pub fn run_bank_phase(
 /// 5. Deposit interest (paid in cash above required reserves, or capitalized).
 /// 6. Rate adjustment and streak updates.
 fn bank_day(
-    market: &Market,
+    market: &mut Market,
     factuals: &Factuals,
     pops: &mut [Pop],
     firms: &mut [Firm],
@@ -529,8 +547,9 @@ fn bank_day(
             })
             .collect();
         pop_deposits.sort_by_key(|(id, _, _)| *id);
+        let rep_weight = factuals.config.relations.bank_depositor_rep_weight;
         for (pid, dep, min_rate) in pop_deposits {
-            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, pops, firms);
+            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms);
         }
 
         // Non-bank firm deposits (sorted by firm id).
@@ -550,7 +569,7 @@ fn bank_day(
             .collect();
         firm_deposits.sort_by_key(|(id, _, _)| *id);
         for (fid, dep, min_rate) in firm_deposits {
-            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, pops, firms);
+            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms);
         }
     }
 
@@ -577,19 +596,34 @@ fn bank_day(
             interest_earned += int_paid;
             principal_repaid += prin_paid;
 
+            let bank_actor = Actor::Firm(firms[bank_idx].id);
             if paid + BANK_MIN_AMOUNT < total_due {
                 loan.arrears = loan.arrears.saturating_add(1);
             } else {
                 loan.arrears = 0;
+                if paid > BANK_MIN_AMOUNT {
+                    market.relations.add_mutual_relation(bank_actor, loan.borrower, 0.012);
+                    market.relations.add_local_reputation(loan.borrower, 0.005);
+                }
             }
 
             if loan.principal <= BANK_MIN_AMOUNT {
                 // Loan fully repaid.
+                market.relations.add_mutual_relation(bank_actor, loan.borrower, 0.03);
+                market.relations.add_local_reputation(loan.borrower, 0.015);
                 continue;
             }
             if loan.arrears >= LOAN_DEFAULT_DAYS {
                 // Write off defaulted loan as bank loss (no coin created or destroyed).
                 defaults += loan.principal;
+                let rel_cfg = &factuals.config.relations;
+                market.relations.add_relation(bank_actor, loan.borrower, rel_cfg.bank_default_relation_hit);
+                market.relations.add_local_reputation(loan.borrower, rel_cfg.bank_default_reputation_hit);
+                if let Actor::Firm(bfid) = loan.borrower {
+                    if firms.iter().any(|f| f.id == bfid && f.is_border_merchant()) {
+                        market.relations.add_foreign_reputation(loan.borrower, rel_cfg.bank_default_reputation_hit * 0.75);
+                    }
+                }
                 continue;
             }
             surviving.push(loan);
@@ -649,12 +683,18 @@ fn bank_day(
                 break;
             }
             let cash = firms[bank_idx].holding(coin);
-            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
+            let rel_cfg = &factuals.config.relations;
+            let credit = market.relations.affinity(Actor::Firm(firms[bank_idx].id), Actor::Firm(fid));
+            if credit < rel_cfg.bank_min_credit_score {
+                continue;
+            }
+            let Some((lendable, base_rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
                 continue;
             };
             if lendable < 1.0 {
                 continue;
             }
+            let rate = (base_rate * (1.0 - credit * rel_cfg.bank_rate_spread_scale).clamp(0.75, 1.50)).max(0.0001);
             let single_cap = (lendable * LOAN_MAX_SINGLE_SHARE).max(1.0).min(lendable);
             let grant = want.min(single_cap);
             let actual = transfer_from_bank(bank_idx, Actor::Firm(fid), coin, grant, pops, firms);
@@ -692,12 +732,18 @@ fn bank_day(
                 break;
             }
             let cash = firms[bank_idx].holding(coin);
-            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
+            let rel_cfg = &factuals.config.relations;
+            let credit = market.relations.affinity(Actor::Firm(firms[bank_idx].id), Actor::Pop(pid));
+            if credit < rel_cfg.bank_min_credit_score {
+                continue;
+            }
+            let Some((lendable, base_rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
                 continue;
             };
             if lendable < 0.5 {
                 continue;
             }
+            let rate = (base_rate * (1.0 - credit * rel_cfg.bank_rate_spread_scale).clamp(0.75, 1.50)).max(0.0001);
             let single_cap = (lendable * LOAN_MAX_SINGLE_SHARE).max(0.5).min(lendable);
             let grant = want.min(single_cap);
             let actual = transfer_from_bank(bank_idx, Actor::Pop(pid), coin, grant, pops, firms);

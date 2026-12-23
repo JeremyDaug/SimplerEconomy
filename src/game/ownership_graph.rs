@@ -332,6 +332,61 @@ impl OwnershipGraph {
     }
 
     /// Controlling parent firm id of `child_id`, if any firm has `effective_control >= 0.5`.
+    /// Firms covered by a charter or monopoly charter held by holder.
+    ///
+    /// Includes holder itself, every direct and transitive child/subfirm whose
+    /// controlling parent chain leads to it, and, when a covered firm is a group
+    /// firm (Association, Guild, Trust), its member firms (firm holders of the
+    /// group that do not themselves control it) and their children. Traversal is
+    /// cycle-safe via a visited set and only ever walks downward, so coverage
+    /// never leaks from a member upward to its owners or sideways to non-members.
+    pub fn charter_covered_firms(&self, holder: usize) -> BTreeSet<usize> {
+        let mut visited: BTreeSet<usize> = BTreeSet::new();
+        let mut stack = vec![holder];
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            // Controlled children.
+            for (&child, &parent) in &self.controlling_parent {
+                if parent == id && !visited.contains(&child) {
+                    stack.push(child);
+                }
+            }
+            // Group members: firm holders of a group firm, excluding any firm that
+            // controls the group (an owner above it, not a member).
+            if self.group_firms.contains(&id) {
+                if let Some(holders) = self.direct.get(&id) {
+                    for (actor, &stake) in holders {
+                        if let Actor::Firm(member) = *actor {
+                            if stake <= 0.0 || member == id || visited.contains(&member) {
+                                continue;
+                            }
+                            let controls_group = self.effective_control_of(member, id) + 1e-12
+                                >= CONTROLLING_PARENT_THRESHOLD;
+                            if !controls_group {
+                                stack.push(member);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        visited
+    }
+
+    /// Whether seller is covered by a charter held by holder (itself, a
+    /// descendant, or a member of a covered group and its descendants).
+    pub fn charter_covers(&self, holder: Actor, seller: Actor) -> bool {
+        if holder == seller {
+            return true;
+        }
+        match (holder, seller) {
+            (Actor::Firm(h), Actor::Firm(s)) => self.charter_covered_firms(h).contains(&s),
+            _ => false,
+        }
+    }
+
     pub fn controlling_parent_of(&self, child_id: usize) -> Option<usize> {
         self.controlling_parent.get(&child_id).copied()
     }
@@ -586,5 +641,107 @@ mod tests {
         assert!((firms[&1].personality.aggression - 0.1).abs() < 1e-9);
         // Child (-1.0) sees parent's START-OF-DAY aggression (0.0), NOT 0.1 -> -0.9.
         assert!((firms[&2].personality.aggression - (-0.9)).abs() < 1e-9);
+    }
+
+    fn charter_firm(id: usize, structure: crate::game::firm_structure::FirmStructure) -> Firm {
+        let mut f = Firm::new(id, format!("F{id}"));
+        f.personality.centralization = 1.0;
+        f.structure = structure;
+        f
+    }
+
+    fn charter_nation(holder: usize, monopoly: bool) -> crate::game::nation::Nation {
+        let mut nation = crate::game::nation::Nation::new(1, "N");
+        let target = crate::game::module::GoodTarget { goods: vec![50], ..Default::default() };
+        if monopoly {
+            nation.modules.push(crate::game::module::Module::MonopolyCharter { target, holder: Actor::Firm(holder) });
+        } else {
+            nation.modules.push(crate::game::module::Module::Charter { target, holders: vec![Actor::Firm(holder)] });
+        }
+        nation
+    }
+
+    #[test]
+    fn charter_and_monopoly_cover_child_and_grandchild_subfirms() {
+        use crate::game::firm_structure::FirmStructure::Standard;
+        let market = Market::new(1);
+        let mut pop = Pop::new(1);
+        pop.property.insert(share_id(1), PopPRow::new(10.0));
+        let mut parent = charter_firm(1, Standard);
+        parent.property.insert(share_id(2), FirmPRow::new().with_quantity(10.0));
+        let mut child = charter_firm(2, Standard);
+        child.property.insert(share_id(3), FirmPRow::new().with_quantity(10.0));
+        let grandchild = charter_firm(3, Standard);
+        let outsider = charter_firm(4, Standard);
+        let firms = [parent, child, grandchild, outsider];
+        let g = OwnershipGraph::build_from_slices(&market, &[pop], &firms);
+        assert_eq!(g.controlling_parent_of(2), Some(1));
+        assert_eq!(g.controlling_parent_of(3), Some(2));
+        for monopoly in [false, true] {
+            let nation = charter_nation(1, monopoly);
+            for id in [1usize, 2, 3] {
+                assert!(nation.may_sell_with_ownership(Actor::Firm(id), 50, &[], Some(&g)), "firm {id} covered, monopoly={monopoly}");
+            }
+            assert!(!nation.may_sell_with_ownership(Actor::Firm(4), 50, &[], Some(&g)), "outsider blocked");
+            assert!(!nation.may_sell(Actor::Firm(2), 50, &[]), "without ownership only the holder itself is covered");
+        }
+        // A child's charter does not leak upward to its parent.
+        let nation = charter_nation(3, true);
+        assert!(!nation.may_sell_with_ownership(Actor::Firm(1), 50, &[], Some(&g)));
+    }
+
+    #[test]
+    fn group_monopoly_charter_covers_members_and_their_children_but_not_outsiders_or_owners() {
+        use crate::game::firm_structure::FirmStructure::{Association, Guild, Standard, Trust};
+        for group_kind in [Association, Guild, Trust] {
+            let market = Market::new(1);
+            let group = charter_firm(10, group_kind);
+            // Members hold the group's membership shares; an outside holding firm controls nothing else.
+            let mut m1 = charter_firm(1, Standard);
+            m1.property.insert(share_id(10), FirmPRow::new().with_quantity(1.0));
+            m1.property.insert(share_id(4), FirmPRow::new().with_quantity(10.0));
+            let mut m2 = charter_firm(2, Standard);
+            m2.property.insert(share_id(10), FirmPRow::new().with_quantity(1.0));
+            let child_of_member = charter_firm(4, Standard);
+            let outsider = charter_firm(3, Standard);
+            // An owner above the group: holds most of the group's shares with full control.
+            let mut owner = charter_firm(20, Standard);
+            owner.property.insert(share_id(10), FirmPRow::new().with_quantity(20.0));
+            let firms = [group, m1, m2, child_of_member, outsider, owner];
+            let g = OwnershipGraph::build_from_slices(&market, &[], &firms);
+            assert!(g.group_firms.contains(&10));
+            let nation = charter_nation(10, true);
+            for id in [10usize, 1, 2, 4] {
+                assert!(nation.may_sell_with_ownership(Actor::Firm(id), 50, &[], Some(&g)), "{group_kind:?}: firm {id} should be covered");
+            }
+            assert!(!nation.may_sell_with_ownership(Actor::Firm(3), 50, &[], Some(&g)), "{group_kind:?}: outside firm in same industry blocked");
+            assert!(!nation.may_sell_with_ownership(Actor::Firm(20), 50, &[], Some(&g)), "{group_kind:?}: controlling owner above the group not covered");
+            // A member's charter does not leak upward to the group or sideways to other members.
+            let member_nation = charter_nation(1, true);
+            assert!(!member_nation.may_sell_with_ownership(Actor::Firm(10), 50, &[], Some(&g)));
+            assert!(!member_nation.may_sell_with_ownership(Actor::Firm(2), 50, &[], Some(&g)));
+        }
+    }
+
+    #[test]
+    fn charter_coverage_terminates_on_mutual_ownership_cycles() {
+        use crate::game::firm_structure::FirmStructure::{Association, Standard};
+        let market = Market::new(1);
+        // Group 10 and members 1, 2 hold each other in cycles; 1 and 2 also cross-hold.
+        let mut group = charter_firm(10, Association);
+        group.property.insert(share_id(1), FirmPRow::new().with_quantity(5.0));
+        group.property.insert(share_id(2), FirmPRow::new().with_quantity(5.0));
+        let mut m1 = charter_firm(1, Standard);
+        m1.property.insert(share_id(10), FirmPRow::new().with_quantity(1.0));
+        m1.property.insert(share_id(2), FirmPRow::new().with_quantity(5.0));
+        let mut m2 = charter_firm(2, Standard);
+        m2.property.insert(share_id(10), FirmPRow::new().with_quantity(1.0));
+        m2.property.insert(share_id(1), FirmPRow::new().with_quantity(5.0));
+        let g = OwnershipGraph::build_from_slices(&market, &[], &[group, m1, m2]);
+        let covered = g.charter_covered_firms(10);
+        assert!(covered.contains(&10));
+        assert!(covered.len() <= 3);
+        let _ = g.charter_covered_firms(1);
+        let _ = g.charter_covered_firms(2);
     }
 }

@@ -23,12 +23,14 @@ use crate::game::pop::SellOffer;
 use crate::game::process::InputType;
 
 /// Summary of off-market parent/subsidiary trades executed on one market day.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct InternalTradeSummary {
     pub internal_transfers: usize,
     pub first_dibs_trades: usize,
     pub units_moved: f64,
     pub coin_moved: f64,
+    /// Executed off-market pairs `(buyer_firm_id, seller_firm_id, coin_moved)`.
+    pub pairs: Vec<(usize, usize, f64)>,
 }
 
 /// Computes each required non-time, non-currency input good that `firm` needs
@@ -291,6 +293,7 @@ pub fn run_off_market_supply_with_ties(
                     summary.internal_transfers += 1;
                     summary.units_moved += u;
                     summary.coin_moved += c;
+                    summary.pairs.push((firms[buyer_at].id, seller_id, c));
                 }
             }
         }
@@ -321,6 +324,7 @@ pub fn run_off_market_supply_with_ties(
                     summary.first_dibs_trades += 1;
                     summary.units_moved += u;
                     summary.coin_moved += c;
+                    summary.pairs.push((firms[buyer_at].id, seller_id, c));
                 }
             }
         }

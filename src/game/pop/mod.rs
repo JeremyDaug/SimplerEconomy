@@ -3456,6 +3456,8 @@ impl Pop {
 }
 
 mod shop;
+#[cfg(test)]
+pub(crate) use shop::pick_seller_with_relations;
 mod plan;
 #[cfg(test)]
 mod tests;
