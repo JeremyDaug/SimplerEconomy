@@ -1,0 +1,104 @@
+//! Canvas click popups: actor summaries, inventories, details, and landmarks.
+
+use super::*;
+
+impl Visualizer {
+    pub(super) fn show_popups(&mut self, ctx: &egui::Context) {
+    // Popups
+    let mut to_close = Vec::new();
+    let mut to_open = Vec::new();
+    let mut landmark_action: Option<ActorKey> = None;
+    for (idx, popup) in self.popups.iter().enumerate() {
+        let title = match popup {
+            Popup::Actor(id, true) => format!("Firm {}", id),
+            Popup::Actor(id, false) => format!("Pop {}", id),
+            Popup::OwnerLink(pop, firm) => format!("Ownership {} → {}", pop, firm),
+            Popup::Inventory(id, true) => format!("Firm {} inventory", id),
+            Popup::Inventory(id, false) => format!("Pop {} inventory", id),
+            Popup::PopDetails(id) => format!("Pop {} SOL / reservations", id),
+            Popup::FirmDetails(id) => format!("Firm {} plans", id),
+            Popup::Landmark(ActorKey::Nation(id)) => format!("Government {}", nation_name(&self.state, *id)),
+            Popup::Landmark(ActorKey::Institution(id)) => format!("Institution {}", institution_name(&self.state, *id)),
+            Popup::Landmark(_) => "Foreign Market".to_string(),
+        };
+        let mut open = true;
+        let window_id = title.clone();
+        egui::Window::new(title)
+            .id(egui::Id::unique(("popup", window_id)))
+            .open(&mut open)
+            .show(&ctx, |ui| {
+                match popup {
+                    Popup::Actor(id, is_firm) => {
+                        if *is_firm {
+                            show_firm_summary(ui, &self.state, *id);
+                            show_firm_structure(ui, &self.state, *id);
+                            if ui.button("Inventory").clicked() {
+                                to_open.push(Popup::Inventory(*id, true));
+                            }
+                            if ui.button("Plans / strategy").clicked() {
+                                to_open.push(Popup::FirmDetails(*id));
+                            }
+                        } else {
+                            show_pop_summary(ui, &self.state, *id);
+                            if ui.button("Inventory").clicked() {
+                                to_open.push(Popup::Inventory(*id, false));
+                            }
+                            if ui.button("SOL / reservations").clicked() {
+                                to_open.push(Popup::PopDetails(*id));
+                            }
+                        }
+                    }
+                    Popup::OwnerLink(pop, firm) => {
+                        show_owner_link(ui, &self.state, *pop, *firm);
+                    }
+                    Popup::Inventory(id, is_firm) => {
+                        show_inventory(ui, &self.state, *id, *is_firm);
+                    }
+                    Popup::PopDetails(id) => {
+                        show_pop_details(ui, &self.state, *id);
+                    }
+                    Popup::FirmDetails(id) => {
+                        show_firm_details(ui, &self.state, *id);
+                    }
+                    Popup::Landmark(key) => {
+                        show_landmark_summary(ui, &self.state, *key);
+                        let label = match key {
+                            ActorKey::Nation(_) => "Open Government window",
+                            ActorKey::Institution(_) => "Open Institutions window",
+                            _ => "Open Foreign Trade window",
+                        };
+                        if ui.button(label).clicked() {
+                            landmark_action = Some(*key);
+                        }
+                    }
+                }
+                if ui.button("Close").clicked() {
+                    to_close.push(idx);
+                }
+            });
+        if !open {
+            to_close.push(idx);
+        }
+    }
+    for p in to_open {
+        self.popups.push(p);
+    }
+    match landmark_action {
+        Some(ActorKey::Nation(_)) => self.show_government = true,
+        Some(ActorKey::Institution(id)) => {
+            self.selected_institution = Some(id);
+            self.show_institutions = true;
+        }
+        Some(ActorKey::Foreign) => self.show_trade = true,
+        _ => {}
+    }
+    // close from the end so indices stay valid
+    to_close.sort_unstable();
+    to_close.dedup();
+    for idx in to_close.into_iter().rev() {
+        if idx < self.popups.len() {
+            self.popups.remove(idx);
+        }
+    }
+    }
+}
