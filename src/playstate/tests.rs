@@ -3925,7 +3925,7 @@ mod trade_should {
         state.factuals.goods.insert(SHORELINE_USE, good(SHORELINE_USE, 1.0, &local));
         state.factuals.goods.insert(PORT_HANDLING, good(PORT_HANDLING, 1.0, &local));
         state.factuals.goods.insert(LONGSHOREMAN_LABOR, good(LONGSHOREMAN_LABOR, 1.0, &local));
-        let mut shoreline_use = Process::new(2, "shoreline use", 0)
+        let mut shoreline_use = Process::new(4, "shoreline use", 0)
             .with_input(ProcessInput::new(SHORELINE, 1.0, false, InputType::Capital, false))
             .with_output(ProcessOutput::new(SHORELINE_USE, 1.0, false));
         shoreline_use.process_tags.push(ProcessTag::Internal);
@@ -4164,10 +4164,14 @@ mod trade_should {
             process.process_tags.push(ProcessTag::Industrial);
             state.factuals.processes.insert(77, process);
             let row = state.market.goods.entry(BREAD).or_insert_with(MarketGood::new);
-            row.offered = 0.0;
-            row.raw_offered = 0.0;
+            // A small offer keeps the input reachable without looking flooded
+            // (flooded is offered > sought*2 and offered > 1).
+            row.offered = 0.5;
+            row.raw_offered = 0.5;
+            row.sought = 3.0;
             row.short_days = 10;
             row.unmet = 3.0;
+            row.makers = 1;
         }
         state.factuals.config.firm.found_chance = 1.0;
         state.turn = seed;
