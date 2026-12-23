@@ -20,6 +20,9 @@
 
 mod charts;
 mod load;
+mod scenario_state;
+mod export;
+mod scenario_ui;
 mod history;
 mod layout;
 mod goods;
@@ -46,7 +49,7 @@ mod trade_view;
 mod relations_view;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -544,12 +547,27 @@ struct Visualizer {
     /// Draw trade pulses along active trade links.
     show_trade_pulses: bool,
     /// Active trade links: (buyer, seller, seconds since last trade).
+    scenario: scenario_ui::ScenarioUi,
+    /// Whether `--config` was given on the command line.
+    explicit_config: bool,
     trade_links: Vec<(ActorKey, ActorKey, f32)>,
 }
 
 impl Visualizer {
     fn new() -> Self {
-        let state = stand_up(SCENARIO_DIR, &config_path());
+        let (scenario, config, explicit) = startup_paths();
+        let state = stand_up_dir(&scenario, &config, explicit).unwrap_or_else(|err| {
+            eprintln!("{err}");
+            std::process::exit(1);
+        });
+        let mut vis = Self::from_state(state);
+        vis.scenario = scenario_ui::ScenarioUi::new(scenario, config);
+        vis.explicit_config = explicit;
+        vis
+    }
+
+    /// A visualizer showing `state`, with fresh canvas entities.
+    fn from_state(state: PlayState) -> Self {
         let mut entities = HashMap::new();
 
         // Place firms in a loose grid first.
@@ -682,6 +700,8 @@ impl Visualizer {
             show_alliance_lines: true,
             show_trade_pulses: true,
             trade_links: Vec::new(),
+            scenario: scenario_ui::ScenarioUi::new(PathBuf::new(), PathBuf::new()),
+            explicit_config: false,
         };
         vis.seed_life_sets();
         vis
@@ -774,6 +794,7 @@ impl eframe::App for Visualizer {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.scenario_window(&ctx);
 
         // Top control bar: row 1 is playback and stepping, row 2 is windows,
         // canvas overlays, and Pull. Row 2 wraps so narrow windows never clip it.
@@ -867,6 +888,9 @@ impl eframe::App for Visualizer {
                 ui.checkbox(&mut self.show_ownership_lines, "Ownership").on_hover_text("Draw parent -> child ownership lines on the canvas.");
                 ui.checkbox(&mut self.show_alliance_lines, "Alliances").on_hover_text("Draw dashed lines between partners, mutual-rapport firms, and groups and their members.");
                 ui.checkbox(&mut self.show_trade_pulses, "Trades").on_hover_text("Draw recent trade links, with moving pulses while playing.");
+                if ui.button("Scenario").on_hover_text("Open Scenario (Load / Export): save the current world as a scenario folder, or load one from data/ or exports/.").clicked() {
+                    self.scenario.open = !self.scenario.open;
+                }
                 if ui.button("Pull").on_hover_text("Draw every wandering pop toward the center of the view for a moment. Firms stay put. Left plus right click on the canvas pulls toward the pointer.").clicked() {
                     self.pulse = Some((self.view_center, 8.0));
                 }
@@ -994,31 +1018,29 @@ fn config_path() -> PathBuf {
     root.join(VISUALIZER_CONFIG)
 }
 
-/// # Stand Up
+
+/// # Stand Up Dir
 ///
-/// The world folder, the scenario folder, and the config file, at turn 0.
+/// The world in scenario folder `scenario_path`, at its stored turn.
 ///
-/// Inputs are the scenario folder name under `data/` and the config path.
-/// The config file replaces the world config, as the firm tester's scenario
-/// `config.toml` does; keys it leaves out keep their defaults. A file that
-/// is missing or does not load stops the program with the path and error.
-/// Returns the play state.
-fn stand_up(scenario: &str, config: &PathBuf) -> PlayState {
+/// A normal scenario is laid over `data/world`. An exported scenario (one
+/// holding `export.toml`) is a whole world and is loaded from its own
+/// folder. `explicit_config` says `--config` was given; otherwise an
+/// exported scenario uses its own `config.toml`. Returns the play state or
+/// the load error.
+pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config: bool) -> Result<PlayState, String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
-    let world = root.join(WORLD_DIR);
-    let mut factuals = Factuals::load_from_path(&world).expect("world load");
-    let scenario_path = root.join(scenario);
-    let loaded = load_scenario(&scenario_path, &mut factuals).expect("scenario load");
-    // The visualizer's own config replaces the world config.
-    factuals.config = GameConfig::load_from_path(config).unwrap_or_else(|err| {
-        eprintln!("load {}: {err}", config.display());
-        std::process::exit(1);
-    });
+    let exported = scenario_path.join(load::EXPORT_MARKER).exists();
+    let world = if exported { scenario_path.to_path_buf() } else { root.join(WORLD_DIR) };
+    let mut factuals = Factuals::load_from_path(&world).map_err(|err| format!("load {}: {err}", world.display()))?;
+    let loaded = load_scenario(scenario_path, &mut factuals).map_err(|err| err.to_string())?;
+    // The visualizer's own config replaces the world config, except for an
+    // exported scenario, which carries the config it ran with.
+    let own = scenario_path.join("config.toml");
+    let config_used = if exported && !explicit_config && own.exists() { own.as_path() } else { config };
+    factuals.config = GameConfig::load_from_path(config_used).map_err(|err| format!("load {}: {err}", config_used.display()))?;
     // The new config may change which input types take a bucket.
-    factuals.check_buckets().unwrap_or_else(|err| {
-        eprintln!("load {}: {err}", config.display());
-        std::process::exit(1);
-    });
+    factuals.check_buckets().map_err(|err| format!("load {}: {err}", config_used.display()))?;
     for species in loaded.species {
         factuals.species.insert(species.id, species);
     }
@@ -1040,14 +1062,26 @@ fn stand_up(scenario: &str, config: &PathBuf) -> PlayState {
         }
         actors.firms.insert(firm.id, firm);
     }
-    PlayState {
+    let mut state = PlayState {
         factuals,
         market: loaded.market,
         actors,
         ledger: CoinLedger::default(),
-        turn: 0,
+        turn: loaded.turn,
         is_paused: false,
+    };
+    let applied = scenario_state::apply_nations(scenario_path, &mut state)
+        .and_then(|_| scenario_state::apply_institutions(scenario_path, &mut state))
+        .and_then(|_| scenario_state::apply_shareholders(scenario_path, &mut state))
+        .and_then(|_| scenario_state::apply_relations(scenario_path, &mut state))
+        .and_then(|_| scenario_state::apply_external_state(scenario_path, &mut state));
+    applied.map_err(|err| err.to_string())?;
+    // Institutions defined by the world open now, as the first turn would.
+    for &id in state.factuals.institutions.keys() {
+        state.actors.institutions.entry(id).or_insert_with(|| simpler_economy::game::institution::Institution::new(id));
     }
+    scenario_state::rebuild_derived(&mut state);
+    Ok(state)
 }
 
 fn main() -> eframe::Result {
@@ -1055,7 +1089,11 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == "--check") {
         let days: u64 = args.get(at + 1).and_then(|s| s.parse().ok()).unwrap_or(30);
-        let mut state = stand_up(SCENARIO_DIR, &config_path());
+        let (scenario, config, explicit) = startup_paths();
+        let mut state = stand_up_dir(&scenario, &config, explicit).unwrap_or_else(|err| {
+            eprintln!("{err}");
+            std::process::exit(1);
+        });
         for day in 1..=days {
             // Snapshot holdings before
             let before: std::collections::HashMap<(bool, usize), f64> = state.actors.pops.iter()
@@ -1107,4 +1145,21 @@ fn main() -> eframe::Result {
             Ok(Box::new(Visualizer::new()))
         }),
     )
+}
+
+/// # Startup Paths
+///
+/// The scenario folder, the config file, and whether `--config` was given.
+///
+/// `--scenario <path>` picks the scenario: an absolute path, a path under
+/// the crate root, or a name under `data/`. Without it the firm tester.
+fn startup_paths() -> (PathBuf, PathBuf, bool) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let args: Vec<String> = std::env::args().collect();
+    let explicit = args.iter().any(|a| a == "--config");
+    let scenario = match args.iter().position(|a| a == "--scenario").and_then(|at| args.get(at + 1)) {
+        Some(text) => scenario_ui::resolve_path(text),
+        None => root.join("data").join(SCENARIO_DIR),
+    };
+    (scenario, config_path(), explicit)
 }

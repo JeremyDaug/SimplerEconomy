@@ -63,6 +63,46 @@ impl Visualizer {
         *self = fresh;
     }
 
+    /// # Swap State
+    ///
+    /// Puts `state` in place of the current world, paused, and starts the
+    /// canvas entities, landmarks, histories and popups over. Window layout,
+    /// speed, chart sizes and hidden goods carry over.
+    pub(super) fn swap_state(&mut self, state: PlayState) {
+        let scenario = std::mem::replace(&mut self.scenario, crate::scenario_ui::ScenarioUi::new(PathBuf::new(), PathBuf::new()));
+        let explicit = self.explicit_config;
+        let mut fresh = Visualizer::from_state(state);
+        fresh.scenario = scenario;
+        fresh.explicit_config = explicit;
+        fresh.speed = self.speed;
+        fresh.charts = std::mem::take(&mut self.charts);
+        fresh.hidden_goods = std::mem::take(&mut self.hidden_goods);
+        fresh.goods_search = std::mem::take(&mut self.goods_search);
+        fresh.show_goods = self.show_goods;
+        fresh.show_actors = self.show_actors;
+        fresh.show_institutions = self.show_institutions;
+        fresh.show_government = self.show_government;
+        fresh.institutions_detached = self.institutions_detached;
+        fresh.government_detached = self.government_detached;
+        fresh.actors_detached = self.actors_detached;
+        fresh.goods_detached = self.goods_detached;
+        fresh.actor_tab = self.actor_tab;
+        fresh.goods_tab = self.goods_tab;
+        fresh.actor_sort = self.actor_sort;
+        fresh.actor_sort_asc = self.actor_sort_asc;
+        fresh.hide_dead = self.hide_dead;
+        fresh.floated = std::mem::take(&mut self.floated);
+        fresh.sort_col = self.sort_col;
+        fresh.sort_asc = self.sort_asc;
+        fresh.chart_scale = self.chart_scale;
+        fresh.section_size = std::mem::take(&mut self.section_size);
+        fresh.tag_hide = std::mem::take(&mut self.tag_hide);
+        fresh.action_mode = self.action_mode;
+        fresh.zoom = self.zoom;
+        fresh.playing = false;
+        *self = fresh;
+    }
+
     pub(super) fn advance(&mut self) {
         self.state.advance_turn();
         let rel = &self.state.market.relations;
