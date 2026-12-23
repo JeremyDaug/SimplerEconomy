@@ -1125,12 +1125,16 @@ pub struct MutualConfig {
     /// A's look-through stake in B only if it holds strictly more than this
     /// fraction of A. Default 0.20, matching OwnershipGraph's controlling stake.
     pub owner_lookthrough_min_stake: f64,
+    /// Owner look-through threshold used only for Partnerships: an owner of firm A
+    /// counts its shares of firm B toward a Partnership between A and B only if it
+    /// holds strictly more than this fraction of A. Default 0.50 (majority owner).
+    pub partnership_owner_lookthrough_min_stake: f64,
 }
 
 impl Default for MutualConfig {
     fn default() -> Self {
         Self {
-            partnership_min_mutual_stake: 0.25,
+            partnership_min_mutual_stake: 0.40,
             partnership_merge_min_mutual_stake: 0.40,
             partnership_merge_min_days: 30,
             association_min_members: 3,
@@ -1156,6 +1160,7 @@ impl Default for MutualConfig {
             guild_price_drift: 0.04,
             trust_price_drift: 0.12,
             owner_lookthrough_min_stake: 0.20,
+            partnership_owner_lookthrough_min_stake: 0.50,
         }
     }
 }

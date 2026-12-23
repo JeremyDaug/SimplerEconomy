@@ -46,6 +46,10 @@ pub fn owner_lookthrough_threshold() -> f64 {
 /// its stake in `to` over to `from`: only a controlling owner effectively speaks
 /// for the firm and directly benefits from the link.
 pub fn effective_stake_via_majority_owners(graph: &OwnershipGraph, from: usize, to: usize) -> f64 {
+    effective_stake_with_lookthrough(graph, from, to, owner_lookthrough_threshold())
+}
+
+fn effective_stake_with_lookthrough(graph: &OwnershipGraph, from: usize, to: usize, threshold: f64) -> f64 {
     if from == to {
         return 0.0;
     }
@@ -56,7 +60,7 @@ pub fn effective_stake_via_majority_owners(graph: &OwnershipGraph, from: usize, 
             if actor == Actor::Firm(from) || actor == Actor::Firm(to) {
                 continue;
             }
-            if frac > owner_lookthrough_threshold() + 1e-12 {
+            if frac > threshold + 1e-12 {
                 if let Some(&held) = to_holders.and_then(|h| h.get(&actor)) {
                     stake += held;
                 }
@@ -86,6 +90,22 @@ pub fn mutual_ownership(graph: &OwnershipGraph, a: usize, b: usize) -> f64 {
         .min(effective_stake_via_majority_owners(graph, b, a))
 }
 
+/// Mutual ownership score used for Partnerships: like [`mutual_ownership`],
+/// but an owner's shares of the other firm count only if that owner holds a
+/// majority (> partnership_owner_lookthrough_min_stake, default 0.50) of
+/// the side it speaks for. Associations and Trusts keep the looser controlling
+/// threshold (owner_lookthrough_min_stake, default 0.20).
+pub fn partnership_mutual_ownership(graph: &OwnershipGraph, a: usize, b: usize, lookthrough_min_stake: f64) -> f64 {
+    if a == b {
+        return 0.0;
+    }
+    if graph.controlling_parent_of(a) == Some(b) || graph.controlling_parent_of(b) == Some(a) {
+        return 0.0;
+    }
+    effective_stake_with_lookthrough(graph, a, b, lookthrough_min_stake)
+        .min(effective_stake_with_lookthrough(graph, b, a, lookthrough_min_stake))
+}
+
 /// Detects all active partnership pairs `(a, b)` with `a < b` whose
 /// `mutual_ownership >= cfg.partnership_min_mutual_stake`.
 ///
@@ -97,7 +117,6 @@ pub fn refresh_partnerships(
     market: &mut Market,
     firms: &mut HashMap<usize, Firm>,
 ) -> BTreeSet<(usize, usize)> {
-    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let min_stake = factuals.config.firm.mutual.partnership_min_mutual_stake;
     let mut ids: Vec<usize> = market.firms.iter().copied().collect();
     ids.sort_unstable();
@@ -122,7 +141,12 @@ pub fn refresh_partnerships(
             // TODO(relations): once SimplerEconomy has an actor relationship system, also
             // require a mutual positive relationship between the two firms (both directions)
             // before they form a Partnership. No proxy relationship score is used until then.
-            if mutual_ownership(&market.ownership_graph, a, b) + 1e-12 >= min_stake {
+            if partnership_mutual_ownership(
+                    &market.ownership_graph,
+                    a,
+                    b,
+                    factuals.config.firm.mutual.partnership_owner_lookthrough_min_stake,
+                ) + 1e-12 >= min_stake {
                 pairs.insert((a, b));
                 partnered_ids.insert(a);
                 partnered_ids.insert(b);
@@ -414,7 +438,6 @@ pub fn run_partnership_mergers(
     pops: &mut HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
 ) -> Vec<(usize, usize)> {
-    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let cfg = &factuals.config.firm.mutual;
     let pairs: Vec<(usize, usize)> = market.active_partnerships.iter().copied().collect();
     let mut merged = Vec::new();
@@ -424,7 +447,12 @@ pub fn run_partnership_mergers(
         if touched.contains(&a) || touched.contains(&b) {
             continue;
         }
-        if mutual_ownership(&market.ownership_graph, a, b) + 1e-12
+        if partnership_mutual_ownership(
+            &market.ownership_graph,
+            a,
+            b,
+            cfg.partnership_owner_lookthrough_min_stake,
+        ) + 1e-12
             < cfg.partnership_merge_min_mutual_stake
         {
             continue;

@@ -2797,4 +2797,129 @@ mod tests {
         assert_ne!(firms[&1].structure, FirmStructure::Guild,
             "Guild with 2 of 7 live units is not kept by a stale shares_outstanding");
     }
+
+    /// Two firms, each split between pop `1`/`2` style owners; returns refreshed structures.
+    fn partnership_world(cross: f64, owner_a_of_a: f64) -> (Factuals, Market, HashMap<usize, Firm>) {
+        let (factuals, mut market) = base_world();
+        // Firm 1: pop 1 holds `owner_a_of_a`, pop 3 the rest.
+        // Firm 2: pop 2 holds the same `owner_a_of_a` share, pop 4 the rest.
+        // Cross stakes: pop 1 holds `cross` of firm 2, pop 2 holds `cross` of firm 1.
+        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        let mut p1 = Pop::new(1);
+        p1.property.insert(share_id(1), PopPRow::new(owner_a_of_a));
+        p1.property.insert(share_id(2), PopPRow::new(cross));
+        let mut p3 = Pop::new(3);
+        p3.property.insert(share_id(1), PopPRow::new(10.0 - owner_a_of_a - cross));
+        let mut p2 = Pop::new(2);
+        p2.property.insert(share_id(2), PopPRow::new(owner_a_of_a));
+        p2.property.insert(share_id(1), PopPRow::new(cross));
+        let mut p4 = Pop::new(4);
+        p4.property.insert(share_id(2), PopPRow::new(10.0 - owner_a_of_a - cross));
+        for p in [p1, p2, p3, p4] {
+            pops.insert(p.id, p);
+        }
+        let mut f1 = Firm::new(1, "A".into());
+        f1.shares_outstanding = 10.0;
+        let mut f2 = Firm::new(2, "B".into());
+        f2.shares_outstanding = 10.0;
+        let firms: HashMap<usize, Firm> = [(1, f1), (2, f2)].into_iter().collect();
+        market.firms.extend([1, 2]);
+        market.pops.extend(pops.keys().copied());
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        (factuals, market, firms)
+    }
+
+    #[test]
+    fn partnership_needs_forty_percent_mutual_stake() {
+        let (factuals, _, _) = partnership_world(0.0, 0.0);
+        assert!((factuals.config.firm.mutual.partnership_min_mutual_stake - 0.40).abs() < 1e-12);
+
+        // Direct cross-holding of 3.5/10 = 35% each way: below 0.40, no Partnership.
+        let (factuals, mut market, mut firms) = partnership_world(3.5, 6.5);
+        assert!((crate::game::partnership::partnership_mutual_ownership(&market.ownership_graph, 1, 2, 0.50) - 0.35).abs() < 1e-9);
+        let pairs = refresh_partnerships(&factuals, &mut market, &mut firms);
+        assert!(pairs.is_empty(), "35% mutual stake must not form a Partnership");
+        assert_eq!(firms[&1].structure, FirmStructure::Standard);
+        assert_eq!(firms[&2].structure, FirmStructure::Standard);
+
+        // Direct cross-holding of 4/10 = 40% each way: Partnership forms.
+        let (factuals, mut market, mut firms) = partnership_world(4.0, 6.0);
+        assert!((crate::game::partnership::partnership_mutual_ownership(&market.ownership_graph, 1, 2, 0.50) - 0.40).abs() < 1e-9);
+        let pairs = refresh_partnerships(&factuals, &mut market, &mut firms);
+        assert!(pairs.contains(&(1, 2)), "40% mutual stake forms a Partnership");
+        assert_eq!(firms[&1].structure, FirmStructure::Partnership);
+        assert_eq!(firms[&2].structure, FirmStructure::Partnership);
+    }
+
+    #[test]
+    fn partnership_look_through_needs_majority_owner() {
+        let (factuals, _, _) = partnership_world(0.0, 0.0);
+        assert!((factuals.config.firm.mutual.partnership_owner_lookthrough_min_stake - 0.50).abs() < 1e-12);
+        assert!((factuals.config.firm.mutual.owner_lookthrough_min_stake - 0.20).abs() < 1e-12);
+
+        // shared: each of pop 1 and pop 2 holds `shared` of A and of B; pop 3 / pop 4 hold the rest.
+        let build = |shared: f64| {
+            let (_f, mut market) = base_world();
+            let mut p1 = Pop::new(1);
+            p1.property.insert(share_id(1), PopPRow::new(shared));
+            p1.property.insert(share_id(2), PopPRow::new(shared));
+            let mut p2 = Pop::new(2);
+            p2.property.insert(share_id(1), PopPRow::new(shared));
+            p2.property.insert(share_id(2), PopPRow::new(shared));
+            let mut p3 = Pop::new(3);
+            p3.property.insert(share_id(1), PopPRow::new(10.0 - 2.0 * shared));
+            let mut p4 = Pop::new(4);
+            p4.property.insert(share_id(2), PopPRow::new(10.0 - 2.0 * shared));
+            let pops: HashMap<usize, Pop> = [(1, p1), (2, p2), (3, p3), (4, p4)].into_iter().collect();
+            let mut f1 = Firm::new(1, "A".into());
+            f1.shares_outstanding = 10.0;
+            let mut f2 = Firm::new(2, "B".into());
+            f2.shares_outstanding = 10.0;
+            let firms: HashMap<usize, Firm> = [(1, f1), (2, f2)].into_iter().collect();
+            market.firms.extend([1, 2]);
+            market.pops.extend(pops.keys().copied());
+            market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+            (market, firms)
+        };
+
+        // 30% shared owners: count at the Association/Trust threshold (> 0.20), not for Partnerships.
+        let (factuals, _, _) = partnership_world(0.0, 0.0);
+        let (mut mk, mut firms) = build(3.0);
+        crate::game::partnership::set_owner_lookthrough_threshold(0.20);
+        assert!((mutual_ownership(&mk.ownership_graph, 1, 2) - 0.60).abs() < 1e-9, "30% owners count at the 0.20 threshold");
+        assert_eq!(crate::game::partnership::partnership_mutual_ownership(&mk.ownership_graph, 1, 2, 0.50), 0.0,
+            "30% shared owners must not count toward Partnership look-through");
+        let pairs = refresh_partnerships(&factuals, &mut mk, &mut firms);
+        assert!(pairs.is_empty(), "30% shared owners do not form a Partnership");
+        assert_eq!(firms[&1].structure, FirmStructure::Standard);
+        assert_eq!(firms[&2].structure, FirmStructure::Standard);
+    }
+
+    #[test]
+    fn partnership_look_through_counts_majority_owner() {
+        // Pop 1 is majority owner of A (60%) and of B (60%); the rest is widely held.
+        let (factuals, mut market) = base_world();
+        let mut p1 = Pop::new(1);
+        p1.property.insert(share_id(1), PopPRow::new(6.0));
+        p1.property.insert(share_id(2), PopPRow::new(6.0));
+        let mut p3 = Pop::new(3);
+        p3.property.insert(share_id(1), PopPRow::new(4.0));
+        let mut p4 = Pop::new(4);
+        p4.property.insert(share_id(2), PopPRow::new(4.0));
+        let pops: HashMap<usize, Pop> = [(1, p1), (3, p3), (4, p4)].into_iter().collect();
+        let mut f1 = Firm::new(1, "A".into());
+        f1.shares_outstanding = 10.0;
+        let mut f2 = Firm::new(2, "B".into());
+        f2.shares_outstanding = 10.0;
+        let mut firms: HashMap<usize, Firm> = [(1, f1), (2, f2)].into_iter().collect();
+        market.firms.extend([1, 2]);
+        market.pops.extend(pops.keys().copied());
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        assert!((crate::game::partnership::partnership_mutual_ownership(&market.ownership_graph, 1, 2, 0.50) - 0.60).abs() < 1e-9,
+            "60% majority owner counts toward Partnership look-through");
+        let pairs = refresh_partnerships(&factuals, &mut market, &mut firms);
+        assert!(pairs.contains(&(1, 2)), "majority-owner look-through forms a Partnership");
+        assert_eq!(firms[&1].structure, FirmStructure::Partnership);
+        assert_eq!(firms[&2].structure, FirmStructure::Partnership);
+    }
 }
