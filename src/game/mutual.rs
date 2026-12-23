@@ -142,6 +142,111 @@ pub fn hub_member_mutual_stake(graph: &OwnershipGraph, hub_id: usize, member_id:
     (direct + overlap).clamp(0.0, 1.0)
 }
 
+/// Ownership breakdown of one qualifying pop group (worker pops or craft pops) in a firm.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PopOwnerStake {
+    /// Distinct qualifying pop holders.
+    pub owners: usize,
+    /// Collective direct stake fraction held by those pops.
+    pub collective: f64,
+    /// Largest direct stake fraction held by any single pop holder (qualifying or not).
+    pub max_single_pop: f64,
+}
+
+fn pop_owner_stake(
+    firm: &Firm,
+    graph: &OwnershipGraph,
+    pops: &HashMap<usize, Pop>,
+    qualifies: impl Fn(&Pop) -> bool,
+) -> PopOwnerStake {
+    let mut out = PopOwnerStake::default();
+    let Some(holders) = graph.direct_holders(firm.id) else {
+        return out;
+    };
+    for (&actor, &frac) in holders {
+        if let Actor::Pop(pid) = actor {
+            if frac <= 1e-12 {
+                continue;
+            }
+            out.max_single_pop = out.max_single_pop.max(frac);
+            if let Some(pop) = pops.get(&pid) {
+                if qualifies(pop) {
+                    out.owners += 1;
+                    out.collective += frac;
+                }
+            }
+        }
+    }
+    out.collective = out.collective.clamp(0.0, 1.0);
+    out
+}
+
+/// Ownership breakdown of the worker pops producing a labor good used by `firm`.
+pub fn cooperative_worker_owners(
+    firm: &Firm,
+    graph: &OwnershipGraph,
+    factuals: &Factuals,
+    pops: &HashMap<usize, Pop>,
+) -> PopOwnerStake {
+    let needed = firm_labor_inputs(firm, factuals);
+    if needed.is_empty() {
+        return PopOwnerStake::default();
+    }
+    pop_owner_stake(firm, graph, pops, |pop| {
+        pop_labor_outputs(pop, factuals).iter().any(|g| needed.contains(g))
+    })
+}
+
+/// Ownership breakdown of the pops crafting in the same industry as `firm`.
+pub fn guild_craft_owners(
+    firm: &Firm,
+    graph: &OwnershipGraph,
+    factuals: &Factuals,
+    pops: &HashMap<usize, Pop>,
+) -> PopOwnerStake {
+    let ind = firm_industries(firm, factuals);
+    if ind.is_empty() {
+        return PopOwnerStake::default();
+    }
+    pop_owner_stake(firm, graph, pops, |pop| {
+        pop_craft_industries(pop, factuals).iter().any(|t| ind.contains(t))
+    })
+}
+
+/// Whether `firm` meets the Cooperative ownership test: at least
+/// `cooperative_min_worker_owners` distinct worker pops, collectively holding at least
+/// `cooperative_min_worker_stake` (supermajority), with no single pop holding more than
+/// `mutual_max_single_pop_share`.
+pub fn qualifies_as_cooperative(
+    firm: &Firm,
+    graph: &OwnershipGraph,
+    factuals: &Factuals,
+    pops: &HashMap<usize, Pop>,
+) -> bool {
+    let cfg = &factuals.config.firm.mutual;
+    let s = cooperative_worker_owners(firm, graph, factuals, pops);
+    s.owners >= cfg.cooperative_min_worker_owners.max(1)
+        && s.collective + 1e-12 >= cfg.cooperative_min_worker_stake
+        && s.max_single_pop <= cfg.mutual_max_single_pop_share + 1e-12
+}
+
+/// Whether `firm` meets the Guild ownership test: at least `guild_min_craft_owners`
+/// distinct same-industry craft pops, collectively holding at least
+/// `guild_min_craft_stake`, with no single pop holding more than
+/// `mutual_max_single_pop_share`.
+pub fn qualifies_as_guild(
+    firm: &Firm,
+    graph: &OwnershipGraph,
+    factuals: &Factuals,
+    pops: &HashMap<usize, Pop>,
+) -> bool {
+    let cfg = &factuals.config.firm.mutual;
+    let s = guild_craft_owners(firm, graph, factuals, pops);
+    s.owners >= cfg.guild_min_craft_owners.max(1)
+        && s.collective + 1e-12 >= cfg.guild_min_craft_stake
+        && s.max_single_pop <= cfg.mutual_max_single_pop_share + 1e-12
+}
+
 /// Direct stake fraction in `firm_id` held by pops producing a labor good used by `firm`.
 pub fn cooperative_worker_stake(
     firm: &Firm,
@@ -373,19 +478,20 @@ pub fn classify_mutual_structures(
             continue;
         }
 
-        // 1. Cooperative check: majority (> cooperative_min_worker_stake) owned by worker pops
-        //    producing a labor good used by this firm.
+        // 1. Cooperative check: >= cooperative_min_worker_owners distinct worker pops producing
+        //    a labor good used by this firm collectively hold a supermajority, and no single pop
+        //    holds a majority. Structures are re-evaluated daily, so a Cooperative or Guild that
+        //    no longer qualifies (and was not seeded with a membership cap) reverts to Standard.
         if !firm.is_group_firm() {
-            let w_stake = cooperative_worker_stake(firm, &market.ownership_graph, factuals, pops);
-            if w_stake > cfg.cooperative_min_worker_stake + 1e-12 {
+            if qualifies_as_cooperative(firm, &market.ownership_graph, factuals, pops) {
                 updates.push((id, FirmStructure::Cooperative, true));
                 continue;
             }
         }
 
-        // 2. Guild check: high ownership (>= guild_min_craft_stake) by pops crafting in the same industry.
-        let c_stake = guild_craft_stake(firm, &market.ownership_graph, factuals, pops);
-        if c_stake + 1e-12 >= cfg.guild_min_craft_stake {
+        // 2. Guild check: >= guild_min_craft_owners distinct pops crafting in the same industry
+        //    collectively hold >= guild_min_craft_stake, and no single pop holds a majority.
+        if qualifies_as_guild(firm, &market.ownership_graph, factuals, pops) {
             updates.push((id, FirmStructure::Guild, true));
             continue;
         }
@@ -540,14 +646,13 @@ pub fn found_group_firm(
     sorted_pops.dedup();
     for pid in sorted_pops {
         if let Some(pop) = pops.get_mut(&pid) {
-            let (sh, paid) = admit_member_pop(
-                factuals,
-                &mut group,
-                pop,
-                1.0,
-                capital_per_member,
-                Some(coin),
-            );
+            let (mut sh, mut paid) = admit_member_pop(factuals, &mut group, pop, 1.0, capital_per_member, Some(coin));
+            if sh < 1.0 && capital_per_member > 0.0 {
+                // Load-time seeding: pops hold no coin until day 1's starting top-up.
+                let (s0, p0) = admit_member_pop(factuals, &mut group, pop, 1.0, 0.0, Some(coin));
+                sh = s0;
+                paid = p0;
+            }
             if sh >= 1.0 {
                 admitted += 1;
                 total_capital += paid;
@@ -604,7 +709,7 @@ pub fn found_cooperative(
     sorted_pops.dedup();
     for pid in sorted_pops {
         if let Some(pop) = pops.get_mut(&pid) {
-            let (sh, paid) = admit_member_pop(
+            let (mut sh, mut paid) = admit_member_pop(
                 factuals,
                 &mut coop,
                 pop,
@@ -612,6 +717,13 @@ pub fn found_cooperative(
                 capital_per_pop,
                 Some(coin),
             );
+            if sh < 1.0 && capital_per_pop > 0.0 {
+                // Load-time seeding: pops hold no coin until day 1's starting
+                // top-up, so admit the member without a capital payment.
+                let (s0, p0) = admit_member_pop(factuals, &mut coop, pop, 1.0, 0.0, Some(coin));
+                sh = s0;
+                paid = p0;
+            }
             if sh >= 1.0 {
                 admitted += 1;
                 total_capital += paid;
@@ -693,14 +805,13 @@ pub fn found_guild(
     sorted_pops.dedup();
     for pid in sorted_pops {
         if let Some(pop) = pops.get_mut(&pid) {
-            let (sh, paid) = admit_member_pop(
-                factuals,
-                &mut guild,
-                pop,
-                1.0,
-                capital_per_member,
-                Some(coin),
-            );
+            let (mut sh, mut paid) = admit_member_pop(factuals, &mut guild, pop, 1.0, capital_per_member, Some(coin));
+            if sh < 1.0 && capital_per_member > 0.0 {
+                // Load-time seeding: pops hold no coin until day 1's starting top-up.
+                let (s0, p0) = admit_member_pop(factuals, &mut guild, pop, 1.0, 0.0, Some(coin));
+                sh = s0;
+                paid = p0;
+            }
             if sh >= 1.0 {
                 admitted += 1;
                 total_capital += paid;
@@ -901,15 +1012,15 @@ pub fn seed_cooperative_and_guild_examples(
             .copied()
             .filter(|id| {
                 pops.get(id).is_some_and(|p| {
-                    p.holding(coin) >= 10.0
-                        && pop_labor_outputs(p, factuals)
-                            .iter()
-                            .any(|g| needed_labor.contains(g))
+                    pop_labor_outputs(p, factuals)
+                        .iter()
+                        .any(|g| needed_labor.contains(g))
                 })
             })
             .collect();
         workers.sort_unstable();
-        if workers.len() >= 2 {
+        // A Cooperative needs at least cooperative_min_worker_owners distinct worker pops.
+        if workers.len() >= factuals.config.firm.mutual.cooperative_min_worker_owners.max(2) {
             workers.truncate(4);
             coop_id = found_cooperative(pid, &workers, 5.0, turn, factuals, market, pops, firms);
             if coop_id.is_some() {
@@ -941,15 +1052,15 @@ pub fn seed_cooperative_and_guild_examples(
             .copied()
             .filter(|id| {
                 pops.get(id).is_some_and(|p| {
-                    p.holding(coin) >= 10.0
-                        && pop_craft_industries(p, factuals)
-                            .iter()
-                            .any(|t| p_ind.contains(t))
+                    pop_craft_industries(p, factuals)
+                        .iter()
+                        .any(|t| p_ind.contains(t))
                 })
             })
             .collect();
         craft_pops.sort_unstable();
-        if craft_pops.is_empty() {
+        // A Guild needs at least guild_min_craft_owners distinct craft pops.
+        if craft_pops.len() < factuals.config.firm.mutual.guild_min_craft_owners.max(1) {
             continue;
         }
         let mut ind_firms: Vec<usize> = market
@@ -984,6 +1095,49 @@ pub fn seed_cooperative_and_guild_examples(
             );
             if guild_id.is_some() {
                 break;
+            }
+        }
+    }
+
+    // Capitalize load-time seeds the way the scenario's starting firms are
+    // funded: those firms carry an opening coin purse in their stock, while pops
+    // start with 0 coin until day 1. Each seed is topped up to the median opening
+    // coin of the firms already listed, drawn proportionally from those firms'
+    // purses, so the seeding strictly conserves coin. Only before the first day
+    // (turn 0), so no ledger day is open and the moved coin is part of day 1's
+    // opening holdings.
+    if turn == 0 {
+        let seeds: Vec<usize> = [coop_id, guild_id].into_iter().flatten().collect();
+        let mut donors: Vec<usize> = firms
+            .iter()
+            .filter(|(id, f)| !f.is_dead() && !seeds.contains(*id) && f.holding(coin) > 0.0)
+            .map(|(id, _)| *id)
+            .collect();
+        donors.sort_unstable();
+        let mut purses: Vec<f64> = donors.iter().map(|id| firms[id].holding(coin)).collect();
+        purses.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        let target = purses.get(purses.len() / 2).copied().unwrap_or(0.0);
+        for id in seeds {
+            let short = target - firms.get(&id).map(|f| f.holding(coin)).unwrap_or(0.0);
+            if short <= 0.0 {
+                continue;
+            }
+            let pool: f64 = donors.iter().map(|d| firms[d].holding(coin)).sum();
+            if pool <= 0.0 {
+                break;
+            }
+            let take = short.min(pool);
+            let mut moved = 0.0;
+            for &d in &donors {
+                let donor = firms.get_mut(&d).unwrap();
+                let part = (take * donor.holding(coin) / pool).min(donor.holding(coin));
+                if part > 0.0 {
+                    moved += donor.release_good(coin, part);
+                }
+            }
+            if let Some(f) = firms.get_mut(&id) {
+                f.receive_good(coin, moved);
+                f.starting_capital = Some(f.holding(coin));
             }
         }
     }
@@ -1287,17 +1441,27 @@ mod tests {
         let mut w2 = Pop::new(2);
         w2.job.lines[0] = JobLine::new(100, Some(1.0), vec![]);
         w2.property.insert(1, PopPRow::new(50.0));
+        let mut w3 = Pop::new(4);
+        w3.job.lines[0] = JobLine::new(100, Some(1.0), vec![]);
+        w3.property.insert(1, PopPRow::new(50.0));
         let mut craft = Pop::new(3);
         craft.job.lines[0] = JobLine::new(101, Some(1.0), vec![]); // craft_tools ("smithing")
         craft.property.insert(1, PopPRow::new(50.0));
+        let mut craft2 = Pop::new(5);
+        craft2.job.lines[0] = JobLine::new(101, Some(1.0), vec![]);
+        craft2.property.insert(1, PopPRow::new(50.0));
+        let mut craft3 = Pop::new(6);
+        craft3.job.lines[0] = JobLine::new(101, Some(1.0), vec![]);
+        craft3.property.insert(1, PopPRow::new(50.0));
 
         let mut existing = Firm::new(1, "Forge".into());
         existing.receive_good(1, 50.0);
         existing.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
 
-        let mut pops: HashMap<usize, Pop> = [(1, w1), (2, w2), (3, craft)].into_iter().collect();
+        let mut pops: HashMap<usize, Pop> =
+            [(1, w1), (2, w2), (3, craft), (4, w3), (5, craft2), (6, craft3)].into_iter().collect();
         let mut firms: HashMap<usize, Firm> = [(1, existing)].into_iter().collect();
-        market.pops.extend([1, 2, 3]);
+        market.pops.extend([1, 2, 3, 4, 5, 6]);
         market.firms.insert(1);
 
         let coin_before: f64 = pops.values().map(|p| p.holding(1)).sum::<f64>()
@@ -1318,6 +1482,162 @@ mod tests {
         assert_eq!(firms[&gid].structure, FirmStructure::Guild);
         assert!(firms[&cid].is_membership_restricted());
         assert!(firms[&gid].is_membership_restricted());
+    }
+
+    fn worker_pop(id: usize, coin: f64) -> Pop {
+        let mut p = Pop::new(id);
+        p.job.lines[0] = JobLine::new(100, Some(1.0), vec![]); // smith_labor
+        if coin > 0.0 {
+            p.property.insert(1, PopPRow::new(coin));
+        }
+        p
+    }
+
+    fn craft_pop(id: usize) -> Pop {
+        let mut p = Pop::new(id);
+        p.job.lines[0] = JobLine::new(101, Some(1.0), vec![]); // craft_tools ("smithing")
+        p
+    }
+
+    /// A smelter (process 102) that uses smith_labor and is in "smithing", owned by
+    /// the given (pop, shares) holders; the remainder of 10 shares is held by the
+    /// firm itself-free outside firm 99 (a non-pop owner).
+    fn owned_smelter(holders: &[(usize, f64)]) -> Firm {
+        let mut f = Firm::new(1, "Smelter".into());
+        f.shares_outstanding = 10.0;
+        f.add_production_line(ProductionLine { process: 102, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        let held: f64 = holders.iter().map(|h| h.1).sum();
+        let _ = held;
+        f
+    }
+
+    fn classify_with(holders: &[(usize, f64)], pops: HashMap<usize, Pop>) -> FirmStructure {
+        let (factuals, mut market) = base_world();
+        let mut firm = owned_smelter(holders);
+        let mut pops = pops;
+        for &(pid, sh) in holders {
+            if let Some(p) = pops.get_mut(&pid) {
+                p.property.insert(share_id(1), PopPRow::new(sh));
+            }
+        }
+        let held: f64 = holders.iter().map(|h| h.1).sum();
+        let mut outside = Firm::new(99, "Outside".into());
+        if held < 10.0 {
+            outside.property.insert(share_id(1), FirmPRow::new().with_quantity(10.0 - held));
+        }
+        let _ = &mut firm;
+        market.firms.extend([1, 99]);
+        market.pops.extend(pops.keys().copied());
+        let mut firms: HashMap<usize, Firm> = [(1, firm), (99, outside)].into_iter().collect();
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        classify_mutual_structures(&factuals, &market, &pops, &mut firms);
+        firms[&1].structure
+    }
+
+    #[test]
+    fn cooperative_classification_requires_three_workers_supermajority_and_no_pop_majority() {
+        // Solo owner who sells the firm's labor stays Standard.
+        let pops: HashMap<usize, Pop> = [(1, worker_pop(1, 0.0))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 10.0)], pops), FirmStructure::Standard);
+
+        // 2 worker pops holding all shares stay Standard.
+        let pops: HashMap<usize, Pop> = [(1, worker_pop(1, 0.0)), (2, worker_pop(2, 0.0))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 5.0), (2, 5.0)], pops), FirmStructure::Standard);
+
+        // 3 worker pops with 55% total stay Standard.
+        let pops: HashMap<usize, Pop> =
+            [(1, worker_pop(1, 0.0)), (2, worker_pop(2, 0.0)), (3, worker_pop(3, 0.0))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 2.0), (2, 2.0), (3, 1.5)], pops), FirmStructure::Standard);
+
+        // 3 worker pops with 70% total where one pop holds 55% stay Standard.
+        let pops: HashMap<usize, Pop> =
+            [(1, worker_pop(1, 0.0)), (2, worker_pop(2, 0.0)), (3, worker_pop(3, 0.0))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 5.5), (2, 1.0), (3, 0.5)], pops), FirmStructure::Standard);
+
+        // 3 worker pops with 70% total, none holding > 50%, classify as Cooperative.
+        let pops: HashMap<usize, Pop> =
+            [(1, worker_pop(1, 0.0)), (2, worker_pop(2, 0.0)), (3, worker_pop(3, 0.0))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 3.0), (2, 2.0), (3, 2.0)], pops), FirmStructure::Cooperative);
+    }
+
+    #[test]
+    fn guild_classification_needs_several_craft_pops_and_no_pop_majority() {
+        // A solo craftsman owning 100% of an ordinary workshop stays Standard.
+        let pops: HashMap<usize, Pop> = [(1, craft_pop(1))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 10.0)], pops), FirmStructure::Standard);
+
+        // 3 craft pops with 60% total, none holding > 50%, classify as Guild
+        // (they are not labor pops, so the firm is not a Cooperative).
+        let pops: HashMap<usize, Pop> = [(1, craft_pop(1)), (2, craft_pop(2)), (3, craft_pop(3))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 2.0), (2, 2.0), (3, 2.0)], pops), FirmStructure::Guild);
+
+        // 3 craft pops where one holds 55% stay Standard.
+        let pops: HashMap<usize, Pop> = [(1, craft_pop(1)), (2, craft_pop(2)), (3, craft_pop(3))].into_iter().collect();
+        assert_eq!(classify_with(&[(1, 5.5), (2, 1.0), (3, 1.0)], pops), FirmStructure::Standard);
+    }
+
+    #[test]
+    fn seeding_works_at_load_when_pops_hold_no_coin() {
+        let (mut factuals, mut market) = base_world();
+        let mut pops: HashMap<usize, Pop> = HashMap::new();
+        for id in 1..=3 {
+            pops.insert(id, worker_pop(id, 0.0));
+        }
+        for id in 4..=6 {
+            pops.insert(id, craft_pop(id));
+        }
+        let mut existing = Firm::new(1, "Forge".into());
+        existing.receive_good(1, 50.0);
+        existing.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        let mut firms: HashMap<usize, Firm> = [(1, existing)].into_iter().collect();
+        market.pops.extend(pops.keys().copied());
+        market.firms.insert(1);
+
+        let (cid, gid) = seed_cooperative_and_guild_examples(0, &mut factuals, &mut market, &mut pops, &mut firms);
+        let cid = cid.expect("cooperative seeded at load with coinless pops");
+        let gid = gid.expect("guild seeded at load with coinless pops");
+        assert_eq!(firms[&cid].structure, FirmStructure::Cooperative);
+        assert_eq!(firms[&gid].structure, FirmStructure::Guild);
+        // Load-time seeds get the opening purse of the scenario's starting firms.
+        assert!(firms[&cid].holding(1) > 0.0, "coop coin {}", firms[&cid].holding(1));
+        assert!(firms[&gid].holding(1) > 0.0, "guild coin {}", firms[&gid].holding(1));
+    }
+
+    #[test]
+    fn restricted_share_auction_volume_resets_to_zero_the_day_it_is_skipped() {
+        let (mut factuals, mut market) = base_world();
+        let mut firm = Firm::new(10, "Trader".into());
+        firm.shares_outstanding = 10.0;
+        let sg = share_id(10);
+        let mut share = make_good(sg, "Trader share");
+        share.tags = [crate::game::good::GoodTag::Share, crate::game::good::GoodTag::Auctioned].into_iter().collect();
+        factuals.goods.insert(sg, share);
+        market.set_amv(sg, 5.0);
+        market.goods.entry(sg).or_default();
+        let mut seller = Pop::new(1);
+        seller.property.insert(sg, PopPRow::new(10.0));
+        seller.property.insert(1, PopPRow::new(0.0));
+        let mut buyer = Pop::new(2);
+        buyer.property.insert(1, PopPRow::new(500.0));
+        let mut pops = vec![seller, buyer];
+        let mut firms_vec = vec![firm];
+        let mut rng = StdRng::seed_from_u64(7);
+
+        // Day 1: unrestricted share trades on the auction.
+        let intents = vec![
+            AuctionIntent { actor: Actor::Pop(2), good: sg, bid: Some(100.0), reasonable_ask: None, unreasonable_ask: None },
+            AuctionIntent { actor: Actor::Pop(1), good: sg, bid: None, reasonable_ask: Some(1.0), unreasonable_ask: None },
+        ];
+        run_auctions_with(&mut market, &factuals, &mut pops, &mut firms_vec, &mut rng, &intents);
+        let traded = market.goods.get(&sg).map(|g| g.volume).unwrap_or(0.0);
+        assert!(traded > 0.0, "share should trade while unrestricted, volume {traded}");
+
+        // Day 2: the firm becomes membership-restricted, so its share is skipped.
+        firms_vec[0].structure = FirmStructure::Association;
+        firms_vec[0].max_shares_per_member = 1.0;
+        run_auctions_with(&mut market, &factuals, &mut pops, &mut firms_vec, &mut rng, &intents);
+        let after = market.goods.get(&sg).map(|g| g.volume).unwrap_or(0.0);
+        assert_eq!(after, 0.0, "restricted share volume must be today's (0), not a stale prior day");
     }
 
     #[test]

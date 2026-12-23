@@ -1076,12 +1076,21 @@ pub struct MutualConfig {
     pub trust_min_members: usize,
     /// Minimum mutual ownership (including owner look-through) for a Trust (or Association -> Trust upgrade).
     pub trust_min_mutual_stake: f64,
-    /// Minimum ownership fraction held by worker pops producing a labor good used by the firm
-    /// for the firm to qualify as a Cooperative (strictly greater than this threshold).
+    /// Minimum ownership fraction held collectively by worker pops producing a labor good used
+    /// by the firm for the firm to qualify as a Cooperative (a supermajority, `>= 2/3`).
     pub cooperative_min_worker_stake: f64,
+    /// Minimum number of distinct worker-pop owners producing a labor good used by the firm
+    /// for the firm to qualify as a Cooperative.
+    pub cooperative_min_worker_owners: usize,
     /// Minimum ownership fraction held by pops crafting in the same industry as the firm
     /// for the firm to qualify as a Guild.
     pub guild_min_craft_stake: f64,
+    /// Minimum number of distinct same-industry craft-pop owners for the firm to qualify as a
+    /// Guild (a solo craftsman's workshop never becomes a Guild).
+    pub guild_min_craft_owners: usize,
+    /// A Cooperative or Guild may not have any single pop holding more than this fraction of
+    /// its shares (a single pop holding a majority keeps the firm from qualifying).
+    pub mutual_max_single_pop_share: f64,
     /// Default per-member share cap when forming a membership-restricted firm.
     pub default_max_shares_per_member: f64,
     /// Fraction of a profitable member firm's daily profit paid as dues into its group firm.
@@ -1110,8 +1119,11 @@ impl Default for MutualConfig {
             association_min_mutual_stake: 0.05,
             trust_min_members: 3,
             trust_min_mutual_stake: 0.20,
-            cooperative_min_worker_stake: 0.50,
+            cooperative_min_worker_stake: 2.0 / 3.0,
+            cooperative_min_worker_owners: 3,
             guild_min_craft_stake: 0.35,
+            guild_min_craft_owners: 3,
+            mutual_max_single_pop_share: 0.50,
             default_max_shares_per_member: 1.0,
             dues_rate: 0.05,
             support_max_cash_share: 0.25,

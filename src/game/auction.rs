@@ -474,6 +474,15 @@ pub fn run_auctions_with(
         .filter(|f| f.is_membership_restricted())
         .map(|f| crate::game::share::share_id(f.id))
         .collect();
+    // Volume is today's traded units: every auctioned good starts the auction
+    // phase at 0, so a good that is skipped (time, principal, or a
+    // membership-restricted share) or does not clear today reads 0 rather than
+    // carrying a prior day's volume.
+    for &good in &auctioned {
+        if let Some(row) = market.goods.get_mut(&good) {
+            row.volume = 0.0;
+        }
+    }
     for good in auctioned {
         if good == TIME || market.principal() == Some(good) || restricted_shares.contains(&good) {
             continue;
