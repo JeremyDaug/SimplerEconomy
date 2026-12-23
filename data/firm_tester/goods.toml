@@ -21,21 +21,21 @@
 # and it is gone by night, like labor.
 
 [[goods]]
-id = 47
+id = 200
 name = "farmhand_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 48
+id = 201
 name = "millhand_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 49
+id = 202
 name = "hardtack"
 mass = 1.0
 volume = 0.001
@@ -44,7 +44,7 @@ tags = ["industrial"]
 storage = { classes = ["dry_goods", "foods"] }
 
 [[goods]]
-id = 50
+id = 203
 name = "bronze_jewelry"
 mass = 0.05
 volume = 0.00005
@@ -52,63 +52,63 @@ decay_rate = 0.02
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 51
+id = 204
 name = "craftsman_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 52
+id = 205
 name = "kitchen_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 53
+id = 206
 name = "picker_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 54
+id = 207
 name = "spinner_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 55
+id = 208
 name = "weaver_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 56
+id = 209
 name = "baker_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 57
+id = 210
 name = "brewer_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 58
+id = 211
 name = "joiner_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 59
+id = 212
 name = "furniture"
 mass = 3.0
 volume = 0.006
@@ -117,42 +117,42 @@ tags = ["industrial"]
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 62
+id = 213
 name = "miner_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 63
+id = 214
 name = "carrier_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 64
+id = 215
 name = "potter_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 65
+id = 216
 name = "smith_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 66
+id = 217
 name = "metalworker_labor"
 mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 
 [[goods]]
-id = 67
+id = 218
 name = "goldsmith_labor"
 mass = 0.0
 volume = 0.0

@@ -15,10 +15,10 @@ use super::constants::{
     DECREE_AUTHORITY_MARGIN, DEREGULATION_AUTHORITY_MARGIN, DEREGULATION_BIAS,
     DEREGULATION_LEGITIMACY_DELTA, DISBURSEMENT_SURPLUS_MULT, DIVERSIFY_LOAD_ALLOWANCE,
     DRIFT_REPEAL_MIN_NOVELTY, DUD_REPEAL_LEGITIMACY_DELTA, EMERGENCY_REPEAL_LEGITIMACY_DELTA,
-    ENACT_AUTHORITY_MARGIN, ENACT_MIN_LEGITIMACY, ENFORCEMENT_GOOD, EPS, EPS_LOOSE,
+    ENACT_AUTHORITY_MARGIN, ENACT_MIN_LEGITIMACY, EPS, EPS_LOOSE,
     EXPENSE_REPEAL_LEGITIMACY_DELTA, EXPORT_SUBVENTION_DEFICIT_BONUS, EXPORT_SUBVENTION_MIN_AGG,
     EXPORT_SUBVENTION_MIN_CEN, EXPORT_SUBVENTION_RATE, EXPORT_SUBVENTION_SCORE_AGG,
-    EXPORT_SUBVENTION_SCORE_BASE, EXPORT_SUBVENTION_SCORE_CEN, FALLBACK_COIN,
+    EXPORT_SUBVENTION_SCORE_BASE, EXPORT_SUBVENTION_SCORE_CEN,
     FLUSH_TREASURY_MULT, HOUSEHOLDS_PER_ADMIN_UNIT, IMPORT_SUBVENTION_RATE,
     IMPORT_SUBVENTION_SCORE_BASE, IMPORT_SUBVENTION_SCORE_INTV, INCOME_CENTRALIZED,
     INCOME_MIN_CENTRALIZATION, INCOME_RATE, INCOME_RATE_CENTRALIZED, INCOME_SCORE_BASE,
@@ -29,7 +29,7 @@ use super::constants::{
     PROVISION_ENACT_LEGITIMACY_DELTA, PROVISION_MIN_INTERVENTION, PROVISION_RESALE_MARGIN,
     PROVISION_SCORE_BASE, PROVISION_SCORE_CEN, PROVISION_SCORE_INTV, REPEAL_AUTHORITY_MARGIN,
     REVIEW_COOLDOWN_BASE_DAYS, REVIEW_COOLDOWN_NOVELTY_SPAN, SALES_RATE, SALES_SCORE_BASE,
-    SALES_SCORE_MODERATION, SPECIAL_TAX_DECREE_RATE, STAPLE_GOODS, STARVED_EFFECTIVENESS,
+    SALES_SCORE_MODERATION, SPECIAL_TAX_DECREE_RATE, STARVED_EFFECTIVENESS,
     STATE_OWNED_MIN_CEN, STATE_OWNED_MIN_INTV, STRESS_DEBT_BRAKE, STRESS_SCORE_BONUS,
     STRESS_TREASURY_SHARE, SUBVENTION_ENACT_LEGITIMACY_DELTA, SUBVENTION_MIN_INTERVENTION,
     TARIFF_DEFICIT_BONUS, TARIFF_ENACT_LEGITIMACY_DELTA, TARIFF_RATE, TARIFF_SCORE_AGG,
@@ -126,7 +126,7 @@ impl Nation {
         self.next_law_review_day = day.saturating_add(cooldown);
 
         self.ensure_module_stats();
-        let coin = market.principal().unwrap_or(FALLBACK_COIN);
+        let Some(coin) = market.principal() else { return false; };
         let buffer_target = (self.revenue_ema * self.personality.gov_buffer_days()).max(MIN_CASH_BUFFER);
         let treasury = self.holding(coin);
         let fiscal_stress = in_crisis || self.debt_brake < STRESS_DEBT_BRAKE || treasury < buffer_target * STRESS_TREASURY_SHARE;
@@ -530,7 +530,7 @@ impl Nation {
             let admin_strained = self.module_stats.iter().any(|st| st.effectiveness < ADMIN_STRAINED_EFFECTIVENESS);
             let mil_strained = self.military.size > 0.0
                 && (self.military.enforcement_share > MILITARY_STRAINED_ENFORCEMENT_SHARE
-                    || (e_need > 0.0 && self.holding(ENFORCEMENT_GOOD) < e_need * MILITARY_STRAINED_HELD_SHARE));
+                    || (e_need > 0.0 && self.holding(crate::game::good::ENFORCEMENT) < e_need * MILITARY_STRAINED_HELD_SHARE));
             let has_disbursement_surplus =
                 !fiscal_stress && self.debt <= EPS_LOOSE && treasury > buffer_target * DISBURSEMENT_SURPLUS_MULT;
             let very_flush =
@@ -726,46 +726,6 @@ impl Nation {
             // TODO(future): allow centralizing + interventionist governments to
             // nationalize / take over an existing private firm instead of only
             // founding a new public firm.
-            let state_owned = cen > STATE_OWNED_MIN_CEN && intv > STATE_OWNED_MIN_INTV;
-            if intv >= PROVISION_MIN_INTERVENTION {
-                for candidate in STAPLE_GOODS {
-                    if !factuals.goods.contains_key(&candidate) {
-                        continue;
-                    }
-                    let already = self.modules.iter().any(|m| {
-                        m.public_provision().is_some_and(|(g, _, _, _, _)| g == candidate)
-                    });
-                    if !already {
-                        let (owned_firm, reason, score) = if state_owned {
-                            (
-                                Some(0usize),
-                                format!("state-owned staple enterprise (cen {cen:+.2}, intv {intv:+.2})"),
-                                PROVISION_SCORE_BASE + PROVISION_SCORE_CEN * cen + PROVISION_SCORE_INTV * intv,
-                            )
-                        } else {
-                            (
-                                None,
-                                format!("staple market provision (intv {intv:+.2})"),
-                                PROVISION_SCORE_BASE + PROVISION_SCORE_INTV * intv,
-                            )
-                        };
-                        out.push((
-                            Module::PublicProvision {
-                                good: candidate,
-                                target_units: if state_owned { 1.0 } else { 0.0 },
-                                pricing: PublicPricing::Margin(PROVISION_RESALE_MARGIN),
-                                allow_debt: false,
-                                owned_firm,
-                            },
-                            reason,
-                            PROVISION_ENACT_LEGITIMACY_DELTA,
-                            score,
-                        ));
-                        break;
-                    }
-                }
-            }
-
             // Moral/luxury Ban is strongly soft-locked to interventionist governments (intv >= 0.30).
             if intv >= BAN_MIN_INTERVENTION {
                 const NON_ESSENTIAL: &[&str] = &["jewelry", "bronze_mirror", "beer"];
@@ -812,26 +772,6 @@ impl Nation {
             // deficit lifts that score since exports bring coin in.
             if factuals.external_market.is_some() {
                 let draining = trade_imbalance > TRADE_DEFICIT_IMBALANCE;
-                if intv >= SUBVENTION_MIN_INTERVENTION && !draining {
-                    for candidate in STAPLE_GOODS {
-                        if !factuals.goods.contains_key(&candidate) {
-                            continue;
-                        }
-                        let already = self.modules.iter().any(|m| {
-                            m.subvention().is_some_and(|(g, _, i, _)| g == Some(candidate) && i)
-                        });
-                        if !already {
-                            let score = IMPORT_SUBVENTION_SCORE_BASE + IMPORT_SUBVENTION_SCORE_INTV * intv;
-                            out.push((
-                                Module::Subvention { good: Some(candidate), rate: IMPORT_SUBVENTION_RATE, import: true, export: false },
-                                format!("staple import subvention (intv {intv:+.2})"),
-                                SUBVENTION_ENACT_LEGITIMACY_DELTA,
-                                score,
-                            ));
-                            break;
-                        }
-                    }
-                }
                 let has_export_subvention = self
                     .modules
                     .iter()

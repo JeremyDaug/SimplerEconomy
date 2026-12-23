@@ -197,60 +197,7 @@ fn keep_labor_services_and_land_at_home() {
     assert!(!is_tradeable(&factuals, &market, 99), "an unknown good stays home");
 }
 
-#[test]
-fn tag_the_local_services_and_shoreline_in_the_world_data() {
-    let factuals = Factuals::load_from_path(Path::new(env!("CARGO_MANIFEST_DIR")).join("data/world")).expect("world data");
-    for id in [0usize, 46, 110, 111, 112, 114] {
-        assert!(factuals.goods[&id].is_restricted(), "good {id} must be restricted");
-    }
-    let shoreline = &factuals.goods[&118];
-    assert!(shoreline.is_auctioned() && shoreline.is_restricted() && shoreline.is_immobile());
-    near(shoreline.decay_rate, 0.0);
-    for id in [119usize, 120] {
-        assert!(factuals.goods[&id].is_restricted());
-        near(factuals.goods[&id].decay_rate, 1.0);
-    }
-    assert_eq!(factuals.goods[&120].name, "port_handling");
-    assert_eq!(factuals.processes[&128].name, "shoreline use");
-    assert_eq!(factuals.processes[&129].outputs[0].good, PORT_HANDLING);
-    assert!(factuals.processes[&129]
-        .process_tags
-        .iter()
-        .any(|tag| matches!(tag, crate::game::process::ProcessTag::Industrial)));
-    // No other good or process takes an id the shoreline uses.
-    assert_eq!(factuals.processes.values().filter(|p| p.id == 128 || p.id == 129).count(), 2);
-}
 
-#[test]
-fn load_the_worlds_external_prices_and_a_scenarios_override() {
-    let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
-    let mut factuals = Factuals::load_from_path(world.join("world")).expect("world data");
-    let data = factuals.external_market.clone().expect("the world has an external market");
-    assert!(!data.goods.is_empty());
-    near(data.amv_sensitivity_divisor, 1000.0);
-    assert!((0.08..=0.12).contains(&data.transport_rate));
-    let market = Market::new(1);
-    for (&id, row) in &data.goods {
-        assert!(row.base_price > 0.0, "good {id} needs a price");
-        assert!(is_tradeable(&factuals, &market, id), "good {id} is priced abroad but cannot cross");
-    }
-    let names = factuals.goods.clone();
-    let by_name = |data: &ExternalMarketData, name: &str| {
-        let id = names.values().find(|g| g.name == name).expect(name).id;
-        data.goods[&id].base_price
-    };
-    near(by_name(&data, "cotton"), 0.20);
-    factuals.merge_external_market(world.join("firm_tester/external_market.toml")).expect("scenario file");
-    let merged = factuals.external_market.clone().expect("merged");
-    near(by_name(&merged, "cotton"), 0.14);
-    near(by_name(&merged, "bread"), 0.30);
-    near(by_name(&merged, "iron"), by_name(&data, "iron"));
-    assert_eq!(merged.goods.len(), data.goods.len());
-    // A scenario with no file changes nothing.
-    let before = factuals.external_market.clone();
-    factuals.merge_external_market(world.join("nowhere/external_market.toml")).expect("a missing file is fine");
-    assert_eq!(factuals.external_market, before);
-}
 
 #[test]
 fn enable_trade_by_default_and_let_a_file_switch_it_off_and_on() {

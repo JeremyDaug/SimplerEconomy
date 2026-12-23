@@ -1,6 +1,6 @@
 //! Baseline land-use from held auctioned land.
 //!
-//! The Internal process (id 95) turns one unit of auctioned land into one
+//! The Internal process (id 1) turns one unit of auctioned land into one
 //! unit of land-use per day at no material cost. Optional inputs can raise
 //! the yield later through normal firm planning. This module runs the free
 //! baseline for every holder. The output is marked fresh so it survives
@@ -12,59 +12,64 @@ use crate::game::factuals::Factuals;
 use crate::game::firm::Firm;
 use crate::game::pop::Pop;
 
-/// Process id of the open land-use recipe. Matches the world data.
-pub const LAND_USE_PROCESS: usize = 95;
-
-/// Land good the process takes as capital.
-pub const LAND: usize = 68;
-
-/// Shoreline good, the auctioned capital of the shoreline-use process.
-pub const SHORELINE: usize = 118;
-
-/// Shoreline-use good, a day's use of one plot of shoreline.
-pub const SHORELINE_USE: usize = 119;
-
-/// Process id of the open shoreline-use recipe. Matches the world data.
-pub const SHORELINE_USE_PROCESS: usize = 128;
+/// # Baseline Pairs
+///
+/// Every Internal process that takes an auctioned good as capital and
+/// outputs a use good. No process id is hardcoded: the pair is whatever
+/// the loaded data says. Returns `(capital, use_good, process_id)`,
+/// lowest process id first.
+pub fn baseline_pairs(factuals: &Factuals) -> Vec<(usize, usize, usize)> {
+    use crate::game::process::{InputType, ProcessTag};
+    let mut pairs = Vec::new();
+    let mut ids: Vec<usize> = factuals.processes.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let process = &factuals.processes[&id];
+        if !process.process_tags.iter().any(|t| matches!(t, ProcessTag::Internal)) {
+            continue;
+        }
+        let capital = process.inputs.iter().find(|i| {
+            matches!(i.input_type, InputType::Capital)
+                && factuals.is_auctioned(i.good)
+        });
+        let output = process.outputs.first();
+        if let (Some(cap), Some(out)) = (capital, output) {
+            pairs.push((cap.good, out.good, id));
+        }
+    }
+    pairs
+}
 
 /// # Run Baseline Land Use
 ///
-/// Every pop and firm that holds at least one unit of auctioned land
-/// receives one unit of land-use per held unit, from the free baseline of
-/// the Internal process. No inputs are spent. The units are marked fresh
-/// (quantity, produced, and fresh all gain). Called after normal production
-/// so the stream is next-day stock.
-///
-/// Shoreline runs the same baseline, from [`SHORELINE`] through the
-/// Internal process [`SHORELINE_USE_PROCESS`] into [`SHORELINE_USE`], when
-/// the world holds both.
+/// Every pop and firm that holds an auctioned capital good receives one
+/// unit of its use good per held unit, from the free baseline of the
+/// Internal process that turns one into the other. No inputs are spent.
+/// The units are marked fresh. Called after normal production so the
+/// stream is next-day stock. Pairs come from [`baseline_pairs`]; no
+/// process or good id is hardcoded.
 pub fn run_baseline(
     factuals: &Factuals,
     market: &crate::game::market::Market,
     pops: &mut [&mut Pop],
     firms: &mut [&mut Firm],
 ) {
-    if let Some(use_good) = factuals.land_use() {
-        run_baseline_for(factuals, market, pops, firms, LAND, use_good, LAND_USE_PROCESS);
-    }
-    if factuals.goods.contains_key(&SHORELINE) && factuals.goods.contains_key(&SHORELINE_USE) {
-        run_baseline_for(factuals, market, pops, firms, SHORELINE, SHORELINE_USE, SHORELINE_USE_PROCESS);
+    let pairs = baseline_pairs(factuals);
+    for (capital, use_good, process_id) in pairs {
+        run_baseline_for(factuals, market, pops, firms, capital, use_good, process_id);
     }
 }
 
 /// # Use Pair
 ///
-/// The use good and Internal process an auctioned `capital` good turns into.
-///
-/// Land turns into land use through [`LAND_USE_PROCESS`], and shoreline into
-/// [`SHORELINE_USE`] through [`SHORELINE_USE_PROCESS`]. Any other good has
-/// no pair. Returns the use good and the process id, or `None`.
+/// The use good and Internal process an auctioned `capital` good turns
+/// into. Discovered from the loaded processes, not from a hardcoded id.
+/// Returns the use good and the process id, or `None`.
 pub fn use_pair(factuals: &Factuals, capital: usize) -> Option<(usize, usize)> {
-    match capital {
-        LAND => factuals.land_use().map(|use_good| (use_good, LAND_USE_PROCESS)),
-        SHORELINE => Some((SHORELINE_USE, SHORELINE_USE_PROCESS)),
-        _ => None,
-    }
+    baseline_pairs(factuals)
+        .into_iter()
+        .find(|(cap, _, _)| *cap == capital)
+        .map(|(_, use_good, process)| (use_good, process))
 }
 
 /// # Run Baseline For
@@ -178,7 +183,7 @@ mod tests {
     fn world_with_land_use() -> Factuals {
         let mut f = Factuals::new();
         let land = Good {
-            id: LAND,
+            id: 1,
             name: "land".into(),
             class: None,
             decay_rate: 0.0,
@@ -190,7 +195,7 @@ mod tests {
             categories: Default::default(),
             storage: Default::default(),
         };
-        f.goods.insert(LAND, land);
+        f.goods.insert(1, land);
         let use_good = Good {
             id: 69,
             name: "land use".into(),
@@ -206,12 +211,12 @@ mod tests {
         };
         f.goods.insert(69, use_good);
         use crate::game::process::{Process, ProcessTag, ProcessInput, ProcessOutput, InputType};
-        let process = Process::new(LAND_USE_PROCESS, "land use", 0)
-            .with_input(ProcessInput::new(LAND, 1.0, true, InputType::Capital, false))
+        let process = Process::new(1, "land use", 0)
+            .with_input(ProcessInput::new(1, 1.0, true, InputType::Capital, false))
             .with_output(ProcessOutput::new(69, 1.0, false));
         let mut process = process;
         process.process_tags.push(ProcessTag::Internal);
-        f.processes.insert(LAND_USE_PROCESS, process);
+        f.processes.insert(1, process);
         f
     }
 
@@ -221,16 +226,17 @@ mod tests {
         use crate::game::good::TIME;
         use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput, ProcessTag};
         let mut factuals = world_with_land_use();
-        let mut grain = factuals.goods[&LAND].clone();
-        grain.id = 1;
+        let mut grain = factuals.goods[&1].clone();
+        grain.id = 2;
+        grain.name = "grain".into();
         grain.tags.clear();
-        factuals.goods.insert(1, grain);
+        factuals.goods.insert(2, grain);
         // A land option: a tenth of a household-day and one land use make
         // 5 of good 1.
         let mut farm = Process::new(200, "farm", 0)
             .with_input(ProcessInput::new(TIME, 0.1, false, InputType::Destroyed, false))
             .with_input(ProcessInput::new(69, 1.0, false, InputType::Destroyed, false))
-            .with_output(ProcessOutput::new(1, 5.0, false));
+            .with_output(ProcessOutput::new(2, 5.0, false));
         farm.process_tags.push(ProcessTag::Subsistence);
         factuals.processes.insert(200, farm);
         let mut pop = Pop::new(1);
@@ -244,7 +250,7 @@ mod tests {
             source: crate::game::demographic_source::DemographicSource::Species(0),
             demo_desire_id: 1,
             priority: 0,
-            target: vec![DesireTarget::new(1, DesireTargetType::Consume, 1.0)],
+            target: vec![DesireTarget::new(2, DesireTargetType::Consume, 1.0)],
             amount: 10.0,
             satisfaction: 0.0,
             category: None,
@@ -258,7 +264,7 @@ mod tests {
         // One run per household takes one land use.
         let left = pop.holding(69);
         assert!((left - 1.0).abs() < 1e-9, "subsistence should have spent non-fresh land-use, left {left}");
-        assert!((pop.holding(1) - 5.0).abs() < 1e-9);
+        assert!((pop.holding(2) - 5.0).abs() < 1e-9);
     }
 
     #[test]
@@ -269,18 +275,18 @@ mod tests {
         const TOOL: usize = 70;
         const BIG_TOOL: usize = 71;
         let mut factuals = world_with_land_use();
-        let process = factuals.processes.remove(&LAND_USE_PROCESS).unwrap().with_input(
+        let process = factuals.processes.remove(&1).unwrap().with_input(
             ProcessInput::new(TOOL, 1.0, true, InputType::Capital, true)
                 .with_bucket(vec![TOOL, BIG_TOOL])
                 .with_efficiency(vec![1.0, 1.5])
                 .with_optional(InputEffect::Output(0.5)),
         );
-        factuals.processes.insert(LAND_USE_PROCESS, process);
+        factuals.processes.insert(1, process);
         let mut market = Market::new(1);
         market.set_amv(69, 1.0);
         let made = |held: Option<usize>| {
             let mut firm = Firm::new(1, "owner".into());
-            firm.property.insert(LAND, FirmPRow::new().with_quantity(4.0));
+            firm.property.insert(1, FirmPRow::new().with_quantity(4.0));
             if let Some(good) = held {
                 firm.property.insert(good, FirmPRow::new().with_quantity(1.0));
             }
@@ -298,7 +304,7 @@ mod tests {
     fn baseline_marks_fresh_so_it_survives_for_next_subsistence() {
         let factuals = world_with_land_use();
         let mut pop = Pop::new(1);
-        pop.property.insert(LAND, PopPRow::new(3.0)); // holds land
+        pop.property.insert(1, PopPRow::new(3.0)); // holds land
         let mut pops = vec![&mut pop];
         let mut firms: Vec<&mut Firm> = vec![];
         run_baseline(&factuals, &crate::game::market::Market::new(1), &mut pops, &mut firms);

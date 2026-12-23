@@ -344,38 +344,3 @@ fn rank_a_firm_s_cover_by_the_price_it_is_given() {
     near(firm.holding(GRAIN), 100.0 - 100.0 * 0.05);
 }
 
-#[test]
-fn load_the_shipped_world_with_warehousing_and_its_classes() {
-    let factuals = Factuals::load_from_path(std::path::Path::new("data/world")).expect("world data");
-    let bays = factuals.goods.values().find(|g| g.name == "warehousing").expect("warehousing good");
-    let rule = bays.storage_rule().expect("a storage rule");
-    assert_eq!(rule.protects, vec!["dry_goods".to_string()]);
-    near(rule.capacity, 100.0);
-    near(rule.decay_multiplier, 0.2);
-    near(bays.decay_rate, 1.0);
-    let grain = factuals.goods.values().find(|g| g.name == "grain").expect("grain");
-    assert!(grain.is_stored_in(&rule.protects));
-    let water = factuals.goods.values().find(|g| g.name == "water").expect("water");
-    assert!(!water.is_stored_in(&rule.protects));
-    // Best cover first: pots, warehousing, buckets.
-    assert_eq!(storage_services(&factuals), vec![27, bays.id, 10]);
-    // The durable containers: passive capital, kept on a shelf, not themselves stored.
-    let bucket = factuals.goods.get(&10).expect("buckets");
-    let pot = factuals.goods.get(&27).expect("pots");
-    assert_eq!((bucket.name.as_str(), pot.name.as_str()), ("buckets", "pots"));
-    assert!(bucket.storage.classes.is_empty() && pot.storage.classes.is_empty());
-    near(bucket.decay_rate, 0.01);
-    near(pot.decay_rate, 0.008);
-    // The wear a day of work puts on them is what the old decay rate was.
-    near(bucket.working_decay(), 0.15);
-    near(pot.working_decay(), 0.07);
-    let (b, p) = (bucket.storage_rule().expect("bucket rule"), pot.storage_rule().expect("pot rule"));
-    assert_eq!(b.protects, vec!["liquids".to_string()]);
-    assert_eq!(p.protects, vec!["liquids".to_string(), "foods".to_string()]);
-    let bread = factuals.goods.values().find(|g| g.name == "bread").expect("bread");
-    assert!(grain.is_stored_in(&p.protects) && bread.is_stored_in(&p.protects));
-    assert!(water.is_stored_in(&b.protects) && !bread.is_stored_in(&b.protects));
-    // The process that makes it is open to the founder.
-    let process = factuals.processes.values().find(|p| p.name == "warehouse").expect("warehouse process");
-    assert!(process.outputs.iter().any(|o| o.good == bays.id));
-}

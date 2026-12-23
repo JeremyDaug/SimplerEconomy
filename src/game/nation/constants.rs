@@ -20,34 +20,6 @@ pub(super) const EPS: f64 = 1e-9;
 /// small are treated as nothing.
 pub(super) const EPS_TIGHT: f64 = 1e-12;
 
-/// Good id of bureaucracy, the administrative capacity a nation consumes to
-/// run its laws.
-pub(super) const BUREAUCRACY_GOOD: usize = 111;
-
-/// Good id of enforcement, the policing capacity a nation consumes to back
-/// its laws and hold authority.
-pub(super) const ENFORCEMENT_GOOD: usize = 112;
-
-/// Process id the nation's own chancellery prefers when it makes bureaucracy
-/// (see BUREAUCRACY_GOOD).
-pub(super) const BUREAUCRACY_PROCESS: usize = 121;
-
-/// Good id of blades, one set of which adds force to a soldier.
-pub(super) const BLADES_GOOD: usize = 17;
-
-/// Good id of armor, one set of which adds protection to a soldier.
-pub(super) const ARMOR_GOOD: usize = 116;
-
-/// Good id of military supplies, consumed to keep an army in the field.
-pub(super) const SUPPLIES_GOOD: usize = 117;
-
-/// The goods a nation buys and holds for its army, in the order blades,
-/// armor, supplies.
-pub(super) const MILITARY_GOODS: [usize; 3] = [BLADES_GOOD, ARMOR_GOOD, SUPPLIES_GOOD];
-
-/// Good id of the coin to use when the market names no principal currency.
-pub(super) const FALLBACK_COIN: usize = 5;
-
 /// Households that one unit of bureaucracy (and of enforcement) covers: the
 /// base admin need is households / this.
 pub(super) const HOUSEHOLDS_PER_ADMIN_UNIT: f64 = 100.0;
@@ -827,8 +799,6 @@ pub(super) const WEALTH_SCORE_INTV: f64 = 0.65;
 pub(super) const WEALTH_SCORE_CEN: f64 = 0.15;
 
 /// Good ids of the staples a government will provide or subsidize, in order
-/// of preference.
-pub(super) const STAPLE_GOODS: [usize; 2] = [3, 1];
 
 /// Centralization above which (with intervention) a provision law is run by a
 /// state-owned firm.

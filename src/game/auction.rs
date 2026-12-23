@@ -132,7 +132,6 @@ fn private_daily(actor: crate::game::actor::Actor, pops: &[Pop], firms: &[Firm],
 fn daily_land_stream(market: &Market, factuals: &Factuals, good: usize) -> f64 {
     // Land and shoreline each turn into their own use good by their own process.
     let Some((use_good, process_id)) = crate::game::land_use::use_pair(factuals, good)
-        .or_else(|| factuals.land_use().map(|use_good| (use_good, crate::game::land_use::LAND_USE_PROCESS)))
     else {
         return NOTIONAL_DAILY_RENT;
     };
@@ -937,7 +936,7 @@ mod tests {
             let intents = if forged {
                 vec![AuctionIntent {
                     actor: Actor::Firm(trader_id),
-                    good: 68,
+                    good: 1,
                     bid: Some(1000.0),
                     reasonable_ask: None,
                     unreasonable_ask: None,
@@ -959,8 +958,8 @@ mod tests {
         let mut pops = vec![pop_with(1, 68, 5.0, 100.0)];
         let mut firms = vec![foreign_trader_with_cash()];
         let id = firms[0].id;
-        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Firm(id), Actor::Pop(1), 68, 5.0));
-        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Pop(1), Actor::Firm(id), 68, 5.0));
+        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Firm(id), Actor::Pop(1), 1, 5.0));
+        assert!(!transfer(&mut pops, &mut firms, Some(1), Actor::Pop(1), Actor::Firm(id), 1, 5.0));
         assert_eq!(pops[0].holding(68), 5.0);
         assert_eq!(firms[0].holding(68), 0.0);
     }

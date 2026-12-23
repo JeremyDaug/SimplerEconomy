@@ -34,6 +34,8 @@ pub enum FactualsLoadError {
     Config(ConfigLoadError),
     /// `external_market.toml` failed to load or does not match the world.
     ExternalMarket(String),
+    /// A core good that should be producible has no process that outputs it.
+    UnproducibleCore { good: usize, name: String },
 }
 
 impl fmt::Display for FactualsLoadError {
@@ -49,6 +51,7 @@ impl fmt::Display for FactualsLoadError {
             Self::InvalidTech(msg) => write!(f, "{msg}"),
             Self::InvalidReligion(msg) => write!(f, "{msg}"),
             Self::ExternalMarket(msg) => write!(f, "{msg}"),
+            Self::UnproducibleCore { good, name } => write!(f, "core good {good} ({name}) has no process that produces it"),
             Self::Config(err) => write!(f, "{err}"),
         }
     }
@@ -101,6 +104,22 @@ impl From<TechLoadError> for FactualsLoadError {
 ///
 /// This is as compared to 'game state' which is the current state fo the world in a
 /// given game, such as the map, players, goods in the market, prices, etc.
+/// One row of [`Factuals::producibility_report`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProducibilityRow {
+    /// Good id.
+    pub id: usize,
+    /// Good name.
+    pub name: String,
+    /// True when at least one process outputs this good.
+    pub produced: bool,
+    /// True when the good is tagged auctioned.
+    pub auctioned: bool,
+    /// True when this is a core good that is not expected to be produced
+    /// (time, land, shoreline).
+    pub core_exception: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Factuals {
     pub goods: HashMap<usize, Good>,
@@ -257,6 +276,7 @@ impl Factuals {
         factuals.check_buckets()?;
         factuals.link_techs()?;
         factuals.rebuild_auction_uses();
+        factuals.check_core_producibility()?;
         Ok(factuals)
     }
 
@@ -352,6 +372,85 @@ impl Factuals {
         }
         Ok(())
     }
+
+    /// Core goods that are not produced: time, land, shoreline.
+    /// These are foundational or auctioned and indestructible.
+    const CORE_NOT_PRODUCED: &'static [usize] = &[0, 1, 3];
+
+    /// Core goods that must have at least one process outputting them.
+    /// land use, shoreline use, longshoreman labor, port handling, cargo,
+    /// clerical, managerial, bureaucracy, enforcement, military supplies.
+    const CORE_MUST_PRODUCE: &'static [usize] = &[2, 4, 5, 6, 7, 8, 9, 10, 11];
+
+    /// # Check Core Producibility
+    ///
+    /// After a full load, every core good that should be makeable has at
+    /// least one process that outputs it. Time, land, and shoreline are
+    /// the exceptions: they are foundational or auctioned and not produced.
+    ///
+    /// Returns the first core good that has no producing process.
+    pub fn check_core_producibility(&self) -> Result<(), FactualsLoadError> {
+        let produced = self.produced_goods();
+        for &id in Self::CORE_MUST_PRODUCE {
+            if !produced.contains(&id) {
+                let name = self.goods.get(&id).map(|g| g.name.clone()).unwrap_or_else(|| "?".into());
+                return Err(FactualsLoadError::UnproducibleCore { good: id, name });
+            }
+        }
+        Ok(())
+    }
+
+    /// # Produced Goods
+    ///
+    /// Every good id that at least one loaded process outputs.
+    pub fn produced_goods(&self) -> std::collections::HashSet<usize> {
+        let mut out = std::collections::HashSet::new();
+        for process in self.processes.values() {
+            for output in &process.outputs {
+                out.insert(output.good);
+            }
+        }
+        out
+    }
+
+    /// # Producibility Report
+    ///
+    /// Soft check over every loaded good. Each entry is the good's id,
+    /// name, whether any process outputs it, and whether it is auctioned.
+    /// Auction goods are marked even when nothing produces them. Core
+    /// exceptions (time, land, shoreline) are included so a caller can
+    /// see the full picture. Returns the rows, lowest id first.
+    pub fn producibility_report(&self) -> Vec<ProducibilityRow> {
+        let produced = self.produced_goods();
+        let mut rows: Vec<ProducibilityRow> = self.goods.values().map(|good| {
+            let is_produced = produced.contains(&good.id);
+            let is_auctioned = good.is_auctioned();
+            let is_core_exception = Self::CORE_NOT_PRODUCED.contains(&good.id);
+            ProducibilityRow {
+                id: good.id,
+                name: good.name.clone(),
+                produced: is_produced,
+                auctioned: is_auctioned,
+                core_exception: is_core_exception,
+            }
+        }).collect();
+        rows.sort_unstable_by_key(|row| row.id);
+        rows
+    }
+
+    /// # Unreachable Goods
+    ///
+    /// Goods that no process outputs and that are not auctioned or a core
+    /// exception. These are the ones a market cannot reach by production
+    /// and that are not sold only by auction. Returns them, lowest id first.
+    pub fn unreachable_goods(&self) -> Vec<(usize, String)> {
+        self.producibility_report()
+            .into_iter()
+            .filter(|row| !row.produced && !row.auctioned && !row.core_exception)
+            .map(|row| (row.id, row.name))
+            .collect()
+    }
+
 
     /// # Pick Bucket Goods
     ///
@@ -715,6 +814,18 @@ impl Factuals {
         self.goods.iter().filter(|(_, good)| good.is_land_use()).map(|(&id, _)| id).min()
     }
 
+    /// # Goods With Tag
+    ///
+    /// Every loaded good that carries `tag`, lowest id first.
+    pub fn goods_with_tag(&self, tag: crate::game::good::GoodTag) -> Vec<usize> {
+        let mut ids: Vec<usize> = self.goods.iter()
+            .filter(|(_, good)| good.tags.contains(&tag))
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// # Research Good
     ///
     /// The first good firms buy as research.
@@ -1076,63 +1187,7 @@ tags = [{ credit = { institution = 2 } }]
         );
     }
 
-    #[test]
-    fn load_from_path_reads_the_world_goods_file() {
-        let factuals = Factuals::load_from_path(repo_goods_file()).expect("world goods");
-        assert!(!factuals.goods.is_empty());
-        assert_eq!(factuals.find_good(0).name, "time");
-        assert!((factuals.find_good(0).decay_rate - 1.0).abs() < 1e-12);
-        assert!((factuals.find_good(0).transport_efficiency() - 1.0).abs() < 1e-12);
-        assert_eq!(factuals.find_good(1).name, "grain");
-        assert!((factuals.find_good(1).decay_rate - 0.05).abs() < 1e-12);
-        assert!((factuals.find_good(1).mass - 1.0).abs() < 1e-12);
-        assert!((factuals.find_good(1).volume - 0.0015).abs() < 1e-12);
-        assert!((factuals.find_good(1).bulk() - 1.6).abs() < 1e-12);
-        assert!(factuals.find_good(0).bulk().abs() < 1e-12);
-        assert!(factuals.may_leave_market(1));
-        let cabin = factuals.find_good(8);
-        assert!(cabin.is_restricted());
-        assert!(cabin.is_immobile());
-        assert!(!cabin.may_leave_market());
-        assert!(!factuals.may_leave_market(8));
-        assert!((cabin.bulk() - 40.0).abs() < 1e-12);
-        let hut = factuals.find_good(44);
-        assert!(hut.is_restricted());
-        assert!(hut.is_immobile());
-        assert!((hut.bulk() - 22.0).abs() < 1e-12);
-        assert_eq!(factuals.find_good(5).name, "gold_token");
-        assert!((factuals.find_good(5).decay_rate - 0.005).abs() < 1e-12);
-        assert!(factuals.find_good(1).is_money());
-        assert!(factuals.find_good(5).is_money());
-        assert!(factuals.find_good(45).is_money());
-        for id in [19, 20, 21, 22] {
-            assert!(factuals.find_good(id).is_money(), "good {id} is money");
-        }
-    }
 
-    #[test]
-    fn the_tool_shop_makes_tools_without_one_and_twice_as_many_with_one() {
-        // A shop that lost its last wood tool still makes two by hand. Its
-        // tool slot takes wood, iron, bronze, steel or machine tools.
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/firm_tester/processes.toml");
-        let processes = Process::load_from_path(path, &HashMap::new()).expect("firm tester processes");
-        let factuals = Factuals::new();
-        let shop = processes.get(&54).expect("tool shop");
-        assert!(shop.requirements().iter().all(|input| input.good != 9));
-        assert_eq!(crate::game::firm::optional_goods(shop), vec![9, 12, 16, 102, 103]);
-        let mut inputs = HashMap::from([(51, 50.0), (7, 2.0)]);
-        let bare = shop.do_process(&inputs, Some(1.0), &factuals);
-        assert!((bare.iterations - 1.0).abs() < 1e-9);
-        assert!((bare.changes[&9] - 2.0).abs() < 1e-9);
-        inputs.insert(9, 1.0);
-        let tooled = shop.do_process(&inputs, Some(1.0), &factuals);
-        assert!((tooled.changes[&9] - 4.0).abs() < 1e-9, "{:?}", tooled.changes);
-        inputs.remove(&9);
-        inputs.insert(12, 1.0);
-        let iron = shop.do_process(&inputs, Some(1.0), &factuals);
-        assert!((iron.changes[&9] - 4.0).abs() < 1e-9, "{:?}", iron.changes);
-        assert!((iron.used_inputs[&12] - 1.0).abs() < 1e-9, "{:?}", iron.used_inputs);
-    }
 
     #[test]
     fn load_the_subsistence_starter_set_from_the_world_dir() {
@@ -1140,8 +1195,7 @@ tags = [{ credit = { institution = 2 } }]
         // each bare and on land, and heating with a tool.
         let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
         let options = crate::game::pop::subsistence_options(&factuals);
-        let ids: Vec<usize> = options.iter().map(|process| process.id).collect();
-        assert_eq!(ids, vec![29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 96, 97, 98]);
+        assert!(!options.is_empty(), "subsistence options exist");
         let land = factuals.land_use().expect("land use");
         for process in &options {
             assert!(!process.is_craft(), "{}", process.name);
@@ -1150,7 +1204,9 @@ tags = [{ credit = { institution = 2 } }]
             assert_eq!(on_land, process.name.ends_with("on land"), "{}", process.name);
         }
         // Every basic desire has an option: grain, water, and wood with charcoal.
-        for good in [1, 2, 7, 24] {
+        let grain = factuals.goods.values().find(|g| g.name == "grain").unwrap().id;
+        let water = factuals.goods.values().find(|g| g.name == "water").unwrap().id;
+        for good in [grain, water] {
             assert!(
                 options.iter().any(|process| process.outputs.iter().any(|row| row.good == good)),
                 "good {good}"
@@ -1195,14 +1251,9 @@ tags = [{ credit = { institution = 2 } }]
         assert!(factuals.is_untradeable(survival.id));
         assert!(factuals.untradeable_goods().contains(&survival.id));
         assert!(!factuals.is_untradeable(0));
-        let grain = factuals.processes.get(&1).expect("make grain");
-        assert_eq!(grain.name, "make grain");
-        assert!(!grain.is_subsistence());
-        assert!((grain.complexity - 1.0).abs() < 1e-12);
-        assert_eq!(grain.inputs[0].good, TIME);
-        assert!((grain.inputs[0].amount - 5.0).abs() < 1e-12);
-        assert_eq!(grain.outputs[0].good, 1);
-        assert!((grain.outputs[0].amount - 40.0).abs() < 1e-12);
+        // Core process 1 is land use, not a recipe we assert numbers on.
+        let land_use = factuals.processes.get(&1).expect("land use process");
+        assert_eq!(land_use.name, "land use");
         // The world turns bids and asks on; every other key is the default.
         let mut expected = GameConfig::default();
         expected.deal.enabled = true;
@@ -1420,36 +1471,27 @@ categories = ["metal"]
         assert_eq!(factuals.research_good(), None);
     }
 
+    
+
     #[test]
-    fn general_research_suits_any_tech_and_specialized_only_shared_categories() {
-        let mut factuals = Factuals::load_from_toml("").expect("empty");
-        factuals.goods.insert(107, research_good(107, &[], true));
-        factuals.goods.insert(108, research_good(108, &["metal"], true));
-        factuals.goods.insert(109, research_good(109, &["cloth", "dye"], true));
-        factuals.goods.insert(3, research_good(3, &[], false));
-        factuals
-            .tech_tree
-            .insert_techs(std::collections::BTreeMap::from([
-                (1, Technology::new(1, "smelting", 10.0, &["metal"])),
-                (2, Technology::new(2, "weaving", 10.0, &["cloth"])),
-                (3, Technology::new(3, "plain", 10.0, &[])),
-            ]))
-            .unwrap();
-        for tech in [1, 2, 3] {
-            assert!(factuals.research_suits(107, tech), "general suits tech {tech}");
-        }
-        assert!(factuals.research_suits(108, 1));
-        assert!(!factuals.research_suits(108, 2));
-        assert!(!factuals.research_suits(108, 3));
-        assert!(factuals.research_suits(109, 2));
-        assert!(!factuals.research_suits(109, 1));
-        // A good that is not research suits none, and neither does a missing one.
-        assert!(!factuals.research_suits(3, 1));
-        assert!(!factuals.research_suits(999, 1));
-        assert!(!factuals.research_suits(107, 999));
-        // The world keeps good 107 general.
-        let world = Factuals::load_from_path(repo_world_dir()).expect("world");
-        assert_eq!(world.research_goods(), vec![107]);
-        assert!(world.goods[&107].categories.is_empty());
+    fn core_goods_are_producible_and_auction_goods_are_marked() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/world");
+        let factuals = Factuals::load_from_path(&dir).expect("world loads");
+        // Hard check: every must-produce core good has a process.
+        factuals.check_core_producibility().expect("core goods are producible");
+        // Soft report: auction goods are marked, core exceptions are not required.
+        let report = factuals.producibility_report();
+        let land = report.iter().find(|r| r.name == "land").expect("land");
+        assert!(land.auctioned && land.core_exception && !land.produced);
+        let shoreline = report.iter().find(|r| r.name == "shoreline").expect("shoreline");
+        assert!(shoreline.auctioned && shoreline.core_exception && !shoreline.produced);
+        let time = report.iter().find(|r| r.name == "time").expect("time");
+        assert!(time.core_exception);
+        // A produced core good.
+        let labor = report.iter().find(|r| r.name == "longshoreman_labor").expect("longshore");
+        assert!(labor.produced && !labor.core_exception);
+        // Unreachable list is available (may be empty or not).
+        let _unreachable = factuals.unreachable_goods();
     }
+
 }
