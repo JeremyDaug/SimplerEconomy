@@ -1526,7 +1526,7 @@ impl Firm {
     ///
     /// Moves this firm's personality 10% of the way toward the
     /// share-weighted average of its current owners.
-    pub fn drift_personality(&mut self, owners: &[(crate::game::personality::Personality, f64)]) {
+    pub fn drift_personality(&mut self, owners: &[(crate::game::personality::Personality, f64)], inherit_rate: f64) {
         let total: f64 = owners.iter().map(|(_, w)| *w).sum();
         if total <= 0.0 { return; }
         // Non-linear weight: 20% share → 2x, >50% → 10x.
@@ -1554,7 +1554,7 @@ impl Firm {
         avg.centralization /= wsum;
         avg.intervention /= wsum;
         avg.cooperation /= wsum;
-        self.personality = self.personality.inherit(&avg, 0.1);
+        self.personality = self.personality.inherit(&avg, inherit_rate);
     }
 
     pub fn review_strategy(
@@ -1585,19 +1585,19 @@ impl Firm {
         let price_trend = output_price_trend(process, market);
         // A falling output price is a reason to ease off before the margin dies.
         // Grow only when there is lasting unmet demand. Without it, hold or shrink.
-        let (mode, aim) = if price_trend < -0.005 && !selling {
+        let (mode, aim) = if price_trend < -factuals.config.firm.price_trend_fall_threshold && !selling {
             (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else if has_trends {
-            if selling && lasting && price_trend >= -0.005 {
+            if selling && lasting && price_trend >= -factuals.config.firm.price_trend_fall_threshold {
                 (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + run_step(current, true)))
-            } else if !selling && (marks == 0 || unmet + 1e-9 < per_run * 0.5) {
+            } else if !selling && (marks == 0 || unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio) {
                 (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
             } else {
                 (StrategyMode::Hold, current)
             }
         } else if marks == 3 && lasting {
             (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + run_step(current, true)))
-        } else if marks == 0 || unmet + 1e-9 < per_run * 0.5 {
+        } else if marks == 0 || unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio {
             (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
         } else {
             (StrategyMode::Hold, current)
@@ -1618,8 +1618,8 @@ impl Firm {
         }
         // Ask for more runway after a shrink, less after a grow.
         self.strategy.cash_target_days = match mode {
-            StrategyMode::Shrink => cash_target_days * 1.25,
-            StrategyMode::Grow => cash_target_days * 0.9,
+            StrategyMode::Shrink => cash_target_days * factuals.config.firm.cash_target_shrink_mult,
+            StrategyMode::Grow => cash_target_days * factuals.config.firm.cash_target_grow_mult,
             StrategyMode::Hold => cash_target_days,
         };
         self.strategy.review_in = window.max(1);
@@ -1652,7 +1652,7 @@ impl Firm {
         let Some(margin) = line_value(process, Some(market), factuals).margin_percent() else {
             return 0.0;
         };
-        if margin / 100.0 + 1e-9 < config.margin_push_margin || output_price_trend(process, Some(market)) < -0.005 {
+        if margin / 100.0 + 1e-9 < config.margin_push_margin || output_price_trend(process, Some(market)) < -factuals.config.firm.price_trend_fall_threshold {
             return 0.0;
         }
         let per_run = self.realized_per_run(0, process, Some(market));

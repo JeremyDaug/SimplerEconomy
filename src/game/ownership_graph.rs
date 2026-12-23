@@ -499,6 +499,7 @@ pub fn drift_firms_one_step(
     graph: &OwnershipGraph,
     pops: &HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
+    inherit_rate: f64,
 ) {
     let snapshot: BTreeMap<usize, Personality> = firms
         .iter()
@@ -526,7 +527,7 @@ pub fn drift_firms_one_step(
             })
             .collect();
         if let Some(firm) = firms.get_mut(&fid) {
-            firm.drift_personality(&owners);
+            firm.drift_personality(&owners, inherit_rate);
         }
     }
 }
@@ -636,7 +637,7 @@ mod tests {
         let mut firms: HashMap<usize, Firm> = [(1, parent), (2, child)].into_iter().collect();
         let g = OwnershipGraph::build_from_maps(&market, &pops, &firms);
 
-        drift_firms_one_step(&g, &pops, &mut firms);
+        drift_firms_one_step(&g, &pops, &mut firms, 0.1);
         // Pop (1.0) pulls parent (0.0) 10% -> 0.1.
         assert!((firms[&1].personality.aggression - 0.1).abs() < 1e-9);
         // Child (-1.0) sees parent's START-OF-DAY aggression (0.0), NOT 0.1 -> -0.9.

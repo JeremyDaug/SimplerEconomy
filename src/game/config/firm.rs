@@ -4,6 +4,37 @@
 
 use super::*;
 
+/// Fraction of one run's output below which unmet demand is thin.
+pub const FIRM_THIN_DEMAND_RATIO: f64 = 0.5;
+/// Cash-target multiplier after a Shrink review.
+pub const FIRM_CASH_TARGET_SHRINK_MULT: f64 = 1.25;
+/// Cash-target multiplier after a Grow review.
+pub const FIRM_CASH_TARGET_GROW_MULT: f64 = 0.9;
+/// Absolute price trend below which an output counts as falling.
+pub const FIRM_PRICE_TREND_FALL_THRESHOLD: f64 = 0.005;
+/// Fraction of total shares that counts as controlling.
+pub const FIRM_SHARE_CONTROL_FRACTION: f64 = 0.67;
+/// Minimum fraction of total shares a buyback or reissue aims for.
+pub const FIRM_SHARE_MIN_FRACTION: f64 = 0.1;
+/// Fraction of the way personality drifts toward owners each day.
+pub const FIRM_PERSONALITY_INHERIT_RATE: f64 = 0.1;
+/// Base aim multiplier on an aggressive Grow-like plan.
+pub const FIRM_AGGRESSIVE_AIM_BASE: f64 = 1.25;
+/// Extra aim multiplier per unit of aggression.
+pub const FIRM_AGGRESSIVE_AIM_SLOPE: f64 = 0.25;
+/// Base aim multiplier on a passive Shrink-like plan.
+pub const FIRM_PASSIVE_AIM_BASE: f64 = 0.75;
+/// Aim reduction per unit of passivity.
+pub const FIRM_PASSIVE_AIM_SLOPE: f64 = 0.15;
+/// Days a non-settling firm saves for on the SaveFor goal.
+pub const FIRM_GOAL_SAVE_DAYS: f64 = 15.0;
+/// Starting target units for a Gather goal.
+pub const FIRM_GOAL_GATHER_TARGET: f64 = 10.0;
+/// Ask is held when it is at least this fraction of the plan aim.
+pub const FIRM_ASK_HOLD_FRACTION: f64 = 0.95;
+/// Input shortfall at or above this counts as short.
+pub const FIRM_INPUT_SHORTFALL_THRESHOLD: f64 = 0.1;
+
 
 /// Firm tunables.
 ///
@@ -605,6 +636,37 @@ pub struct FirmConfig {
     /// [`crate::game::firm::Firm::post_sale_offers`] reads this. The default
     /// is [`FIRM_BELOW_COST_OFFER_DAYS`].
     pub below_cost_offer_days: f64,
+    /// Fraction of one run's output below which unmet demand counts as thin
+    /// for strategy and planning. Must be from 0 to 1. Default 0.5.
+    pub thin_demand_ratio: f64,
+    /// Multiplier on cash-target days after a Shrink review. Must be >= 1. Default 1.25.
+    pub cash_target_shrink_mult: f64,
+    /// Multiplier on cash-target days after a Grow review. Must be from 0 to 1. Default 0.9.
+    pub cash_target_grow_mult: f64,
+    /// Absolute price trend below which an output counts as falling. Must be >= 0. Default 0.005.
+    pub price_trend_fall_threshold: f64,
+    /// Fraction of total shares that counts as a controlling stake. Must be from 0 to 1. Default 0.67.
+    pub share_control_fraction: f64,
+    /// Minimum fraction of total shares a buyback or reissue aims for. Must be from 0 to 1. Default 0.1.
+    pub share_min_fraction: f64,
+    /// Fraction of the way personality drifts toward owners each day. Must be from 0 to 1. Default 0.1.
+    pub personality_inherit_rate: f64,
+    /// Base aim multiplier on an aggressive Grow-like plan. Default 1.25.
+    pub aggressive_aim_base: f64,
+    /// Extra aim multiplier per unit of aggression. Default 0.25.
+    pub aggressive_aim_slope: f64,
+    /// Base aim multiplier on a passive Shrink-like plan. Default 0.75.
+    pub passive_aim_base: f64,
+    /// Aim reduction per unit of passivity. Default 0.15.
+    pub passive_aim_slope: f64,
+    /// Days a non-settling firm saves for when it picks SaveFor. Default 15.0.
+    pub goal_save_days: f64,
+    /// Starting target units for a Gather goal. Default 10.0.
+    pub goal_gather_target: f64,
+    /// Ask is held when it is at least this fraction of the plan aim. Default 0.95.
+    pub ask_hold_fraction: f64,
+    /// Input shortfall at or above this counts as short for planning. Default 0.1.
+    pub input_shortfall_threshold: f64,
 }
 
 #[cfg(test)]
@@ -747,6 +809,21 @@ impl Default for FirmConfig {
             last_supplier_hold_days: FIRM_LAST_SUPPLIER_HOLD_DAYS,
             last_supplier_burn_share: FIRM_LAST_SUPPLIER_BURN_SHARE,
             below_cost_offer_days: FIRM_BELOW_COST_OFFER_DAYS,
+            thin_demand_ratio: FIRM_THIN_DEMAND_RATIO,
+            cash_target_shrink_mult: FIRM_CASH_TARGET_SHRINK_MULT,
+            cash_target_grow_mult: FIRM_CASH_TARGET_GROW_MULT,
+            price_trend_fall_threshold: FIRM_PRICE_TREND_FALL_THRESHOLD,
+            share_control_fraction: FIRM_SHARE_CONTROL_FRACTION,
+            share_min_fraction: FIRM_SHARE_MIN_FRACTION,
+            personality_inherit_rate: FIRM_PERSONALITY_INHERIT_RATE,
+            aggressive_aim_base: FIRM_AGGRESSIVE_AIM_BASE,
+            aggressive_aim_slope: FIRM_AGGRESSIVE_AIM_SLOPE,
+            passive_aim_base: FIRM_PASSIVE_AIM_BASE,
+            passive_aim_slope: FIRM_PASSIVE_AIM_SLOPE,
+            goal_save_days: FIRM_GOAL_SAVE_DAYS,
+            goal_gather_target: FIRM_GOAL_GATHER_TARGET,
+            ask_hold_fraction: FIRM_ASK_HOLD_FRACTION,
+            input_shortfall_threshold: FIRM_INPUT_SHORTFALL_THRESHOLD,
         }
     }
 }
@@ -871,6 +948,21 @@ impl FirmConfig {
         unit_share(problems, "firm.line_chase_share", self.line_chase_share);
         unit_share(problems, "firm.last_supplier_burn_share", self.last_supplier_burn_share);
         at_least(problems, "firm.below_cost_offer_days", self.below_cost_offer_days, 0.0);
+        unit_share(problems, "firm.thin_demand_ratio", self.thin_demand_ratio);
+        at_least(problems, "firm.cash_target_shrink_mult", self.cash_target_shrink_mult, 1.0);
+        unit_share(problems, "firm.cash_target_grow_mult", self.cash_target_grow_mult);
+        at_least(problems, "firm.price_trend_fall_threshold", self.price_trend_fall_threshold, 0.0);
+        unit_share(problems, "firm.share_control_fraction", self.share_control_fraction);
+        unit_share(problems, "firm.share_min_fraction", self.share_min_fraction);
+        unit_share(problems, "firm.personality_inherit_rate", self.personality_inherit_rate);
+        at_least(problems, "firm.aggressive_aim_base", self.aggressive_aim_base, 0.0);
+        at_least(problems, "firm.aggressive_aim_slope", self.aggressive_aim_slope, 0.0);
+        at_least(problems, "firm.passive_aim_base", self.passive_aim_base, 0.0);
+        at_least(problems, "firm.passive_aim_slope", self.passive_aim_slope, 0.0);
+        at_least(problems, "firm.goal_save_days", self.goal_save_days, 0.0);
+        at_least(problems, "firm.goal_gather_target", self.goal_gather_target, 0.0);
+        unit_share(problems, "firm.ask_hold_fraction", self.ask_hold_fraction);
+        at_least(problems, "firm.input_shortfall_threshold", self.input_shortfall_threshold, 0.0);
     }
 }
 

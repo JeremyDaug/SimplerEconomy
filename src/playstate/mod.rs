@@ -171,6 +171,7 @@ impl PlayState {
             &self.market.ownership_graph,
             &self.actors.pops,
             &mut self.actors.firms,
+            self.factuals.config.firm.personality_inherit_rate,
         );
         self.add_firm_lines();
         // Subfirm creation (spin-offs, direct founding) and rescue capital injections.
