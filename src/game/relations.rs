@@ -642,3 +642,516 @@ pub fn run_firm_diplomacy(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::auction::{run_auctions_with, AuctionIntent};
+    use crate::game::config::RelationsConfig;
+    use crate::game::econ_module::{run_bank_phase, Bank, BorderMerchant, EconomicModule, Loan, ProductionLine, LOAN_DEFAULT_DAYS};
+    use crate::game::factuals::Factuals;
+    use crate::game::firm::{Firm, FirmPRow};
+    use crate::game::firm_structure::FirmStructure;
+    use crate::game::good::{Good, GoodTag, TIME};
+    use crate::game::market::Market;
+    use crate::game::mutual::{classify_mutual_structures, run_association_cofounding};
+    use crate::game::nation::Nation;
+    use crate::game::ownership_graph::OwnershipGraph;
+    use crate::game::partnership::refresh_partnerships;
+    use crate::game::pop::{Pop, SellOffer, ShopBook};
+    use crate::game::pop_property::PopPRow;
+    use crate::game::process::{Process, ProcessInput, ProcessOutput};
+    use crate::game::share::share_id;
+    use crate::game::trade::{ExternalGood, ExternalMarket, PORT_HANDLING};
+    use crate::playstate::PlayState;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    fn make_good(id: usize, name: &str) -> Good {
+        Good {
+            id,
+            name: name.into(),
+            class: None,
+            decay_rate: 0.0,
+            wear_rate: 0.0,
+            decay_result: Default::default(),
+            mass: 1.0,
+            volume: 1.0,
+            tags: Default::default(),
+            categories: Default::default(),
+            storage: Default::default(),
+        }
+    }
+
+    fn make_smith_process(id: usize, out_good: usize) -> Process {
+        let mut p = Process::new(id, &format!("smith_{id}"), 0);
+        p.inputs.push(ProcessInput::new(TIME, 1.0, false, InputType::Consumed, false));
+        p.outputs.push(ProcessOutput { good: out_good, amount: 1.0, fixed: false });
+        p.categories.push("smithing".into());
+        p
+    }
+
+    #[test]
+    fn asymmetric_relations_symmetry_drift_decay_pruning_and_pop_exclusion() {
+        let mut store = RelationsStore::default();
+        let f1 = Actor::Firm(1);
+        let f2 = Actor::Firm(2);
+        let p1 = Actor::Pop(1);
+        let foreign = Actor::Firm(FOREIGN_TRADER_ID);
+
+        // Pops and foreign trader cannot hold pairwise relations.
+        store.add_relation(p1, f1, 0.8);
+        store.add_relation(f1, p1, 0.8);
+        store.add_relation(foreign, f1, 0.8);
+        assert_eq!(store.relation(p1, f1), 0.0);
+        assert_eq!(store.relation(f1, p1), 0.0);
+        assert_eq!(store.relation(foreign, f1), 0.0);
+        assert!(store.relations.is_empty());
+
+        // Pops CAN hold public local_reputation; foreign trader cannot.
+        store.add_local_reputation(p1, 0.4);
+        store.add_local_reputation(foreign, 0.4);
+        assert!((store.local_reputation(p1) - 0.4).abs() < 1e-12);
+        assert_eq!(store.local_reputation(foreign), 0.0);
+
+        // Asymmetric firm <-> firm relations drift toward their midpoint and decay.
+        store.set_relation(f1, f2, 0.8);
+        store.set_relation(f2, f1, 0.2);
+        let cfg = RelationsConfig {
+            daily_decay: 0.01,
+            symmetry_drift: 0.10,
+            prune_epsilon: 1e-3,
+            ..RelationsConfig::default()
+        };
+        store.daily_step(&cfg);
+        let ab = store.relation(f1, f2);
+        let ba = store.relation(f2, f1);
+        // Midpoint is 0.5; drift 0.10 pulls 0.8 -> 0.77 and 0.2 -> 0.23, then * 0.99.
+        assert!((ab - 0.77 * 0.99).abs() < 1e-9, "ab={ab}");
+        assert!((ba - 0.23 * 0.99).abs() < 1e-9, "ba={ba}");
+        assert!((ab - ba).abs() < 0.6, "asymmetry narrowed");
+
+        // Tiny entries are pruned below prune_epsilon.
+        store.set_relation(f1, Actor::Nation(1), 0.0005);
+        store.add_local_reputation(Actor::Nation(1), 0.0005);
+        store.daily_step(&cfg);
+        assert!(!store.relations.contains_key(&(f1, Actor::Nation(1))));
+        assert!(!store.local_reputation.contains_key(&Actor::Nation(1)));
+    }
+
+    #[test]
+    fn pop_merge_weighted_reputation_firm_cleanup_and_pop_id_non_reuse() {
+        let mut state = PlayState {
+            factuals: Factuals::new(),
+            market: Market::new(1),
+            actors: crate::game::actors::Actors::new(),
+            ledger: crate::game::ledger::CoinLedger::default(),
+            turn: 0,
+            is_paused: false,
+        };
+        let mut p1 = Pop::new(1);
+        p1.demographics.household.count = 3.0;
+        let mut p2 = Pop::new(2);
+        p2.demographics.household.count = 1.0;
+        state.actors.pops.insert(1, p1);
+        state.actors.pops.insert(2, p2);
+        state.market.pops.extend([1, 2]);
+        state.market.highest_pop_id = 2;
+
+        state.market.relations.add_local_reputation(Actor::Pop(1), 0.8);
+        state.market.relations.add_local_reputation(Actor::Pop(2), -0.4);
+        // Weighted average: (3 * 0.8 + 1 * -0.4) / 4 = 0.5.
+        state.market.relations.merge_pop_reputation(2, 1, 1.0, 3.0);
+        assert!((state.market.relations.local_reputation(Actor::Pop(1)) - 0.5).abs() < 1e-9);
+        assert_eq!(state.market.relations.local_reputation(Actor::Pop(2)), 0.0);
+
+        // Remove pop 2: next_pop_id must NOT reuse 2.
+        state.actors.pops.remove(&2);
+        state.market.unlist_merged(2, 1);
+        let fresh_id = state.next_pop_id();
+        assert!(fresh_id > 2, "fresh pop id {fresh_id} must not reuse dead pop id 2");
+
+        // Firm liquidation cleanup removes all relations and reputations of dead firm.
+        state.market.relations.add_mutual_relation(Actor::Firm(10), Actor::Firm(11), 0.6);
+        state.market.relations.add_local_reputation(Actor::Firm(10), 0.5);
+        state.market.relations.add_foreign_reputation(Actor::Firm(10), 0.4);
+        state.market.relations.remove_actor(Actor::Firm(10));
+        assert_eq!(state.market.relations.relation(Actor::Firm(10), Actor::Firm(11)), 0.0);
+        assert_eq!(state.market.relations.relation(Actor::Firm(11), Actor::Firm(10)), 0.0);
+        assert_eq!(state.market.relations.local_reputation(Actor::Firm(10)), 0.0);
+        assert_eq!(state.market.relations.foreign_reputation(Actor::Firm(10)), 0.0);
+    }
+
+    #[test]
+    fn relative_size_trade_goodwill_scales_with_counterparty_size_and_special_offers() {
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        let cfg = RelationsConfig::default();
+
+        let mut poor_pop = Pop::new(1);
+        poor_pop.receive_payment(1, 2.0);
+        let mut mega_firm = Firm::new(10, "Mega".into());
+        mega_firm.receive_good(1, 10_000.0);
+        let mut seller_a = Firm::new(20, "SellerA".into());
+        seller_a.receive_good(1, 100.0);
+        let mut seller_b = Firm::new(21, "SellerB".into());
+        seller_b.receive_good(1, 100.0);
+
+        let pops: HashMap<usize, Pop> = [(1, poor_pop.clone())].into_iter().collect();
+        let firms: HashMap<usize, Firm> = [
+            (10, mega_firm.clone()),
+            (20, seller_a.clone()),
+            (21, seller_b.clone()),
+        ].into_iter().collect();
+
+        let events = vec![
+            // 1 coin trade with poor pop (purse 2) -> SellerA
+            SimEvent::Trade { buyer: 1, buyer_firm: false, seller: 20, seller_firm: true, good: 2, money: 1.0 },
+            // 1 coin trade with mega firm (purse 10,000) -> SellerB
+            SimEvent::Trade { buyer: 10, buyer_firm: true, seller: 21, seller_firm: true, good: 2, money: 1.0 },
+        ];
+        let mut rel = RelationsStore::default();
+        apply_daily_trade_and_dividend_events(&mut rel, &cfg, &events, 1, &market, &pops, &firms);
+        assert!(
+            rel.local_reputation(Actor::Firm(20)) > rel.local_reputation(Actor::Firm(21)) * 10.0,
+            "1 coin trade with a poor pop should build far more goodwill than 1 coin with a megafirm"
+        );
+
+        // Special offer goodwill (positive concession) vs badwill (negative squeeze).
+        let pops_s = vec![poor_pop];
+        let firms_s = vec![mega_firm, seller_a, seller_b];
+        let mut rel2 = RelationsStore::default();
+        apply_special_offer_goodwill(
+            &mut rel2,
+            &cfg,
+            &[
+                SpecialOfferRecord { buyer: Actor::Firm(21), seller: Actor::Firm(20), seller_concession: 10.0, buyer_concession: 0.0 },
+                SpecialOfferRecord { buyer: Actor::Firm(20), seller: Actor::Firm(21), seller_concession: -10.0, buyer_concession: 0.0 },
+            ],
+            1,
+            &market,
+            &pops_s,
+            &firms_s,
+        );
+        assert!(rel2.relation(Actor::Firm(21), Actor::Firm(20)) > 0.0, "generous special offer builds goodwill");
+        assert!(rel2.relation(Actor::Firm(20), Actor::Firm(21)) < 0.0, "aggressive squeeze builds badwill");
+    }
+
+    #[test]
+    fn firm_diplomacy_befriends_peers_and_antagonizes_rivals() {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(2, make_good(2, "iron"));
+        factuals.processes.insert(100, make_smith_process(100, 2));
+
+        let mut market = Market::new(1);
+        let mut friendly = Firm::new(1, "Friendly".into());
+        friendly.personality.centralization = 0.6;
+        friendly.personality.aggression = -0.5;
+        friendly.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+
+        let mut aggressive = Firm::new(2, "Aggressive".into());
+        aggressive.personality.centralization = -0.5;
+        aggressive.personality.aggression = 0.9;
+        aggressive.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+
+        let firms: HashMap<usize, Firm> = [(1, friendly), (2, aggressive)].into_iter().collect();
+        market.firms.extend([1, 2]);
+
+        run_firm_diplomacy(&factuals, &mut market, &firms);
+        assert!(market.relations.relation(Actor::Firm(2), Actor::Firm(1)) > 0.0);
+        assert!(market.relations.relation(Actor::Firm(1), Actor::Firm(2)) < 0.0);
+    }
+
+    #[test]
+    fn banking_default_screening_rate_spread_and_depositor_preference() {
+        let mut factuals = Factuals::new();
+        let coin_good = make_good(1, "coin");
+        factuals.goods.insert(1, coin_good);
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(1, 1.0);
+
+        // 1. Loan default hits (bank -> borrower) and borrower local_reputation negatively.
+        let mut bank = Firm::new(10, "Bank".into());
+        bank.receive_good(1, 500.0);
+        let mut bk = Bank::default();
+        bk.deposit_rate = 0.01;
+        bk.loan_rate = 0.05;
+        bk.loans.push(Loan::new(Actor::Firm(20), 50.0, 0.05, 30));
+        bank.econ_modules.push(EconomicModule::Bank(bk));
+        let mut defaulter = Firm::new(20, "Defaulter".into());
+        defaulter.reserve_target = 0.0;
+        let mut pops: Vec<Pop> = Vec::new();
+        let mut firms = vec![bank, defaulter];
+        for _ in 0..LOAN_DEFAULT_DAYS {
+            run_bank_phase(&mut market, &factuals, &mut pops, &mut firms, None);
+        }
+        assert!(market.relations.relation(Actor::Firm(10), Actor::Firm(20)) < -0.2);
+        assert!(market.relations.local_reputation(Actor::Firm(20)) < -0.1);
+
+        // 2. Credit screening refuses severely negative borrower, while good borrower gets lower rate.
+        let mut market2 = Market::new(1);
+        market2.currencies.push(1);
+        market2.set_amv(1, 1.0);
+        market2.relations.set_relation(Actor::Firm(10), Actor::Firm(20), -0.9);
+        market2.relations.add_local_reputation(Actor::Firm(20), -0.9);
+        market2.relations.set_relation(Actor::Firm(10), Actor::Firm(21), 0.9);
+        market2.relations.add_local_reputation(Actor::Firm(21), 0.9);
+
+        let mut b2 = Firm::new(10, "Bank".into());
+        b2.receive_good(1, 500.0);
+        let mut bk2 = Bank::default();
+        bk2.loan_rate = 0.05;
+        b2.econ_modules.push(EconomicModule::Bank(bk2));
+        let mut bad_f = Firm::new(20, "Bad".into());
+        bad_f.reserve_target = 40.0;
+        let mut good_f = Firm::new(21, "Good".into());
+        good_f.reserve_target = 40.0;
+        let mut firms2 = vec![b2, bad_f, good_f];
+        run_bank_phase(&mut market2, &factuals, &mut pops, &mut firms2, None);
+        let loans = &firms2[0].bank().unwrap().loans;
+        assert!(!loans.iter().any(|l| l.borrower == Actor::Firm(20)), "severely negative borrower must be refused");
+        let good_loan = loans.iter().find(|l| l.borrower == Actor::Firm(21)).expect("good borrower gets loan");
+        assert!(good_loan.rate < 0.05, "high-rep borrower gets lower rate spread: {}", good_loan.rate);
+
+        // 3. Depositor prefers higher-reputation bank at equal deposit rates.
+        let mut market3 = Market::new(1);
+        market3.currencies.push(1);
+        market3.set_amv(1, 1.0);
+        market3.relations.add_local_reputation(Actor::Firm(11), -0.5);
+        market3.relations.add_local_reputation(Actor::Firm(12), 0.8);
+        let mut bank_low = Firm::new(11, "LowRepBank".into());
+        bank_low.receive_good(1, 100.0);
+        let mut bk_l = Bank::default();
+        bk_l.deposit_rate = 0.02;
+        bank_low.econ_modules.push(EconomicModule::Bank(bk_l));
+        let mut bank_high = Firm::new(12, "HighRepBank".into());
+        bank_high.receive_good(1, 100.0);
+        let mut bk_h = Bank::default();
+        bk_h.deposit_rate = 0.02;
+        bank_high.econ_modules.push(EconomicModule::Bank(bk_h));
+        let mut depositor = Firm::new(30, "Dep".into());
+        depositor.receive_good(1, 40.0);
+        let mut firms3 = vec![bank_low, bank_high, depositor];
+        run_bank_phase(&mut market3, &factuals, &mut pops, &mut firms3, None);
+        assert!(
+            firms3[1].bank().unwrap().total_deposits() > firms3[0].bank().unwrap().total_deposits(),
+            "depositor should favor higher-reputation bank at equal deposit rates"
+        );
+    }
+
+    #[test]
+    fn shopping_loyalty_and_auction_tie_breaking_prefer_higher_affinity() {
+        let mut store = RelationsStore::default();
+        let buyer = Actor::Pop(1);
+        let good_seller = Actor::Firm(10);
+        let bad_seller = Actor::Firm(11);
+        store.add_local_reputation(good_seller, 0.9);
+        store.add_local_reputation(bad_seller, -0.9);
+        let offers = vec![
+            SellOffer { seller: bad_seller, good: 2, amount: 10.0 },
+            SellOffer { seller: good_seller, good: 2, amount: 10.0 },
+        ];
+        let mut rng = StdRng::seed_from_u64(42);
+        let mut good_picks = 0usize;
+        for _ in 0..200 {
+            if let Some((s, _)) = crate::game::pop::pick_seller_with_relations(&offers, 2, buyer, 1.0, &mut rng, None, &store, 0.6) {
+                if s == good_seller {
+                    good_picks += 1;
+                }
+            }
+        }
+        assert!(good_picks > 140, "loyalty should strongly favor high-reputation seller, got {good_picks}/200");
+
+        // Auction tie-breaking among equal-priced asks favors higher affinity.
+        let mut factuals = Factuals::new();
+        let coin_good = make_good(1, "coin");
+        factuals.goods.insert(1, coin_good);
+        let mut land = make_good(47, "land");
+        land.tags.insert(GoodTag::Auctioned);
+        factuals.goods.insert(47, land);
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.set_amv(1, 1.0);
+        market.set_amv(47, 10.0);
+        market.relations.add_local_reputation(Actor::Firm(10), 0.9);
+        market.relations.add_local_reputation(Actor::Firm(11), -0.9);
+
+        let mut pop = Pop::new(1);
+        pop.receive_payment(1, 100.0);
+        let mut s_good = Firm::new(10, "Good".into());
+        s_good.receive_good(47, 5.0);
+        let mut s_bad = Firm::new(11, "Bad".into());
+        s_bad.receive_good(47, 5.0);
+        let mut pops = vec![pop];
+        let mut firms = vec![s_bad, s_good];
+        let intents = vec![
+            AuctionIntent { actor: Actor::Pop(1), good: 47, bid: Some(15.0), reasonable_ask: None, unreasonable_ask: None },
+            AuctionIntent { actor: Actor::Firm(10), good: 47, bid: None, reasonable_ask: Some(10.0), unreasonable_ask: None },
+            AuctionIntent { actor: Actor::Firm(11), good: 47, bid: None, reasonable_ask: Some(10.0), unreasonable_ask: None },
+        ];
+        run_auctions_with(&mut market, &factuals, &mut pops, &mut firms, &mut rng, &intents);
+        assert!(firms[1].holding(1) > 0.0, "high-reputation seller should win equal-price auction tie-break");
+        assert_eq!(firms[0].holding(1), 0.0);
+    }
+
+    #[test]
+    fn foreign_reputation_drives_sovereign_risk_multiplier_foreign_rate_and_border_trade_prices() {
+        let nation = Nation::new(1, "Test");
+        let neutral = nation.foreign_risk_multiplier_with_reputation(0.0, 0.25);
+        let good = nation.foreign_risk_multiplier_with_reputation(0.8, 0.25);
+        let bad = nation.foreign_risk_multiplier_with_reputation(-0.8, 0.25);
+        assert!(good < neutral, "positive foreign rep lowers risk multiplier");
+        assert!(bad > neutral, "negative foreign rep raises risk multiplier");
+
+        let mut n_good = Nation::new(1, "Good");
+        let mut n_bad = Nation::new(2, "Bad");
+        n_good.revenue_ema = 100.0;
+        n_bad.revenue_ema = 100.0;
+        for _ in 0..20 {
+            n_good.update_foreign_rate_with_reputation(0.0, 0.8, 0.25);
+            n_bad.update_foreign_rate_with_reputation(0.0, -0.8, 0.25);
+        }
+        assert!(n_good.foreign_rate < n_bad.foreign_rate, "foreign rate must respond to foreign reputation");
+
+        // BorderMerchant import cost improves with positive foreign_reputation vs negative.
+        let run_import = |rep: f64| -> f64 {
+            let mut factuals = Factuals::new();
+            let coin = make_good(1, "coin");
+                factuals.goods.insert(1, coin);
+            factuals.goods.insert(2, make_good(2, "silk"));
+            factuals.goods.insert(PORT_HANDLING, make_good(PORT_HANDLING, "port_handling"));
+            let mut market = Market::new(1);
+            market.currencies.push(1);
+            market.set_amv(1, 1.0);
+            market.set_amv(2, 20.0);
+            market.set_amv(PORT_HANDLING, 1.0);
+            market.relations.add_foreign_reputation(Actor::Firm(10), rep);
+            let mut ext = ExternalMarket::default();
+            ext.min_margin = 0.05;
+            ext.handling_per_bulk = 0.0;
+            ext.crew_per_handling = 0.0;
+            ext.goods.insert(2, ExternalGood::new(10.0, 0.1, 1000.0));
+            market.external = Some(ext);
+            let mut merch = Firm::new(10, "BM".into());
+            merch.receive_good(1, 200.0);
+            merch.econ_modules.push(EconomicModule::BorderMerchant(BorderMerchant::new(0)));
+            let mut pops = Vec::new();
+            let mut firms = vec![merch];
+            let mut offers = Vec::new();
+            let banned = std::collections::HashSet::new();
+            let mut sales = HashMap::new();
+            let mut book = ShopBook::default();
+            crate::game::trade::run_trade_phase(&mut market, &factuals, &mut pops, &mut firms, &mut offers, None, &banned, &mut sales, &mut book);
+            firms[0].holding(1)
+        };
+        let cash_good = run_import(0.9);
+        let cash_bad = run_import(-0.9);
+        assert!(cash_good > cash_bad, "positive foreign rep should pay less per import: good={cash_good} vs bad={cash_bad}");
+    }
+
+    #[test]
+    fn mutual_firm_relation_gates_block_low_rapport_and_ease_association_to_trust_upgrade() {
+        let mut factuals = Factuals::new();
+        let coin = make_good(1, "coin");
+        factuals.goods.insert(1, coin);
+        factuals.goods.insert(2, make_good(2, "iron"));
+        factuals.processes.insert(100, make_smith_process(100, 2));
+
+        // 1. Partnership gate: 50% mutual ownership with 0.0 relation -> blocked; 0.30 -> forms.
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        let mut p1 = Pop::new(1);
+        p1.property.insert(share_id(1), PopPRow::new(6.0));
+        p1.property.insert(share_id(2), PopPRow::new(6.0));
+        let mut p2 = Pop::new(2);
+        p2.property.insert(share_id(1), PopPRow::new(4.0));
+        p2.property.insert(share_id(2), PopPRow::new(4.0));
+        let pops: HashMap<usize, Pop> = [(1, p1), (2, p2)].into_iter().collect();
+        let mut f1 = Firm::new(1, "A".into());
+        f1.shares_outstanding = 10.0;
+        let mut f2 = Firm::new(2, "B".into());
+        f2.shares_outstanding = 10.0;
+        let mut firms: HashMap<usize, Firm> = [(1, f1), (2, f2)].into_iter().collect();
+        market.firms.extend([1, 2]);
+        market.pops.extend([1, 2]);
+        market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
+        assert!(refresh_partnerships(&factuals, &mut market, &mut firms).is_empty(), "low rapport blocks Partnership");
+        market.relations.add_mutual_relation(Actor::Firm(1), Actor::Firm(2), 0.30);
+        assert!(refresh_partnerships(&factuals, &mut market, &mut firms).contains(&(1, 2)), "high rapport allows Partnership");
+
+        // 2. Association co-founding gate: 3-firm cluster blocked at 0.0 relation, forms at 0.30.
+        let mut m_cf = Market::new(1);
+        m_cf.currencies.push(1);
+        let mut cf_firms: HashMap<usize, Firm> = HashMap::new();
+        for id in [1usize, 2, 3] {
+            let mut f = Firm::new(id, format!("F{id}"));
+            f.shares_outstanding = 10.0;
+            f.personality.centralization = 0.5;
+            f.receive_good(1, 200.0);
+            f.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+            cf_firms.insert(id, f);
+            m_cf.firms.insert(id);
+        }
+        for a in [1usize, 2, 3] {
+            for b in [1usize, 2, 3] {
+                if a != b {
+                    cf_firms.get_mut(&a).unwrap().property.insert(share_id(b), FirmPRow::new().with_quantity(2.0));
+                }
+            }
+        }
+        let mut cf_pops: HashMap<usize, Pop> = HashMap::new();
+        m_cf.ownership_graph = OwnershipGraph::build_from_maps(&m_cf, &cf_pops, &cf_firms);
+        let mut f_mut = factuals.clone();
+        assert!(run_association_cofounding(1, &mut f_mut, &mut m_cf, &mut cf_pops, &mut cf_firms).is_empty(), "low rapport blocks co-founding");
+        for a in [1usize, 2, 3] {
+            for b in [1usize, 2, 3] {
+                if a != b {
+                    m_cf.relations.add_mutual_relation(Actor::Firm(a), Actor::Firm(b), 0.30);
+                }
+            }
+        }
+        assert_eq!(run_association_cofounding(2, &mut f_mut, &mut m_cf, &mut cf_pops, &mut cf_firms).len(), 1, "high rapport allows co-founding");
+
+        // 3. Direct Standard -> Trust requires 0.35, while Association -> Trust upgrade only needs 0.10.
+        let mut m_tr = Market::new(1);
+        m_tr.currencies.push(1);
+        let mut tr_firms: HashMap<usize, Firm> = HashMap::new();
+        let mut hub = Firm::new(20, "Hub".into());
+        hub.shares_outstanding = 10.0;
+        hub.personality.centralization = 0.6;
+        hub.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        tr_firms.insert(20, hub);
+        m_tr.firms.insert(20);
+        for mid in [21usize, 22, 23] {
+            let mut m = Firm::new(mid, format!("M{mid}"));
+            m.shares_outstanding = 10.0;
+            m.personality.centralization = 0.6;
+            m.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+            m.property.insert(share_id(20), FirmPRow::new().with_quantity(3.0));
+            tr_firms.insert(mid, m);
+            tr_firms.get_mut(&20).unwrap().property.insert(share_id(mid), FirmPRow::new().with_quantity(3.0));
+            m_tr.firms.insert(mid);
+            // Set mutual relation to 0.15: above trust_upgrade_min_relation (0.10) but below direct_trust_min_relation (0.35) & association_min_relation (0.25).
+            m_tr.relations.add_mutual_relation(Actor::Firm(20), Actor::Firm(mid), 0.15);
+        }
+        let mut tr_pops: HashMap<usize, Pop> = HashMap::new();
+        for mid in [21usize, 22, 23] {
+            let mut out_pop = Pop::new(100 + mid);
+            out_pop.property.insert(share_id(mid), PopPRow::new(7.0));
+            tr_pops.insert(out_pop.id, out_pop);
+            m_tr.pops.insert(100 + mid);
+        }
+        let mut hub_pop = Pop::new(100);
+        hub_pop.property.insert(share_id(20), PopPRow::new(1.0));
+        tr_pops.insert(100, hub_pop);
+        m_tr.pops.insert(100);
+        m_tr.ownership_graph = OwnershipGraph::build_from_maps(&m_tr, &tr_pops, &tr_firms);
+        classify_mutual_structures(&factuals, &m_tr, &tr_pops, &mut tr_firms);
+        assert_eq!(tr_firms[&20].structure, FirmStructure::Standard, "0.15 rapport must block straight-to-Trust");
+
+        // Once already an Association, the same 0.15 rapport easily upgrades to Trust!
+        tr_firms.get_mut(&20).unwrap().structure = FirmStructure::Association;
+        classify_mutual_structures(&factuals, &m_tr, &tr_pops, &mut tr_firms);
+        assert_eq!(tr_firms[&20].structure, FirmStructure::Trust, "0.15 rapport should allow Association -> Trust upgrade");
+    }
+}
