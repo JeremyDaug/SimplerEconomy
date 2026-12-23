@@ -172,7 +172,7 @@ name = "military_supplies"
 mass = 1.0
 volume = 0.002
 decay_rate = 0.05
-tags = []
+tags = ["military_supply"]
 
 # Shoreline. Finite plots of coast a dock can stand on. Mirrors land: restricted
 # and immobile so it stays in its market, auctioned so it clears only on the
@@ -347,7 +347,7 @@ name = "bronze_token"
 mass = 0.01
 volume = 0.000001
 decay_rate = 0.01
-tags = ["money"]
+tags = ["money", "weapon"]
 
 [[goods]]
 id = 32
@@ -690,7 +690,7 @@ name = "armor"
 mass = 5.0
 volume = 0.01
 decay_rate = 0.01
-tags = []
+tags = ["armor"]
 
 # Military supplies. Food and basics for soldiers.
 storage = { classes = ["dry_goods"] }

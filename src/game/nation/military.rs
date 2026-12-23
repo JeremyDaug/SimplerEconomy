@@ -11,10 +11,11 @@ use super::Nation;
 #[cfg(doc)]
 use super::DecreeKind;
 use super::constants::{
-    ARMOR_GOOD, BLADES_GOOD, DEFAULT_ENFORCEMENT_SHARE, DEFAULT_GEAR_DECAY_RATE, EPS_TIGHT,
-    MAX_SUBSIDY_UNITS, MILITARY_GOODS, MILITARY_REFORM_READINESS, MIN_NET_COST_SHARE,
+    DEFAULT_ENFORCEMENT_SHARE, DEFAULT_GEAR_DECAY_RATE, EPS_TIGHT,
+    MAX_SUBSIDY_UNITS, MILITARY_REFORM_READINESS, MIN_NET_COST_SHARE,
     MIN_QUOTE_PRICE, UNPRICED_RESALE_SHARE,
 };
+use crate::game::good::GoodTag;
 
 /// # Nation
 ///
@@ -230,11 +231,21 @@ impl Nation {
         self.military.effective_size() * mult
     }
 
-    pub fn update_military_ratings(&mut self) {
-        let blades = self.holding(BLADES_GOOD);
-        let armor = self.holding(ARMOR_GOOD);
+    /// Rolls force and armor toward what the held gear supports.
+    ///
+    /// Force is the total holdings of goods tagged [`GoodTag::Weapon`].
+    /// Armor is the total holdings of goods tagged [`GoodTag::Armor`].
+    /// The good ids do not matter; only the tags do.
+    pub fn update_military_ratings(&mut self, factuals: &Factuals) {
+        let blades = self.holding_of_tag(factuals, GoodTag::Weapon);
+        let armor = self.holding_of_tag(factuals, GoodTag::Armor);
         let scale = if self.has_military_reform() { MILITARY_REFORM_READINESS } else { 1.0 };
         self.military.roll_ratings_scaled(blades, armor, scale);
+    }
+
+    /// Total quantity this nation holds of goods carrying `tag`.
+    fn holding_of_tag(&self, factuals: &Factuals, tag: GoodTag) -> f64 {
+        factuals.goods_with_tag(tag).iter().map(|&id| self.holding(id)).sum()
     }
 
     /// # Pay Soldiers
@@ -318,10 +329,18 @@ impl Nation {
     /// armor (116), and supplies (117) at their decay rate and market price.
     pub fn soldier_gear_upkeep(&self, market: &Market, factuals: &Factuals) -> f64 {
         let mut gear = 0.0;
-        for good in MILITARY_GOODS {
-            let decay = factuals.goods.get(&good).map(|g| g.decay_rate).unwrap_or(DEFAULT_GEAR_DECAY_RATE);
-            let price = market.price(good).max(MIN_QUOTE_PRICE);
-            gear += decay * price;
+        for tag in [GoodTag::Weapon, GoodTag::Armor, GoodTag::MilitarySupply] {
+            let goods = factuals.goods_with_tag(tag);
+            if goods.is_empty() { continue; }
+            // Average decay*price across goods of this role, so one weapon
+            // and three cost the same per soldier as one of the middle.
+            let mut sum = 0.0;
+            for good in &goods {
+                let decay = factuals.goods.get(good).map(|g| g.decay_rate).unwrap_or(DEFAULT_GEAR_DECAY_RATE);
+                let price = market.price(*good).max(MIN_QUOTE_PRICE);
+                sum += decay * price;
+            }
+            gear += sum / goods.len() as f64;
         }
         gear
     }

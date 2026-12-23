@@ -814,6 +814,18 @@ impl Factuals {
         self.goods.iter().filter(|(_, good)| good.is_land_use()).map(|(&id, _)| id).min()
     }
 
+    /// # Goods With Tag
+    ///
+    /// Every loaded good that carries `tag`, lowest id first.
+    pub fn goods_with_tag(&self, tag: crate::game::good::GoodTag) -> Vec<usize> {
+        let mut ids: Vec<usize> = self.goods.iter()
+            .filter(|(_, good)| good.tags.contains(&tag))
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// # Research Good
     ///
     /// The first good firms buy as research.

@@ -1017,7 +1017,7 @@ impl PlayState {
             nation.military.target_size = target_size;
             self.reconcile_standing_army(&mut nation);
             // Force and armor roll toward what today's men and held gear support.
-            nation.update_military_ratings();
+            nation.update_military_ratings(&self.factuals);
 
             // Pay hired soldiers (bounded by debt_cap), agents, and politicos in deterministic pop id order.
             // Wages come from treasury coin on hand; no new debt is printed in a budgetary crisis.

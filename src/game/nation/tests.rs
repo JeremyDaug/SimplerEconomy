@@ -11,7 +11,35 @@ use crate::game::pop::SellOffer;
 use crate::game::module::{GoodTarget, Module, PublicPricing};
 
 use super::*;
-use super::constants::{BLADES_GOOD, ARMOR_GOOD, SUPPLIES_GOOD};
+
+/// Synthetic goods for military tests. The ids are local to the tests;
+/// the military finds them by tag, not by id.
+const TEST_WEAPON: usize = 17;
+const TEST_ARMOR: usize = 116;
+const TEST_SUPPLIES: usize = 117;
+
+fn military_factuals() -> Factuals {
+    let mut f = Factuals::new();
+    let tagged = |id: usize, name: &str, tag: GoodTag| Good {
+        id,
+        name: name.into(),
+        class: None,
+        decay_rate: 0.0,
+        wear_rate: 0.0,
+        decay_result: Default::default(),
+        mass: 0.0,
+        volume: 0.0,
+        tags: [tag].into_iter().collect(),
+        categories: Default::default(),
+        storage: Default::default(),
+    };
+    f.goods.insert(TEST_WEAPON, tagged(TEST_WEAPON, "test_weapon", GoodTag::Weapon));
+    f.goods.insert(TEST_ARMOR, tagged(TEST_ARMOR, "test_armor", GoodTag::Armor));
+    f.goods.insert(TEST_SUPPLIES, tagged(TEST_SUPPLIES, "test_supplies", GoodTag::MilitarySupply));
+    f
+}
+
+use crate::game::good::{Good, GoodTag};
 
 #[test]
 fn good_target_matching() {
@@ -211,6 +239,7 @@ fn early_buy_and_firm_creation() {
 
 #[test]
 fn early_buys_deduct_seller_stock_and_do_not_duplicate() {
+    let factuals = military_factuals();
     use crate::game::firm::FirmPRow;
     use crate::game::pop::SellOffer;
     use crate::game::pop_property::PopPRow;
@@ -218,7 +247,7 @@ fn early_buys_deduct_seller_stock_and_do_not_duplicate() {
     let coin = 0usize;
     let grain = 1usize;
     let bureaucracy = 111usize;
-    let blades = BLADES_GOOD;
+    let blades = TEST_WEAPON;
 
     let mut nation = Nation::new(1, "Test");
     nation.receive(coin, 500.0);
@@ -253,7 +282,6 @@ fn early_buys_deduct_seller_stock_and_do_not_duplicate() {
         SellOffer { seller: Actor::Pop(10), good: bureaucracy, amount: 5.0 },
         SellOffer { seller: Actor::Firm(20), good: blades, amount: 5.0 },
     ];
-    let factuals = Factuals::new();
     let mut sales = HashMap::new();
 
     // 1. early_market_day clamps to pop's actual 4 units and deducts them.
@@ -272,7 +300,7 @@ fn early_buys_deduct_seller_stock_and_do_not_duplicate() {
 
     // 3. buy_military_goods deducts blades from firm 20 and updates sold_value.
     let m_before = firms[0].holding(blades) + nation.holding(blades);
-    nation.buy_military_goods(&market, &mut offers, &mut pops, &mut firms, &mut sales);
+    nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, None);
     let m_after = firms[0].holding(blades) + nation.holding(blades);
     assert!((nation.holding(blades) - 3.0).abs() < 1e-9);
     assert!((firms[0].holding(blades) - 2.0).abs() < 1e-9);
@@ -367,7 +395,7 @@ fn nation_property_decays_by_good_decay_rate() {
     let mut factuals = Factuals::new();
     for (id, name, rate) in [
         (111usize, "bureaucracy", 1.0),
-        (ARMOR_GOOD, "armor", 0.01),
+        (TEST_ARMOR, "armor", 0.01),
         (1, "grain", 0.0),
     ] {
         factuals.goods.insert(
@@ -389,14 +417,14 @@ fn nation_property_decays_by_good_decay_rate() {
     }
     let mut nation = Nation::new(1, "Test");
     nation.receive(111, 10.0);
-    nation.receive(ARMOR_GOOD, 100.0);
+    nation.receive(TEST_ARMOR, 100.0);
     nation.receive(1, 50.0);
 
     let decayed = nation.decay_goods(&factuals);
     assert_eq!(nation.holding(111), 0.0, "bureaucracy with decay 1.0 must vanish");
     assert!((decayed[&111] - 10.0).abs() < 1e-9);
-    assert!((nation.holding(ARMOR_GOOD) - 99.0).abs() < 1e-9, "armor with decay 0.01 loses 1%");
-    assert!((decayed[&ARMOR_GOOD] - 1.0).abs() < 1e-9);
+    assert!((nation.holding(TEST_ARMOR) - 99.0).abs() < 1e-9, "armor with decay 0.01 loses 1%");
+    assert!((decayed[&TEST_ARMOR] - 1.0).abs() < 1e-9);
     assert!((nation.holding(1) - 50.0).abs() < 1e-9, "non-decaying good stays intact");
     assert!(!decayed.contains_key(&1));
 }
@@ -842,18 +870,19 @@ fn plan_standing_army_lifts_wage_toward_common_needs_only_at_the_cap() {
 
 #[test]
 fn unarmed_soldiers_stabilize_at_manpower_baseline() {
+    let factuals = military_factuals();
     let mut nation = Nation::new(1, "Test");
     nation.military.size = 10.0;
     nation.military.enforcement_share = 0.0;
     // No blades, no armor held: every man still counts 1 force and 1 armor.
     assert_eq!(nation.military.stabilized_ratings(0.0, 0.0), (10.0, 10.0));
     for _ in 0..120 {
-        nation.update_military_ratings();
+        nation.update_military_ratings(&factuals);
     }
     assert!((nation.military.force - 10.0).abs() < 0.01, "baseline force = size, got {}", nation.military.force);
     assert!((nation.military.armor - 10.0).abs() < 0.01, "baseline armor = size, got {}", nation.military.armor);
     // Supplies do not change the rating for now.
-    nation.receive(SUPPLIES_GOOD, 100.0);
+    nation.receive(TEST_SUPPLIES, 100.0);
     assert_eq!(nation.military.stabilized_ratings(0.0, 0.0), (10.0, 10.0));
 }
 
@@ -879,15 +908,16 @@ fn equipment_multiplies_armed_men_up_to_one_arm_and_one_armor_each() {
 
 #[test]
 fn military_ratings_roll_up_and_down_toward_manpower_and_gear() {
+    let factuals = military_factuals();
     let mut nation = Nation::new(1, "Test");
     nation.military.size = 10.0;
     nation.military.enforcement_share = 0.0;
-    nation.receive(BLADES_GOOD, 10.0);
-    nation.receive(ARMOR_GOOD, 10.0);
+    nation.receive(TEST_WEAPON, 10.0);
+    nation.receive(TEST_ARMOR, 10.0);
     // Rises smoothly from 0 toward 20 (10 men, each armed and armored) without overshooting.
     let mut last = 0.0;
     for _ in 0..120 {
-        nation.update_military_ratings();
+        nation.update_military_ratings(&factuals);
         assert!(nation.military.force >= last - 1e-12);
         assert!(nation.military.force <= 20.0 + 1e-9);
         last = nation.military.force;
@@ -898,15 +928,15 @@ fn military_ratings_roll_up_and_down_toward_manpower_and_gear() {
     let mut fresh = Nation::new(1, "Test");
     fresh.military.size = 10.0;
     fresh.military.enforcement_share = 0.0;
-    fresh.receive(BLADES_GOOD, 10.0);
-    fresh.update_military_ratings();
+    fresh.receive(TEST_WEAPON, 10.0);
+    fresh.update_military_ratings(&factuals);
     assert!((fresh.military.force - MILITARY_RATING_RATE * 20.0).abs() < 1e-9);
     // Lose the gear: force and armor roll back down to the manpower baseline, not to 0.
-    nation.pay_out(BLADES_GOOD, 10.0);
-    nation.pay_out(ARMOR_GOOD, 10.0);
+    nation.pay_out(TEST_WEAPON, 10.0);
+    nation.pay_out(TEST_ARMOR, 10.0);
     let mut prev = nation.military.force;
     for _ in 0..200 {
-        nation.update_military_ratings();
+        nation.update_military_ratings(&factuals);
         assert!(nation.military.force <= prev + 1e-12, "force only falls once gear is gone");
         assert!(nation.military.force >= 10.0 - 1e-9, "never below the baseline of one per man");
         prev = nation.military.force;
@@ -916,7 +946,7 @@ fn military_ratings_roll_up_and_down_toward_manpower_and_gear() {
     // Losing men lowers the target too.
     nation.military.size = 4.0;
     for _ in 0..200 {
-        nation.update_military_ratings();
+        nation.update_military_ratings(&factuals);
     }
     assert!((nation.military.force - 4.0).abs() < 0.01);
 }
@@ -924,8 +954,9 @@ fn military_ratings_roll_up_and_down_toward_manpower_and_gear() {
 #[test]
 fn repeated_military_purchases_do_not_ratchet_force() {
     use crate::game::firm::FirmPRow;
+    let factuals = military_factuals();
     let coin = 0usize;
-    let blades = BLADES_GOOD;
+    let blades = TEST_WEAPON;
     let mut nation = Nation::new(1, "Test");
     nation.receive(coin, 1000.0);
     nation.military.size = 3.0;
@@ -940,14 +971,14 @@ fn repeated_military_purchases_do_not_ratchet_force() {
     let mut sales = HashMap::new();
     for _ in 0..10 {
         let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: blades, amount: 50.0 }];
-        nation.buy_military_goods(&market, &mut offers, &mut pops, &mut firms, &mut sales);
+        nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, None);
     }
     assert!((nation.holding(blades) - 3.0).abs() < 1e-9, "only one blade per man is held");
     assert_eq!(nation.military.force, 0.0, "buying gear does not add force by itself; it only raises the rolling target");
     for _ in 0..100 {
-        nation.update_military_ratings();
+        nation.update_military_ratings(&factuals);
         let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: blades, amount: 50.0 }];
-        nation.buy_military_goods(&market, &mut offers, &mut pops, &mut firms, &mut sales);
+        nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, None);
     }
     // 3 men all armed: 3 * 2.0, however many buys happened.
     assert!((nation.military.force - 6.0).abs() < 0.01, "force is stable, not ratcheting: {}", nation.military.force);
@@ -955,19 +986,20 @@ fn repeated_military_purchases_do_not_ratchet_force() {
 
 #[test]
 fn empty_army_has_no_force_offence_or_defence() {
+    let factuals = military_factuals();
     let mut nation = Nation::new(1, "Test");
     nation.military.size = 5.0;
     nation.military.enforcement_share = 0.0;
-    nation.receive(BLADES_GOOD, 5.0);
-    nation.receive(ARMOR_GOOD, 5.0);
+    nation.receive(TEST_WEAPON, 5.0);
+    nation.receive(TEST_ARMOR, 5.0);
     for _ in 0..50 {
-        nation.update_military_ratings();
+        nation.update_military_ratings(&factuals);
     }
     assert!(nation.military.force > 5.0 && nation.military.armor > 5.0);
     assert!(nation.military.offensive_power() > 0.0 && nation.military.defensive_power() > 0.0);
     // The men leave; the gear stays in the treasury. Everything zeroes at once.
     nation.military.size = 0.0;
-    nation.update_military_ratings();
+    nation.update_military_ratings(&factuals);
     assert_eq!(nation.military.force, 0.0);
     assert_eq!(nation.military.armor, 0.0);
     assert_eq!(nation.military.offensive_power(), 0.0);
@@ -977,7 +1009,7 @@ fn empty_army_has_no_force_offence_or_defence() {
     nation.military.armor = 99.0;
     assert_eq!(nation.military.offensive_power(), 0.0);
     assert_eq!(nation.military.defensive_power(), 0.0);
-    nation.update_military_ratings();
+    nation.update_military_ratings(&factuals);
     assert_eq!((nation.military.force, nation.military.armor), (0.0, 0.0));
 }
 
@@ -1003,8 +1035,8 @@ fn dealing_factuals() -> Factuals {
 fn armor_market() -> Market {
     let mut market = Market::new(1);
     market.currencies.push(0);
-    market.set_amv(ARMOR_GOOD, 1.0);
-    market.set_amv(SUPPLIES_GOOD, 1.0);
+    market.set_amv(TEST_ARMOR, 1.0);
+    market.set_amv(TEST_SUPPLIES, 1.0);
     market
 }
 
@@ -1019,24 +1051,24 @@ fn unmet_military_demand_is_logged_and_pulls_armor_and_supplies_prices_up() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(7);
 
     nation_market_day(&mut market, &factuals, &mut nation, &mut rng);
-    for good in [ARMOR_GOOD, SUPPLIES_GOOD] {
+    for good in [TEST_ARMOR, TEST_SUPPLIES] {
         let row = &market.goods[&good];
         assert!((row.sought - 5.0).abs() < 1e-9, "good {good}: army of 5 seeks 5, got {}", row.sought);
         assert!(row.unmet > 0.0, "good {good}: unmet demand recorded");
         assert!(row.deal.stand_in_bid.is_some(), "good {good}: nation's unmet bid stands in");
         assert!(market.demand_gap(good, 0.0) > 0.0, "good {good}: founders see the gap");
     }
-    let start = (market.price(ARMOR_GOOD), market.price(SUPPLIES_GOOD));
+    let start = (market.price(TEST_ARMOR), market.price(TEST_SUPPLIES));
     let mut last = start;
     for _ in 0..20 {
         nation_market_day(&mut market, &factuals, &mut nation, &mut rng);
-        let now = (market.price(ARMOR_GOOD), market.price(SUPPLIES_GOOD));
+        let now = (market.price(TEST_ARMOR), market.price(TEST_SUPPLIES));
         assert!(now.0 >= last.0 - 1e-12 && now.1 >= last.1 - 1e-12, "prices do not fall while unmet: {last:?} -> {now:?}");
         last = now;
     }
     assert!(last.0 > start.0 * 1.2, "armor price pulled up: {} -> {}", start.0, last.0);
     assert!(last.1 > start.1 * 1.2, "supplies price pulled up: {} -> {}", start.1, last.1);
-    assert!(nation.buy_bids[&ARMOR_GOOD] > 1.0, "nation bid stepped up: {}", nation.buy_bids[&ARMOR_GOOD]);
+    assert!(nation.buy_bids[&TEST_ARMOR] > 1.0, "nation bid stepped up: {}", nation.buy_bids[&TEST_ARMOR]);
     assert_eq!(nation.holding(0), 1000.0, "nothing bought, nothing paid");
 }
 
@@ -1050,16 +1082,16 @@ fn broke_nation_at_debt_cap_records_no_military_demand() {
     nation.debt = nation.debt_cap();
     assert_eq!(nation.buying_power(0, true), 0.0);
     let mut rng = rand::rngs::StdRng::seed_from_u64(7);
-    let start = (market.price(ARMOR_GOOD), market.price(SUPPLIES_GOOD));
+    let start = (market.price(TEST_ARMOR), market.price(TEST_SUPPLIES));
     for _ in 0..20 {
         nation_market_day(&mut market, &factuals, &mut nation, &mut rng);
     }
-    for good in [ARMOR_GOOD, SUPPLIES_GOOD] {
+    for good in [TEST_ARMOR, TEST_SUPPLIES] {
         let row = &market.goods.get(&good);
         assert!(row.is_none_or(|row| row.sought <= 0.0), "good {good}: no phantom demand");
         assert_eq!(market.demand_gap(good, 0.0), 0.0, "good {good}: no gap");
     }
-    assert_eq!((market.price(ARMOR_GOOD), market.price(SUPPLIES_GOOD)), start, "no pull from unfunded demand");
+    assert_eq!((market.price(TEST_ARMOR), market.price(TEST_SUPPLIES)), start, "no pull from unfunded demand");
     assert_eq!(nation.debt, nation.debt_cap());
 }
 
@@ -1067,35 +1099,35 @@ fn broke_nation_at_debt_cap_records_no_military_demand() {
 fn nation_military_buy_respects_asks_and_logs_bought_units() {
     let factuals = dealing_factuals();
     let mut market = armor_market();
-    market.set_amv(BLADES_GOOD, 1.0);
+    market.set_amv(TEST_WEAPON, 1.0);
     let mut nation = Nation::new(1, "Kingdom");
     nation.receive(0, 1000.0);
     nation.military.size = 3.0;
     let mut firm = crate::game::firm::Firm::new(20, "Armory".to_string());
-    firm.property.insert(ARMOR_GOOD, crate::game::firm::FirmPRow { quantity: 10.0, ..Default::default() });
+    firm.property.insert(TEST_ARMOR, crate::game::firm::FirmPRow { quantity: 10.0, ..Default::default() });
     let mut firms = vec![firm];
     let mut pops: Vec<crate::game::pop::Pop> = Vec::new();
     let coin_before = nation.holding(0) + firms[0].holding(0);
 
     // Day 1: the seller asks 1.5, above the nation's bid at the market price 1.0.
-    let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: ARMOR_GOOD, amount: 10.0 }];
-    market.deal_asks.insert((Actor::Firm(20), ARMOR_GOOD), 1.25);
+    let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: TEST_ARMOR, amount: 10.0 }];
+    market.deal_asks.insert((Actor::Firm(20), TEST_ARMOR), 1.25);
     let mut sales = HashMap::new();
     let mut book = crate::game::pop::ShopBook::default();
     nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, Some(&mut book));
-    assert_eq!(nation.holding(ARMOR_GOOD), 0.0, "priced out by an ask above its bid");
-    assert!((book.sought[&ARMOR_GOOD] - 3.0).abs() < 1e-9);
-    assert!((book.deal.priced_out[&ARMOR_GOOD].0 - 3.0).abs() < 1e-9, "priced-out units logged");
-    assert!(nation.buy_bids[&ARMOR_GOOD] > 1.0, "bid steps up after being priced out");
+    assert_eq!(nation.holding(TEST_ARMOR), 0.0, "priced out by an ask above its bid");
+    assert!((book.sought[&TEST_ARMOR] - 3.0).abs() < 1e-9);
+    assert!((book.deal.priced_out[&TEST_ARMOR].0 - 3.0).abs() < 1e-9, "priced-out units logged");
+    assert!(nation.buy_bids[&TEST_ARMOR] > 1.0, "bid steps up after being priced out");
 
     // Next days: the bid climbs past the ask and the nation buys at the midpoint.
     for _ in 0..10 {
-        if nation.holding(ARMOR_GOOD) >= 3.0 { break; }
-        let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: ARMOR_GOOD, amount: 10.0 - nation.holding(ARMOR_GOOD) }];
+        if nation.holding(TEST_ARMOR) >= 3.0 { break; }
+        let mut offers = vec![SellOffer { seller: Actor::Firm(20), good: TEST_ARMOR, amount: 10.0 - nation.holding(TEST_ARMOR) }];
         let mut book = crate::game::pop::ShopBook::default();
         nation.buy_military_goods_booked(&market, &factuals, &mut offers, &mut pops, &mut firms, &mut sales, Some(&mut book));
     }
-    assert!((nation.holding(ARMOR_GOOD) - 3.0).abs() < 1e-9, "bought one per soldier: {}", nation.holding(ARMOR_GOOD));
+    assert!((nation.holding(TEST_ARMOR) - 3.0).abs() < 1e-9, "bought one per soldier: {}", nation.holding(TEST_ARMOR));
     let paid = 1000.0 - nation.holding(0);
     // Midpoint of the bid (about 1.2519) and the ask, within one price tick.
     let tick = factuals.config.market.price_tick;
@@ -1585,10 +1617,10 @@ fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
         Some(&mut book),
     );
     assert!(
-        nation.buy_bids[&ARMOR_GOOD] <= mil_budget.max(10.0) + 1e-9,
+        nation.buy_bids[&TEST_ARMOR] <= mil_budget.max(10.0) + 1e-9,
         "armor bid clamped to military budget ceiling {}, got {}",
         mil_budget.max(10.0),
-        nation.buy_bids[&ARMOR_GOOD]
+        nation.buy_bids[&TEST_ARMOR]
     );
 }
 

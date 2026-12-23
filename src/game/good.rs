@@ -437,6 +437,12 @@ pub enum GoodTag {
     /// A day's use of land, rented from the land's owner. The subsistence
     /// options "on land" take it as an ordinary input.
     LandUse,
+    /// A weapon. The military counts holdings of goods with this tag as force.
+    Weapon,
+    /// Armor. The military counts holdings of goods with this tag as armor.
+    Armor,
+    /// Military supplies. Rations and basics the army buys and holds.
+    MilitarySupply,
     /// A share in a firm. Always auctioned and bulkless. The abstract
     /// template is [`SHARE_BASE`]; a firm's shares are `firm_id + SHARE_BASE`.
     Share,
@@ -513,6 +519,9 @@ impl PartialEq for GoodTag {
             | (Self::Industrial, Self::Industrial)
             | (Self::Research, Self::Research)
             | (Self::LandUse, Self::LandUse)
+            | (Self::Weapon, Self::Weapon)
+            | (Self::Armor, Self::Armor)
+            | (Self::MilitarySupply, Self::MilitarySupply)
             | (Self::Share, Self::Share)
             | (Self::Money, Self::Money) => true,
             (Self::Token(a), Self::Token(b)) => a == b,

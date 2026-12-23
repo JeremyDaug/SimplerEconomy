@@ -132,7 +132,6 @@ fn private_daily(actor: crate::game::actor::Actor, pops: &[Pop], firms: &[Firm],
 fn daily_land_stream(market: &Market, factuals: &Factuals, good: usize) -> f64 {
     // Land and shoreline each turn into their own use good by their own process.
     let Some((use_good, process_id)) = crate::game::land_use::use_pair(factuals, good)
-        .or_else(|| factuals.land_use().map(|use_good| (use_good, crate::game::land_use::LAND_USE_PROCESS)))
     else {
         return NOTIONAL_DAILY_RENT;
     };

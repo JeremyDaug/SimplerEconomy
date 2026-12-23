@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
+use crate::game::good::GoodTag;
 use crate::game::market::Market;
 use crate::game::pop::SellOffer;
 
@@ -14,7 +15,7 @@ use super::constants::{
     ADMIN_BID_OPERATING_FLOOR_SHARE, ADMIN_BID_TAX_NEED_FLOOR_SHARE, ADMIN_SPENDING_PRESSURE,
     ADMIN_SPEND_CAP_SHARE, BID_EASE_FLOOR_SHARE, BID_EASE_TRIGGER, BUREAUCRACY_GOOD,
     ENFORCEMENT_GOOD, EPS, EPS_LOOSE, EPS_TIGHT, HOUSEHOLDS_PER_ADMIN_UNIT,
-    MILITARY_CEILING_MARKUP, MILITARY_GOODS, MIN_BID, MIN_BID_EASE, MIN_CEILING_UNITS,
+    MILITARY_CEILING_MARKUP, MIN_BID, MIN_BID_EASE, MIN_CEILING_UNITS,
     MIN_MILITARY_CEILING, MIN_QUOTE_PRICE, PROVISION_CEILING_MARKUP,
     UNBOUNDED_PROVISION_CEILING,
 };
@@ -497,12 +498,23 @@ impl Nation {
         if need <= 0.0 { return super::BorrowOutcome::default(); }
         let (_, military_budget, _) = self.budget_envelope(coin);
         let mut minted = super::BorrowOutcome::default();
-        // 17 blades (force 1), 116 armor (armor 1), 117 supplies
-        for good in MILITARY_GOODS {
-            let have = self.holding(good);
+        // One role each: weapon, armor, supplies. Any good with the tag
+        // counts. Buy the cheapest offered good of that role up to the
+        // shortfall in total holdings of the tag.
+        let roles = [GoodTag::Weapon, GoodTag::Armor, GoodTag::MilitarySupply];
+        for tag in roles {
+            let goods = factuals.goods_with_tag(tag);
+            if goods.is_empty() { continue; }
+            let have: f64 = goods.iter().map(|&id| self.holding(id)).sum();
             let still = (need - have).max(0.0);
             if still <= 0.0 { continue; }
-            let ceiling = (((military_budget / MILITARY_GOODS.len() as f64) / still.max(MIN_CEILING_UNITS)).max(1.0) * MILITARY_CEILING_MARKUP)
+            // Cheapest offered good of this role, else the first.
+            let good = goods.iter().copied().min_by(|a, b| {
+                let pa = market.price(*a);
+                let pb = market.price(*b);
+                pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
+            }).unwrap_or(goods[0]);
+            let ceiling = (((military_budget / roles.len() as f64) / still.max(MIN_CEILING_UNITS)).max(1.0) * MILITARY_CEILING_MARKUP)
                 .min(military_budget.max(MIN_MILITARY_CEILING));
             let (m, _) = self.nation_buy(
                 market,

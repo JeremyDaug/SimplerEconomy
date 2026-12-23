@@ -3925,7 +3925,7 @@ mod trade_should {
         state.factuals.goods.insert(SHORELINE_USE, good(SHORELINE_USE, 1.0, &local));
         state.factuals.goods.insert(PORT_HANDLING, good(PORT_HANDLING, 1.0, &local));
         state.factuals.goods.insert(LONGSHOREMAN_LABOR, good(LONGSHOREMAN_LABOR, 1.0, &local));
-        let mut shoreline_use = Process::new(crate::game::land_use::SHORELINE_USE_PROCESS, "shoreline use", 0)
+        let mut shoreline_use = Process::new(2, "shoreline use", 0)
             .with_input(ProcessInput::new(SHORELINE, 1.0, false, InputType::Capital, false))
             .with_output(ProcessOutput::new(SHORELINE_USE, 1.0, false));
         shoreline_use.process_tags.push(ProcessTag::Internal);
