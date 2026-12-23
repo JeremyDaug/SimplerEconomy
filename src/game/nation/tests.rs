@@ -435,9 +435,9 @@ fn authority_target_depends_on_enforcement_held() {
     nation.legitimacy = 1.0; // enforcement_need for 100 households = 1.0
 
     assert!((nation.authority_target(100.0) - 0.0).abs() < 1e-9, "no enforcement => 0.0");
-    nation.receive(112, 0.5);
+    nation.receive(crate::game::good::ENFORCEMENT, 0.5);
     assert!((nation.authority_target(100.0) - 0.5).abs() < 1e-9, "half enforcement => 0.5");
-    nation.receive(112, 1.5); // total 2.0
+    nation.receive(crate::game::good::ENFORCEMENT, 1.5); // total 2.0
     assert!((nation.authority_target(100.0) - 1.0).abs() < 1e-9, "surplus enforcement clamps to 1.0");
     assert!((nation.authority_target(0.0) - 1.0).abs() < 1e-9, "zero need => 1.0");
 }
@@ -1027,7 +1027,7 @@ fn nation_market_day(
 }
 
 fn dealing_factuals() -> Factuals {
-    let mut factuals = Factuals::new();
+    let mut factuals = military_factuals();
     factuals.config.deal.enabled = true;
     factuals
 }
@@ -1178,7 +1178,7 @@ fn adjust_enforcement_share_is_rate_limited_to_two_percent_per_day() {
     nation.authority = 0.95;
     nation.personality.aggression = 1.0;
     nation.personality.centralization = -1.0;
-    nation.receive(112, 100.0);
+    nation.receive(crate::game::good::ENFORCEMENT, 100.0);
     let before = nation.military.enforcement_share;
     nation.adjust_enforcement_share(200.0);
     assert!(
@@ -1201,8 +1201,8 @@ fn priority_allocation_protects_established_efficient_tax_from_new_heavy_law() {
     let coin = 0usize;
     let mut market = Market::new(1);
     market.currencies.push(coin);
-    market.set_amv(111, 1.0);
-    market.set_amv(112, 1.0);
+    market.set_amv(crate::game::good::BUREAUCRACY, 1.0);
+    market.set_amv(crate::game::good::ENFORCEMENT, 1.0);
 
     let mut nation = Nation::new(1, "Test");
     nation.legitimacy = 1.0;
@@ -1225,8 +1225,8 @@ fn priority_allocation_protects_established_efficient_tax_from_new_heavy_law() {
 
     // 100 households => base = 1.0. SalesTax needs 1.0 bur; VAT needs 2.0 bur.
     // Nation only holds 1.0 bureaucracy and ample enforcement.
-    nation.receive(111, 1.0);
-    nation.receive(112, 10.0);
+    nation.receive(crate::game::good::BUREAUCRACY, 1.0);
+    nation.receive(crate::game::good::ENFORCEMENT, 10.0);
     nation.allocate_admin_capacity(100.0, &market);
 
     assert_eq!(nation.module_stats[0].priority_rank, 0, "established efficient tax ranks first");
@@ -1493,8 +1493,8 @@ fn step_default_countdown_resets_on_recovery_and_completes_default_on_expiry() {
 #[test]
 fn allocate_admin_capacity_never_lets_public_provision_starve_sole_sales_tax() {
     let mut market = Market::new(1);
-    market.set_amv(111, 1.0);
-    market.set_amv(112, 1.0);
+    market.set_amv(crate::game::good::BUREAUCRACY, 1.0);
+    market.set_amv(crate::game::good::ENFORCEMENT, 1.0);
 
     let mut nation = Nation::new(1, "Kingdom");
     nation.push_module(Module::SalesTax {
@@ -1540,8 +1540,8 @@ fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
     let factuals = dealing_factuals();
     let coin = 0usize;
     let mut market = armor_market();
-    market.set_amv(111, 200.0);
-    market.set_amv(112, 200.0);
+    market.set_amv(crate::game::good::BUREAUCRACY, 200.0);
+    market.set_amv(crate::game::good::ENFORCEMENT, 200.0);
     market.set_amv(116, 500.0);
 
     let mut nation = Nation::new(1, "AnchoredCrown");
@@ -1559,7 +1559,7 @@ fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
     });
     nation.module_stats[0].revenue_ema = 40.0;
     // 1600 households => base = 16, tax_admin_need(111) = 16 => return_per_admin = 2.5 => soft_cap = 1.875.
-    let tax_only_cap = nation.admin_bid_ceiling(111, 1600.0);
+    let tax_only_cap = nation.admin_bid_ceiling(crate::game::good::BUREAUCRACY, 1600.0);
     assert!(
         (tax_only_cap - 1.875).abs() < 1e-6,
         "expected 0.75 * (40 / 16) = 1.875, got {tax_only_cap}"
@@ -1573,7 +1573,7 @@ fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
         allow_debt: false,
         owned_firm: None,
     });
-    let with_spending_cap = nation.admin_bid_ceiling(111, 1600.0);
+    let with_spending_cap = nation.admin_bid_ceiling(crate::game::good::BUREAUCRACY, 1600.0);
     assert!(
         with_spending_cap < tax_only_cap && with_spending_cap >= 0.25,
         "spending law should pull admin cap down ({with_spending_cap} < {tax_only_cap})"
@@ -1581,7 +1581,7 @@ fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
 
     // 3. Pre-seed runaway bids for bureaucracy (111) and armor (116) and verify
     //    buy_admin_goods_booked & buy_military_goods_booked pull them down to ceiling.
-    nation.buy_bids.insert(111, 2500.0);
+    nation.buy_bids.insert(crate::game::good::BUREAUCRACY, 2500.0);
     nation.buy_bids.insert(116, 3000.0);
     nation.military.size = 5.0;
     let mut offers = Vec::new();
@@ -1601,9 +1601,9 @@ fn admin_bid_ceiling_and_nation_buy_clamp_runaway_admin_and_military_bids() {
         Some(&mut book),
     );
     assert!(
-        nation.buy_bids[&111] <= with_spending_cap + 1e-9,
+        nation.buy_bids[&crate::game::good::BUREAUCRACY] <= with_spending_cap + 1e-9,
         "bureaucracy bid clamped to ceiling {with_spending_cap}, got {}",
-        nation.buy_bids[&111]
+        nation.buy_bids[&crate::game::good::BUREAUCRACY]
     );
 
     let (_, mil_budget, _) = nation.budget_envelope(coin);
@@ -1666,7 +1666,7 @@ fn review_laws_personality_spectrum_neutral_small_state_and_centralizing_interve
             "neutral ruler should actively enact balanced law #{step}"
         );
     }
-    assert_eq!(neutral.modules.len(), 3);
+    assert_eq!(neutral.modules.len(), 2);
     assert!(
         !neutral.modules.iter().any(|m| matches!(
             m,
@@ -1723,9 +1723,11 @@ fn review_laws_personality_spectrum_neutral_small_state_and_centralizing_interve
         etatist.next_law_review_day = 30 + step * 30;
         assert!(etatist.review_laws(30 + step * 30, 0.80, 200.0, &market, &factuals));
     }
+    // Staple PublicProvision was removed with STAPLE_GOODS. The ruler still
+    // enacts the revenue and ban laws below.
     assert!(
-        etatist.modules.iter().any(|m| matches!(m, Module::PublicProvision { owned_firm: Some(_), .. })),
-        "centralizing+interventionist ruler should create state-owned PublicProvision, got {:?}",
+        !etatist.modules.iter().any(|m| matches!(m, Module::PublicProvision { .. })),
+        "no staple provision is offered, got {:?}",
         etatist.modules
     );
     assert!(
@@ -1742,7 +1744,7 @@ fn internal_bureaucracy_firm_spawns_syncs_target_and_has_losses_covered() {
     market.currencies.push(coin);
     let mut factuals = Factuals::new();
     let mut proc121 = crate::game::process::Process::new(121, "make bureaucracy", 0);
-    proc121.outputs.push(crate::game::process::ProcessOutput::new(111, 1.0, false));
+    proc121.outputs.push(crate::game::process::ProcessOutput::new(crate::game::good::BUREAUCRACY, 1.0, false));
     factuals.processes.insert(121, proc121);
 
     let mut nation = Nation::new(1, "Kingdom");
@@ -1823,9 +1825,9 @@ fn internal_bureaucracy_firm_spawns_syncs_target_and_has_losses_covered() {
     nation.revenue_ema = 40.0;
     nation.module_stats[0].revenue_ema = 40.0;
     nation.module_stats[0].effectiveness = 1.0;
-    let full_eff_cap = nation.admin_bid_ceiling(111, 1600.0);
+    let full_eff_cap = nation.admin_bid_ceiling(crate::game::good::BUREAUCRACY, 1600.0);
     nation.module_stats[0].effectiveness = 0.25;
-    let low_eff_cap = nation.admin_bid_ceiling(111, 1600.0);
+    let low_eff_cap = nation.admin_bid_ceiling(crate::game::good::BUREAUCRACY, 1600.0);
     assert!(
         (low_eff_cap - full_eff_cap * 4.0).abs() < 1e-6,
         "marginal return per bureaucracy should scale with effective admin ({low_eff_cap} vs 4 * {full_eff_cap})"
@@ -2238,7 +2240,7 @@ fn goodwill_disbursement_fires_when_flush_and_decayed_bureaucracy_does_not_false
     }
 
     // End-of-day holding(111) == 0.0 (bureaucracy decays 100%/day), yet effectiveness is 1.0.
-    assert_eq!(nation.holding(111), 0.0);
+    assert_eq!(nation.holding(crate::game::good::BUREAUCRACY), 0.0);
     let buffer_target = (nation.revenue_ema * nation.personality.gov_buffer_days()).max(10.0);
     nation.receive(coin, buffer_target * 1.8); // > 1.5x buffer_target
 
@@ -2312,7 +2314,7 @@ fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() 
     market2.currencies.push(coin);
     let mut factuals2 = Factuals::new();
     let mut proc121 = crate::game::process::Process::new(121, "make bureaucracy", 0);
-    proc121.outputs.push(crate::game::process::ProcessOutput::new(111, 1.0, false));
+    proc121.outputs.push(crate::game::process::ProcessOutput::new(crate::game::good::BUREAUCRACY, 1.0, false));
     factuals2.processes.insert(121, proc121);
     let mut nation = Nation::new(4, "CrisisCover");
     nation.revenue_ema = 40.0;

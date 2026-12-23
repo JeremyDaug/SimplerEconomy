@@ -196,29 +196,24 @@ fn offer_subventions_only_with_an_external_market() {
     nation.personality.intervention = 0.6;
     assert!(candidates(&nation, &world(false), 0.0).is_empty(), "no external market, no border law");
     let found = candidates(&nation, &world(true), 0.0);
-    assert_eq!(found.len(), 1);
-    assert!(matches!(found[0].0, Module::Subvention { good: Some(3), import: true, export: false, .. }));
-    near(found[0].3, 0.30 + 0.45 * 0.6);
+    // No per-good import subvention is offered anymore. The only border
+    // candidate an interventionist gets is none, unless they are also
+    // centralizing and aggressive enough for the blanket export subvention.
+    assert!(found.iter().all(|(m, _, _, _)| !matches!(m, Module::Subvention { good: Some(_), import: true, .. })));
 }
 
 #[test]
-fn score_a_staple_import_subvention_for_the_interventionist_only() {
+fn no_staple_import_subvention_is_offered() {
+    // Staple import subventions were removed with STAPLE_GOODS. An
+    // interventionist ruler no longer gets a per-good import subsidy candidate.
     let factuals = world(true);
     let mut nation = Nation::new(1, "Midpoint");
-    assert!(candidates(&nation, &factuals, 0.0).is_empty(), "a neutral ruler does not subsidize");
-    nation.personality.intervention = 0.2;
-    let mild = candidates(&nation, &factuals, 0.0)[0].3;
     nation.personality.intervention = 0.9;
-    let keen = candidates(&nation, &factuals, 0.0)[0].3;
-    assert!(keen > mild);
-    // Coin already draining out: no more import subsidy.
-    assert!(candidates(&nation, &factuals, 0.6).is_empty());
-    // Already paid on bread: it moves on to the next staple, then to none.
-    nation.push_module(subvention(Some(3), true, false));
-    let next = candidates(&nation, &factuals, 0.0);
-    assert!(matches!(next[0].0, Module::Subvention { good: Some(1), .. }));
-    nation.push_module(subvention(Some(1), true, false));
-    assert!(candidates(&nation, &factuals, 0.0).is_empty());
+    let import_staples: Vec<_> = candidates(&nation, &factuals, 0.0)
+        .into_iter()
+        .filter(|(m, _, _, _)| matches!(m, Module::Subvention { good: Some(_), import: true, .. }))
+        .collect();
+    assert!(import_staples.is_empty(), "no per-good import subvention is offered");
 }
 
 #[test]

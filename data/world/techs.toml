@@ -53,7 +53,7 @@ name = "ironworking"
 description = "Smelting and forging iron. Known from the start."
 start = true
 categories = ["metallurgy", "smithing"]
-goods = [23, 24, 29]
+goods = [22, 23, 28]
 processes = [14, 15, 20]
 
 [[techs]]
@@ -63,7 +63,7 @@ description = "Carburizing iron with coal or charcoal into steel."
 categories = ["metallurgy"]
 cost = 5000.0
 parents = [1]
-goods = [58]
+goods = [57]
 processes = [52, 53]
 
 # Steel joins the trinkets, the desire that holds iron, so it has buyers.
@@ -80,7 +80,7 @@ description = "Forging hard-wearing steel tools."
 categories = ["smithing", "tools"]
 cost = 250.0
 parents = [2]
-goods = [59]
+goods = [58]
 processes = [54]
 
 # Steel tools serve the household tools desire, a little better than iron.
@@ -96,17 +96,17 @@ description = "Thin steel goods for the household: cutlery and cookware."
 categories = ["smithing"]
 cost = 250.0
 parents = [2]
-goods = [61, 62]
+goods = [60, 61]
 processes = [56, 57]
 
 # Cutlery and steel cookware, new luxuries.
 [[techs.desire_changes]]
 change = "add_desire"
-goods = [{ good = 60 }]
+goods = [{ good = 59 }]
 
 [[techs.desire_changes]]
 change = "add_desire"
-goods = [{ good = 61 }]
+goods = [{ good = 60 }]
 
 [[techs]]
 id = 5
@@ -115,7 +115,7 @@ description = "Shaping steel with steel tools into machine tools, a better tool 
 categories = ["tools", "machinery"]
 cost = 500.0
 parents = [3, 4]
-goods = [60]
+goods = [59]
 processes = [55]
 
 # Machined steel makes cutlery an everyday good.

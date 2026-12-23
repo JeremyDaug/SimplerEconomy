@@ -133,11 +133,11 @@ name = "farmhand labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 41, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 41, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 40, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 40, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 200, amount = 0.75 },
-    { good = 41, amount = 0.1, fixed = true },
+    { good = 40, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -147,10 +147,10 @@ categories = ["farming"]
 tags = ["industrial"]
 inputs = [
     { good = 200, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 13, amount = 400.0 },
+    { good = 12, amount = 400.0 },
 ]
 
 [[processes]]
@@ -159,11 +159,11 @@ name = "millhand labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 55, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 55, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 54, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 54, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 201, amount = 0.75 },
-    { good = 55, amount = 0.1, fixed = true },
+    { good = 54, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -173,11 +173,11 @@ categories = ["clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 201, amount = 16.0 },
-    { good = 51, amount = 4.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 50, amount = 4.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 54, amount = 5.0 },
+    { good = 53, amount = 5.0 },
 ]
 
 [[processes]]
@@ -187,10 +187,10 @@ categories = ["farming", "clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 206, amount = 12.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 51, amount = 30.0 },
+    { good = 50, amount = 30.0 },
 ]
 
 [[processes]]
@@ -200,11 +200,11 @@ categories = ["clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 207, amount = 8.0 },
-    { good = 51, amount = 2.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 50, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 52, amount = 5.0 },
+    { good = 51, amount = 5.0 },
 ]
 
 [[processes]]
@@ -214,11 +214,11 @@ categories = ["clothworking"]
 tags = ["industrial"]
 inputs = [
     { good = 208, amount = 8.0 },
-    { good = 52, amount = 2.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 51, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 53, amount = 10.0 },
+    { good = 52, amount = 10.0 },
 ]
 
 [[processes]]
@@ -231,11 +231,11 @@ tags = ["industrial"]
 # last tool can make the next.
 inputs = [
     { good = 204, amount = 50.0 },
-    { good = 19, amount = 2.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
+    { good = 18, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
 ]
 outputs = [
-    { good = 21, amount = 2.0 },
+    { good = 20, amount = 2.0 },
 ]
 
 [[processes]]
@@ -245,8 +245,8 @@ categories = ["baking"]
 tags = ["industrial"]
 inputs = [
     { good = 205, amount = 4.0 },
-    { good = 13, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 12, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 202, amount = 20.0 },
@@ -260,12 +260,12 @@ name = "make bronze_jewelry"
 categories = ["metalworking"]
 inputs = [
     { good = 0, amount = 4.0 },
-    { good = 27, amount = 1.0 },
-    { good = 47, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 47, amount = 1.1 } }, { output = 0.5 }] },
+    { good = 26, amount = 1.0 },
+    { good = 46, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 46, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
     { good = 203, amount = 1.0 },
-    { good = 47, amount = 0.01, fixed = true },
+    { good = 46, amount = 0.01, fixed = true },
 ]
 
 [[processes]]
@@ -275,13 +275,13 @@ categories = ["baking"]
 tags = ["industrial"]
 inputs = [
     { good = 209, amount = 8.0 },
+    { good = 12, amount = 10.0 },
     { good = 13, amount = 10.0 },
-    { good = 14, amount = 10.0 },
-    { good = 19, amount = 2.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 18, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 15, amount = 120.0 },
+    { good = 14, amount = 120.0 },
 ]
 
 [[processes]]
@@ -291,12 +291,12 @@ categories = ["brewing"]
 tags = ["industrial"]
 inputs = [
     { good = 210, amount = 8.0 },
+    { good = 12, amount = 10.0 },
     { good = 13, amount = 10.0 },
-    { good = 14, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 37, amount = 80.0 },
+    { good = 36, amount = 80.0 },
 ]
 
 [[processes]]
@@ -305,11 +305,11 @@ name = "craftsman labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 45, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 44, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 44, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 204, amount = 0.75 },
-    { good = 45, amount = 0.1, fixed = true },
+    { good = 44, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -318,11 +318,11 @@ name = "kitchen labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 43, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 42, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 42, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 205, amount = 0.75 },
-    { good = 43, amount = 0.1, fixed = true },
+    { good = 42, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -331,11 +331,11 @@ name = "picker labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 41, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 41, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 40, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 40, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 206, amount = 0.75 },
-    { good = 41, amount = 0.1, fixed = true },
+    { good = 40, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -344,11 +344,11 @@ name = "spinner labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 55, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 55, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 54, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 54, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 207, amount = 0.75 },
-    { good = 55, amount = 0.1, fixed = true },
+    { good = 54, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -357,11 +357,11 @@ name = "weaver labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 55, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 55, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 54, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 54, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 208, amount = 0.75 },
-    { good = 55, amount = 0.1, fixed = true },
+    { good = 54, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -370,11 +370,11 @@ name = "baker labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 43, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 42, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 42, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 209, amount = 0.75 },
-    { good = 43, amount = 0.1, fixed = true },
+    { good = 42, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -383,11 +383,11 @@ name = "brewer labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 50, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 50, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 49, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 49, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 210, amount = 0.75 },
-    { good = 50, amount = 0.1, fixed = true },
+    { good = 49, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -396,11 +396,11 @@ name = "joiner labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 45, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 44, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 44, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 211, amount = 0.75 },
-    { good = 45, amount = 0.1, fixed = true },
+    { good = 44, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -410,8 +410,8 @@ categories = ["woodworking"]
 tags = ["industrial"]
 inputs = [
     { good = 211, amount = 16.0 },
-    { good = 19, amount = 4.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 18, amount = 4.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 212, amount = 4.0 },
@@ -435,11 +435,11 @@ name = "miner labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 48, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 48, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 47, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 47, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 213, amount = 0.75 },
-    { good = 48, amount = 0.1, fixed = true },
+    { good = 47, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -448,11 +448,11 @@ name = "carrier labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 42, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 42, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 41, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 41, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 214, amount = 0.75 },
-    { good = 42, amount = 0.1, fixed = true },
+    { good = 41, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -462,10 +462,10 @@ categories = ["mining", "fuel"]
 tags = ["industrial"]
 inputs = [
     { good = 213, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 35, amount = 50.0 },
+    { good = 34, amount = 50.0 },
 ]
 
 [[processes]]
@@ -475,10 +475,10 @@ categories = ["watering"]
 tags = ["industrial"]
 inputs = [
     { good = 214, amount = 8.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 14, amount = 80.0 },
+    { good = 13, amount = 80.0 },
 ]
 
 [[processes]]
@@ -487,11 +487,11 @@ name = "potter labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 49, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 49, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 48, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 48, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 215, amount = 0.75 },
-    { good = 49, amount = 0.1, fixed = true },
+    { good = 48, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -500,11 +500,11 @@ name = "smith labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 46, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 46, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 45, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 216, amount = 0.75 },
-    { good = 46, amount = 0.1, fixed = true },
+    { good = 45, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -513,11 +513,11 @@ name = "metalworker labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 47, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 47, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 46, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 46, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 217, amount = 0.75 },
-    { good = 47, amount = 0.1, fixed = true },
+    { good = 46, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -526,11 +526,11 @@ name = "goldsmith labor"
 tags = ["labor"]
 inputs = [
     { good = 0, amount = 1.0 },
-    { good = 44, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 44, amount = 4.4 } }, { output = 2.0 }] },
+    { good = 43, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 4.4 } }, { output = 2.0 }] },
 ]
 outputs = [
     { good = 218, amount = 0.75 },
-    { good = 44, amount = 0.1, fixed = true },
+    { good = 43, amount = 0.1, fixed = true },
 ]
 
 [[processes]]
@@ -540,10 +540,10 @@ categories = ["woodworking", "forestry"]
 tags = ["industrial"]
 inputs = [
     { good = 204, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 19, amount = 40.0 },
+    { good = 18, amount = 40.0 },
 ]
 
 [[processes]]
@@ -553,11 +553,11 @@ categories = ["woodworking", "building"]
 tags = ["industrial"]
 inputs = [
     { good = 204, amount = 8.0 },
-    { good = 19, amount = 12.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 18, amount = 12.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 20, amount = 4.0 },
+    { good = 19, amount = 4.0 },
 ]
 
 [[processes]]
@@ -567,11 +567,11 @@ categories = ["woodworking", "building"]
 tags = ["industrial"]
 inputs = [
     { good = 204, amount = 12.0 },
-    { good = 19, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 18, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 56, amount = 10.0 },
+    { good = 55, amount = 10.0 },
 ]
 
 [[processes]]
@@ -581,11 +581,11 @@ categories = ["woodworking"]
 tags = ["industrial"]
 inputs = [
     { good = 204, amount = 16.0 },
-    { good = 19, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 18, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 22, amount = 10.0 },
+    { good = 21, amount = 10.0 },
 ]
 
 [[processes]]
@@ -595,10 +595,10 @@ categories = ["pottery"]
 tags = ["industrial"]
 inputs = [
     { good = 215, amount = 16.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 38, amount = 20.0 },
+    { good = 37, amount = 20.0 },
 ]
 
 [[processes]]
@@ -608,12 +608,12 @@ categories = ["pottery"]
 tags = ["industrial"]
 inputs = [
     { good = 215, amount = 16.0 },
-    { good = 38, amount = 10.0 },
-    { good = 35, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 37, amount = 10.0 },
+    { good = 34, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 39, amount = 10.0 },
+    { good = 38, amount = 10.0 },
 ]
 
 [[processes]]
@@ -623,10 +623,10 @@ categories = ["metallurgy", "smithing"]
 tags = ["industrial"]
 inputs = [
     { good = 216, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 23, amount = 10.0 },
+    { good = 22, amount = 10.0 },
 ]
 
 [[processes]]
@@ -636,12 +636,12 @@ categories = ["smithing", "tools"]
 tags = ["industrial"]
 inputs = [
     { good = 216, amount = 16.0 },
-    { good = 23, amount = 5.0 },
-    { good = 19, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 22, amount = 5.0 },
+    { good = 18, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 24, amount = 5.0 },
+    { good = 23, amount = 5.0 },
 ]
 
 [[processes]]
@@ -651,11 +651,11 @@ categories = ["smithing"]
 tags = ["industrial"]
 inputs = [
     { good = 216, amount = 16.0 },
-    { good = 23, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 22, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 29, amount = 5.0 },
+    { good = 28, amount = 5.0 },
 ]
 
 [[processes]]
@@ -665,10 +665,10 @@ categories = ["metallurgy", "mining"]
 tags = ["industrial"]
 inputs = [
     { good = 217, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 25, amount = 10.0 },
+    { good = 24, amount = 10.0 },
 ]
 
 [[processes]]
@@ -678,10 +678,10 @@ categories = ["metallurgy", "mining"]
 tags = ["industrial"]
 inputs = [
     { good = 217, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 26, amount = 10.0 },
+    { good = 25, amount = 10.0 },
 ]
 
 [[processes]]
@@ -691,10 +691,10 @@ categories = ["metallurgy", "metalworking"]
 tags = ["industrial"]
 inputs = [
     { good = 217, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 27, amount = 10.0 },
+    { good = 26, amount = 10.0 },
 ]
 
 [[processes]]
@@ -704,12 +704,12 @@ categories = ["metalworking", "tools"]
 tags = ["industrial"]
 inputs = [
     { good = 217, amount = 16.0 },
-    { good = 27, amount = 5.0 },
-    { good = 19, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 26, amount = 5.0 },
+    { good = 18, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 28, amount = 5.0 },
+    { good = 27, amount = 5.0 },
 ]
 
 [[processes]]
@@ -719,11 +719,11 @@ categories = ["metalworking"]
 tags = ["industrial"]
 inputs = [
     { good = 217, amount = 16.0 },
-    { good = 27, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 26, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 30, amount = 5.0 },
+    { good = 29, amount = 5.0 },
 ]
 
 [[processes]]
@@ -733,8 +733,8 @@ categories = ["metalworking"]
 tags = ["industrial"]
 inputs = [
     { good = 217, amount = 16.0 },
-    { good = 27, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 26, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
     { good = 203, amount = 10.0 },
@@ -747,10 +747,10 @@ categories = ["mining", "goldsmithing"]
 tags = ["industrial"]
 inputs = [
     { good = 218, amount = 20.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 16, amount = 10.0 },
+    { good = 15, amount = 10.0 },
 ]
 
 [[processes]]
@@ -760,11 +760,11 @@ categories = ["goldsmithing", "minting"]
 tags = ["industrial"]
 inputs = [
     { good = 218, amount = 16.0 },
-    { good = 16, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 15, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 17, amount = 10.0 },
+    { good = 16, amount = 10.0 },
 ]
 
 [[processes]]
@@ -774,11 +774,11 @@ categories = ["goldsmithing"]
 tags = ["industrial"]
 inputs = [
     { good = 218, amount = 10.0 },
-    { good = 16, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 15, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 18, amount = 5.0 },
+    { good = 17, amount = 5.0 },
 ]
 
 # Steel firms, locked behind techs in data/world/techs.toml: steelmaking
@@ -794,12 +794,12 @@ categories = ["metallurgy", "smithing"]
 tech_source = 2
 inputs = [
     { good = 216, amount = 20.0 },
-    { good = 23, amount = 10.0 },
-    { good = 35, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 22, amount = 10.0 },
+    { good = 34, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 58, amount = 5.0 },
+    { good = 57, amount = 5.0 },
 ]
 
 [[processes]]
@@ -810,12 +810,12 @@ categories = ["metallurgy", "smithing"]
 tech_source = 2
 inputs = [
     { good = 216, amount = 20.0 },
-    { good = 23, amount = 10.0 },
-    { good = 36, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 22, amount = 10.0 },
+    { good = 35, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 58, amount = 5.0 },
+    { good = 57, amount = 5.0 },
 ]
 
 [[processes]]
@@ -826,12 +826,12 @@ categories = ["smithing", "tools"]
 tech_source = 3
 inputs = [
     { good = 216, amount = 16.0 },
-    { good = 58, amount = 5.0 },
-    { good = 19, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 57, amount = 5.0 },
+    { good = 18, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 59, amount = 5.0 },
+    { good = 58, amount = 5.0 },
 ]
 
 [[processes]]
@@ -842,11 +842,11 @@ categories = ["smithing"]
 tech_source = 4
 inputs = [
     { good = 216, amount = 12.0 },
-    { good = 58, amount = 4.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 57, amount = 4.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 61, amount = 12.0 },
+    { good = 60, amount = 12.0 },
 ]
 
 [[processes]]
@@ -857,11 +857,11 @@ categories = ["tools", "machinery"]
 tech_source = 5
 inputs = [
     { good = 217, amount = 24.0 },
-    { good = 58, amount = 10.0 },
-    { bucket = [59, 60], efficiency = [1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 57, amount = 10.0 },
+    { bucket = [58, 59], efficiency = [1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 60, amount = 4.0 },
+    { good = 59, amount = 4.0 },
 ]
 
 # Armor and military supplies are industrial, so only firms make them, and
@@ -880,11 +880,11 @@ categories = ["smithing"]
 tags = ["industrial"]
 inputs = [
     { good = 216, amount = 20.0 },
-    { good = 23, amount = 10.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 22, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 68, amount = 5.0 },
+    { good = 67, amount = 5.0 },
 ]
 
 # Military supplies. Food and water rations packed for soldiers. 2 time,
@@ -898,12 +898,12 @@ categories = ["admin"]
 tags = ["industrial"]
 inputs = [
     { good = 205, amount = 4.0 },
-    { good = 15, amount = 5.0 },
     { good = 14, amount = 5.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+    { good = 13, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 12, amount = 5.0 },
+    { good = 69, amount = 5.0 },
 ]
 
 # The Shoreline Landowner rents out its shoreline the way the Landowner
