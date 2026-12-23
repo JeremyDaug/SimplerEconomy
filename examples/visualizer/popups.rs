@@ -26,7 +26,14 @@ impl Visualizer {
         egui::Window::new(title)
             .id(egui::Id::unique(("popup", window_id)))
             .open(&mut open)
+            .default_width(380.0)
+            .min_width(260.0)
+            .max_width(560.0)
             .show(&ctx, |ui| {
+                // Wrap long lines (personality axes, debt breakdowns, module
+                // summaries, member lists) instead of clipping them at the edge.
+                ui.set_max_width(540.0);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 match popup {
                     Popup::Actor(id, is_firm) => {
                         if *is_firm {

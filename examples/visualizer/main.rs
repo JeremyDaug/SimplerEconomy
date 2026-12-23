@@ -775,9 +775,10 @@ impl eframe::App for Visualizer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
 
-        // Top control bar
+        // Top control bar: row 1 is playback and stepping, row 2 is windows,
+        // canvas overlays, and Pull. Row 2 wraps so narrow windows never clip it.
         egui::Panel::top("controls").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("+1 Turn").on_hover_text("Run one whole turn now. Space toggles Play and Alt+Space steps one turn.").clicked() {
                     self.advance();
                 }
@@ -820,15 +821,6 @@ impl eframe::App for Visualizer {
                     ui.label("(paused)");
                 }
                 ui.separator();
-                if ui.button("Goods").on_hover_text("Open or close the goods table and charts.").clicked() {
-                    self.show_goods = !self.show_goods;
-                }
-                if ui.selectable_label(self.viz_on, "Viz")
-                    .on_hover_text("Turn the canvas animation on or off. Off skips entity tracking and animation so data updates faster.")
-                    .clicked()
-                {
-                    self.viz_on = !self.viz_on;
-                }
                 if ui.selectable_label(self.action_mode, "Action step")
                     .on_hover_text("Replay each trade, dividend and migration as an animation. While on, Play steps one action at a time instead of whole turns, so the animations can play out.")
                     .clicked()
@@ -837,6 +829,17 @@ impl eframe::App for Visualizer {
                 }
                 if self.action_mode && ui.button("Next action").on_hover_text("Play the next queued action. Nothing happens while the queue is empty; +1 Turn or Play fills it.").clicked() {
                     self.step_action();
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Goods").on_hover_text("Open or close the goods table and charts.").clicked() {
+                    self.show_goods = !self.show_goods;
+                }
+                if ui.selectable_label(self.viz_on, "Viz")
+                    .on_hover_text("Turn the canvas animation on or off. Off skips entity tracking and animation so data updates faster.")
+                    .clicked()
+                {
+                    self.viz_on = !self.viz_on;
                 }
                 if ui.button("Actors").on_hover_text("Open or close the pop and firm records.").clicked() {
                     self.show_actors = !self.show_actors;
@@ -860,6 +863,7 @@ impl eframe::App for Visualizer {
                     self.show_relations = !self.show_relations;
                 }
                 ui.separator();
+                ui.label("Overlays:");
                 ui.checkbox(&mut self.show_ownership_lines, "Ownership").on_hover_text("Draw parent -> child ownership lines on the canvas.");
                 ui.checkbox(&mut self.show_alliance_lines, "Alliances").on_hover_text("Draw dashed lines between partners, mutual-rapport firms, and groups and their members.");
                 ui.checkbox(&mut self.show_trade_pulses, "Trades").on_hover_text("Draw recent trade links, with moving pulses while playing.");
