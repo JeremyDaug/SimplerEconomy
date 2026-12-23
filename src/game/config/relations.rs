@@ -1,6 +1,6 @@
 //! Gameplay tunables for actor-to-actor relations and public reputation.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Default cooperation at or above which a firm befriends peers in daily diplomacy.
 pub const DIPLOMACY_COOPERATIVE_THRESHOLD: f64 = 0.0;
@@ -19,7 +19,7 @@ pub const TRUST_UPGRADE_MIN_RELATION: f64 = 0.05;
 pub const ASSOCIATION_COFOUND_SEED_RELATION: f64 = 0.25;
 
 /// Tunables for [`crate::game::relations::RelationsStore`] and its consumers.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct RelationsConfig {
     /// Daily fractional decay of relations and reputations toward 0.0.

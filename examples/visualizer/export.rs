@@ -243,9 +243,10 @@ pub(crate) fn export_scenario(
     for name in ["desires.toml", "species.toml", "cultures.toml"] {
         copy_if(source_scenario_dir, out_dir, name).map_err(io)?;
     }
-    if config_file.exists() {
-        std::fs::copy(config_file, out_dir.join("config.toml")).map_err(io)?;
-    }
+    // The live config, so edits made in the sandbox editor are kept.
+    let _ = config_file;
+    let text = toml::to_string(&state.factuals.config).map_err(|e| format!("config: {e}"))?;
+    std::fs::write(out_dir.join("config.toml"), format!("# Config written by the visualizer's scenario export.\n{text}")).map_err(io)?;
     // Share goods are registered again on load.
     strip_share_goods(&out_dir.join("goods.toml")).map_err(io)?;
 

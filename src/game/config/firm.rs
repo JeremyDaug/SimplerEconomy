@@ -11,7 +11,7 @@ use super::*;
 /// its owner pops each morning, read by
 /// [`crate::game::market::Market::pay_owners`]. `stock_offer_share` sets
 /// how much held stock [`crate::game::firm::Firm::post_sale_offers`] lists.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FirmConfig {
     /// Owner wage, in days of the owner pop's basic desires. Must be `>= 0`.
@@ -879,7 +879,7 @@ impl FirmConfig {
 /// A firm's complexity score and the managerial work it costs are worked out
 /// in `crate::game::econ_module::management`. Every field has a default
 /// constant named `MGMT_*` in the config module.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ManagementConfig {
     /// Bank managerial scale per account (depositors plus loans). Must be
@@ -966,7 +966,7 @@ impl ManagementConfig {
 }
 
 /// Subfirm, holding-company, acquisition, liability, and off-market supply tunables.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SubfirmConfig {
     /// Minimum direct stake at which a held firm counts as an overseen subfirm
@@ -1058,7 +1058,7 @@ impl Default for SubfirmConfig {
 
 /// Inverted & mutual firm structure tunables (Partnerships, Associations,
 /// Trusts, Cooperatives, and Guilds).
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MutualConfig {
     /// Minimum mutual ownership (direct + owner look-through) in BOTH directions

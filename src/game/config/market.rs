@@ -14,7 +14,7 @@ use super::*;
 /// rise stops. `cap_lift_step`, `cap_lift_fall` and `cap_lift_max` lift
 /// that stop while a good stays short. `unsold_fall` is the largest daily
 /// fall of a good that was offered and did not trade.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct MarketConfig {
     /// Half-width of the AMV dead zone around zero. Must be `> 0`.
@@ -453,7 +453,7 @@ pub const DEAL_QUOTE_PULL_SCALE: f64 = std::f64::consts::LN_2;
 /// [`crate::game::market::Market::market_day`]. With it on a buyer meets a
 /// seller only when its bid is at least the seller's ask, and they trade at
 /// the midpoint, see [`crate::game::deal`].
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DealConfig {
     /// Whether trades meet on bids and asks. The default is [`DEAL_ENABLED`].
@@ -765,7 +765,7 @@ pub const BUCKET_PROBE_SHARE: f64 = 0.1;
 /// Destroyed and consumed slots may not, so a recipe's mass stays what its
 /// data says. [`crate::game::factuals::Factuals::check_buckets`] holds
 /// loaded processes to it.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ProcessConfig {
     /// A capital slot may list a bucket. Default true.
@@ -852,7 +852,7 @@ pub const TECH_SPREAD_DAYS: f64 = 1000.0;
 pub const POP_EXPERIENCE_RATE: f64 = 0.001;
 
 /// Technology tunables, see [`crate::game::techtree::TechTree`].
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TechConfig {
     /// Days a tech one firm knows takes to reach its market. Each firm
@@ -898,7 +898,7 @@ impl TechConfig {
 pub const RELIGION_RECONSIDER_CHANCE: f64 = 0.01;
 
 /// Religion tunables, see [`crate::game::religion`].
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ReligionConfig {
     /// Chance each day that a listed pop reconsiders its religion, before
@@ -932,7 +932,7 @@ impl ReligionConfig {
 }
 
 /// Who goes first in a market day. Empty until that order is redesigned.
-#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct MarketPriorityConfig {}
 
@@ -943,7 +943,7 @@ pub const TIME_PER_LABOR: f64 = 16.0;
 ///
 /// `time_per_labor` is the morning time grant. The share of time a pop may
 /// sell lives on species, culture, stratum, and religion, not here.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LaborConfig {
     /// Time created per unit of household labor at day start. Must be `> 0`.
