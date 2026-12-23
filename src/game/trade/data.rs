@@ -129,6 +129,12 @@ struct ExternalGoodRow {
     transport_rate: Option<f64>,
     #[serde(default)]
     capacity: Option<f64>,
+    /// Live price written by a scenario export. Read by the visualizer.
+    #[allow(dead_code)]
+    price: Option<f64>,
+    /// Live momentum written by a scenario export. Read by the visualizer.
+    #[allow(dead_code)]
+    momentum: Option<[f64; 3]>,
 }
 
 /// An external market file. Every key is optional, so a scenario can
@@ -155,6 +161,9 @@ struct ExternalFile {
     merchant_idle_days: Option<u32>,
     #[serde(default)]
     goods: Vec<ExternalGoodRow>,
+    /// Live trade history written by a scenario export. Read by the visualizer.
+    #[allow(dead_code)]
+    state: Option<toml::Value>,
 }
 
 /// # Check Range

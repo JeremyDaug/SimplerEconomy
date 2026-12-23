@@ -27,7 +27,12 @@ use simpler_economy::game::scalingfactor::ScalingFactor;
 use simpler_economy::game::species::Species;
 
 /// Species, cultures, pops, firms, and the market loaded from one scenario folder.
+/// Marker file written by the exporter. Its folder is a whole world.
+pub(crate) const EXPORT_MARKER: &str = "export.toml";
+
 pub(crate) struct Scenario {
+    /// Turn the scenario starts on. 0 unless the export stored one.
+    pub(crate) turn: u64,
     pub(crate) species: Vec<Species>,
     pub(crate) cultures: Vec<Culture>,
     pub(crate) pops: Vec<Pop>,
@@ -47,7 +52,7 @@ impl ScenarioError {
     /// An error whose text is `message`.
     ///
     /// Returns that error.
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self { message: message.into() }
     }
 }
@@ -173,6 +178,52 @@ struct PopRow {
     households: Option<f64>,
     #[serde(default)]
     lines: Vec<LineRow>,
+    /// Exported 5-axis personality. Omitted draws from the pop id.
+    #[serde(default)]
+    personality: Option<simpler_economy::game::personality::Personality>,
+    /// Exported property, goods and coin, by good name.
+    #[serde(default)]
+    stock: Vec<StockRow>,
+    /// Exported coin set aside as savings, by good name.
+    #[serde(default)]
+    savings: Vec<StockRow>,
+    /// Exported household composition.
+    #[serde(default)]
+    household: Option<HouseholdRow>,
+    #[serde(default)]
+    religion: Option<usize>,
+    /// none, soldier, conscript or government_agent.
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    bank_deposits: Option<f64>,
+    #[serde(default)]
+    time_preference: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct HouseholdRow {
+    count: f64,
+    #[serde(default)]
+    adult: Option<f64>,
+    #[serde(default)]
+    elder: Option<f64>,
+    #[serde(default)]
+    child: Option<f64>,
+    #[serde(default)]
+    adult_mf: Option<f64>,
+    #[serde(default)]
+    elder_mf: Option<f64>,
+    #[serde(default)]
+    child_mf: Option<f64>,
+    #[serde(default)]
+    adult_labor: Option<f64>,
+    #[serde(default)]
+    elder_labor: Option<f64>,
+    #[serde(default)]
+    child_labor: Option<f64>,
+    #[serde(default)]
+    partnership_rate: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +233,9 @@ struct LineRow {
     target: Option<f64>,
     #[serde(default)]
     inputs: Vec<String>,
+    /// Exported lines say they keep their slot order.
+    #[serde(default)]
+    slots: bool,
 }
 
 #[derive(Deserialize)]
@@ -193,6 +247,28 @@ struct MarketFile {
     pops: Option<Vec<usize>>,
     #[serde(default)]
     friction: Option<f64>,
+    /// Exported turn. Omitted starts at 0.
+    #[serde(default)]
+    turn: Option<u64>,
+    #[serde(default)]
+    day_seed: Option<u64>,
+    #[serde(default)]
+    time_price: Option<f64>,
+    #[serde(default)]
+    highest_pop_id: Option<usize>,
+    /// Exported firms on the market, including ids of firms that closed.
+    #[serde(default)]
+    firms: Option<Vec<usize>>,
+    /// Exported active partnerships, pairs of firm ids.
+    #[serde(default)]
+    active_partnerships: Vec<Vec<usize>>,
+    /// Exported stored prices by good name.
+    #[serde(default)]
+    prices: Vec<StockRow>,
+    #[serde(default)]
+    tech_unlocked: Option<Vec<usize>>,
+    #[serde(default)]
+    tech_experience: Vec<TechRow>,
 }
 
 #[derive(Deserialize)]
@@ -211,6 +287,119 @@ struct FirmRow {
     lines: Vec<FirmLineRow>,
     #[serde(default)]
     stock: Vec<StockRow>,
+    /// Exported share units by holder. When present, replaces legacy owners.
+    #[serde(default)]
+    shareholders: Vec<toml::Value>,
+    /// True when the export wrote shareholders, even if the list is empty.
+    #[serde(default)]
+    shareholders_written: bool,
+    #[serde(default)]
+    shares_outstanding: Option<f64>,
+    #[serde(default)]
+    structure: Option<simpler_economy::game::firm_structure::FirmStructure>,
+    #[serde(default)]
+    max_shares_per_member: Option<f64>,
+    #[serde(default)]
+    personality: Option<simpler_economy::game::personality::Personality>,
+    #[serde(default)]
+    econ_modules: Vec<ModuleRow>,
+    #[serde(default)]
+    dead: Option<bool>,
+    #[serde(default)]
+    age: Option<u32>,
+    #[serde(default)]
+    time_preference: Option<f64>,
+    #[serde(default)]
+    tech_unlocked: Option<Vec<usize>>,
+    #[serde(default)]
+    tech_experience: Vec<TechRow>,
+}
+
+#[derive(Deserialize)]
+struct TechRow {
+    tech: usize,
+    experience: f64,
+}
+
+
+#[derive(Deserialize)]
+struct ModuleRow {
+    kind: String,
+    #[serde(default)]
+    foreign: bool,
+    #[serde(default)]
+    idle_days: u32,
+    #[serde(default)]
+    idle_limit: u32,
+    #[serde(default)]
+    imported: f64,
+    #[serde(default)]
+    exported: f64,
+    #[serde(default)]
+    deposits: Vec<ActorAmount>,
+    #[serde(default)]
+    pending_withdrawals: Vec<ActorAmount>,
+    #[serde(default)]
+    loans: Vec<LoanRow>,
+    #[serde(default)]
+    deposit_rate: Option<f64>,
+    #[serde(default)]
+    loan_rate: Option<f64>,
+    #[serde(default)]
+    reserve_ratio: Option<f64>,
+    #[serde(default)]
+    references: Vec<GoodAmount>,
+    #[serde(default)]
+    lots: Vec<LotRow>,
+    #[serde(default)]
+    loss_days: u32,
+    #[serde(default)]
+    age_days: u32,
+    #[serde(default)]
+    low_capital_days: u32,
+    #[serde(default)]
+    ema_profit: f64,
+    #[serde(default)]
+    lifetime_net: f64,
+}
+
+#[derive(Deserialize)]
+struct ActorAmount {
+    actor: String,
+    amount: f64,
+}
+
+#[derive(Deserialize)]
+struct GoodAmount {
+    good: usize,
+    amount: f64,
+}
+
+#[derive(Deserialize)]
+struct LotRow {
+    good: usize,
+    held_qty: f64,
+    #[serde(default)]
+    cost_basis: f64,
+    #[serde(default)]
+    age_days: f64,
+}
+
+#[derive(Deserialize)]
+struct LoanRow {
+    borrower: String,
+    principal: f64,
+    rate: f64,
+    #[serde(default)]
+    term_days: u32,
+    #[serde(default)]
+    age: u32,
+    #[serde(default)]
+    arrears: u32,
+    #[serde(default)]
+    daily_payment: f64,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -239,8 +428,11 @@ struct FirmLineRow {
 /// from the platonic desire it names. A pop copies both. A job of more than
 /// two lines is an error. Returns that stand-up.
 pub(crate) fn load_scenario(dir: &Path, factuals: &mut Factuals) -> Result<Scenario, ScenarioError> {
-    load_goods(&dir.join("goods.toml"), factuals)?;
-    load_processes(&dir.join("processes.toml"), factuals)?;
+    // An exported scenario folder is a whole world, already loaded by the caller.
+    if !dir.join(EXPORT_MARKER).exists() {
+        load_goods(&dir.join("goods.toml"), factuals)?;
+        load_processes(&dir.join("processes.toml"), factuals)?;
+    }
     // The scenario's external market lays over the world's, when it has one.
     factuals
         .merge_external_market(dir.join("external_market.toml"))
@@ -260,7 +452,8 @@ pub(crate) fn load_scenario(dir: &Path, factuals: &mut Factuals) -> Result<Scena
     let pops = load_pops(&dir.join("pops.toml"), &species, &cultures, &processes, &goods, factuals)?;
     let mut market = load_market(&dir.join("market.toml"), &goods, &pops)?;
     let firms = load_firms(&dir.join("firms.toml"), &processes, &goods, &mut market)?;
-    Ok(Scenario { species, cultures, pops, firms, market })
+    let turn = market_turn(&dir.join("market.toml"))?;
+    Ok(Scenario { turn, species, cultures, pops, firms, market })
 }
 
 /// # Load Goods
@@ -582,7 +775,7 @@ fn load_pops(
             )));
         }
         let mut lines = [JobLine::new(0, None, Vec::new()), JobLine::new(0, None, Vec::new())];
-        if row.lines.len() == 1 {
+        if row.lines.len() == 1 && !row.lines[0].slots {
             let line = build_line(path, &row.lines[0], processes, goods)?;
             let labor = factuals
                 .get_process(line.process)
@@ -623,6 +816,53 @@ fn load_pops(
             copy_desires(&mut pop, DemographicSource::Culture(culture.id), &culture.desires);
         }
         pop.job = Job::new(lines);
+        if let Some(personality) = row.personality {
+            pop.personality = personality;
+        }
+        if let Some(h) = &row.household {
+            let hh = &mut pop.demographics.household;
+            hh.count = h.count;
+            if let Some(v) = h.adult { hh.adult = v; }
+            if let Some(v) = h.elder { hh.elder = v; }
+            if let Some(v) = h.child { hh.child = v; }
+            if let Some(v) = h.adult_mf { hh.adult_mf = v; }
+            if let Some(v) = h.elder_mf { hh.elder_mf = v; }
+            if let Some(v) = h.child_mf { hh.child_mf = v; }
+            if let Some(v) = h.adult_labor { hh.adult_labor = v; }
+            if let Some(v) = h.elder_labor { hh.elder_labor = v; }
+            if let Some(v) = h.child_labor { hh.child_labor = v; }
+            if let Some(v) = h.partnership_rate { hh.partnership_rate = v; }
+            pop.pre_growth_population = pop.demographics.total_population();
+        }
+        if let Some(religion) = row.religion {
+            pop.set_religion(religion, factuals);
+        }
+        if let Some(role) = &row.role {
+            use simpler_economy::game::pop::PopRole;
+            pop.role = match role.as_str() {
+                "soldier" => PopRole::Soldier,
+                "conscript" => PopRole::Conscript,
+                "government_agent" => PopRole::GovernmentAgent,
+                "politico" => PopRole::Politico,
+                "owner" => PopRole::Owner,
+                _ => PopRole::None,
+            };
+        }
+        if let Some(v) = row.bank_deposits {
+            pop.set_bank_deposits(v);
+        }
+        if let Some(v) = row.time_preference {
+            pop.time_preference = v;
+        }
+        for stock in row.stock.iter().chain(row.savings.iter()) {
+            let good = lookup(&goods, &stock.good, "good").map_err(|err| {
+                ScenarioError::new(format!("{}: {err}", path.display()))
+            })?;
+            if !stock.amount.is_finite() || stock.amount < 0.0 {
+                return Err(ScenarioError::new(format!("{}: pop {} stock {} must be 0 or more", path.display(), row.id, stock.good)));
+            }
+            pop.property.entry(good).or_default().quantity += stock.amount;
+        }
         pops.push(pop);
     }
     Ok(pops)
@@ -637,9 +877,9 @@ fn load_pops(
 fn build_line(
     path: &Path, line: &LineRow, processes: &HashMap<String, usize>, goods: &HashMap<String, usize>,
 ) -> Result<JobLine, ScenarioError> {
-    let process = processes.get(&line.process).copied().ok_or_else(|| {
+    let process = if line.process == "none" { 0 } else { processes.get(&line.process).copied().ok_or_else(|| {
         ScenarioError::new(format!("{}: process {} is not in the world", path.display(), line.process))
-    })?;
+    })? };
     let mut inputs = Vec::new();
     for name in &line.inputs {
         inputs.push(lookup(goods, name, "good").map_err(|err| {
@@ -706,6 +946,35 @@ fn load_market(path: &Path, goods: &HashMap<String, usize>, pops: &[Pop]) -> Res
         }
         market.friction = friction;
     }
+    if let Some(seed) = file.day_seed {
+        market.day_seed = seed;
+    }
+    if let Some(price) = file.time_price {
+        market.time_price = price;
+    }
+    if let Some(id) = file.highest_pop_id {
+        market.highest_pop_id = id;
+    }
+    if let Some(firms) = &file.firms {
+        market.firms.extend(firms.iter().copied());
+    }
+    for pair in &file.active_partnerships {
+        if pair.len() == 2 {
+            market.active_partnerships.insert((pair[0].min(pair[1]), pair[0].max(pair[1])));
+        }
+    }
+    for price in &file.prices {
+        let good = lookup(goods, &price.good, "good").map_err(|err| {
+            ScenarioError::new(format!("{}: {err}", path.display()))
+        })?;
+        market.amv.insert(good, price.amount);
+    }
+    if let Some(unlocked) = &file.tech_unlocked {
+        market.tech.unlocked.extend(unlocked.iter().copied());
+    }
+    for row in &file.tech_experience {
+        market.tech.experience.insert(row.tech, row.experience);
+    }
     Ok(market)
 }
 
@@ -730,11 +999,12 @@ fn load_firms(
         if firms.iter().any(|other: &Firm| other.id == row.id) {
             return Err(ScenarioError::new(format!("{}: firm id {} is repeated", path.display(), row.id)));
         }
-        if row.owners.is_empty() {
+        let explicit = row.shareholders_written || !row.shareholders.is_empty() || row.shares_outstanding.is_some();
+        if row.owners.is_empty() && !explicit {
             return Err(ScenarioError::new(format!("{}: firm {} has no owner", path.display(), row.id)));
         }
         let mut seen = Vec::new();
-        for pop in &row.owners {
+        for pop in row.owners.iter().filter(|_| !explicit) {
             if *pop == 0 {
                 return Err(ScenarioError::new(format!(
                     "{}: firm {} owner 0 is not a pop",
@@ -792,8 +1062,45 @@ fn load_firms(
             firm.property
                 .insert(good, FirmPRow::new().with_quantity(stock.amount));
         }
+        if let Some(personality) = row.personality {
+            firm.personality = personality;
+        }
+        if let Some(structure) = row.structure {
+            firm.structure = structure;
+        }
+        if let Some(v) = row.max_shares_per_member {
+            firm.max_shares_per_member = v;
+        }
+        if let Some(v) = row.dead {
+            firm.dead = v;
+        }
+        if let Some(v) = row.age {
+            firm.age = v;
+        }
+        if let Some(v) = row.time_preference {
+            firm.time_preference = v;
+        }
+        if let Some(unlocked) = &row.tech_unlocked {
+            firm.tech.unlocked.extend(unlocked.iter().copied());
+        }
+        for tech in &row.tech_experience {
+            firm.tech.experience.insert(tech.tech, tech.experience);
+        }
+        for module in &row.econ_modules {
+            firm.econ_modules.push(build_module(path, module)?);
+        }
+        if explicit {
+            // Share goods and holdings are placed once every actor exists,
+            // see crate::scenario_state::apply_shareholders.
+            firm.shares_outstanding = row.shares_outstanding.unwrap_or(0.0).max(1.0);
+        }
         // The last owner takes the remainder, so the parts add to 1.
         let count = row.owners.len();
+        if explicit {
+            market.firms.insert(firm.id);
+            firms.push(firm);
+            continue;
+        }
         let mut given = 0.0;
         for (index, pop) in row.owners.iter().enumerate() {
             let fraction = if index + 1 == count {
@@ -873,4 +1180,110 @@ fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, ScenarioErr
     let text = std::fs::read_to_string(path)
         .map_err(|err| ScenarioError::new(format!("read {}: {err}", path.display())))?;
     toml::from_str(&text).map_err(|err| ScenarioError::new(format!("parse {}: {err}", path.display())))
+}
+
+/// # Market Turn
+///
+/// The `turn` stored in `market.toml`, or 0 when it is left out.
+fn market_turn(path: &Path) -> Result<u64, ScenarioError> {
+    let file: MarketFile = read_toml(path)?;
+    Ok(file.turn.unwrap_or(0))
+}
+
+/// # Parse Actor
+///
+/// `"pop:30"`, `"firm:2"`, `"nation:1"` or `"institution:1"`.
+pub(crate) fn parse_actor(text: &str) -> Option<simpler_economy::game::actor::Actor> {
+    use simpler_economy::game::actor::Actor;
+    let (kind, id) = text.split_once(':')?;
+    let id: usize = id.trim().parse().ok()?;
+    match kind.trim() {
+        "pop" => Some(Actor::Pop(id)),
+        "firm" => Some(Actor::Firm(id)),
+        "nation" => Some(Actor::Nation(id)),
+        "institution" => Some(Actor::Institution(id)),
+        _ => None,
+    }
+}
+
+/// # Actor Text
+///
+/// The `kind:id` name of `actor`.
+pub(crate) fn actor_text(actor: simpler_economy::game::actor::Actor) -> String {
+    use simpler_economy::game::actor::Actor;
+    match actor {
+        Actor::Pop(id) => format!("pop:{id}"),
+        Actor::Firm(id) => format!("firm:{id}"),
+        Actor::Nation(id) => format!("nation:{id}"),
+        Actor::Institution(id) => format!("institution:{id}"),
+    }
+}
+
+/// # Build Module
+///
+/// One exported economic module of a firm.
+fn build_module(path: &Path, row: &ModuleRow) -> Result<simpler_economy::game::econ_module::EconomicModule, ScenarioError> {
+    use simpler_economy::game::econ_module::{Bank, BorderMerchant, DomesticMerchant, EconomicModule, Lot};
+    let actor = |text: &str| {
+        parse_actor(text).ok_or_else(|| ScenarioError::new(format!("{}: actor {text} is not kind:id", path.display())))
+    };
+    match row.kind.as_str() {
+        "border_merchant" => Ok(EconomicModule::BorderMerchant(BorderMerchant {
+            foreign: row.foreign,
+            idle_days: row.idle_days,
+            idle_limit: row.idle_limit,
+            imported: row.imported,
+            exported: row.exported,
+        })),
+        "bank" => {
+            let mut bank = Bank::default();
+            for d in &row.deposits {
+                bank.deposits.insert(actor(&d.actor)?, d.amount);
+            }
+            for d in &row.pending_withdrawals {
+                bank.pending_withdrawals.insert(actor(&d.actor)?, d.amount);
+            }
+            for l in &row.loans {
+                bank.loans.push(simpler_economy::game::econ_module::Loan {
+                    borrower: actor(&l.borrower)?,
+                    principal: l.principal,
+                    rate: l.rate,
+                    term_days: l.term_days,
+                    age: l.age,
+                    arrears: l.arrears,
+                    daily_payment: l.daily_payment,
+                    kind: if l.kind.as_deref() == Some("investment") {
+                        simpler_economy::game::econ_module::LoanKind::Investment
+                    } else {
+                        simpler_economy::game::econ_module::LoanKind::WorkingCapital
+                    },
+                });
+            }
+            if let Some(v) = row.deposit_rate { bank.deposit_rate = v; }
+            if let Some(v) = row.loan_rate { bank.loan_rate = v; }
+            if let Some(v) = row.reserve_ratio { bank.reserve_ratio = v; }
+            bank.idle_days = row.idle_days;
+            bank.loss_days = row.loss_days;
+            bank.low_capital_days = row.low_capital_days;
+            bank.ema_profit = row.ema_profit;
+            Ok(EconomicModule::Bank(bank))
+        }
+        "domestic_merchant" => {
+            let mut m = DomesticMerchant::default();
+            for r in &row.references {
+                m.references.insert(r.good, r.amount);
+            }
+            for l in &row.lots {
+                m.lots.insert(l.good, Lot { held_qty: l.held_qty, cost_basis: l.cost_basis, age_days: l.age_days });
+            }
+            m.idle_days = row.idle_days;
+            m.loss_days = row.loss_days;
+            m.age_days = row.age_days;
+            m.low_capital_days = row.low_capital_days;
+            m.ema_profit = row.ema_profit;
+            m.lifetime_net = row.lifetime_net;
+            Ok(EconomicModule::DomesticMerchant(m))
+        }
+        other => Err(ScenarioError::new(format!("{}: unknown econ module {other}", path.display()))),
+    }
 }

@@ -479,7 +479,12 @@ impl Phase<'_> {
             trader.deal.ask_abs.insert(good, parity_ask);
         }
         let held = trader.property.get(&good).map(|row| row.available()).unwrap_or(0.0);
-        self.offers.push(SellOffer { seller: buyer, good, amount: held });
+        // One offer per seller and good: a second listing would let buyers take
+        // more than the seller holds, since a sale lowers only the first offer.
+        match self.offers.iter().position(|o| o.seller == buyer && o.good == good) {
+            Some(at) => self.offers[at].amount = self.offers[at].amount.max(held),
+            None => self.offers.push(SellOffer { seller: buyer, good, amount: held }),
+        }
         let stats = &mut self.ext.today;
         stats.import_units += units;
         stats.import_value += band.ext_price * units;

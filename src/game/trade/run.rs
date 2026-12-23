@@ -85,7 +85,12 @@ pub(crate) fn run_trade_phase(
                 if let Some(floor) = firm.deal.ask_floor.get_mut(&good) {
                     *floor = (*floor * FLOOR_DECAY).max(MIN_PRICE);
                 }
-                offers.push(SellOffer { seller: Actor::Firm(firm.id), good, amount: held });
+                // One offer per seller and good: a second listing would let buyers take
+                // more than the seller holds, since a sale lowers only the first offer.
+                match offers.iter().position(|o| o.seller == Actor::Firm(firm.id) && o.good == good) {
+                    Some(at) => offers[at].amount = offers[at].amount.max(held),
+                    None => offers.push(SellOffer { seller: Actor::Firm(firm.id), good, amount: held }),
+                }
             }
         }
     }
