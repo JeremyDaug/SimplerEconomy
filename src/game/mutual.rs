@@ -447,6 +447,7 @@ pub fn classify_mutual_structures(
     pops: &HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
 ) {
+    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let cfg = &factuals.config.firm.mutual;
     let mut ids: Vec<usize> = market.firms.iter().copied().collect();
     ids.sort_unstable();
@@ -757,12 +758,24 @@ pub fn found_group_firm(
 fn live_pop_owner_stake(
     firm: &Firm,
     pops: &HashMap<usize, Pop>,
+    firms: &HashMap<usize, Firm>,
     qualifies: impl Fn(&Pop) -> bool,
 ) -> PopOwnerStake {
     let sg = crate::game::share::share_id(firm.id);
-    let out_shares = firm.shares_outstanding;
+    // Denominator: live held share units of all outside holders (pops and other
+    // firms, excluding the firm's own treasury), the same source of truth as
+    // OwnershipGraph. firm.shares_outstanding can drift from live holdings.
+    let mut total = 0.0;
+    for p in pops.values() {
+        total += p.holding(sg).max(0.0);
+    }
+    for f in firms.values() {
+        if f.id != firm.id {
+            total += f.holding(sg).max(0.0);
+        }
+    }
     let mut out = PopOwnerStake::default();
-    if out_shares <= 1e-9 {
+    if total <= 1e-9 {
         return out;
     }
     let mut ids: Vec<usize> = pops.keys().copied().collect();
@@ -772,7 +785,7 @@ fn live_pop_owner_stake(
         if held <= 1e-9 {
             continue;
         }
-        let frac = held / out_shares;
+        let frac = held / total;
         out.max_single_pop = out.max_single_pop.max(frac);
         if qualifies(&pops[&pid]) {
             out.owners += 1;
@@ -783,13 +796,29 @@ fn live_pop_owner_stake(
     out
 }
 
-fn live_cooperative_ok(firm: &Firm, factuals: &Factuals, pops: &HashMap<usize, Pop>) -> bool {
+/// Sets firm.shares_outstanding to the live held share units of the firm: its
+/// treasury plus every outside holder (pops and other firms).
+fn sync_shares_outstanding(id: usize, pops: &HashMap<usize, Pop>, firms: &mut HashMap<usize, Firm>) {
+    let sg = crate::game::share::share_id(id);
+    let mut total = 0.0;
+    for p in pops.values() {
+        total += p.holding(sg).max(0.0);
+    }
+    for f in firms.values() {
+        total += f.holding(sg).max(0.0);
+    }
+    if let Some(f) = firms.get_mut(&id) {
+        f.shares_outstanding = total;
+    }
+}
+
+fn live_cooperative_ok(firm: &Firm, factuals: &Factuals, pops: &HashMap<usize, Pop>, firms: &HashMap<usize, Firm>) -> bool {
     let cfg = &factuals.config.firm.mutual;
     let needed = firm_labor_inputs(firm, factuals);
     if needed.is_empty() {
         return false;
     }
-    let s = live_pop_owner_stake(firm, pops, |p| {
+    let s = live_pop_owner_stake(firm, pops, firms, |p| {
         pop_labor_outputs(p, factuals).iter().any(|g| needed.contains(g))
     });
     s.owners >= cfg.cooperative_min_worker_owners.max(1)
@@ -797,13 +826,13 @@ fn live_cooperative_ok(firm: &Firm, factuals: &Factuals, pops: &HashMap<usize, P
         && s.max_single_pop <= cfg.mutual_max_single_pop_share + 1e-12
 }
 
-fn live_guild_ok(firm: &Firm, factuals: &Factuals, pops: &HashMap<usize, Pop>) -> bool {
+fn live_guild_ok(firm: &Firm, factuals: &Factuals, pops: &HashMap<usize, Pop>, firms: &HashMap<usize, Firm>) -> bool {
     let cfg = &factuals.config.firm.mutual;
     let ind = firm_industries(firm, factuals);
     if ind.is_empty() {
         return false;
     }
-    let s = live_pop_owner_stake(firm, pops, |p| {
+    let s = live_pop_owner_stake(firm, pops, firms, |p| {
         pop_craft_industries(p, factuals).iter().any(|t| ind.contains(t))
     });
     s.owners >= cfg.guild_min_craft_owners.max(1)
@@ -905,6 +934,7 @@ pub fn recheck_mutual_structures(
     pops: &mut HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
 ) {
+    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let cfg = factuals.config.firm.mutual.clone();
     let mut ids: Vec<usize> = market.firms.iter().copied().collect();
     ids.sort_unstable();
@@ -912,18 +942,21 @@ pub fn recheck_mutual_structures(
     pop_ids.sort_unstable();
 
     for id in ids {
+        if firms.get(&id).is_some_and(|f| !f.is_dead()) {
+            sync_shares_outstanding(id, pops, firms);
+        }
         let Some(structure) = firms.get(&id).filter(|f| !f.is_dead()).map(|f| f.structure) else {
             continue;
         };
         match structure {
             FirmStructure::Cooperative => {
-                if live_cooperative_ok(&firms[&id], factuals, pops) {
+                if live_cooperative_ok(&firms[&id], factuals, pops, firms) {
                     continue;
                 }
                 let needed = firm_labor_inputs(&firms[&id], factuals);
                 let sg = crate::game::share::share_id(id);
                 for &pid in &pop_ids {
-                    if live_cooperative_ok(&firms[&id], factuals, pops) {
+                    if live_cooperative_ok(&firms[&id], factuals, pops, firms) {
                         break;
                     }
                     let eligible = pops.get(&pid).is_some_and(|p| {
@@ -938,18 +971,18 @@ pub fn recheck_mutual_structures(
                     admit_member_pop(factuals, &mut group, pop, 1.0, 0.0, None);
                     firms.insert(id, group);
                 }
-                if !live_cooperative_ok(&firms[&id], factuals, pops) {
+                if !live_cooperative_ok(&firms[&id], factuals, pops, firms) {
                     demote_to_standard(firms.get_mut(&id).unwrap());
                 }
             }
             FirmStructure::Guild => {
-                if live_guild_ok(&firms[&id], factuals, pops) {
+                if live_guild_ok(&firms[&id], factuals, pops, firms) {
                     continue;
                 }
                 let ind = firm_industries(&firms[&id], factuals);
                 let sg = crate::game::share::share_id(id);
                 for &pid in &pop_ids {
-                    if live_guild_ok(&firms[&id], factuals, pops) {
+                    if live_guild_ok(&firms[&id], factuals, pops, firms) {
                         break;
                     }
                     let eligible = pops.get(&pid).is_some_and(|p| {
@@ -964,7 +997,7 @@ pub fn recheck_mutual_structures(
                     admit_member_pop(factuals, &mut group, pop, 1.0, 0.0, None);
                     firms.insert(id, group);
                 }
-                if !live_guild_ok(&firms[&id], factuals, pops) {
+                if !live_guild_ok(&firms[&id], factuals, pops, firms) {
                     demote_to_standard(firms.get_mut(&id).unwrap());
                 }
             }
@@ -1081,6 +1114,7 @@ pub fn run_association_cofounding(
     pops: &mut HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
 ) -> Vec<usize> {
+    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let Some(coin) = market.principal() else {
         return Vec::new();
     };
@@ -1523,6 +1557,7 @@ pub fn seed_cooperative_and_guild_examples(
     pops: &mut HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
 ) -> (Option<usize>, Option<usize>) {
+    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let Some(coin) = market.principal() else {
         return (None, None);
     };
@@ -1909,9 +1944,9 @@ mod tests {
         market.firms.extend([1, 2, 3]);
         market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
 
-        // Majority-owner look-through: F1's majority owner (Pop 1, 60%) carries 40% of F2,
-        // and F2's majority owner (Pop 2, 60%) carries 40% of F1.
-        assert!((mutual_ownership(&market.ownership_graph, 1, 2) - 0.40).abs() < 1e-9);
+        // Controlling-owner look-through (> 0.20): both shared owners control each side,
+        // so each direction carries 60% + 40% = 100%.
+        assert!((mutual_ownership(&market.ownership_graph, 1, 2) - 1.0).abs() < 1e-9);
         assert_eq!(mutual_ownership(&market.ownership_graph, 1, 3), 0.0, "subsidiary is not a partnership");
 
         let pairs = refresh_partnerships(&factuals, &mut market, &mut firms);
@@ -1944,12 +1979,14 @@ mod tests {
         }
         let mut pop_hub = Pop::new(9);
         pop_hub.property.insert(share_id(20), PopPRow::new(7.0));
-        // Member firms are widely held, so no shared owner is a majority owner of a member.
+        // Member firms are widely held: each outside pop owns 1.5/9 <= 0.20 of a member,
+        // so no shared owner is a controlling owner of a member and look-through adds nothing.
         for mid in [21usize, 22, 23] {
-            pop_hub.property.insert(share_id(mid), PopPRow::new(4.5));
-            let mut o2 = Pop::new(100 + mid);
-            o2.property.insert(share_id(mid), PopPRow::new(4.5));
-            pops2_extra.push((100 + mid, o2));
+            for j in 0..6usize {
+                let mut o = Pop::new(100 + mid * 10 + j);
+                o.property.insert(share_id(mid), PopPRow::new(1.5));
+                pops2_extra.push((100 + mid * 10 + j, o));
+            }
         }
         let mut pops2: HashMap<usize, Pop> = [(9, pop_hub)].into_iter().collect();
         pops2.extend(pops2_extra.drain(..));
@@ -1965,10 +2002,6 @@ mod tests {
         }
         let mut pops3 = pops2;
         pops3.get_mut(&9).unwrap().property.get_mut(&share_id(20)).unwrap().quantity = 1.0;
-        for mid in [21usize, 22, 23] {
-            pops3.get_mut(&9).unwrap().property.get_mut(&share_id(mid)).unwrap().quantity = 3.5;
-            pops3.get_mut(&(100 + mid)).unwrap().property.get_mut(&share_id(mid)).unwrap().quantity = 3.5;
-        }
         market2.ownership_graph = OwnershipGraph::build_from_maps(&market2, &pops3, &firms2);
         classify_mutual_structures(&factuals, &market2, &pops3, &mut firms2);
         assert_eq!(firms2[&20].structure, FirmStructure::Trust);
@@ -2262,14 +2295,15 @@ mod tests {
     }
 
     #[test]
-    fn majority_shareholder_only_owner_look_through() {
+    fn controlling_shareholder_owner_look_through() {
+        crate::game::partnership::set_owner_lookthrough_threshold(0.20);
         let (_factuals, mut market) = base_world();
-        // Pop 1 holds 40% of A (minority) and 30% of B.
+        // Pop 1 holds 15% of A (tiny minority) and 30% of B.
         let mut p1 = Pop::new(1);
-        p1.property.insert(share_id(1), PopPRow::new(4.0));
+        p1.property.insert(share_id(1), PopPRow::new(1.5));
         p1.property.insert(share_id(2), PopPRow::new(3.0));
         let mut a_rest = Pop::new(2);
-        a_rest.property.insert(share_id(1), PopPRow::new(6.0));
+        a_rest.property.insert(share_id(1), PopPRow::new(8.5));
         let mut b_rest = Pop::new(3);
         b_rest.property.insert(share_id(2), PopPRow::new(7.0));
         let mut fa = Firm::new(1, "A".into());
@@ -2282,16 +2316,29 @@ mod tests {
         market.pops.extend([1, 2, 3]);
         let g = OwnershipGraph::build_from_maps(&market, &pops, &firms);
         assert_eq!(crate::game::partnership::effective_stake_via_majority_owners(&g, 1, 2), 0.0,
-            "minority shared owner (40% of A) must not add its B shares to A's stake");
-        assert_eq!(hub_member_mutual_stake(&g, 1, 2), 0.0);
+            "tiny minority shared owner (15% of A) must not add its B shares to A's stake");
+        // Reverse direction: Pop 1 holds 30% of B (controlling), so its 15% of A counts for B.
+        assert_eq!(crate::game::partnership::effective_stake_via_majority_owners(&g, 2, 1), 0.15);
 
-        // Pop 1 now holds 60% of A (majority) and 30% of B.
+        // Exactly 20% of A is not controlling (strictly greater than the threshold).
+        let mut pops20 = pops.clone();
+        pops20.get_mut(&1).unwrap().property.get_mut(&share_id(1)).unwrap().quantity = 2.0;
+        pops20.get_mut(&2).unwrap().property.get_mut(&share_id(1)).unwrap().quantity = 8.0;
+        let g20 = OwnershipGraph::build_from_maps(&market, &pops20, &firms);
+        assert_eq!(crate::game::partnership::effective_stake_via_majority_owners(&g20, 1, 2), 0.0);
+
+        // Pop 1 now holds 25% of A (controlling) and 30% of B.
         let mut pops2 = pops.clone();
-        pops2.get_mut(&1).unwrap().property.get_mut(&share_id(1)).unwrap().quantity = 6.0;
-        pops2.get_mut(&2).unwrap().property.get_mut(&share_id(1)).unwrap().quantity = 4.0;
+        pops2.get_mut(&1).unwrap().property.get_mut(&share_id(1)).unwrap().quantity = 2.5;
+        pops2.get_mut(&2).unwrap().property.get_mut(&share_id(1)).unwrap().quantity = 7.5;
         let g2 = OwnershipGraph::build_from_maps(&market, &pops2, &firms);
         assert!((crate::game::partnership::effective_stake_via_majority_owners(&g2, 1, 2) - 0.30).abs() < 1e-9,
-            "majority owner (60% of A) adds its B shares to A's stake");
+            "controlling owner (25% of A) adds its B shares to A's stake");
+
+        // A stricter configured threshold (0.50) makes the 25% owner a non-counting minority again.
+        crate::game::partnership::set_owner_lookthrough_threshold(0.50);
+        assert_eq!(crate::game::partnership::effective_stake_via_majority_owners(&g2, 1, 2), 0.0);
+        crate::game::partnership::set_owner_lookthrough_threshold(0.20);
     }
 
     #[test]
@@ -2405,13 +2452,13 @@ mod tests {
                 }
             }
         }
-        // Widely held firms: no pop is a majority owner, so look-through adds nothing.
+        // Widely held firms: each pop owns 20% (<= 0.20), so look-through adds nothing.
         let mut pops: HashMap<usize, Pop> = HashMap::new();
         for (k, id) in [1usize, 2, 3].into_iter().enumerate() {
-            for j in 0..2usize {
-                let pid = 10 + k * 2 + j;
+            for j in 0..5usize {
+                let pid = 10 + k * 5 + j;
                 let mut o = Pop::new(pid);
-                o.property.insert(share_id(id), PopPRow::new(4.0));
+                o.property.insert(share_id(id), PopPRow::new(2.0));
                 pops.insert(pid, o);
             }
         }
@@ -2714,5 +2761,40 @@ mod tests {
         let assoc_bid = firms_vec[1].deal.bid_abs[&3];
         let trust_bid = firms_vec[3].deal.bid_abs[&3];
         assert!(assoc_bid > 4.0 && assoc_bid < trust_bid && trust_bid < 8.0);
+    }
+
+    #[test]
+    fn recheck_uses_live_held_shares_when_shares_outstanding_drifted() {
+        // Firm 47 shape: shares_outstanding says 2, but holders really hold 7 units.
+        // Workers hold 2 of 7 live units (29%), so the Cooperative does not qualify,
+        // even though 2 / shares_outstanding(2) = 100% would look compliant.
+        let (mut factuals, market, mut pops, mut firms) = coop_with_workers(&[(1, 1.0), (2, 1.0)], &[]);
+        for pid in [4usize, 5, 6, 7, 8] {
+            let mut p = Pop::new(pid);
+            p.property.insert(share_id(1), PopPRow::new(1.0));
+            pops.insert(pid, p);
+        }
+        firms.get_mut(&1).unwrap().shares_outstanding = 2.0;
+        recheck_mutual_structures(&mut factuals, &market, &mut pops, &mut firms);
+        assert_eq!(firms[&1].structure, FirmStructure::Standard,
+            "live held units (2 of 7) decide, not the stale shares_outstanding");
+        assert!(!firms[&1].is_membership_restricted());
+        assert!((firms[&1].shares_outstanding - 7.0).abs() < 1e-9, "shares_outstanding re-synced to live holders");
+
+        // Same drift on a Guild: 2 craft pops of 7 live units.
+        let (mut factuals, market, mut pops, mut firms) = coop_with_workers(&[(1, 1.0), (2, 1.0)], &[]);
+        firms.get_mut(&1).unwrap().structure = FirmStructure::Guild;
+        for pid in [1usize, 2] {
+            pops.get_mut(&pid).unwrap().job.lines[0] = JobLine::new(101, Some(1.0), vec![]); // craft_tools
+        }
+        for pid in [4usize, 5, 6, 7, 8] {
+            let mut p = Pop::new(pid);
+            p.property.insert(share_id(1), PopPRow::new(1.0));
+            pops.insert(pid, p);
+        }
+        firms.get_mut(&1).unwrap().shares_outstanding = 2.0;
+        recheck_mutual_structures(&mut factuals, &market, &mut pops, &mut firms);
+        assert_ne!(firms[&1].structure, FirmStructure::Guild,
+            "Guild with 2 of 7 live units is not kept by a stale shares_outstanding");
     }
 }

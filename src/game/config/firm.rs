@@ -1121,6 +1121,10 @@ pub struct MutualConfig {
     pub guild_price_drift: f64,
     /// Daily price drift pressure rate toward a Trust's own price (stronger).
     pub trust_price_drift: f64,
+    /// An owner (pop or firm) of firm A counts its own shares of firm B toward
+    /// A's look-through stake in B only if it holds strictly more than this
+    /// fraction of A. Default 0.20, matching OwnershipGraph's controlling stake.
+    pub owner_lookthrough_min_stake: f64,
 }
 
 impl Default for MutualConfig {
@@ -1151,6 +1155,7 @@ impl Default for MutualConfig {
             association_price_drift: 0.03,
             guild_price_drift: 0.04,
             trust_price_drift: 0.12,
+            owner_lookthrough_min_stake: 0.20,
         }
     }
 }

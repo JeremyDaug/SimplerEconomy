@@ -21,13 +21,30 @@ use crate::game::ownership_graph::OwnershipGraph;
 use crate::game::pop::Pop;
 use crate::game::share::{blended, share_id, value_share};
 
+thread_local! {
+    static OWNER_LOOKTHROUGH_MIN_STAKE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.20) };
+}
+
+/// Sets the owner look-through threshold (`MutualConfig::owner_lookthrough_min_stake`)
+/// used by the mutual-ownership helpers on this thread. The daily mutual passes
+/// call this with the configured value before they run.
+pub fn set_owner_lookthrough_threshold(t: f64) {
+    OWNER_LOOKTHROUGH_MIN_STAKE.with(|c| c.set(t.clamp(0.0, 1.0)));
+}
+
+/// Current owner look-through threshold on this thread (default 0.20).
+pub fn owner_lookthrough_threshold() -> f64 {
+    OWNER_LOOKTHROUGH_MIN_STAKE.with(|c| c.get())
+}
+
 /// Effective directional stake of firm `from` in firm `to`: `from`'s own direct
 /// holding of `to`'s shares, plus the shares of `to` held by owners (pops or
-/// other firms) who are **majority shareholders (`> 0.50`) of `from`**.
+/// other firms) who hold a **controlling stake (> owner_lookthrough_min_stake,
+/// default 0.20) of `from`**.
 ///
-/// A shared owner who is only a minority holder of `from` does not carry its
-/// stake in `to` over to `from`: only a majority owner effectively speaks for
-/// the firm and directly benefits from the link.
+/// A shared owner who is only a small minority holder of `from` does not carry
+/// its stake in `to` over to `from`: only a controlling owner effectively speaks
+/// for the firm and directly benefits from the link.
 pub fn effective_stake_via_majority_owners(graph: &OwnershipGraph, from: usize, to: usize) -> f64 {
     if from == to {
         return 0.0;
@@ -39,7 +56,7 @@ pub fn effective_stake_via_majority_owners(graph: &OwnershipGraph, from: usize, 
             if actor == Actor::Firm(from) || actor == Actor::Firm(to) {
                 continue;
             }
-            if frac > 0.50 + 1e-12 {
+            if frac > owner_lookthrough_threshold() + 1e-12 {
                 if let Some(&held) = to_holders.and_then(|h| h.get(&actor)) {
                     stake += held;
                 }
@@ -80,6 +97,7 @@ pub fn refresh_partnerships(
     market: &mut Market,
     firms: &mut HashMap<usize, Firm>,
 ) -> BTreeSet<(usize, usize)> {
+    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let min_stake = factuals.config.firm.mutual.partnership_min_mutual_stake;
     let mut ids: Vec<usize> = market.firms.iter().copied().collect();
     ids.sort_unstable();
@@ -396,6 +414,7 @@ pub fn run_partnership_mergers(
     pops: &mut HashMap<usize, Pop>,
     firms: &mut HashMap<usize, Firm>,
 ) -> Vec<(usize, usize)> {
+    crate::game::partnership::set_owner_lookthrough_threshold(factuals.config.firm.mutual.owner_lookthrough_min_stake);
     let cfg = &factuals.config.firm.mutual;
     let pairs: Vec<(usize, usize)> = market.active_partnerships.iter().copied().collect();
     let mut merged = Vec::new();
