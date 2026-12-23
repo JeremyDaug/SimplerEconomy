@@ -141,7 +141,7 @@ impl Firm {
                 // the demand has gone.
                 let unmet = self.unmet_trend.unwrap_or(0.0);
                 let per_run = self.realized_per_run(0, process, market);
-                let has_demand = unmet + 1e-9 >= per_run * 0.5;
+                let has_demand = unmet + 1e-9 >= per_run * factuals.config.firm.thin_demand_ratio;
                 if current + 1e-9 < aim && marks == 3 && has_demand && self.may_grow(process, current, market, factuals) {
                     let stepped = self.gap_step(current, aim, self.ramp_step(0, process, market, factuals));
                     self.cap_by_runway(stepped, process, market, factuals)
