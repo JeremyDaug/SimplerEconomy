@@ -21,11 +21,38 @@ use crate::game::ownership_graph::OwnershipGraph;
 use crate::game::pop::Pop;
 use crate::game::share::{blended, share_id, value_share};
 
+/// Effective directional stake of firm `from` in firm `to`: `from`'s own direct
+/// holding of `to`'s shares, plus the shares of `to` held by owners (pops or
+/// other firms) who are **majority shareholders (`> 0.50`) of `from`**.
+///
+/// A shared owner who is only a minority holder of `from` does not carry its
+/// stake in `to` over to `from`: only a majority owner effectively speaks for
+/// the firm and directly benefits from the link.
+pub fn effective_stake_via_majority_owners(graph: &OwnershipGraph, from: usize, to: usize) -> f64 {
+    if from == to {
+        return 0.0;
+    }
+    let mut stake = graph.stake(Actor::Firm(from), to);
+    if let Some(holders) = graph.direct_holders(from) {
+        let to_holders = graph.direct_holders(to);
+        for (&actor, &frac) in holders {
+            if actor == Actor::Firm(from) || actor == Actor::Firm(to) {
+                continue;
+            }
+            if frac > 0.50 + 1e-12 {
+                if let Some(&held) = to_holders.and_then(|h| h.get(&actor)) {
+                    stake += held;
+                }
+            }
+        }
+    }
+    stake.clamp(0.0, 1.0)
+}
+
 /// Computes the mutual ownership score in `[0, 1]` between two distinct firms
-/// `a` and `b`, combining:
-/// 1. Direct cross-ownership: `min(stake(a -> b), stake(b -> a))`
-/// 2. Direct shared-owner overlap (pops, nations, or third-party firms holding
-///    shares in both `a` and `b`): `sum_owner min(direct_a(owner), direct_b(owner))`
+/// `a` and `b`: the smaller of the two directional effective stakes
+/// ([`effective_stake_via_majority_owners`]), so both directions must be linked
+/// either by direct cross-holding or through a majority owner of that side.
 ///
 /// One-sided parent-child subsidiaries return `0.0` because the parent holds
 /// shares of the child while the child holds none of the parent and they do
@@ -38,25 +65,8 @@ pub fn mutual_ownership(graph: &OwnershipGraph, a: usize, b: usize) -> f64 {
     if graph.controlling_parent_of(a) == Some(b) || graph.controlling_parent_of(b) == Some(a) {
         return 0.0;
     }
-    let ab = graph.stake(Actor::Firm(a), b);
-    let ba = graph.stake(Actor::Firm(b), a);
-    let direct_cross = ab.min(ba);
-
-    // Owner look-through: sum of overlapping direct stakes held by common owners
-    // (excluding firm a and firm b themselves so cross-shares are not double counted).
-    let mut shared_owner_overlap = 0.0;
-    if let (Some(ha), Some(hb)) = (graph.direct_holders(a), graph.direct_holders(b)) {
-        for (&actor, &fa) in ha {
-            if actor == Actor::Firm(a) || actor == Actor::Firm(b) {
-                continue;
-            }
-            if let Some(&fb) = hb.get(&actor) {
-                shared_owner_overlap += fa.min(fb);
-            }
-        }
-    }
-
-    (direct_cross + shared_owner_overlap).clamp(0.0, 1.0)
+    effective_stake_via_majority_owners(graph, a, b)
+        .min(effective_stake_via_majority_owners(graph, b, a))
 }
 
 /// Detects all active partnership pairs `(a, b)` with `a < b` whose
@@ -91,6 +101,9 @@ pub fn refresh_partnerships(
         for j in (i + 1)..eligible.len() {
             let a = eligible[i];
             let b = eligible[j];
+            // TODO(relations): once SimplerEconomy has an actor relationship system, also
+            // require a mutual positive relationship between the two firms (both directions)
+            // before they form a Partnership. No proxy relationship score is used until then.
             if mutual_ownership(&market.ownership_graph, a, b) + 1e-12 >= min_stake {
                 pairs.insert((a, b));
                 partnered_ids.insert(a);
