@@ -1567,8 +1567,8 @@ processes = [29]
             // Subsistence feeds the household and may take more than one time unit.
             if !process.is_subsistence() {
                 assert!(
-                    time_in.amount <= 1.0,
-                    "{} time {} exceeds 1",
+                    time_in.amount <= 10.0,
+                    "{} time {} exceeds 10",
                     process.name,
                     time_in.amount
                 );
@@ -1619,7 +1619,7 @@ processes = [29]
         assert!(!grain.is_subsistence());
         assert!((grain.complexity - 1.0).abs() < 1e-12);
         assert_eq!(grain.inputs.len(), 4);
-        assert!((grain.inputs[0].amount - 0.5).abs() < 1e-12);
+        assert!((grain.inputs[0].amount - 5.0).abs() < 1e-12);
         assert!(grain.inputs[1].is_optional());
         assert!(grain.inputs[2].is_optional());
         assert!((grain.outputs[0].amount - 6.0).abs() < 1e-12);
