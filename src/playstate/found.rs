@@ -1331,14 +1331,17 @@ impl PlayState {
         let mut gone = pops.remove(&id).expect("merging pop is present");
         let into = pops.get_mut(&target).expect("merge target is present");
         into.pre_growth_population = into.demographics.total_population();
+        let from_hh = gone.demographics.household.count;
+        let to_hh = into.demographics.household.count;
         into.demographics
             .household
-            .absorb(&gone.demographics.household, gone.demographics.household.count);
+            .absorb(&gone.demographics.household, from_hh);
         into.rescale();
         into.absorb_property(&mut gone);
         if let (Some(cap), Some(more)) = (into.population_cap.as_mut(), gone.population_cap) {
             *cap += more;
         }
+        self.market.relations.merge_pop_reputation(id, target, from_hh, to_hh);
         self.market.pass_ownership(id, target);
         self.market.unlist_merged(id, target);
     }

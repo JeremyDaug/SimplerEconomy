@@ -1069,7 +1069,7 @@ impl PlayState {
                 if take < 1.0 {
                     continue;
                 }
-                let new_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
+                let new_id = self.next_pop_id();
                 let mut recruits = self
                     .actors
                     .pops
@@ -1121,13 +1121,16 @@ impl PlayState {
                     // Whole garrison pop returns to civilian life (or merges into a civilian pop).
                     if let Some(cid) = civ_target {
                         let mut gone = self.actors.pops.remove(&sid).expect("soldier pop");
+                        let from_hh = gone.demographics.household.count;
                         let into = self.actors.pops.get_mut(&cid).expect("civ target");
+                        let to_hh = into.demographics.household.count;
                         into.pre_growth_population = into.demographics.total_population();
                         into.demographics
                             .household
-                            .absorb(&gone.demographics.household, gone.demographics.household.count);
+                            .absorb(&gone.demographics.household, from_hh);
                         into.rescale();
                         into.absorb_property(&mut gone);
+                        self.market.relations.merge_pop_reputation(sid, cid, from_hh, to_hh);
                         self.market.pass_ownership(sid, cid);
                         self.market.unlist_merged(sid, cid);
                     } else if let Some(pop) = self.actors.pops.get_mut(&sid) {
@@ -1140,7 +1143,7 @@ impl PlayState {
                     if take < 1.0 {
                         continue;
                     }
-                    let new_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
+                    let new_id = self.next_pop_id();
                     let mut discharged = self
                         .actors
                         .pops
@@ -1232,7 +1235,7 @@ impl PlayState {
             });
         }
         // Seed ruler pop with 5 households, initialized from the lowest-id pop when one exists.
-        let ruler_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
+        let ruler_id = self.next_pop_id();
         let mut ruler = crate::game::pop::Pop::new(ruler_id);
         if let Some(template) = self.actors.pops.keys().min().and_then(|id| self.actors.pops.get(id)) {
             ruler.demographics.species = template.demographics.species;
@@ -1597,6 +1600,23 @@ impl PlayState {
     /// since the market's records will not see it. The market then records
     /// [`Market::prune_under_one`] for its members, and the actors are
     /// dropped.
+    /// Allocates a fresh pop id strictly above all live, removed, and previously seen pop ids.
+    pub(crate) fn next_pop_id(&mut self) -> usize {
+        let removed = self.market.pop_removals().iter().map(|row| row.id);
+        let next = self
+            .actors
+            .pops
+            .keys()
+            .copied()
+            .chain(removed)
+            .chain(std::iter::once(self.market.highest_pop_id))
+            .max()
+            .unwrap_or(0)
+            + 1;
+        self.market.highest_pop_id = self.market.highest_pop_id.max(next);
+        next
+    }
+
     pub(crate) fn prune_pops(&mut self, day: &mut LedgerDay) {
         let mut dying: Vec<usize> = self
             .actors
@@ -1612,10 +1632,13 @@ impl PlayState {
             match merge_target(pops, &self.market, id) {
                 Some(target) => {
                     let mut gone = pops.remove(&id).expect("dying pop is present");
+                    let from_hh = gone.demographics.household.count;
+                    let to_hh = pops.get(&target).map_or(0.0, |p| p.demographics.household.count);
                     pops.get_mut(&target)
                         .expect("merge target is present")
                         .absorb_property(&mut gone);
                     pops.insert(id, gone);
+                    self.market.relations.merge_pop_reputation(id, target, from_hh, to_hh);
                     self.market.pass_ownership(id, target);
                     for firm in self.actors.firms.values_mut() {
                         if let Some(bank) = firm.bank_mut() {
@@ -1627,6 +1650,7 @@ impl PlayState {
                     }
                 }
                 None => {
+                    self.market.relations.remove_actor(crate::game::actor::Actor::Pop(id));
                     self.pass_shares(id, None);
                     for firm in self.actors.firms.values_mut() {
                         if let Some(bank) = firm.bank_mut() {
@@ -2364,6 +2388,7 @@ impl PlayState {
             self.market.goods.remove(&share_good);
             self.market.amv.remove(&share_good);
             self.market.auction_records.remove(&share_good);
+            self.market.relations.remove_actor(crate::game::actor::Actor::Firm(id));
             self.actors.firms.remove(&id);
             self.market.firms.remove(&id);
             }

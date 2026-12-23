@@ -184,6 +184,12 @@ pub struct Market {
     pub association_cofound_last_day: std::collections::BTreeMap<String, u64>,
     /// Daily telemetry counters for Partnerships, Associations, Trusts, Guilds, and Cooperatives.
     pub mutual_stats: crate::game::coordination::MutualDayStats,
+    /// Sparse asymmetric relations and public local/foreign reputations.
+    pub relations: crate::game::relations::RelationsStore,
+    /// Precomputed daily special-offer spread tilt per live firm id.
+    pub special_offer_tilt: std::collections::BTreeMap<usize, f64>,
+    /// Highest pop id ever observed on this market, preventing dead pop id reuse.
+    pub highest_pop_id: usize,
     /// Actions this day, for the visualizer. Cleared by the reader.
     pub events: std::sync::Arc<std::sync::Mutex<Vec<SimEvent>>>,
     /// Central record for each auctioned good: price, revenue, liquidation, history, trend.
@@ -411,6 +417,9 @@ impl Market {
             active_partnerships: std::collections::BTreeSet::new(),
             association_cofound_last_day: std::collections::BTreeMap::new(),
             mutual_stats: crate::game::coordination::MutualDayStats::default(),
+            relations: crate::game::relations::RelationsStore::default(),
+            special_offer_tilt: std::collections::BTreeMap::new(),
+            highest_pop_id: 0,
             events: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             auction_records: std::collections::HashMap::new(),
             foundings: Vec::new(),
