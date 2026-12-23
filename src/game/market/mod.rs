@@ -1020,9 +1020,18 @@ impl Market {
         // Provision units the nation bought and re-listed are listed again
         // after the morning post, so the nation's own purchase of them
         // counts as a later listing, not as more of the morning offer.
+        // Summed per good, so the nation's kept units are taken off the
+        // good's total once, not decided by whether the nation kept any of it.
+        let mut early_by_good: HashMap<usize, f64> = HashMap::new();
         for (&(_, good), &(units, _)) in &early_sales {
-            if units > 0.0 && !nation_kept.contains_key(&good) {
-                *book.raised.entry(good).or_insert(0.0) += units;
+            if units > 0.0 {
+                *early_by_good.entry(good).or_insert(0.0) += units;
+            }
+        }
+        for (good, units) in early_by_good {
+            let relisted = units - nation_kept.get(&good).copied().unwrap_or(0.0);
+            if relisted > 0.0 {
+                *book.raised.entry(good).or_insert(0.0) += relisted;
             }
         }
         // A good has buyable supply when some seller posted it. Every posted

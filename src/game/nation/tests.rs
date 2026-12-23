@@ -2449,3 +2449,69 @@ fn goodwill_disbursement_still_reachable_after_daily_ruler_dividends() {
         "GoodwillDisbursement should still fire after consecutive daily ruler dividends"
     );
 }
+
+#[test]
+fn provision_resale_counts_as_listed_when_the_nation_also_keeps_the_same_good() {
+    use rand::SeedableRng;
+    // Blades (17) are both a public provision (bought and re-listed by the
+    // nation) and a military good (bought and kept). The re-listed provision
+    // units are sold twice, once to the nation and once by it, so they must
+    // count as listed later even though the nation kept other blades.
+    let mut factuals = Factuals::new();
+    factuals.config.deal.enabled = true;
+    for id in [0usize, 17] {
+        factuals.goods.insert(id, crate::game::good::Good {
+            id,
+            name: format!("g{id}"),
+            class: None,
+            decay_rate: 0.0,
+            wear_rate: 0.0,
+            decay_result: HashMap::new(),
+            mass: 1.0,
+            volume: 0.0,
+            tags: Default::default(),
+            categories: vec![],
+            storage: Default::default(),
+        });
+    }
+    let mut market = Market::new(1);
+    market.currencies.push(0);
+    market.set_amv(17, 1.0);
+    let mut nation = Nation::new(1, "Kingdom");
+    nation.receive(0, 100_000.0);
+    nation.military.size = 30.0;
+    nation.modules.push(Module::PublicProvision {
+        good: 17,
+        target_units: 10.0,
+        pricing: PublicPricing::Competitive,
+        allow_debt: true,
+        owned_firm: None,
+    });
+    let mut seller = crate::game::pop::Pop::new(10);
+    seller.property.insert(17, crate::game::pop_property::PopPRow::new(40.0));
+    let mut buyer = crate::game::pop::Pop::new(11);
+    buyer.property.insert(0, crate::game::pop_property::PopPRow::new(1000.0));
+    buyer.desires[0].push(crate::game::desire::Desire {
+        last_fill: Vec::new(),
+        tier: 0,
+        source: crate::game::demographic_source::DemographicSource::Species(0),
+        demo_desire_id: 1,
+        priority: 0,
+        target: vec![crate::game::desire::DesireTarget::new(17, crate::game::desire::DesireTargetType::Consume, 1.0)],
+        amount: 30.0,
+        satisfaction: 0.0,
+        category: None,
+        effect: vec![],
+        scalar: crate::game::scalingfactor::ScalingFactor::Fixed(1.0),
+        decay: 1.0,
+    });
+    let mut pops = vec![seller, buyer];
+    let mut firms: Vec<crate::game::firm::Firm> = Vec::new();
+    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+    // Panicked at deals.rs salability assert before the early_sales fix.
+    market.market_day(&factuals, &mut pops, &mut firms, &mut rng, &std::collections::HashSet::new(), Some(&mut nation));
+    let row = &market.goods[&17];
+    assert!(pops[1].holding(17) > 0.0, "the buyer bought the nation's re-listed blades");
+    assert!(row.volume > row.offered, "volume {} counts the re-listed units twice, offered {}", row.volume, row.offered);
+    assert!(row.salability.is_finite() && row.salability <= 1.0 + 1e-9, "salability {}", row.salability);
+}
