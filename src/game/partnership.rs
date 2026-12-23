@@ -138,10 +138,9 @@ pub fn refresh_partnerships(
         for j in (i + 1)..eligible.len() {
             let a = eligible[i];
             let b = eligible[j];
-            // TODO(relations): once SimplerEconomy has an actor relationship system, also
-            // require a mutual positive relationship between the two firms (both directions)
-            // before they form a Partnership. No proxy relationship score is used until then.
-            if partnership_mutual_ownership(
+            let min_rel = factuals.config.relations.partnership_min_relation;
+            if market.relations.has_mutual_relation_at_least(Actor::Firm(a), Actor::Firm(b), min_rel)
+                && partnership_mutual_ownership(
                     &market.ownership_graph,
                     a,
                     b,

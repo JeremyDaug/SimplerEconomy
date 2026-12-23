@@ -944,6 +944,12 @@ impl PlayState {
             let min_reserve = (nation.military.hired * basic_needs.max(crate::game::nation::Nation::MIN_SOLDIER_WAGE))
                 .max(nation.revenue_ema);
             let serviced = nation.service_debt_with_firms(coin, min_reserve, &mut self.actors.firms);
+            let foreign_rep = self.market.relations.foreign_reputation(nation_actor);
+            nation.update_foreign_rate_with_reputation(
+                serviced.foreign_paid,
+                foreign_rep,
+                self.factuals.config.relations.foreign_debt_rep_scale,
+            );
             if serviced.foreign_paid > 0.0 {
                 day.coins.entry(coin).or_default().border_out += serviced.foreign_paid;
                 let scale = (nation.foreign_debt + serviced.foreign_paid).max(1e-6);

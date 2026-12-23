@@ -518,25 +518,34 @@ pub fn classify_mutual_structures(
                         })
                     })
                     .collect();
+                let upgrade_min_rel = factuals.config.relations.trust_upgrade_min_relation;
                 let need = cfg.trust_min_members.max(3);
                 let mut trust_members = 0usize;
                 for &mid in &willing {
                     let with_group = mutual_ownership(&market.ownership_graph, id, mid) + 1e-12
-                        >= cfg.trust_min_mutual_stake;
+                        >= cfg.trust_min_mutual_stake
+                        && market.relations.has_mutual_relation_at_least(
+                            Actor::Firm(id),
+                            Actor::Firm(mid),
+                            upgrade_min_rel,
+                        );
                     let linked = willing
                         .iter()
                         .filter(|&&o| {
                             o != mid
                                 && mutual_ownership(&market.ownership_graph, mid, o) + 1e-12
                                     >= cfg.trust_min_mutual_stake
+                                && market.relations.has_mutual_relation_at_least(
+                                    Actor::Firm(mid),
+                                    Actor::Firm(o),
+                                    upgrade_min_rel,
+                                )
                         })
                         .count();
                     if with_group || linked + 1 >= need {
                         trust_members += 1;
                     }
                 }
-                // TODO(relations): once SimplerEconomy has an actor relationship system, also
-                // require mutual positive relationships before an Association upgrades to a Trust.
                 if hub_ok && trust_members >= cfg.trust_min_members.max(3) {
                     updates.push((id, FirmStructure::Trust, true));
                 }
@@ -560,10 +569,13 @@ pub fn classify_mutual_structures(
         if !hub_wants_assoc && !hub_wants_trust {
             continue;
         }
-        // TODO(relations): once SimplerEconomy has an actor relationship system, require a
-        // mutual positive relationship between the hub and each qualifying member (both
-        // directions) before an Association or Trust forms or a member joins. No proxy
-        // relationship score is used until then.
+        let rel_cfg = &factuals.config.relations;
+        let assoc_min_rel = rel_cfg.association_min_relation;
+        let trust_min_rel = if firm.structure == FirmStructure::Association {
+            rel_cfg.trust_upgrade_min_relation
+        } else {
+            rel_cfg.direct_trust_min_relation
+        };
         let hub_ind = industries.get(&id).cloned().unwrap_or_default();
         let mut assoc_by_ind: BTreeMap<String, usize> = BTreeMap::new();
         let mut trust_by_ind: BTreeMap<String, usize> = BTreeMap::new();
@@ -582,9 +594,19 @@ pub fn classify_mutual_structures(
             }
             let other_c = other.personality.centralization;
             let member_ok_assoc = hub_wants_assoc
-                && other_c + 1e-12 >= cfg.association_min_centralization;
+                && other_c + 1e-12 >= cfg.association_min_centralization
+                && market.relations.has_mutual_relation_at_least(
+                    Actor::Firm(id),
+                    Actor::Firm(other_id),
+                    assoc_min_rel,
+                );
             let member_ok_trust = hub_wants_trust
-                && other_c + 1e-12 >= cfg.trust_min_centralization;
+                && other_c + 1e-12 >= cfg.trust_min_centralization
+                && market.relations.has_mutual_relation_at_least(
+                    Actor::Firm(id),
+                    Actor::Firm(other_id),
+                    trust_min_rel,
+                );
             if !member_ok_assoc && !member_ok_trust {
                 continue;
             }
@@ -1181,7 +1203,8 @@ pub fn run_association_cofounding(
             continue;
         }
         // Greedy clique: start from each candidate, add later candidates mutually
-        // linked two-way with every member already chosen.
+        // linked two-way with every member already chosen (both ownership and rapport).
+        let assoc_min_rel = factuals.config.relations.association_min_relation;
         let mut cluster: Vec<usize> = Vec::new();
         for (i, &start) in cands.iter().enumerate() {
             let mut trial = vec![start];
@@ -1189,6 +1212,11 @@ pub fn run_association_cofounding(
                 let linked = trial.iter().all(|&m| {
                     mutual_ownership(&market.ownership_graph, m, other) + 1e-12
                         >= cfg.association_min_mutual_stake
+                        && market.relations.has_mutual_relation_at_least(
+                            Actor::Firm(m),
+                            Actor::Firm(other),
+                            assoc_min_rel,
+                        )
                 });
                 if linked {
                     trial.push(other);
@@ -1210,9 +1238,6 @@ pub fn run_association_cofounding(
         if avg_c + 1e-12 < cfg.association_hub_min_centralization {
             continue;
         }
-        // TODO(relations): once SimplerEconomy has an actor relationship system, require
-        // mutual positive relationships between every pair of co-founders before they
-        // co-invest in a new Association.
         let frac = cfg.cofound_purse_fraction.clamp(0.0, 1.0);
         let affordable: Vec<usize> = cluster.clone();
         if affordable.len() < min_members {
@@ -1954,6 +1979,7 @@ mod tests {
         let pops: HashMap<usize, Pop> = [(1, p1), (2, p2)].into_iter().collect();
         let mut firms: HashMap<usize, Firm> = [(1, f1), (2, f2), (3, f3)].into_iter().collect();
         market.firms.extend([1, 2, 3]);
+        market.relations.add_mutual_relation(Actor::Firm(1), Actor::Firm(2), 0.50);
         market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
 
         // Controlling-owner look-through (> 0.20): both shared owners control each side,
@@ -1988,6 +2014,7 @@ mod tests {
             // Two-way: the hub holds 10% of each member too.
             firms2.get_mut(&20).unwrap().property.insert(share_id(mid), FirmPRow::new().with_quantity(1.0));
             market2.firms.insert(mid);
+            market2.relations.add_mutual_relation(Actor::Firm(20), Actor::Firm(mid), 0.50);
         }
         let mut pop_hub = Pop::new(9);
         pop_hub.property.insert(share_id(20), PopPRow::new(7.0));
@@ -2289,6 +2316,7 @@ mod tests {
             m.add_production_line(ProductionLine { process: 103, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
             m.property.insert(share_id(20), FirmPRow::new().with_quantity(member_stake));
             m.shares_outstanding = 10.0;
+            market.relations.add_mutual_relation(Actor::Firm(20), Actor::Firm(mid), 0.50);
             held += member_stake;
             firms.insert(mid, m);
             market.firms.insert(mid);
@@ -2456,11 +2484,12 @@ mod tests {
             firms.insert(id, f);
             market.firms.insert(id);
         }
-        // Each firm holds 10% of each other firm: two-way mutual stakes.
+        // Each firm holds 10% of each other firm: two-way mutual stakes + positive rapport.
         for a in [1usize, 2, 3] {
             for b in [1usize, 2, 3] {
                 if a != b {
                     firms.get_mut(&a).unwrap().property.insert(share_id(b), FirmPRow::new().with_quantity(1.0));
+                    market.relations.add_mutual_relation(Actor::Firm(a), Actor::Firm(b), 0.50);
                 }
             }
         }
@@ -2644,6 +2673,7 @@ mod tests {
                 for b in [1usize, 2, 3] {
                     if a != b {
                         firms.get_mut(&a).unwrap().property.insert(share_id(b), FirmPRow::new().with_quantity(1.0));
+                        market.relations.add_mutual_relation(Actor::Firm(a), Actor::Firm(b), 0.50);
                     }
                 }
             }
@@ -2837,6 +2867,7 @@ mod tests {
         let firms: HashMap<usize, Firm> = [(1, f1), (2, f2)].into_iter().collect();
         market.firms.extend([1, 2]);
         market.pops.extend(pops.keys().copied());
+        market.relations.add_mutual_relation(Actor::Firm(1), Actor::Firm(2), 0.50);
         market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
         (factuals, market, firms)
     }
@@ -2926,6 +2957,7 @@ mod tests {
         let mut firms: HashMap<usize, Firm> = [(1, f1), (2, f2)].into_iter().collect();
         market.firms.extend([1, 2]);
         market.pops.extend(pops.keys().copied());
+        market.relations.add_mutual_relation(Actor::Firm(1), Actor::Firm(2), 0.50);
         market.ownership_graph = OwnershipGraph::build_from_maps(&market, &pops, &firms);
         assert!((crate::game::partnership::partnership_mutual_ownership(&market.ownership_graph, 1, 2, 0.50) - 0.60).abs() < 1e-9,
             "60% majority owner counts toward Partnership look-through");

@@ -2835,6 +2835,41 @@ fn take_pop_meetings(
 /// `step` left are left out. The weight is the remaining amount. `rng` draws
 /// the roll. Returns the seller and the units of that offer on the grid,
 /// or nothing when no offer qualifies.
+pub(crate) fn pick_seller_with_relations<'o>(
+    offers: impl IntoIterator<Item = &'o SellOffer>, good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
+    prefer: Option<Actor>, relations: &crate::game::relations::RelationsStore, loyalty_weight: f64,
+) -> Option<(Actor, f64)> {
+    let mut choices = Vec::new();
+    let mut total = 0.0;
+    for offer in offers {
+        if offer.good != good || offer.seller == buyer || offer.amount <= 0.0 {
+            continue;
+        }
+        if prefer.is_some_and(|wanted| offer.seller != wanted) {
+            continue;
+        }
+        let room = grid_down(offer.amount, step);
+        if room + 1e-12 < step {
+            continue;
+        }
+        let aff = relations.affinity(buyer, offer.seller);
+        let weight = offer.amount * (1.0 + aff * loyalty_weight).clamp(0.15, 2.5);
+        choices.push((offer.seller, weight, room));
+        total += weight;
+    }
+    if choices.is_empty() || total <= 0.0 {
+        return None;
+    }
+    let mut cursor = (rng.next_u64() as f64) / (u64::MAX as f64) * total;
+    for (index, &(seller, weight, room)) in choices.iter().enumerate() {
+        cursor -= weight;
+        if cursor <= 0.0 || index + 1 == choices.len() {
+            return Some((seller, room));
+        }
+    }
+    None
+}
+
 pub(crate) fn pick_seller<'o>(
     offers: impl IntoIterator<Item = &'o SellOffer>, good: usize, buyer: Actor, step: f64, rng: &mut dyn RngCore,
     prefer: Option<Actor>,
@@ -3210,7 +3245,16 @@ fn pick_deal(
     let Some(terms) = terms.as_mut().filter(|_| prefer.is_none()) else {
         let offers: &[SellOffer] = ctx.offers;
         let mine = ctx.index.of_good(good).iter().map(|&at| &offers[at]);
-        return match pick_seller(mine, good, buyer, step, ctx.rng, prefer) {
+        return match pick_seller_with_relations(
+            mine,
+            good,
+            buyer,
+            step,
+            ctx.rng,
+            prefer,
+            &ctx.market.relations,
+            ctx.factuals.config.relations.loyalty_weight,
+        ) {
             Some((seller, room)) => Pick::Meet { seller, room, price, seller_concession: 0.0, buyer_concession: 0.0 },
             None => Pick::Empty,
         };
@@ -3265,11 +3309,15 @@ fn pick_deal(
         }
         return Pick::PricedOut { cheapest };
     }
+    let rel_cfg = &ctx.factuals.config.relations;
     let chosen = if terms.meetings < config.random_tries {
         let weights: Vec<f64> = choices
             .iter()
-            .map(|&(_, room, ask)| {
-                crate::game::deal::pick_weight(ask, price, room, config.pick_price_slope, config.pick_price_floor)
+            .map(|&(seller, room, ask)| {
+                let base = crate::game::deal::pick_weight(ask, price, room, config.pick_price_slope, config.pick_price_floor);
+                let aff = ctx.market.relations.affinity(buyer, seller);
+                let mult = (1.0 + aff * rel_cfg.loyalty_weight).clamp(0.15, 2.5);
+                base * mult
             })
             .collect();
         let total: f64 = weights.iter().sum();
@@ -3284,11 +3332,17 @@ fn pick_deal(
         }
         chosen
     } else {
-        // The lowest ask. The first listed breaks a tie.
+        // Lowest effective ask factoring buyer-seller affinity (loyalty).
         let mut best = 0;
-        for (index, choice) in choices.iter().enumerate() {
-            if choice.2 < choices[best].2 {
+        let mut best_aff = ctx.market.relations.affinity(buyer, choices[0].0);
+        let mut best_eff = choices[0].2 * (1.0 - best_aff * rel_cfg.loyalty_price_bias).clamp(0.85, 1.15);
+        for (index, choice) in choices.iter().enumerate().skip(1) {
+            let aff = ctx.market.relations.affinity(buyer, choice.0);
+            let eff = choice.2 * (1.0 - aff * rel_cfg.loyalty_price_bias).clamp(0.85, 1.15);
+            if eff + 1e-12 < best_eff || ((eff - best_eff).abs() <= 1e-12 && aff > best_aff + 1e-12) {
                 best = index;
+                best_aff = aff;
+                best_eff = eff;
             }
         }
         best

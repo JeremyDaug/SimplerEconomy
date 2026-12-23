@@ -193,11 +193,23 @@ fn deposit_spare(
     min_rate: f64,
     slots: &mut [DepositSlot],
     coin: usize,
+    rep_weight: f64,
     market: &mut Market,
     pops: &mut [Pop],
     firms: &mut [Firm],
 ) {
-    for slot in slots.iter_mut() {
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by(|&a, &b| {
+        let aff_a = market.relations.affinity(actor, Actor::Firm(firms[slots[a].idx].id));
+        let aff_b = market.relations.affinity(actor, Actor::Firm(firms[slots[b].idx].id));
+        let eff_a = slots[a].rate * (1.0 + aff_a * rep_weight).clamp(0.5, 1.5);
+        let eff_b = slots[b].rate * (1.0 + aff_b * rep_weight).clamp(0.5, 1.5);
+        eff_b
+            .total_cmp(&eff_a)
+            .then_with(|| firms[slots[a].idx].id.cmp(&firms[slots[b].idx].id))
+    });
+    for slot_pos in order {
+        let slot = &mut slots[slot_pos];
         if want <= BANK_MIN_AMOUNT {
             break;
         }
@@ -535,8 +547,9 @@ fn bank_day(
             })
             .collect();
         pop_deposits.sort_by_key(|(id, _, _)| *id);
+        let rep_weight = factuals.config.relations.bank_depositor_rep_weight;
         for (pid, dep, min_rate) in pop_deposits {
-            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, market, pops, firms);
+            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms);
         }
 
         // Non-bank firm deposits (sorted by firm id).
@@ -556,7 +569,7 @@ fn bank_day(
             .collect();
         firm_deposits.sort_by_key(|(id, _, _)| *id);
         for (fid, dep, min_rate) in firm_deposits {
-            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, market, pops, firms);
+            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, rep_weight, market, pops, firms);
         }
     }
 
@@ -670,12 +683,18 @@ fn bank_day(
                 break;
             }
             let cash = firms[bank_idx].holding(coin);
-            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
+            let rel_cfg = &factuals.config.relations;
+            let credit = market.relations.affinity(Actor::Firm(firms[bank_idx].id), Actor::Firm(fid));
+            if credit < rel_cfg.bank_min_credit_score {
+                continue;
+            }
+            let Some((lendable, base_rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
                 continue;
             };
             if lendable < 1.0 {
                 continue;
             }
+            let rate = (base_rate * (1.0 - credit * rel_cfg.bank_rate_spread_scale).clamp(0.75, 1.50)).max(0.0001);
             let single_cap = (lendable * LOAN_MAX_SINGLE_SHARE).max(1.0).min(lendable);
             let grant = want.min(single_cap);
             let actual = transfer_from_bank(bank_idx, Actor::Firm(fid), coin, grant, pops, firms);
@@ -713,12 +732,18 @@ fn bank_day(
                 break;
             }
             let cash = firms[bank_idx].holding(coin);
-            let Some((lendable, rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
+            let rel_cfg = &factuals.config.relations;
+            let credit = market.relations.affinity(Actor::Firm(firms[bank_idx].id), Actor::Pop(pid));
+            if credit < rel_cfg.bank_min_credit_score {
+                continue;
+            }
+            let Some((lendable, base_rate)) = firm_bank(&firms[bank_idx]).map(|b| (b.lendable_cash(cash) * b.fulfillment, b.loan_rate)) else {
                 continue;
             };
             if lendable < 0.5 {
                 continue;
             }
+            let rate = (base_rate * (1.0 - credit * rel_cfg.bank_rate_spread_scale).clamp(0.75, 1.50)).max(0.0001);
             let single_cap = (lendable * LOAN_MAX_SINGLE_SHARE).max(0.5).min(lendable);
             let grant = want.min(single_cap);
             let actual = transfer_from_bank(bank_idx, Actor::Pop(pid), coin, grant, pops, firms);

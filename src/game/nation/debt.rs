@@ -51,6 +51,16 @@ impl Nation {
         1.0 + 0.15 * (self.default_count.min(4) as f64)
     }
 
+    /// Risk-premium multiplier adjusted by the nation's public `foreign_reputation`.
+    ///
+    /// Positive foreign reputation lowers sovereign foreign borrowing spread;
+    /// negative reputation raises it, bounded safely in `[0.65, 2.5]`.
+    pub fn foreign_risk_multiplier_with_reputation(&self, foreign_rep: f64, scale: f64) -> f64 {
+        let rep = if foreign_rep.is_finite() { foreign_rep.clamp(-1.0, 1.0) } else { 0.0 };
+        let k = if scale.is_finite() { scale.clamp(0.0, 0.5) } else { 0.0 };
+        (self.foreign_risk_multiplier() * (1.0 - rep * k)).clamp(0.65, 2.5)
+    }
+
     /// # Print Debt
     ///
     /// Adds `amount` coin to the treasury and records it as printed debt.
@@ -126,9 +136,14 @@ impl Nation {
     /// relaxes back toward `BASE_INTEREST_RATE * foreign_risk_multiplier()` on
     /// repayment or low utilization.
     pub fn update_foreign_rate(&mut self, repaid_foreign: f64) {
+        self.update_foreign_rate_with_reputation(repaid_foreign, 0.0, 0.0);
+    }
+
+    /// Daily price-like update of `foreign_rate` incorporating sovereign `foreign_reputation`.
+    pub fn update_foreign_rate_with_reputation(&mut self, repaid_foreign: f64, foreign_rep: f64, scale: f64) {
         let cap = self.debt_cap().max(1.0);
         let util = (self.total_debt() / cap).max(0.0);
-        let target = (BASE_INTEREST_RATE * self.foreign_risk_multiplier())
+        let target = (BASE_INTEREST_RATE * self.foreign_risk_multiplier_with_reputation(foreign_rep, scale))
             .clamp(FOREIGN_RATE_MIN, FOREIGN_RATE_MAX);
         if util > FOREIGN_UTIL_THRESHOLD {
             let step = (util - FOREIGN_UTIL_THRESHOLD) * FOREIGN_UTIL_STEP;

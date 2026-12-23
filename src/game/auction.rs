@@ -675,7 +675,15 @@ fn clear(
             continue;
         }
         candidates.shuffle(rng);
-        let pick = candidates[0];
+        let pick = candidates
+            .iter()
+            .copied()
+            .max_by(|&i, &j| {
+                let ai = market.relations.affinity(bid.actor, asks[i].actor);
+                let aj = market.relations.affinity(bid.actor, asks[j].actor);
+                ai.total_cmp(&aj)
+            })
+            .unwrap_or(candidates[0]);
         let ask = &mut asks[pick];
         // Trade one unit at the bid.
         let price = bid.price;
