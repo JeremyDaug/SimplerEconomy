@@ -162,6 +162,7 @@ impl Nation {
             avg.novelty += p.novelty * frac;
             avg.centralization += p.centralization * frac;
             avg.intervention += p.intervention * frac;
+            avg.cooperation += p.cooperation * frac;
         }
         let rate = self.personality.gov_drift_rate();
         self.personality = self.personality.inherit(&avg, rate);

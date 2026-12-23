@@ -866,7 +866,7 @@ impl Market {
                     .get(&offer.good)
                     .map(|g| g.categories.as_slice())
                     .unwrap_or(&[]);
-                nation.may_sell(offer.seller, offer.good, categories)
+                nation.may_sell_with_ownership(offer.seller, offer.good, categories, Some(&self.ownership_graph))
             });
             // Asks for the day, so the nation's buys meet asks like other buyers.
             self.post_asks(factuals, pops, firms, &offers);

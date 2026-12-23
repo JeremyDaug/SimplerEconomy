@@ -99,7 +99,7 @@ pub(crate) fn run_market_phase(
             module.open_day(market, factuals, &|good| firms[at].holding(good));
             for plan in module.sale_plans(market, factuals) {
                 let categories = factuals.get_good(plan.good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
-                if banned.contains(&plan.good) || nation.is_some_and(|n| !n.may_sell(Actor::Firm(id), plan.good, categories)) {
+                if banned.contains(&plan.good) || nation.is_some_and(|n| !n.may_sell_with_ownership(Actor::Firm(id), plan.good, categories, Some(&market.ownership_graph))) {
                     continue;
                 }
                 let available = firms[at].property.get(&plan.good).map_or(0.0, |row| row.available());
@@ -177,7 +177,7 @@ pub(crate) fn run_market_phase(
         }
         for plan in plans {
             let categories = factuals.get_good(plan.good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
-            if banned.contains(&plan.good) || nation.is_some_and(|n| !n.may_sell(Actor::Firm(id), plan.good, categories)) {
+            if banned.contains(&plan.good) || nation.is_some_and(|n| !n.may_sell_with_ownership(Actor::Firm(id), plan.good, categories, Some(&market.ownership_graph))) {
                 continue;
             }
             let held = firms[at].property.get(&plan.good).map_or(0.0, |row| row.available()).floor();

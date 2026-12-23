@@ -385,7 +385,7 @@ impl Phase<'_> {
         let buyer = Actor::Firm(trader.id);
         if let Some(nation) = self.nation.as_deref() {
             let categories = self.factuals.get_good(good).map(|g| g.categories.as_slice()).unwrap_or(&[]);
-            if !nation.may_sell(buyer, good, categories) {
+            if !nation.may_sell_with_ownership(buyer, good, categories, Some(&self.market.ownership_graph)) {
                 return 0.0;
             }
         }

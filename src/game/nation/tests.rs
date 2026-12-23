@@ -785,12 +785,14 @@ fn nation_personality_drifts_toward_weighted_leaders() {
         novelty: 0.5,
         centralization: 1.0,
         intervention: 0.8,
+        cooperation: 0.0,
     };
     let senate = Personality {
         aggression: -1.0,
         novelty: 0.5,
         centralization: -0.5,
         intervention: -0.4,
+        cooperation: 0.0,
     };
     nation.drift_personality(&[(king, 3.0), (senate, 1.0)]);
     // Weighted target: aggression=0.5, centralization=0.625, intervention=0.5

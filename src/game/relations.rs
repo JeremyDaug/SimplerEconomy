@@ -424,8 +424,9 @@ pub struct SpecialOfferRecord {
 /// Computes each live domestic firm's daily special-offer spread tilt in
 /// `[-max_tilt, max_tilt]` from its personality.
 ///
-/// Centralizing / low-aggression firms tilt positive (generous offers to build
-/// rapport & loyalty); high-aggression firms tilt negative (squeezing the spread).
+/// Cooperative firms tilt positive (generous offers to build rapport & loyalty);
+/// hostile firms tilt negative (squeezing the spread). Aggression scales how boldly
+/// a firm tilts but never flips the direction.
 pub fn compute_special_offer_tilts(firms: &[Firm], cfg: &RelationsConfig) -> BTreeMap<usize, f64> {
     let max_tilt = cfg.special_offer_max_tilt.clamp(0.0, 1.0);
     let mut tilts = BTreeMap::new();
@@ -436,7 +437,11 @@ pub fn compute_special_offer_tilts(firms: &[Firm], cfg: &RelationsConfig) -> BTr
         if firm.is_dead() || firm.id == FOREIGN_TRADER_ID {
             continue;
         }
-        let raw = (firm.personality.centralization * 0.5 - firm.personality.aggression * 0.7) * max_tilt;
+        // Cooperation sets the direction (generous vs squeezing); aggression scales boldness;
+        // centralization is a small secondary lean toward generosity.
+        let boldness = 0.5 + 0.5 * (firm.personality.aggression.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let lean = firm.personality.cooperation + 0.2 * firm.personality.centralization;
+        let raw = lean * boldness * max_tilt;
         let tilt = raw.clamp(-max_tilt, max_tilt);
         if tilt.abs() > 1e-6 {
             tilts.insert(firm.id, tilt);
@@ -707,15 +712,18 @@ pub fn run_firm_diplomacy(
     for &fid in &live_ids {
         let firm = &firms[&fid];
         let actor = Actor::Firm(fid);
-        let c = firm.personality.centralization;
+        let coop = firm.personality.cooperation;
         let a = firm.personality.aggression;
+        // Aggression scales drive: passive ~0.5x, aggressive ~1x.
+        let drive = 0.5 + 0.5 * (a.clamp(-1.0, 1.0) + 1.0) * 0.5;
+        let actions = if a >= 0.0 { max_actions } else { max_actions.div_ceil(2) };
         let my_ind = &industries[&fid];
         let my_in = &inputs[&fid];
         let my_out = &outputs[&fid];
 
-        // Befriend: centralizing or cooperative (low-aggression) firms.
-        if (c >= 0.0 || a <= 0.10) && cfg.diplomacy_befriend_delta > 0.0 {
-            let strength = (1.0 - a.max(0.0) * 0.5).clamp(0.25, 1.0);
+        // Befriend: cooperative firms (direction chosen by cooperation).
+        if coop >= cfg.diplomacy_cooperative_threshold && cfg.diplomacy_befriend_delta > 0.0 {
+            let strength = drive;
             let delta = cfg.diplomacy_befriend_delta * strength;
             let mut candidates: Vec<(usize, u8, f64)> = Vec::new();
             for &tid in &live_ids {
@@ -729,11 +737,23 @@ pub fn run_firm_diplomacy(
                 let vertical = outputs[&tid].iter().any(|g| my_in.contains(g))
                     || my_out.iter().any(|g| inputs[&tid].contains(g));
                 let same_ind = !my_ind.is_empty() && industries[&tid].iter().any(|t| my_ind.contains(t));
-                let priority = if vertical && same_ind {
+                let co_owned = market.ownership_graph.stake(Actor::Firm(fid), tid) > 0.0
+                    || market.ownership_graph.stake(Actor::Firm(tid), fid) > 0.0
+                    || crate::game::partnership::mutual_ownership(&market.ownership_graph, fid, tid) > 0.0;
+                let peer_coop = firms[&tid].personality.cooperation >= cfg.diplomacy_cooperative_threshold;
+                // Co-owned same-industry peers (the firms that can join an Association
+                // or Trust together) come first, then cooperative same-industry peers.
+                let priority = if same_ind && co_owned && peer_coop {
+                    6
+                } else if same_ind && co_owned {
+                    5
+                } else if same_ind && peer_coop {
+                    4
+                } else if vertical && same_ind {
                     3
-                } else if vertical {
-                    2
                 } else if same_ind {
+                    2
+                } else if vertical || co_owned {
                     1
                 } else {
                     0
@@ -749,16 +769,16 @@ pub fn run_firm_diplomacy(
                     .then_with(|| y.2.total_cmp(&x.2))
                     .then_with(|| x.0.cmp(&y.0))
             });
-            for (tid, _, _) in candidates.into_iter().take(max_actions) {
+            for (tid, _, _) in candidates.into_iter().take(actions) {
                 let target = Actor::Firm(tid);
                 market.relations.add_relation(target, actor, delta);
                 market.relations.add_relation(actor, target, delta * 0.5);
             }
         }
 
-        // Antagonize: high-aggression firms targeting same-industry rivals.
-        if a >= 0.35 && cfg.diplomacy_antagonize_delta > 0.0 && !my_ind.is_empty() {
-            let strength = ((a - 0.25) / 0.75).clamp(0.25, 1.0);
+        // Antagonize: hostile firms (cooperation at or below the hostile threshold) targeting same-industry rivals.
+        if coop <= cfg.diplomacy_hostile_threshold && cfg.diplomacy_antagonize_delta > 0.0 && !my_ind.is_empty() {
+            let strength = drive;
             let delta = cfg.diplomacy_antagonize_delta * strength;
             let mut rivals: Vec<usize> = Vec::new();
             for &tid in &live_ids {
@@ -778,7 +798,7 @@ pub fn run_firm_diplomacy(
                     rivals.push(tid);
                 }
             }
-            for tid in rivals.into_iter().take(max_actions) {
+            for tid in rivals.into_iter().take(actions) {
                 let target = Actor::Firm(tid);
                 market.relations.add_relation(target, actor, -delta);
                 market.relations.add_relation(actor, target, -delta * 0.5);
@@ -992,11 +1012,13 @@ mod tests {
         let mut friendly = Firm::new(1, "Friendly".into());
         friendly.personality.centralization = 0.6;
         friendly.personality.aggression = -0.5;
+        friendly.personality.cooperation = 0.6;
         friendly.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
 
         let mut aggressive = Firm::new(2, "Aggressive".into());
         aggressive.personality.centralization = -0.5;
         aggressive.personality.aggression = 0.9;
+        aggressive.personality.cooperation = -0.6;
         aggressive.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
 
         let firms: HashMap<usize, Firm> = [(1, friendly), (2, aggressive)].into_iter().collect();
@@ -1456,5 +1478,52 @@ mod tests {
         assert_eq!(firm_ids, [1usize].into_iter().collect());
         assert!(store.local_reputation.contains_key(&Actor::Pop(1)));
         assert!(store.relations.contains_key(&(Actor::Firm(1), Actor::Nation(1))));
+    }
+
+    #[test]
+    fn cooperation_decouples_aggressive_cooperative_from_aggressive_hostile() {
+        let mut factuals = Factuals::new();
+        factuals.goods.insert(2, make_good(2, "iron"));
+        factuals.processes.insert(100, make_smith_process(100, 2));
+        let mut market = Market::new(1);
+        // Both firms are aggressive; one is cooperative, the other hostile.
+        let mut dealer = Firm::new(1, "AggressiveCooperative".into());
+        dealer.personality.aggression = 0.9;
+        dealer.personality.cooperation = 0.8;
+        dealer.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        let mut rival = Firm::new(2, "AggressiveHostile".into());
+        rival.personality.aggression = 0.9;
+        rival.personality.cooperation = -0.8;
+        rival.add_production_line(ProductionLine { process: 100, target: Some(1.0), inputs: vec![], attempted: 0.0, completed: 0.0 });
+        let firms: HashMap<usize, Firm> = [(1, dealer), (2, rival)].into_iter().collect();
+        market.firms.extend([1, 2]);
+        run_firm_diplomacy(&factuals, &mut market, &firms);
+        assert!(market.relations.relation(Actor::Firm(2), Actor::Firm(1)) > 0.0, "aggressive+cooperative befriends");
+        assert!(market.relations.relation(Actor::Firm(1), Actor::Firm(2)) < 0.0, "aggressive+hostile antagonizes");
+
+        let firm_list: Vec<Firm> = firms.values().cloned().collect();
+        let tilts = compute_special_offer_tilts(&firm_list, &factuals.config.relations);
+        assert!(tilts[&1] > 0.0, "aggressive+cooperative makes generous offers, got {}", tilts[&1]);
+        assert!(tilts[&2] < 0.0, "aggressive+hostile squeezes, got {}", tilts[&2]);
+
+        // Passive cooperative firms still cooperate, just more gently.
+        let mut passive = firms[&1].clone();
+        passive.personality.aggression = -0.9;
+        let gentle = compute_special_offer_tilts(&[passive], &factuals.config.relations);
+        assert!(gentle[&1] > 0.0 && gentle[&1] < tilts[&1], "passive cooperative tilts generously but less boldly");
+    }
+
+    #[test]
+    fn personality_cooperation_axis_drawn_inherited_and_clamped() {
+        let drawn = crate::game::personality::Personality::drawn(7);
+        assert!((-1.0..=1.0).contains(&drawn.cooperation));
+        let base = crate::game::personality::Personality::default();
+        assert_eq!(base.cooperation, 0.0);
+        let mut owner = base;
+        owner.cooperation = 1.0;
+        assert!((base.inherit(&owner, 0.5).cooperation - 0.5).abs() < 1e-12);
+        let mut wild = base;
+        wild.cooperation = 3.0;
+        assert_eq!(wild.clamp().cooperation, 1.0);
     }
 }

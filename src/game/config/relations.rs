@@ -2,6 +2,11 @@
 
 use serde::Deserialize;
 
+/// Default cooperation at or above which a firm befriends peers in daily diplomacy.
+pub const DIPLOMACY_COOPERATIVE_THRESHOLD: f64 = 0.0;
+/// Default cooperation at or below which a firm antagonizes same-industry rivals.
+pub const DIPLOMACY_HOSTILE_THRESHOLD: f64 = -0.20;
+
 /// Default minimum mutual relation (both directions) required to form a Partnership.
 pub const PARTNERSHIP_MIN_RELATION: f64 = 0.15;
 /// Default minimum mutual relation (both directions) required to form or co-found an Association.
@@ -45,6 +50,10 @@ pub struct RelationsConfig {
     pub diplomacy_befriend_delta: f64,
     /// Daily relation penalty when a firm actively antagonizes a rival firm.
     pub diplomacy_antagonize_delta: f64,
+    /// Cooperation at or above which a firm befriends peers in daily diplomacy.
+    pub diplomacy_cooperative_threshold: f64,
+    /// Cooperation at or below which a firm antagonizes same-industry rivals.
+    pub diplomacy_hostile_threshold: f64,
     /// Maximum diplomacy targets a single firm acts on per day.
     pub diplomacy_max_actions_per_firm: usize,
     /// Seller-choice weight multiplier per unit of buyer affinity during random deal picks.
@@ -108,6 +117,8 @@ impl Default for RelationsConfig {
             special_offer_goodwill_scale: 0.12,
             diplomacy_befriend_delta: 0.025,
             diplomacy_antagonize_delta: 0.030,
+            diplomacy_cooperative_threshold: DIPLOMACY_COOPERATIVE_THRESHOLD,
+            diplomacy_hostile_threshold: DIPLOMACY_HOSTILE_THRESHOLD,
             diplomacy_max_actions_per_firm: 2,
             loyalty_weight: 0.60,
             loyalty_price_bias: 0.05,

@@ -469,6 +469,7 @@ pub fn run_partnership_mergers(
         // Personalities must reasonably align for a voluntary merger.
         if (fa.personality.centralization - fb.personality.centralization).abs() > 0.6
             || (fa.personality.aggression - fb.personality.aggression).abs() > 0.6
+            || (fa.personality.cooperation - fb.personality.cooperation).abs() > 0.6
         {
             continue;
         }

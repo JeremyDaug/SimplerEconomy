@@ -168,17 +168,34 @@ impl Nation {
     /// True if no charter or monopoly covers the good, or if the seller
     /// holds the charter / is the monopoly holder. False otherwise.
     pub fn may_sell(&self, seller: crate::game::actor::Actor, good: usize, categories: &[String]) -> bool {
+        self.may_sell_with_ownership(seller, good, categories, None)
+    }
+
+    /// Like may_sell, but a charter or monopoly charter held by a firm also covers
+    /// that firm's child/subfirm descendants and, for an Association, Guild, or
+    /// Trust, its member firms and their children (see
+    /// OwnershipGraph::charter_covered_firms).
+    pub fn may_sell_with_ownership(
+        &self,
+        seller: crate::game::actor::Actor,
+        good: usize,
+        categories: &[String],
+        graph: Option<&crate::game::ownership_graph::OwnershipGraph>,
+    ) -> bool {
+        let covered = |holder: crate::game::actor::Actor| {
+            holder == seller || graph.is_some_and(|g| g.charter_covers(holder, seller))
+        };
         for (idx, module) in self.modules.iter().enumerate() {
             if self.module_effectiveness(idx) < MIN_LAW_EFFECTIVENESS {
                 continue;
             }
             if let Some((target, holders)) = module.charter() {
-                if target.matches(good, categories) && !holders.contains(&seller) {
+                if target.matches(good, categories) && !holders.iter().any(|&h| covered(h)) {
                     return false;
                 }
             }
             if let Some((target, holder)) = module.monopoly_charter() {
-                if target.matches(good, categories) && holder != seller {
+                if target.matches(good, categories) && !covered(holder) {
                     return false;
                 }
             }

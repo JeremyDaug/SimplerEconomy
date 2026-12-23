@@ -1838,7 +1838,7 @@ impl PlayState {
                             .get(&output.good)
                             .map(|g| g.categories.as_slice())
                             .unwrap_or(&[]);
-                        !nation.may_sell(crate::game::actor::Actor::Pop(pop.id), output.good, categories)
+                        !nation.may_sell_with_ownership(crate::game::actor::Actor::Pop(pop.id), output.good, categories, Some(&self.market.ownership_graph))
                     });
                     if blocked {
                         line.target = Some(0.0);
