@@ -71,7 +71,7 @@ processes = [52, 53]
 [[techs.desire_changes]]
 change = "add_good"
 to = 11
-good = { good = 58, type = "consume" }
+good = { good = 57, type = "consume" }
 
 [[techs]]
 id = 3
@@ -87,7 +87,7 @@ processes = [54]
 [[techs.desire_changes]]
 change = "add_good"
 to = 12
-good = { good = 59, efficiency = 1.25 }
+good = { good = 58, efficiency = 1.25 }
 
 [[techs]]
 id = 4
@@ -102,11 +102,11 @@ processes = [56, 57]
 # Cutlery and steel cookware, new luxuries.
 [[techs.desire_changes]]
 change = "add_desire"
-goods = [{ good = 61 }]
+goods = [{ good = 60 }]
 
 [[techs.desire_changes]]
 change = "add_desire"
-goods = [{ good = 62 }]
+goods = [{ good = 61 }]
 
 [[techs]]
 id = 5

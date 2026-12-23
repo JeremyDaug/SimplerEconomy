@@ -146,6 +146,9 @@ pub(crate) fn tag_name(tag: &GoodTag) -> String {
         GoodTag::Token(_) => "Token".into(),
         GoodTag::Credit(_) => "Credit".into(),
         GoodTag::Transport(_) => "Transport".into(),
+        GoodTag::Weapon => "Weapon".into(),
+        GoodTag::Armor => "Armor".into(),
+        GoodTag::MilitarySupply => "MilitarySupply".into(),
     }
 }
 

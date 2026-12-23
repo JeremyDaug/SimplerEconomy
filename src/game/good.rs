@@ -24,7 +24,6 @@ pub const CLERICAL_WORK: usize = 8;
 pub const MANAGERIAL_WORK: usize = 9;
 pub const BUREAUCRACY: usize = 10;
 pub const ENFORCEMENT: usize = 11;
-pub const MILITARY_SUPPLIES: usize = 12;
 
 /// Base id for share goods. The abstract template is this id.
 /// A firm's shares are `firm_id + SHARE_BASE`.

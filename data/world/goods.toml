@@ -168,20 +168,6 @@ tags = ["restricted"]
 # Paper. Input to bureaucracy. Made from wood.
 [[goods]]
 id = 12
-name = "military_supplies"
-mass = 1.0
-volume = 0.002
-decay_rate = 0.05
-tags = ["military_supply"]
-
-# Shoreline. Finite plots of coast a dock can stand on. Mirrors land: restricted
-# and immobile so it stays in its market, auctioned so it clears only on the
-# end-of-day highest-bid walk. It never decays and no process makes it, so the
-# plots a scenario hands out are the most docks the coast can hold.
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
-id = 13
 name = "grain"
 mass = 1.0
 volume = 0.0015
@@ -190,7 +176,7 @@ tags = ["money"]
 storage = { classes = ["dry_goods", "foods"] }
 
 [[goods]]
-id = 14
+id = 13
 name = "water"
 mass = 1.0
 volume = 0.001
@@ -198,7 +184,7 @@ decay_rate = 0.03
 storage = { classes = ["liquids"] }
 
 [[goods]]
-id = 15
+id = 14
 name = "bread"
 mass = 0.5
 volume = 0.001
@@ -206,7 +192,7 @@ decay_rate = 0.10
 storage = { classes = ["foods"] }
 
 [[goods]]
-id = 16
+id = 15
 name = "gold"
 mass = 1.0
 volume = 0.00005
@@ -214,7 +200,7 @@ decay_rate = 0.001
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 17
+id = 16
 name = "gold_token"
 mass = 0.01
 volume = 0.000001
@@ -222,7 +208,7 @@ decay_rate = 0.005
 tags = ["money"]
 
 [[goods]]
-id = 18
+id = 17
 name = "jewelry"
 mass = 0.05
 volume = 0.00005
@@ -230,7 +216,7 @@ decay_rate = 0.02
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 19
+id = 18
 name = "wood"
 mass = 1.0
 volume = 0.003
@@ -238,7 +224,7 @@ decay_rate = 0.18
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 20
+id = 19
 name = "cabins"
 mass = 20.0
 volume = 0.05
@@ -246,7 +232,7 @@ decay_rate = 0.03
 tags = ["restricted", "immobile"]
 
 [[goods]]
-id = 21
+id = 20
 name = "wood_tools"
 mass = 1.5
 volume = 0.002
@@ -258,7 +244,7 @@ wear_rate = 0.10
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 22
+id = 21
 name = "buckets"
 mass = 1.0
 volume = 0.008
@@ -272,7 +258,7 @@ wear_rate = 0.15
 storage = { service = { protects = ["liquids"], capacity = 50.0, decay_multiplier = 0.3 } }
 
 [[goods]]
-id = 23
+id = 22
 name = "iron"
 mass = 1.0
 volume = 0.00013
@@ -280,7 +266,7 @@ decay_rate = 0.005
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 24
+id = 23
 name = "iron_tools"
 mass = 2.0
 volume = 0.002
@@ -291,7 +277,7 @@ wear_rate = 0.04
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 25
+id = 24
 name = "copper"
 mass = 1.0
 volume = 0.00011
@@ -299,7 +285,7 @@ decay_rate = 0.005
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 26
+id = 25
 name = "tin"
 mass = 1.0
 volume = 0.00014
@@ -307,7 +293,7 @@ decay_rate = 0.005
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 27
+id = 26
 name = "bronze"
 mass = 1.0
 volume = 0.00012
@@ -315,7 +301,7 @@ decay_rate = 0.005
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 28
+id = 27
 name = "bronze_tools"
 mass = 2.0
 volume = 0.002
@@ -326,7 +312,7 @@ wear_rate = 0.07
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 29
+id = 28
 name = "blades"
 mass = 0.8
 volume = 0.0005
@@ -334,7 +320,7 @@ decay_rate = 0.08
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 30
+id = 29
 name = "bronze_mirror"
 mass = 1.5
 volume = 0.003
@@ -342,7 +328,7 @@ decay_rate = 0.02
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 31
+id = 30
 name = "bronze_token"
 mass = 0.01
 volume = 0.000001
@@ -350,7 +336,7 @@ decay_rate = 0.01
 tags = ["money", "weapon"]
 
 [[goods]]
-id = 32
+id = 31
 name = "iron_token"
 mass = 0.01
 volume = 0.000001
@@ -358,7 +344,7 @@ decay_rate = 0.01
 tags = ["money"]
 
 [[goods]]
-id = 33
+id = 32
 name = "copper_token"
 mass = 0.01
 volume = 0.000001
@@ -366,7 +352,7 @@ decay_rate = 0.01
 tags = ["money"]
 
 [[goods]]
-id = 34
+id = 33
 name = "tin_token"
 mass = 0.01
 volume = 0.000001
@@ -374,7 +360,7 @@ decay_rate = 0.01
 tags = ["money"]
 
 [[goods]]
-id = 35
+id = 34
 name = "coal"
 mass = 1.0
 volume = 0.0012
@@ -382,7 +368,7 @@ decay_rate = 0.015
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 36
+id = 35
 name = "charcoal"
 mass = 0.5
 volume = 0.002
@@ -390,7 +376,7 @@ decay_rate = 0.02
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 37
+id = 36
 name = "beer"
 mass = 1.0
 volume = 0.001
@@ -398,7 +384,7 @@ decay_rate = 0.10
 storage = { classes = ["liquids"] }
 
 [[goods]]
-id = 38
+id = 37
 name = "clay"
 mass = 1.0
 volume = 0.0008
@@ -406,7 +392,7 @@ decay_rate = 0.002
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 39
+id = 38
 name = "pots"
 mass = 1.5
 volume = 0.004
@@ -418,7 +404,7 @@ wear_rate = 0.07
 storage = { service = { protects = ["liquids", "foods"], capacity = 50.0, decay_multiplier = 0.15 } }
 
 [[goods]]
-id = 40
+id = 39
 name = "survival"
 mass = 0.0
 volume = 0.0
@@ -426,7 +412,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 41
+id = 40
 name = "farming"
 mass = 0.0
 volume = 0.0
@@ -434,7 +420,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 42
+id = 41
 name = "watering"
 mass = 0.0
 volume = 0.0
@@ -442,7 +428,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 43
+id = 42
 name = "baking"
 mass = 0.0
 volume = 0.0
@@ -450,7 +436,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 44
+id = 43
 name = "goldsmithing"
 mass = 0.0
 volume = 0.0
@@ -458,7 +444,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 45
+id = 44
 name = "woodworking"
 mass = 0.0
 volume = 0.0
@@ -466,7 +452,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 46
+id = 45
 name = "smithing"
 mass = 0.0
 volume = 0.0
@@ -474,7 +460,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 47
+id = 46
 name = "metalworking"
 mass = 0.0
 volume = 0.0
@@ -482,7 +468,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 48
+id = 47
 name = "mining"
 mass = 0.0
 volume = 0.0
@@ -490,7 +476,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 49
+id = 48
 name = "pottery"
 mass = 0.0
 volume = 0.0
@@ -498,7 +484,7 @@ decay_rate = 0.05
 tags = ["skill", "untradeable"]
 
 [[goods]]
-id = 50
+id = 49
 name = "brewing"
 mass = 0.0
 volume = 0.0
@@ -509,7 +495,7 @@ tags = ["skill", "untradeable"]
 # steps up. Each keeps longer than the one before it.
 
 [[goods]]
-id = 51
+id = 50
 name = "cotton"
 mass = 0.2
 volume = 0.002
@@ -517,7 +503,7 @@ decay_rate = 0.12
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 52
+id = 51
 name = "thread"
 mass = 0.1
 volume = 0.0005
@@ -525,7 +511,7 @@ decay_rate = 0.08
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 53
+id = 52
 name = "fabric"
 mass = 0.2
 volume = 0.001
@@ -533,7 +519,7 @@ decay_rate = 0.05
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 54
+id = 53
 name = "clothes"
 mass = 0.4
 volume = 0.003
@@ -541,7 +527,7 @@ decay_rate = 0.03
 storage = { classes = ["dry_goods"] }
 
 [[goods]]
-id = 55
+id = 54
 name = "clothworking"
 mass = 0.0
 volume = 0.0
@@ -550,7 +536,7 @@ tags = ["skill", "untradeable"]
 
 # A lighter shelter than cabins. make huts is process 44.
 [[goods]]
-id = 56
+id = 55
 name = "huts"
 mass = 10.0
 volume = 0.03
@@ -560,7 +546,7 @@ tags = ["restricted", "immobile"]
 # A minted coin, the Duckat. make duckats is process 45. One coin takes 16 time.
 # Coin decays by one millionth a day, since little is minted to replace it.
 [[goods]]
-id = 57
+id = 56
 name = "duckats"
 mass = 1.0
 volume = 0.00001
@@ -570,7 +556,127 @@ tags = ["money"]
 # A haul service. make cargo is process 46. One unit covers 4 time of transport.
 # Decay 1.0 clears whatever is still on hand at the end of the day.
 [[goods]]
-id = 10000
+id = 57
+name = "steel"
+mass = 1.0
+volume = 0.00013
+decay_rate = 0.003
+
+# Idle loses 1.5% a day. A day of use wears 3%, about 33 days of daily use.
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 58
+name = "steel_tools"
+mass = 2.0
+volume = 0.002
+decay_rate = 0.015
+wear_rate = 0.03
+
+# Heavy shop tools. Idle loses 1% a day, and a day of use wears 2%, about
+# 50 days of daily use, the longest lasting tool.
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 59
+name = "machine_tools"
+mass = 6.0
+volume = 0.006
+decay_rate = 0.01
+wear_rate = 0.02
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 60
+name = "cutlery"
+mass = 0.3
+volume = 0.0004
+decay_rate = 0.01
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 61
+name = "steel_cookware"
+mass = 2.0
+volume = 0.006
+decay_rate = 0.01
+
+# Research. Pops make it by labor (process 107) and firms buy it to turn
+# into tech experience, see docs/handoff/tech.md. Like labor it is gone by
+# night if nobody buys it.
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 62
+name = "research"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["research"]
+
+# Charity. A church sells it to its wealthy believers at a fixed price, and
+# believers want it as a luxury. Nobody makes or trades it on the market.
+# See docs/handoff/religion.md.
+[[goods]]
+id = 63
+name = "charity"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["untradeable"]
+
+# Religious services. A church's priests make them and give them to every
+# pop. Believers want them. Gone by night.
+[[goods]]
+id = 64
+name = "religious_services"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["untradeable"]
+
+# Clerical work. Labor that feeds bureaucracy. Gone by night if unused.
+[[goods]]
+id = 65
+name = "paper"
+mass = 0.1
+volume = 0.001
+decay_rate = 0.02
+tags = []
+
+# Craftsmanship. Tradeable labor. Used where time cannot be bought.
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 66
+name = "craftsmanship"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Armor. Per-man defensive rating when equipped.
+[[goods]]
+id = 67
+name = "armor"
+mass = 5.0
+volume = 0.01
+decay_rate = 0.01
+tags = ["armor"]
+
+# Military supplies. Food and basics for soldiers.
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 68
+name = "warehousing"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+storage = { service = { protects = ["dry_goods"], capacity = 100.0, decay_multiplier = 0.2 } }
+[[goods]]
+id = 9999
 name = "share"
 mass = 0.0
 volume = 0.0
@@ -584,122 +690,16 @@ tags = ["share", "auctioned"]
 # join the household tools desire, and cutlery and steel cookware get
 # desires of their own.
 [[goods]]
-id = 58
-name = "steel"
-mass = 1.0
-volume = 0.00013
-decay_rate = 0.003
-
-# Idle loses 1.5% a day. A day of use wears 3%, about 33 days of daily use.
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
-id = 59
-name = "steel_tools"
-mass = 2.0
-volume = 0.002
-decay_rate = 0.015
-wear_rate = 0.03
-
-# Heavy shop tools. Idle loses 1% a day, and a day of use wears 2%, about
-# 50 days of daily use, the longest lasting tool.
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
-id = 60
-name = "machine_tools"
-mass = 6.0
-volume = 0.006
-decay_rate = 0.01
-wear_rate = 0.02
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
-id = 61
-name = "cutlery"
-mass = 0.3
-volume = 0.0004
-decay_rate = 0.01
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
-id = 62
-name = "steel_cookware"
-mass = 2.0
-volume = 0.006
-decay_rate = 0.01
-
-# Research. Pops make it by labor (process 107) and firms buy it to turn
-# into tech experience, see docs/handoff/tech.md. Like labor it is gone by
-# night if nobody buys it.
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
-id = 63
-name = "research"
-mass = 0.0
-volume = 0.0
-decay_rate = 1.0
-tags = ["research"]
-
-# Charity. A church sells it to its wealthy believers at a fixed price, and
-# believers want it as a luxury. Nobody makes or trades it on the market.
-# See docs/handoff/religion.md.
-[[goods]]
-id = 64
-name = "charity"
-mass = 0.0
-volume = 0.0
-decay_rate = 1.0
-tags = ["untradeable"]
-
-# Religious services. A church's priests make them and give them to every
-# pop. Believers want them. Gone by night.
-[[goods]]
-id = 65
-name = "religious_services"
-mass = 0.0
-volume = 0.0
-decay_rate = 1.0
-tags = ["untradeable"]
-
-# Clerical work. Labor that feeds bureaucracy. Gone by night if unused.
-[[goods]]
-id = 66
-name = "paper"
-mass = 0.1
-volume = 0.001
-decay_rate = 0.02
-tags = []
-
-# Craftsmanship. Tradeable labor. Used where time cannot be bought.
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
-id = 67
-name = "craftsmanship"
-mass = 0.0
-volume = 0.0
-decay_rate = 1.0
-tags = ["restricted"]
-
-# Armor. Per-man defensive rating when equipped.
-[[goods]]
-id = 68
-name = "armor"
-mass = 5.0
-volume = 0.01
-decay_rate = 0.01
-tags = ["armor"]
-
-# Military supplies. Food and basics for soldiers.
-storage = { classes = ["dry_goods"] }
-
-[[goods]]
 id = 69
-name = "warehousing"
-mass = 0.0
-volume = 0.0
-decay_rate = 1.0
-tags = ["restricted"]
-storage = { service = { protects = ["dry_goods"], capacity = 100.0, decay_multiplier = 0.2 } }
+name = "military_supplies"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.05
+tags = ["military_supply"]
+
+# Shoreline. Finite plots of coast a dock can stand on. Mirrors land: restricted
+# and immobile so it stays in its market, auctioned so it clears only on the
+# end-of-day highest-bid walk. It never decays and no process makes it, so the
+# plots a scenario hands out are the most docks the coast can hold.
+storage = { classes = ["dry_goods"] }
+
