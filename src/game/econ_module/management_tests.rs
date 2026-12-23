@@ -123,6 +123,16 @@ fn manager_shop(id: usize, units: f64) -> Firm {
     f
 }
 
+/// A saw whose gross managerial need is about `need`: scale^0.75 x 0.25.
+fn saw_needing(id: usize, need: f64) -> Firm {
+    let scale = (need / 0.25).powf(1.0 / 0.75);
+    firm_with(id, 1000.0, &[(SAW, scale)])
+}
+
+fn gross_need(firm: &Firm, factuals: &Factuals) -> f64 {
+    overhead_need(&factuals.config.firm.management, score(firm, factuals))
+}
+
 fn coin_total(firms: &[Firm]) -> f64 {
     firms.iter().map(|f| f.holding(COIN)).sum()
 }

@@ -3892,8 +3892,8 @@ mod trade_should {
 
     const SHORELINE: usize = 3;
     const SHORELINE_USE: usize = 4;
-    const LONGSHOREMAN_LABOR: usize = 121;
-    const LONGSHOREMAN_LABOR_PROCESS: usize = 131;
+    const LONGSHOREMAN_LABOR: usize = 5;
+    const LONGSHOREMAN_LABOR_PROCESS: usize = 3;
     const PORT_HANDLING_PROCESS: usize = 129;
     const DOCK: usize = 2;
 
