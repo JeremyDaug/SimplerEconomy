@@ -6,8 +6,7 @@ use crate::game::market::Market;
 
 use super::Nation;
 use super::helpers::*;
-use super::constants::{
-    BUREAUCRACY_GOOD, BUREAUCRACY_PROCESS, CHANCELLERY_MIN_FLOAT, CHANCELLERY_RESERVE,
+use super::constants::{ CHANCELLERY_MIN_FLOAT, CHANCELLERY_RESERVE,
     CHANCELLERY_SEED_CAP, CHANCELLERY_SEED_SHARE, NATION_SHARE_FRACTION,
 };
 
@@ -104,8 +103,8 @@ impl Nation {
         }
 
         // Ensure the nation's de facto internal bureaucracy firm exists whenever
-        // a bureaucracy-producing process (good 111, preferring process 121) is
-        // defined in the world factuals. Private firms do not spawn for it.
+        // a process that outputs bureaucracy is defined. No process id is
+        // hardcoded; the first process that outputs the good wins.
         let needs_bureaucracy_firm = match self.bureaucracy_firm {
             Some(fid) => firms.get(&fid).map_or(true, |f| f.dead),
             None => true,
@@ -113,10 +112,10 @@ impl Nation {
         if needs_bureaucracy_firm {
             let proc_id = factuals
                 .processes
-                .get(&BUREAUCRACY_PROCESS)
-                .filter(|p| p.outputs.iter().any(|o| o.good == BUREAUCRACY_GOOD))
+                .values()
+                .find(|p| p.outputs.iter().any(|o| o.good == crate::game::good::BUREAUCRACY))
                 .map(|p| p.id)
-                .or_else(|| pick_provision_process(factuals, BUREAUCRACY_GOOD));
+                .or_else(|| pick_provision_process(factuals, crate::game::good::BUREAUCRACY));
             if let Some(process_id) = proc_id {
                 let id = *next_id;
                 *next_id += 1;

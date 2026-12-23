@@ -8,7 +8,7 @@ use crate::game::personality::Personality;
 
 use super::Nation;
 use super::constants::{
-    ANGER_LEGITIMACY_WEIGHT, AUTHORITY_DRIFT_RATE, CONTENT_BASELINE, ENFORCEMENT_GOOD,
+    ANGER_LEGITIMACY_WEIGHT, AUTHORITY_DRIFT_RATE, CONTENT_BASELINE,
     EPS_TIGHT, HAPPINESS_LEGITIMACY_WEIGHT, LEGITIMACY_DRIFT_RATE,
 };
 
@@ -97,14 +97,14 @@ impl Nation {
 
     /// # Authority Target
     ///
-    /// Enforcement held (good 112) relative to enforcement need.
+    /// Enforcement held relative to enforcement need.
     ///
     /// Need is the enforcement from [`Self::bureaucracy_needs`] plus any
     /// temporary pressure. Holding at least `need` enforcement gives a
     /// target of 1.0; holding less pulls authority down proportionally.
     /// When `need <= 0`, returns 1.0. Drifts; does not snap.
     pub fn authority_target(&self, households: f64) -> f64 {
-        let held = self.holding(ENFORCEMENT_GOOD).max(0.0);
+        let held = self.holding(crate::game::good::ENFORCEMENT).max(0.0);
         let (_, enforcement_need) = self.bureaucracy_needs(households);
         let need = enforcement_need + self.enforcement_pressure;
         if need <= 0.0 {

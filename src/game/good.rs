@@ -11,6 +11,21 @@ use crate::game::actor::Actor;
 /// Exception to "0 means none" for good ids.
 pub const TIME: usize = 0;
 
+/// Core goods the sim always expects. Packed at the front of the world data.
+/// Shared so no module hardcodes a local copy that can drift.
+pub const LAND: usize = 1;
+pub const LAND_USE: usize = 2;
+pub const SHORELINE: usize = 3;
+pub const SHORELINE_USE: usize = 4;
+pub const LONGSHOREMAN_LABOR: usize = 5;
+pub const PORT_HANDLING: usize = 6;
+pub const CARGO: usize = 7;
+pub const CLERICAL_WORK: usize = 8;
+pub const MANAGERIAL_WORK: usize = 9;
+pub const BUREAUCRACY: usize = 10;
+pub const ENFORCEMENT: usize = 11;
+pub const MILITARY_SUPPLIES: usize = 12;
+
 /// Base id for share goods. The abstract template is this id.
 /// A firm's shares are `firm_id + SHARE_BASE`.
 pub const SHARE_BASE: usize = 10_000;

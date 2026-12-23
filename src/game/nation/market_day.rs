@@ -13,8 +13,7 @@ use super::Nation;
 use super::constants::{
     ADMIN_BID_BOOTSTRAP_CEILING, ADMIN_BID_MIN_CEILING, ADMIN_BID_MIN_EFFECTIVENESS,
     ADMIN_BID_OPERATING_FLOOR_SHARE, ADMIN_BID_TAX_NEED_FLOOR_SHARE, ADMIN_SPENDING_PRESSURE,
-    ADMIN_SPEND_CAP_SHARE, BID_EASE_FLOOR_SHARE, BID_EASE_TRIGGER, BUREAUCRACY_GOOD,
-    ENFORCEMENT_GOOD, EPS, EPS_LOOSE, EPS_TIGHT, HOUSEHOLDS_PER_ADMIN_UNIT,
+    ADMIN_SPEND_CAP_SHARE, BID_EASE_FLOOR_SHARE, BID_EASE_TRIGGER, EPS, EPS_LOOSE, EPS_TIGHT, HOUSEHOLDS_PER_ADMIN_UNIT,
     MILITARY_CEILING_MARKUP, MIN_BID, MIN_BID_EASE, MIN_CEILING_UNITS,
     MIN_MILITARY_CEILING, MIN_QUOTE_PRICE, PROVISION_CEILING_MARKUP,
     UNBOUNDED_PROVISION_CEILING,
@@ -353,7 +352,7 @@ impl Nation {
     pub fn admin_bid_ceiling(&self, good: usize, households: f64) -> f64 {
         let base = (households / HOUSEHOLDS_PER_ADMIN_UNIT).max(0.0);
         let (total_b_need, total_e_need) = self.bureaucracy_needs(households);
-        let good_total_need = if good == BUREAUCRACY_GOOD {
+        let good_total_need = if good == crate::game::good::BUREAUCRACY {
             total_b_need.max(EPS_LOOSE)
         } else {
             total_e_need.max(EPS_LOOSE)
@@ -388,7 +387,7 @@ impl Nation {
             return ADMIN_BID_BOOTSTRAP_CEILING;
         }
 
-        let tax_admin_need = if good == BUREAUCRACY_GOOD {
+        let tax_admin_need = if good == crate::game::good::BUREAUCRACY {
             if effective_tax_weight > 0.0 {
                 (base * effective_tax_weight).max(base * ADMIN_BID_TAX_NEED_FLOOR_SHARE).max(EPS_LOOSE)
             } else {
@@ -434,7 +433,7 @@ impl Nation {
         let (bureaucracy, enforcement) = self.bureaucracy_needs(households);
         let mut minted = super::BorrowOutcome::default();
         // 111 bureaucracy, 112 enforcement
-        for (good, need) in [(BUREAUCRACY_GOOD, bureaucracy), (ENFORCEMENT_GOOD, enforcement)] {
+        for (good, need) in [(crate::game::good::BUREAUCRACY, bureaucracy), (crate::game::good::ENFORCEMENT, enforcement)] {
             if need <= 0.0 { continue; }
             let have = self.holding(good);
             let still = (need - have).max(0.0);

@@ -246,7 +246,7 @@ fn early_buys_deduct_seller_stock_and_do_not_duplicate() {
 
     let coin = 0usize;
     let grain = 1usize;
-    let bureaucracy = 111usize;
+    let bureaucracy = crate::game::good::BUREAUCRACY;
     let blades = TEST_WEAPON;
 
     let mut nation = Nation::new(1, "Test");
@@ -2257,7 +2257,7 @@ fn goodwill_disbursement_fires_when_flush_and_decayed_bureaucracy_does_not_false
 #[test]
 fn budgetary_crisis_stops_new_debt_in_admin_buys_loss_cover_and_soldier_wages() {
     let coin = 0usize;
-    let bureaucracy = 111usize;
+    let bureaucracy = crate::game::good::BUREAUCRACY;
 
     // (a) buy_admin_goods_booked
     let mut market = Market::new(1);

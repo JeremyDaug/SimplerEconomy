@@ -15,7 +15,7 @@ use super::constants::{
     DECREE_AUTHORITY_MARGIN, DEREGULATION_AUTHORITY_MARGIN, DEREGULATION_BIAS,
     DEREGULATION_LEGITIMACY_DELTA, DISBURSEMENT_SURPLUS_MULT, DIVERSIFY_LOAD_ALLOWANCE,
     DRIFT_REPEAL_MIN_NOVELTY, DUD_REPEAL_LEGITIMACY_DELTA, EMERGENCY_REPEAL_LEGITIMACY_DELTA,
-    ENACT_AUTHORITY_MARGIN, ENACT_MIN_LEGITIMACY, ENFORCEMENT_GOOD, EPS, EPS_LOOSE,
+    ENACT_AUTHORITY_MARGIN, ENACT_MIN_LEGITIMACY, EPS, EPS_LOOSE,
     EXPENSE_REPEAL_LEGITIMACY_DELTA, EXPORT_SUBVENTION_DEFICIT_BONUS, EXPORT_SUBVENTION_MIN_AGG,
     EXPORT_SUBVENTION_MIN_CEN, EXPORT_SUBVENTION_RATE, EXPORT_SUBVENTION_SCORE_AGG,
     EXPORT_SUBVENTION_SCORE_BASE, EXPORT_SUBVENTION_SCORE_CEN,
@@ -530,7 +530,7 @@ impl Nation {
             let admin_strained = self.module_stats.iter().any(|st| st.effectiveness < ADMIN_STRAINED_EFFECTIVENESS);
             let mil_strained = self.military.size > 0.0
                 && (self.military.enforcement_share > MILITARY_STRAINED_ENFORCEMENT_SHARE
-                    || (e_need > 0.0 && self.holding(ENFORCEMENT_GOOD) < e_need * MILITARY_STRAINED_HELD_SHARE));
+                    || (e_need > 0.0 && self.holding(crate::game::good::ENFORCEMENT) < e_need * MILITARY_STRAINED_HELD_SHARE));
             let has_disbursement_surplus =
                 !fiscal_stress && self.debt <= EPS_LOOSE && treasury > buffer_target * DISBURSEMENT_SURPLUS_MULT;
             let very_flush =

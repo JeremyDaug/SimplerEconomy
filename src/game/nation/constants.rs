@@ -20,18 +20,6 @@ pub(super) const EPS: f64 = 1e-9;
 /// small are treated as nothing.
 pub(super) const EPS_TIGHT: f64 = 1e-12;
 
-/// Good id of bureaucracy, the administrative capacity a nation consumes to
-/// run its laws.
-pub(super) const BUREAUCRACY_GOOD: usize = 111;
-
-/// Good id of enforcement, the policing capacity a nation consumes to back
-/// its laws and hold authority.
-pub(super) const ENFORCEMENT_GOOD: usize = 112;
-
-/// Process id the nation's own chancellery prefers when it makes bureaucracy
-/// (see BUREAUCRACY_GOOD).
-pub(super) const BUREAUCRACY_PROCESS: usize = 121;
-
 /// Households that one unit of bureaucracy (and of enforcement) covers: the
 /// base admin need is households / this.
 pub(super) const HOUSEHOLDS_PER_ADMIN_UNIT: f64 = 100.0;

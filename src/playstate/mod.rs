@@ -1915,7 +1915,7 @@ impl PlayState {
             for line in &mut pop.job.lines {
                 let proc_opt = self.factuals.processes.get(&line.process);
                 let makes_enforcement = proc_opt
-                    .is_some_and(|proc| proc.outputs.iter().any(|output| output.good == 112));
+                    .is_some_and(|proc| proc.outputs.iter().any(|output| output.good == crate::game::good::ENFORCEMENT));
                 if makes_enforcement {
                     let time_per: f64 = proc_opt
                         .map(|proc| {

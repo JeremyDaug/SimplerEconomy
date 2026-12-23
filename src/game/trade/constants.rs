@@ -4,7 +4,7 @@
 //! The `DEFAULT_*` values at the end are what [`ExternalMarketData`] starts from.
 
 /// Good id of the daily dock throughput service. Matches the world data.
-pub const PORT_HANDLING: usize = 6;
+pub use crate::game::good::PORT_HANDLING;
 
 /// Id of the transient foreign trading firm, see [`foreign_trader`].
 pub const FOREIGN_TRADER_ID: usize = usize::MAX / 2;

@@ -10,10 +10,10 @@ use super::constants::{
     ADMIN_MIN_PROJECTED_COVERAGE, ADMIN_WEIGHT_BABY_TAX, ADMIN_WEIGHT_BAN, ADMIN_WEIGHT_BORDER,
     ADMIN_WEIGHT_CHARTER, ADMIN_WEIGHT_INCOME_TAX, ADMIN_WEIGHT_POLL_TAX,
     ADMIN_WEIGHT_PUBLIC_PROVISION, ADMIN_WEIGHT_SALES_TAX, ADMIN_WEIGHT_VAT,
-    ADMIN_WEIGHT_WEALTH_TAX, AUTHORITY_COMFORT, BUREAUCRACY_GOOD, BUREAUCRACY_REFORM_BONUS,
+    ADMIN_WEIGHT_WEALTH_TAX, AUTHORITY_COMFORT, BUREAUCRACY_REFORM_BONUS,
     BUREAUCRACY_REFORM_NEED_FACTOR, COURT_BASELINE_SHARE, EMERGENCY_TAX_MAX_ADMIN_WEIGHT,
     ENFORCEMENT_FLOOR_AGG, ENFORCEMENT_FLOOR_BASE, ENFORCEMENT_FLOOR_CEN, ENFORCEMENT_FLOOR_MAX,
-    ENFORCEMENT_FLOOR_MIN, ENFORCEMENT_GOOD, ENFORCEMENT_WEIGHT_BORDER, EPS, EPS_TIGHT,
+    ENFORCEMENT_FLOOR_MIN, ENFORCEMENT_WEIGHT_BORDER, EPS, EPS_TIGHT,
     ESTABLISHED_LAW_DAYS, HOUSEHOLDS_PER_ADMIN_UNIT, LOW_LEGITIMACY_ENFORCEMENT_EXTRA,
     MILITARY_REFORM_NEED_FACTOR, STARVED_EFFECTIVENESS, UNTESTED_TAX_SCORE,
 };
@@ -246,12 +246,12 @@ impl Nation {
         // The ruler's informal court supplies a minimal baseline (0.25 * base)
         // when no formal bureaucracy/enforcement is held yet, preventing Day-1
         // bootstrap deadlock while never double-counting held admin goods.
-        let mut held_b = self.holding(BUREAUCRACY_GOOD).max(0.0);
-        let mut held_e = self.holding(ENFORCEMENT_GOOD).max(0.0);
+        let mut held_b = self.holding(crate::game::good::BUREAUCRACY).max(0.0);
+        let mut held_e = self.holding(crate::game::good::ENFORCEMENT).max(0.0);
         let mut rem_b = held_b.max(base * COURT_BASELINE_SHARE);
         let mut rem_e = held_e.max(base * COURT_BASELINE_SHARE);
-        let b_price = market.price(BUREAUCRACY_GOOD).max(0.0);
-        let e_price = market.price(ENFORCEMENT_GOOD).max(0.0);
+        let b_price = market.price(crate::game::good::BUREAUCRACY).max(0.0);
+        let e_price = market.price(crate::game::good::ENFORCEMENT).max(0.0);
 
         for (rank, &(_, _, idx)) in order.iter().enumerate() {
             let w = weights[idx];
@@ -284,7 +284,7 @@ impl Nation {
     /// Smoothly dials [`Military::enforcement_share`] toward the nation's
     /// policing need by at most `±Military::MAX_ENFORCEMENT_STEP` (2%) per day.
     pub fn adjust_enforcement_share(&mut self, households: f64) {
-        let held = self.holding(ENFORCEMENT_GOOD).max(0.0);
+        let held = self.holding(crate::game::good::ENFORCEMENT).max(0.0);
         let (_, enforcement_need) = self.bureaucracy_needs(households);
         let total_need = (enforcement_need + self.enforcement_pressure).max(0.0);
 
