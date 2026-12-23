@@ -337,6 +337,8 @@ pub(crate) struct ShopBook {
     pub paid: HashMap<usize, f64>,
     /// Trade values, meetings and buyer outcomes, see [`crate::game::deal::DealDay`].
     pub deal: crate::game::deal::DealDay,
+    /// Mid-trade special-offer concessions recorded today for relation/reputation updates.
+    pub special_offers: Vec<crate::game::relations::SpecialOfferRecord>,
 }
 
 impl ShopBook {
@@ -477,6 +479,7 @@ impl ShopBook {
             self.note_paid(good, amount);
         }
         self.deal.absorb(other.deal);
+        self.special_offers.extend(other.special_offers);
     }
 }
 
@@ -1376,8 +1379,8 @@ fn take_firm_meetings(
         let before = RefusalMark::of(ctx, buyer, good, terms);
         let picked = pick_deal(ctx, &*firm, None, good, buyer, step, prefer, terms);
         let picked = second_try_firm(firm, ctx, good, step, terms, picked, before);
-        let (seller, room, price) = match picked {
-            Pick::Meet { seller, room, price } => (seller, room, price),
+        let (seller, room, price, seller_concession, buyer_concession) = match picked {
+            Pick::Meet { seller, room, price, seller_concession, buyer_concession } => (seller, room, price, seller_concession, buyer_concession),
             Pick::Empty | Pick::PricedOut { .. } => return Take { units: got, walk: Walk::Done },
             Pick::Broke => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
@@ -1411,6 +1414,14 @@ fn take_firm_meetings(
         pull_from_seller(pops, ctx, seller, good, priced.units, price);
         ctx.book.deal.note_trade(good, priced.units, price);
         ctx.book.deal.note_deal(buyer, seller, good, priced.units, price);
+        if seller_concession.abs() > 1e-12 || buyer_concession.abs() > 1e-12 {
+            ctx.book.special_offers.push(crate::game::relations::SpecialOfferRecord {
+                buyer,
+                seller,
+                seller_concession: seller_concession * priced.units,
+                buyer_concession: buyer_concession * priced.units,
+            });
+        }
         firm.note_capital(factuals, good, priced.units, priced.units * price);
         if transport.is_some() {
             let row = firm.property.entry(good).or_default();
@@ -2754,8 +2765,8 @@ fn take_pop_meetings(
         let before = RefusalMark::of(ctx, buyer, good, terms);
         let picked = pick_deal(ctx, &pops[buyer_at], below, good, buyer, step, None, terms);
         let picked = second_try_pop(pops, buyer_at, ctx, good, step, below, terms, picked, before);
-        let (seller, room, price) = match picked {
-            Pick::Meet { seller, room, price } => (seller, room, price),
+        let (seller, room, price, seller_concession, buyer_concession) = match picked {
+            Pick::Meet { seller, room, price, seller_concession, buyer_concession } => (seller, room, price, seller_concession, buyer_concession),
             Pick::Empty | Pick::PricedOut { .. } => return Take { units: got, walk: Walk::Done },
             Pick::Broke => return Take { units: got, walk: Walk::Broke { good, halt: Halt::Purse } },
         };
@@ -2785,6 +2796,14 @@ fn take_pop_meetings(
         pull_from_seller(pops, ctx, seller, good, priced.units, price);
         ctx.book.deal.note_trade(good, priced.units, price);
         ctx.book.deal.note_deal(buyer, seller, good, priced.units, price);
+        if seller_concession.abs() > 1e-12 || buyer_concession.abs() > 1e-12 {
+            ctx.book.special_offers.push(crate::game::relations::SpecialOfferRecord {
+                buyer,
+                seller,
+                seller_concession: seller_concession * priced.units,
+                buyer_concession: buyer_concession * priced.units,
+            });
+        }
         if let Some(spec) = transport {
             pops[buyer_at].transport_purchased += spec.transport_cover(priced.units);
             let row = pops[buyer_at].property.entry(good).or_default();
@@ -2871,7 +2890,7 @@ struct Terms {
 /// The seller one meeting goes to.
 enum Pick {
     /// Meet `seller`, which still offers `room` units on the step, at `price`.
-    Meet { seller: Actor, room: f64, price: f64 },
+    Meet { seller: Actor, room: f64, price: f64, seller_concession: f64, buyer_concession: f64 },
     /// No seller offers the good.
     Empty,
     /// No ask the bid can meet is left. `cheapest` is the lowest ask on
@@ -3192,7 +3211,7 @@ fn pick_deal(
         let offers: &[SellOffer] = ctx.offers;
         let mine = ctx.index.of_good(good).iter().map(|&at| &offers[at]);
         return match pick_seller(mine, good, buyer, step, ctx.rng, prefer) {
-            Some((seller, room)) => Pick::Meet { seller, room, price },
+            Some((seller, room)) => Pick::Meet { seller, room, price, seller_concession: 0.0, buyer_concession: 0.0 },
             None => Pick::Empty,
         };
     };
@@ -3276,14 +3295,42 @@ fn pick_deal(
     };
     terms.meetings += 1;
     let (seller, room, ask) = choices[chosen];
-    let meet = crate::game::deal::meet_price(terms.bid, ask, tick);
+    let base_meet = crate::game::deal::meet_price(terms.bid, ask, tick);
+    let spread = (terms.bid - ask).max(0.0);
+    let max_tilt = ctx.factuals.config.relations.special_offer_max_tilt.clamp(0.0, 1.0);
+    let buyer_tilt = match buyer {
+        Actor::Firm(id) => ctx.market.special_offer_tilt.get(&id).copied().unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let seller_tilt = match seller {
+        Actor::Firm(id) => ctx.market.special_offer_tilt.get(&id).copied().unwrap_or(0.0),
+        _ => 0.0,
+    };
+    let (meet, seller_concession, buyer_concession) = if spread > 1e-12
+        && max_tilt > 0.0
+        && (buyer_tilt.abs() > 1e-12 || seller_tilt.abs() > 1e-12)
+    {
+        let net_shift = (buyer_tilt - seller_tilt).clamp(-max_tilt, max_tilt);
+        let candidate = crate::game::deal::on_grid(
+            (base_meet + net_shift * spread * 0.5).clamp(ask, terms.bid),
+            tick,
+            false,
+        );
+        if units_affordable(purse, candidate, step) + 1e-12 >= step {
+            (candidate, seller_tilt * spread * 0.5, buyer_tilt * spread * 0.5)
+        } else {
+            (base_meet, 0.0, 0.0)
+        }
+    } else {
+        (base_meet, 0.0, 0.0)
+    };
     ctx.book.deal.note_try(at, false);
     // A bid far over the ask pays half the excess too much. The buyer takes a
     // small step down for it, see `deal.overbid_margin`.
     if price > 0.0 && (terms.bid - ask) / price > config.overbid_margin + 1e-12 {
         ctx.book.deal.note_overbid(buyer, good);
     }
-    Pick::Meet { seller, room, price: meet }
+    Pick::Meet { seller, room, price: meet, seller_concession, buyer_concession }
 }
 
 /// # Settle Terms

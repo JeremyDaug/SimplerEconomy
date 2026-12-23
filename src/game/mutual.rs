@@ -30,12 +30,14 @@ pub enum GroupModuleKind {
 }
 
 /// Summary of one day's dues collection and conditional support payouts.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GroupFinanceSummary {
     pub dues_payments: usize,
     pub dues_coin: f64,
     pub support_payments: usize,
     pub support_coin: f64,
+    /// Executed `(from_firm_id, to_firm_id, coin)` transfers for relation updates.
+    pub transfers: Vec<(usize, usize, f64)>,
 }
 
 /// Industry tags for a firm's production lines.
@@ -1245,6 +1247,14 @@ pub fn run_association_cofounding(
                 g.receive_good(coin, pooled);
                 g.starting_capital = Some(g.holding(coin));
             }
+            let seed_rel = factuals.config.relations.association_min_relation.max(0.25);
+            for &fid in &affordable {
+                market.relations.add_mutual_relation(
+                    crate::game::actor::Actor::Firm(gid),
+                    crate::game::actor::Actor::Firm(fid),
+                    seed_rel,
+                );
+            }
             market.association_cofound_last_day.insert(ind, turn);
             used.extend(affordable.iter().copied());
             founded.push(gid);
@@ -1483,6 +1493,7 @@ pub fn run_group_dues_and_support(
                     group.receive_good(coin, moved);
                     summary.dues_payments += 1;
                     summary.dues_coin += moved;
+                    summary.transfers.push((mid, gid, moved));
                 }
                 firms.insert(mid, member);
                 firms.insert(gid, group);
@@ -1534,6 +1545,7 @@ pub fn run_group_dues_and_support(
                     member.support_cooldown = cfg.support_cooldown_days;
                     summary.support_payments += 1;
                     summary.support_coin += moved;
+                    summary.transfers.push((gid, mid, moved));
                 }
                 firms.insert(gid, group);
                 firms.insert(mid, member);

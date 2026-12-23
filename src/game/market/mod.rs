@@ -835,6 +835,19 @@ impl Market {
         let it = crate::game::internal_trade::run_off_market_supply_with_ties(self, factuals, firms, &mut offers, banned, &extra_ties);
         self.subfirm_stats.internal_transfers += it.internal_transfers;
         self.subfirm_stats.first_dibs_trades += it.first_dibs_trades;
+        if let Some(coin) = self.principal() {
+            let scale_k = factuals.config.relations.trade_relation_scale;
+            for (buyer_id, seller_id, amt) in &it.pairs {
+                let b_actor = Actor::Firm(*buyer_id);
+                let s_actor = Actor::Firm(*seller_id);
+                let b_scale = crate::game::relations::actor_scale_from_slices(b_actor, coin, self, pops, firms, *amt);
+                let s_scale = crate::game::relations::actor_scale_from_slices(s_actor, coin, self, pops, firms, *amt);
+                let db = crate::game::relations::relative_size(*amt, b_scale) * scale_k;
+                let ds = crate::game::relations::relative_size(*amt, s_scale) * scale_k;
+                self.relations.add_relation(b_actor, s_actor, db);
+                self.relations.add_relation(s_actor, b_actor, ds);
+            }
+        }
         self.subfirm_stats.internal_trade_units += it.units_moved;
         self.subfirm_stats.internal_trade_coin += it.coin_moved;
         let mut nation_minted = crate::game::nation::BorrowOutcome::default();
@@ -1033,6 +1046,7 @@ impl Market {
                 book.note_paid(coin, value);
             }
         }
+        self.special_offer_tilt = crate::game::relations::compute_special_offer_tilts(firms, &factuals.config.relations);
         let mut firm_order: Vec<usize> = (0..firms.len()).collect();
         firm_order.shuffle(rng);
         // One index of the offers for every shop of the day, so each meeting
@@ -1064,6 +1078,19 @@ impl Market {
             &mut offer_index,
             rng,
         ));
+        if let Some(coin) = self.principal() {
+            let mut rel = std::mem::take(&mut self.relations);
+            crate::game::relations::apply_special_offer_goodwill(
+                &mut rel,
+                &factuals.config.relations,
+                &book.special_offers,
+                coin,
+                self,
+                pops,
+                firms,
+            );
+            self.relations = rel;
+        }
         // Each buyer and seller moves its differential on how the day went.
         self.settle_deals(factuals, pops, firms, &posted, &offers, &book.deal);
         // Economic modules settle the day on what their firms sold.

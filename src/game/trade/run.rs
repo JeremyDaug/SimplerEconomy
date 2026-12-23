@@ -53,6 +53,7 @@ pub(crate) fn run_trade_phase(
     let Some(mut ext) = market.external.take() else {
         return;
     };
+    let nation_id = nation.as_deref().map(|n| n.id);
     let Some(coin) = market.principal() else {
         market.external = Some(ext);
         return;
@@ -302,7 +303,17 @@ pub(crate) fn run_trade_phase(
     let idle_limit = ext.merchant_idle_days;
     for &at in &locals {
         let firm = &mut firms[at];
-        let traded = firm.border_merchant().map_or(0.0, |m| m.traded()) > traded_before.get(&firm.id).copied().unwrap_or(0.0);
+        let before_units = traded_before.get(&firm.id).copied().unwrap_or(0.0);
+        let after_units = firm.border_merchant().map_or(0.0, |m| m.traded());
+        let traded_units = (after_units - before_units).max(0.0);
+        let traded = traded_units > 0.0;
+        if traded {
+            let boost = (0.01 * (1.0 + traded_units.ln_1p() * 0.25)).min(0.04);
+            market.relations.add_foreign_reputation(Actor::Firm(firm.id), boost);
+            if let Some(nid) = nation_id {
+                market.relations.add_foreign_reputation(Actor::Nation(nid), boost * 0.5);
+            }
+        }
         let stock: f64 = firm
             .property
             .iter()

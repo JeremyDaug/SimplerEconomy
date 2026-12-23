@@ -193,6 +193,7 @@ fn deposit_spare(
     min_rate: f64,
     slots: &mut [DepositSlot],
     coin: usize,
+    market: &mut Market,
     pops: &mut [Pop],
     firms: &mut [Firm],
 ) {
@@ -210,6 +211,11 @@ fn deposit_spare(
                 *bank.deposits.entry(actor).or_insert(0.0) += actual;
                 bank.stats.deposits_received += actual;
             }
+            let bank_actor = Actor::Firm(firms[slot.idx].id);
+            let dep_scale = crate::game::relations::actor_scale_from_slices(actor, coin, market, pops, firms, actual);
+            let rel = crate::game::relations::relative_size(actual, dep_scale);
+            market.relations.add_mutual_relation(actor, bank_actor, 0.02 * rel);
+            market.relations.add_local_reputation(bank_actor, 0.008 * rel);
             slot.room = (slot.room - actual).max(0.0);
         }
         if actual + BANK_MIN_AMOUNT < offer {
@@ -324,7 +330,7 @@ fn early_paydown(
 /// refreshes each pop's cached bank deposit balance. `nation` supplies the
 /// sovereign bonds each bank holds (earning assets for deposit capacity).
 pub fn run_bank_phase(
-    market: &Market,
+    market: &mut Market,
     factuals: &Factuals,
     pops: &mut [Pop],
     firms: &mut [Firm],
@@ -346,7 +352,7 @@ pub fn run_bank_phase(
 /// 5. Deposit interest (paid in cash above required reserves, or capitalized).
 /// 6. Rate adjustment and streak updates.
 fn bank_day(
-    market: &Market,
+    market: &mut Market,
     factuals: &Factuals,
     pops: &mut [Pop],
     firms: &mut [Firm],
@@ -530,7 +536,7 @@ fn bank_day(
             .collect();
         pop_deposits.sort_by_key(|(id, _, _)| *id);
         for (pid, dep, min_rate) in pop_deposits {
-            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, pops, firms);
+            deposit_spare(Actor::Pop(pid), dep, min_rate, &mut slots, coin, market, pops, firms);
         }
 
         // Non-bank firm deposits (sorted by firm id).
@@ -550,7 +556,7 @@ fn bank_day(
             .collect();
         firm_deposits.sort_by_key(|(id, _, _)| *id);
         for (fid, dep, min_rate) in firm_deposits {
-            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, pops, firms);
+            deposit_spare(Actor::Firm(fid), dep, min_rate, &mut slots, coin, market, pops, firms);
         }
     }
 
@@ -577,19 +583,34 @@ fn bank_day(
             interest_earned += int_paid;
             principal_repaid += prin_paid;
 
+            let bank_actor = Actor::Firm(firms[bank_idx].id);
             if paid + BANK_MIN_AMOUNT < total_due {
                 loan.arrears = loan.arrears.saturating_add(1);
             } else {
                 loan.arrears = 0;
+                if paid > BANK_MIN_AMOUNT {
+                    market.relations.add_mutual_relation(bank_actor, loan.borrower, 0.012);
+                    market.relations.add_local_reputation(loan.borrower, 0.005);
+                }
             }
 
             if loan.principal <= BANK_MIN_AMOUNT {
                 // Loan fully repaid.
+                market.relations.add_mutual_relation(bank_actor, loan.borrower, 0.03);
+                market.relations.add_local_reputation(loan.borrower, 0.015);
                 continue;
             }
             if loan.arrears >= LOAN_DEFAULT_DAYS {
                 // Write off defaulted loan as bank loss (no coin created or destroyed).
                 defaults += loan.principal;
+                let rel_cfg = &factuals.config.relations;
+                market.relations.add_relation(bank_actor, loan.borrower, rel_cfg.bank_default_relation_hit);
+                market.relations.add_local_reputation(loan.borrower, rel_cfg.bank_default_reputation_hit);
+                if let Actor::Firm(bfid) = loan.borrower {
+                    if firms.iter().any(|f| f.id == bfid && f.is_border_merchant()) {
+                        market.relations.add_foreign_reputation(loan.borrower, rel_cfg.bank_default_reputation_hit * 0.75);
+                    }
+                }
                 continue;
             }
             surviving.push(loan);

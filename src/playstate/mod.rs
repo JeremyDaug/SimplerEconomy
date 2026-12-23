@@ -111,6 +111,20 @@ impl PlayState {
         self.drift_religions();
         let market_borrowed = self.market_day();
         if let Some(coin) = self.market.principal() {
+            let today_events = self.market.events.lock().unwrap().clone();
+            let mut rel = std::mem::take(&mut self.market.relations);
+            crate::game::relations::apply_daily_trade_and_dividend_events(
+                &mut rel,
+                &self.factuals.config.relations,
+                &today_events,
+                coin,
+                &self.market,
+                &self.actors.pops,
+                &self.actors.firms,
+            );
+            self.market.relations = rel;
+        }
+        if let Some(coin) = self.market.principal() {
             if market_borrowed.minted > 0.0 {
                 day.coins.entry(coin).or_default().minted += market_borrowed.minted;
             }
@@ -180,10 +194,22 @@ impl PlayState {
         );
         for o in &rescue_outcomes {
             self.market.subfirm_stats.rescue_coin += o.coin_injected;
+            let a = crate::game::actor::Actor::Firm(o.investor_id);
+            let b = crate::game::actor::Actor::Firm(o.target_id);
             match o.disposition {
-                crate::game::subfirm::RescueDisposition::Rescued => self.market.subfirm_stats.rescue_rescued += 1,
-                crate::game::subfirm::RescueDisposition::Merged => self.market.subfirm_stats.rescue_merged += 1,
-                crate::game::subfirm::RescueDisposition::Liquidated => self.market.subfirm_stats.rescue_liquidated += 1,
+                crate::game::subfirm::RescueDisposition::Rescued => {
+                    self.market.subfirm_stats.rescue_rescued += 1;
+                    self.market.relations.add_mutual_relation(a, b, 0.12);
+                }
+                crate::game::subfirm::RescueDisposition::Merged => {
+                    self.market.subfirm_stats.rescue_merged += 1;
+                    self.market.relations.add_mutual_relation(a, b, 0.08);
+                }
+                crate::game::subfirm::RescueDisposition::Liquidated => {
+                    self.market.subfirm_stats.rescue_liquidated += 1;
+                    self.market.relations.add_mutual_relation(a, b, -0.15);
+                    self.market.relations.add_local_reputation(a, -0.05);
+                }
             }
         }
         if rescue_outcomes.iter().any(|o| !matches!(o.disposition, crate::game::subfirm::RescueDisposition::Rescued)) {
@@ -194,6 +220,8 @@ impl PlayState {
             &self.actors.pops,
             &self.actors.firms,
         );
+        self.market.relations.daily_step(&self.factuals.config.relations);
+        crate::game::relations::run_firm_diplomacy(&self.factuals, &mut self.market, &self.actors.firms);
         crate::game::mutual::classify_mutual_structures(&self.factuals, &self.market, &self.actors.pops, &mut self.actors.firms);
         crate::game::mutual::recheck_mutual_structures(&mut self.factuals, &self.market, &mut self.actors.pops, &mut self.actors.firms);
         crate::game::partnership::refresh_partnerships(&self.factuals, &mut self.market, &mut self.actors.firms);
@@ -730,6 +758,12 @@ impl PlayState {
             self.actors.institutions.insert(id, institution);
             if let Some(coin) = self.market.principal() {
                 day.coins.entry(coin).or_default().transfers += done.coin_moved();
+                let generosity = done.poor_gifts + done.festival;
+                if generosity > 0.0 {
+                    let pop_scale: f64 = self.actors.pops.values().map(|p| p.holding(coin).max(0.0)).sum::<f64>().max(generosity);
+                    let rel = crate::game::relations::relative_size(generosity, pop_scale);
+                    self.market.relations.add_local_reputation(crate::game::actor::Actor::Institution(id), (0.04 * rel).max(0.005));
+                }
             }
             let tree = &self.factuals.tech_tree;
             if done.research > 0.0 && !tree.is_empty() {
@@ -887,6 +921,15 @@ impl PlayState {
             nation.fill_actor_taxes(&mut self.actors, &self.market, &self.factuals, days_needs);
             // Tariffs were paid into the treasury at the border in the market day.
             let collected = nation.collect_taxes(coin, &mut self.actors) + nation.last_day.tariff_collected;
+            let nation_actor = crate::game::actor::Actor::Nation(id);
+            for (&fid, firm) in &self.actors.firms {
+                if !firm.is_dead() && firm.pending_tax > 1e-6 {
+                    let scale = (firm.holding(coin).max(0.0) + firm.pending_tax).max(1e-6);
+                    let rel = crate::game::relations::relative_size(firm.pending_tax, scale);
+                    self.market.relations.add_relation(nation_actor, crate::game::actor::Actor::Firm(fid), -0.05 * rel);
+                    self.market.relations.add_local_reputation(crate::game::actor::Actor::Firm(fid), -0.02 * rel);
+                }
+            }
             nation.last_day.tax_collected = collected;
             nation.update_revenue_ema(collected);
 
@@ -903,6 +946,9 @@ impl PlayState {
             let serviced = nation.service_debt_with_firms(coin, min_reserve, &mut self.actors.firms);
             if serviced.foreign_paid > 0.0 {
                 day.coins.entry(coin).or_default().border_out += serviced.foreign_paid;
+                let scale = (nation.foreign_debt + serviced.foreign_paid).max(1e-6);
+                let rel = crate::game::relations::relative_size(serviced.foreign_paid, scale);
+                self.market.relations.add_foreign_reputation(nation_actor, (0.03 * rel).max(0.003));
             }
             if serviced.printed_destroyed > 0.0 {
                 day.coins.entry(coin).or_default().destroyed += serviced.printed_destroyed;
@@ -922,13 +968,22 @@ impl PlayState {
             // Full Default countdown: if both crisis flags persist past the scaled
             // grace window, complete default (close expenses, cancel debt, regime collapse).
             let defaulted = nation.step_default_countdown_with_firms(self.turn, target, &mut self.actors.firms);
+            if defaulted {
+                self.market.relations.add_local_reputation(nation_actor, -0.40);
+                self.market.relations.add_foreign_reputation(nation_actor, -0.50);
+            }
             // Periodic autocratic law review (accelerated in crisis; waived authority
             // triggers for fiscal rescue in Full Default; skipped on exact collapse day).
             if !defaulted {
                 nation.review_laws(self.turn, target, households, &self.market, &self.factuals);
             }
             // Tick active temporary decrees (SpecialTax collection, GoodwillDisbursement payout, buff timers).
-            nation.tick_decrees(&mut self.actors.pops, coin);
+            let (_, disbursed) = nation.tick_decrees(&mut self.actors.pops, coin);
+            if disbursed > 0.0 {
+                let scale = (days_needs * households.max(1.0)).max(disbursed);
+                let rel = crate::game::relations::relative_size(disbursed, scale);
+                self.market.relations.add_local_reputation(nation_actor, (0.12 * rel).max(0.02));
+            }
 
             // Debt-bounded daily budget envelope: military standing army + market subsidies.
             // Collapsed to 0.0 during Full Default (and on the day of total default);
@@ -1788,12 +1843,35 @@ impl PlayState {
             }
         }
         let bailouts = crate::game::subfirm::run_integrated_bailouts(&self.factuals, &self.market, &mut self.actors.firms);
+        if let Some(coin) = self.market.principal() {
+            for &(parent_id, child_id, amt) in &bailouts {
+                let c_scale = self.actors.firms.get(&child_id).map_or(amt, |f| f.holding(coin).max(amt));
+                let rel = crate::game::relations::relative_size(amt, c_scale);
+                self.market.relations.add_mutual_relation(
+                    crate::game::actor::Actor::Firm(parent_id),
+                    crate::game::actor::Actor::Firm(child_id),
+                    (0.08 * rel).max(0.02),
+                );
+            }
+        }
         let partner_support = crate::game::partnership::run_partnership_support(&self.factuals, &self.market, &mut self.actors.firms);
-        for (_, _, amt) in partner_support {
+        for (from_id, to_id, amt) in partner_support {
             self.market.mutual_stats.support_payments += 1;
             self.market.mutual_stats.support_coin += amt;
+            self.market.relations.add_mutual_relation(
+                crate::game::actor::Actor::Firm(from_id),
+                crate::game::actor::Actor::Firm(to_id),
+                0.05,
+            );
         }
         let group_fin = crate::game::mutual::run_group_dues_and_support(&self.factuals, &self.market, &mut self.actors.firms);
+        for &(from_id, to_id, _) in &group_fin.transfers {
+            self.market.relations.add_mutual_relation(
+                crate::game::actor::Actor::Firm(from_id),
+                crate::game::actor::Actor::Firm(to_id),
+                0.025,
+            );
+        }
         self.market.mutual_stats.dues_payments += group_fin.dues_payments;
         self.market.mutual_stats.dues_coin += group_fin.dues_coin;
         self.market.mutual_stats.support_payments += group_fin.support_payments;
@@ -2221,7 +2299,12 @@ impl PlayState {
                         &self.factuals,
                         &mut self.actors.firms,
                     );
-                    for (_, amt, collapsed) in absorbed {
+                    for (child_id, amt, collapsed) in absorbed {
+                        self.market.relations.add_relation(
+                            crate::game::actor::Actor::Firm(child_id),
+                            crate::game::actor::Actor::Firm(pid),
+                            -0.20,
+                        );
                         self.market.subfirm_stats.parent_collapse_absorptions += 1;
                         self.market.subfirm_stats.parent_collapse_coin += amt;
                         if collapsed {
@@ -2256,6 +2339,10 @@ impl PlayState {
                             && avail > crate::game::econ_module::BANK_MIN_AMOUNT
                         {
                             let ratio = (avail / total_dep).min(1.0);
+                        if ratio < 1.0 - 1e-6 {
+                            let hit = self.factuals.config.relations.bank_failure_reputation_hit * (1.0 - ratio);
+                            self.market.relations.add_local_reputation(crate::game::actor::Actor::Firm(id), hit);
+                        }
                             for (actor, bal) in deposits {
                                 if bal <= crate::game::econ_module::BANK_MIN_AMOUNT {
                                     continue;
