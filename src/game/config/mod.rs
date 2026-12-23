@@ -8,7 +8,7 @@
 use std::fmt;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::game::process::InputType;
 
@@ -40,7 +40,7 @@ impl fmt::Display for ConfigLoadError {
 impl std::error::Error for ConfigLoadError {}
 
 /// Loaded gameplay tunables.
-#[derive(Debug, Clone, Deserialize, PartialEq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct GameConfig {
     pub pop: PopConfig,

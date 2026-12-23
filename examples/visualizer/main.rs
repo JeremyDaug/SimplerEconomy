@@ -23,6 +23,8 @@ mod load;
 mod scenario_state;
 mod export;
 mod scenario_ui;
+mod editor_ops;
+mod editor_ui;
 mod history;
 mod layout;
 mod goods;
@@ -548,6 +550,7 @@ struct Visualizer {
     show_trade_pulses: bool,
     /// Active trade links: (buyer, seller, seconds since last trade).
     scenario: scenario_ui::ScenarioUi,
+    editor: editor_ui::EditorUi,
     /// Whether `--config` was given on the command line.
     explicit_config: bool,
     trade_links: Vec<(ActorKey, ActorKey, f32)>,
@@ -701,6 +704,7 @@ impl Visualizer {
             show_trade_pulses: true,
             trade_links: Vec::new(),
             scenario: scenario_ui::ScenarioUi::new(PathBuf::new(), PathBuf::new()),
+            editor: editor_ui::EditorUi::default(),
             explicit_config: false,
         };
         vis.seed_life_sets();
@@ -795,6 +799,7 @@ impl eframe::App for Visualizer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.scenario_window(&ctx);
+        self.editor_window(&ctx);
 
         // Top control bar: row 1 is playback and stepping, row 2 is windows,
         // canvas overlays, and Pull. Row 2 wraps so narrow windows never clip it.
@@ -888,6 +893,9 @@ impl eframe::App for Visualizer {
                 ui.checkbox(&mut self.show_ownership_lines, "Ownership").on_hover_text("Draw parent -> child ownership lines on the canvas.");
                 ui.checkbox(&mut self.show_alliance_lines, "Alliances").on_hover_text("Draw dashed lines between partners, mutual-rapport firms, and groups and their members.");
                 ui.checkbox(&mut self.show_trade_pulses, "Trades").on_hover_text("Draw recent trade links, with moving pulses while playing.");
+                if ui.button("Editor").on_hover_text("Open the Sandbox Editor: actors and stock, ownership and structures, personalities, econ modules, laws, relations and config. An edit while running pauses, applies, then resumes.").clicked() {
+                    self.editor.open = !self.editor.open;
+                }
                 if ui.button("Scenario").on_hover_text("Open Scenario (Load / Export): save the current world as a scenario folder, or load one from data/ or exports/.").clicked() {
                     self.scenario.open = !self.scenario.open;
                 }

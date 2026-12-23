@@ -11,7 +11,7 @@ use super::*;
 /// [`crate::game::pop::Pop::run_subsistence`] reads the subsistence stock
 /// days and trade days. [`crate::game::pop::Pop::consume`] reads the
 /// desire share minimum divisor.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct PopConfig {
     /// Years in childhood before aging into adulthood. Must be `> 0`.
