@@ -56,6 +56,28 @@ pub struct RelationsConfig {
     pub foreign_debt_rep_scale: f64,
     /// Maximum fractional import/export external-price adjustment from foreign_reputation.
     pub foreign_trade_price_scale: f64,
+    /// Daily blend rate of market-wide market_trust toward the market's average trust signal.
+    pub market_trust_blend_rate: f64,
+    /// Net daily downward drain subtracted from market_trust (trust erodes unless sustained).
+    pub market_trust_daily_drain: f64,
+    /// Same-sign suppression strength: deltas matching the sign of market_trust are scaled by
+    /// (1 - damping * market_trust.abs()), floored at 0.15.
+    pub market_trust_same_sign_damping: f64,
+    // TODO(crime-and-corruption): reduce or remove this temporary downward pull once crime,
+    // corruption, and law & order introduce genuinely malicious actors.
+    /// Temporary daily downward pull on local reputation (pre-crime stand-in for bad actors).
+    pub pre_crime_reputation_pull: f64,
+    // TODO(crime-and-corruption): reduce or remove this temporary downward pull once crime,
+    // corruption, and law & order introduce genuinely malicious actors.
+    /// Multiplier of pre_crime_reputation_pull applied daily to foreign reputation.
+    pub pre_crime_foreign_pull_scale: f64,
+    // TODO(crime-and-corruption): reduce or remove this temporary downward pull once crime,
+    // corruption, and law & order introduce genuinely malicious actors.
+    /// Multiplier of pre_crime_reputation_pull applied daily to positive bilateral relations.
+    pub pre_crime_relation_pull_scale: f64,
+    /// Strength of diminishing returns near +/-1: a delta pushing further from 0 is scaled by
+    /// (1 - current.abs()).powf(strength). 0 disables.
+    pub extreme_diminishing_strength: f64,
 }
 
 impl Default for RelationsConfig {
@@ -69,7 +91,7 @@ impl Default for RelationsConfig {
             direct_trust_min_relation: 0.35,
             trust_upgrade_min_relation: 0.10,
             trade_relation_scale: 0.04,
-            trade_reputation_scale: 0.015,
+            trade_reputation_scale: 0.004,
             trade_daily_pair_cap: 0.08,
             special_offer_max_tilt: 0.25,
             special_offer_goodwill_scale: 0.12,
@@ -86,6 +108,13 @@ impl Default for RelationsConfig {
             bank_failure_reputation_hit: -0.50,
             foreign_debt_rep_scale: 0.25,
             foreign_trade_price_scale: 0.08,
+            market_trust_blend_rate: 0.09,
+            market_trust_daily_drain: 0.003,
+            market_trust_same_sign_damping: 0.70,
+            pre_crime_reputation_pull: 0.020,
+            pre_crime_foreign_pull_scale: 1.0,
+            pre_crime_relation_pull_scale: 0.25,
+            extreme_diminishing_strength: 2.5,
         }
     }
 }

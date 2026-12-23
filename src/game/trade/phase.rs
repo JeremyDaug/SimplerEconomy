@@ -299,11 +299,11 @@ impl Phase<'_> {
     /// Crew days `trader` needs per unit of a good that takes `handling`
     /// units of port handling. A foreign crew is not local, so it is 0.
     fn foreign_rep_blend(&self, trader_id: usize) -> f64 {
-        let merchant_rep = self.market.relations.foreign_reputation(Actor::Firm(trader_id));
+        let merchant_rep = self.market.relations.effective_foreign_reputation(Actor::Firm(trader_id));
         let nation_rep = self
             .nation
             .as_deref()
-            .map_or(0.0, |n| self.market.relations.foreign_reputation(Actor::Nation(n.id)));
+            .map_or(0.0, |n| self.market.relations.effective_foreign_reputation(Actor::Nation(n.id)));
         (0.6 * merchant_rep + 0.4 * nation_rep).clamp(-1.0, 1.0)
     }
 

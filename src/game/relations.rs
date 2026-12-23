@@ -50,6 +50,42 @@ pub struct RelationsStore {
     pub local_reputation: BTreeMap<Actor, f64>,
     /// Public foreign reputation in [-1.0, 1.0] (external trade & sovereign borrowing).
     pub foreign_reputation: BTreeMap<Actor, f64>,
+    /// Market-wide trust rating in [-1.0, 1.0]: a smoothed conversion of the market's
+    /// average local reputation and bilateral relations into one "average trust".
+    /// It damps same-sign deltas near the extreme it leans toward and gives every
+    /// actor a baseline of half its value through the effective reputation lookups.
+    #[serde(default)]
+    pub market_trust: f64,
+    /// Snapshot of the configured same-sign damping, refreshed daily.
+    #[serde(skip)]
+    same_sign_damping: f64,
+    /// Snapshot of the configured extreme diminishing strength, refreshed daily.
+    #[serde(skip)]
+    extreme_strength: f64,
+}
+
+impl RelationsStore {
+    /// Copies the damping tunables used by the add mutators from config.
+    pub fn sync_tuning(&mut self, cfg: &RelationsConfig) {
+        self.same_sign_damping = cfg.market_trust_same_sign_damping;
+        self.extreme_strength = cfg.extreme_diminishing_strength;
+    }
+
+    /// Scales a delta by same-sign market-trust suppression and by diminishing
+    /// returns when it pushes current further away from 0.
+    fn shaped_delta(&self, current: f64, delta: f64) -> f64 {
+        let mut d = delta;
+        let trust = self.market_trust;
+        if trust.is_finite() && d * trust > 0.0 {
+            let damping = if self.same_sign_damping > 0.0 { self.same_sign_damping } else { 0.70 };
+            d *= (1.0 - damping * trust.abs()).clamp(0.15, 1.0);
+        }
+        let strength = self.extreme_strength;
+        if strength > 0.0 && d * current > 0.0 {
+            d *= (1.0 - current.abs()).clamp(0.0, 1.0).powf(strength);
+        }
+        d
+    }
 }
 
 impl RelationsStore {
@@ -86,7 +122,9 @@ impl RelationsStore {
         {
             return;
         }
-        let next = (self.relation(from, to) + delta).clamp(-1.0, 1.0);
+        let current = self.relation(from, to);
+        let delta = self.shaped_delta(current, delta);
+        let next = (current + delta).clamp(-1.0, 1.0);
         if next == 0.0 {
             self.relations.remove(&(from, to));
         } else {
@@ -114,7 +152,9 @@ impl RelationsStore {
         if !can_hold_reputation(actor) || !delta.is_finite() || delta == 0.0 {
             return;
         }
-        let next = (self.local_reputation(actor) + delta).clamp(-1.0, 1.0);
+        let current = self.local_reputation(actor);
+        let delta = self.shaped_delta(current, delta);
+        let next = (current + delta).clamp(-1.0, 1.0);
         if next == 0.0 {
             self.local_reputation.remove(&actor);
         } else {
@@ -136,7 +176,9 @@ impl RelationsStore {
         if !can_hold_reputation(actor) || !delta.is_finite() || delta == 0.0 {
             return;
         }
-        let next = (self.foreign_reputation(actor) + delta).clamp(-1.0, 1.0);
+        let current = self.foreign_reputation(actor);
+        let delta = self.shaped_delta(current, delta);
+        let next = (current + delta).clamp(-1.0, 1.0);
         if next == 0.0 {
             self.foreign_reputation.remove(&actor);
         } else {
@@ -161,7 +203,7 @@ impl RelationsStore {
         if viewer == target {
             return 0.0;
         }
-        let rep = self.local_reputation(target);
+        let rep = self.effective_local_reputation(target);
         if can_hold_relations(viewer) && can_hold_relations(target) {
             (0.65 * self.relation(viewer, target) + 0.35 * rep).clamp(-1.0, 1.0)
         } else {
@@ -174,6 +216,7 @@ impl RelationsStore {
     /// 2. Gently decays relations, local reputation, and foreign reputation toward 0.0.
     /// 3. Prunes near-zero entries below cfg.prune_epsilon.
     pub fn daily_step(&mut self, cfg: &RelationsConfig) {
+        self.sync_tuning(cfg);
         let drift = cfg.symmetry_drift.clamp(0.0, 1.0);
         if drift > 0.0 && !self.relations.is_empty() {
             let mut pairs: BTreeSet<(Actor, Actor)> = BTreeSet::new();
@@ -212,6 +255,40 @@ impl RelationsStore {
             *v *= keep;
             v.is_finite() && v.abs() >= eps
         });
+
+        // TODO(crime-and-corruption): reduce or remove this temporary downward pull once crime,
+        // corruption, and law & order introduce genuinely malicious actors.
+        let pull = cfg.pre_crime_reputation_pull.max(0.0);
+        if pull > 0.0 {
+            // Only positive standing is pulled down, and never below 0, so inactive actors
+            // are not driven to the negative floor; negative standing still relaxes toward 0 via decay.
+            self.local_reputation.retain(|_, v| {
+                if *v > 0.0 {
+                    *v = (*v - pull).max(0.0);
+                }
+                v.is_finite() && v.abs() >= eps
+            });
+            let fpull = pull * cfg.pre_crime_foreign_pull_scale.max(0.0);
+            if fpull > 0.0 {
+                self.foreign_reputation.retain(|_, v| {
+                    if *v > 0.0 {
+                        *v = (*v - fpull).max(0.0);
+                    }
+                    v.is_finite() && v.abs() >= eps
+                });
+            }
+            let rpull = pull * cfg.pre_crime_relation_pull_scale.max(0.0);
+            if rpull > 0.0 {
+                self.relations.retain(|_, v| {
+                    if *v > 0.0 {
+                        *v = (*v - rpull).max(0.0);
+                    }
+                    v.is_finite() && v.abs() >= eps
+                });
+            }
+        }
+
+        self.update_market_trust(cfg);
     }
 
     /// Removes all relations and reputations involving actor.
@@ -253,6 +330,73 @@ impl RelationsStore {
             }
         }
         self.remove_actor(from_actor);
+    }
+
+    /// Effective local reputation: raw score plus half the market-wide trust baseline.
+    #[inline]
+    pub fn effective_local_reputation(&self, actor: Actor) -> f64 {
+        if !can_hold_reputation(actor) {
+            return 0.0;
+        }
+        (self.local_reputation(actor) + 0.5 * self.market_trust).clamp(-1.0, 1.0)
+    }
+
+    /// Effective foreign reputation: raw foreign score plus half the market-wide trust baseline.
+    #[inline]
+    pub fn effective_foreign_reputation(&self, actor: Actor) -> f64 {
+        if !can_hold_reputation(actor) {
+            return 0.0;
+        }
+        (self.foreign_reputation(actor) + 0.5 * self.market_trust).clamp(-1.0, 1.0)
+    }
+
+    /// Market average trust signal: equal-weight mean of mean local reputation and
+    /// mean bilateral relations over whichever collections are non-empty (0.0 if both empty).
+    pub fn market_trust_signal(&self) -> f64 {
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        if !self.local_reputation.is_empty() {
+            sum += self.local_reputation.values().sum::<f64>() / self.local_reputation.len() as f64;
+            n += 1.0;
+        }
+        if !self.relations.is_empty() {
+            sum += self.relations.values().sum::<f64>() / self.relations.len() as f64;
+            n += 1.0;
+        }
+        if n == 0.0 { 0.0 } else { sum / n }
+    }
+
+    /// Blends market_trust toward the market average, applies the net daily drain, clamps.
+    pub fn update_market_trust(&mut self, cfg: &RelationsConfig) {
+        let signal = self.market_trust_signal();
+        let blend = cfg.market_trust_blend_rate.clamp(0.0, 1.0);
+        let next = self.market_trust + (signal - self.market_trust) * blend - cfg.market_trust_daily_drain;
+        self.market_trust = if next.is_finite() { next.clamp(-1.0, 1.0) } else { 0.0 };
+    }
+
+    /// Removes relations and reputation entries of firms that are no longer live
+    /// (absent from the firm map, or present but dead). Returns the number of firm ids removed.
+    pub fn prune_stale_firms(
+        &mut self,
+        firms: &std::collections::HashMap<usize, crate::game::firm::Firm>,
+    ) -> usize {
+        let mut ids: BTreeSet<usize> = BTreeSet::new();
+        let firm_id = |a: Actor| match a { Actor::Firm(id) => Some(id), _ => None };
+        for &a in self.local_reputation.keys().chain(self.foreign_reputation.keys()) {
+            if let Some(id) = firm_id(a) { ids.insert(id); }
+        }
+        for &(a, b) in self.relations.keys() {
+            if let Some(id) = firm_id(a) { ids.insert(id); }
+            if let Some(id) = firm_id(b) { ids.insert(id); }
+        }
+        let mut removed = 0;
+        for id in ids {
+            if firms.get(&id).is_none_or(|f| f.is_dead()) {
+                self.remove_actor(Actor::Firm(id));
+                removed += 1;
+            }
+        }
+        removed
     }
 }
 
@@ -725,9 +869,11 @@ mod tests {
         store.daily_step(&cfg);
         let ab = store.relation(f1, f2);
         let ba = store.relation(f2, f1);
-        // Midpoint is 0.5; drift 0.10 pulls 0.8 -> 0.77 and 0.2 -> 0.23, then * 0.99.
-        assert!((ab - 0.77 * 0.99).abs() < 1e-9, "ab={ab}");
-        assert!((ba - 0.23 * 0.99).abs() < 1e-9, "ba={ba}");
+        // Midpoint is 0.5; drift 0.10 pulls 0.8 -> 0.77 and 0.2 -> 0.23, then * 0.99,
+        // then the temporary pre-crime pull shaves positive relations.
+        let rpull = cfg.pre_crime_reputation_pull * cfg.pre_crime_relation_pull_scale;
+        assert!((ab - (0.77 * 0.99 - rpull)).abs() < 1e-9, "ab={ab}");
+        assert!((ba - (0.23 * 0.99 - rpull)).abs() < 1e-9, "ba={ba}");
         assert!((ab - ba).abs() < 0.6, "asymmetry narrowed");
 
         // Tiny entries are pruned below prune_epsilon.
@@ -1153,5 +1299,162 @@ mod tests {
         tr_firms.get_mut(&20).unwrap().structure = FirmStructure::Association;
         classify_mutual_structures(&factuals, &m_tr, &tr_pops, &mut tr_firms);
         assert_eq!(tr_firms[&20].structure, FirmStructure::Trust, "0.15 rapport should allow Association -> Trust upgrade");
+    }
+
+    #[test]
+    fn market_trust_blends_toward_market_average_and_drains_daily() {
+        let mut store = RelationsStore::default();
+        let cfg = RelationsConfig { daily_decay: 0.0, pre_crime_reputation_pull: 0.0, ..RelationsConfig::default() };
+        assert_eq!(store.market_trust, 0.0);
+        assert_eq!(store.market_trust_signal(), 0.0, "empty collections give 0");
+        // Symmetric pair so symmetry drift leaves the relations unchanged.
+        store.set_relation(Actor::Firm(1), Actor::Firm(2), 0.6);
+        store.set_relation(Actor::Firm(2), Actor::Firm(1), 0.6);
+        store.local_reputation.insert(Actor::Firm(1), 0.4);
+        store.local_reputation.insert(Actor::Pop(1), 0.2);
+        // mean local = 0.3, mean relations = 0.6, signal = 0.45.
+        assert!((store.market_trust_signal() - 0.45).abs() < 1e-12);
+        store.daily_step(&cfg);
+        let expected = 0.0 + (0.45 - 0.0) * cfg.market_trust_blend_rate - cfg.market_trust_daily_drain;
+        assert!((store.market_trust - expected).abs() < 1e-12, "trust={}", store.market_trust);
+
+        // With no signal (empty store) trust drains downward from a positive level.
+        let mut empty = RelationsStore::default();
+        empty.market_trust = 0.5;
+        empty.daily_step(&cfg);
+        let drained = 0.5 + (0.0 - 0.5) * cfg.market_trust_blend_rate - cfg.market_trust_daily_drain;
+        assert!((empty.market_trust - drained).abs() < 1e-12);
+        assert!(empty.market_trust < 0.5);
+
+        // Drain alone pulls a trust that already matches its signal downward.
+        let mut matched = RelationsStore::default();
+        matched.local_reputation.insert(Actor::Pop(1), 0.3);
+        matched.market_trust = 0.3;
+        matched.daily_step(&cfg);
+        assert!((matched.market_trust - (0.3 - cfg.market_trust_daily_drain)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn market_trust_same_sign_damping_suppresses_only_matching_direction() {
+        let f1 = Actor::Firm(1);
+        let f2 = Actor::Firm(2);
+        let damp = RelationsConfig::default().market_trust_same_sign_damping;
+
+        // High trust: positive gains dampened, negative hits land in full.
+        let mut high = RelationsStore::default();
+        high.sync_tuning(&RelationsConfig::default());
+        high.market_trust = 0.8;
+        high.add_local_reputation(f1, 0.2);
+        let factor = (1.0 - damp * 0.8f64).clamp(0.15, 1.0);
+        assert!((high.local_reputation(f1) - 0.2 * factor).abs() < 1e-12);
+        high.add_local_reputation(f2, -0.2);
+        assert!((high.local_reputation(f2) + 0.2).abs() < 1e-12);
+        high.add_relation(f1, f2, 0.2);
+        assert!((high.relation(f1, f2) - 0.2 * factor).abs() < 1e-12);
+        high.add_relation(f2, f1, -0.2);
+        assert!((high.relation(f2, f1) + 0.2).abs() < 1e-12);
+        high.add_foreign_reputation(f1, 0.2);
+        assert!((high.foreign_reputation(f1) - 0.2 * factor).abs() < 1e-12);
+        high.add_foreign_reputation(f2, -0.2);
+        assert!((high.foreign_reputation(f2) + 0.2).abs() < 1e-12);
+
+        // Low trust: negative hits dampened, positive trust-building lands in full.
+        let mut low = RelationsStore::default();
+        low.sync_tuning(&RelationsConfig::default());
+        low.market_trust = -0.8;
+        low.add_local_reputation(f1, -0.2);
+        assert!((low.local_reputation(f1) + 0.2 * factor).abs() < 1e-12);
+        low.add_local_reputation(f2, 0.2);
+        assert!((low.local_reputation(f2) - 0.2).abs() < 1e-12);
+        low.add_relation(f1, f2, -0.2);
+        assert!((low.relation(f1, f2) + 0.2 * factor).abs() < 1e-12);
+    }
+
+    #[test]
+    fn effective_local_reputation_adds_half_market_trust_baseline() {
+        let mut store = RelationsStore::default();
+        let a = Actor::Pop(3);
+        store.local_reputation.insert(a, 0.2);
+        store.market_trust = 0.6;
+        assert!((store.local_reputation(a) - 0.2).abs() < 1e-12, "raw stays raw");
+        assert!((store.effective_local_reputation(a) - 0.5).abs() < 1e-12);
+        assert!((store.effective_local_reputation(Actor::Pop(99)) - 0.3).abs() < 1e-12, "neutral actor gets half bonus");
+        store.market_trust = -0.6;
+        assert!((store.effective_local_reputation(a) + 0.1).abs() < 1e-12);
+        assert!((store.effective_foreign_reputation(a) + 0.3).abs() < 1e-12);
+        store.market_trust = 1.0;
+        store.local_reputation.insert(a, 0.9);
+        assert!((store.effective_local_reputation(a) - 1.0).abs() < 1e-12, "clamped");
+        // Affinity for a pop viewer uses the effective reputation.
+        store.market_trust = 0.4;
+        store.local_reputation.insert(Actor::Firm(5), 0.1);
+        assert!((store.affinity(Actor::Pop(1), Actor::Firm(5)) - 0.3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn pre_crime_pull_moves_reputation_downward_each_day() {
+        let mut store = RelationsStore::default();
+        let cfg = RelationsConfig { daily_decay: 0.0, ..RelationsConfig::default() };
+        let good = Actor::Firm(1);
+        let neutral = Actor::Pop(2);
+        store.local_reputation.insert(good, 0.5);
+        store.local_reputation.insert(neutral, 0.002);
+        store.foreign_reputation.insert(Actor::Nation(1), 0.5);
+        store.relations.insert((Actor::Firm(1), Actor::Firm(3)), 0.5);
+        store.relations.insert((Actor::Firm(1), Actor::Firm(3)), 0.5);
+        store.relations.insert((Actor::Firm(3), Actor::Firm(1)), 0.5);
+        store.relations.insert((Actor::Firm(4), Actor::Firm(5)), -0.5);
+        store.relations.insert((Actor::Firm(5), Actor::Firm(4)), -0.5);
+        store.daily_step(&cfg);
+        let pull = cfg.pre_crime_reputation_pull;
+        assert!(pull > 0.0);
+        assert!((store.local_reputation(good) - (0.5 - pull)).abs() < 1e-12);
+        assert!((store.local_reputation(neutral) - (0.002 - pull).max(0.0)).abs() < 1e-12, "small positive entry is pulled down to 0, not below");
+        assert!((store.foreign_reputation(Actor::Nation(1)) - (0.5 - pull * cfg.pre_crime_foreign_pull_scale)).abs() < 1e-12);
+        assert!((store.relation(Actor::Firm(1), Actor::Firm(3)) - (0.5 - pull * cfg.pre_crime_relation_pull_scale)).abs() < 1e-12);
+        assert!((store.relation(Actor::Firm(4), Actor::Firm(5)) + 0.5).abs() < 1e-12, "negative relations are not pushed further down");
+
+        // Diminishing returns near +1: same delta moves a near-extreme score less.
+        let mut dim = RelationsStore::default();
+        dim.sync_tuning(&cfg);
+        dim.add_local_reputation(Actor::Firm(7), 0.1);
+        let low_gain = dim.local_reputation(Actor::Firm(7));
+        dim.local_reputation.insert(Actor::Firm(8), 0.9);
+        dim.add_local_reputation(Actor::Firm(8), 0.1);
+        let high_gain = dim.local_reputation(Actor::Firm(8)) - 0.9;
+        assert!((low_gain - 0.1).abs() < 1e-12);
+        assert!(high_gain < low_gain * 0.2, "high_gain={high_gain}");
+    }
+
+    #[test]
+    fn stale_dead_or_removed_firm_entries_are_pruned() {
+        let mut firms: std::collections::HashMap<usize, Firm> = std::collections::HashMap::new();
+        firms.insert(1, Firm::new(1, "Live".into()));
+        firms.insert(2, Firm::new(2, "Merged away".into()));
+        let mut dead = Firm::new(3, "Dead".into());
+        dead.dead = true;
+        firms.insert(3, dead);
+        let mut store = RelationsStore::default();
+        for id in [1usize, 2, 3, 4] {
+            store.local_reputation.insert(Actor::Firm(id), 0.3);
+        }
+        store.foreign_reputation.insert(Actor::Firm(4), 0.2);
+        store.relations.insert((Actor::Firm(1), Actor::Firm(2)), 0.4);
+        store.relations.insert((Actor::Firm(3), Actor::Firm(1)), 0.4);
+        store.relations.insert((Actor::Firm(1), Actor::Nation(1)), 0.4);
+        store.local_reputation.insert(Actor::Pop(1), 0.3);
+        firms.remove(&2);
+        let removed = store.prune_stale_firms(&firms);
+        assert_eq!(removed, 3);
+        let firm_ids: std::collections::BTreeSet<usize> = store
+            .local_reputation
+            .keys()
+            .chain(store.foreign_reputation.keys())
+            .chain(store.relations.keys().flat_map(|(a, b)| [a, b]))
+            .filter_map(|a| match a { Actor::Firm(id) => Some(*id), _ => None })
+            .collect();
+        assert_eq!(firm_ids, [1usize].into_iter().collect());
+        assert!(store.local_reputation.contains_key(&Actor::Pop(1)));
+        assert!(store.relations.contains_key(&(Actor::Firm(1), Actor::Nation(1))));
     }
 }

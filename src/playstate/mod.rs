@@ -92,6 +92,7 @@ impl PlayState {
     /// see [`Self::check_holders`].
     pub fn advance_turn(&mut self) {
         self.turn += 1;
+        self.market.relations.sync_tuning(&self.factuals.config.relations);
         self.market.subfirm_stats = crate::game::subfirm::SubfirmDayStats::default();
         self.market.anchor_prices(&self.factuals);
         if self.turn == 1 {
@@ -255,6 +256,9 @@ impl PlayState {
             &self.actors.firms,
         );
         self.merge_idle_owners();
+        // Catch firms removed or merged later in the day (e.g. partnership mergers) so no
+        // dead-firm relation or reputation entries survive the turn.
+        self.market.relations.prune_stale_firms(&self.actors.firms);
         #[cfg(debug_assertions)]
         self.check_holders();
         self.close_ledger_day(&mut day);
@@ -944,7 +948,7 @@ impl PlayState {
             let min_reserve = (nation.military.hired * basic_needs.max(crate::game::nation::Nation::MIN_SOLDIER_WAGE))
                 .max(nation.revenue_ema);
             let serviced = nation.service_debt_with_firms(coin, min_reserve, &mut self.actors.firms);
-            let foreign_rep = self.market.relations.foreign_reputation(nation_actor);
+            let foreign_rep = self.market.relations.effective_foreign_reputation(nation_actor);
             nation.update_foreign_rate_with_reputation(
                 serviced.foreign_paid,
                 foreign_rep,
