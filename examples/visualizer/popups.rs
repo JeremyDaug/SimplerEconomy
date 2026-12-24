@@ -72,8 +72,12 @@ impl Visualizer {
                     }
                     Popup::GoodDetail(id) => {
                         let name = self.state.factuals.get_good(*id).map(|g| g.name.clone()).unwrap_or_default();
-                        ui.label(&name);
-                        self.good_detail_charts(ui, *id, egui::vec2(400.0, 200.0));
+                        ui.heading(&name);
+                        let saved = self.selected_good;
+                        self.selected_good = Some(*id);
+                        self.show_section(ui, "goods/detail", &self.section_title("goods/detail"));
+                        self.show_section(ui, "goods/actors", &self.section_title("goods/actors"));
+                        self.selected_good = saved;
                     }
                     Popup::Landmark(key) => {
                         show_landmark_summary(ui, &self.state, *key);
