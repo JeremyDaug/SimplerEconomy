@@ -479,6 +479,10 @@ struct Visualizer {
     show_government: bool,
     /// Whether the player control window is open.
     show_player: bool,
+    /// Search filter for the process dropdown.
+    player_search: String,
+    /// Selected process in the dropdown.
+    player_selected: Option<usize>,
     /// Institutions window rendered in its own OS window.
     institutions_detached: bool,
     /// Government window rendered in its own OS window.
@@ -671,6 +675,8 @@ impl Visualizer {
             show_institutions: false,
             show_government: false,
             show_player: false,
+            player_search: String::new(),
+            player_selected: None,
             institutions_detached: false,
             government_detached: false,
             selected_institution: None,

@@ -3,14 +3,15 @@
 use super::*;
 use simpler_economy::game::econ_module::ProductionLine;
 use simpler_economy::game::firm::{optional_goods, PriceMode};
+use simpler_economy::game::process::{InputType, Process};
 
 impl Visualizer {
     pub(super) fn show_player_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_player;
         egui::Window::new("Player")
             .open(&mut open)
-            .default_width(550.0)
-            .default_height(700.0)
+            .default_width(700.0)
+            .default_height(750.0)
             .show(ctx, |ui| {
                 self.player_body(ui);
             });
@@ -52,43 +53,69 @@ impl Visualizer {
             ui.label("Firm missing.");
             return;
         };
-        ui.label(format!("Name: {}", firm.name));
         let coin = self.state.market.principal().and_then(|c| firm.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
         ui.label(format!("Coin: {:.1}", coin));
         ui.separator();
 
-        // Available processes (tech-gated).
+        // Available processes (tech-gated, not already added).
         let market_tech = &self.state.market.tech;
         let firm_tech = &firm.tech;
         let holders = [firm_tech, market_tech];
+        let existing: Vec<usize> = firm.production_lines().map(|l| l.process).collect();
         let available: Vec<(usize, String)> = self.state.factuals.processes.iter()
-            .filter(|(_, p)| self.state.factuals.tech_tree.is_process_open(p, &holders))
+            .filter(|(pid, p)| !existing.contains(pid) && self.state.factuals.tech_tree.is_process_open(p, &holders))
             .map(|(&pid, p)| (pid, p.name.clone()))
             .collect();
-        let existing: Vec<usize> = firm.production_lines().map(|l| l.process).collect();
-
-        ui.label("Add process");
-        let mut to_add = None;
-        for (pid, name) in &available {
-            if existing.contains(pid) { continue; }
-            if ui.button(format!("{name} ({pid})")).clicked() {
-                to_add = Some(*pid);
-            }
-        }
-        if available.iter().all(|(pid, _)| existing.contains(pid)) {
-            ui.label("No more open processes.");
-        }
         drop(firm);
-        if let Some(pid) = to_add {
-            if let Some(firm) = self.state.actors.firms.get_mut(&id) {
-                let inputs = self.state.factuals.get_process(pid).map(optional_goods).unwrap_or_default();
-                firm.add_production_line(ProductionLine {
-                    process: pid,
-                    target: Some(1.0),
-                    inputs,
-                    attempted: 0.0,
-                    completed: 0.0,
+
+        // Search and dropdown.
+        ui.horizontal(|ui| {
+            ui.label("Add:");
+            let mut search = self.player_search.clone();
+            if ui.text_edit_singleline(&mut search).changed() {
+                self.player_search = search.clone();
+            }
+            let filtered: Vec<&(usize, String)> = available.iter()
+                .filter(|(_, name)| name.to_lowercase().contains(&search.to_lowercase()))
+                .collect();
+            let selected_name = self.player_selected.and_then(|pid| {
+                available.iter().find(|(p, _)| *p == pid).map(|(_, n)| n.clone())
+            }).unwrap_or_else(|| "Select process...".to_string());
+            egui::ComboBox::from_id_salt("process_select")
+                .selected_text(&selected_name)
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for (pid, name) in &filtered {
+                        if ui.selectable_label(self.player_selected == Some(*pid), name).clicked() {
+                            self.player_selected = Some(*pid);
+                        }
+                    }
+                    if filtered.is_empty() {
+                        ui.label("No matches.");
+                    }
                 });
+            let can_add = self.player_selected.is_some_and(|pid| available.iter().any(|(p, _)| *p == pid));
+            if ui.add_enabled(can_add, egui::Button::new("Add")).clicked() {
+                if let Some(pid) = self.player_selected {
+                    if let Some(firm) = self.state.actors.firms.get_mut(&id) {
+                        let inputs = self.state.factuals.get_process(pid).map(optional_goods).unwrap_or_default();
+                        firm.add_production_line(ProductionLine {
+                            process: pid,
+                            target: Some(1.0),
+                            inputs,
+                            attempted: 0.0,
+                            completed: 0.0,
+                        });
+                    }
+                    self.player_selected = None;
+                }
+            }
+        });
+
+        // Process detail.
+        if let Some(pid) = self.player_selected {
+            if let Some(proc) = self.state.factuals.get_process(pid) {
+                self.process_detail(ui, proc);
             }
         }
 
@@ -104,7 +131,7 @@ impl Visualizer {
         for (at, process, target, inputs) in lines {
             let name = self.state.factuals.get_process(process).map(|p| p.name.clone()).unwrap_or_default();
             ui.group(|ui| {
-                ui.label(format!("Line {at}: {name} ({process})"));
+                ui.label(format!("Line {at}: {name}"));
                 ui.horizontal(|ui| {
                     ui.label("Target:");
                     let mut value = target;
@@ -114,7 +141,6 @@ impl Visualizer {
                         }
                     }
                 });
-                // Optional inputs.
                 if let Some(proc) = self.state.factuals.get_process(process) {
                     let optionals: Vec<usize> = proc.inputs.iter()
                         .filter(|i| i.is_optional() && i.good != simpler_economy::game::good::TIME)
@@ -125,14 +151,11 @@ impl Visualizer {
                         for good in optionals {
                             let gname = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_default();
                             let mut on = inputs.contains(&good);
-                            if ui.checkbox(&mut on, format!("{gname} ({good})")).changed() {
+                            if ui.checkbox(&mut on, format!("{gname}")).changed() {
                                 if let Some(firm) = self.state.actors.firms.get_mut(&id) {
                                     let line = firm.production_line_at_mut(at);
-                                    if on {
-                                        if !line.inputs.contains(&good) { line.inputs.push(good); }
-                                    } else {
-                                        line.inputs.retain(|&g| g != good);
-                                    }
+                                    if on { if !line.inputs.contains(&good) { line.inputs.push(good); } }
+                                    else { line.inputs.retain(|&g| g != good); }
                                 }
                             }
                         }
@@ -143,6 +166,77 @@ impl Visualizer {
 
         ui.separator();
         self.price_mode_panel(ui, id);
+    }
+
+    fn process_detail(&self, ui: &mut egui::Ui, proc: &Process) {
+        ui.group(|ui| {
+            ui.label(format!("Process: {}", proc.name));
+            let market = &self.state.market;
+            let price = |good: usize| market.price(good);
+
+            // Inputs.
+            ui.columns(2, |cols| {
+                cols[0].label("Inputs");
+                let mut input_cost = 0.0;
+                for input in &proc.inputs {
+                    let gname = self.state.factuals.get_good(input.good).map(|g| g.name.clone()).unwrap_or_default();
+                    let p = price(input.good);
+                    let cost = input.amount * p;
+                    let kind = match input.input_type {
+                        InputType::Destroyed => "destroyed",
+                        InputType::Consumed => "consumed",
+                        InputType::Capital => "capital",
+                        InputType::Factor => "factor",
+                    };
+                    let opt = if input.is_optional() { " (optional)" } else { "" };
+                    cols[0].label(format!("  {gname}: {:.2} @ {:.3} = {:.2} [{kind}]{opt}", input.amount, p, cost));
+                    if !input.is_optional() && !matches!(input.input_type, InputType::Factor) {
+                        input_cost += cost;
+                    }
+                }
+                cols[0].label(format!("Est. cost: {:.2}", input_cost));
+
+                // Outputs.
+                cols[1].label("Outputs");
+                let mut output_value = 0.0;
+                for (i, output) in proc.outputs.iter().enumerate() {
+                    let gname = self.state.factuals.get_good(output.good).map(|g| g.name.clone()).unwrap_or_default();
+                    let p = price(output.good);
+                    let value = output.amount * p;
+                    let tag = if i == 0 { "main" } else { "secondary" };
+                    cols[1].label(format!("  {gname}: {:.2} @ {:.3} = {:.2} [{tag}]", output.amount, p, value));
+                    output_value += value;
+                }
+                cols[1].label(format!("Est. value: {:.2}", output_value));
+            });
+
+            let profit = {
+                let mut cost = 0.0;
+                let mut value = 0.0;
+                for input in &proc.inputs {
+                    if !input.is_optional() && !matches!(input.input_type, InputType::Factor) {
+                        cost += input.amount * price(input.good);
+                    }
+                }
+                for output in &proc.outputs {
+                    value += output.amount * price(output.good);
+                }
+                value - cost
+            };
+            ui.label(format!("Est. profit/run: {:.2}", profit));
+
+            // Connecting lines: inputs that are also outputs.
+            let input_goods: Vec<usize> = proc.inputs.iter().map(|i| i.good).collect();
+            let output_goods: Vec<usize> = proc.outputs.iter().map(|o| o.good).collect();
+            let linked: Vec<usize> = input_goods.iter().filter(|g| output_goods.contains(g)).copied().collect();
+            if !linked.is_empty() {
+                ui.label("Linked (input and output):");
+                for good in linked {
+                    let gname = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_default();
+                    ui.label(format!("  {gname}"));
+                }
+            }
+        });
     }
 
     fn price_mode_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
@@ -157,7 +251,7 @@ impl Visualizer {
                 .unwrap_or(PriceMode::Absolute(1.0));
             let gname = self.state.factuals.get_good(*good).map(|g| g.name.clone()).unwrap_or_default();
             ui.horizontal(|ui| {
-                ui.label(format!("{gname} ({good}):"));
+                ui.label(format!("{gname}:"));
                 let (is_abs, is_rel, is_cost, value) = match mode {
                     PriceMode::Absolute(v) => (true, false, false, v),
                     PriceMode::Relative(v) => (false, true, false, v),
