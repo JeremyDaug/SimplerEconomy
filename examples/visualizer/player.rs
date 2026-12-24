@@ -117,6 +117,11 @@ impl Visualizer {
             let can_add = self.player_selected.is_some_and(|pid| available.iter().any(|(p, _)| *p == pid));
             if ui.add_enabled(can_add, egui::Button::new("Add")).clicked() {
                 if let Some(pid) = self.player_selected {
+                    let goods: Vec<usize> = self.state.factuals.get_process(pid).map(|p| {
+                        let mut g: Vec<usize> = p.inputs.iter().map(|i| i.good).collect();
+                        g.extend(p.outputs.iter().map(|o| o.good));
+                        g
+                    }).unwrap_or_default();
                     if let Some(firm) = self.state.actors.firms.get_mut(&id) {
                         let inputs = self.state.factuals.get_process(pid).map(optional_goods).unwrap_or_default();
                         firm.add_production_line(ProductionLine {
@@ -126,6 +131,11 @@ impl Visualizer {
                             attempted: 0.0,
                             completed: 0.0,
                         });
+                        for good in goods {
+                            if self.state.factuals.get_good(good).is_some_and(|g| g.is_buyable()) {
+                                firm.price_modes.entry(good).or_insert(PriceMode::Absolute(1.0));
+                            }
+                        }
                     }
                     self.player_selected = None;
                 }
@@ -261,11 +271,21 @@ impl Visualizer {
 
     fn price_mode_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
         ui.label("Price modes");
-        let goods: Vec<usize> = self.state.actors.firms.get(&firm_id)
-            .map(|f| f.price_modes.keys().copied().collect())
+        let coin_id = self.state.market.principal();
+        // Coin at top.
+        if let Some(coin) = coin_id {
+            let held = self.state.actors.firms.get(&firm_id)
+                .and_then(|f| f.property.get(&coin).map(|r| r.quantity))
+                .unwrap_or(0.0);
+            let name = self.state.factuals.get_good(coin).map(|g| g.name.clone()).unwrap_or_else(|| "Coin".into());
+            ui.label(format!("{name}: {:.2}", held));
+            ui.separator();
+        }
+        let existing: Vec<usize> = self.state.actors.firms.get(&firm_id)
+            .map(|f| f.price_modes.keys().copied().filter(|&g| Some(g) != coin_id).collect())
             .unwrap_or_default();
         let mut to_update: Vec<(usize, PriceMode)> = Vec::new();
-        for good in &goods {
+        for good in &existing {
             let mode = self.state.actors.firms.get(&firm_id)
                 .and_then(|f| f.price_modes.get(good).copied())
                 .unwrap_or(PriceMode::Absolute(1.0));
@@ -296,12 +316,33 @@ impl Visualizer {
         if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
             for (good, mode) in to_update { firm.price_modes.insert(good, mode); }
         }
+        // Dropdown of tradeable goods not already selected, excluding coin.
+        let available: Vec<(usize, String)> = self.state.factuals.goods.iter()
+            .filter(|(gid, g)| g.is_buyable() && Some(**gid) != coin_id && !existing.contains(gid))
+            .map(|(&gid, g)| (gid, g.name.clone()))
+            .collect();
         ui.horizontal(|ui| {
-            let mut add_id = 0usize;
-            ui.add(egui::DragValue::new(&mut add_id).range(0..=10000));
-            if ui.button("Add good").clicked() && add_id > 0 {
-                if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
-                    firm.price_modes.entry(add_id).or_insert(PriceMode::Absolute(1.0));
+            let selected = self.player_good_selected.and_then(|gid| {
+                available.iter().find(|(g, _)| *g == gid).map(|(_, n)| n.clone())
+            }).unwrap_or_else(|| "Add good...".into());
+            egui::ComboBox::from_id_salt("good_select")
+                .selected_text(&selected)
+                .width(160.0)
+                .show_ui(ui, |ui| {
+                    for (gid, name) in &available {
+                        if ui.selectable_label(self.player_good_selected == Some(*gid), name).clicked() {
+                            self.player_good_selected = Some(*gid);
+                        }
+                    }
+                    if available.is_empty() { ui.label("None available."); }
+                });
+            let can_add = self.player_good_selected.is_some_and(|gid| available.iter().any(|(g, _)| *g == gid));
+            if ui.add_enabled(can_add, egui::Button::new("Add")).clicked() {
+                if let Some(gid) = self.player_good_selected {
+                    if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
+                        firm.price_modes.entry(gid).or_insert(PriceMode::Absolute(1.0));
+                    }
+                    self.player_good_selected = None;
                 }
             }
         });
