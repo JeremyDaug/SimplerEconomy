@@ -83,7 +83,11 @@ impl Visualizer {
         let holders = [firm_tech, market_tech];
         let existing: Vec<usize> = firm.production_lines().map(|l| l.process).collect();
         let available: Vec<(usize, String)> = self.state.factuals.processes.iter()
-            .filter(|(pid, p)| !existing.contains(pid) && self.state.factuals.tech_tree.is_process_open(p, &holders))
+            .filter(|(pid, p)| {
+                !existing.contains(pid)
+                    && self.state.factuals.tech_tree.is_process_open(p, &holders)
+                    && p.process_tags.iter().any(|t| matches!(t, simpler_economy::game::process::ProcessTag::Industrial))
+            })
             .map(|(&pid, p)| (pid, p.name.clone()))
             .collect();
         drop(firm);
