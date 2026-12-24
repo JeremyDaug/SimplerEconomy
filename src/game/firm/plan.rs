@@ -188,133 +188,16 @@ impl Firm {
     }
 
 
-    /// # Planning
+
+    /// Step each open line toward its aim or demand.
     ///
-    /// Sets each production line's target for tomorrow.
-    ///
-    /// `factuals` supplies the processes and the `firm` config, and `market`
-    /// the prices and demand; no market buys nothing. A dead firm, or one
-    /// with no first line or a missing first process, plans nothing. A firm
-    /// that cannot fund one run of its first line dies. The research budget
-    /// is held or shrunk after the profit is noted, see
-    /// [`Self::hold_research_budget`], starving days included. The firm's goal is
-    /// reviewed and worked first, see [`Self::review_plan`] and
-    /// [`Self::execute_plan`]. The first line steps by its strategy and day
-    /// marks. Growth outside a goal is
-    /// reserved and general, on any line: the first steps up only on three
-    /// marks, see [`Self::step_toward`], and a later line steps up at most
-    /// one run a day, only while [`Self::may_grow_at`] passes. A capital-only line steps toward
-    /// the capital it holds, held to `firm.rent_offer_share` of what buyers
-    /// sought. Any other line is held to its demand, see
-    /// [`Self::demand_target`], which counts what the firm's later lines
-    /// spend of its output; a later line steps toward that demand, or up
-    /// one run while its good is short and pays, and a short good's line
-    /// that made or sold nothing does not step down. A losing firm whose good
-    /// is not short gives up a run on each such line. A line whose recipe
-    /// does not clear its inputs at market prices, for a good that is not
-    /// short, gives up a run too, and its good goes in [`Self::below_cost`].
-    /// With a market, the
-    /// lines are held to what the purse buys, suppliers first, see
-    /// [`Self::cap_to_purse`]; a line still new, see [`Self::is_new_line`],
-    /// is held to the profit surplus instead. When no line is left at
-    /// `firm.min_line_target`, the first open line is set to it. Last, idle
-    /// or money-losing later lines are dropped, see [`Self::drop_weak_lines`].
-    /// The goal is the focused driver: the line it works on moves toward its
-    /// aim from where the day started, after the line steps and before the
-    /// purse cap, see [`Self::apply_goal_target`], so those steps do not undo
-    /// it.
-    pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
-        if self.is_dead() {
-            return;
-        }
-        self.write_auction_intent(factuals, market);
-        self.age = self.age.saturating_add(1);
-        self.calm_days = if self.chronic_inputs().is_empty() {
-            self.calm_days.saturating_add(1)
-        } else {
-            0
-        };
-        // Economic modules close when idle or losing; a firm with no line and
-        // no module left is dead.
-        self.review_econ_modules();
-        if self.is_dead() {
-            return;
-        }
-        let Some(process_id) = self.first_production_line().map(|line| line.process) else {
-            return;
-        };
-        let Some(process) = factuals.get_process(process_id) else {
-            return;
-        };
-        // A line planning under one run need only fund that fraction of a run.
-        let funded = self.production_line_at(0).target.map_or(1.0, |target| target.clamp(FIRM_MIN_TARGET, 1.0));
-        if !can_fund_one(self, process, market, factuals, funded) {
-            self.starve_days = self.starve_days.saturating_add(1);
-            self.hold_research_budget();
-            if self.starve_days >= STARVE_DAYS {
-                self.dead = true;
-                self.death = Some(self.death_record(process, market, factuals));
-            }
-            return;
-        }
-        self.starve_days = 0;
-        self.update_settling(market, factuals);
-        // Each line's target as planning begins, so growth it cannot fund is
-        // taken back at the end, see [`Self::hold_unfunded_growth`].
-        let before: Vec<(usize, f64)> = self
-            .production_lines()
-            .map(|line| (line.process, line.target.unwrap_or(line.attempted)))
-            .collect();
-        if let Some(market) = market {
-            self.note_unmet(process, market, factuals.config.firm.growth_window_days);
-        }
-        for age in self.line_age.values_mut() {
-            *age = age.saturating_add(1);
-        }
-        self.note_base_profit(factuals, market);
-        self.hold_research_budget();
-        // A batch line between runs earned no marks today, and is held
-        // as it is, not stepped down for a day it was meant to idle.
-        let resting = self.is_resting(0);
-        let marks = self.day_marks();
-        let current = match self.production_line_at(0).target {
-            Some(n) => {
-                debug_assert!(n.is_finite() && n >= 0.0);
-                n
-            }
-            None => self.production_line_at(0).attempted,
-        };
-        debug_assert!(current.is_finite() && current >= 0.0);
-        // Review seeds lines and sets mode/aim from marks so Strategy drives.
-        let window = factuals.config.firm.growth_window_days as u32;
-        if !resting {
-            self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process, market, factuals);
-        }
-        self.review_plan(factuals, market);
-        self.execute_plan(factuals, market);
-        // Where each line starts the day, for the goal's step at the end.
-        let start: Vec<f64> = self.production_lines().map(|line| line.target.unwrap_or(line.attempted)).collect();
-        // A line of capital alone steps toward its own aim below, so the
-        // marks do not step it here too.
-        let next = if self.capital_runs(process).is_some() || resting {
-            current
-        } else if let Some(aim) = self.strategy_aim(process_id) {
-            self.step_toward(aim, current, marks, process, market, factuals)
-        } else if marks == 3 && self.may_grow(process, current, market, factuals) {
-            current + run_step(current, true)
-        } else if marks == 0 {
-            (current - run_step(current, false)).max(FIRM_MIN_TARGET)
-        } else {
-            current
-        };
-        // A short first output that made or sold nothing today holds its
-        // size: such a day earns no marks, and buyers still want more than
-        // is offered.
-        let next = if output_short(process, market) && self.line_stalled(0, process) { next.max(current) } else { next };
-        self.production_line_at_mut(0).target = Some(next);
-        let headroom = factuals.config.firm.demand_headroom;
-        let profitable = self.made_a_profit();
-        // Lines free to run: their process is there.
+    /// Capital lines step toward their holdings. Other lines step toward
+    /// demand, or up one run while their good is short and pays. Returns
+    /// the indices of lines whose process is present.
+    fn step_open_lines(
+        &mut self, factuals: &Factuals, market: Option<&Market>,
+        headroom: f64, profitable: bool,
+    ) -> Vec<usize> {
         let mut open = Vec::new();
         for at in 0..self.production_line_count() {
             let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
@@ -473,6 +356,16 @@ impl Firm {
             }
             open.push(at);
         }
+        open
+    }
+
+
+    /// Apply the goal, hold unfunded growth, cut below-cost lines, cap to
+    /// the purse, enforce the floor, drop weak lines, and plan batches.
+    fn finish_planning(
+        &mut self, factuals: &Factuals, market: Option<&Market>,
+        open: &mut Vec<usize>, start: &[f64], before: &[(usize, f64)],
+    ) {
         self.apply_goal_target(&start, factuals, market);
         self.hold_unfunded_growth(&before, factuals, market);
         self.hold_settling_growth(&before);
@@ -480,7 +373,7 @@ impl Firm {
         // not short of it, gives up a run and its firm holds its stock back.
         self.below_cost.clear();
         if let Some(market) = market {
-            for &at in &open {
+            for &at in open.iter() {
                 let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
                     continue;
                 };
@@ -532,6 +425,137 @@ impl Firm {
         }
         self.drop_weak_lines(factuals, market);
         self.plan_batches(factuals, market);
+    }
+
+    /// # Planning
+    ///
+    /// Sets each production line's target for tomorrow.
+    ///
+    /// `factuals` supplies the processes and the `firm` config, and `market`
+    /// the prices and demand; no market buys nothing. A dead firm, or one
+    /// with no first line or a missing first process, plans nothing. A firm
+    /// that cannot fund one run of its first line dies. The research budget
+    /// is held or shrunk after the profit is noted, see
+    /// [`Self::hold_research_budget`], starving days included. The firm's goal is
+    /// reviewed and worked first, see [`Self::review_plan`] and
+    /// [`Self::execute_plan`]. The first line steps by its strategy and day
+    /// marks. Growth outside a goal is
+    /// reserved and general, on any line: the first steps up only on three
+    /// marks, see [`Self::step_toward`], and a later line steps up at most
+    /// one run a day, only while [`Self::may_grow_at`] passes. A capital-only line steps toward
+    /// the capital it holds, held to `firm.rent_offer_share` of what buyers
+    /// sought. Any other line is held to its demand, see
+    /// [`Self::demand_target`], which counts what the firm's later lines
+    /// spend of its output; a later line steps toward that demand, or up
+    /// one run while its good is short and pays, and a short good's line
+    /// that made or sold nothing does not step down. A losing firm whose good
+    /// is not short gives up a run on each such line. A line whose recipe
+    /// does not clear its inputs at market prices, for a good that is not
+    /// short, gives up a run too, and its good goes in [`Self::below_cost`].
+    /// With a market, the
+    /// lines are held to what the purse buys, suppliers first, see
+    /// [`Self::cap_to_purse`]; a line still new, see [`Self::is_new_line`],
+    /// is held to the profit surplus instead. When no line is left at
+    /// `firm.min_line_target`, the first open line is set to it. Last, idle
+    /// or money-losing later lines are dropped, see [`Self::drop_weak_lines`].
+    /// The goal is the focused driver: the line it works on moves toward its
+    /// aim from where the day started, after the line steps and before the
+    /// purse cap, see [`Self::apply_goal_target`], so those steps do not undo
+    /// it.
+    pub fn planning(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        if self.is_dead() {
+            return;
+        }
+        self.write_auction_intent(factuals, market);
+        self.age = self.age.saturating_add(1);
+        self.calm_days = if self.chronic_inputs().is_empty() {
+            self.calm_days.saturating_add(1)
+        } else {
+            0
+        };
+        // Economic modules close when idle or losing; a firm with no line and
+        // no module left is dead.
+        self.review_econ_modules();
+        if self.is_dead() {
+            return;
+        }
+        let Some(process_id) = self.first_production_line().map(|line| line.process) else {
+            return;
+        };
+        let Some(process) = factuals.get_process(process_id) else {
+            return;
+        };
+        // A line planning under one run need only fund that fraction of a run.
+        let funded = self.production_line_at(0).target.map_or(1.0, |target| target.clamp(FIRM_MIN_TARGET, 1.0));
+        if !can_fund_one(self, process, market, factuals, funded) {
+            self.starve_days = self.starve_days.saturating_add(1);
+            self.hold_research_budget();
+            if self.starve_days >= STARVE_DAYS {
+                self.dead = true;
+                self.death = Some(self.death_record(process, market, factuals));
+            }
+            return;
+        }
+        self.starve_days = 0;
+        self.update_settling(market, factuals);
+        // Each line's target as planning begins, so growth it cannot fund is
+        // taken back at the end, see [`Self::hold_unfunded_growth`].
+        let before: Vec<(usize, f64)> = self
+            .production_lines()
+            .map(|line| (line.process, line.target.unwrap_or(line.attempted)))
+            .collect();
+        if let Some(market) = market {
+            self.note_unmet(process, market, factuals.config.firm.growth_window_days);
+        }
+        for age in self.line_age.values_mut() {
+            *age = age.saturating_add(1);
+        }
+        self.note_base_profit(factuals, market);
+        self.hold_research_budget();
+        // A batch line between runs earned no marks today, and is held
+        // as it is, not stepped down for a day it was meant to idle.
+        let resting = self.is_resting(0);
+        let marks = self.day_marks();
+        let current = match self.production_line_at(0).target {
+            Some(n) => {
+                debug_assert!(n.is_finite() && n >= 0.0);
+                n
+            }
+            None => self.production_line_at(0).attempted,
+        };
+        debug_assert!(current.is_finite() && current >= 0.0);
+        // Review seeds lines and sets mode/aim from marks so Strategy drives.
+        let window = factuals.config.firm.growth_window_days as u32;
+        if !resting {
+            self.review_strategy(window, factuals.config.firm.growth_runway_days, marks, current, process, market, factuals);
+        }
+        self.review_plan(factuals, market);
+        self.execute_plan(factuals, market);
+        // Where each line starts the day, for the goal's step at the end.
+        let start: Vec<f64> = self.production_lines().map(|line| line.target.unwrap_or(line.attempted)).collect();
+        // A line of capital alone steps toward its own aim below, so the
+        // marks do not step it here too.
+        let next = if self.capital_runs(process).is_some() || resting {
+            current
+        } else if let Some(aim) = self.strategy_aim(process_id) {
+            self.step_toward(aim, current, marks, process, market, factuals)
+        } else if marks == 3 && self.may_grow(process, current, market, factuals) {
+            current + run_step(current, true)
+        } else if marks == 0 {
+            (current - run_step(current, false)).max(FIRM_MIN_TARGET)
+        } else {
+            current
+        };
+        // A short first output that made or sold nothing today holds its
+        // size: such a day earns no marks, and buyers still want more than
+        // is offered.
+        let next = if output_short(process, market) && self.line_stalled(0, process) { next.max(current) } else { next };
+        self.production_line_at_mut(0).target = Some(next);
+        let headroom = factuals.config.firm.demand_headroom;
+        let profitable = self.made_a_profit();
+        // Lines free to run: their process is there.
+        let mut open = self.step_open_lines(factuals, market, headroom, profitable);
+        self.finish_planning(factuals, market, &mut open, &start, &before);
     }
 
     /// # Margin Cut

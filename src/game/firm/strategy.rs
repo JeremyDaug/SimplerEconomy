@@ -10,6 +10,40 @@ use crate::game::config::{FIRM_GROW_AIM, FIRM_SHRINK_AIM, FIRM_MIN_TARGET};
 use crate::game::pop::line_value;
 use super::{StrategyMode, StrategyIntent, LineStatus, StrategyLine, run_step, output_price_trend};
 
+
+/// Pick the strategy mode and aim from the day's signals.
+///
+/// Falling price with weak sales shrinks. With trends, grow only on
+/// selling + lasting unmet + stable price; shrink on weak sales with
+/// zero marks or thin demand. Without trends, grow on three marks with
+/// lasting unmet; shrink on zero marks or thin demand. Otherwise hold.
+fn pick_mode(
+    selling: bool, has_trends: bool, lasting: bool, thin: bool,
+    price_falling: bool, marks: u8, current: f64,
+) -> (StrategyMode, f64) {
+    let grow = (current * FIRM_GROW_AIM).max(current + run_step(current, true));
+    let shrink = (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET);
+    if price_falling && !selling {
+        return (StrategyMode::Shrink, shrink);
+    }
+    if has_trends {
+        if selling && lasting && !price_falling {
+            return (StrategyMode::Grow, grow);
+        }
+        if !selling && (marks == 0 || thin) {
+            return (StrategyMode::Shrink, shrink);
+        }
+        return (StrategyMode::Hold, current);
+    }
+    if marks == 3 && lasting {
+        return (StrategyMode::Grow, grow);
+    }
+    if marks == 0 || thin {
+        return (StrategyMode::Shrink, shrink);
+    }
+    (StrategyMode::Hold, current)
+}
+
 impl Firm {
     pub fn drift_personality(&mut self, owners: &[(crate::game::personality::Personality, f64)], inherit_rate: f64) {
         let total: f64 = owners.iter().map(|(_, w)| *w).sum();
@@ -67,26 +101,9 @@ impl Firm {
         // good is already covered, and a Grow that sticks for the review window
         // then overshoots.
         let lasting = unmet + 1e-9 >= per_run;
-        let price_trend = output_price_trend(process, market);
-        // A falling output price is a reason to ease off before the margin dies.
-        // Grow only when there is lasting unmet demand. Without it, hold or shrink.
-        let (mode, aim) = if price_trend < -factuals.config.firm.price_trend_fall_threshold && !selling {
-            (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
-        } else if has_trends {
-            if selling && lasting && price_trend >= -factuals.config.firm.price_trend_fall_threshold {
-                (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + run_step(current, true)))
-            } else if !selling && (marks == 0 || unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio) {
-                (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
-            } else {
-                (StrategyMode::Hold, current)
-            }
-        } else if marks == 3 && lasting {
-            (StrategyMode::Grow, (current * FIRM_GROW_AIM).max(current + run_step(current, true)))
-        } else if marks == 0 || unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio {
-            (StrategyMode::Shrink, (current * FIRM_SHRINK_AIM).max(FIRM_MIN_TARGET))
-        } else {
-            (StrategyMode::Hold, current)
-        };
+        let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
+        let price_falling = output_price_trend(process, market) < -factuals.config.firm.price_trend_fall_threshold;
+        let (mode, aim) = pick_mode(selling, has_trends, lasting, thin, price_falling, marks, current);
         // A big margin with lasting unmet demand grows the line a little even
         // when its own sales trail its output. A falling price does not.
         let push = self.margin_push(process, market, factuals);
