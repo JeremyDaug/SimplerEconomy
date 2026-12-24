@@ -1431,6 +1431,7 @@ impl PlayState {
                     for (good, amount) in &produced {
                         if let Some(row) = pop.property.get_mut(good) {
                             row.quantity = (row.quantity - amount).max(0.0);
+                            row.fresh = row.fresh.min(row.quantity);
                             row.produced = 0.0;
                         }
                     }
