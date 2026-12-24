@@ -13,6 +13,47 @@ use super::row::splits_by_runs;
 use rand::RngCore;
 
 impl Firm {
+
+    /// Apply the player's price modes to bid and ask prices.
+    ///
+    /// Absolute sets the price directly. Relative sets it as a percent
+    /// offset from the market price. Cost sets it as a percent over the
+    /// input cost per unit of output. Called before market day for
+    /// controlled firms.
+    pub fn apply_price_modes(&mut self, market: &Market, factuals: &Factuals) {
+        let modes: Vec<(usize, super::PriceMode)> = self.price_modes.iter().map(|(&g, &m)| (g, m)).collect();
+        for (good, mode) in modes {
+            let price = match mode {
+                super::PriceMode::Absolute(v) => v,
+                super::PriceMode::Relative(pct) => {
+                    let base = market.price(good);
+                    base * (1.0 + pct / 100.0)
+                }
+                super::PriceMode::Cost(pct) => {
+                    let cost = self.unit_input_cost(good, market, factuals);
+                    cost * (1.0 + pct / 100.0)
+                }
+            };
+            let price = price.max(0.001);
+            self.deal.bid_abs.insert(good, price);
+            self.deal.ask_abs.insert(good, price);
+        }
+    }
+
+    /// Input cost per unit of `good` this firm produces.
+    fn unit_input_cost(&self, good: usize, market: &Market, factuals: &Factuals) -> f64 {
+        for line in self.production_lines() {
+            let Some(process) = factuals.get_process(line.process) else { continue };
+            let Some(output) = process.outputs.first() else { continue };
+            if output.good != good || output.amount <= 0.0 { continue }
+            let per_run = self.realized_per_run(0, process, Some(market)).max(output.amount);
+            let cost = self.running_cost(process, 1.0, market, factuals);
+            return cost / per_run;
+        }
+        market.price(good)
+    }
+
+
     pub(crate) fn market_day(
         &mut self,
         market: &Market,

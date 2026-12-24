@@ -79,5 +79,68 @@ impl Visualizer {
         if self.state.actors.firms.get(&id).is_some_and(|f| f.production_line_count() == 0) {
             ui.label("No lines. Add one to start producing.");
         }
+        ui.separator();
+        self.price_mode_panel(ui, id);
+    }
+
+    fn price_mode_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
+        ui.label("Price modes");
+        ui.label("Set bid/ask for goods. Modes are exclusive per good.");
+        let goods: Vec<usize> = self.state.actors.firms.get(&firm_id)
+            .map(|f| f.price_modes.keys().copied().collect())
+            .unwrap_or_default();
+        let mut to_update: Vec<(usize, simpler_economy::game::firm::PriceMode)> = Vec::new();
+        for good in &goods {
+            let mode = self.state.actors.firms.get(&firm_id)
+                .and_then(|f| f.price_modes.get(good).copied())
+                .unwrap_or(simpler_economy::game::firm::PriceMode::Absolute(1.0));
+            ui.horizontal(|ui| {
+                ui.label(format!("Good {good}:"));
+                let (is_abs, is_rel, is_cost, value) = match mode {
+                    simpler_economy::game::firm::PriceMode::Absolute(v) => (true, false, false, v),
+                    simpler_economy::game::firm::PriceMode::Relative(v) => (false, true, false, v),
+                    simpler_economy::game::firm::PriceMode::Cost(v) => (false, false, true, v),
+                };
+                let mut new_mode = mode;
+                if ui.selectable_label(is_abs, "Absolute").clicked() {
+                    new_mode = simpler_economy::game::firm::PriceMode::Absolute(value);
+                }
+                if ui.selectable_label(is_rel, "Relative %").clicked() {
+                    new_mode = simpler_economy::game::firm::PriceMode::Relative(value);
+                }
+                if ui.selectable_label(is_cost, "Cost %").clicked() {
+                    new_mode = simpler_economy::game::firm::PriceMode::Cost(value);
+                }
+                let mut val = value;
+                let speed = if is_abs { 0.001 } else { 0.1 };
+                if ui.add(egui::DragValue::new(&mut val).speed(speed).range(-100.0..=10000.0)).changed() {
+                    new_mode = match new_mode {
+                        simpler_economy::game::firm::PriceMode::Absolute(_) => simpler_economy::game::firm::PriceMode::Absolute(val),
+                        simpler_economy::game::firm::PriceMode::Relative(_) => simpler_economy::game::firm::PriceMode::Relative(val),
+                        simpler_economy::game::firm::PriceMode::Cost(_) => simpler_economy::game::firm::PriceMode::Cost(val),
+                    };
+                }
+                if new_mode != mode {
+                    to_update.push((*good, new_mode));
+                }
+            });
+        }
+        if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
+            for (good, mode) in to_update {
+                firm.price_modes.insert(good, mode);
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Add good:");
+            let mut add_id = 0usize;
+            if ui.add(egui::DragValue::new(&mut add_id).range(0..=10000)).changed() {
+                // placeholder for add button
+            }
+            if ui.button("Add").clicked() && add_id > 0 {
+                if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
+                    firm.price_modes.entry(add_id).or_insert(simpler_economy::game::firm::PriceMode::Absolute(1.0));
+                }
+            }
+        });
     }
 }

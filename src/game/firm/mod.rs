@@ -268,6 +268,17 @@ impl Default for FirmStrategy {
 ///
 /// Labor is a process input bought on the market. This firm does not keep
 /// a workforce, and it does not record who owns it.
+/// How the player sets a bid or ask on a good.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PriceMode {
+    /// Absolute price in currency units.
+    Absolute(f64),
+    /// Percent offset from the market price. 5.0 means 5% over.
+    Relative(f64),
+    /// Percent over the input cost per unit. 10.0 means 10% over cost.
+    Cost(f64),
+}
+
 #[derive(Debug, Clone)]
 pub struct Firm {
     pub id: usize,
@@ -435,6 +446,8 @@ pub struct Firm {
     pub below_cost: HashSet<usize>,
     /// This firm's bid and ask differentials, see [`crate::game::deal`].
     pub deal: crate::game::deal::DealBook,
+    /// Player price modes, by good. Applied before market day when controlled.
+    pub price_modes: HashMap<usize, PriceMode>,
     /// Days in a row the firm neither made nor sold each good its lines
     /// put out, by good id.
     ///
@@ -813,6 +826,7 @@ impl Firm {
             held_lines: HashMap::new(),
             below_cost: HashSet::new(),
             deal: crate::game::deal::DealBook::default(),
+            price_modes: HashMap::new(),
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
             age: 0,

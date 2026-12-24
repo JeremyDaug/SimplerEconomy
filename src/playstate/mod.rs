@@ -830,6 +830,12 @@ impl PlayState {
     /// the day, in ascending id order, and returned after. The rng is
     /// seeded from `turn`. The day is [`Market::market_day`].
     fn market_day(&mut self) -> crate::game::nation::BorrowOutcome {
+        // Apply player price modes before the market opens.
+        for firm in self.actors.firms.values_mut() {
+            if firm.controlled && !firm.price_modes.is_empty() {
+                firm.apply_price_modes(&self.market, &self.factuals);
+            }
+        }
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
         self.market.day_seed = self.turn ^ (self.market.id as u64);
