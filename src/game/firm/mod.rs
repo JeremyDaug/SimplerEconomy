@@ -272,6 +272,8 @@ impl Default for FirmStrategy {
 pub struct Firm {
     pub id: usize,
     pub name: String,
+    /// Whether the player controls this firm. Planning is skipped when set.
+    pub controlled: bool,
     /// Tech this firm unlocked on top of its market's, see
     /// [`crate::game::techtree::TechTree`]. Its own lines' runs teach it.
     pub tech: crate::game::techtree::TechState,
@@ -779,6 +781,7 @@ impl Firm {
         Self {
             id,
             name,
+            controlled: false,
             tech: crate::game::techtree::TechState::default(),
             property: HashMap::new(),
             pending_tax: 0.0,

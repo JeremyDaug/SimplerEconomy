@@ -127,6 +127,8 @@ mod coin_ledger_should {
             ledger: CoinLedger::default(),
             turn: 0,
             is_paused: false,
+            player_pop: None,
+            player_firm: None,
         }
     }
 
@@ -1845,7 +1847,7 @@ mod add_lines_should {
         market.firms.insert(firm.id);
         market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), 1, 1.0);
         actors.firms.insert(firm.id, firm);
-        PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false }
+        PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false, player_pop: None, player_firm: None }
     }
 
     #[test]
@@ -4385,6 +4387,8 @@ mod trade_should {
             ledger: crate::game::ledger::CoinLedger::default(),
             turn: 0,
             is_paused: false,
+            player_pop: None,
+            player_firm: None,
         }
     }
 

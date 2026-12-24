@@ -67,6 +67,8 @@ pub enum PopRole {
 #[derive(Debug, Clone)]
 pub struct Pop {
     pub id: usize,
+    /// Whether the player controls this pop. Planning is skipped when set.
+    pub controlled: bool,
 
     /// The amount of it's day it spends on subsistence.
     pub subsistence_rate: f64,
@@ -386,6 +388,7 @@ impl Pop {
         let pre_growth_population = household.total_count();
         Self {
             id,
+            controlled: false,
             subsistence_rate: 0.0,
             subsistence_type: SubsistenceType::Basic,
             job: Job::none(),

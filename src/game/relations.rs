@@ -913,6 +913,8 @@ mod tests {
             ledger: crate::game::ledger::CoinLedger::default(),
             turn: 0,
             is_paused: false,
+            player_pop: None,
+            player_firm: None,
         };
         let mut p1 = Pop::new(1);
         p1.demographics.household.count = 3.0;
