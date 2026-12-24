@@ -29,6 +29,8 @@ fn main() {
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
 
     let mut full = 0u64;

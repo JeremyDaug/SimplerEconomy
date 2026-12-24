@@ -268,10 +268,30 @@ impl Default for FirmStrategy {
 ///
 /// Labor is a process input bought on the market. This firm does not keep
 /// a workforce, and it does not record who owns it.
+/// How the player sets a bid or ask on a good.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PriceMode {
+    /// Absolute price in currency units.
+    Absolute(f64),
+    /// Percent offset from the market price. 5.0 means 5% over.
+    Relative(f64),
+    /// Percent over the input cost per unit. 10.0 means 10% over cost.
+    Cost(f64),
+}
+
+/// Bid and ask modes for one good.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GoodPriceModes {
+    pub bid: Option<PriceMode>,
+    pub ask: Option<PriceMode>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Firm {
     pub id: usize,
     pub name: String,
+    /// Whether the player controls this firm. Planning is skipped when set.
+    pub controlled: bool,
     /// Tech this firm unlocked on top of its market's, see
     /// [`crate::game::techtree::TechTree`]. Its own lines' runs teach it.
     pub tech: crate::game::techtree::TechState,
@@ -433,6 +453,10 @@ pub struct Firm {
     pub below_cost: HashSet<usize>,
     /// This firm's bid and ask differentials, see [`crate::game::deal`].
     pub deal: crate::game::deal::DealBook,
+    /// Player price modes, by good. Applied before market day when controlled.
+    pub price_modes: HashMap<usize, GoodPriceModes>,
+    /// Daily coin payment to the owner pop.
+    pub owner_pay: f64,
     /// Days in a row the firm neither made nor sold each good its lines
     /// put out, by good id.
     ///
@@ -751,6 +775,10 @@ pub struct FirmPRow {
     ///
     /// [`Firm::record_keeping`] copies `produced` here before clearing it.
     pub made: f64,
+    /// Units consumed on the last day.
+    pub last_consumed: f64,
+    /// Units lost on the last day.
+    pub last_lost: f64,
     /// Average units sold a day, recent days weighted most.
     ///
     /// `None` until [`Firm::record_keeping`] records the first day.
@@ -779,6 +807,7 @@ impl Firm {
         Self {
             id,
             name,
+            controlled: false,
             tech: crate::game::techtree::TechState::default(),
             property: HashMap::new(),
             pending_tax: 0.0,
@@ -810,6 +839,8 @@ impl Firm {
             held_lines: HashMap::new(),
             below_cost: HashSet::new(),
             deal: crate::game::deal::DealBook::default(),
+            price_modes: HashMap::new(),
+            owner_pay: 0.0,
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
             age: 0,

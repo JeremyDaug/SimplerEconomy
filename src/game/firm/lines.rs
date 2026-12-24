@@ -95,6 +95,24 @@ impl Firm {
     /// move down an index. Panics past the last line. Only the line module goes,
     /// the line's tallies on the firm stay for the caller to clear, see
     /// `Firm::remove_line`.
+
+    /// # Move Production Line
+    ///
+    /// Moves the line at `from` to `to`. Other lines shift to fill the gap.
+    /// Panics if either index is past the last line.
+    pub fn move_production_line(&mut self, from: usize, to: usize) {
+        if from == to { return; }
+        let slots: Vec<usize> = self.econ_modules.iter().enumerate()
+            .filter(|(_, m)| matches!(m, crate::game::econ_module::EconomicModule::Production(_)))
+            .map(|(i, _)| i)
+            .collect();
+        let from_slot = slots[from];
+        let to_slot = slots[to];
+        let module = self.econ_modules.remove(from_slot);
+        let insert_at = if from_slot < to_slot { to_slot } else { to_slot };
+        self.econ_modules.insert(insert_at, module);
+    }
+
     pub fn remove_production_line(&mut self, at: usize) -> ProductionLine {
         let slot = self
             .econ_modules

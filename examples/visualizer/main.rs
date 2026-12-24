@@ -30,6 +30,7 @@ mod layout;
 mod goods;
 mod actors;
 mod government;
+mod player;
 mod canvas;
 mod action_book;
 mod common;
@@ -261,6 +262,8 @@ enum Popup {
     Inventory(usize, bool),
     PopDetails(usize),
     FirmDetails(usize),
+    /// Detail charts for one good.
+    GoodDetail(usize),
 }
 
 /// One day's market snapshot for a good.
@@ -446,6 +449,8 @@ struct Visualizer {
     pop_history: HashMap<usize, VecDeque<PopDay>>,
     /// Last 50 days per firm.
     firm_history: HashMap<usize, VecDeque<FirmDay>>,
+    /// Per-line budget history: (firm, process) -> (day, revenue, cost).
+    line_history: HashMap<(usize, usize), VecDeque<(u64, f64, f64)>>,
     /// Last 50 days per institution.
     inst_history: HashMap<usize, VecDeque<InstDay>>,
     /// Last 50 days per nation.
@@ -476,6 +481,23 @@ struct Visualizer {
     show_actors: bool,
     show_institutions: bool,
     show_government: bool,
+    /// Whether the player control window is open.
+    show_player: bool,
+    /// Search filter for the process dropdown.
+    player_search: String,
+    /// Selected process in the dropdown.
+    player_selected: Option<usize>,
+    /// Selected good in the price mode dropdown.
+    player_good_selected: Option<usize>,
+    /// Process list sort (0=name, 1=id).
+    process_sort: usize,
+    /// Goods list sort (0=name, 1=id).
+    goods_sort: usize,
+    /// Shared inventory filter.
+    inventory_filter: String,
+    /// Shared inventory sort column (0=name, 1=qty).
+    inventory_sort: usize,
+    inventory_sort_asc: bool,
     /// Institutions window rendered in its own OS window.
     institutions_detached: bool,
     /// Government window rendered in its own OS window.
@@ -651,6 +673,7 @@ impl Visualizer {
             history: HashMap::new(),
             pop_history: HashMap::new(),
             firm_history: HashMap::new(),
+            line_history: HashMap::new(),
             inst_history: HashMap::new(),
             nation_history: HashMap::new(),
             agg_history: VecDeque::new(),
@@ -667,6 +690,15 @@ impl Visualizer {
             show_actors: false,
             show_institutions: false,
             show_government: false,
+            show_player: false,
+            player_search: String::new(),
+            player_selected: None,
+            player_good_selected: None,
+            process_sort: 0,
+            goods_sort: 0,
+            inventory_filter: String::new(),
+            inventory_sort: 0,
+            inventory_sort_asc: true,
             institutions_detached: false,
             government_detached: false,
             selected_institution: None,
@@ -876,6 +908,9 @@ impl eframe::App for Visualizer {
                 if ui.button("Government").on_hover_text("Open or close the government window.").clicked() {
                     self.show_government = !self.show_government;
                 }
+                if ui.button("Player").on_hover_text("Open or close the player control window.").clicked() {
+                    self.show_player = !self.show_player;
+                }
                 if ui.button("Structures").on_hover_text("Open or close Firms & Structures: structures, ownership tree, complexity, partnerships, group members.").clicked() {
                     self.show_structures = !self.show_structures;
                 }
@@ -931,6 +966,9 @@ impl eframe::App for Visualizer {
             }
         } else if self.show_actors {
             self.show_actors_window(&ctx);
+        }
+        if self.show_player {
+            self.show_player_window(&ctx);
         }
 
         // Goods history window
@@ -1077,6 +1115,8 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
         ledger: CoinLedger::default(),
         turn: loaded.turn,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
     let applied = scenario_state::apply_nations(scenario_path, &mut state)
         .and_then(|_| scenario_state::apply_institutions(scenario_path, &mut state))
@@ -1089,6 +1129,8 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
         state.actors.institutions.entry(id).or_insert_with(|| simpler_economy::game::institution::Institution::new(id));
     }
     scenario_state::rebuild_derived(&mut state);
+    state.seed_government();
+    state.seed_player();
     Ok(state)
 }
 
@@ -1140,19 +1182,23 @@ fn main() -> eframe::Result {
         eprintln!("all {days} days balanced");
         std::process::exit(0);
     }
-    let options = eframe::NativeOptions {
+    let make_options = |renderer| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0]),
-        renderer: eframe::Renderer::Glow,
+        renderer,
         ..Default::default()
     };
-    eframe::run_native(
-        "Market Visualizer",
-        options,
-        Box::new(|cc| {
-            apply_style(&cc.egui_ctx);
-            Ok(Box::new(Visualizer::new()))
-        }),
-    )
+    let app_creator = |cc: &eframe::CreationContext| {
+        apply_style(&cc.egui_ctx);
+        Ok(Box::new(Visualizer::new()) as Box<dyn eframe::App>)
+    };
+    // Try Glow first, fall back to Wgpu if the GL context fails.
+    match eframe::run_native("Market Visualizer", make_options(eframe::Renderer::Glow), Box::new(app_creator)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            eprintln!("Glow failed ({e}), trying Wgpu");
+            eframe::run_native("Market Visualizer", make_options(eframe::Renderer::Wgpu), Box::new(app_creator))
+        }
+    }
 }
 
 /// # Startup Paths

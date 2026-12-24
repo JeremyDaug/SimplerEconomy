@@ -18,6 +18,8 @@ fn main() {
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
     state.market.currencies.push(1);
     // Add a pop and firm with coin to exercise dividends

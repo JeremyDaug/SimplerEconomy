@@ -678,6 +678,8 @@ fn stand_up() -> PlayState {
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     }
 }
 

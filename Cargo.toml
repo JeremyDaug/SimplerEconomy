@@ -20,7 +20,7 @@ opt-level = 1
 opt-level = 3
 
 [dev-dependencies]
-eframe = { version = "0.38.0", features = ["glow"] }
+eframe = { version = "0.38.0", features = ["glow", "wgpu"] }
 egui = "0.38.0"
 
 ### Release Mode Optimizations

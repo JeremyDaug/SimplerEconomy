@@ -209,10 +209,12 @@ impl Actors {
         let pops = &mut self.pops;
         let firms = &mut self.firms;
         par::for_each_mut(par::by_id(pops), |pop| {
+            if pop.controlled { return; }
             let read = market.pops.contains(&pop.id).then_some(market);
             pop.planning(factuals, read);
         });
         par::for_each_mut(par::by_id(firms), |firm| {
+            if firm.controlled { return; }
             let read = market.firms.contains(&firm.id).then_some(market);
             firm.planning(factuals, read);
         });

@@ -873,7 +873,7 @@ impl PlayState {
         let mut ids: Vec<usize> = self.market.firms.iter().copied().collect();
         ids.sort_unstable();
         for id in ids {
-            let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead()) else {
+            let Some(firm) = self.actors.firms.get(&id).filter(|firm| !firm.is_dead() && !firm.controlled) else {
                 continue;
             };
             let roll = rng.r#gen::<f64>();

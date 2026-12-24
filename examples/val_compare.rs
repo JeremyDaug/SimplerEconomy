@@ -36,6 +36,8 @@ fn run(days: u64, label: &str) -> (f64, f64, u32) {
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
     let mut last_price = 0.0;
     let mut last_note = 0.0;

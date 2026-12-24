@@ -127,6 +127,8 @@ mod coin_ledger_should {
             ledger: CoinLedger::default(),
             turn: 0,
             is_paused: false,
+            player_pop: None,
+            player_firm: None,
         }
     }
 
@@ -1845,7 +1847,7 @@ mod add_lines_should {
         market.firms.insert(firm.id);
         market.issue_ownership(crate::game::market::OwnershipSubject::Firm(firm.id), 1, 1.0);
         actors.firms.insert(firm.id, firm);
-        PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false }
+        PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false, player_pop: None, player_firm: None }
     }
 
     #[test]
@@ -3173,7 +3175,7 @@ mod government_should {
         // advance_turn runs government_day (ensure_owned_firms) and check_holders().
         state.advance_turn();
 
-        assert_eq!(state.actors.firms.len(), firms_before + 1, "exactly one owned firm should be created");
+        assert_eq!(state.actors.firms.len(), firms_before + 2, "player firm and one owned firm should be created");
         let nation = &state.actors.nations[&1];
         // Module 0 stayed None.
         assert_eq!(nation.modules[0].public_provision().unwrap().4, None);
@@ -4385,6 +4387,8 @@ mod trade_should {
             ledger: crate::game::ledger::CoinLedger::default(),
             turn: 0,
             is_paused: false,
+            player_pop: None,
+            player_firm: None,
         }
     }
 

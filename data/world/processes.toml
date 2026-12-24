@@ -757,7 +757,7 @@ outputs = [
     { good = 44, amount = 0.01, fixed = true },
 ]
 
-# One coin takes 16 time and 1 gold. The time is a full day of one labor unit.
+# One coin takes 8 time and 1 gold. The time is a full day of one labor unit.
 [[processes]]
 id = 50
 name = "make duckats"
@@ -771,6 +771,25 @@ inputs = [
 outputs = [
     { good = 56, amount = 1.0 },
     { good = 43, amount = 0.01, fixed = true },
+]
+
+# Industrial duckats. Firms run this. Craftsmanship is fixed so throughput
+# does not scale it. Base: 4 craftsmanship + 1 gold + 1 tool -> 1 duckat.
+# A second optional tool gives 100% throughput: 4 craftsmanship + 2 gold +
+# 2 tools -> 2 duckats.
+[[processes]]
+id = 202
+name = "make duckats industrial"
+categories = ["goldsmithing", "minting", "industrial"]
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 4.0, fixed = true },
+    { good = 15, amount = 1.0 },
+    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", fixed = true },
+    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ throughput = 1.0 }] },
+]
+outputs = [
+    { good = 56, amount = 1.0 },
 ]
 
 # 4 time returns 2 cargo. At 4 cover per unit that is 8, against the 4 time spent.

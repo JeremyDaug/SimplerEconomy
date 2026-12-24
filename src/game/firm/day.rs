@@ -13,6 +13,50 @@ use super::row::splits_by_runs;
 use rand::RngCore;
 
 impl Firm {
+
+    /// Apply the player's price modes to bid and ask prices.
+    ///
+    /// Absolute sets the price directly. Relative sets it as a percent
+    /// offset from the market price. Cost sets it as a percent over the
+    /// input cost per unit of output. Called before market day for
+    /// controlled firms.
+    pub fn apply_price_modes(&mut self, market: &Market, factuals: &Factuals) {
+        let modes: Vec<(usize, super::GoodPriceModes)> = self.price_modes.iter().map(|(&g, &m)| (g, m)).collect();
+        for (good, modes) in modes {
+            if let Some(mode) = modes.bid {
+                let price = self.mode_price(good, mode, market, factuals);
+                self.deal.bid_abs.insert(good, price);
+            }
+            if let Some(mode) = modes.ask {
+                let price = self.mode_price(good, mode, market, factuals);
+                self.deal.ask_abs.insert(good, price);
+            }
+        }
+    }
+
+    fn mode_price(&self, good: usize, mode: super::PriceMode, market: &Market, factuals: &Factuals) -> f64 {
+        let price = match mode {
+            super::PriceMode::Absolute(v) => v,
+            super::PriceMode::Relative(pct) => market.price(good) * (1.0 + pct / 100.0),
+            super::PriceMode::Cost(pct) => self.unit_input_cost(good, market, factuals) * (1.0 + pct / 100.0),
+        };
+        price.max(0.001)
+    }
+
+    /// Input cost per unit of `good` this firm produces.
+    fn unit_input_cost(&self, good: usize, market: &Market, factuals: &Factuals) -> f64 {
+        for line in self.production_lines() {
+            let Some(process) = factuals.get_process(line.process) else { continue };
+            let Some(output) = process.outputs.first() else { continue };
+            if output.good != good || output.amount <= 0.0 { continue }
+            let per_run = self.realized_per_run(0, process, Some(market)).max(output.amount);
+            let cost = self.running_cost(process, 1.0, market, factuals);
+            return cost / per_run;
+        }
+        market.price(good)
+    }
+
+
     pub(crate) fn market_day(
         &mut self,
         market: &Market,
@@ -229,6 +273,8 @@ impl Firm {
             row.sold_trend = Some(trend_step(row.sold_trend, row.sold, growth));
             row.made_trend = Some(trend_step(row.made_trend, row.produced, growth));
             row.made = row.produced;
+            row.last_consumed = row.consumed;
+            row.last_lost = row.lost;
             row.produced = 0.0;
             row.consumed = 0.0;
             row.spent = 0.0;

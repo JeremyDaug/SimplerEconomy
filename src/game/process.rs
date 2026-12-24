@@ -209,18 +209,7 @@ impl Process {
     ///
     /// Add an input good to the process definition.
     ///
-    /// ## Asserts
-    ///
-    /// Does not allow for repeated goods as inputs. Each member of a bucket
-    /// slot counts, see [`ProcessInput::members`].
     pub fn with_input(mut self, input: ProcessInput) -> Self {
-        debug_assert!(
-            !self
-                .inputs
-                .iter()
-                .any(|i| input.members().iter().any(|&good| i.holds_good(good))),
-            "Process cannot have more than one of the same good as an input."
-        );
         self.inputs.push(input);
         self
     }
@@ -329,15 +318,8 @@ impl Process {
     /// down to zero but have no fixed required inputs to keep the process from going
     /// infinitely.
     pub fn is_valid(&self) -> bool {
-        // check for repeated goods as inputs, each bucket member included.
-        let mut seen = HashSet::new();
-        for input in &self.inputs {
-            for &good in input.members() {
-                if !seen.insert(good) {
-                    return false;
-                }
-            }
-        }
+        // Duplicates across slots are allowed. A single bucket still cannot
+        // list the same good twice, see [`ProcessInputFile::into_input`].
         // check for factors that reduce input to 0 without fixed required inputs.
         if !self.requirements().iter().any(|input| input.fixed) {
             // add up our input reduction factors.
@@ -1552,17 +1534,10 @@ impl ProcessFile {
     fn into_process(self, goods: &HashMap<usize, Good>) -> Result<Process, ProcessLoadError> {
         let id = self.id;
         check_process_complexity(id, self.complexity)?;
-        let mut seen_inputs = HashSet::new();
         let mut process =
             Process::new(id, self.name, self.tech_source).with_complexity(self.complexity);
         for input in self.inputs {
             let input = input.into_input(id, goods)?;
-            // Each bucket member counts, so two slots never share a good.
-            for &good in input.members() {
-                if !seen_inputs.insert(good) {
-                    return Err(ProcessLoadError::DuplicateInput { process: id, good });
-                }
-            }
             process = process.with_input(input);
         }
         for output in self.outputs {
@@ -3676,7 +3651,7 @@ outputs = [{ good = 4, amount = 1.0 }]
 "#,
             &goods,
         );
-        assert!(matches!(shared, Err(ProcessLoadError::DuplicateInput { process: 1, good: IRON })), "{shared:?}");
+        assert!(shared.is_ok(), "duplicate goods across slots are allowed: {shared:?}");
         let timed = Process::load_from_toml(
             r#"
 [[processes]]

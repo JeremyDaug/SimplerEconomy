@@ -40,7 +40,11 @@ pub const FIRM_PERSONALITY_SALT: u64 = 0x4649_524D_5EED;
 /// It stores all active data for one game. V1 has exactly one market.
 #[derive(Debug)]
 pub struct PlayState {
-    pub factuals: Factuals, // Highly static, Arc or & for sharing/multithreading
+    pub factuals: Factuals,
+    /// The player's pop, if any. A fixed 1-household owner of [`Self::player_firm`].
+    pub player_pop: Option<usize>,
+    /// The firm the player controls, if any.
+    pub player_firm: Option<usize>, // Highly static, Arc or & for sharing/multithreading
     pub market: Market,     // The one market every pop and firm trades in
     pub actors: Actors,     // Active pops and firms
     pub ledger: CoinLedger, // Each day's coin sources, sinks, and transfers
@@ -100,6 +104,7 @@ impl PlayState {
             self.seed_starting_land_use();
             self.seed_starting_shares();
             self.seed_government();
+            self.seed_player();
         }
         self.factuals.pick_bucket_goods(&self.market, self.turn);
         if self.turn == 1 {
@@ -345,6 +350,53 @@ impl PlayState {
                 }
             }
         }
+    }
+
+
+    /// # Seed Player
+    ///
+    /// Creates the player's pop and firm if they do not exist.
+    ///
+    /// The pop is a fixed 1-household owner. The firm is empty and owned
+    /// by that pop. Both have [`controlled`] set so planning is skipped.
+    ///
+    /// [`controlled`]: crate::game::pop::Pop::controlled
+    pub fn seed_player(&mut self) {
+        if self.player_pop.is_some() {
+            return;
+        }
+        let pop_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
+        let mut pop = crate::game::pop::Pop::new(pop_id);
+        pop.controlled = true;
+        pop.demographics.household.count = 1.0;
+        // Starting coin for the player.
+        if let Some(coin) = self.market.principal() {
+            pop.property.insert(coin, crate::game::pop_property::PopPRow::default());
+            if let Some(row) = pop.property.get_mut(&coin) {
+                row.quantity = 10.0;
+            }
+        }
+        self.actors.pops.insert(pop_id, pop);
+        self.market.pops.insert(pop_id);
+        self.player_pop = Some(pop_id);
+
+        let firm_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
+        let mut firm = crate::game::firm::Firm::new(firm_id, "Player firm".to_string());
+        firm.controlled = true;
+        if let Some(coin) = self.market.principal() {
+            firm.property.insert(coin, crate::game::firm::FirmPRow::new().with_quantity(10.0));
+        }
+        self.actors.firms.insert(firm_id, firm);
+        self.market.firms.insert(firm_id);
+        self.market.issue_ownership(
+            crate::game::market::OwnershipSubject::Firm(firm_id),
+            pop_id,
+            1.0,
+        );
+        if let (Some(firm), Some(owner)) = (self.actors.firms.get_mut(&firm_id), self.actors.pops.get_mut(&pop_id)) {
+            crate::game::share::mint_for_firm(&mut self.factuals, firm, owner);
+        }
+        self.player_firm = Some(firm_id);
     }
 
     fn seed_starting_shares(&mut self) {
@@ -788,6 +840,12 @@ impl PlayState {
     /// the day, in ascending id order, and returned after. The rng is
     /// seeded from `turn`. The day is [`Market::market_day`].
     fn market_day(&mut self) -> crate::game::nation::BorrowOutcome {
+        // Apply player price modes before the market opens.
+        for firm in self.actors.firms.values_mut() {
+            if firm.controlled && !firm.price_modes.is_empty() {
+                firm.apply_price_modes(&self.market, &self.factuals);
+            }
+        }
         let mut pops = take_listed(&mut self.actors.pops, &self.market.pops);
         let mut firms = take_listed(&mut self.actors.firms, &self.market.firms);
         self.market.day_seed = self.turn ^ (self.market.id as u64);
@@ -901,6 +959,7 @@ impl PlayState {
     fn government_day(&mut self, day: &mut LedgerDay) {
         if self.actors.nations.is_empty() {
             self.seed_government();
+            self.seed_player();
         }
         let Some(coin) = self.market.principal() else { return; };
         let days_needs = self.days_needs();
@@ -1276,7 +1335,7 @@ impl PlayState {
     /// When the world defines a `beer` good, attaches a 10% vice tax on it.
     /// Copies species, culture, religion, and desires from the lowest-id pop
     /// when one exists so the ruler pop is not a bare husk.
-    fn seed_government(&mut self) {
+    pub fn seed_government(&mut self) {
         if !self.actors.nations.is_empty() {
             return;
         }
@@ -1362,6 +1421,50 @@ impl PlayState {
         let firms = &mut self.actors.firms;
         crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.produce_in(factuals, Some(&market.tech)));
         crate::game::par::for_each_mut(crate::game::par::by_id(firms), |firm| firm.produce(factuals, Some(market)));
+        // Pay the owner from the firm.
+        if let (Some(pop_id), Some(firm_id)) = (self.player_pop, self.player_firm) {
+            let pay = firms.get(&firm_id).map(|f| f.owner_pay).unwrap_or(0.0);
+            if pay > 0.0 {
+                if let Some(coin) = self.market.principal() {
+                    let moved = if let Some(firm) = firms.get_mut(&firm_id) {
+                        if let Some(row) = firm.property.get_mut(&coin) {
+                            let take = pay.min(row.quantity);
+                            row.quantity -= take;
+                            take
+                        } else { 0.0 }
+                    } else { 0.0 };
+                    if moved > 0.0 {
+                        if let Some(pop) = pops.get_mut(&pop_id) {
+                            let row = pop.property.entry(coin).or_default();
+                            row.quantity += moved;
+                        }
+                    }
+                }
+            }
+        }
+        // Transfer player pop's produced labor to the player firm.
+        if let (Some(pop_id), Some(firm_id)) = (self.player_pop, self.player_firm) {
+            let produced: Vec<(usize, f64)> = pops.get(&pop_id)
+                .map(|p| p.property.iter().filter(|(_, r)| r.produced > 0.0).map(|(&g, r)| (g, r.produced)).collect())
+                .unwrap_or_default();
+            if !produced.is_empty() {
+                if let Some(pop) = pops.get_mut(&pop_id) {
+                    for (good, amount) in &produced {
+                        if let Some(row) = pop.property.get_mut(good) {
+                            row.quantity = (row.quantity - amount).max(0.0);
+                            row.fresh = row.fresh.min(row.quantity);
+                            row.produced = 0.0;
+                        }
+                    }
+                }
+                if let Some(firm) = firms.get_mut(&firm_id) {
+                    for (good, amount) in produced {
+                        let row = firm.property.entry(good).or_insert_with(|| crate::game::firm::FirmPRow::new());
+                        row.quantity += amount;
+                    }
+                }
+            }
+        }
         // Subsistence after the market so it can spend non-fresh land-use
         // bought today, before decay. Fresh production from the baseline
         // comes after, so it survives for the next day.

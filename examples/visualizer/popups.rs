@@ -7,8 +7,10 @@ impl Visualizer {
     // Popups
     let mut to_close = Vec::new();
     let mut to_open = Vec::new();
+    let mut inventory_adds: Vec<(usize, bool, usize, f64, bool)> = Vec::new();
     let mut landmark_action: Option<ActorKey> = None;
-    for (idx, popup) in self.popups.iter().enumerate() {
+    let popups: Vec<_> = self.popups.clone();
+    for (idx, popup) in popups.iter().enumerate() {
         let title = match popup {
             Popup::Actor(id, true) => format!("Firm {}", id),
             Popup::Actor(id, false) => format!("Pop {}", id),
@@ -17,6 +19,7 @@ impl Visualizer {
             Popup::Inventory(id, false) => format!("Pop {} inventory", id),
             Popup::PopDetails(id) => format!("Pop {} SOL / reservations", id),
             Popup::FirmDetails(id) => format!("Firm {} plans", id),
+            Popup::GoodDetail(id) => format!("Good {} details", id),
             Popup::Landmark(ActorKey::Nation(id)) => format!("Government {}", nation_name(&self.state, *id)),
             Popup::Landmark(ActorKey::Institution(id)) => format!("Institution {}", institution_name(&self.state, *id)),
             Popup::Landmark(_) => "Foreign Market".to_string(),
@@ -59,13 +62,22 @@ impl Visualizer {
                         show_owner_link(ui, &self.state, *pop, *firm);
                     }
                     Popup::Inventory(id, is_firm) => {
-                        show_inventory(ui, &self.state, *id, *is_firm);
+                        self.show_inventory_ui(ui, *id, *is_firm, &mut inventory_adds);
                     }
                     Popup::PopDetails(id) => {
                         show_pop_details(ui, &self.state, *id);
                     }
                     Popup::FirmDetails(id) => {
                         show_firm_details(ui, &self.state, *id);
+                    }
+                    Popup::GoodDetail(id) => {
+                        let name = self.state.factuals.get_good(*id).map(|g| g.name.clone()).unwrap_or_default();
+                        ui.heading(&name);
+                        let saved = self.selected_good;
+                        self.selected_good = Some(*id);
+                        self.show_section(ui, "goods/detail", &self.section_title("goods/detail"));
+                        self.show_section(ui, "goods/actors", &self.section_title("goods/actors"));
+                        self.selected_good = saved;
                     }
                     Popup::Landmark(key) => {
                         show_landmark_summary(ui, &self.state, *key);
@@ -85,6 +97,13 @@ impl Visualizer {
             });
         if !open {
             to_close.push(idx);
+        }
+    }
+    for (id, is_firm, good, amount, is_coin) in inventory_adds {
+        if is_coin {
+            self.add_coin(id, is_firm, good, amount);
+        } else {
+            self.add_good(id, is_firm, good, amount);
         }
     }
     for p in to_open {
