@@ -155,17 +155,23 @@ impl Visualizer {
 
         ui.separator();
         ui.label("Lines");
-        let lines: Vec<(usize, usize, f64, Vec<usize>)> = self.state.actors.firms.get(&id)
+        let lines: Vec<(usize, usize, f64, Vec<usize>, f64, f64)> = self.state.actors.firms.get(&id)
             .map(|f| (0..f.production_line_count()).map(|at| {
                 let line = f.production_line_at(at);
-                (at, line.process, line.target.unwrap_or(line.attempted), line.inputs.clone())
+                (at, line.process, line.target.unwrap_or(line.attempted), line.inputs.clone(), line.attempted, line.completed)
             }).collect())
             .unwrap_or_default();
-
-        for (at, process, target, inputs) in lines {
+        let mut to_remove: Vec<usize> = Vec::new();
+        for (at, process, target, inputs, attempted, completed) in lines {
             let name = self.state.factuals.get_process(process).map(|p| p.name.clone()).unwrap_or_default();
             ui.group(|ui| {
-                ui.label(format!("Line {at}: {name}"));
+                ui.horizontal(|ui| {
+                    ui.label(format!("Line {at}: {name}"));
+                    ui.label(format!("(attempted {:.1}, completed {:.1})", attempted, completed));
+                    if target <= 0.0 && ui.small_button("x").clicked() {
+                        to_remove.push(at);
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label("Target:");
                     let mut value = target;
@@ -181,21 +187,34 @@ impl Visualizer {
                         .flat_map(|i| i.members().iter().copied())
                         .collect();
                     if !optionals.is_empty() {
-                        ui.label("Optional inputs:");
-                        for good in optionals {
-                            let gname = self.state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_default();
-                            let mut on = inputs.contains(&good);
-                            if ui.checkbox(&mut on, format!("{gname}")).changed() {
-                                if let Some(firm) = self.state.actors.firms.get_mut(&id) {
-                                    let line = firm.production_line_at_mut(at);
-                                    if on { if !line.inputs.contains(&good) { line.inputs.push(good); } }
-                                    else { line.inputs.retain(|&g| g != good); }
+                        ui.horizontal(|ui| {
+                            ui.label("Optionals:");
+                            for good in &optionals {
+                                let gname = self.state.factuals.get_good(*good).map(|g| g.name.clone()).unwrap_or_default();
+                                let mut on = inputs.contains(good);
+                                if ui.checkbox(&mut on, &gname).changed() {
+                                    if let Some(firm) = self.state.actors.firms.get_mut(&id) {
+                                        let line = firm.production_line_at_mut(at);
+                                        if on { if !line.inputs.contains(good) { line.inputs.push(*good); } }
+                                        else { line.inputs.retain(|&g| g != *good); }
+                                    }
                                 }
                             }
-                        }
+                        });
                     }
+                    // Input table.
+                    self.line_input_table(ui, id, proc);
+                    // Output table.
+                    self.line_output_table(ui, id, proc);
                 }
             });
+        }
+        if !to_remove.is_empty() {
+            if let Some(firm) = self.state.actors.firms.get_mut(&id) {
+                for at in to_remove.into_iter().rev() {
+                    firm.remove_production_line(at);
+                }
+            }
         }
 
         ui.separator();
@@ -270,6 +289,81 @@ impl Visualizer {
                     ui.label(format!("  {gname}"));
                 }
             }
+        });
+    }
+
+
+    fn line_input_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process) {
+        let firm = self.state.actors.firms.get(&firm_id);
+        let market = &self.state.market;
+        ui.label("Inputs");
+        egui::Grid::new(format!("in_{}", proc.id)).striped(true).show(ui, |ui| {
+            ui.label("Good");
+            ui.label("Bought");
+            ui.label("Consumed");
+            ui.label("Used");
+            ui.label("Lost");
+            ui.end_row();
+            let mut market_cost = 0.0;
+            let mut bid_cost = 0.0;
+            for input in &proc.inputs {
+                if input.good == simpler_economy::game::good::TIME { continue; }
+                let name = self.state.factuals.get_good(input.good).map(|g| g.name.clone()).unwrap_or_default();
+                let (bought, consumed, used, lost) = firm.map(|f| {
+                    let bought = f.day_bought.get(&input.good).copied().unwrap_or(0.0);
+                    let row = f.property.get(&input.good);
+                    (bought, row.map(|r| r.consumed).unwrap_or(0.0), row.map(|r| r.used).unwrap_or(0.0), row.map(|r| r.lost).unwrap_or(0.0))
+                }).unwrap_or((0.0, 0.0, 0.0, 0.0));
+                ui.label(&name);
+                ui.label(format!("{:.1}", bought));
+                ui.label(format!("{:.1}", consumed));
+                ui.label(format!("{:.1}", used));
+                ui.label(format!("{:.1}", lost));
+                ui.end_row();
+                let mp = market.price(input.good);
+                let bid = firm.and_then(|f| f.deal.bid_abs.get(&input.good).copied()).unwrap_or(mp);
+                market_cost += bought * mp;
+                bid_cost += bought * bid;
+            }
+            ui.label("Cost");
+            ui.label(format!("Mkt: {:.1}", market_cost));
+            ui.label(format!("Bid: {:.1}", bid_cost));
+            ui.label("");
+            ui.label("");
+            ui.end_row();
+        });
+    }
+
+    fn line_output_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process) {
+        let firm = self.state.actors.firms.get(&firm_id);
+        let market = &self.state.market;
+        ui.label("Outputs");
+        egui::Grid::new(format!("out_{}", proc.id)).striped(true).show(ui, |ui| {
+            ui.label("Good");
+            ui.label("Produced");
+            ui.label("Sold");
+            ui.end_row();
+            let mut market_rev = 0.0;
+            let mut ask_rev = 0.0;
+            for output in &proc.outputs {
+                let name = self.state.factuals.get_good(output.good).map(|g| g.name.clone()).unwrap_or_default();
+                let (produced, sold) = firm.map(|f| {
+                    let row = f.property.get(&output.good);
+                    (row.map(|r| r.produced).unwrap_or(0.0), row.map(|r| r.sold).unwrap_or(0.0))
+                }).unwrap_or((0.0, 0.0));
+                ui.label(&name);
+                ui.label(format!("{:.1}", produced));
+                ui.label(format!("{:.1}", sold));
+                ui.end_row();
+                let mp = market.price(output.good);
+                let ask = firm.and_then(|f| f.deal.ask_abs.get(&output.good).copied()).unwrap_or(mp);
+                market_rev += sold * mp;
+                ask_rev += sold * ask;
+            }
+            ui.label("Revenue");
+            ui.label(format!("Mkt: {:.1}", market_rev));
+            ui.label(format!("Ask: {:.1}", ask_rev));
+            ui.end_row();
         });
     }
 
