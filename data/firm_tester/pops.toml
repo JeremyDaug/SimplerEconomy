@@ -1,0 +1,626 @@
+# Pops for examples/firm_tester. Species is a name from species.toml.
+# Process names are world names. A target of 0 does not run. An omitted
+# target runs as many iterations as the inputs allow. A job holds two lines.
+
+# Twenty-eight pops, each with one craft. Bread, cabins, beer, huts, and the
+# clothing chain are common goods. Water and coal are gathered for sale, and
+# one pop farms grain and sells farmhand labor. That labor line may draw
+# farming skill. Cotton, thread, and fabric are one pop each. One pop
+# makes clothes and sells millhand labor. That labor line may draw
+# clothworking skill.
+# One pop mints Duckats. Storage adds wood, clay, pots, and buckets.
+# Trinkets add iron, copper, tin, bronze, gold, and gold tokens. Tools add
+# wood tools, iron tools, bronze tools, blades, and bronze mirrors. Cabins
+# and huts already cover the rest of storage. Adornment adds jewelry,
+# bronze jewelry, and bronze mirrors: the gold token pop can also make
+# jewelry, and the mirror pop bronze jewelry. One pop hauls cargo. One other
+# pop sells only farmhand labor and may draw farming skill. One pop sells
+# only millhand labor and may draw clothworking skill. Each other firm's
+# labor has one seller among the craft pops, which may draw the skill of
+# that labor: the bread pop sells baker labor, the beer pop brewer labor,
+# the water pop kitchen labor, the cotton pop picker labor, the thread pop
+# spinner labor, the fabric pop weaver labor, and the wood tools pop
+# craftsman labor. The wood pop and the buckets pop sell joiner labor.
+# Spinner, weaver, and baker labor have a second seller:
+# the cabins pop sells spinner labor, the huts pop weaver labor, and the
+# coal pop baker labor. The iron pop sells miner labor and the clay pop
+# carrier labor, for a coal mine or water works a founder may open. The
+# pots pop sells potter labor, the iron tools and blades pops smith labor,
+# the bronze and bronze tools pops metalworker labor, and the gold pop
+# goldsmith labor, for the firm recipes of their crafts a founder may
+# open. Those labor lines start at 20 runs, 4 for each ten households, so
+# each labor is on offer from the first day. One pop owns
+# Agribusiness and has no craft. One pop owns the Clothes Mill and has no
+# craft. One pop owns the Cotton Farm, one owns the Thread Mill, and one
+# owns the Fabric Mill. One pop owns the Tool Shop, one owns the Granary,
+# one owns the Bakery, one owns the Brewery, one owns the Joinery, and one
+# owns the Landowner, which rents out all the land. None of those owners
+# has a craft. A pop buys the goods its own craft does not make. Every pop
+# but the eleven owners holds fifty households. The fewest a pop needs to
+# split any off (`pop.split_min_households`) is 25, half of that. A split takes
+# a tenth, so a pop splits about seven times before it falls under 25, and the
+# pops that take the households grow.
+# An owner is five households, so its wage stays small next to its firm.
+
+[[pops]]
+id = 1
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make bread"
+target = 0
+
+[[pops.lines]]
+process = "baker labor"
+target = 20
+inputs = ["baking"]
+
+[[pops]]
+id = 2
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make cabins"
+target = 0
+
+[[pops.lines]]
+process = "spinner labor"
+target = 20
+inputs = ["clothworking"]
+
+[[pops]]
+id = 3
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make water"
+target = 0
+
+[[pops.lines]]
+process = "kitchen labor"
+target = 20
+inputs = ["baking"]
+
+[[pops]]
+id = 4
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make coal"
+target = 0
+
+[[pops.lines]]
+process = "baker labor"
+target = 20
+inputs = ["baking"]
+
+[[pops]]
+id = 5
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make beer"
+target = 0
+
+[[pops.lines]]
+process = "brewer labor"
+target = 20
+inputs = ["brewing"]
+
+[[pops]]
+id = 6
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make grain"
+target = 0
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 0
+inputs = ["farming"]
+
+[[pops]]
+id = 7
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make huts"
+target = 0
+
+[[pops.lines]]
+process = "weaver labor"
+target = 20
+inputs = ["clothworking"]
+
+[[pops]]
+id = 8
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make cotton"
+target = 0
+
+[[pops.lines]]
+process = "picker labor"
+target = 20
+inputs = ["farming"]
+
+[[pops]]
+id = 9
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make thread"
+target = 0
+
+[[pops.lines]]
+process = "spinner labor"
+target = 20
+inputs = ["clothworking"]
+
+[[pops]]
+id = 10
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make fabric"
+target = 0
+
+[[pops.lines]]
+process = "weaver labor"
+target = 20
+inputs = ["clothworking"]
+
+[[pops]]
+id = 11
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make clothes"
+target = 0
+
+[[pops.lines]]
+process = "millhand labor"
+target = 0
+inputs = ["clothworking"]
+
+[[pops]]
+id = 12
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make duckats"
+target = 0
+
+[[pops]]
+id = 13
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make wood"
+target = 0
+
+[[pops.lines]]
+process = "joiner labor"
+target = 20
+inputs = ["woodworking"]
+
+[[pops]]
+id = 14
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make clay"
+target = 0
+
+[[pops.lines]]
+process = "carrier labor"
+target = 20
+inputs = ["watering"]
+
+[[pops]]
+id = 15
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make pots"
+target = 0
+
+[[pops.lines]]
+process = "potter labor"
+target = 20
+inputs = ["pottery"]
+
+[[pops]]
+id = 16
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make buckets"
+target = 0
+
+[[pops.lines]]
+process = "joiner labor"
+target = 20
+inputs = ["woodworking"]
+
+[[pops]]
+id = 17
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make iron"
+target = 0
+
+[[pops.lines]]
+process = "miner labor"
+target = 20
+inputs = ["mining"]
+
+[[pops]]
+id = 18
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make copper"
+target = 0
+
+[[pops]]
+id = 19
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make tin"
+target = 0
+
+[[pops]]
+id = 20
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make bronze"
+target = 0
+
+[[pops.lines]]
+process = "metalworker labor"
+target = 20
+inputs = ["metalworking"]
+
+[[pops]]
+id = 21
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make gold"
+target = 0
+
+[[pops.lines]]
+process = "goldsmith labor"
+target = 20
+inputs = ["goldsmithing"]
+
+[[pops]]
+id = 22
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make gold_token"
+target = 0
+
+[[pops.lines]]
+process = "make jewelry"
+target = 0
+
+[[pops]]
+id = 23
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make wood_tools"
+target = 0
+
+[[pops.lines]]
+process = "craftsman labor"
+target = 20
+inputs = ["woodworking"]
+
+[[pops]]
+id = 24
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make iron_tools"
+target = 0
+
+[[pops.lines]]
+process = "smith labor"
+target = 20
+inputs = ["smithing"]
+
+[[pops]]
+id = 25
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make bronze_tools"
+target = 0
+
+[[pops.lines]]
+process = "metalworker labor"
+target = 20
+inputs = ["metalworking"]
+
+[[pops]]
+id = 26
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make blades"
+target = 0
+
+[[pops.lines]]
+process = "smith labor"
+target = 20
+inputs = ["smithing"]
+
+[[pops]]
+id = 27
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make bronze_mirror"
+target = 0
+
+[[pops.lines]]
+process = "make bronze_jewelry"
+target = 0
+
+[[pops]]
+id = 28
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "make cargo"
+target = 0
+
+[[pops]]
+id = 29
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 0
+inputs = ["farming"]
+
+[[pops]]
+id = 30
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 4
+inputs = ["farming"]
+
+[[pops]]
+id = 31
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "millhand labor"
+target = 0
+inputs = ["clothworking"]
+
+[[pops]]
+id = 32
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "millhand labor"
+target = 4
+inputs = ["clothworking"]
+
+[[pops]]
+id = 33
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "picker labor"
+target = 4
+inputs = ["farming"]
+
+[[pops]]
+id = 34
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "spinner labor"
+target = 4
+inputs = ["clothworking"]
+
+[[pops]]
+id = 35
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "weaver labor"
+target = 4
+inputs = ["clothworking"]
+
+[[pops]]
+id = 36
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "craftsman labor"
+target = 4
+inputs = ["woodworking"]
+
+[[pops]]
+id = 37
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "kitchen labor"
+target = 4
+inputs = ["baking"]
+
+[[pops]]
+id = 38
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "baker labor"
+target = 4
+inputs = ["baking"]
+
+[[pops]]
+id = 39
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "brewer labor"
+target = 4
+inputs = ["brewing"]
+
+[[pops]]
+id = 40
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "joiner labor"
+target = 4
+inputs = ["woodworking"]
+
+[[pops]]
+id = 41
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "farmhand labor"
+target = 4
+inputs = ["farming"]
+
+[[pops.lines]]
+process = "craftsman labor"
+target = 4
+inputs = ["woodworking"]
+
+# The shoreline. Pop 42 owns the Shoreline Landowner, which holds the
+# shoreline plots and rents out their use. Pop 43 owns the Dock, which turns
+# shoreline use and longshoreman labor into port handling for traders. Pop 44 is
+# the longshoremen, who sell longshoreman labor, the labor the Dock hires. Their
+# wages are paid in local coin from the time they work, so a trade keeps its
+# labor bill at home.
+
+[[pops]]
+id = 42
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "make craftsmanship"
+target = 4
+
+[[pops]]
+id = 43
+species = "human"
+culture = "village"
+households = 5
+
+[[pops.lines]]
+process = "make craftsmanship"
+target = 4
+
+[[pops]]
+id = 44
+species = "human"
+culture = "village"
+households = 50
+
+[[pops.lines]]
+process = "longshoreman labor"
+target = 20

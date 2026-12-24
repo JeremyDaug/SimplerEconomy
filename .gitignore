@@ -23,3 +23,10 @@ Cargo.lock
 # Added by cargo
 
 /target
+
+# Tester captures. Keep at most a reference run, a current run, and one spare
+# locally. Do not commit them (token bloat, oversized history).
+/data/logs/
+
+# Scenario exports written by the visualizer.
+/exports/

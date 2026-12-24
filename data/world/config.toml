@@ -1,0 +1,231 @@
+# World data: gameplay tunables.
+# Missing keys keep the defaults in src/game/config.rs.
+
+# [pop]
+# childhood_years = 20.0
+# adulthood_years = 40.0
+# child_sex_ratio = 0.5
+# partnership_trend = 0.13
+# turn_length = 365.0
+# desire_share_minimum_divisor = 2.0
+# desire_share_minimum_tier = 1
+# A used desire good, such as a hut or a tool, ranks by the share of it a
+# day of use wears away (its wear rate, or its decay rate with no wear),
+# at least deal.min_wear, instead of by its full price. False ranks by price.
+# desire_use_wear = true
+# starting_coin_days = 10.0
+# offer_window_days = 3
+# offer_sold_share = 0.5
+# offer_cut = 0.5
+# offer_scale_min = 0.01
+# craft_window_days = 3
+# craft_sold_share = 0.5
+# craft_cut = 0.5
+# craft_unsold_cut = 1.0
+# craft_recover_share = 0.9
+# craft_min_steps = 1
+# plan_step_share = 0.01
+# plan_max_steps = 5
+# swap_price_share = 0.8
+# subsistence_stock_days = 5.0
+# coin_hunger = 0.5
+# subsistence_trade_days = 5
+# switch_share = 0.5
+# luxury_save_step_days = 2.0
+# owner_luxury_save_step_days = 1.0
+# labor_split_share = 0.1
+# labor_split_wait_days = 10
+# split_min_households = 25.0
+# labor_trade_days = 30
+# labor_trade_min_days = 3
+# craft_sales_weight = 0.2
+# labor_splits_per_day = 1
+# craft_dying_days = 30
+# craft_loss_days = 30
+
+# [market]
+# amv_epsilon = 1e-9
+# salability_default = 1.0
+# price_gain = 0.10
+# price_cap = 0.20
+# cost_margin = 0.10
+# unsold_fall = 0.005
+# Share of the core move kept on a day a good had buyable supply (an offer
+# of a buy step or more) and traded nothing. Needs [deal] enabled.
+# no_trade_damp = 0.25
+# Weight of the core sought-and-offered move in the daily price move. 1 is
+# the whole move; 0 turns the core move off, leaving recentering and the pull.
+# core_weight = 1.0
+# soft_age_days = 10.0
+# soft_age_ref_days = 10.0
+# soft_age_min_scale = 0.25
+# soft_age_max_scale = 4.0
+# soft_age_sale_weight = 1.0
+# soft_fall_share = 0.5
+# price_stab_weight = 1.0
+# price_tick = 0.0001
+
+# [labor]
+# time_per_labor = 16.0
+
+# [process]
+# Which input types may list a bucket of goods. Capital and factor slots
+# are used, not spent, so they may by default. Destroyed and consumed
+# slots may not, so a recipe's mass stays what its data says. Turning
+# bucket_consumed or bucket_destroyed on is not supported yet: the loader
+# accepts it, but firm line sharing, own supply and the margin check read
+# only a slot's current good, so a spent bucket would be mis-counted.
+# bucket_capital = true
+# bucket_factor = true
+# bucket_consumed = false
+# bucket_destroyed = false
+# Share under the current member's cost a member must reach before a slot
+# seeks it instead.
+# bucket_switch_margin = 0.1
+# Each day a slot's demand also goes to members cheaper than its current
+# one, each up to what was offered of it times (1 + bucket_probe_share)
+# plus bucket_probe_units, so buyers try a member before it is traded
+# without a jump in demand for it. Buyers take those units whole.
+# bucket_probe_units = 3.0
+# bucket_probe_share = 0.1
+
+# [firm]
+# owner_wage_basic_days = 3.0
+# owner_wage_margin_days = 30
+# owner_profit_share = 0.10
+# dividend_buffer_days = 10.0
+# Each firm's buffer is held to reserve_coin_share of all coin over the live firms.
+# reserve_coin_share = 0.5
+# The buffer is never under reserve_floor_days of the realized running cost.
+# reserve_floor_days = 10.0
+# Input buffer: input_buffer_base of the planned need, plus input_buffer_short
+# times (1 - recent buy fill) times the share of a unit that lasts
+# input_buffer_hold_days.
+# input_buffer_base = 0.01
+# input_buffer_short = 0.5
+# input_buffer_hold_days = 20.0
+# Each day a firm pays its owners at most excess_profit_multiple times its
+# recent positive margin a day out of its purse over its held starting
+# capital, buffer and kept funds, but never less than excess_drain_share of
+# that excess.
+# excess_profit_multiple = 1.0
+# excess_drain_share = 0.01
+# dividend_cost_days = 30
+# stock_offer_share = 0.10
+# stock_keep_share = 0.9
+# demand_window_days = 3.0
+# demand_headroom = 0.10
+# min_line_target = 0.05
+# found_target = 1.0
+# stock_buffer_days = 4.0
+# batch_days = 4.0
+# Runs a line that needs an input rotting in a day (labor) carries into the next
+# day's order for what it did not finish. 0 is off.
+# daily_catch_up_runs = 1.0
+# unsold_stock_days = 1.0
+# wage_reserve_days = 1.0
+# growth_window_days = 7.0
+# growth_sell_share = 0.9
+# growth_runway_days = 10.0
+# margin_push_margin = 2.0
+# margin_push_weight = 0.05
+# margin_push_max = 0.0   # 0 is off, the default after the fi_0 run. 0.15 turns it on at that run's value.
+# found_capital = 500.0
+# found_short_days = 10
+# found_served_short_days = 30
+# found_viable_days = 5.0
+# found_min_margin = 0.0
+# found_roc_weight = 1.0
+# owner_reinvest_share = 0.5
+# owner_reinvest_short_days = 10
+# found_cooldown_days = 30
+# found_share = 0.1
+# owner_split_found = true   # an owner pop splits in half to found when no other founder is found
+# owner_split_cushion_days = 3.0
+# found_hold_days = 30
+# owner_grace_days = 30
+# rent_offer_share = 1.0
+# last_supplier_hold_days = 90
+# last_supplier_burn_share = 0.10
+# below_cost_offer_days = 1.0
+
+# Bids and asks: each buyer and seller holds a signed share off the market
+# price per good, and a trade needs the bid to cover the ask.
+[deal]
+enabled = true
+# bid_start_max = 0.10
+# ask_start_max = 0.10
+# wealth_bonus_rate = 0.01
+# wealth_bonus_max = 0.25
+# random_tries = 2
+# Days in a row a seller's offer of a good sells nothing before its ask takes
+# whole cuts and stops bouncing back up. 0 is off.
+# zero_sale_days = 5
+# pick_price_slope = 1.0
+# pick_price_floor = 0.05
+# step = 0.01
+# A failed meeting moves a bid up and an ask down by min(step_max, gap + step).
+# A buyer that found no seller all day raises by step_max.
+# step_max = 0.075
+# A buyer that struck an ask more than overbid_margin under its bid lowers
+# its bid by overbid_step.
+# overbid_margin = 0.05
+# overbid_step = 0.01
+# Hard cap on every bid and ask differential: held within -band to +band
+# after every move and the daily recentering.
+# band = 0.50
+# Share of each day's average trade premium (trade price over the morning
+# price, less 1, value-weighted) moved into the core price, with every
+# differential of the good shifted the opposite way so effective prices hold.
+# 0 turns recentering off.
+# recenter_rate = 0.25
+# pull_rate = 0.4
+# pull_cap = 0.10
+# Producer quote balancing: a seller with a recipe aims its ask at its
+# break-even (recent paid input prices, owner wage and capital wear per
+# unit) times 1 + quote_margin, leaned by aggression. Unsold cuts taper
+# from a whole step at taper_span over break-even to taper_floor of a step.
+# Capital wears at least min_wear of its value a run. An input bid tapers
+# its raises to 0 at the value the output leaves for it, and a producer that
+# bought all it wanted probes its bid down probe_step. A line whose realized
+# sale price sits under break-even for margin_window_days steps down a run.
+# realized_rate = 0.2
+# quote_margin = 0.075
+# taper_span = 0.25
+# taper_floor = 0.2
+# min_wear = 0.01
+# margin_window_days = 10
+# probe_step = 0.01
+# producer_pull = 0.25
+# Soft bands: each day every bid and ask moves toward the market price by
+# quote_pull_strength * x^2 / (1 + x^2) of its log distance, x being that
+# distance over quote_pull_scale (ln 2). Near the market it barely moves; far
+# out it moves up to quote_pull_strength. 0 turns it off.
+# quote_pull_strength = 0.5
+# quote_pull_scale = 0.693
+# Fill-scaled steps: a quote's recent fill share (weight fill_rate a day)
+# under fill_balance pushes it toward a trade, up to step_max at no fill;
+# over it the quote moves away to test the market, an ask up and a bid down,
+# up to fill_pull_max at a full fill.
+# fill_balance = 0.85
+# fill_rate = 0.3
+# fill_pull_max = 0.025
+# A firm short of an input with coin over its reserve raises that bid by
+# 1 + min(reserve_bid_rate * (coin / reserve - 1), reserve_bid_max) times
+# the raise, and its ceiling for the input lifts by the same factor.
+# reserve_bid_rate = 0.5
+# reserve_bid_max = 1.0
+
+# [tech]
+# Days a tech one firm knows takes to spread to the market. Each firm that
+# knows it adds 1 / spread_days of progress a day. See data/world/techs.toml.
+# spread_days = 1000.0
+# Experience one pop craft run gives the market, where a firm run gives its
+# firm 1. Pops pool over the whole market, so they stay a slow background.
+# pop_experience_rate = 0.001
+
+# [religion]
+# Chance each day that a listed pop reconsiders its religion and draws one
+# by attraction. Runs only when religions.toml is loaded. See
+# docs/handoff/religion.md.
+# reconsider_chance = 0.01

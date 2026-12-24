@@ -1,0 +1,19 @@
+# Firm tester tunables. Missing keys keep the defaults in src/game/config.rs.
+# This file replaces data/world/config.toml for the tester only.
+
+[pop]
+# Days of each pop's basic desires held as starting coin. The world default
+# is 10. Thirty days is about a month of basics, so pops can shop while
+# crafts find prices.
+starting_coin_days = 30.0
+
+[firm]
+# A new firm opens at five runs, as the starting firms do, so a founder
+# puts in five times the default capital to cover them.
+found_target = 5.0
+found_capital = 2500.0
+
+[deal]
+# Bids and asks on, as in data/world/config.toml. Other keys keep the
+# defaults in src/game/config.rs.
+enabled = true

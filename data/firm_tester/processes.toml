@@ -1,0 +1,921 @@
+# Processes added by the firm tester. World processes stay in data/world.
+# Tool slots are buckets of wood (9), iron (12), bronze (16), steel (102)
+# and machine (103) tools, see the bucket note in data/world/processes.toml.
+# Steel tools have efficiency 1.25 and machine tools 1.5, the others 1.
+# Efficiency scales only a slot's own effects, so on the required tool slots
+# here, which have none, every member serves a run the same. Only the tool
+# shop's optional tool, { output = 1.0 }, gains: it adds 1.25 or 1.5, not 1.
+# Steel and machine tools are locked behind tech until the market has them.
+#
+# categories are industry tags for learning by experience, see
+# data/world/techs.toml. A firm's runs teach the firm. The steel firms at
+# the end name their tech with tech_source and stay locked until a firm or
+# the market unlocks it.
+#
+# A firm needs enough labor that its wages are real income: each recipe
+# takes twice the labor it first did. Its runs still beat subsistence on
+# time per unit, and with skilled labor they match or beat the craft that
+# makes the same good.
+#
+# Clothes and tools are kept and wear slowly, so pops replace only a few
+# a day. Their makers, and the cloth chain behind them, yield little per
+# run to match.
+#
+# Farmhand labor takes 1 time and yields 0.75 farmhand labor. Farming
+# skill is optional, 4 per run. Meeting it adds output 2.0 on top of the
+# base 1, which triples the labor, and runs short of it get the bonus for
+# the share of runs the skill covers. So a pop with no skill makes 0.75 an
+# hour, half the 1.5 of a pop holding the normal 2 skill per run, and a pop
+# holding twice that makes 2.25, half again. The run also returns that
+# skill: 4.4 is the 4 fed plus a tenth, the same return the other skills
+# use, and the flat 0.1 is on top of that.
+#
+# Agribusiness is industrial. Twenty farmhand labor and one wood tool, used
+# and returned, yield 400 grain. Make grain yields 40 for 5 time.
+#
+# Millhand labor takes 1 time and yields 0.75 millhand labor.
+# Clothworking skill is optional, 4 per run, and scales the labor the same
+# way farming does. The cloth firms are industrial. Make cotton spends 3 time for 6
+# cotton. The Cotton Farm spends 12 picker labor and 1 wood tool, used and
+# returned, and yields 30 cotton. Make thread spends 2 cotton and 1 time
+# for 1 thread. The Thread Mill spends 2 cotton, 8 spinner labor, and 1
+# wood tool and yields 5 thread. Make fabric spends 2 thread and 1 time
+# for 2 fabric. The Fabric Mill spends 2 thread, 8 weaver labor, and 1
+# wood tool and yields 10 fabric. The cottage chain spends 4 cotton and 5
+# time to make 1 clothes. The Clothes Mill spends 4 cotton, 16 millhand
+# labor, and 1 wood tool and yields 5 clothes.
+#
+# Every other labor takes 1 time and yields 0.75 labor, like those two,
+# and may draw a skill, 4 per run, which scales the labor the same way.
+# Picker labor draws farming, spinner and weaver labor clothworking,
+# craftsman and joiner labor woodworking, kitchen and baker labor baking,
+# brewer labor brewing, potter labor pottery, smith labor smithing,
+# metalworker labor metalworking, and goldsmith labor goldsmithing. Each firm hires a labor of its own trade, so
+# the firms spread over ten labor goods: farmhand for Agribusiness, picker
+# for the Cotton Farm, spinner for the Thread Mill, weaver for the Fabric
+# Mill, millhand for the Clothes Mill, craftsman for the Tool Shop, kitchen
+# for the Granary, baker for the Bakery, brewer for the Brewery, and joiner
+# for the Joinery.
+#
+# The Tool Shop is industrial. It spends 50 craftsman labor and 2 wood, with
+# one wood tool used and returned, and yields 4 wood tools. Every firm
+# holds a wood tool as capital, and tools decay, so the firms need a steady
+# supply. Make wood_tools spends 8 time and 1 wood for 1 tool.
+#
+# The Granary is industrial. It spends 4 kitchen labor and 20 grain, with
+# one wood tool used and returned, and yields 20 hardtack. Pops grow more
+# grain than they eat, and hardtack is the only good for provisions.
+#
+# The Bakery and the Brewery are industrial and sell the same basic food
+# pops make by subsistence and craft, so they compete with both. The Bakery
+# spends 8 baker labor, 10 grain, 10 water and 2 wood, with one wood
+# tool used and returned, and yields 120 bread, which make bread needs 20
+# time for. The Brewery spends 8 brewer labor, 10 grain and 10 water,
+# with one wood tool used and returned, and yields 80 beer, which make beer
+# needs 30 time for.
+#
+# The Joinery is industrial. It spends 16 joiner labor and 4 wood, with one
+# wood tool used and returned, and yields 4 furniture. No pop makes
+# furniture, so pops buy all of their furnishing from the Joinery, and its
+# labor is the only way a pop's time turns into furniture.
+#
+# The coal mine and the water works are industrial, and no firm starts
+# with them: a founder opens one when coal or water stays short. They
+# follow the firm norm, two fifths of a labor for each hour the craft
+# takes for the same output, which is twice the labor they would first
+# have taken, plus one wood tool used and returned. The coal mine spends
+# 20 miner labor for 50 coal, which make coal needs 50 time for. The water
+# works spends 8 carrier labor for 80 water, which make water needs 20
+# time for. Miner labor draws mining skill and carrier labor watering
+# skill.
+#
+# Every craft whose good a desire targets, or that feeds such a recipe,
+# has a firm recipe too, since a firm buys labor where a craft spends a
+# pop's own time, which a firm does not have. Each is industrial, so a
+# founder may open one when its good stays short, and no firm starts with
+# one. Each follows the firm norm: two fifths of a labor for each hour the
+# craft takes for the same output, the craft's goods, and one wood tool
+# used and returned. Each hires the labor of its craft's skill: craftsman
+# labor for woodworking, potter labor for pottery, smith labor for
+# smithing, metalworker labor for metalworking, and goldsmith labor for
+# goldsmithing. The lumber camp spends 10 craftsman labor for 40 wood,
+# which make wood needs 25 time for. The cabin builder spends 8 craftsman
+# labor and 12 wood for 4 cabins. The hut builder spends 12 craftsman
+# labor and 10 wood for 10 huts. The cooperage spends 16 craftsman labor
+# and 10 wood for 10 buckets. The clay pit spends 16 potter labor for 20
+# clay. The pottery spends 16 potter labor, 10 clay and 10 coal for 10
+# pots. The ironworks spends 20 smith labor for 10 iron. The tool forge
+# spends 16 smith labor, 5 iron and 5 wood for 5 iron tools. The
+# bladesmith spends 16 smith labor and 5 iron for 5 blades. The copper
+# mine and the tin mine each spend 20 metalworker labor for 10 of their
+# metal, and the bronze foundry the same for 10 bronze. The bronze forge
+# spends 16 metalworker labor, 5 bronze and 5 wood for 5 bronze tools. The
+# mirror works spends 16 metalworker labor and 5 bronze for 5 bronze
+# mirrors. The bronze jeweler spends 16 metalworker labor and 10 bronze
+# for 10 bronze jewelry. The gold mine spends 20 goldsmith labor for 10
+# gold. The token works spends 16 goldsmith labor and 10 gold for 10 gold
+# tokens. The jeweler spends 10 goldsmith labor and 5 gold for 5 jewelry.
+# Cargo, charcoal, duckats and the metal tokens other than gold meet no
+# desire, so they have no firm recipe. Clothes, thread, fabric, hardtack
+# and furniture already have one each.
+#
+# The Landowner rents out its land. Rent land holds one land, used and
+# returned, so the land stays with the firm and only its use is sold.
+# Unkept land yields a quarter of a land use. Upkeep, half a farmhand
+# labor for the land's day, adds three quarters, bringing it to one land
+# use. Improvement, four times that work in craftsman labor, two craftsman
+# labor, adds one more, so kept and improved land yields two. Both are
+# optional, so unkept land still rents and is never lost.
+
+[[processes]]
+id = 300
+name = "farmhand labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 40, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 40, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 200, amount = 0.75 },
+    { good = 40, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 301
+name = "agribusiness"
+categories = ["farming"]
+tags = ["industrial"]
+inputs = [
+    { good = 200, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 12, amount = 400.0 },
+]
+
+[[processes]]
+id = 302
+name = "millhand labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 54, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 54, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 201, amount = 0.75 },
+    { good = 54, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 303
+name = "clothes mill"
+categories = ["clothworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 201, amount = 16.0 },
+    { good = 50, amount = 4.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 53, amount = 5.0 },
+]
+
+[[processes]]
+id = 304
+name = "cotton farm"
+categories = ["farming", "clothworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 206, amount = 12.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 50, amount = 30.0 },
+]
+
+[[processes]]
+id = 305
+name = "thread mill"
+categories = ["clothworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 207, amount = 8.0 },
+    { good = 50, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 51, amount = 5.0 },
+]
+
+[[processes]]
+id = 306
+name = "fabric mill"
+categories = ["clothworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 208, amount = 8.0 },
+    { good = 51, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 52, amount = 10.0 },
+]
+
+[[processes]]
+id = 307
+name = "tool shop"
+categories = ["woodworking", "tools"]
+tags = ["industrial"]
+# A wood tool is optional capital: a shop with none still makes two tools a
+# run by hand, and one in hand doubles that to four, so a shop that lost its
+# last tool can make the next.
+inputs = [
+    { good = 204, amount = 50.0 },
+    { good = 18, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 1.0 }] },
+]
+outputs = [
+    { good = 20, amount = 2.0 },
+]
+
+[[processes]]
+id = 308
+name = "granary"
+categories = ["baking"]
+tags = ["industrial"]
+inputs = [
+    { good = 205, amount = 4.0 },
+    { good = 12, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 202, amount = 20.0 },
+]
+
+# Make bronze_jewelry spends 4 time and 1 bronze for 1 bronze jewelry.
+# Metalworking skill is optional and adds half again, as for the mirror.
+[[processes]]
+id = 309
+name = "make bronze_jewelry"
+categories = ["metalworking"]
+inputs = [
+    { good = 0, amount = 4.0 },
+    { good = 26, amount = 1.0 },
+    { good = 46, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 46, amount = 1.1 } }, { output = 0.5 }] },
+]
+outputs = [
+    { good = 203, amount = 1.0 },
+    { good = 46, amount = 0.01, fixed = true },
+]
+
+[[processes]]
+id = 310
+name = "bakery"
+categories = ["baking"]
+tags = ["industrial"]
+inputs = [
+    { good = 209, amount = 8.0 },
+    { good = 12, amount = 10.0 },
+    { good = 13, amount = 10.0 },
+    { good = 18, amount = 2.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 14, amount = 120.0 },
+]
+
+[[processes]]
+id = 311
+name = "brewery"
+categories = ["brewing"]
+tags = ["industrial"]
+inputs = [
+    { good = 210, amount = 8.0 },
+    { good = 12, amount = 10.0 },
+    { good = 13, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 36, amount = 80.0 },
+]
+
+[[processes]]
+id = 312
+name = "craftsman labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 44, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 44, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 204, amount = 0.75 },
+    { good = 44, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 313
+name = "kitchen labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 42, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 42, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 205, amount = 0.75 },
+    { good = 42, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 314
+name = "picker labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 40, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 40, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 206, amount = 0.75 },
+    { good = 40, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 315
+name = "spinner labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 54, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 54, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 207, amount = 0.75 },
+    { good = 54, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 316
+name = "weaver labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 54, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 54, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 208, amount = 0.75 },
+    { good = 54, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 317
+name = "baker labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 42, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 42, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 209, amount = 0.75 },
+    { good = 42, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 318
+name = "brewer labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 49, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 49, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 210, amount = 0.75 },
+    { good = 49, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 319
+name = "joiner labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 44, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 44, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 211, amount = 0.75 },
+    { good = 44, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 320
+name = "joinery"
+categories = ["woodworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 211, amount = 16.0 },
+    { good = 18, amount = 4.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 212, amount = 4.0 },
+]
+
+[[processes]]
+id = 321
+name = "rent land"
+inputs = [
+    { good = 1, amount = 1.0, type = "capital" },
+    { good = 200, amount = 0.5, optional = true, optional_effects = [{ output = 3.0 }] },
+    { good = 204, amount = 2.0, optional = true, optional_effects = [{ output = 4.0 }] },
+]
+outputs = [
+    { good = 2, amount = 0.25 },
+]
+
+[[processes]]
+id = 322
+name = "miner labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 47, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 47, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 213, amount = 0.75 },
+    { good = 47, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 323
+name = "carrier labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 41, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 41, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 214, amount = 0.75 },
+    { good = 41, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 324
+name = "coal mine"
+categories = ["mining", "fuel"]
+tags = ["industrial"]
+inputs = [
+    { good = 213, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 34, amount = 50.0 },
+]
+
+[[processes]]
+id = 325
+name = "water works"
+categories = ["watering"]
+tags = ["industrial"]
+inputs = [
+    { good = 214, amount = 8.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 13, amount = 80.0 },
+]
+
+[[processes]]
+id = 326
+name = "potter labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 48, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 48, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 215, amount = 0.75 },
+    { good = 48, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 327
+name = "smith labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 45, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 45, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 216, amount = 0.75 },
+    { good = 45, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 328
+name = "metalworker labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 46, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 46, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 217, amount = 0.75 },
+    { good = 46, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 329
+name = "goldsmith labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+    { good = 43, amount = 4.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 4.4 } }, { output = 2.0 }] },
+]
+outputs = [
+    { good = 218, amount = 0.75 },
+    { good = 43, amount = 0.1, fixed = true },
+]
+
+[[processes]]
+id = 330
+name = "lumber camp"
+categories = ["woodworking", "forestry"]
+tags = ["industrial"]
+inputs = [
+    { good = 204, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 18, amount = 40.0 },
+]
+
+[[processes]]
+id = 331
+name = "cabin builder"
+categories = ["woodworking", "building"]
+tags = ["industrial"]
+inputs = [
+    { good = 204, amount = 8.0 },
+    { good = 18, amount = 12.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 19, amount = 4.0 },
+]
+
+[[processes]]
+id = 332
+name = "hut builder"
+categories = ["woodworking", "building"]
+tags = ["industrial"]
+inputs = [
+    { good = 204, amount = 12.0 },
+    { good = 18, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 55, amount = 10.0 },
+]
+
+[[processes]]
+id = 333
+name = "cooperage"
+categories = ["woodworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 204, amount = 16.0 },
+    { good = 18, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 21, amount = 10.0 },
+]
+
+[[processes]]
+id = 334
+name = "clay pit"
+categories = ["pottery"]
+tags = ["industrial"]
+inputs = [
+    { good = 215, amount = 16.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 37, amount = 20.0 },
+]
+
+[[processes]]
+id = 335
+name = "pottery"
+categories = ["pottery"]
+tags = ["industrial"]
+inputs = [
+    { good = 215, amount = 16.0 },
+    { good = 37, amount = 10.0 },
+    { good = 34, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 38, amount = 10.0 },
+]
+
+[[processes]]
+id = 336
+name = "ironworks"
+categories = ["metallurgy", "smithing"]
+tags = ["industrial"]
+inputs = [
+    { good = 216, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 22, amount = 10.0 },
+]
+
+[[processes]]
+id = 337
+name = "tool forge"
+categories = ["smithing", "tools"]
+tags = ["industrial"]
+inputs = [
+    { good = 216, amount = 16.0 },
+    { good = 22, amount = 5.0 },
+    { good = 18, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 23, amount = 5.0 },
+]
+
+[[processes]]
+id = 338
+name = "bladesmith"
+categories = ["smithing"]
+tags = ["industrial"]
+inputs = [
+    { good = 216, amount = 16.0 },
+    { good = 22, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 28, amount = 5.0 },
+]
+
+[[processes]]
+id = 339
+name = "copper mine"
+categories = ["metallurgy", "mining"]
+tags = ["industrial"]
+inputs = [
+    { good = 217, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 24, amount = 10.0 },
+]
+
+[[processes]]
+id = 340
+name = "tin mine"
+categories = ["metallurgy", "mining"]
+tags = ["industrial"]
+inputs = [
+    { good = 217, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 25, amount = 10.0 },
+]
+
+[[processes]]
+id = 341
+name = "bronze foundry"
+categories = ["metallurgy", "metalworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 217, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 26, amount = 10.0 },
+]
+
+[[processes]]
+id = 342
+name = "bronze forge"
+categories = ["metalworking", "tools"]
+tags = ["industrial"]
+inputs = [
+    { good = 217, amount = 16.0 },
+    { good = 26, amount = 5.0 },
+    { good = 18, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 27, amount = 5.0 },
+]
+
+[[processes]]
+id = 343
+name = "mirror works"
+categories = ["metalworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 217, amount = 16.0 },
+    { good = 26, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 29, amount = 5.0 },
+]
+
+[[processes]]
+id = 344
+name = "bronze jeweler"
+categories = ["metalworking"]
+tags = ["industrial"]
+inputs = [
+    { good = 217, amount = 16.0 },
+    { good = 26, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 203, amount = 10.0 },
+]
+
+[[processes]]
+id = 345
+name = "gold mine"
+categories = ["mining", "goldsmithing"]
+tags = ["industrial"]
+inputs = [
+    { good = 218, amount = 20.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 15, amount = 10.0 },
+]
+
+[[processes]]
+id = 346
+name = "token works"
+categories = ["goldsmithing", "minting"]
+tags = ["industrial"]
+inputs = [
+    { good = 218, amount = 16.0 },
+    { good = 15, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 16, amount = 10.0 },
+]
+
+[[processes]]
+id = 347
+name = "jeweler"
+categories = ["goldsmithing"]
+tags = ["industrial"]
+inputs = [
+    { good = 218, amount = 10.0 },
+    { good = 15, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 17, amount = 5.0 },
+]
+
+# Steel firms, locked behind techs in data/world/techs.toml: steelmaking
+# (2) for the steelworks, steel toolmaking (3) for the steel tool forge,
+# fine steelwork (4) for the cutler, and machining (5) for the machine shop.
+# The machine shop's tool slot takes only steel or machine tools.
+
+[[processes]]
+id = 348
+name = "steelworks"
+tags = ["industrial"]
+categories = ["metallurgy", "smithing"]
+tech_source = 2
+inputs = [
+    { good = 216, amount = 20.0 },
+    { good = 22, amount = 10.0 },
+    { good = 34, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 57, amount = 5.0 },
+]
+
+[[processes]]
+id = 349
+name = "charcoal steelworks"
+tags = ["industrial"]
+categories = ["metallurgy", "smithing"]
+tech_source = 2
+inputs = [
+    { good = 216, amount = 20.0 },
+    { good = 22, amount = 10.0 },
+    { good = 35, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 57, amount = 5.0 },
+]
+
+[[processes]]
+id = 350
+name = "steel tool forge"
+tags = ["industrial"]
+categories = ["smithing", "tools"]
+tech_source = 3
+inputs = [
+    { good = 216, amount = 16.0 },
+    { good = 57, amount = 5.0 },
+    { good = 18, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 58, amount = 5.0 },
+]
+
+[[processes]]
+id = 351
+name = "cutler"
+tags = ["industrial"]
+categories = ["smithing"]
+tech_source = 4
+inputs = [
+    { good = 216, amount = 12.0 },
+    { good = 57, amount = 4.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 60, amount = 12.0 },
+]
+
+[[processes]]
+id = 352
+name = "machine shop"
+tags = ["industrial"]
+categories = ["tools", "machinery"]
+tech_source = 5
+inputs = [
+    { good = 217, amount = 24.0 },
+    { good = 57, amount = 10.0 },
+    { bucket = [58, 59], efficiency = [1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 59, amount = 4.0 },
+]
+
+# Armor and military supplies are industrial, so only firms make them, and
+# a firm buys labor where a craft spends a pop's own time. They live here,
+# beside the labor goods, because data/world is loaded on its own and does
+# not define smith or kitchen labor. Both follow the firm norm: two fifths
+# of a labor for each hour the time recipe took for the same output, the
+# recipe's goods, and one tool used and returned.
+
+# Armory. Smithing, like the bladesmith. 10 time and 2 iron made 1 armor,
+# so 4 smith labor and 2 iron make 1, or 20 smith labor and 10 iron make 5.
+[[processes]]
+id = 353
+name = "make armor"
+categories = ["smithing"]
+tags = ["industrial"]
+inputs = [
+    { good = 216, amount = 20.0 },
+    { good = 22, amount = 10.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 67, amount = 5.0 },
+]
+
+# Military supplies. Food and water rations packed for soldiers. 2 time,
+# 1 bread and 1 water made 1, so 0.8 kitchen labor, 1 bread and 1 water
+# make 1, or 4 kitchen labor, 5 bread and 5 water make 5. Kitchen labor is
+# the food-packing labor the Granary hires.
+[[processes]]
+id = 354
+name = "make military_supplies"
+categories = ["admin"]
+tags = ["industrial"]
+inputs = [
+    { good = 205, amount = 4.0 },
+    { good = 14, amount = 5.0 },
+    { good = 13, amount = 5.0 },
+    { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 69, amount = 5.0 },
+]
+
+# The Shoreline Landowner rents out its shoreline the way the Landowner
+# rents its land. One plot of shoreline is held, used and returned, and the
+# shoreline stays with the firm while its use is sold. Id 130 sits clear of
+# the world's processes, see the port handling process of data/world.
+[[processes]]
+id = 355
+name = "rent shoreline"
+inputs = [
+    { good = 3, amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 4, amount = 1.0 },
+]

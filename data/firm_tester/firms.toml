@@ -1,0 +1,327 @@
+# Firms for examples/firm_tester. Process names are loaded names.
+# An omitted target runs as many iterations as the inputs allow.
+# owners are pop ids. The market records them. One owner holds the firm.
+# Several hold equal parts.
+# stock is opening property. Each firm notes the pile that covers its first
+# five runs. Worker pops hold five times the households they once did, so the
+# firms start five times as large.
+# Labor decays at 1, so a larger pile would rot that night. The 5000
+# Duckats are the starter purse. They pay the owner and buy later inputs.
+# Land is the one pile that is not scaled: 2000 land covers the 1555
+# households at the start.
+
+[[firms]]
+id = 1
+name = "Agribusiness"
+owners = [30]
+
+[[firms.lines]]
+process = "agribusiness"
+
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "farmhand_labor"
+amount = 5
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 2
+name = "Clothes Mill"
+owners = [32]
+
+[[firms.lines]]
+process = "clothes mill"
+
+# Five wood tools, five millhand labor, and 20 cotton cover five mill runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "millhand_labor"
+amount = 5
+
+[[firms.stock]]
+good = "cotton"
+amount = 20
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 3
+name = "Cotton Farm"
+owners = [33]
+
+[[firms.lines]]
+process = "cotton farm"
+
+# Five wood tools and five picker labor cover five cotton runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "picker_labor"
+amount = 5
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 4
+name = "Thread Mill"
+owners = [34]
+
+[[firms.lines]]
+process = "thread mill"
+
+# Five wood tools, five spinner labor, and 10 cotton cover five thread runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "spinner_labor"
+amount = 5
+
+[[firms.stock]]
+good = "cotton"
+amount = 10
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 5
+name = "Fabric Mill"
+owners = [35]
+
+[[firms.lines]]
+process = "fabric mill"
+
+# Five wood tools, five weaver labor, and 10 thread cover five fabric runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "weaver_labor"
+amount = 5
+
+[[firms.stock]]
+good = "thread"
+amount = 10
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 6
+name = "Tool Shop"
+owners = [36]
+
+[[firms.lines]]
+process = "tool shop"
+inputs = ["wood_tools"]
+
+# Five wood tools, five craftsman labor, and 10 wood cover five tool runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "craftsman_labor"
+amount = 5
+
+[[firms.stock]]
+good = "wood"
+amount = 10
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 7
+name = "Granary"
+owners = [37]
+
+[[firms.lines]]
+process = "granary"
+
+# Five wood tools, five kitchen labor, and 100 grain cover five hardtack runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "kitchen_labor"
+amount = 5
+
+[[firms.stock]]
+good = "grain"
+amount = 100
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 8
+name = "Bakery"
+owners = [38]
+
+[[firms.lines]]
+process = "bakery"
+
+# Five wood tools, five baker labor, and the bakery inputs cover the first five runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "baker_labor"
+amount = 5
+
+[[firms.stock]]
+good = "grain"
+amount = 50
+
+[[firms.stock]]
+good = "water"
+amount = 50
+
+[[firms.stock]]
+good = "wood"
+amount = 10
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 9
+name = "Brewery"
+owners = [39]
+
+[[firms.lines]]
+process = "brewery"
+
+# Five wood tools, five brewer labor, and the brewery inputs cover the first five runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "brewer_labor"
+amount = 5
+
+[[firms.stock]]
+good = "grain"
+amount = 50
+
+[[firms.stock]]
+good = "water"
+amount = 50
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 10
+name = "Joinery"
+owners = [40]
+
+[[firms.lines]]
+process = "joinery"
+
+# Five wood tools, five joiner labor, and 20 wood cover five furniture runs.
+[[firms.stock]]
+good = "wood_tools"
+amount = 5
+
+[[firms.stock]]
+good = "joiner_labor"
+amount = 5
+
+[[firms.stock]]
+good = "wood"
+amount = 20
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 11
+name = "Landowner"
+owners = [41]
+
+# All the land there is. Rent land starts at all of it.
+[[firms.lines]]
+process = "rent land"
+target = 2000
+inputs = ["farmhand_labor", "craftsman_labor"]
+
+[[firms.stock]]
+good = "land"
+amount = 2000
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+# The shoreline: a limited kind of land that only docks can use. The
+# Shoreline Landowner holds the plots and sells their use. The Dock runs
+# port handling, the cargo capacity traders must buy to cross the border,
+# see crate::game::trade. A founder can open more docks wherever port
+# handling is dear.
+[[firms]]
+id = 12
+name = "Shoreline Landowner"
+owners = [42]
+
+[[firms.lines]]
+process = "rent shoreline"
+target = 20
+
+[[firms.stock]]
+good = "shoreline"
+amount = 20
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
+
+[[firms]]
+id = 13
+name = "Dock"
+owners = [43]
+
+[[firms.lines]]
+process = "port handling"
+target = 10
+
+[[firms.stock]]
+good = "longshoreman_labor"
+amount = 20
+
+[[firms.stock]]
+good = "shoreline use"
+amount = 10
+
+[[firms.stock]]
+good = "duckats"
+amount = 5000
