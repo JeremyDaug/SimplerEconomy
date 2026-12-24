@@ -438,23 +438,23 @@ impl Visualizer {
         };
         let mut result = None;
         let id = if is_bid { format!("bid_{good}") } else { format!("ask_{good}") };
-        egui::ComboBox::from_id_salt(id).selected_text(sel).width(50.0).show_ui(ui, |ui| {
-            if ui.selectable_label(current.is_none(), "-").clicked() { result = Some(None); }
-            if ui.selectable_label(matches!(current, Some(PriceMode::Absolute(_))), "Abs").clicked() {
-                result = Some(Some(PriceMode::Absolute(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(1.0))));
-            }
-            if ui.selectable_label(matches!(current, Some(PriceMode::Relative(_))), "Rel%").clicked() {
-                result = Some(Some(PriceMode::Relative(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0))));
-            }
-            if allow_cost && ui.selectable_label(matches!(current, Some(PriceMode::Cost(_))), "Cost%").clicked() {
-                result = Some(Some(PriceMode::Cost(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0))));
-            }
-        });
-        let mut val = current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
-        let is_pct = matches!(current, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
-        let step = if is_pct { 1.0 } else { 0.01 };
-        let suffix = if is_pct { "%" } else { "" };
         ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt(id).selected_text(sel).width(50.0).show_ui(ui, |ui| {
+                if ui.selectable_label(current.is_none(), "-").clicked() { result = Some(None); }
+                if ui.selectable_label(matches!(current, Some(PriceMode::Absolute(_))), "Abs").clicked() {
+                    result = Some(Some(PriceMode::Absolute(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(1.0))));
+                }
+                if ui.selectable_label(matches!(current, Some(PriceMode::Relative(_))), "Rel%").clicked() {
+                    result = Some(Some(PriceMode::Relative(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0))));
+                }
+                if allow_cost && ui.selectable_label(matches!(current, Some(PriceMode::Cost(_))), "Cost%").clicked() {
+                    result = Some(Some(PriceMode::Cost(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0))));
+                }
+            });
+            let mut val = current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
+            let is_pct = matches!(current, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
+            let step = if is_pct { 1.0 } else { 0.01 };
+            let suffix = if is_pct { "%" } else { "" };
             if ui.small_button("-").clicked() { val = (val - step).clamp(-100.0, 10000.0); result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) })); }
             if ui.add(egui::DragValue::new(&mut val).speed(step).range(-100.0..=10000.0).suffix(suffix)).changed() {
                 result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) }));
@@ -616,12 +616,26 @@ impl Visualizer {
                 }
             }
         }
-        ui.vertical(|ui| {
-            ui.label(format!("Revenue: {:.1}", revenue));
-            ui.label(format!("Inputs: {:.1}", input_cost));
-            ui.label(format!("Owner pay: {:.1}", pay));
-            let net = revenue - input_cost - pay;
-            self.colored_num(ui, net, true);
+        let dividend = firm.map(|f| f.budget.dividend).unwrap_or(0.0);
+        egui::Grid::new("budget").striped(true).show(ui, |ui| {
+            ui.label("");
+            ui.label("Amount");
+            ui.end_row();
+            ui.label("Revenue");
+            self.colored_num(ui, revenue, true);
+            ui.end_row();
+            ui.label("Inputs");
+            self.colored_num(ui, input_cost, false);
+            ui.end_row();
+            ui.label("Owner pay");
+            self.colored_num(ui, pay, false);
+            ui.end_row();
+            ui.label("Dividend");
+            self.colored_num(ui, dividend, false);
+            ui.end_row();
+            ui.label("Net");
+            self.colored_num(ui, revenue - input_cost - pay - dividend, true);
+            ui.end_row();
         });
     }
 
@@ -649,9 +663,17 @@ impl Visualizer {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(format!("Estimate: cost {:.1}, revenue {:.1}, margin {:.1}", est_cost, est_rev, est_rev - est_cost));
+            ui.label("Estimate:");
+            ui.colored_label(egui::Color32::RED, format!("cost {:.1}", est_cost));
+            ui.colored_label(egui::Color32::GREEN, format!("rev {:.1}", est_rev));
+            let margin = est_rev - est_cost;
+            ui.colored_label(if margin >= 0.0 { egui::Color32::GREEN } else { egui::Color32::RED }, format!("margin {:.1}", margin));
             ui.separator();
-            ui.label(format!("Yesterday: cost {:.1}, revenue {:.1}, margin {:.1}", yest_cost, yest_rev, yest_rev - yest_cost));
+            ui.label("Yesterday:");
+            ui.colored_label(egui::Color32::RED, format!("cost {:.1}", yest_cost));
+            ui.colored_label(egui::Color32::GREEN, format!("rev {:.1}", yest_rev));
+            let ymargin = yest_rev - yest_cost;
+            ui.colored_label(if ymargin >= 0.0 { egui::Color32::GREEN } else { egui::Color32::RED }, format!("margin {:.1}", ymargin));
         });
     }
 
