@@ -23,7 +23,7 @@ fn main() {
     actors.firms.insert(1, firm);
     market.pops.insert(1);
     market.firms.insert(1);
-    let mut state = PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false };
+    let mut state = PlayState { factuals, market, actors, ledger: CoinLedger::default(), turn: 0, is_paused: false, player_pop: None, player_firm: None };
     println!("start: owner {} outstanding {} treasury {}",
         state.actors.pops[&1].holding(share_id(1)),
         state.actors.firms[&1].shares_outstanding,
