@@ -310,7 +310,10 @@ impl Visualizer {
                 let gname = self.state.factuals.get_good(*good).map(|g| g.name.clone()).unwrap_or_default();
                 let can_bid = is_merchant || inputs.contains(good);
                 let can_ask = is_merchant || outputs.contains(good);
-                ui.label(&gname);
+                if ui.link(&gname).clicked() {
+                    self.selected_good = Some(*good);
+                    self.show_goods = true;
+                }
                 let mut new_modes = modes;
                 if can_bid {
                     let sel = match modes.bid {
