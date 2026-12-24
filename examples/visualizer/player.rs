@@ -436,9 +436,10 @@ impl Visualizer {
         let mut val = current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
         let is_pct = matches!(current, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
         let step = if is_pct { 1.0 } else { 0.01 };
+        let suffix = if is_pct { "%" } else { "" };
         ui.horizontal(|ui| {
             if ui.small_button("-").clicked() { val = (val - step).clamp(-100.0, 10000.0); result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) })); }
-            if ui.add(egui::DragValue::new(&mut val).speed(step).range(-100.0..=10000.0)).changed() {
+            if ui.add(egui::DragValue::new(&mut val).speed(step).range(-100.0..=10000.0).suffix(suffix)).changed() {
                 result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) }));
             }
             if ui.small_button("+").clicked() { val = (val + step).clamp(-100.0, 10000.0); result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) })); }
