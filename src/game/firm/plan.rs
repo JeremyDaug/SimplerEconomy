@@ -141,7 +141,7 @@ impl Firm {
                 // the demand has gone.
                 let unmet = self.unmet_trend.unwrap_or(0.0);
                 let per_run = self.realized_per_run(0, process, market);
-                let has_demand = unmet + 1e-9 >= per_run * 0.5;
+                let has_demand = unmet + 1e-9 >= per_run * factuals.config.firm.thin_demand_ratio;
                 if current + 1e-9 < aim && marks == 3 && has_demand && self.may_grow(process, current, market, factuals) {
                     let stepped = self.gap_step(current, aim, self.ramp_step(0, process, market, factuals));
                     self.cap_by_runway(stepped, process, market, factuals)
@@ -200,7 +200,7 @@ impl Firm {
     /// [`FirmGoal::Buyback`]: crate::game::personality::FirmGoal::Buyback
     /// [`FirmGoal::Reissue`]: crate::game::personality::FirmGoal::Reissue
     /// [`FirmGoal::Acquire`]: crate::game::personality::FirmGoal::Acquire
-    pub fn execute_plan(&mut self, _factuals: &Factuals, market: Option<&Market>) {
+    pub fn execute_plan(&mut self, factuals: &Factuals, market: Option<&Market>) {
         use crate::game::personality::FirmGoal;
         let Some(step) = self.plan.active().cloned() else { return; };
         let Some(market) = market else { return; };
@@ -211,7 +211,7 @@ impl Firm {
                 let id = crate::game::share::share_id(self.id);
                 let outstanding = self.shares_outstanding;
                 let total = crate::game::good::SHARES_PER_FIRM;
-                let target = (outstanding / 2.0).ceil().max((total * 0.1).ceil()).min(outstanding);
+                let target = (outstanding / 2.0).ceil().max((total * crate::game::config::FIRM_SHARE_MIN_FRACTION).ceil()).min(outstanding);
                 let have = self.holding(id);
                 if outstanding <= 1.0 || have + 1e-9 >= target { return; }
                 // Traded today: hold the bid. Do not chase a price that cleared.
@@ -227,12 +227,12 @@ impl Firm {
                 if market.goods.get(&id).is_some_and(|r| r.volume > 0.0) { return; }
                 let price = market.price(id).max(1.0);
                 let ask = self.deal.ask_abs.get(&id).copied().unwrap_or(price);
-                self.deal.ask_abs.insert(id, (ask * 0.95).max(1.0));
+                self.deal.ask_abs.insert(id, (ask * factuals.config.firm.ask_hold_fraction).max(1.0));
             }
             FirmGoal::Acquire { firm } => {
                 // Accumulate shares toward a controlling stake (supermajority >= 7/10).
                 let id = crate::game::share::share_id(firm);
-                let target_shares = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+                let target_shares = (crate::game::good::SHARES_PER_FIRM * factuals.config.firm.share_control_fraction).ceil();
                 if self.holding(id) + 1e-9 >= target_shares { return; }
                 let price = market.price(id).max(1.0);
                 let bid = self.deal.bid_abs.get(&id).copied().unwrap_or(price);
@@ -500,7 +500,7 @@ impl Firm {
             Some(FirmGoal::SaveFor { days }) => self.plan.fund + 1e-9 >= days * self.day_cost().unwrap_or(1.0),
             Some(FirmGoal::PriceTarget { good, .. }) => {
                 let sold = self.property.get(good).is_some_and(|row| row.sold > 1e-9);
-                sold && self.deal.ask_abs.get(good).is_some_and(|ask| *ask + 1e-9 >= self.plan.aim * 0.95)
+                sold && self.deal.ask_abs.get(good).is_some_and(|ask| *ask + 1e-9 >= self.plan.aim * crate::game::config::FIRM_ASK_HOLD_FRACTION)
             }
             Some(FirmGoal::SalesTarget { good, per_day }) => {
                 self.property.get(good).is_some_and(|r| r.sold + 1e-9 >= *per_day)
@@ -509,12 +509,12 @@ impl Firm {
                 let id = crate::game::share::share_id(self.id);
                 let outstanding = self.shares_outstanding;
                 let total = crate::game::good::SHARES_PER_FIRM;
-                let target = (outstanding / 2.0).ceil().max((total * 0.1).ceil()).min(outstanding.max(1.0));
+                let target = (outstanding / 2.0).ceil().max((total * crate::game::config::FIRM_SHARE_MIN_FRACTION).ceil()).min(outstanding.max(1.0));
                 outstanding <= 1.0 || self.holding(id) + 1e-9 >= target
             }
             Some(FirmGoal::Reissue) => self.holding(crate::game::share::share_id(self.id)) <= self.plan.aim + 1e-9,
             Some(FirmGoal::Acquire { firm }) => {
-                let target_shares = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+                let target_shares = (crate::game::good::SHARES_PER_FIRM * crate::game::config::FIRM_SHARE_CONTROL_FRACTION).ceil();
                 self.holding(crate::game::share::share_id(*firm)) + 1e-9 >= target_shares
             }
             Some(FirmGoal::Gather { good, target }) => self.holding(*good) + 1e-9 >= *target,
@@ -559,7 +559,7 @@ impl Firm {
         match step {
             FirmGoal::AddLine { process } => {
                 if let Some(target) = target_of(self, process) {
-                    let mut aim = (target * (1.25 + 0.25 * aggressive)).max(target + run_step(target, true));
+                    let mut aim = (target * (factuals.config.firm.aggressive_aim_base + factuals.config.firm.aggressive_aim_slope * aggressive)).max(target + run_step(target, true));
                     if target >= 1.0 {
                         aim = aim.ceil();
                     }
@@ -578,7 +578,7 @@ impl Firm {
                     self.plan.stats.closes += 1;
                 } else if let Some(target) = target_of(self, process) {
                     self.plan.stats.trims += 1;
-                    let mut aim = target * (0.75 - 0.15 * passive);
+                    let mut aim = target * (factuals.config.firm.passive_aim_base - factuals.config.firm.passive_aim_slope * passive);
                     if target >= 1.0 {
                         aim = aim.floor();
                     }
@@ -609,7 +609,7 @@ impl Firm {
             FirmGoal::Reissue => {
                 let treasury = self.holding(crate::game::share::share_id(self.id));
                 let total = crate::game::good::SHARES_PER_FIRM;
-                let sell = (treasury / 2.0).ceil().max((total * 0.1).ceil()).min(treasury);
+                let sell = (treasury / 2.0).ceil().max((total * factuals.config.firm.share_min_fraction).ceil()).min(treasury);
                 self.plan.aim = (treasury - sell).max(0.0);
             }
             FirmGoal::Research => {
@@ -812,7 +812,7 @@ impl Firm {
     /// not pile onto the lowest firm id.
     pub fn pick_acquire_target(&self, factuals: &Factuals, market: Option<&Market>) -> Option<usize> {
         let own = crate::game::share::share_id(self.id);
-        let target_cap = (crate::game::good::SHARES_PER_FIRM * 0.67).ceil();
+        let target_cap = (crate::game::good::SHARES_PER_FIRM * factuals.config.firm.share_control_fraction).ceil();
 
         let tie_key = |buyer_id: usize, target_id: usize| -> u64 {
             let mut z = (buyer_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -967,10 +967,10 @@ impl Firm {
                 chosen
             };
             let step = match pick {
-                0 => FirmGoal::SaveFor { days: if self.settling { factuals.config.firm.settle_save_days } else { 15.0 } },
+                0 => FirmGoal::SaveFor { days: if self.settling { factuals.config.firm.settle_save_days } else { factuals.config.firm.goal_save_days } },
                 1 => FirmGoal::AddLine { process },
                 2 => FirmGoal::DropLine { process: weak },
-                3 => FirmGoal::Gather { good, target: 10.0 },
+                3 => FirmGoal::Gather { good, target: factuals.config.firm.goal_gather_target },
                 4 => FirmGoal::PriceTarget { good, target: market.map(|m| m.price(good)).unwrap_or(1.0) },
                 5 => {
                     let base = self.property.get(&good).and_then(|r| r.sold_trend).unwrap_or(1.0);
@@ -1167,10 +1167,10 @@ impl Firm {
                 let current = self.production_line_at(at).target
                     .unwrap_or(self.production_line_at(at).attempted)
                     .max(FIRM_MIN_TARGET);
-                let falling = row.is_some_and(|row| row.price_trend < -0.005);
+                let falling = row.is_some_and(|row| row.price_trend < -factuals.config.firm.price_trend_fall_threshold);
                 let per_run = self.realized_per_run(at, process, market);
                 let unmet = (sought - row.map_or(0.0, |row| row.volume)).max(0.0);
-                let thin = unmet + 1e-9 < per_run * 0.5;
+                let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
                 let next = if falling || thin {
                     self.gap_step(current, runs.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
                 } else {
@@ -1203,8 +1203,8 @@ impl Firm {
             let own_want = self.own_want(factuals, at);
             let market_gap = if at > 0 { self.chase_gap(at, process, market, factuals) } else { 0.0 };
             let unmet = if at > 0 { market_gap + own_want } else { self.unmet_trend.unwrap_or(0.0) };
-            let thin = unmet + 1e-9 < per_run * 0.5;
-            let falling = price_trend < -0.005;
+            let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
+            let falling = price_trend < -factuals.config.firm.price_trend_fall_threshold;
             // A line that made or sold nothing has no sales or output value
             // to show a profit, so a short good whose recipe clears its
             // inputs at market prices also pulls it.
@@ -1821,7 +1821,7 @@ impl Firm {
                 .filter(|input| !input.is_optional() && input.good != TIME)
                 .map(|input| input.good)
                 .collect();
-            let short: Vec<usize> = required.iter().copied().filter(|&good| self.input_shortfall(good) >= 0.1).collect();
+            let short: Vec<usize> = required.iter().copied().filter(|&good| self.input_shortfall(good) >= factuals.config.firm.input_shortfall_threshold).collect();
             self.chronic.insert(at, if short.is_empty() { required } else { short });
         } else if cap <= 1e-9 || backlog < cap / 2.0 {
             self.chronic.remove(&at);

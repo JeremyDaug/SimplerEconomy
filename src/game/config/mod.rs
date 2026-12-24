@@ -916,6 +916,13 @@ mod relations;
 pub use pop::PopConfig;
 pub use market::{MarketConfig, DealConfig, MarketPriorityConfig};
 pub use firm::{FirmConfig, ManagementConfig, MutualConfig, SubfirmConfig};
+pub use firm::{
+    FIRM_THIN_DEMAND_RATIO, FIRM_CASH_TARGET_SHRINK_MULT, FIRM_CASH_TARGET_GROW_MULT,
+    FIRM_PRICE_TREND_FALL_THRESHOLD, FIRM_SHARE_CONTROL_FRACTION, FIRM_SHARE_MIN_FRACTION,
+    FIRM_PERSONALITY_INHERIT_RATE, FIRM_AGGRESSIVE_AIM_BASE, FIRM_AGGRESSIVE_AIM_SLOPE,
+    FIRM_PASSIVE_AIM_BASE, FIRM_PASSIVE_AIM_SLOPE, FIRM_GOAL_SAVE_DAYS, FIRM_GOAL_GATHER_TARGET,
+    FIRM_ASK_HOLD_FRACTION, FIRM_INPUT_SHORTFALL_THRESHOLD,
+};
 pub use relations::{RelationsConfig, ASSOCIATION_COFOUND_SEED_RELATION};
 
 fn finite(problems: &mut Vec<String>, name: &str, value: f64) -> bool {
