@@ -2854,6 +2854,7 @@ impl Firm {
 
 mod plan;
 mod goal;
+mod capital;
 mod row;
 #[cfg(test)]
 mod tests;
