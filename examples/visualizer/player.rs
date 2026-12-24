@@ -366,6 +366,7 @@ impl Visualizer {
         ui.label("Inputs");
         egui::Grid::new(format!("in_{}", proc.id)).striped(true).show(ui, |ui| {
             ui.label("Good");
+            ui.label("Held");
             ui.label("Bought");
             ui.label("Consumed");
             ui.label("Used");
@@ -376,12 +377,13 @@ impl Visualizer {
             for input in &proc.inputs {
                 if input.good == simpler_economy::game::good::TIME { continue; }
                 let name = self.state.factuals.get_good(input.good).map(|g| g.name.clone()).unwrap_or_default();
-                let (bought, consumed, used, lost) = firm.map(|f| {
+                let (held, bought, consumed, used, lost) = firm.map(|f| {
                     let bought = f.day_bought.get(&input.good).copied().unwrap_or(0.0);
                     let row = f.property.get(&input.good);
-                    (bought, row.map(|r| r.consumed).unwrap_or(0.0), row.map(|r| r.used).unwrap_or(0.0), row.map(|r| r.lost).unwrap_or(0.0))
-                }).unwrap_or((0.0, 0.0, 0.0, 0.0));
+                    (row.map(|r| r.quantity).unwrap_or(0.0), bought, row.map(|r| r.consumed).unwrap_or(0.0), row.map(|r| r.used).unwrap_or(0.0), row.map(|r| r.lost).unwrap_or(0.0))
+                }).unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0));
                 ui.label(&name);
+                ui.label(format!("{:.1}", held));
                 self.colored_num(ui, bought, true);
                 self.colored_num(ui, consumed, false);
                 self.colored_num(ui, used, false);
@@ -407,6 +409,7 @@ impl Visualizer {
         ui.label("Outputs");
         egui::Grid::new(format!("out_{}", proc.id)).striped(true).show(ui, |ui| {
             ui.label("Good");
+            ui.label("Held");
             ui.label("Produced");
             ui.label("Sold");
             ui.label("Throughput");
@@ -415,12 +418,13 @@ impl Visualizer {
             let mut ask_rev = 0.0;
             for output in &proc.outputs {
                 let name = self.state.factuals.get_good(output.good).map(|g| g.name.clone()).unwrap_or_default();
-                let (produced, sold) = firm.map(|f| {
+                let (held, produced, sold) = firm.map(|f| {
                     let row = f.property.get(&output.good);
-                    (row.map(|r| r.produced).unwrap_or(0.0), row.map(|r| r.sold).unwrap_or(0.0))
-                }).unwrap_or((0.0, 0.0));
+                    (row.map(|r| r.quantity).unwrap_or(0.0), row.map(|r| r.produced).unwrap_or(0.0), row.map(|r| r.sold).unwrap_or(0.0))
+                }).unwrap_or((0.0, 0.0, 0.0));
                 let throughput = sold - produced;
                 ui.label(&name);
+                ui.label(format!("{:.1}", held));
                 self.colored_num(ui, produced, true);
                 self.colored_num(ui, sold, true);
                 self.colored_num(ui, throughput, true);
@@ -472,6 +476,7 @@ impl Visualizer {
         let mut to_update: Vec<(usize, GoodPriceModes)> = Vec::new();
         egui::Grid::new("price_grid").striped(true).show(ui, |ui| {
             ui.label("Good");
+            ui.label("Held");
             ui.label("Bid");
             ui.label("Bid value");
             ui.label("Ask");
@@ -493,6 +498,10 @@ impl Visualizer {
                     self.selected_good = Some(*good);
                     self.show_goods = true;
                 }
+                let held = self.state.actors.firms.get(&firm_id)
+                    .and_then(|f| f.property.get(good).map(|r| r.quantity))
+                    .unwrap_or(0.0);
+                ui.label(format!("{:.1}", held));
                 let mut new_modes = modes;
                 if can_bid {
                     let sel = match modes.bid {
