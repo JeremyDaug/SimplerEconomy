@@ -573,28 +573,15 @@ impl Visualizer {
 
     fn income_chart(&mut self, ui: &mut egui::Ui, firm_id: usize) {
         use super::charts::{ChartSpec, Series};
-        let firm = self.state.actors.firms.get(&firm_id);
-        let mut revenue = 0.0;
-        let mut cost = 0.0;
-        if let Some(f) = firm {
-            for line in f.production_lines() {
-                if let Some(proc) = self.state.factuals.get_process(line.process) {
-                    for input in &proc.inputs {
-                        if input.good == simpler_economy::game::good::TIME { continue; }
-                        let bought = f.day_bought.get(&input.good).copied().unwrap_or(0.0);
-                        cost += bought * self.state.market.price(input.good);
-                    }
-                    for output in &proc.outputs {
-                        let sold = f.property.get(&output.good).map(|r| r.sold).unwrap_or(0.0);
-                        revenue += sold * self.state.market.price(output.good);
-                    }
-                }
-            }
-        }
+        let hist = self.firm_history.get(&firm_id);
+        let (income, expenses): (Vec<_>, Vec<_>) = hist.map(|h| {
+            (h.iter().map(|d| (d.day, d.income)).collect(), h.iter().map(|d| (d.day, d.expenses)).collect())
+        }).unwrap_or_default();
+        if income.is_empty() { return; }
         let spec = ChartSpec::lines("player/income", "Income vs Expense", vec![
-            Series::new(0, "Revenue", vec![(0, revenue)]).colored(super::charts::FIRM),
-            Series::new(1, "Cost", vec![(0, cost)]).colored(super::charts::EXPENSES),
-        ]).size(egui::vec2(200.0, 100.0));
+            Series::new(0, "Income", income).colored(super::charts::FIRM),
+            Series::new(1, "Expenses", expenses).colored(super::charts::EXPENSES),
+        ]).size(egui::vec2(300.0, 120.0));
         self.chart(ui, spec);
     }
 
