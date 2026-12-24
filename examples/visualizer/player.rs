@@ -130,20 +130,26 @@ impl Visualizer {
 
     fn player_firm_panel(&mut self, ui: &mut egui::Ui, id: usize) {
         ui.heading(format!("Firm {id}"));
-        let Some(firm) = self.state.actors.firms.get(&id) else {
-            ui.label("Firm missing.");
-            return;
+        let (coin, complexity, work_need, fulfillment, short_days, paid_today) = {
+            let Some(firm) = self.state.actors.firms.get(&id) else {
+                ui.label("Firm missing.");
+                return;
+            };
+            let coin = self.state.market.principal().and_then(|c| firm.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
+            let m = &firm.management;
+            (coin, m.complexity, m.work_need, m.fulfillment, m.short_days, m.paid_today)
         };
-        let coin = self.state.market.principal().and_then(|c| firm.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
         ui.label(format!("Coin: {:.1}", coin));
-        let mgmt = &firm.management;
-        ui.label(format!("Complexity: {:.1} (need {:.1}, fulfillment {:.0}%)", mgmt.complexity, mgmt.work_need, mgmt.fulfillment * 100.0));
-        if mgmt.fulfillment < 1.0 {
-            ui.label(format!("Short {} days, paid {:.1} today", mgmt.short_days, mgmt.paid_today));
+        self.budget_breakdown(ui, id);
+        self.income_chart(ui, id);
+        ui.label(format!("Complexity: {:.1} (need {:.1}, fulfillment {:.0}%)", complexity, work_need, fulfillment * 100.0));
+        if fulfillment < 1.0 {
+            ui.label(format!("Short {} days, paid {:.1} today", short_days, paid_today));
         }
         ui.separator();
 
         // Available processes (tech-gated, not already added).
+        let firm = self.state.actors.firms.get(&id).unwrap();
         let market_tech = &self.state.market.tech;
         let firm_tech = &firm.tech;
         let holders = [firm_tech, market_tech];
@@ -301,6 +307,8 @@ impl Visualizer {
                             if is_bid { entry.bid = mode; } else { entry.ask = mode; }
                         }
                     }
+                    // Line estimate and yesterday's results.
+                    self.line_summary(ui, id, proc);
                 }
             });
         }
@@ -412,6 +420,15 @@ impl Visualizer {
     }
 
 
+
+    fn mode_price(&self, good: usize, mode: PriceMode, _firm_id: usize) -> f64 {
+        match mode {
+            PriceMode::Absolute(v) => v,
+            PriceMode::Relative(pct) => self.state.market.price(good) * (1.0 + pct / 100.0),
+            PriceMode::Cost(pct) => self.state.market.price(good) * (1.0 + pct / 100.0),
+        }
+    }
+
     fn price_editor(&self, ui: &mut egui::Ui, good: usize, current: Option<PriceMode>, is_bid: bool, allow_cost: bool) -> Option<Option<PriceMode>> {
         let sel = match current {
             Some(PriceMode::Absolute(_)) => "Abs",
@@ -455,6 +472,7 @@ impl Visualizer {
             ui.label("Good");
             ui.label("Held");
             ui.label("Bid");
+            ui.label("Final");
             ui.label("Bought");
             ui.label("Consumed");
             ui.label("Used");
@@ -478,6 +496,8 @@ impl Visualizer {
                 if let Some(new_mode) = self.price_editor(ui, input.good, mode, true, false) {
                     edits.push((input.good, true, new_mode));
                 }
+                let final_bid = mode.map(|m| self.mode_price(input.good, m, firm_id)).unwrap_or(market.price(input.good));
+                ui.label(format!("{:.2}", final_bid));
                 self.colored_num(ui, bought, true);
                 self.colored_num(ui, consumed, false);
                 self.colored_num(ui, used, false);
@@ -505,6 +525,7 @@ impl Visualizer {
             ui.label("Good");
             ui.label("Held");
             ui.label("Ask");
+            ui.label("Final");
             ui.label("Produced");
             ui.label("Sold");
             ui.label("Throughput");
@@ -526,6 +547,8 @@ impl Visualizer {
                 if let Some(new_mode) = self.price_editor(ui, output.good, mode, false, true) {
                     edits.push((output.good, false, new_mode));
                 }
+                let final_ask = mode.map(|m| self.mode_price(output.good, m, firm_id)).unwrap_or(market.price(output.good));
+                ui.label(format!("{:.2}", final_ask));
                 self.colored_num(ui, produced, true);
                 self.colored_num(ui, sold, true);
                 self.colored_num(ui, throughput, true);
@@ -540,6 +563,95 @@ impl Visualizer {
             ui.colored_label(egui::Color32::GREEN, format!("Ask: {:.1}", ask_rev));
             ui.label("");
             ui.end_row();
+        });
+    }
+
+
+
+
+    fn income_chart(&mut self, ui: &mut egui::Ui, firm_id: usize) {
+        use super::charts::{ChartSpec, Series};
+        let firm = self.state.actors.firms.get(&firm_id);
+        let mut revenue = 0.0;
+        let mut cost = 0.0;
+        if let Some(f) = firm {
+            for line in f.production_lines() {
+                if let Some(proc) = self.state.factuals.get_process(line.process) {
+                    for input in &proc.inputs {
+                        if input.good == simpler_economy::game::good::TIME { continue; }
+                        let bought = f.day_bought.get(&input.good).copied().unwrap_or(0.0);
+                        cost += bought * self.state.market.price(input.good);
+                    }
+                    for output in &proc.outputs {
+                        let sold = f.property.get(&output.good).map(|r| r.sold).unwrap_or(0.0);
+                        revenue += sold * self.state.market.price(output.good);
+                    }
+                }
+            }
+        }
+        let spec = ChartSpec::lines("player/income", "Income vs Expense", vec![
+            Series::new(0, "Revenue", vec![(0, revenue)]).colored(super::charts::FIRM),
+            Series::new(1, "Cost", vec![(0, cost)]).colored(super::charts::EXPENSES),
+        ]).size(egui::vec2(200.0, 100.0));
+        self.chart(ui, spec);
+    }
+
+    fn budget_breakdown(&self, ui: &mut egui::Ui, firm_id: usize) {
+        let firm = self.state.actors.firms.get(&firm_id);
+        let pay = firm.map(|f| f.owner_pay).unwrap_or(0.0);
+        let mut input_cost = 0.0;
+        let mut revenue = 0.0;
+        if let Some(f) = firm {
+            for line in f.production_lines() {
+                if let Some(proc) = self.state.factuals.get_process(line.process) {
+                    for input in &proc.inputs {
+                        if input.good == simpler_economy::game::good::TIME { continue; }
+                        let bought = f.day_bought.get(&input.good).copied().unwrap_or(0.0);
+                        input_cost += bought * self.state.market.price(input.good);
+                    }
+                    for output in &proc.outputs {
+                        let sold = f.property.get(&output.good).map(|r| r.sold).unwrap_or(0.0);
+                        revenue += sold * self.state.market.price(output.good);
+                    }
+                }
+            }
+        }
+        ui.vertical(|ui| {
+            ui.label(format!("Revenue: {:.1}", revenue));
+            ui.label(format!("Inputs: {:.1}", input_cost));
+            ui.label(format!("Owner pay: {:.1}", pay));
+            let net = revenue - input_cost - pay;
+            self.colored_num(ui, net, true);
+        });
+    }
+
+    fn line_summary(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process) {
+        let firm = self.state.actors.firms.get(&firm_id);
+        let market = &self.state.market;
+        let mut est_cost = 0.0;
+        let mut est_rev = 0.0;
+        let mut yest_cost = 0.0;
+        let mut yest_rev = 0.0;
+        for input in &proc.inputs {
+            if input.good == simpler_economy::game::good::TIME { continue; }
+            let mode = firm.and_then(|f| f.price_modes.get(&input.good).and_then(|m| m.bid));
+            let price = mode.map(|m| self.mode_price(input.good, m, firm_id)).unwrap_or(market.price(input.good));
+            est_cost += input.amount * price;
+            let bought = firm.and_then(|f| f.day_bought.get(&input.good).copied()).unwrap_or(0.0);
+            yest_cost += bought * market.price(input.good);
+        }
+        for output in &proc.outputs {
+            let mode = firm.and_then(|f| f.price_modes.get(&output.good).and_then(|m| m.ask));
+            let price = mode.map(|m| self.mode_price(output.good, m, firm_id)).unwrap_or(market.price(output.good));
+            est_rev += output.amount * price;
+            let sold = firm.and_then(|f| f.property.get(&output.good).map(|r| r.sold)).unwrap_or(0.0);
+            yest_rev += sold * market.price(output.good);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(format!("Estimate: cost {:.1}, revenue {:.1}, margin {:.1}", est_cost, est_rev, est_rev - est_cost));
+            ui.separator();
+            ui.label(format!("Yesterday: cost {:.1}, revenue {:.1}, margin {:.1}", yest_cost, yest_rev, yest_rev - yest_cost));
         });
     }
 
@@ -607,8 +719,10 @@ impl Visualizer {
             ui.label("Held");
             ui.label("Bid");
             ui.label("Bid value");
+            ui.label("Final");
             ui.label("Ask");
             ui.label("Ask value");
+            ui.label("Final");
             ui.label("Bought");
             ui.label("Sold");
             ui.label("Offered");
@@ -665,7 +779,10 @@ impl Visualizer {
                             None => None,
                         };
                     }
+                    let final_bid = modes.bid.map(|m| self.mode_price(*good, m, firm_id)).unwrap_or(self.state.market.price(*good));
+                    ui.label(format!("{:.2}", final_bid));
                 } else {
+                    ui.label("-");
                     ui.label("-");
                     ui.label("-");
                 }
@@ -699,7 +816,10 @@ impl Visualizer {
                             None => None,
                         };
                     }
+                    let final_ask = modes.ask.map(|m| self.mode_price(*good, m, firm_id)).unwrap_or(self.state.market.price(*good));
+                    ui.label(format!("{:.2}", final_ask));
                 } else {
+                    ui.label("-");
                     ui.label("-");
                     ui.label("-");
                 }
