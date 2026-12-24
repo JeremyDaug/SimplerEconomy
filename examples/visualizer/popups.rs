@@ -7,8 +7,10 @@ impl Visualizer {
     // Popups
     let mut to_close = Vec::new();
     let mut to_open = Vec::new();
+    let mut inventory_adds: Vec<(usize, bool, usize, f64, bool)> = Vec::new();
     let mut landmark_action: Option<ActorKey> = None;
-    for (idx, popup) in self.popups.iter().enumerate() {
+    let popups: Vec<_> = self.popups.clone();
+    for (idx, popup) in popups.iter().enumerate() {
         let title = match popup {
             Popup::Actor(id, true) => format!("Firm {}", id),
             Popup::Actor(id, false) => format!("Pop {}", id),
@@ -59,7 +61,7 @@ impl Visualizer {
                         show_owner_link(ui, &self.state, *pop, *firm);
                     }
                     Popup::Inventory(id, is_firm) => {
-                        show_inventory(ui, &self.state, *id, *is_firm);
+                        self.show_inventory_ui(ui, *id, *is_firm, &mut inventory_adds);
                     }
                     Popup::PopDetails(id) => {
                         show_pop_details(ui, &self.state, *id);
@@ -85,6 +87,13 @@ impl Visualizer {
             });
         if !open {
             to_close.push(idx);
+        }
+    }
+    for (id, is_firm, good, amount, is_coin) in inventory_adds {
+        if is_coin {
+            self.add_coin(id, is_firm, good, amount);
+        } else {
+            self.add_good(id, is_firm, good, amount);
         }
     }
     for p in to_open {

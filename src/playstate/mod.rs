@@ -369,6 +369,13 @@ impl PlayState {
         let mut pop = crate::game::pop::Pop::new(pop_id);
         pop.controlled = true;
         pop.demographics.household.count = 1.0;
+        // Starting coin for the player.
+        if let Some(coin) = self.market.principal() {
+            pop.property.insert(coin, crate::game::pop_property::PopPRow::default());
+            if let Some(row) = pop.property.get_mut(&coin) {
+                row.quantity = 10.0;
+            }
+        }
         self.actors.pops.insert(pop_id, pop);
         self.market.pops.insert(pop_id);
         self.player_pop = Some(pop_id);
@@ -376,6 +383,9 @@ impl PlayState {
         let firm_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
         let mut firm = crate::game::firm::Firm::new(firm_id, "Player firm".to_string());
         firm.controlled = true;
+        if let Some(coin) = self.market.principal() {
+            firm.property.insert(coin, crate::game::firm::FirmPRow::new().with_quantity(10.0));
+        }
         self.actors.firms.insert(firm_id, firm);
         self.market.firms.insert(firm_id);
         self.market.issue_ownership(
@@ -1325,7 +1335,7 @@ impl PlayState {
     /// When the world defines a `beer` good, attaches a 10% vice tax on it.
     /// Copies species, culture, religion, and desires from the lowest-id pop
     /// when one exists so the ruler pop is not a bare husk.
-    fn seed_government(&mut self) {
+    pub fn seed_government(&mut self) {
         if !self.actors.nations.is_empty() {
             return;
         }

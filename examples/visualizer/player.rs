@@ -45,6 +45,26 @@ impl Visualizer {
         ui.label(format!("Households: {:.0}", pop.demographics.household.count));
         let coin = self.state.market.principal().and_then(|c| pop.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
         ui.label(format!("Coin: {:.1}", coin));
+        ui.horizontal(|ui| {
+            ui.label("Transfer to firm:");
+            let mut amount = 0.0;
+            ui.add(egui::DragValue::new(&mut amount).speed(0.1).range(0.0..=coin));
+            if ui.button("Transfer").clicked() && amount > 0.0 {
+                if let Some(coin_id) = self.state.market.principal() {
+                    if let Some(pop) = self.state.actors.pops.get_mut(&id) {
+                        if let Some(row) = pop.property.get_mut(&coin_id) {
+                            row.quantity = (row.quantity - amount).max(0.0);
+                        }
+                    }
+                    if let Some(firm_id) = self.state.player_firm {
+                        if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
+                            let row = firm.property.entry(coin_id).or_insert_with(|| simpler_economy::game::firm::FirmPRow::new());
+                            row.quantity += amount;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn player_firm_panel(&mut self, ui: &mut egui::Ui, id: usize) {

@@ -483,6 +483,11 @@ struct Visualizer {
     player_search: String,
     /// Selected process in the dropdown.
     player_selected: Option<usize>,
+    /// Shared inventory filter.
+    inventory_filter: String,
+    /// Shared inventory sort column (0=name, 1=qty).
+    inventory_sort: usize,
+    inventory_sort_asc: bool,
     /// Institutions window rendered in its own OS window.
     institutions_detached: bool,
     /// Government window rendered in its own OS window.
@@ -677,6 +682,9 @@ impl Visualizer {
             show_player: false,
             player_search: String::new(),
             player_selected: None,
+            inventory_filter: String::new(),
+            inventory_sort: 0,
+            inventory_sort_asc: true,
             institutions_detached: false,
             government_detached: false,
             selected_institution: None,
@@ -1107,6 +1115,7 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
         state.actors.institutions.entry(id).or_insert_with(|| simpler_economy::game::institution::Institution::new(id));
     }
     scenario_state::rebuild_derived(&mut state);
+    state.seed_government();
     state.seed_player();
     Ok(state)
 }

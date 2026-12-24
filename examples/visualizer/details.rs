@@ -223,28 +223,103 @@ pub(crate) fn show_landmark_summary(ui: &mut egui::Ui, state: &PlayState, key: A
     }
 }
 
-pub(crate) fn show_inventory(ui: &mut egui::Ui, state: &PlayState, id: usize, is_firm: bool) {
-    if is_firm {
-        let Some(firm) = state.actors.firms.get(&id) else { return; };
-        for (&good, row) in &firm.property {
-            if row.quantity <= 0.0 { continue; }
-            let name = state.factuals.get_good(good).map(|g| g.name.as_str()).unwrap_or("?");
-            ui.label(format!("{}: {:.2}", name, row.quantity));
-        }
-    } else {
-        let Some(pop) = state.actors.pops.get(&id) else { return; };
-        for (&good, row) in &pop.property {
-            if row.quantity <= 0.0 { continue; }
-            let name = state.factuals.get_good(good).map(|g| g.name.as_str()).unwrap_or("?");
-            ui.label(format!("{}: {:.2}", name, row.quantity));
-        }
-        if !pop.savings().is_empty() {
+impl Visualizer {
+    pub(crate) fn show_inventory_ui(&mut self, ui: &mut egui::Ui, id: usize, is_firm: bool, adds: &mut Vec<(usize, bool, usize, f64, bool)>) {
+        let coin_id = self.state.market.principal();
+        // Coin box at top.
+        if let Some(coin) = coin_id {
+            let current = if is_firm {
+                self.state.actors.firms.get(&id).and_then(|f| f.property.get(&coin).map(|r| r.quantity)).unwrap_or(0.0)
+            } else {
+                self.state.actors.pops.get(&id).and_then(|p| p.property.get(&coin).map(|r| r.quantity)).unwrap_or(0.0)
+            };
+            ui.horizontal(|ui| {
+                ui.label(format!("Coin: {:.2}", current));
+                let mut add = 0.0;
+                ui.add(egui::DragValue::new(&mut add).speed(1.0).range(0.0..=10000.0));
+                if ui.button("Add coin").clicked() && add > 0.0 {
+                    adds.push((id, is_firm, coin, add, true));
+                }
+            });
             ui.separator();
-            ui.label("Savings:");
-            for (&good, &amount) in pop.savings() {
-                let name = state.factuals.get_good(good).map(|g| g.name.as_str()).unwrap_or("?");
-                ui.label(format!("{}: {:.2}", name, amount));
+        }
+        // Filter and sort.
+        ui.horizontal(|ui| {
+            ui.label("Filter:");
+            ui.text_edit_singleline(&mut self.inventory_filter);
+            if ui.selectable_label(self.inventory_sort == 0, "Name").clicked() {
+                if self.inventory_sort == 0 { self.inventory_sort_asc = !self.inventory_sort_asc; }
+                else { self.inventory_sort = 0; }
             }
+            if ui.selectable_label(self.inventory_sort == 1, "Qty").clicked() {
+                if self.inventory_sort == 1 { self.inventory_sort_asc = !self.inventory_sort_asc; }
+                else { self.inventory_sort = 1; }
+            }
+        });
+        // Collect inventory.
+        let filter = self.inventory_filter.to_lowercase();
+        let mut rows: Vec<(usize, String, f64)> = if is_firm {
+            self.state.actors.firms.get(&id).map(|f| f.property.iter()
+                .filter(|(_, r)| r.quantity > 0.0)
+                .map(|(&g, r)| (g, self.state.factuals.get_good(g).map(|x| x.name.clone()).unwrap_or_default(), r.quantity))
+                .collect()).unwrap_or_default()
+        } else {
+            self.state.actors.pops.get(&id).map(|p| p.property.iter()
+                .filter(|(_, r)| r.quantity > 0.0)
+                .map(|(&g, r)| (g, self.state.factuals.get_good(g).map(|x| x.name.clone()).unwrap_or_default(), r.quantity))
+                .collect()).unwrap_or_default()
+        };
+        rows.retain(|(_, name, _)| name.to_lowercase().contains(&filter));
+        rows.sort_by(|a, b| {
+            let ord = if self.inventory_sort == 0 { a.1.cmp(&b.1) } else { a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal) };
+            if self.inventory_sort_asc { ord } else { ord.reverse() }
+        });
+        // Table.
+        egui::Grid::new("inventory_grid").striped(true).show(ui, |ui| {
+            ui.label("Good");
+            ui.label("Qty");
+            ui.label("Add");
+            ui.end_row();
+            for (good, name, qty) in &rows {
+                ui.label(name);
+                ui.label(format!("{:.2}", qty));
+                let mut add = 0.0;
+                if ui.add(egui::DragValue::new(&mut add).speed(0.1).range(0.0..=1000.0)).lost_focus() && add > 0.0 {
+                    adds.push((id, is_firm, *good, add, false));
+                }
+                ui.end_row();
+            }
+        });
+        // Add new good.
+        ui.horizontal(|ui| {
+            ui.label("Add good:");
+            let mut new_id = 0usize;
+            ui.add(egui::DragValue::new(&mut new_id).range(0..=10000));
+            let mut qty = 1.0;
+            ui.add(egui::DragValue::new(&mut qty).speed(0.1).range(0.0..=1000.0));
+            if ui.button("Add").clicked() && new_id > 0 && qty > 0.0 {
+                adds.push((id, is_firm, new_id, qty, false));
+            }
+        });
+    }
+
+    pub(crate) fn add_good(&mut self, id: usize, is_firm: bool, good: usize, amount: f64) {
+        if is_firm {
+            if let Some(firm) = self.state.actors.firms.get_mut(&id) {
+                let row = firm.property.entry(good).or_insert_with(|| simpler_economy::game::firm::FirmPRow::new());
+                row.quantity += amount;
+            }
+        } else if let Some(pop) = self.state.actors.pops.get_mut(&id) {
+            let row = pop.property.entry(good).or_default();
+            row.quantity += amount;
+        }
+    }
+
+    pub(crate) fn add_coin(&mut self, id: usize, is_firm: bool, coin: usize, amount: f64) {
+        self.add_good(id, is_firm, coin, amount);
+        // Track as printed in the ledger.
+        if let Some(day) = self.state.ledger.days.last_mut() {
+            day.coins.entry(coin).or_default().printed += amount;
         }
     }
 }
