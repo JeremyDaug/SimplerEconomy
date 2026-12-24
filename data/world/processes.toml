@@ -757,7 +757,7 @@ outputs = [
     { good = 44, amount = 0.01, fixed = true },
 ]
 
-# One coin takes 16 time and 1 gold. The time is a full day of one labor unit.
+# One coin takes 8 time and 1 gold. The time is a full day of one labor unit.
 [[processes]]
 id = 50
 name = "make duckats"
@@ -771,6 +771,22 @@ inputs = [
 outputs = [
     { good = 56, amount = 1.0 },
     { good = 43, amount = 0.01, fixed = true },
+]
+
+# Industrial duckats. Firms run this. Half the labor of the craft, tools as
+# required capital, and two coins per gold. Craftsmanship replaces time.
+[[processes]]
+id = 202
+name = "make duckats industrial"
+categories = ["goldsmithing", "minting", "industrial"]
+tags = ["industrial"]
+inputs = [
+    { good = 66, amount = 4.0 },
+    { good = 15, amount = 1.0 },
+    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
+]
+outputs = [
+    { good = 56, amount = 2.0 },
 ]
 
 # 4 time returns 2 cargo. At 4 cover per unit that is 8, against the 4 time spent.
