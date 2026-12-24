@@ -1257,11 +1257,6 @@ impl Firm {
         self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::Bank(_)))
     }
 
-    /// # Production Lines
-    ///
-    /// This firm's production lines in line order: the `Production` modules in
-    /// the order they sit in [`Self::econ_modules`]. Line index `n` everywhere
-    /// means the `n`-th item of this iterator. Takes nothing.
     pub fn econ_reserve_need(&self, market: &Market, factuals: &Factuals) -> f64 {
         let Some(coin) = market.principal() else {
             return 0.0;
@@ -1308,8 +1303,6 @@ impl Firm {
         self.dead
     }
 
-    /// # Review Strategy
-    ///
     /// Updates [`Self::strategy`] from the firm's recent trends.
     ///
     /// Decrements `review_in` most days. When it hits zero, sets mode from
@@ -1319,8 +1312,6 @@ impl Firm {
     /// review is noted in [`FirmStrategy::pushed`]. Does not write production
     /// line targets.
 
-    /// # Drift Personality
-    ///
     /// Moves this firm's personality 10% of the way toward the
     /// share-weighted average of its current owners.
     pub fn produced_goods(&self, factuals: &Factuals) -> HashSet<usize> {
@@ -1336,15 +1327,10 @@ impl Firm {
         goods
     }
 
-    /// # Decay Goods
-    ///
     /// End-of-day decay for this firm's stock, with no price to rank cover by.
     ///
     /// The same as [`Self::decay_goods_priced`] with every good worth the
     /// same, so storage cover goes to the fastest rotting stock first.
-    /// # Holding
-    ///
-    /// Units of `good` this firm holds.
     ///
     /// The row's [`FirmPRow::holding`]. A good the firm has never held is 0.
     /// Returns that amount.
@@ -1400,8 +1386,6 @@ impl Firm {
         offers
     }
 
-    /// # Market Day
-    ///
     /// Buys this firm's inputs from the open offers.
     ///
     /// `market` prices the goods. `factuals` supplies the processes.
