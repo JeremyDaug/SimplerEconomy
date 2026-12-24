@@ -75,6 +75,11 @@ impl Visualizer {
         };
         let coin = self.state.market.principal().and_then(|c| firm.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
         ui.label(format!("Coin: {:.1}", coin));
+        let mgmt = &firm.management;
+        ui.label(format!("Complexity: {:.1} (need {:.1}, fulfillment {:.0}%)", mgmt.complexity, mgmt.work_need, mgmt.fulfillment * 100.0));
+        if mgmt.fulfillment < 1.0 {
+            ui.label(format!("Short {} days, paid {:.1} today", mgmt.short_days, mgmt.paid_today));
+        }
         ui.separator();
 
         // Available processes (tech-gated, not already added).
@@ -166,6 +171,17 @@ impl Visualizer {
             let name = self.state.factuals.get_process(process).map(|p| p.name.clone()).unwrap_or_default();
             ui.group(|ui| {
                 ui.horizontal(|ui| {
+                    if at > 0 && ui.small_button("^").clicked() {
+                        if let Some(firm) = self.state.actors.firms.get_mut(&id) {
+                            firm.move_production_line(at, at - 1);
+                        }
+                    }
+                    let count = self.state.actors.firms.get(&id).map(|f| f.production_line_count()).unwrap_or(0);
+                    if at + 1 < count && ui.small_button("v").clicked() {
+                        if let Some(firm) = self.state.actors.firms.get_mut(&id) {
+                            firm.move_production_line(at, at + 1);
+                        }
+                    }
                     ui.label(format!("Line {at}: {name}"));
                     ui.label(format!("(attempted {:.1}, completed {:.1})", attempted, completed));
                     if target <= 0.0 && ui.small_button("x").clicked() {
