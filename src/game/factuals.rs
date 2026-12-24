@@ -1362,8 +1362,8 @@ outputs = [{ good = 1, amount = 1.0 }]
     }
 
     #[test]
-    fn load_from_toml_errors_on_duplicate_process_input() {
-        let err = Factuals::load_from_toml(
+    fn load_from_toml_allows_duplicate_process_input() {
+        let loaded = Factuals::load_from_toml(
             r#"
 [[processes]]
 id = 1
@@ -1375,14 +1375,8 @@ inputs = [
 outputs = [{ good = 2, amount = 1.0 }]
 "#,
         )
-        .expect_err("duplicate input");
-        match err {
-            FactualsLoadError::DuplicateProcessInput {
-                process: 1,
-                good: 1,
-            } => {}
-            other => panic!("expected DuplicateProcessInput, got {other}"),
-        }
+        .expect("duplicate inputs across slots are allowed");
+        assert_eq!(loaded.processes[&1].inputs.len(), 2);
     }
 
     #[test]
