@@ -1101,6 +1101,7 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
         state.actors.institutions.entry(id).or_insert_with(|| simpler_economy::game::institution::Institution::new(id));
     }
     scenario_state::rebuild_derived(&mut state);
+    state.seed_player();
     Ok(state)
 }
 

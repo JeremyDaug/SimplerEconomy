@@ -361,7 +361,7 @@ impl PlayState {
     /// by that pop. Both have [`controlled`] set so planning is skipped.
     ///
     /// [`controlled`]: crate::game::pop::Pop::controlled
-    fn seed_player(&mut self) {
+    pub fn seed_player(&mut self) {
         if self.player_pop.is_some() {
             return;
         }
