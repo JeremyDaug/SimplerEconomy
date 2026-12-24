@@ -327,8 +327,11 @@ impl Visualizer {
                         if ui.selectable_label(matches!(modes.bid, Some(PriceMode::Relative(_))), "Rel%").clicked() {
                             new_modes.bid = Some(PriceMode::Relative(modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0)));
                         }
-                        if ui.selectable_label(matches!(modes.bid, Some(PriceMode::Cost(_))), "Cost%").clicked() {
-                            new_modes.bid = Some(PriceMode::Cost(modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0)));
+                        // Cost% only for goods the firm produces (outputs) or merchants.
+                        if can_ask || is_merchant {
+                            if ui.selectable_label(matches!(modes.bid, Some(PriceMode::Cost(_))), "Cost%").clicked() {
+                                new_modes.bid = Some(PriceMode::Cost(modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0)));
+                            }
                         }
                     });
                     let mut val = modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
