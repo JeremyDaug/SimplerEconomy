@@ -261,10 +261,11 @@ impl Visualizer {
                             }
                         });
                     }
-                    // Input table.
-                    self.line_input_table(ui, id, proc);
-                    // Output table.
-                    self.line_output_table(ui, id, proc);
+                    // Input and output tables side by side.
+                    ui.columns(2, |cols| {
+                        self.line_input_table(&mut cols[0], id, proc);
+                        self.line_output_table(&mut cols[1], id, proc);
+                    });
                 }
             });
         }
@@ -352,6 +353,13 @@ impl Visualizer {
     }
 
 
+    fn colored_num(&self, ui: &mut egui::Ui, val: f64, good_if_positive: bool) {
+        let color = if val.abs() < 0.01 { egui::Color32::GRAY }
+            else if (val > 0.0) == good_if_positive { egui::Color32::GREEN }
+            else { egui::Color32::RED };
+        ui.colored_label(color, format!("{:.1}", val));
+    }
+
     fn line_input_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process) {
         let firm = self.state.actors.firms.get(&firm_id);
         let market = &self.state.market;
@@ -374,10 +382,10 @@ impl Visualizer {
                     (bought, row.map(|r| r.consumed).unwrap_or(0.0), row.map(|r| r.used).unwrap_or(0.0), row.map(|r| r.lost).unwrap_or(0.0))
                 }).unwrap_or((0.0, 0.0, 0.0, 0.0));
                 ui.label(&name);
-                ui.label(format!("{:.1}", bought));
-                ui.label(format!("{:.1}", consumed));
-                ui.label(format!("{:.1}", used));
-                ui.label(format!("{:.1}", lost));
+                self.colored_num(ui, bought, true);
+                self.colored_num(ui, consumed, false);
+                self.colored_num(ui, used, false);
+                self.colored_num(ui, lost, false);
                 ui.end_row();
                 let mp = market.price(input.good);
                 let bid = firm.and_then(|f| f.deal.bid_abs.get(&input.good).copied()).unwrap_or(mp);
@@ -385,8 +393,8 @@ impl Visualizer {
                 bid_cost += bought * bid;
             }
             ui.label("Cost");
-            ui.label(format!("Mkt: {:.1}", market_cost));
-            ui.label(format!("Bid: {:.1}", bid_cost));
+            ui.colored_label(egui::Color32::RED, format!("Mkt: {:.1}", market_cost));
+            ui.colored_label(egui::Color32::RED, format!("Bid: {:.1}", bid_cost));
             ui.label("");
             ui.label("");
             ui.end_row();
@@ -401,6 +409,7 @@ impl Visualizer {
             ui.label("Good");
             ui.label("Produced");
             ui.label("Sold");
+            ui.label("Throughput");
             ui.end_row();
             let mut market_rev = 0.0;
             let mut ask_rev = 0.0;
@@ -410,9 +419,11 @@ impl Visualizer {
                     let row = f.property.get(&output.good);
                     (row.map(|r| r.produced).unwrap_or(0.0), row.map(|r| r.sold).unwrap_or(0.0))
                 }).unwrap_or((0.0, 0.0));
+                let throughput = sold - produced;
                 ui.label(&name);
-                ui.label(format!("{:.1}", produced));
-                ui.label(format!("{:.1}", sold));
+                self.colored_num(ui, produced, true);
+                self.colored_num(ui, sold, true);
+                self.colored_num(ui, throughput, true);
                 ui.end_row();
                 let mp = market.price(output.good);
                 let ask = firm.and_then(|f| f.deal.ask_abs.get(&output.good).copied()).unwrap_or(mp);
@@ -420,8 +431,9 @@ impl Visualizer {
                 ask_rev += sold * ask;
             }
             ui.label("Revenue");
-            ui.label(format!("Mkt: {:.1}", market_rev));
-            ui.label(format!("Ask: {:.1}", ask_rev));
+            ui.colored_label(egui::Color32::GREEN, format!("Mkt: {:.1}", market_rev));
+            ui.colored_label(egui::Color32::GREEN, format!("Ask: {:.1}", ask_rev));
+            ui.label("");
             ui.end_row();
         });
     }
@@ -464,6 +476,11 @@ impl Visualizer {
             ui.label("Bid value");
             ui.label("Ask");
             ui.label("Ask value");
+            ui.label("Bought");
+            ui.label("Sold");
+            ui.label("Offered");
+            ui.label("Sought");
+            ui.label("Net");
             ui.end_row();
             for good in &existing {
                 let modes = self.state.actors.firms.get(&firm_id)
@@ -500,7 +517,9 @@ impl Visualizer {
                         }
                     });
                     let mut val = modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
-                    if ui.add(egui::DragValue::new(&mut val).speed(0.1)).changed() {
+                    let is_pct = matches!(modes.bid, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
+                    let suffix = if is_pct { "%" } else { "" };
+                    if ui.add(egui::DragValue::new(&mut val).speed(if is_pct { 0.1 } else { 0.001 }).suffix(suffix)).changed() {
                         new_modes.bid = match new_modes.bid {
                             Some(PriceMode::Absolute(_)) => Some(PriceMode::Absolute(val)),
                             Some(PriceMode::Relative(_)) => Some(PriceMode::Relative(val)),
@@ -532,7 +551,9 @@ impl Visualizer {
                         }
                     });
                     let mut val = modes.ask.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
-                    if ui.add(egui::DragValue::new(&mut val).speed(0.1)).changed() {
+                    let is_pct = matches!(modes.ask, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
+                    let suffix = if is_pct { "%" } else { "" };
+                    if ui.add(egui::DragValue::new(&mut val).speed(if is_pct { 0.1 } else { 0.001 }).suffix(suffix)).changed() {
                         new_modes.ask = match new_modes.ask {
                             Some(PriceMode::Absolute(_)) => Some(PriceMode::Absolute(val)),
                             Some(PriceMode::Relative(_)) => Some(PriceMode::Relative(val)),
@@ -544,6 +565,21 @@ impl Visualizer {
                     ui.label("-");
                     ui.label("-");
                 }
+                // Bought/sold/offered/sought/net.
+                let (bought, sold, offered, sought) = self.state.actors.firms.get(&firm_id).map(|f| {
+                    let bought = f.day_bought.get(good).copied().unwrap_or(0.0);
+                    let sold = f.property.get(good).map(|r| r.sold).unwrap_or(0.0);
+                    let offered = f.day_offered.get(good).copied().unwrap_or(0.0);
+                    let sought = f.day_sought.get(good).copied().unwrap_or(0.0);
+                    (bought, sold, offered, sought)
+                }).unwrap_or((0.0, 0.0, 0.0, 0.0));
+                let mp = self.state.market.price(*good);
+                let net = sold * mp - bought * mp;
+                self.colored_num(ui, bought, true);
+                self.colored_num(ui, sold, true);
+                ui.label(format!("{:.1}", offered));
+                ui.label(format!("{:.1}", sought));
+                self.colored_num(ui, net, true);
                 ui.end_row();
                 if new_modes != modes { to_update.push((*good, new_modes)); }
             }
