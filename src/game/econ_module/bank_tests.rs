@@ -357,6 +357,8 @@ fn bank_closure_and_dying_borrower_settle_before_shareholders_with_exact_ledger(
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
 
     // Pops: 1 (shareholder), 2 (depositor A), 3 (depositor B).
@@ -415,6 +417,8 @@ fn pop_merge_migrates_and_pop_prune_writes_off_bank_books_with_exact_ledger() {
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
 
     // Pop 1 (healthy) and Pop 2 (dying < 1 household, same species/culture/religion -> merges into Pop 1).
@@ -463,6 +467,8 @@ fn multi_turn_playstate_with_bank_bonds_and_foreign_debt_keeps_ledger_exact() {
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
 
     let p1 = pop_with_coin(1, 200.0, 1.0);

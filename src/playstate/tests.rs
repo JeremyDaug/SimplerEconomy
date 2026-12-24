@@ -3175,7 +3175,7 @@ mod government_should {
         // advance_turn runs government_day (ensure_owned_firms) and check_holders().
         state.advance_turn();
 
-        assert_eq!(state.actors.firms.len(), firms_before + 1, "exactly one owned firm should be created");
+        assert_eq!(state.actors.firms.len(), firms_before + 2, "player firm and one owned firm should be created");
         let nation = &state.actors.nations[&1];
         // Module 0 stayed None.
         assert_eq!(nation.modules[0].public_provision().unwrap().4, None);
