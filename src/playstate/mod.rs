@@ -1421,6 +1421,23 @@ impl PlayState {
         let firms = &mut self.actors.firms;
         crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.produce_in(factuals, Some(&market.tech)));
         crate::game::par::for_each_mut(crate::game::par::by_id(firms), |firm| firm.produce(factuals, Some(market)));
+        // Pay the owner from the firm.
+        if let (Some(pop_id), Some(firm_id)) = (self.player_pop, self.player_firm) {
+            let pay = firms.get(&firm_id).map(|f| f.owner_pay).unwrap_or(0.0);
+            if pay > 0.0 {
+                if let Some(coin) = self.market.principal() {
+                    if let Some(firm) = firms.get_mut(&firm_id) {
+                        if let Some(row) = firm.property.get_mut(&coin) {
+                            row.quantity = (row.quantity - pay).max(0.0);
+                        }
+                    }
+                    if let Some(pop) = pops.get_mut(&pop_id) {
+                        let row = pop.property.entry(coin).or_default();
+                        row.quantity += pay;
+                    }
+                }
+            }
+        }
         // Transfer player pop's produced labor to the player firm.
         if let (Some(pop_id), Some(firm_id)) = (self.player_pop, self.player_firm) {
             let produced: Vec<(usize, f64)> = pops.get(&pop_id)

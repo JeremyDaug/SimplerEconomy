@@ -48,6 +48,7 @@ impl Visualizer {
         // Work assignment: percent of time on a labor the firm needs.
         ui.separator();
         ui.label("Owner labor");
+        let time_held = self.state.actors.pops.get(&id).and_then(|p| p.property.get(&simpler_economy::game::good::TIME).map(|r| r.quantity)).unwrap_or(0.0);
         let firm_needs: Vec<usize> = self.state.player_firm.and_then(|fid| self.state.actors.firms.get(&fid)).map(|f| {
             let mut needs = Vec::new();
             for line in f.production_lines() {
@@ -68,33 +69,41 @@ impl Visualizer {
             .filter(|(_, p)| p.outputs.iter().any(|o| firm_needs.contains(&o.good)))
             .map(|(&pid, p)| (pid, p.name.clone(), p.outputs.first().map(|o| o.good).unwrap_or(0)))
             .collect();
-        let job_process = self.state.actors.pops.get(&id).and_then(|p| p.job.lines.iter().find(|l| l.process > 0).map(|l| l.process));
-        ui.horizontal(|ui| {
-            let selected = job_process.and_then(|pid| labor_processes.iter().find(|(p, _, _)| *p == pid).map(|(_, n, _)| n.clone())).unwrap_or_else(|| "None".into());
-            egui::ComboBox::from_id_salt("pop_work").selected_text(&selected).width(160.0).show_ui(ui, |ui| {
-                if ui.selectable_label(job_process.is_none(), "None").clicked() {
+        egui::Grid::new("owner_labor").striped(true).show(ui, |ui| {
+            ui.label("Labor");
+            ui.label("%");
+            ui.label("Units/day");
+            ui.end_row();
+            for (i, (pid, name, good)) in labor_processes.iter().enumerate().take(2) {
+                let current = self.state.actors.pops.get(&id).map(|p| {
+                    if p.job.lines.get(i).map(|l| l.process) == Some(*pid) { p.job.lines[i].target.unwrap_or(0.0) } else { 0.0 }
+                }).unwrap_or(0.0);
+                let mut pct = current * 100.0;
+                ui.label(name);
+                if self.stepper(ui, &mut pct, 5.0, 0.0, 100.0) {
                     if let Some(pop) = self.state.actors.pops.get_mut(&id) {
-                        pop.job.lines[0].process = 0;
-                        pop.job.lines[0].target = Some(0.0);
-                    }
-                }
-                for (pid, name, _) in &labor_processes {
-                    if ui.selectable_label(job_process == Some(*pid), name).clicked() {
-                        if let Some(pop) = self.state.actors.pops.get_mut(&id) {
-                            pop.job.lines[0].process = *pid;
-                            pop.job.lines[0].target = Some(0.05);
+                        if let Some(line) = pop.job.lines.get_mut(i) {
+                            line.process = *pid;
+                            line.target = Some(pct / 100.0);
                         }
                     }
                 }
-            });
-            if job_process.is_some() {
-                let mut pct = self.state.actors.pops.get(&id).map(|p| p.job.lines[0].target.unwrap_or(0.0) * 100.0).unwrap_or(0.0);
-                if self.stepper(ui, &mut pct, 5.0, 0.0, 100.0) {
-                    if let Some(pop) = self.state.actors.pops.get_mut(&id) {
-                        pop.job.lines[0].target = Some(pct / 100.0);
+                let units = time_held * (pct / 100.0);
+                ui.label(format!("{:.1}", units));
+                ui.end_row();
+            }
+        });
+        // Daily payment to owner.
+        ui.horizontal(|ui| {
+            ui.label("Daily pay:");
+            let mut pay = self.state.actors.firms.get(&self.state.player_firm.unwrap_or(0))
+                .map(|f| f.owner_pay).unwrap_or(0.0);
+            if self.stepper(ui, &mut pay, 0.1, 0.0, 1000.0) {
+                if let Some(fid) = self.state.player_firm {
+                    if let Some(firm) = self.state.actors.firms.get_mut(&fid) {
+                        firm.owner_pay = pay;
                     }
                 }
-                ui.label("%");
             }
         });
         ui.horizontal(|ui| {

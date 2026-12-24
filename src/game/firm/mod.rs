@@ -455,6 +455,8 @@ pub struct Firm {
     pub deal: crate::game::deal::DealBook,
     /// Player price modes, by good. Applied before market day when controlled.
     pub price_modes: HashMap<usize, GoodPriceModes>,
+    /// Daily coin payment to the owner pop.
+    pub owner_pay: f64,
     /// Days in a row the firm neither made nor sold each good its lines
     /// put out, by good id.
     ///
@@ -838,6 +840,7 @@ impl Firm {
             below_cost: HashSet::new(),
             deal: crate::game::deal::DealBook::default(),
             price_modes: HashMap::new(),
+            owner_pay: 0.0,
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
             age: 0,
