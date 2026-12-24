@@ -432,7 +432,7 @@ impl Visualizer {
         }
     }
 
-    fn price_editor(&self, ui: &mut egui::Ui, good: usize, current: Option<PriceMode>, is_bid: bool, allow_cost: bool) -> Option<Option<PriceMode>> {
+    fn price_editor(&self, ui: &mut egui::Ui, good: usize, process: usize, current: Option<PriceMode>, is_bid: bool, allow_cost: bool) -> Option<Option<PriceMode>> {
         let sel = match current {
             Some(PriceMode::Absolute(_)) => "Abs",
             Some(PriceMode::Relative(_)) => "Rel%",
@@ -440,7 +440,7 @@ impl Visualizer {
             None => "-",
         };
         let mut result = None;
-        let id = if is_bid { format!("bid_{good}") } else { format!("ask_{good}") };
+        let id = if is_bid { format!("bid_{process}_{good}") } else { format!("ask_{process}_{good}") };
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt(id).selected_text(sel).width(50.0).show_ui(ui, |ui| {
                 if ui.selectable_label(current.is_none(), "-").clicked() { result = Some(None); }
@@ -496,7 +496,7 @@ impl Visualizer {
                 }
                 ui.label(format!("{:.1}", held));
                 let mode = firm.and_then(|f| f.price_modes.get(&input.good).and_then(|m| m.bid));
-                if let Some(new_mode) = self.price_editor(ui, input.good, mode, true, false) {
+                if let Some(new_mode) = self.price_editor(ui, input.good, proc.id, mode, true, false) {
                     edits.push((input.good, true, new_mode));
                 }
                 let final_bid = mode.map(|m| self.mode_price(input.good, m, firm_id)).unwrap_or(market.price(input.good));
@@ -548,7 +548,7 @@ impl Visualizer {
                 ui.label(format!("{:.1}", held));
                 self.colored_num(ui, throughput, true);
                 let mode = firm.and_then(|f| f.price_modes.get(&output.good).and_then(|m| m.ask));
-                if let Some(new_mode) = self.price_editor(ui, output.good, mode, false, true) {
+                if let Some(new_mode) = self.price_editor(ui, output.good, proc.id, mode, false, true) {
                     edits.push((output.good, false, new_mode));
                 }
                 let final_ask = mode.map(|m| self.mode_price(output.good, m, firm_id)).unwrap_or(market.price(output.good));
