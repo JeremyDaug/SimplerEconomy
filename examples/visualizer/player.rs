@@ -45,6 +45,45 @@ impl Visualizer {
         ui.label(format!("Households: {:.0}", pop.demographics.household.count));
         let coin = self.state.market.principal().and_then(|c| pop.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
         ui.label(format!("Coin: {:.1}", coin));
+        // Work assignment.
+        ui.separator();
+        ui.label("Work");
+        let job_process = self.state.actors.pops.get(&id).and_then(|p| {
+            p.job.lines.iter().find(|l| l.process > 0).map(|l| l.process)
+        });
+        let labor_processes: Vec<(usize, String)> = self.state.factuals.processes.iter()
+            .filter(|(_, p)| p.outputs.iter().any(|o| {
+                self.state.factuals.get_good(o.good).is_some_and(|g| g.name.contains("work") || g.name.contains("labor") || g.name == "craftsmanship")
+            }))
+            .map(|(&pid, p)| (pid, p.name.clone()))
+            .collect();
+        ui.horizontal(|ui| {
+            let selected = job_process.and_then(|pid| labor_processes.iter().find(|(p, _)| *p == pid).map(|(_, n)| n.clone())).unwrap_or_else(|| "None".into());
+            egui::ComboBox::from_id_salt("pop_work").selected_text(&selected).width(160.0).show_ui(ui, |ui| {
+                if ui.selectable_label(job_process.is_none(), "None").clicked() {
+                    if let Some(pop) = self.state.actors.pops.get_mut(&id) {
+                        pop.job.lines[0].process = 0;
+                        pop.job.lines[0].target = Some(0.0);
+                    }
+                }
+                for (pid, name) in &labor_processes {
+                    if ui.selectable_label(job_process == Some(*pid), name).clicked() {
+                        if let Some(pop) = self.state.actors.pops.get_mut(&id) {
+                            pop.job.lines[0].process = *pid;
+                            pop.job.lines[0].target = Some(1.0);
+                        }
+                    }
+                }
+            });
+            if let Some(pid) = job_process {
+                let mut target = self.state.actors.pops.get(&id).map(|p| p.job.lines[0].target.unwrap_or(1.0)).unwrap_or(1.0);
+                if ui.add(egui::DragValue::new(&mut target).speed(0.1).range(0.0..=100.0)).changed() {
+                    if let Some(pop) = self.state.actors.pops.get_mut(&id) {
+                        pop.job.lines[0].target = Some(target);
+                    }
+                }
+            }
+        });
         ui.horizontal(|ui| {
             ui.label("Transfer to firm:");
             let mut amount = 0.0;
@@ -394,17 +433,22 @@ impl Visualizer {
             ui.label(format!("{name}: {:.2}", held));
             ui.separator();
         }
-        // Determine inputs and outputs from lines.
-        let (inputs, outputs, is_merchant) = self.state.actors.firms.get(&firm_id).map(|f| {
+        // Determine inputs, outputs, and other needed goods.
+        let (inputs, outputs, needed, is_merchant) = self.state.actors.firms.get(&firm_id).map(|f| {
             let mut ins = std::collections::HashSet::new();
             let mut outs = std::collections::HashSet::new();
+            let mut need = std::collections::HashSet::new();
             for line in f.production_lines() {
                 if let Some(proc) = self.state.factuals.get_process(line.process) {
-                    for i in &proc.inputs { ins.insert(i.good); }
+                    for i in &proc.inputs { ins.insert(i.good); need.insert(i.good); }
                     for o in &proc.outputs { outs.insert(o.good); }
                 }
             }
-            (ins, outs, f.is_border_merchant())
+            // Management work is always needed.
+            if let Some(mgmt) = simpler_economy::game::econ_module::managerial_work_good(&self.state.factuals) {
+                need.insert(mgmt);
+            }
+            (ins, outs, need, f.is_border_merchant())
         }).unwrap_or_default();
         let existing: Vec<usize> = self.state.actors.firms.get(&firm_id)
             .map(|f| f.price_modes.keys().copied().filter(|&g| Some(g) != coin_id).collect())
@@ -422,7 +466,7 @@ impl Visualizer {
                     .and_then(|f| f.price_modes.get(good).copied())
                     .unwrap_or_default();
                 let gname = self.state.factuals.get_good(*good).map(|g| g.name.clone()).unwrap_or_default();
-                let can_bid = is_merchant || inputs.contains(good);
+                let can_bid = is_merchant || inputs.contains(good) || needed.contains(good);
                 let can_ask = is_merchant || outputs.contains(good);
                 if ui.link(&gname).clicked() {
                     self.selected_good = Some(*good);

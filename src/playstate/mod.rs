@@ -1421,6 +1421,28 @@ impl PlayState {
         let firms = &mut self.actors.firms;
         crate::game::par::for_each_mut(crate::game::par::by_id(pops), |pop| pop.produce_in(factuals, Some(&market.tech)));
         crate::game::par::for_each_mut(crate::game::par::by_id(firms), |firm| firm.produce(factuals, Some(market)));
+        // Transfer player pop's produced labor to the player firm.
+        if let (Some(pop_id), Some(firm_id)) = (self.player_pop, self.player_firm) {
+            let produced: Vec<(usize, f64)> = pops.get(&pop_id)
+                .map(|p| p.property.iter().filter(|(_, r)| r.produced > 0.0).map(|(&g, r)| (g, r.produced)).collect())
+                .unwrap_or_default();
+            if !produced.is_empty() {
+                if let Some(pop) = pops.get_mut(&pop_id) {
+                    for (good, amount) in &produced {
+                        if let Some(row) = pop.property.get_mut(good) {
+                            row.quantity = (row.quantity - amount).max(0.0);
+                            row.produced = 0.0;
+                        }
+                    }
+                }
+                if let Some(firm) = firms.get_mut(&firm_id) {
+                    for (good, amount) in produced {
+                        let row = firm.property.entry(good).or_insert_with(|| crate::game::firm::FirmPRow::new());
+                        row.quantity += amount;
+                    }
+                }
+            }
+        }
         // Subsistence after the market so it can spend non-fresh land-use
         // bought today, before decay. Fresh production from the baseline
         // comes after, so it survives for the next day.
