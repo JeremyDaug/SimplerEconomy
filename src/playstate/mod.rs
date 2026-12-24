@@ -1426,14 +1426,18 @@ impl PlayState {
             let pay = firms.get(&firm_id).map(|f| f.owner_pay).unwrap_or(0.0);
             if pay > 0.0 {
                 if let Some(coin) = self.market.principal() {
-                    if let Some(firm) = firms.get_mut(&firm_id) {
+                    let moved = if let Some(firm) = firms.get_mut(&firm_id) {
                         if let Some(row) = firm.property.get_mut(&coin) {
-                            row.quantity = (row.quantity - pay).max(0.0);
+                            let take = pay.min(row.quantity);
+                            row.quantity -= take;
+                            take
+                        } else { 0.0 }
+                    } else { 0.0 };
+                    if moved > 0.0 {
+                        if let Some(pop) = pops.get_mut(&pop_id) {
+                            let row = pop.property.entry(coin).or_default();
+                            row.quantity += moved;
                         }
-                    }
-                    if let Some(pop) = pops.get_mut(&pop_id) {
-                        let row = pop.property.entry(coin).or_default();
-                        row.quantity += pay;
                     }
                 }
             }
