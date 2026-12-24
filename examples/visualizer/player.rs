@@ -398,17 +398,19 @@ impl Visualizer {
 
     fn stepper(&mut self, ui: &mut egui::Ui, val: &mut f64, step: f64, min: f64, max: f64) -> bool {
         let mut changed = false;
-        if ui.small_button("-").clicked() {
-            *val = (*val - step).clamp(min, max);
-            changed = true;
-        }
-        if ui.add(egui::DragValue::new(val).speed(step).range(min..=max)).changed() {
-            changed = true;
-        }
-        if ui.small_button("+").clicked() {
-            *val = (*val + step).clamp(min, max);
-            changed = true;
-        }
+        ui.horizontal(|ui| {
+            if ui.small_button("-").clicked() {
+                *val = (*val - step).clamp(min, max);
+                changed = true;
+            }
+            if ui.add(egui::DragValue::new(val).speed(step).range(min..=max)).changed() {
+                changed = true;
+            }
+            if ui.small_button("+").clicked() {
+                *val = (*val + step).clamp(min, max);
+                changed = true;
+            }
+        });
         changed
     }
 
