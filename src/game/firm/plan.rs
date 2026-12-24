@@ -194,6 +194,47 @@ impl Firm {
     /// Capital lines step toward their holdings. Other lines step toward
     /// demand, or up one run while their good is short and pays. Returns
     /// the indices of lines whose process is present.
+
+    /// Step a capital-only line toward its holdings, held to demand share
+    /// and offered optional labor. Falls back on thin or falling price.
+    fn step_capital_line(
+        &mut self, at: usize, process: &Process,
+        market: Option<&Market>, factuals: &Factuals,
+    ) {
+        let Some(mut runs) = self.capital_runs(process) else { return; };
+        let share = factuals.config.firm.rent_offer_share;
+        let row = market
+            .zip(process.outputs.first())
+            .and_then(|(market, output)| market.goods.get(&output.good));
+        let sought = row.map_or(0.0, |row| row.sought);
+        if share > 0.0 && sought > 0.0 {
+            let made = self.realized_per_run(at, process, market);
+            if made > 1e-9 {
+                runs = runs.min(share * sought / made);
+            }
+        }
+        if let Some(market) = market {
+            for input in process.inputs.iter().filter(|input| input.is_optional() && input.amount > 0.0) {
+                let offered = market.goods.get(&input.good).map_or(0.0, |row| row.offered);
+                runs = runs.min((offered / input.amount) + 1.0);
+            }
+        }
+        let current = self.production_line_at(at).target
+            .unwrap_or(self.production_line_at(at).attempted)
+            .max(FIRM_MIN_TARGET);
+        let falling = row.is_some_and(|row| row.price_trend < -factuals.config.firm.price_trend_fall_threshold);
+        let per_run = self.realized_per_run(at, process, market);
+        let unmet = (sought - row.map_or(0.0, |row| row.volume)).max(0.0);
+        let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
+        let next = if falling || thin {
+            self.gap_step(current, runs.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
+        } else {
+            let step = if runs > current { self.ramp_step(at, process, market, factuals) } else { FIRM_GAP_STEP };
+            self.gap_step(current, runs, step).max(FIRM_MIN_TARGET)
+        };
+        self.production_line_at_mut(at).target = Some(next);
+    }
+
     fn step_open_lines(
         &mut self, factuals: &Factuals, market: Option<&Market>,
         headroom: f64, profitable: bool,
@@ -208,42 +249,8 @@ impl Firm {
             // that aim like any other line. Setting it straight to the
             // holdings made a landowner bid for every optional input, such
             // as craftsman labor, on the same day.
-            if let Some(mut runs) = self.capital_runs(process) {
-                let share = factuals.config.firm.rent_offer_share;
-                let row = market
-                    .zip(process.outputs.first())
-                    .and_then(|(market, output)| market.goods.get(&output.good));
-                let sought = row.map_or(0.0, |row| row.sought);
-                if share > 0.0 && sought > 0.0 {
-                    let made = self.realized_per_run(at, process, market);
-                    if made > 1e-9 {
-                        runs = runs.min(share * sought / made);
-                    }
-                }
-                // Optional labor staffs the line. The aim cannot outrun what
-                // that labor market offered, or a landowner climbs to its
-                // full holdings over ~100 days and bids thousands of labor
-                // the pops cannot grow.
-                if let Some(market) = market {
-                    for input in process.inputs.iter().filter(|input| input.is_optional() && input.amount > 0.0) {
-                        let offered = market.goods.get(&input.good).map_or(0.0, |row| row.offered);
-                        runs = runs.min((offered / input.amount) + 1.0);
-                    }
-                }
-                let current = self.production_line_at(at).target
-                    .unwrap_or(self.production_line_at(at).attempted)
-                    .max(FIRM_MIN_TARGET);
-                let falling = row.is_some_and(|row| row.price_trend < -factuals.config.firm.price_trend_fall_threshold);
-                let per_run = self.realized_per_run(at, process, market);
-                let unmet = (sought - row.map_or(0.0, |row| row.volume)).max(0.0);
-                let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
-                let next = if falling || thin {
-                    self.gap_step(current, runs.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
-                } else {
-                    let step = if runs > current { self.ramp_step(at, process, market, factuals) } else { FIRM_GAP_STEP };
-                    self.gap_step(current, runs, step).max(FIRM_MIN_TARGET)
-                };
-                self.production_line_at_mut(at).target = Some(next);
+            if self.capital_runs(process).is_some() {
+                self.step_capital_line(at, process, market, factuals);
                 open.push(at);
                 continue;
             }
