@@ -42,7 +42,23 @@ use super::{
 use super::row::{bump, gap_toward, output_price_trend, output_short, recipe_pays};
 use rand::RngCore;
 
+
+/// Signals for one line's planning step.
+struct LineSignals {
+    short: bool,
+    thin: bool,
+    falling: bool,
+    stalled: bool,
+    pays: bool,
+    pushed: bool,
+    pulled: bool,
+    per_run: f64,
+    own_want: f64,
+    market_gap: f64,
+}
+
 impl Firm {
+
     /// # Planning
     ///
     /// Sets the next target on each of this firm's production lines.
@@ -188,6 +204,245 @@ impl Firm {
     }
 
 
+
+    /// Step each open line toward its aim or demand.
+    ///
+    /// Capital lines step toward their holdings. Other lines step toward
+    /// demand, or up one run while their good is short and pays. Returns
+    /// the indices of lines whose process is present.
+
+    /// Step a capital-only line toward its holdings, held to demand share
+    /// and offered optional labor. Falls back on thin or falling price.
+    fn step_capital_line(
+        &mut self, at: usize, process: &Process,
+        market: Option<&Market>, factuals: &Factuals,
+    ) {
+        let Some(mut runs) = self.capital_runs(process) else { return; };
+        let share = factuals.config.firm.rent_offer_share;
+        let row = market
+            .zip(process.outputs.first())
+            .and_then(|(market, output)| market.goods.get(&output.good));
+        let sought = row.map_or(0.0, |row| row.sought);
+        if share > 0.0 && sought > 0.0 {
+            let made = self.realized_per_run(at, process, market);
+            if made > 1e-9 {
+                runs = runs.min(share * sought / made);
+            }
+        }
+        if let Some(market) = market {
+            for input in process.inputs.iter().filter(|input| input.is_optional() && input.amount > 0.0) {
+                let offered = market.goods.get(&input.good).map_or(0.0, |row| row.offered);
+                runs = runs.min((offered / input.amount) + 1.0);
+            }
+        }
+        let current = self.production_line_at(at).target
+            .unwrap_or(self.production_line_at(at).attempted)
+            .max(FIRM_MIN_TARGET);
+        let falling = row.is_some_and(|row| row.price_trend < -factuals.config.firm.price_trend_fall_threshold);
+        let per_run = self.realized_per_run(at, process, market);
+        let unmet = (sought - row.map_or(0.0, |row| row.volume)).max(0.0);
+        let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
+        let next = if falling || thin {
+            self.gap_step(current, runs.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
+        } else {
+            let step = if runs > current { self.ramp_step(at, process, market, factuals) } else { FIRM_GAP_STEP };
+            self.gap_step(current, runs, step).max(FIRM_MIN_TARGET)
+        };
+        self.production_line_at_mut(at).target = Some(next);
+    }
+
+
+    /// Gather the day's signals for one line.
+    fn line_signals(
+        &self, at: usize, process: &Process, market: Option<&Market>,
+        factuals: &Factuals, profitable: bool,
+    ) -> LineSignals {
+        let short = market.is_some_and(|market| {
+            process.outputs.first()
+                .and_then(|output| market.goods.get(&output.good))
+                .is_some_and(|row| row.short_days > 0)
+        });
+        let price_trend = output_price_trend(process, market);
+        let per_run = self.realized_per_run(at, process, market);
+        let own_want = self.own_want(factuals, at);
+        let market_gap = if at > 0 { self.chase_gap(at, process, market, factuals) } else { 0.0 };
+        let unmet = if at > 0 { market_gap + own_want } else { self.unmet_trend.unwrap_or(0.0) };
+        let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
+        let falling = price_trend < -factuals.config.firm.price_trend_fall_threshold;
+        let stalled = short && self.line_stalled(at, process);
+        let pays = profitable || self.output_paid() || (stalled && recipe_pays(process, market, factuals));
+        let pushed = at == 0 && self.strategy.pushed;
+        let pulled = if pushed { !thin && !falling } else { short && pays && !thin && !falling };
+        LineSignals { short, thin, falling, stalled, pays, pushed, pulled, per_run, own_want, market_gap }
+    }
+
+    fn step_open_lines(
+        &mut self, factuals: &Factuals, market: Option<&Market>,
+        headroom: f64, profitable: bool,
+    ) -> Vec<usize> {
+        let mut open = Vec::new();
+        for at in 0..self.production_line_count() {
+            let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
+                continue;
+            };
+            // A run of capital alone costs nothing, so the aim is the capital
+            // runs, held to a share of what buyers sought. It steps toward
+            // that aim like any other line. Setting it straight to the
+            // holdings made a landowner bid for every optional input, such
+            // as craftsman labor, on the same day.
+            if self.capital_runs(process).is_some() {
+                self.step_capital_line(at, process, market, factuals);
+                open.push(at);
+                continue;
+            }
+            let sig = self.line_signals(at, process, market, factuals, profitable);
+            let demand = if sig.pulled {
+                None
+            } else {
+                let made = self.realized_per_run(at, process, market);
+                let config = &factuals.config.firm;
+                let days = buffer_days(
+                    process.outputs.first().and_then(|output| factuals.get_good(output.good)).map_or(1.0, |good| good.decay_rate),
+                    config.stock_keep_share,
+                    config.growth_window_days,
+                );
+                self.demand_target(
+                    process, made, headroom, config.unsold_stock_days, days, sig.own_want, sig.market_gap,
+                    at > 0 && sig.own_want + sig.market_gap > 1e-9,
+                )
+            };
+            let rested = self.is_resting(at);
+            // A short good with no pile of it in the firm's hands sells what
+            // the line makes, even when the trends are too thin to show it.
+            let held = process
+                .outputs
+                .first()
+                .and_then(|output| self.property.get(&output.good))
+                .map_or(0.0, |row| row.quantity);
+            let sells = self.sells_through(process, factuals) || (sig.short && held <= sig.per_run.max(1.0) + 1e-9);
+            // Organic growth on a later line is reserved as on the first: at
+            // most one run a day, and only while [`Self::may_grow_at`] passes.
+            let now = self.production_line_at(at).target.unwrap_or(self.production_line_at(at).attempted);
+            let may_grow = at > 0 && self.may_grow_at(at, process, now, market, factuals);
+            let ramp = self.ramp_step(at, process, market, factuals);
+            let line = self.production_line_at_mut(at);
+            // A firm losing money on a good buyers have enough of gives up a run.
+            if !profitable && !sig.short && !sig.pushed && market.is_some() && !rested {
+                if let Some(target) = line.target {
+                    line.target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
+                }
+            }
+            line.target = match (line.target, demand) {
+                // A later line has no strategy of its own, so it steps
+                // toward its demand, or up one run while pulled.
+                (Some(target), demand) if at > 0 => {
+                    // A pulled line steps up only while it sells what it
+                    // makes, as the first line does in [`Self::may_grow`].
+                    // A short good that made or sold nothing does not step
+                    // down toward demand: held stock and a day without sales
+                    // are not a glut while buyers want more than is offered.
+                    let aim = match demand {
+                        Some(demand) if sig.stalled => demand.max(target),
+                        Some(demand) => demand,
+                        None if sig.pulled && sells => target + run_step(target, true),
+                        None => target,
+                    };
+                    let step = if aim > target { ramp } else { FIRM_GAP_STEP };
+                    let next = gap_toward(target, aim, step).max(FIRM_MIN_TARGET);
+                    let next = match next > target + 1e-9 {
+                        true if may_grow => next.min(target.max(now) + run_step(now, true)),
+                        true => target,
+                        false => next,
+                    };
+                    Some(next)
+                }
+                (Some(target), Some(_)) if sig.stalled => Some(target),
+                (Some(target), Some(demand)) => Some(target.min(demand)),
+                (None, demand) => demand,
+                (target, None) => target,
+            };
+            // The first line also steps up toward what the lines after it
+            // spend of its output, since sales marks alone would not grow it
+            // for them.
+            if at == 0 && sig.own_want > 1e-9 && sig.per_run > 1e-9 {
+                let runs = sig.own_want / sig.per_run;
+                if let Some(target) = line.target.filter(|&target| target < runs) {
+                    line.target = Some(gap_toward(target, runs, FIRM_GAP_STEP));
+                }
+            }
+            open.push(at);
+        }
+        open
+    }
+
+
+    /// Apply the goal, hold unfunded growth, cut below-cost lines, cap to
+    /// the purse, enforce the floor, drop weak lines, and plan batches.
+    fn finish_planning(
+        &mut self, factuals: &Factuals, market: Option<&Market>,
+        open: &mut Vec<usize>, start: &[f64], before: &[(usize, f64)],
+    ) {
+        self.apply_goal_target(&start, factuals, market);
+        self.hold_unfunded_growth(&before, factuals, market);
+        self.hold_settling_growth(&before);
+        // A line whose good sells below what a run costs, while buyers are
+        // not short of it, gives up a run and its firm holds its stock back.
+        self.below_cost.clear();
+        if let Some(market) = market {
+            for &at in open.iter() {
+                let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
+                    continue;
+                };
+                let Some(good) = process.outputs.first().map(|output| output.good) else {
+                    continue;
+                };
+                let short = market.goods.get(&good).is_some_and(|row| row.short_days > 0);
+                if short || self.capital_runs(process).is_some() || recipe_pays(process, Some(market), factuals) {
+                    continue;
+                }
+                self.below_cost.insert(good);
+                if let Some(target) = self.production_line_at(at).target {
+                    self.production_line_at_mut(at).target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
+                }
+            }
+        }
+        self.margin_cut(&open, factuals);
+        if let Some(market) = market {
+            // Suppliers are held first, so a later line's own supply is
+            // what the purse left them.
+            let order = self.line_order(factuals);
+            open.sort_by_key(|at| order.iter().position(|line| line == at));
+            self.cap_to_purse(factuals, market, &open);
+        }
+        // A firm whose first good is short keeps its starting size, since a
+        // line planned smaller than that gets no marks and cannot grow into
+        // the demand it is missing.
+        let first_short = open.first().is_some_and(|&at| {
+            market.is_some_and(|market| {
+                factuals
+                    .get_process(self.production_line_at(at).process)
+                    .and_then(|process| process.outputs.first())
+                    .and_then(|output| market.goods.get(&output.good))
+                    .is_some_and(|row| row.short_days > 0)
+            })
+        });
+        let floor = if first_short {
+            factuals.config.firm.min_line_target.max(factuals.config.firm.found_target)
+        } else {
+            factuals.config.firm.min_line_target
+        };
+        let working = open.iter().any(|&at| {
+            self.production_line_at(at)
+                .target
+                .is_none_or(|target| target + 1e-9 >= floor)
+        });
+        if let (false, Some(&first)) = (working, open.iter().min()) {
+            self.production_line_at_mut(first).target = Some(floor);
+        }
+        self.drop_weak_lines(factuals, market);
+        self.plan_batches(factuals, market);
+    }
+
     /// # Planning
     ///
     /// Sets each production line's target for tomorrow.
@@ -315,223 +570,8 @@ impl Firm {
         let headroom = factuals.config.firm.demand_headroom;
         let profitable = self.made_a_profit();
         // Lines free to run: their process is there.
-        let mut open = Vec::new();
-        for at in 0..self.production_line_count() {
-            let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
-                continue;
-            };
-            // A run of capital alone costs nothing, so the aim is the capital
-            // runs, held to a share of what buyers sought. It steps toward
-            // that aim like any other line. Setting it straight to the
-            // holdings made a landowner bid for every optional input, such
-            // as craftsman labor, on the same day.
-            if let Some(mut runs) = self.capital_runs(process) {
-                let share = factuals.config.firm.rent_offer_share;
-                let row = market
-                    .zip(process.outputs.first())
-                    .and_then(|(market, output)| market.goods.get(&output.good));
-                let sought = row.map_or(0.0, |row| row.sought);
-                if share > 0.0 && sought > 0.0 {
-                    let made = self.realized_per_run(at, process, market);
-                    if made > 1e-9 {
-                        runs = runs.min(share * sought / made);
-                    }
-                }
-                // Optional labor staffs the line. The aim cannot outrun what
-                // that labor market offered, or a landowner climbs to its
-                // full holdings over ~100 days and bids thousands of labor
-                // the pops cannot grow.
-                if let Some(market) = market {
-                    for input in process.inputs.iter().filter(|input| input.is_optional() && input.amount > 0.0) {
-                        let offered = market.goods.get(&input.good).map_or(0.0, |row| row.offered);
-                        runs = runs.min((offered / input.amount) + 1.0);
-                    }
-                }
-                let current = self.production_line_at(at).target
-                    .unwrap_or(self.production_line_at(at).attempted)
-                    .max(FIRM_MIN_TARGET);
-                let falling = row.is_some_and(|row| row.price_trend < -factuals.config.firm.price_trend_fall_threshold);
-                let per_run = self.realized_per_run(at, process, market);
-                let unmet = (sought - row.map_or(0.0, |row| row.volume)).max(0.0);
-                let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
-                let next = if falling || thin {
-                    self.gap_step(current, runs.min(current), FIRM_GAP_STEP).max(FIRM_MIN_TARGET)
-                } else {
-                    let step = if runs > current { self.ramp_step(at, process, market, factuals) } else { FIRM_GAP_STEP };
-                    self.gap_step(current, runs, step).max(FIRM_MIN_TARGET)
-                };
-                self.production_line_at_mut(at).target = Some(next);
-                open.push(at);
-                continue;
-            }
-            let short = market.is_some_and(|market| {
-                process
-                    .outputs
-                    .first()
-                    .and_then(|output| market.goods.get(&output.good))
-                    .is_some_and(|row| row.short_days > 0)
-            });
-            // A profitable firm whose good buyers want more of plans past its
-            // sales. Short output sells, so today's runs at market value count.
-            // But a falling price or thin unmet means the shortage is gone or
-            // already covered. Hold to demand in that case so the line does not
-            // keep climbing into buyers that are not there.
-            let price_trend = output_price_trend(process, market);
-            let per_run = self.realized_per_run(at, process, market);
-            // A later line chases what buyers sought of its own good past
-            // what was offered or sold, and what the firm's own lines spend
-            // of it, not the first line's unmet demand. Its share of that gap
-            // is split with the other firms that make the good, and held to
-            // what the line sells, see [`Self::chase_gap`].
-            let own_want = self.own_want(factuals, at);
-            let market_gap = if at > 0 { self.chase_gap(at, process, market, factuals) } else { 0.0 };
-            let unmet = if at > 0 { market_gap + own_want } else { self.unmet_trend.unwrap_or(0.0) };
-            let thin = unmet + 1e-9 < per_run * factuals.config.firm.thin_demand_ratio;
-            let falling = price_trend < -factuals.config.firm.price_trend_fall_threshold;
-            // A line that made or sold nothing has no sales or output value
-            // to show a profit, so a short good whose recipe clears its
-            // inputs at market prices also pulls it.
-            let stalled = short && self.line_stalled(at, process);
-            let pays = profitable || self.output_paid() || (stalled && recipe_pays(process, market, factuals));
-            // A margin push holds a line off its demand cap too, since its
-            // own sales are what the push grows past.
-            let pushed = at == 0 && self.strategy.pushed;
-            let pulled = if pushed { !thin && !falling } else { short && pays && !thin && !falling };
-            let demand = if pulled {
-                None
-            } else {
-                let made = self.realized_per_run(at, process, market);
-                let config = &factuals.config.firm;
-                let days = buffer_days(
-                    process.outputs.first().and_then(|output| factuals.get_good(output.good)).map_or(1.0, |good| good.decay_rate),
-                    config.stock_keep_share,
-                    config.growth_window_days,
-                );
-                self.demand_target(
-                    process, made, headroom, config.unsold_stock_days, days, own_want, market_gap,
-                    at > 0 && own_want + market_gap > 1e-9,
-                )
-            };
-            let rested = self.is_resting(at);
-            // A short good with no pile of it in the firm's hands sells what
-            // the line makes, even when the trends are too thin to show it.
-            let held = process
-                .outputs
-                .first()
-                .and_then(|output| self.property.get(&output.good))
-                .map_or(0.0, |row| row.quantity);
-            let sells = self.sells_through(process, factuals) || (short && held <= per_run.max(1.0) + 1e-9);
-            // Organic growth on a later line is reserved as on the first: at
-            // most one run a day, and only while [`Self::may_grow_at`] passes.
-            let now = self.production_line_at(at).target.unwrap_or(self.production_line_at(at).attempted);
-            let may_grow = at > 0 && self.may_grow_at(at, process, now, market, factuals);
-            let ramp = self.ramp_step(at, process, market, factuals);
-            let line = self.production_line_at_mut(at);
-            // A firm losing money on a good buyers have enough of gives up a run.
-            if !profitable && !short && !pushed && market.is_some() && !rested {
-                if let Some(target) = line.target {
-                    line.target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
-                }
-            }
-            line.target = match (line.target, demand) {
-                // A later line has no strategy of its own, so it steps
-                // toward its demand, or up one run while pulled.
-                (Some(target), demand) if at > 0 => {
-                    // A pulled line steps up only while it sells what it
-                    // makes, as the first line does in [`Self::may_grow`].
-                    // A short good that made or sold nothing does not step
-                    // down toward demand: held stock and a day without sales
-                    // are not a glut while buyers want more than is offered.
-                    let aim = match demand {
-                        Some(demand) if stalled => demand.max(target),
-                        Some(demand) => demand,
-                        None if pulled && sells => target + run_step(target, true),
-                        None => target,
-                    };
-                    let step = if aim > target { ramp } else { FIRM_GAP_STEP };
-                    let next = gap_toward(target, aim, step).max(FIRM_MIN_TARGET);
-                    let next = match next > target + 1e-9 {
-                        true if may_grow => next.min(target.max(now) + run_step(now, true)),
-                        true => target,
-                        false => next,
-                    };
-                    Some(next)
-                }
-                (Some(target), Some(_)) if stalled => Some(target),
-                (Some(target), Some(demand)) => Some(target.min(demand)),
-                (None, demand) => demand,
-                (target, None) => target,
-            };
-            // The first line also steps up toward what the lines after it
-            // spend of its output, since sales marks alone would not grow it
-            // for them.
-            if at == 0 && own_want > 1e-9 && per_run > 1e-9 {
-                let runs = own_want / per_run;
-                if let Some(target) = line.target.filter(|&target| target < runs) {
-                    line.target = Some(gap_toward(target, runs, FIRM_GAP_STEP));
-                }
-            }
-            open.push(at);
-        }
-        self.apply_goal_target(&start, factuals, market);
-        self.hold_unfunded_growth(&before, factuals, market);
-        self.hold_settling_growth(&before);
-        // A line whose good sells below what a run costs, while buyers are
-        // not short of it, gives up a run and its firm holds its stock back.
-        self.below_cost.clear();
-        if let Some(market) = market {
-            for &at in &open {
-                let Some(process) = factuals.get_process(self.production_line_at(at).process) else {
-                    continue;
-                };
-                let Some(good) = process.outputs.first().map(|output| output.good) else {
-                    continue;
-                };
-                let short = market.goods.get(&good).is_some_and(|row| row.short_days > 0);
-                if short || self.capital_runs(process).is_some() || recipe_pays(process, Some(market), factuals) {
-                    continue;
-                }
-                self.below_cost.insert(good);
-                if let Some(target) = self.production_line_at(at).target {
-                    self.production_line_at_mut(at).target = Some((target - run_step(target, false)).max(FIRM_MIN_TARGET));
-                }
-            }
-        }
-        self.margin_cut(&open, factuals);
-        if let Some(market) = market {
-            // Suppliers are held first, so a later line's own supply is
-            // what the purse left them.
-            let order = self.line_order(factuals);
-            open.sort_by_key(|at| order.iter().position(|line| line == at));
-            self.cap_to_purse(factuals, market, &open);
-        }
-        // A firm whose first good is short keeps its starting size, since a
-        // line planned smaller than that gets no marks and cannot grow into
-        // the demand it is missing.
-        let first_short = open.first().is_some_and(|&at| {
-            market.is_some_and(|market| {
-                factuals
-                    .get_process(self.production_line_at(at).process)
-                    .and_then(|process| process.outputs.first())
-                    .and_then(|output| market.goods.get(&output.good))
-                    .is_some_and(|row| row.short_days > 0)
-            })
-        });
-        let floor = if first_short {
-            factuals.config.firm.min_line_target.max(factuals.config.firm.found_target)
-        } else {
-            factuals.config.firm.min_line_target
-        };
-        let working = open.iter().any(|&at| {
-            self.production_line_at(at)
-                .target
-                .is_none_or(|target| target + 1e-9 >= floor)
-        });
-        if let (false, Some(&first)) = (working, open.iter().min()) {
-            self.production_line_at_mut(first).target = Some(floor);
-        }
-        self.drop_weak_lines(factuals, market);
-        self.plan_batches(factuals, market);
+        let mut open = self.step_open_lines(factuals, market, headroom, profitable);
+        self.finish_planning(factuals, market, &mut open, &start, &before);
     }
 
     /// # Margin Cut
