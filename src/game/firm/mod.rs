@@ -2853,6 +2853,7 @@ impl Firm {
 }
 
 mod plan;
+mod goal;
 mod row;
 #[cfg(test)]
 mod tests;
