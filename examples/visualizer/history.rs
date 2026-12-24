@@ -307,6 +307,25 @@ impl Visualizer {
             while hist.len() > HISTORY_DAYS {
                 hist.pop_front();
             }
+            // Per-line budget.
+            for line in firm.production_lines() {
+                if let Some(proc) = self.state.factuals.get_process(line.process) {
+                    let mut rev = 0.0;
+                    let mut cost = 0.0;
+                    for output in &proc.outputs {
+                        let sold = firm.property.get(&output.good).map(|r| r.sold).unwrap_or(0.0);
+                        rev += sold * self.state.market.price(output.good);
+                    }
+                    for input in &proc.inputs {
+                        if input.good == 0 { continue; }
+                        let bought = firm.day_bought.get(&input.good).copied().unwrap_or(0.0);
+                        cost += bought * self.state.market.price(input.good);
+                    }
+                    let hist = self.line_history.entry((id, line.process)).or_default();
+                    hist.push_back((day, rev, cost));
+                    while hist.len() > HISTORY_DAYS { hist.pop_front(); }
+                }
+            }
         }
     }
 

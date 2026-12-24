@@ -449,6 +449,8 @@ struct Visualizer {
     pop_history: HashMap<usize, VecDeque<PopDay>>,
     /// Last 50 days per firm.
     firm_history: HashMap<usize, VecDeque<FirmDay>>,
+    /// Per-line budget history: (firm, process) -> (day, revenue, cost).
+    line_history: HashMap<(usize, usize), VecDeque<(u64, f64, f64)>>,
     /// Last 50 days per institution.
     inst_history: HashMap<usize, VecDeque<InstDay>>,
     /// Last 50 days per nation.
@@ -671,6 +673,7 @@ impl Visualizer {
             history: HashMap::new(),
             pop_history: HashMap::new(),
             firm_history: HashMap::new(),
+            line_history: HashMap::new(),
             inst_history: HashMap::new(),
             nation_history: HashMap::new(),
             agg_history: VecDeque::new(),

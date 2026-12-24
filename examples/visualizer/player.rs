@@ -309,6 +309,7 @@ impl Visualizer {
                     }
                     // Line estimate and yesterday's results.
                     self.line_summary(ui, id, proc);
+                    self.line_chart(ui, id, proc.id);
                 }
             });
         }
@@ -526,11 +527,11 @@ impl Visualizer {
         egui::Grid::new(format!("out_{}", proc.id)).striped(true).show(ui, |ui| {
             ui.label("Good");
             ui.label("Held");
+            ui.label("Change");
             ui.label("Ask");
             ui.label("Final");
             ui.label("Produced");
             ui.label("Sold");
-            ui.label("Throughput");
             ui.end_row();
             let mut market_rev = 0.0;
             let mut ask_rev = 0.0;
@@ -545,6 +546,7 @@ impl Visualizer {
                     clicks.push(output.good);
                 }
                 ui.label(format!("{:.1}", held));
+                self.colored_num(ui, throughput, true);
                 let mode = firm.and_then(|f| f.price_modes.get(&output.good).and_then(|m| m.ask));
                 if let Some(new_mode) = self.price_editor(ui, output.good, mode, false, true) {
                     edits.push((output.good, false, new_mode));
@@ -553,7 +555,6 @@ impl Visualizer {
                 ui.label(format!("{:.2}", final_ask));
                 self.colored_num(ui, produced, true);
                 self.colored_num(ui, sold, true);
-                self.colored_num(ui, throughput, true);
                 ui.end_row();
                 let mp = market.price(output.good);
                 let ask = firm.and_then(|f| f.deal.ask_abs.get(&output.good).copied()).unwrap_or(mp);
@@ -626,6 +627,23 @@ impl Visualizer {
             self.colored_num(ui, revenue - input_cost - pay - dividend, true);
             ui.end_row();
         });
+    }
+
+
+    fn line_chart(&mut self, ui: &mut egui::Ui, firm_id: usize, process: usize) {
+        use super::charts::{ChartSpec, Series};
+        let hist = self.line_history.get(&(firm_id, process));
+        let Some(h) = hist else { return };
+        if h.is_empty() { return; }
+        let rev: Vec<_> = h.iter().map(|(d, r, _)| (*d, *r)).collect();
+        let cost: Vec<_> = h.iter().map(|(d, _, c)| (*d, *c)).collect();
+        let profit: Vec<_> = h.iter().map(|(d, r, c)| (*d, r - c)).collect();
+        let spec = ChartSpec::lines(format!("line/{firm_id}/{process}"), "Line budget", vec![
+            Series::new(0, "Revenue", rev).colored(super::charts::FIRM),
+            Series::new(1, "Expenses", cost).colored(super::charts::EXPENSES),
+            Series::new(2, "Profit", profit).colored(super::charts::LINE),
+        ]).size(egui::vec2(400.0, 150.0));
+        self.chart(ui, spec);
     }
 
     fn line_summary(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process) {
