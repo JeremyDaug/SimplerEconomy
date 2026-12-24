@@ -262,6 +262,8 @@ enum Popup {
     Inventory(usize, bool),
     PopDetails(usize),
     FirmDetails(usize),
+    /// Detail charts for one good.
+    GoodDetail(usize),
 }
 
 /// One day's market snapshot for a good.

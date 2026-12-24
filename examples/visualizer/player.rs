@@ -284,10 +284,16 @@ impl Visualizer {
                         });
                     }
                     // Input and output tables side by side.
+                    let mut clicks = Vec::new();
                     ui.columns(2, |cols| {
-                        self.line_input_table(&mut cols[0], id, proc);
-                        self.line_output_table(&mut cols[1], id, proc);
+                        self.line_input_table(&mut cols[0], id, proc, &mut clicks);
+                        self.line_output_table(&mut cols[1], id, proc, &mut clicks);
                     });
+                    for good in clicks {
+                        if !self.popups.iter().any(|p| matches!(p, Popup::GoodDetail(g) if *g == good)) {
+                            self.popups.push(Popup::GoodDetail(good));
+                        }
+                    }
                 }
             });
         }
@@ -398,7 +404,7 @@ impl Visualizer {
         ui.colored_label(color, format!("{:.1}", val));
     }
 
-    fn line_input_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process) {
+    fn line_input_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process, clicks: &mut Vec<usize>) {
         let firm = self.state.actors.firms.get(&firm_id);
         let market = &self.state.market;
         ui.label("Inputs");
@@ -421,7 +427,9 @@ impl Visualizer {
                     let row = f.property.get(&input.good);
                     (row.map(|r| r.quantity).unwrap_or(0.0), bought, row.map(|r| r.last_consumed).unwrap_or(0.0), row.map(|r| r.used).unwrap_or(0.0), row.map(|r| r.last_lost).unwrap_or(0.0))
                 }).unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0));
-                ui.label(&name);
+                if ui.link(&name).clicked() {
+                    clicks.push(input.good);
+                }
                 ui.label(format!("{:.1}", held));
                 let bid = firm.and_then(|f| f.deal.bid_abs.get(&input.good).copied()).unwrap_or(0.0);
                 ui.label(format!("{:.2}", bid));
@@ -444,7 +452,7 @@ impl Visualizer {
         });
     }
 
-    fn line_output_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process) {
+    fn line_output_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process, clicks: &mut Vec<usize>) {
         let firm = self.state.actors.firms.get(&firm_id);
         let market = &self.state.market;
         ui.label("Outputs");
@@ -465,7 +473,9 @@ impl Visualizer {
                     (row.map(|r| r.quantity).unwrap_or(0.0), row.map(|r| r.made).unwrap_or(0.0), row.map(|r| r.sold).unwrap_or(0.0))
                 }).unwrap_or((0.0, 0.0, 0.0));
                 let throughput = sold - produced;
-                ui.label(&name);
+                if ui.link(&name).clicked() {
+                    clicks.push(output.good);
+                }
                 ui.label(format!("{:.1}", held));
                 let ask = firm.and_then(|f| f.deal.ask_abs.get(&output.good).copied()).unwrap_or(0.0);
                 ui.label(format!("{:.2}", ask));
@@ -566,8 +576,9 @@ impl Visualizer {
                 let can_bid = is_merchant || inputs.contains(good) || needed.contains(good);
                 let can_ask = is_merchant || outputs.contains(good);
                 if ui.link(&gname).clicked() {
-                    self.selected_good = Some(*good);
-                    self.show_goods = true;
+                    if !self.popups.iter().any(|p| matches!(p, Popup::GoodDetail(g) if *g == *good)) {
+                        self.popups.push(Popup::GoodDetail(*good));
+                    }
                 }
                 let held = self.state.actors.firms.get(&firm_id)
                     .and_then(|f| f.property.get(good).map(|r| r.quantity))

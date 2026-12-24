@@ -262,6 +262,7 @@ impl Visualizer {
             Popup::FirmDetails(pid) => is_firm && *pid == id,
             Popup::OwnerLink(pop, firm) => (!is_firm && *pop == id) || (is_firm && *firm == id),
             Popup::Landmark(k) => *k == key,
+            Popup::GoodDetail(_) => false,
         })
     }
 

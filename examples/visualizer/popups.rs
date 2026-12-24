@@ -19,6 +19,7 @@ impl Visualizer {
             Popup::Inventory(id, false) => format!("Pop {} inventory", id),
             Popup::PopDetails(id) => format!("Pop {} SOL / reservations", id),
             Popup::FirmDetails(id) => format!("Firm {} plans", id),
+            Popup::GoodDetail(id) => format!("Good {} details", id),
             Popup::Landmark(ActorKey::Nation(id)) => format!("Government {}", nation_name(&self.state, *id)),
             Popup::Landmark(ActorKey::Institution(id)) => format!("Institution {}", institution_name(&self.state, *id)),
             Popup::Landmark(_) => "Foreign Market".to_string(),
@@ -68,6 +69,11 @@ impl Visualizer {
                     }
                     Popup::FirmDetails(id) => {
                         show_firm_details(ui, &self.state, *id);
+                    }
+                    Popup::GoodDetail(id) => {
+                        let name = self.state.factuals.get_good(*id).map(|g| g.name.clone()).unwrap_or_default();
+                        ui.label(&name);
+                        self.good_detail_charts(ui, *id, egui::vec2(400.0, 200.0));
                     }
                     Popup::Landmark(key) => {
                         show_landmark_summary(ui, &self.state, *key);
