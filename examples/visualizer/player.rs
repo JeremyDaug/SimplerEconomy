@@ -126,7 +126,7 @@ impl Visualizer {
         let firm_tech = &firm.tech;
         let holders = [firm_tech, market_tech];
         let existing: Vec<usize> = firm.production_lines().map(|l| l.process).collect();
-        let available: Vec<(usize, String)> = self.state.factuals.processes.iter()
+        let mut available: Vec<(usize, String)> = self.state.factuals.processes.iter()
             .filter(|(pid, p)| {
                 !existing.contains(pid)
                     && self.state.factuals.tech_tree.is_process_open(p, &holders)
@@ -134,11 +134,15 @@ impl Visualizer {
             })
             .map(|(&pid, p)| (pid, p.name.clone()))
             .collect();
+        if self.process_sort == 0 { available.sort_by(|a, b| a.1.cmp(&b.1)); }
+        else { available.sort_by_key(|a| a.0); }
         drop(firm);
 
         // Search and dropdown.
         ui.horizontal(|ui| {
             ui.label("Add:");
+            if ui.selectable_label(self.process_sort == 0, "A-Z").clicked() { self.process_sort = 0; }
+            if ui.selectable_label(self.process_sort == 1, "ID").clicked() { self.process_sort = 1; }
             let mut search = self.player_search.clone();
             if ui.text_edit_singleline(&mut search).changed() {
                 self.player_search = search.clone();
@@ -548,11 +552,15 @@ impl Visualizer {
             for (good, modes) in to_update { firm.price_modes.insert(good, modes); }
         }
         // Dropdown of tradeable goods not already selected, excluding coin.
-        let available: Vec<(usize, String)> = self.state.factuals.goods.iter()
+        let mut available: Vec<(usize, String)> = self.state.factuals.goods.iter()
             .filter(|(gid, g)| g.is_buyable() && Some(**gid) != coin_id && !existing.contains(gid))
             .map(|(&gid, g)| (gid, g.name.clone()))
             .collect();
+        if self.goods_sort == 0 { available.sort_by(|a, b| a.1.cmp(&b.1)); }
+        else { available.sort_by_key(|a| a.0); }
         ui.horizontal(|ui| {
+            if ui.selectable_label(self.goods_sort == 0, "A-Z").clicked() { self.goods_sort = 0; }
+            if ui.selectable_label(self.goods_sort == 1, "ID").clicked() { self.goods_sort = 1; }
             let selected = self.player_good_selected.and_then(|gid| {
                 available.iter().find(|(g, _)| *g == gid).map(|(_, n)| n.clone())
             }).unwrap_or_else(|| "Add good...".into());

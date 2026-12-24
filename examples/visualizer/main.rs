@@ -485,6 +485,10 @@ struct Visualizer {
     player_selected: Option<usize>,
     /// Selected good in the price mode dropdown.
     player_good_selected: Option<usize>,
+    /// Process list sort (0=name, 1=id).
+    process_sort: usize,
+    /// Goods list sort (0=name, 1=id).
+    goods_sort: usize,
     /// Shared inventory filter.
     inventory_filter: String,
     /// Shared inventory sort column (0=name, 1=qty).
@@ -685,6 +689,8 @@ impl Visualizer {
             player_search: String::new(),
             player_selected: None,
             player_good_selected: None,
+            process_sort: 0,
+            goods_sort: 0,
             inventory_filter: String::new(),
             inventory_sort: 0,
             inventory_sort_asc: true,
