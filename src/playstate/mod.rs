@@ -510,7 +510,7 @@ impl PlayState {
     /// with an ownership row for it, see [`crate::game::share::holders`].
     /// A market with no listed pop left is not checked, since no one is
     /// left to hold a firm. Debug builds run this at the end of each day.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     fn check_holders(&self) {
         if self.market.pops.is_empty() {
             return;
