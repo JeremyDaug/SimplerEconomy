@@ -48,7 +48,7 @@ impl Visualizer {
         // Work assignment: percent of time on a labor the firm needs.
         ui.separator();
         ui.label("Owner labor");
-        let time_held = self.state.actors.pops.get(&id).and_then(|p| p.property.get(&simpler_economy::game::good::TIME).map(|r| r.quantity)).unwrap_or(0.0);
+        let daily_time = self.state.factuals.config.labor.time_per_labor;
         let firm_needs: Vec<usize> = self.state.player_firm.and_then(|fid| self.state.actors.firms.get(&fid)).map(|f| {
             let mut needs = Vec::new();
             for line in f.production_lines() {
@@ -88,7 +88,7 @@ impl Visualizer {
                         }
                     }
                 }
-                let units = time_held * (pct / 100.0);
+                let units = daily_time * (pct / 100.0);
                 ui.label(format!("{:.1}", units));
                 ui.end_row();
             }
