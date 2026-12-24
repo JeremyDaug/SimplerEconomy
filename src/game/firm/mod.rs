@@ -1253,68 +1253,6 @@ impl Firm {
         Some(total / self.margins.len() as f64)
     }
 
-    /// # Is Foreign Trader
-    ///
-    /// Whether this is the day's transient foreign trading firm, see
-    /// [`crate::game::trade::foreign_trader`]. It has no owners, so the
-    /// market pays it no owner wage or dividend.
-    pub fn is_foreign_trader(&self) -> bool {
-        self.border_merchant().is_some_and(|merchant| merchant.foreign)
-    }
-
-    /// # Is Border Merchant
-    ///
-    /// Whether this firm trades across the border, that is it carries a border
-    /// merchant module, see [`crate::game::trade::Merchant`]. True of the
-    /// foreign trader too, see [`Self::is_local_border_merchant`].
-    pub fn is_border_merchant(&self) -> bool {
-        self.border_merchant().is_some()
-    }
-
-    /// # Is Local Border Merchant
-    ///
-    /// Whether this firm carries a border merchant module and is not the
-    /// transient foreign trader.
-    pub fn is_local_border_merchant(&self) -> bool {
-        self.border_merchant().is_some_and(|merchant| !merchant.foreign)
-    }
-
-    /// Shared reference to this firm's border merchant module, if any.
-    pub fn border_merchant(&self) -> Option<&crate::game::econ_module::BorderMerchant> {
-        self.econ_modules.iter().find_map(|module| match module {
-            crate::game::econ_module::EconomicModule::BorderMerchant(m) => Some(m),
-            _ => None,
-        })
-    }
-
-    /// Mutable reference to this firm's border merchant module, if any.
-    pub fn border_merchant_mut(&mut self) -> Option<&mut crate::game::econ_module::BorderMerchant> {
-        self.econ_modules.iter_mut().find_map(|module| match module {
-            crate::game::econ_module::EconomicModule::BorderMerchant(m) => Some(m),
-            _ => None,
-        })
-    }
-
-    /// # Is Domestic Merchant
-    ///
-    /// Whether this firm carries a domestic merchant module, see
-    /// [`crate::game::econ_module::DomesticMerchant`].
-    pub fn is_domestic_merchant(&self) -> bool {
-        self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::DomesticMerchant(_)))
-    }
-
-    /// Whether this firm carries a bank economic module.
-    /// Whether this firm's shares are membership-restricted (skipped by open
-    /// auctions, `Acquire`, and rescue buyouts, and redeemed on member exit/death).
-    pub fn is_membership_restricted(&self) -> bool {
-        self.structure.is_membership_restricted() || self.max_shares_per_member > 0.0
-    }
-
-    /// Whether this firm is a member-owned group body (`Association`, `Trust`, or `Guild`).
-    pub fn is_group_firm(&self) -> bool {
-        self.structure.is_group()
-    }
-
     pub fn is_bank(&self) -> bool {
         self.econ_modules.iter().any(|module| matches!(module, crate::game::econ_module::EconomicModule::Bank(_)))
     }
@@ -1613,66 +1551,6 @@ impl Firm {
             Some(average) => average + (today - average) / window,
             None => today,
         });
-    }
-
-    /// # Research Targets
-    ///
-    /// The techs this firm's research aims at today.
-    ///
-    /// The industry is every category on the processes of the firm's lines.
-    /// `market` is its market's tech, which counts as known. The targets
-    /// are the first [`Self::research_focus`] techs of
-    /// [`crate::game::techtree::TechTree::research_targets`]: the lowest
-    /// tier unknown tech in the industry, the lowest id on a tie. Returns
-    /// them, empty when the firm has nothing left to research.
-    pub fn research_targets(&self, factuals: &Factuals, market: &crate::game::techtree::TechState) -> Vec<usize> {
-        let mut categories: Vec<String> = Vec::new();
-        for line in self.production_lines() {
-            let Some(process) = factuals.get_process(line.process) else { continue };
-            for tag in &process.categories {
-                if !categories.contains(tag) {
-                    categories.push(tag.clone());
-                }
-            }
-        }
-        factuals.tech_tree.research_targets(&categories, &[&self.tech, market], self.research_focus)
-    }
-
-    /// # Grow Research Budget
-    ///
-    /// Adds [`crate::game::personality::RESEARCH_GOAL_SHARE`] of
-    /// [`Self::profit_surplus`], the firm's average profit at least 0, to
-    /// [`Self::research_budget`]. A research goal calls it once when
-    /// picked, so each pick adds another share. Returns the coin added.
-    pub fn grow_research_budget(&mut self) -> f64 {
-        let added = crate::game::personality::RESEARCH_GOAL_SHARE * self.profit_surplus();
-        self.research_budget += added;
-        added
-    }
-
-    /// # Hold Research Budget
-    ///
-    /// Shrinks [`Self::research_budget`] only when the firm cannot carry it,
-    /// and holds it otherwise.
-    ///
-    /// A starving firm, see [`Self::starve_days`], halves it each day it
-    /// starves. A firm whose average profit, [`Self::profit_avg`], is under
-    /// 0 cuts it by that loss, to at least 0, since research is one of the
-    /// costs in that figure. Any other firm keeps it as it is. It never grows
-    /// here, see [`Self::grow_research_budget`]. A budget under a
-    /// billionth is cleared.
-    pub fn hold_research_budget(&mut self) {
-        if self.research_budget <= 0.0 {
-            return;
-        }
-        if self.starve_days > 0 {
-            self.research_budget *= 0.5;
-        } else if let Some(average) = self.profit_avg.filter(|average| *average < 0.0) {
-            self.research_budget = (self.research_budget + average).max(0.0);
-        }
-        if self.research_budget < 1e-9 {
-            self.research_budget = 0.0;
-        }
     }
 
     /// # Profit Surplus
@@ -2083,6 +1961,8 @@ mod lines;
 mod property;
 mod batch;
 mod decay;
+mod merchant;
+mod research;
 mod row;
 #[cfg(test)]
 mod tests;
