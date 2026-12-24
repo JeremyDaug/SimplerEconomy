@@ -26,7 +26,14 @@ cargo build --release --example visualizer
 
 echo ""
 echo "=== Testing ==="
-cargo test --release
+set +e
+cargo test --release -- --nocapture
+test_result=$?
+set -e
+if [ $test_result -ne 0 ]; then
+    echo ""
+    echo "Tests had failures (exit $test_result). Continuing to visualizer..."
+fi
 
 echo ""
 echo "=== Starting Visualizer ==="

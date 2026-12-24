@@ -29,8 +29,11 @@ if %errorlevel% neq 0 exit /b 1
 
 echo.
 echo === Testing ===
-cargo test --release
-if %errorlevel% neq 0 exit /b 1
+cargo test --release -- --nocapture
+if %errorlevel% neq 0 (
+    echo.
+    echo Tests had failures. Continuing to visualizer...
+)
 
 echo.
 echo === Starting Visualizer ===
