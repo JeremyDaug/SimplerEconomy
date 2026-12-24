@@ -273,6 +273,8 @@ impl Firm {
             row.sold_trend = Some(trend_step(row.sold_trend, row.sold, growth));
             row.made_trend = Some(trend_step(row.made_trend, row.produced, growth));
             row.made = row.produced;
+            row.last_consumed = row.consumed;
+            row.last_lost = row.lost;
             row.produced = 0.0;
             row.consumed = 0.0;
             row.spent = 0.0;

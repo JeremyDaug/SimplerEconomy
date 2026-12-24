@@ -45,20 +45,32 @@ impl Visualizer {
         ui.label(format!("Households: {:.0}", pop.demographics.household.count));
         let coin = self.state.market.principal().and_then(|c| pop.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
         ui.label(format!("Coin: {:.1}", coin));
-        // Work assignment.
+        // Work assignment: percent of time on a labor the firm needs.
         ui.separator();
-        ui.label("Work");
-        let job_process = self.state.actors.pops.get(&id).and_then(|p| {
-            p.job.lines.iter().find(|l| l.process > 0).map(|l| l.process)
-        });
-        let labor_processes: Vec<(usize, String)> = self.state.factuals.processes.iter()
-            .filter(|(_, p)| p.outputs.iter().any(|o| {
-                self.state.factuals.get_good(o.good).is_some_and(|g| g.name.contains("work") || g.name.contains("labor") || g.name == "craftsmanship")
-            }))
-            .map(|(&pid, p)| (pid, p.name.clone()))
+        ui.label("Owner labor");
+        let firm_needs: Vec<usize> = self.state.player_firm.and_then(|fid| self.state.actors.firms.get(&fid)).map(|f| {
+            let mut needs = Vec::new();
+            for line in f.production_lines() {
+                if let Some(proc) = self.state.factuals.get_process(line.process) {
+                    for i in &proc.inputs {
+                        if self.state.factuals.get_good(i.good).is_some_and(|g| g.name.contains("work") || g.name.contains("labor") || g.name == "craftsmanship") {
+                            if !needs.contains(&i.good) { needs.push(i.good); }
+                        }
+                    }
+                }
+            }
+            if let Some(mgmt) = simpler_economy::game::econ_module::managerial_work_good(&self.state.factuals) {
+                if !needs.contains(&mgmt) { needs.insert(0, mgmt); }
+            }
+            needs
+        }).unwrap_or_default();
+        let labor_processes: Vec<(usize, String, usize)> = self.state.factuals.processes.iter()
+            .filter(|(_, p)| p.outputs.iter().any(|o| firm_needs.contains(&o.good)))
+            .map(|(&pid, p)| (pid, p.name.clone(), p.outputs.first().map(|o| o.good).unwrap_or(0)))
             .collect();
+        let job_process = self.state.actors.pops.get(&id).and_then(|p| p.job.lines.iter().find(|l| l.process > 0).map(|l| l.process));
         ui.horizontal(|ui| {
-            let selected = job_process.and_then(|pid| labor_processes.iter().find(|(p, _)| *p == pid).map(|(_, n)| n.clone())).unwrap_or_else(|| "None".into());
+            let selected = job_process.and_then(|pid| labor_processes.iter().find(|(p, _, _)| *p == pid).map(|(_, n, _)| n.clone())).unwrap_or_else(|| "None".into());
             egui::ComboBox::from_id_salt("pop_work").selected_text(&selected).width(160.0).show_ui(ui, |ui| {
                 if ui.selectable_label(job_process.is_none(), "None").clicked() {
                     if let Some(pop) = self.state.actors.pops.get_mut(&id) {
@@ -66,22 +78,23 @@ impl Visualizer {
                         pop.job.lines[0].target = Some(0.0);
                     }
                 }
-                for (pid, name) in &labor_processes {
+                for (pid, name, _) in &labor_processes {
                     if ui.selectable_label(job_process == Some(*pid), name).clicked() {
                         if let Some(pop) = self.state.actors.pops.get_mut(&id) {
                             pop.job.lines[0].process = *pid;
-                            pop.job.lines[0].target = Some(1.0);
+                            pop.job.lines[0].target = Some(0.05);
                         }
                     }
                 }
             });
-            if let Some(pid) = job_process {
-                let mut target = self.state.actors.pops.get(&id).map(|p| p.job.lines[0].target.unwrap_or(1.0)).unwrap_or(1.0);
-                if ui.add(egui::DragValue::new(&mut target).speed(0.1).range(0.0..=100.0)).changed() {
+            if job_process.is_some() {
+                let mut pct = self.state.actors.pops.get(&id).map(|p| p.job.lines[0].target.unwrap_or(0.0) * 100.0).unwrap_or(0.0);
+                if self.stepper(ui, &mut pct, 5.0, 0.0, 100.0) {
                     if let Some(pop) = self.state.actors.pops.get_mut(&id) {
-                        pop.job.lines[0].target = Some(target);
+                        pop.job.lines[0].target = Some(pct / 100.0);
                     }
                 }
+                ui.label("%");
             }
         });
         ui.horizontal(|ui| {
@@ -234,7 +247,7 @@ impl Visualizer {
                 ui.horizontal(|ui| {
                     ui.label("Target:");
                     let mut value = target;
-                    if ui.add(egui::DragValue::new(&mut value).speed(0.1).range(0.0..=1000.0)).changed() {
+                    if self.stepper(ui, &mut value, 1.0, 0.0, 1000.0) {
                         if let Some(firm) = self.state.actors.firms.get_mut(&id) {
                             firm.production_line_at_mut(at).target = Some(value);
                         }
@@ -353,6 +366,22 @@ impl Visualizer {
     }
 
 
+    fn stepper(&mut self, ui: &mut egui::Ui, val: &mut f64, step: f64, min: f64, max: f64) -> bool {
+        let mut changed = false;
+        if ui.small_button("-").clicked() {
+            *val = (*val - step).clamp(min, max);
+            changed = true;
+        }
+        if ui.add(egui::DragValue::new(val).speed(step).range(min..=max)).changed() {
+            changed = true;
+        }
+        if ui.small_button("+").clicked() {
+            *val = (*val + step).clamp(min, max);
+            changed = true;
+        }
+        changed
+    }
+
     fn colored_num(&self, ui: &mut egui::Ui, val: f64, good_if_positive: bool) {
         let color = if val.abs() < 0.01 { egui::Color32::GRAY }
             else if (val > 0.0) == good_if_positive { egui::Color32::GREEN }
@@ -367,6 +396,7 @@ impl Visualizer {
         egui::Grid::new(format!("in_{}", proc.id)).striped(true).show(ui, |ui| {
             ui.label("Good");
             ui.label("Held");
+            ui.label("Bid");
             ui.label("Bought");
             ui.label("Consumed");
             ui.label("Used");
@@ -380,10 +410,12 @@ impl Visualizer {
                 let (held, bought, consumed, used, lost) = firm.map(|f| {
                     let bought = f.day_bought.get(&input.good).copied().unwrap_or(0.0);
                     let row = f.property.get(&input.good);
-                    (row.map(|r| r.quantity).unwrap_or(0.0), bought, row.map(|r| r.consumed).unwrap_or(0.0), row.map(|r| r.used).unwrap_or(0.0), row.map(|r| r.lost).unwrap_or(0.0))
+                    (row.map(|r| r.quantity).unwrap_or(0.0), bought, row.map(|r| r.last_consumed).unwrap_or(0.0), row.map(|r| r.used).unwrap_or(0.0), row.map(|r| r.last_lost).unwrap_or(0.0))
                 }).unwrap_or((0.0, 0.0, 0.0, 0.0, 0.0));
                 ui.label(&name);
                 ui.label(format!("{:.1}", held));
+                let bid = firm.and_then(|f| f.deal.bid_abs.get(&input.good).copied()).unwrap_or(0.0);
+                ui.label(format!("{:.2}", bid));
                 self.colored_num(ui, bought, true);
                 self.colored_num(ui, consumed, false);
                 self.colored_num(ui, used, false);
@@ -410,6 +442,7 @@ impl Visualizer {
         egui::Grid::new(format!("out_{}", proc.id)).striped(true).show(ui, |ui| {
             ui.label("Good");
             ui.label("Held");
+            ui.label("Ask");
             ui.label("Produced");
             ui.label("Sold");
             ui.label("Throughput");
@@ -420,11 +453,13 @@ impl Visualizer {
                 let name = self.state.factuals.get_good(output.good).map(|g| g.name.clone()).unwrap_or_default();
                 let (held, produced, sold) = firm.map(|f| {
                     let row = f.property.get(&output.good);
-                    (row.map(|r| r.quantity).unwrap_or(0.0), row.map(|r| r.produced).unwrap_or(0.0), row.map(|r| r.sold).unwrap_or(0.0))
+                    (row.map(|r| r.quantity).unwrap_or(0.0), row.map(|r| r.made).unwrap_or(0.0), row.map(|r| r.sold).unwrap_or(0.0))
                 }).unwrap_or((0.0, 0.0, 0.0));
                 let throughput = sold - produced;
                 ui.label(&name);
                 ui.label(format!("{:.1}", held));
+                let ask = firm.and_then(|f| f.deal.ask_abs.get(&output.good).copied()).unwrap_or(0.0);
+                ui.label(format!("{:.2}", ask));
                 self.colored_num(ui, produced, true);
                 self.colored_num(ui, sold, true);
                 self.colored_num(ui, throughput, true);
@@ -443,6 +478,33 @@ impl Visualizer {
     }
 
     fn price_mode_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
+        // Auto-add needed goods to the price list.
+        let needed: Vec<usize> = self.state.actors.firms.get(&firm_id).map(|f| {
+            let mut n = Vec::new();
+            for line in f.production_lines() {
+                if let Some(proc) = self.state.factuals.get_process(line.process) {
+                    for i in &proc.inputs {
+                        if self.state.factuals.get_good(i.good).is_some_and(|g| g.is_buyable()) && !n.contains(&i.good) {
+                            n.push(i.good);
+                        }
+                    }
+                    for o in &proc.outputs {
+                        if self.state.factuals.get_good(o.good).is_some_and(|g| g.is_buyable()) && !n.contains(&o.good) {
+                            n.push(o.good);
+                        }
+                    }
+                }
+            }
+            if let Some(mgmt) = simpler_economy::game::econ_module::managerial_work_good(&self.state.factuals) {
+                if !n.contains(&mgmt) { n.push(mgmt); }
+            }
+            n
+        }).unwrap_or_default();
+        if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
+            for good in &needed {
+                firm.price_modes.entry(*good).or_default();
+            }
+        }
         ui.label("Price modes");
         let coin_id = self.state.market.principal();
         if let Some(coin) = coin_id {
@@ -527,8 +589,8 @@ impl Visualizer {
                     });
                     let mut val = modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
                     let is_pct = matches!(modes.bid, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
-                    let suffix = if is_pct { "%" } else { "" };
-                    if ui.add(egui::DragValue::new(&mut val).speed(if is_pct { 0.1 } else { 0.001 }).suffix(suffix)).changed() {
+                    let step = if is_pct { 1.0 } else { 0.01 };
+                    if self.stepper(ui, &mut val, step, -100.0, 10000.0) {
                         new_modes.bid = match new_modes.bid {
                             Some(PriceMode::Absolute(_)) => Some(PriceMode::Absolute(val)),
                             Some(PriceMode::Relative(_)) => Some(PriceMode::Relative(val)),
@@ -561,8 +623,8 @@ impl Visualizer {
                     });
                     let mut val = modes.ask.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
                     let is_pct = matches!(modes.ask, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
-                    let suffix = if is_pct { "%" } else { "" };
-                    if ui.add(egui::DragValue::new(&mut val).speed(if is_pct { 0.1 } else { 0.001 }).suffix(suffix)).changed() {
+                    let step = if is_pct { 1.0 } else { 0.01 };
+                    if self.stepper(ui, &mut val, step, -100.0, 10000.0) {
                         new_modes.ask = match new_modes.ask {
                             Some(PriceMode::Absolute(_)) => Some(PriceMode::Absolute(val)),
                             Some(PriceMode::Relative(_)) => Some(PriceMode::Relative(val)),

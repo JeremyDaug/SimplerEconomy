@@ -773,6 +773,10 @@ pub struct FirmPRow {
     ///
     /// [`Firm::record_keeping`] copies `produced` here before clearing it.
     pub made: f64,
+    /// Units consumed on the last day.
+    pub last_consumed: f64,
+    /// Units lost on the last day.
+    pub last_lost: f64,
     /// Average units sold a day, recent days weighted most.
     ///
     /// `None` until [`Firm::record_keeping`] records the first day.
