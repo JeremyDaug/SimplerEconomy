@@ -285,13 +285,20 @@ impl Visualizer {
                     }
                     // Input and output tables side by side.
                     let mut clicks = Vec::new();
+                    let mut edits: Vec<(usize, bool, Option<PriceMode>)> = Vec::new();
                     ui.columns(2, |cols| {
-                        self.line_input_table(&mut cols[0], id, proc, &mut clicks);
-                        self.line_output_table(&mut cols[1], id, proc, &mut clicks);
+                        self.line_input_table(&mut cols[0], id, proc, &mut clicks, &mut edits);
+                        self.line_output_table(&mut cols[1], id, proc, &mut clicks, &mut edits);
                     });
                     for good in clicks {
                         if !self.popups.iter().any(|p| matches!(p, Popup::GoodDetail(g) if *g == good)) {
                             self.popups.push(Popup::GoodDetail(good));
+                        }
+                    }
+                    if let Some(firm) = self.state.actors.firms.get_mut(&id) {
+                        for (good, is_bid, mode) in edits {
+                            let entry = firm.price_modes.entry(good).or_default();
+                            if is_bid { entry.bid = mode; } else { entry.ask = mode; }
                         }
                     }
                 }
@@ -404,7 +411,42 @@ impl Visualizer {
         ui.colored_label(color, format!("{:.1}", val));
     }
 
-    fn line_input_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process, clicks: &mut Vec<usize>) {
+
+    fn price_editor(&self, ui: &mut egui::Ui, good: usize, current: Option<PriceMode>, is_bid: bool, allow_cost: bool) -> Option<Option<PriceMode>> {
+        let sel = match current {
+            Some(PriceMode::Absolute(_)) => "Abs",
+            Some(PriceMode::Relative(_)) => "Rel%",
+            Some(PriceMode::Cost(_)) => "Cost%",
+            None => "-",
+        };
+        let mut result = None;
+        let id = if is_bid { format!("bid_{good}") } else { format!("ask_{good}") };
+        egui::ComboBox::from_id_salt(id).selected_text(sel).width(50.0).show_ui(ui, |ui| {
+            if ui.selectable_label(current.is_none(), "-").clicked() { result = Some(None); }
+            if ui.selectable_label(matches!(current, Some(PriceMode::Absolute(_))), "Abs").clicked() {
+                result = Some(Some(PriceMode::Absolute(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(1.0))));
+            }
+            if ui.selectable_label(matches!(current, Some(PriceMode::Relative(_))), "Rel%").clicked() {
+                result = Some(Some(PriceMode::Relative(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0))));
+            }
+            if allow_cost && ui.selectable_label(matches!(current, Some(PriceMode::Cost(_))), "Cost%").clicked() {
+                result = Some(Some(PriceMode::Cost(current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0))));
+            }
+        });
+        let mut val = current.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
+        let is_pct = matches!(current, Some(PriceMode::Relative(_)) | Some(PriceMode::Cost(_)));
+        let step = if is_pct { 1.0 } else { 0.01 };
+        ui.horizontal(|ui| {
+            if ui.small_button("-").clicked() { val = (val - step).clamp(-100.0, 10000.0); result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) })); }
+            if ui.add(egui::DragValue::new(&mut val).speed(step).range(-100.0..=10000.0)).changed() {
+                result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) }));
+            }
+            if ui.small_button("+").clicked() { val = (val + step).clamp(-100.0, 10000.0); result = Some(current.map(|m| match m { PriceMode::Absolute(_) => PriceMode::Absolute(val), PriceMode::Relative(_) => PriceMode::Relative(val), PriceMode::Cost(_) => PriceMode::Cost(val) })); }
+        });
+        result
+    }
+
+    fn line_input_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process, clicks: &mut Vec<usize>, edits: &mut Vec<(usize, bool, Option<PriceMode>)>) {
         let firm = self.state.actors.firms.get(&firm_id);
         let market = &self.state.market;
         ui.label("Inputs");
@@ -431,8 +473,10 @@ impl Visualizer {
                     clicks.push(input.good);
                 }
                 ui.label(format!("{:.1}", held));
-                let bid = firm.and_then(|f| f.deal.bid_abs.get(&input.good).copied()).unwrap_or(0.0);
-                ui.label(format!("{:.2}", bid));
+                let mode = firm.and_then(|f| f.price_modes.get(&input.good).and_then(|m| m.bid));
+                if let Some(new_mode) = self.price_editor(ui, input.good, mode, true, false) {
+                    edits.push((input.good, true, new_mode));
+                }
                 self.colored_num(ui, bought, true);
                 self.colored_num(ui, consumed, false);
                 self.colored_num(ui, used, false);
@@ -452,7 +496,7 @@ impl Visualizer {
         });
     }
 
-    fn line_output_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process, clicks: &mut Vec<usize>) {
+    fn line_output_table(&self, ui: &mut egui::Ui, firm_id: usize, proc: &Process, clicks: &mut Vec<usize>, edits: &mut Vec<(usize, bool, Option<PriceMode>)>) {
         let firm = self.state.actors.firms.get(&firm_id);
         let market = &self.state.market;
         ui.label("Outputs");
@@ -477,8 +521,10 @@ impl Visualizer {
                     clicks.push(output.good);
                 }
                 ui.label(format!("{:.1}", held));
-                let ask = firm.and_then(|f| f.deal.ask_abs.get(&output.good).copied()).unwrap_or(0.0);
-                ui.label(format!("{:.2}", ask));
+                let mode = firm.and_then(|f| f.price_modes.get(&output.good).and_then(|m| m.ask));
+                if let Some(new_mode) = self.price_editor(ui, output.good, mode, false, true) {
+                    edits.push((output.good, false, new_mode));
+                }
                 self.colored_num(ui, produced, true);
                 self.colored_num(ui, sold, true);
                 self.colored_num(ui, throughput, true);
