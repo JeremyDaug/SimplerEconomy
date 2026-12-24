@@ -279,6 +279,13 @@ pub enum PriceMode {
     Cost(f64),
 }
 
+/// Bid and ask modes for one good.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GoodPriceModes {
+    pub bid: Option<PriceMode>,
+    pub ask: Option<PriceMode>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Firm {
     pub id: usize,
@@ -447,7 +454,7 @@ pub struct Firm {
     /// This firm's bid and ask differentials, see [`crate::game::deal`].
     pub deal: crate::game::deal::DealBook,
     /// Player price modes, by good. Applied before market day when controlled.
-    pub price_modes: HashMap<usize, PriceMode>,
+    pub price_modes: HashMap<usize, GoodPriceModes>,
     /// Days in a row the firm neither made nor sold each good its lines
     /// put out, by good id.
     ///

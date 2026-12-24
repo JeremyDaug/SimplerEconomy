@@ -21,23 +21,26 @@ impl Firm {
     /// input cost per unit of output. Called before market day for
     /// controlled firms.
     pub fn apply_price_modes(&mut self, market: &Market, factuals: &Factuals) {
-        let modes: Vec<(usize, super::PriceMode)> = self.price_modes.iter().map(|(&g, &m)| (g, m)).collect();
-        for (good, mode) in modes {
-            let price = match mode {
-                super::PriceMode::Absolute(v) => v,
-                super::PriceMode::Relative(pct) => {
-                    let base = market.price(good);
-                    base * (1.0 + pct / 100.0)
-                }
-                super::PriceMode::Cost(pct) => {
-                    let cost = self.unit_input_cost(good, market, factuals);
-                    cost * (1.0 + pct / 100.0)
-                }
-            };
-            let price = price.max(0.001);
-            self.deal.bid_abs.insert(good, price);
-            self.deal.ask_abs.insert(good, price);
+        let modes: Vec<(usize, super::GoodPriceModes)> = self.price_modes.iter().map(|(&g, &m)| (g, m)).collect();
+        for (good, modes) in modes {
+            if let Some(mode) = modes.bid {
+                let price = self.mode_price(good, mode, market, factuals);
+                self.deal.bid_abs.insert(good, price);
+            }
+            if let Some(mode) = modes.ask {
+                let price = self.mode_price(good, mode, market, factuals);
+                self.deal.ask_abs.insert(good, price);
+            }
         }
+    }
+
+    fn mode_price(&self, good: usize, mode: super::PriceMode, market: &Market, factuals: &Factuals) -> f64 {
+        let price = match mode {
+            super::PriceMode::Absolute(v) => v,
+            super::PriceMode::Relative(pct) => market.price(good) * (1.0 + pct / 100.0),
+            super::PriceMode::Cost(pct) => self.unit_input_cost(good, market, factuals) * (1.0 + pct / 100.0),
+        };
+        price.max(0.001)
     }
 
     /// Input cost per unit of `good` this firm produces.

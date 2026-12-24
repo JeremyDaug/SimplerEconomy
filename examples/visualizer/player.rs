@@ -2,7 +2,7 @@
 
 use super::*;
 use simpler_economy::game::econ_module::ProductionLine;
-use simpler_economy::game::firm::{optional_goods, PriceMode};
+use simpler_economy::game::firm::{optional_goods, GoodPriceModes, PriceMode};
 use simpler_economy::game::process::{InputType, Process};
 
 impl Visualizer {
@@ -133,7 +133,7 @@ impl Visualizer {
                         });
                         for good in goods {
                             if self.state.factuals.get_good(good).is_some_and(|g| g.is_buyable()) {
-                                firm.price_modes.entry(good).or_insert(PriceMode::Absolute(1.0));
+                                firm.price_modes.entry(good).or_default();
                             }
                         }
                     }
@@ -272,7 +272,6 @@ impl Visualizer {
     fn price_mode_panel(&mut self, ui: &mut egui::Ui, firm_id: usize) {
         ui.label("Price modes");
         let coin_id = self.state.market.principal();
-        // Coin at top.
         if let Some(coin) = coin_id {
             let held = self.state.actors.firms.get(&firm_id)
                 .and_then(|f| f.property.get(&coin).map(|r| r.quantity))
@@ -281,40 +280,108 @@ impl Visualizer {
             ui.label(format!("{name}: {:.2}", held));
             ui.separator();
         }
+        // Determine inputs and outputs from lines.
+        let (inputs, outputs, is_merchant) = self.state.actors.firms.get(&firm_id).map(|f| {
+            let mut ins = std::collections::HashSet::new();
+            let mut outs = std::collections::HashSet::new();
+            for line in f.production_lines() {
+                if let Some(proc) = self.state.factuals.get_process(line.process) {
+                    for i in &proc.inputs { ins.insert(i.good); }
+                    for o in &proc.outputs { outs.insert(o.good); }
+                }
+            }
+            (ins, outs, f.is_border_merchant())
+        }).unwrap_or_default();
         let existing: Vec<usize> = self.state.actors.firms.get(&firm_id)
             .map(|f| f.price_modes.keys().copied().filter(|&g| Some(g) != coin_id).collect())
             .unwrap_or_default();
-        let mut to_update: Vec<(usize, PriceMode)> = Vec::new();
-        for good in &existing {
-            let mode = self.state.actors.firms.get(&firm_id)
-                .and_then(|f| f.price_modes.get(good).copied())
-                .unwrap_or(PriceMode::Absolute(1.0));
-            let gname = self.state.factuals.get_good(*good).map(|g| g.name.clone()).unwrap_or_default();
-            ui.horizontal(|ui| {
-                ui.label(format!("{gname}:"));
-                let (is_abs, is_rel, is_cost, value) = match mode {
-                    PriceMode::Absolute(v) => (true, false, false, v),
-                    PriceMode::Relative(v) => (false, true, false, v),
-                    PriceMode::Cost(v) => (false, false, true, v),
-                };
-                let mut new_mode = mode;
-                if ui.selectable_label(is_abs, "Abs").clicked() { new_mode = PriceMode::Absolute(value); }
-                if ui.selectable_label(is_rel, "Rel%").clicked() { new_mode = PriceMode::Relative(value); }
-                if ui.selectable_label(is_cost, "Cost%").clicked() { new_mode = PriceMode::Cost(value); }
-                let mut val = value;
-                let speed = if is_abs { 0.001 } else { 0.1 };
-                if ui.add(egui::DragValue::new(&mut val).speed(speed).range(-100.0..=10000.0)).changed() {
-                    new_mode = match new_mode {
-                        PriceMode::Absolute(_) => PriceMode::Absolute(val),
-                        PriceMode::Relative(_) => PriceMode::Relative(val),
-                        PriceMode::Cost(_) => PriceMode::Cost(val),
+        let mut to_update: Vec<(usize, GoodPriceModes)> = Vec::new();
+        egui::Grid::new("price_grid").striped(true).show(ui, |ui| {
+            ui.label("Good");
+            ui.label("Bid");
+            ui.label("Bid value");
+            ui.label("Ask");
+            ui.label("Ask value");
+            ui.end_row();
+            for good in &existing {
+                let modes = self.state.actors.firms.get(&firm_id)
+                    .and_then(|f| f.price_modes.get(good).copied())
+                    .unwrap_or_default();
+                let gname = self.state.factuals.get_good(*good).map(|g| g.name.clone()).unwrap_or_default();
+                let can_bid = is_merchant || inputs.contains(good);
+                let can_ask = is_merchant || outputs.contains(good);
+                ui.label(&gname);
+                let mut new_modes = modes;
+                if can_bid {
+                    let sel = match modes.bid {
+                        Some(PriceMode::Absolute(_)) => "Abs",
+                        Some(PriceMode::Relative(_)) => "Rel%",
+                        Some(PriceMode::Cost(_)) => "Cost%",
+                        None => "-",
                     };
+                    egui::ComboBox::from_id_salt(("bid", *good)).selected_text(sel).width(60.0).show_ui(ui, |ui| {
+                        if ui.selectable_label(modes.bid.is_none(), "-").clicked() { new_modes.bid = None; }
+                        if ui.selectable_label(matches!(modes.bid, Some(PriceMode::Absolute(_))), "Abs").clicked() {
+                            new_modes.bid = Some(PriceMode::Absolute(modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(1.0)));
+                        }
+                        if ui.selectable_label(matches!(modes.bid, Some(PriceMode::Relative(_))), "Rel%").clicked() {
+                            new_modes.bid = Some(PriceMode::Relative(modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0)));
+                        }
+                        if ui.selectable_label(matches!(modes.bid, Some(PriceMode::Cost(_))), "Cost%").clicked() {
+                            new_modes.bid = Some(PriceMode::Cost(modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0)));
+                        }
+                    });
+                    let mut val = modes.bid.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
+                    if ui.add(egui::DragValue::new(&mut val).speed(0.1)).changed() {
+                        new_modes.bid = match new_modes.bid {
+                            Some(PriceMode::Absolute(_)) => Some(PriceMode::Absolute(val)),
+                            Some(PriceMode::Relative(_)) => Some(PriceMode::Relative(val)),
+                            Some(PriceMode::Cost(_)) => Some(PriceMode::Cost(val)),
+                            None => None,
+                        };
+                    }
+                } else {
+                    ui.label("-");
+                    ui.label("-");
                 }
-                if new_mode != mode { to_update.push((*good, new_mode)); }
-            });
-        }
+                if can_ask {
+                    let sel = match modes.ask {
+                        Some(PriceMode::Absolute(_)) => "Abs",
+                        Some(PriceMode::Relative(_)) => "Rel%",
+                        Some(PriceMode::Cost(_)) => "Cost%",
+                        None => "-",
+                    };
+                    egui::ComboBox::from_id_salt(("ask", *good)).selected_text(sel).width(60.0).show_ui(ui, |ui| {
+                        if ui.selectable_label(modes.ask.is_none(), "-").clicked() { new_modes.ask = None; }
+                        if ui.selectable_label(matches!(modes.ask, Some(PriceMode::Absolute(_))), "Abs").clicked() {
+                            new_modes.ask = Some(PriceMode::Absolute(modes.ask.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(1.0)));
+                        }
+                        if ui.selectable_label(matches!(modes.ask, Some(PriceMode::Relative(_))), "Rel%").clicked() {
+                            new_modes.ask = Some(PriceMode::Relative(modes.ask.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0)));
+                        }
+                        if ui.selectable_label(matches!(modes.ask, Some(PriceMode::Cost(_))), "Cost%").clicked() {
+                            new_modes.ask = Some(PriceMode::Cost(modes.ask.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0)));
+                        }
+                    });
+                    let mut val = modes.ask.map(|m| match m { PriceMode::Absolute(v) | PriceMode::Relative(v) | PriceMode::Cost(v) => v }).unwrap_or(0.0);
+                    if ui.add(egui::DragValue::new(&mut val).speed(0.1)).changed() {
+                        new_modes.ask = match new_modes.ask {
+                            Some(PriceMode::Absolute(_)) => Some(PriceMode::Absolute(val)),
+                            Some(PriceMode::Relative(_)) => Some(PriceMode::Relative(val)),
+                            Some(PriceMode::Cost(_)) => Some(PriceMode::Cost(val)),
+                            None => None,
+                        };
+                    }
+                } else {
+                    ui.label("-");
+                    ui.label("-");
+                }
+                ui.end_row();
+                if new_modes != modes { to_update.push((*good, new_modes)); }
+            }
+        });
         if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
-            for (good, mode) in to_update { firm.price_modes.insert(good, mode); }
+            for (good, modes) in to_update { firm.price_modes.insert(good, modes); }
         }
         // Dropdown of tradeable goods not already selected, excluding coin.
         let available: Vec<(usize, String)> = self.state.factuals.goods.iter()
@@ -340,11 +407,12 @@ impl Visualizer {
             if ui.add_enabled(can_add, egui::Button::new("Add")).clicked() {
                 if let Some(gid) = self.player_good_selected {
                     if let Some(firm) = self.state.actors.firms.get_mut(&firm_id) {
-                        firm.price_modes.entry(gid).or_insert(PriceMode::Absolute(1.0));
+                        firm.price_modes.entry(gid).or_default();
                     }
                     self.player_good_selected = None;
                 }
             }
         });
     }
+
 }
