@@ -1152,19 +1152,23 @@ fn main() -> eframe::Result {
         eprintln!("all {days} days balanced");
         std::process::exit(0);
     }
-    let options = eframe::NativeOptions {
+    let make_options = |renderer| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0]),
-        renderer: eframe::Renderer::Glow,
+        renderer,
         ..Default::default()
     };
-    eframe::run_native(
-        "Market Visualizer",
-        options,
-        Box::new(|cc| {
-            apply_style(&cc.egui_ctx);
-            Ok(Box::new(Visualizer::new()))
-        }),
-    )
+    let app_creator = |cc: &eframe::CreationContext| {
+        apply_style(&cc.egui_ctx);
+        Ok(Box::new(Visualizer::new()) as Box<dyn eframe::App>)
+    };
+    // Try Glow first, fall back to Wgpu if the GL context fails.
+    match eframe::run_native("Market Visualizer", make_options(eframe::Renderer::Glow), Box::new(app_creator)) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            eprintln!("Glow failed ({e}), trying Wgpu");
+            eframe::run_native("Market Visualizer", make_options(eframe::Renderer::Wgpu), Box::new(app_creator))
+        }
+    }
 }
 
 /// # Startup Paths
