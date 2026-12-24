@@ -30,6 +30,7 @@ mod layout;
 mod goods;
 mod actors;
 mod government;
+mod player;
 mod canvas;
 mod action_book;
 mod common;
@@ -476,6 +477,8 @@ struct Visualizer {
     show_actors: bool,
     show_institutions: bool,
     show_government: bool,
+    /// Whether the player control window is open.
+    show_player: bool,
     /// Institutions window rendered in its own OS window.
     institutions_detached: bool,
     /// Government window rendered in its own OS window.
@@ -667,6 +670,7 @@ impl Visualizer {
             show_actors: false,
             show_institutions: false,
             show_government: false,
+            show_player: false,
             institutions_detached: false,
             government_detached: false,
             selected_institution: None,
@@ -876,6 +880,9 @@ impl eframe::App for Visualizer {
                 if ui.button("Government").on_hover_text("Open or close the government window.").clicked() {
                     self.show_government = !self.show_government;
                 }
+                if ui.button("Player").on_hover_text("Open or close the player control window.").clicked() {
+                    self.show_player = !self.show_player;
+                }
                 if ui.button("Structures").on_hover_text("Open or close Firms & Structures: structures, ownership tree, complexity, partnerships, group members.").clicked() {
                     self.show_structures = !self.show_structures;
                 }
@@ -931,6 +938,9 @@ impl eframe::App for Visualizer {
             }
         } else if self.show_actors {
             self.show_actors_window(&ctx);
+        }
+        if self.show_player {
+            self.show_player_window(&ctx);
         }
 
         // Goods history window
@@ -1077,6 +1087,8 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
         ledger: CoinLedger::default(),
         turn: loaded.turn,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     };
     let applied = scenario_state::apply_nations(scenario_path, &mut state)
         .and_then(|_| scenario_state::apply_institutions(scenario_path, &mut state))
