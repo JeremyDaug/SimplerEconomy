@@ -1050,7 +1050,7 @@ impl eframe::App for Visualizer {
 /// [`VISUALIZER_CONFIG`]. A relative path is under `data/`. Returns the
 /// path, joined to `data/` so an absolute path is used as given.
 fn config_path() -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+    let root = data_root().join("data");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--config" {
@@ -1075,7 +1075,7 @@ fn config_path() -> PathBuf {
 /// exported scenario uses its own `config.toml`. Returns the play state or
 /// the load error.
 pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config: bool) -> Result<PlayState, String> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+    let root = data_root().join("data");
     let exported = scenario_path.join(load::EXPORT_MARKER).exists();
     let world = if exported { scenario_path.to_path_buf() } else { root.join(WORLD_DIR) };
     let mut factuals = Factuals::load_from_path(&world).map_err(|err| format!("load {}: {err}", world.display()))?;
