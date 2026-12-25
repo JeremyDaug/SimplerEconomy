@@ -1,4 +1,4 @@
-name: Windows Portable Build
+name: Portable Builds
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,5 +29,32 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: visualizer-windows
+          path: dist
+          retention-days: 30
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+
+      - name: Build visualizer
+        run: cargo build --release --example visualizer
+
+      - name: Package portable
+        run: |
+          mkdir dist
+          cp target/release/examples/visualizer dist/
+          cp -r data dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: visualizer-linux
           path: dist
           retention-days: 30
