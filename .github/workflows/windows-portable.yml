@@ -1,0 +1,33 @@
+name: Windows Portable Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build visualizer
+        run: cargo build --release --example visualizer
+
+      - name: Package portable
+        run: |
+          mkdir dist
+          copy target\release\examples\visualizer.exe dist\
+          xcopy /E /I /Y data dist\data
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: visualizer-windows
+          path: dist
+          retention-days: 30
