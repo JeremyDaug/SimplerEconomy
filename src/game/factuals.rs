@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::game::{
     config::{ConfigLoadError, GameConfig},
@@ -246,10 +246,25 @@ impl Factuals {
     /// error.
     fn load_from_dir(dir: &Path) -> Result<Self, FactualsLoadError> {
         let mut factuals = Self::new();
-        factuals.goods = Good::load_from_path(dir.join("goods.toml"))?;
+        // Load core first (goods 0-11 and their processes). Always present.
+        let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/core");
+        if core.join("goods.toml").exists() {
+            factuals.goods = Good::load_from_path(core.join("goods.toml"))?;
+        }
+        if core.join("processes.toml").exists() {
+            let core_procs = Process::load_from_path(core.join("processes.toml"), &factuals.goods)?;
+            factuals.processes.extend(core_procs);
+        }
+        // Then load the world/scenario data on top.
+        let goods_path = dir.join("goods.toml");
+        if goods_path.exists() {
+            let world_goods = Good::load_from_path(&goods_path)?;
+            factuals.goods.extend(world_goods);
+        }
         let processes_path = dir.join("processes.toml");
         if processes_path.exists() {
-            factuals.processes = Process::load_from_path(&processes_path, &factuals.goods)?;
+            let world_procs = Process::load_from_path(&processes_path, &factuals.goods)?;
+            factuals.processes.extend(world_procs);
         }
         let techs_path = dir.join("techs.toml");
         if techs_path.exists() {
