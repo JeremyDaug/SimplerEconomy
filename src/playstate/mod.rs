@@ -111,6 +111,16 @@ impl PlayState {
             self.seed_external_market();
         }
         let mut day = self.open_ledger_day();
+        // Player starting coin (10 pop + 10 firm) was added before the ledger opened.
+        // Rebook it: lower opening and raise minted so the day and the overall ledger balance.
+        if self.turn == 1 {
+            if let Some(coin) = self.market.principal() {
+                if let Some(flows) = day.coins.get_mut(&coin) {
+                    flows.opening -= 20.0;
+                    flows.minted += 20.0;
+                }
+            }
+        }
         self.start_of_day();
         self.player_action_phase();
         self.apply_player_demographic_changes();
