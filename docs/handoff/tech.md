@@ -143,6 +143,9 @@ A tech may list `features`: stable snake_case keys that the tech unlocks. A feat
 
 The root tech (id 100, start) holds the features that are available from day one. Later techs lock the rest.
 
-Share-count boosts use the key `share_cap:+N`. `TechTree::share_cap_boost` sums the `N` from every known (or start) boost. The effective cap is `SHARES_PER_FIRM` plus that boost.
+Share-count boosts use `share_cap:+N` (additive) or `share_cap:*N` / `share_cap:xN` (multiplicative). Typical locked techs use `*10` or `*100`. `TechTree::share_cap` applies additions first then multiplies: `(SHARES_PER_FIRM + sum of +N) * product of *N`. `share_cap_boost` still returns only the additive sum.
 
 New laws, modules, and other gateable rules must declare a feature key and put it on a tech (root for universal, a specific tech otherwise). Code that uses the feature checks `is_feature_open`.
+
+
+`Module::feature_key` and `DecreeKind::feature_key` name the key each module or decree requires. The root tech currently lists every live one so nothing is locked yet.
