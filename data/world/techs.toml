@@ -47,6 +47,24 @@
 # (2 then 1 stays 2), a merged desire keeps the larger amount, and a
 # second removal of the same good or desire finds nothing to remove.
 
+
+# Root tech: universally unlocked features. Anything listed here is open
+# from day 1. Later techs can list more specific features to lock them.
+[[techs]]
+id = 100
+name = "root"
+description = "Universally available features. Known from the start."
+start = true
+features = [
+  "module:sales_tax",
+  "module:ban",
+  "module:produce",
+  "module:services",
+  "module:festival",
+  "law:basic",
+  "share_cap:+0",
+]
+
 [[techs]]
 id = 1
 name = "ironworking"
