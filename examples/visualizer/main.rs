@@ -1208,7 +1208,7 @@ fn main() -> eframe::Result {
 /// `--scenario <path>` picks the scenario: an absolute path, a path under
 /// the crate root, or a name under `data/`. Without it the firm tester.
 fn startup_paths() -> (PathBuf, PathBuf, bool) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = data_root();
     let args: Vec<String> = std::env::args().collect();
     let explicit = args.iter().any(|a| a == "--config");
     let scenario = match args.iter().position(|a| a == "--scenario").and_then(|at| args.get(at + 1)) {
@@ -1216,4 +1216,19 @@ fn startup_paths() -> (PathBuf, PathBuf, bool) {
         None => root.join("data").join(SCENARIO_DIR),
     };
     (scenario, config_path(), explicit)
+}
+
+/// # Data Root
+///
+/// The folder that holds `data/`. Prefers the folder next to the executable
+/// so a portable build works. Falls back to the crate root from the build.
+fn data_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("data").is_dir() {
+                return dir.to_path_buf();
+            }
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
