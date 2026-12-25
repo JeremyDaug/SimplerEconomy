@@ -603,3 +603,107 @@ impl Module {
         }
     }
 }
+
+#[cfg(test)]
+mod module_should {
+    use super::*;
+    use crate::game::actor::Actor;
+    use crate::game::household::HouseholdTarget;
+    use crate::game::nation::Nation;
+    use crate::game::tech::Technology;
+    use crate::game::techtree::{TechState, TechTree};
+    use std::collections::BTreeMap;
+
+    fn rate() -> Price {
+        Price::Static(0.1)
+    }
+
+    fn target() -> GoodTarget {
+        GoodTarget::default()
+    }
+
+    /// One of every module variant, with the feature key it must report.
+    fn samples() -> Vec<(Module, &'static str)> {
+        vec![
+            (Module::Produce { good: 1, price: None, wealth_per_household: 10.0 }, "module:produce"),
+            (Module::Services { process: 1, outputs: vec![], per_household: 1.0 }, "module:services"),
+            (Module::Research { per_time: 0.05 }, "module:research"),
+            (Module::Festival { reserve_per_household: 10.0, per_household: 10.0 }, "module:festival"),
+            (Module::SalesTax { target: target(), rate: rate(), kind: TaxKind::Percent, applies_to: AppliesTo::Both, bureaucracy_cost: 0.0 }, "module:sales_tax"),
+            (Module::Charter { target: target(), holders: vec![] }, "module:charter"),
+            (Module::MonopolyCharter { target: target(), holder: Actor::Firm(1) }, "module:monopoly_charter"),
+            (Module::Ban { target: target(), bureaucracy_cost: 0.0 }, "module:ban"),
+            (Module::WealthTax { target: target(), rate: rate(), floor: 0.0, applies_to: AppliesTo::Both }, "module:wealth_tax"),
+            (Module::IncomeTax { rate: rate() }, "module:income_tax"),
+            (Module::Vat { rate: rate() }, "module:vat"),
+            (Module::BabyTax { rate: rate() }, "module:baby_tax"),
+            (Module::PollTax { target: HouseholdTarget::ANY, rate: rate(), applies_to: AppliesTo::Pops }, "module:poll_tax"),
+            (Module::PublicProvision { good: 1, target_units: 1.0, pricing: PublicPricing::Free, allow_debt: false, owned_firm: None }, "module:public_provision"),
+            (Module::Tariff { good: None, rate: 0.1, import: true, export: false }, "module:tariff"),
+            (Module::Subvention { good: None, rate: 0.1, import: true, export: false }, "module:subvention"),
+        ]
+    }
+
+    #[test]
+    fn every_module_reports_its_feature_key() {
+        for (module, key) in samples() {
+            assert_eq!(module.feature_key(), key, "{module:?}");
+        }
+    }
+
+    #[test]
+    fn gated_push_respects_open_and_locked_keys() {
+        let mut tree = TechTree::new();
+        let mut root = Technology::new(100, "root", 0.0, &[]);
+        root.start = true;
+        // Open a handful that exist today.
+        root.features = vec![
+            "module:sales_tax".into(),
+            "module:ban".into(),
+            "module:produce".into(),
+            "module:tariff".into(),
+        ];
+        // Lock the rest behind a non-start tech.
+        let mut locked = Technology::new(101, "locked", 100.0, &["governance"]);
+        locked.features = vec![
+            "module:services".into(),
+            "module:research".into(),
+            "module:festival".into(),
+            "module:charter".into(),
+            "module:monopoly_charter".into(),
+            "module:wealth_tax".into(),
+            "module:income_tax".into(),
+            "module:vat".into(),
+            "module:baby_tax".into(),
+            "module:poll_tax".into(),
+            "module:public_provision".into(),
+            "module:subvention".into(),
+        ];
+        tree.insert_techs(BTreeMap::from([(100, root), (101, locked)])).unwrap();
+
+        let empty = TechState::default();
+        let holders = [&empty];
+        let mut nation = Nation::new(1, "test");
+
+        for (module, key) in samples() {
+            let open = tree.is_feature_open(key, &holders);
+            let before = nation.modules.len();
+            let pushed = nation.try_push_module_if_open(module, &tree, &holders);
+            assert_eq!(pushed, open, "key {key}");
+            if open {
+                assert_eq!(nation.modules.len(), before + 1);
+            } else {
+                assert_eq!(nation.modules.len(), before);
+            }
+        }
+
+        // Knowing the locked tech opens the rest.
+        let mut known = TechState::default();
+        known.unlocked.insert(101);
+        let holders = [&known];
+        for (module, key) in samples() {
+            assert!(tree.is_feature_open(key, &holders), "{key}");
+            assert!(nation.try_push_module_if_open(module, &tree, &holders), "{key}");
+        }
+    }
+}
