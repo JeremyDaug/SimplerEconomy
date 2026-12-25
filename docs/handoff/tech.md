@@ -149,3 +149,22 @@ New laws, modules, and other gateable rules must declare a feature key and put i
 
 
 `Module::feature_key` and `DecreeKind::feature_key` name the key each module or decree requires. The root tech currently lists every live one so nothing is locked yet.
+
+## Government and future feature keys
+
+Live government features that already exist in code are on the root tech so they stay open:
+
+- `gov:foreign_borrow` — foreign debt draw and repayment
+- `gov:print` — `Nation::print_debt` and the capped variant
+- `gov:bonds` — domestic bond issuance
+
+Placeholders that are not built yet sit on tech 101 (`future_hooks`), which is not a start tech, so they stay locked until unlocked:
+
+- `gov:fiduciary_media`
+- `gov:central_bank`
+- `politics:factions`
+- `politics:parties`
+- `money:legal_tender`
+- `gov:conscription`
+
+Move a key onto root (or a real tech) when the feature lands and should be available from the start or at that tech.
