@@ -154,7 +154,7 @@ tags = ["research"]
 # A minted coin, the Duckat. make duckats is process 45. One coin takes 16 time.
 # Coin decays by one millionth a day, since little is minted to replace it.
 [[goods]]
-id = 56
+id = 13
 name = "duckats"
 mass = 1.0
 volume = 0.00001

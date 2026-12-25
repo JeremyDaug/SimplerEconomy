@@ -43,7 +43,7 @@ tags = ["money"]
 storage = { classes = ["dry_goods", "foods"] }
 
 [[goods]]
-id = 13
+id = 56
 name = "water"
 mass = 1.0
 volume = 0.001

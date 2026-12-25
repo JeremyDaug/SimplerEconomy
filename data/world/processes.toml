@@ -61,7 +61,7 @@ categories = ["farming"]
 inputs = [
     { good = 0, amount = 5.0 },
     { good = 62, amount = 1.0 },
-    { good = 13, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
+    { good = 56, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 40, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 40, amount = 1.1 } }, { output = 0.5 }] },
 ]
@@ -80,7 +80,7 @@ inputs = [
     { good = 41, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 41, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
-    { good = 13, amount = 8.0 },
+    { good = 56, amount = 8.0 },
     { good = 41, amount = 0.01, fixed = true },
 ]
 
@@ -91,7 +91,7 @@ categories = ["baking"]
 inputs = [
     { good = 0, amount = 2.0 },
     { good = 62, amount = 1.0 },
-    { good = 13, amount = 1.0 },
+    { good = 56, amount = 1.0 },
     { good = 18, amount = 0.2 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 42, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 42, amount = 1.1 } }, { output = 0.5 }] },
@@ -402,7 +402,7 @@ categories = ["brewing"]
 inputs = [
     { good = 0, amount = 3.0 },
     { good = 62, amount = 1.0 },
-    { good = 13, amount = 1.0 },
+    { good = 56, amount = 1.0 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 49, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 49, amount = 1.1 } }, { output = 0.5 }] },
 ]
@@ -526,7 +526,7 @@ inputs = [
     { good = 0, amount = 0.25 },
     { bucket = [22, 39], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
-outputs = [{ good = 13, amount = 5.0 }]
+outputs = [{ good = 56, amount = 5.0 }]
 
 [[processes]]
 id = 37
@@ -537,7 +537,7 @@ inputs = [
     { good = 2, amount = 0.2 },
     { bucket = [22, 39], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
-outputs = [{ good = 13, amount = 5.0 }]
+outputs = [{ good = 56, amount = 5.0 }]
 
 # Heating: 2.5 wood and 1.25 charcoal, 5 heating at efficiencies 1 and 2.
 [[processes]]
@@ -710,7 +710,7 @@ inputs = [
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
-    { good = 56, amount = 1.0 },
+    { good = 13, amount = 1.0 },
     { good = 43, amount = 0.01, fixed = true },
 ]
 
@@ -730,7 +730,7 @@ inputs = [
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ throughput = 1.0 }] },
 ]
 outputs = [
-    { good = 56, amount = 1.0 },
+    { good = 13, amount = 1.0 },
 ]
 
 # 4 time returns 2 cargo. At 4 cover per unit that is 8, against the 4 time spent.
