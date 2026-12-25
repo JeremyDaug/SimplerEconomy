@@ -324,6 +324,12 @@ impl TechTree {
     /// A feature listed on no tech is open to all. A feature listed on a
     /// start tech is open to all. Otherwise it is open when one of
     /// `holders` knows a tech that lists it. Returns that check.
+    ///
+    /// Access rules (wire the holders list at each call site; not automatic):
+    /// a firm that discovers a tech has it immediately; once the market
+    /// knows, everyone has it; a government counts as having its
+    /// institutions' tech, and a government or institution counts as
+    /// having its firms' tech. Knowledge does not flow down unless granted.
     pub fn is_feature_open(&self, feature: &str, holders: &[&TechState]) -> bool {
         let locking: Vec<&Technology> = self
             .techs
