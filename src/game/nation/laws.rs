@@ -67,6 +67,10 @@ impl Nation {
     /// Issues a temporary or instant [`DecreeKind`], setting a shorter post-enactment
     /// review recess (half normal cooldown, minimum 10 days) and a 3-cycle per-decree
     /// anti-spam lockout. Returns `false` if the decree is already active or locked out.
+    ///
+    /// Callers that have the tech tree should check
+    /// [`DecreeKind::feature_key`] with
+    /// [`crate::game::techtree::TechTree::is_feature_open`] first.
     pub fn enact_decree(
         &mut self,
         day: u64,
@@ -231,6 +235,23 @@ impl Nation {
         self.modules.push(module);
         self.module_stats.push(ModuleStats::default());
         true
+    }
+
+    /// # Try Push Module If Open
+    ///
+    /// Like [`Self::try_push_module`], but also refuses when the module's
+    /// [`crate::game::module::Module::feature_key`] is not open to
+    /// `holders` on `tree`. Returns whether it was added.
+    pub fn try_push_module_if_open(
+        &mut self,
+        module: Module,
+        tree: &crate::game::techtree::TechTree,
+        holders: &[&crate::game::techtree::TechState],
+    ) -> bool {
+        if !tree.is_feature_open(module.feature_key(), holders) {
+            return false;
+        }
+        self.try_push_module(module)
     }
 
     /// Whether `candidate` conflicts with any module held, see
