@@ -325,11 +325,15 @@ impl TechTree {
     /// start tech is open to all. Otherwise it is open when one of
     /// `holders` knows a tech that lists it. Returns that check.
     ///
-    /// Access rules (wire the holders list at each call site; not automatic):
-    /// a firm that discovers a tech has it immediately; once the market
-    /// knows, everyone has it; a government counts as having its
-    /// institutions' tech, and a government or institution counts as
-    /// having its firms' tech. Knowledge does not flow down unless granted.
+    /// Access rules: use [`crate::game::market::Market::feature_holders`]
+    /// to build the list. A firm that discovers a tech has it immediately
+    /// (its own state is included). Once the market knows, everyone has it
+    /// (the market state is always included). A nation includes the tech of
+    /// firms it owns; an institution includes the tech of firms it owns.
+    /// Knowledge does not flow down unless granted. Institutions do not
+    /// hold their own tech state today (their research goes to the market),
+    /// so a government counting as having its institutions' tech is covered
+    /// by the market inclusion until institutions get their own state.
     pub fn is_feature_open(&self, feature: &str, holders: &[&TechState]) -> bool {
         let locking: Vec<&Technology> = self
             .techs

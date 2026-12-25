@@ -3353,3 +3353,61 @@ mod select_should {
         near(selection_weight(f64::NAN), 0.0);
     }
 }
+
+#[cfg(test)]
+mod feature_holders_should {
+    use std::collections::HashMap;
+
+    use std::collections::BTreeMap;
+
+    use crate::game::actor::Actor;
+    use crate::game::firm::Firm;
+    use crate::game::market::{Market, OwnershipSubject};
+    use crate::game::tech::Technology;
+    use crate::game::techtree::TechTree;
+
+    fn tree_with_locked() -> TechTree {
+        let mut tree = TechTree::new();
+        let mut locked = Technology::new(2, "locked", 10.0, &["test"]);
+        locked.features = vec!["gov:print".into()];
+        tree.insert_techs(BTreeMap::from([(2, locked)])).unwrap();
+        tree
+    }
+
+    #[test]
+    fn upward_flow_and_market_broadcast() {
+        let tree = tree_with_locked();
+        let mut market = Market::new(1);
+        let mut firms = HashMap::new();
+
+        // Firm 1 discovers tech 2. Market does not.
+        let mut firm1 = Firm::new(1, "discoverer".into());
+        firm1.tech.unlocked.insert(2);
+        firms.insert(1, firm1);
+        firms.insert(2, Firm::new(2, "other".into()));
+
+        // Nation 1 owns firm 1.
+        market.ownership.push(crate::game::market::OwnershipRight {
+            subject: OwnershipSubject::Firm(1),
+            holder: Actor::Nation(1),
+            fraction: 1.0,
+        });
+
+        // Discoverer has it; other firm does not; nation that owns the discoverer does.
+        let holders = market.feature_holders(Actor::Firm(1), &firms);
+        assert!(tree.is_feature_open("gov:print", &holders));
+        let holders = market.feature_holders(Actor::Firm(2), &firms);
+        assert!(!tree.is_feature_open("gov:print", &holders));
+        let holders = market.feature_holders(Actor::Nation(1), &firms);
+        assert!(tree.is_feature_open("gov:print", &holders));
+        let holders = market.feature_holders(Actor::Nation(2), &firms);
+        assert!(!tree.is_feature_open("gov:print", &holders));
+
+        // Market knows: everyone has it.
+        market.tech.unlocked.insert(2);
+        let holders = market.feature_holders(Actor::Firm(2), &firms);
+        assert!(tree.is_feature_open("gov:print", &holders));
+        let holders = market.feature_holders(Actor::Pop(99), &firms);
+        assert!(tree.is_feature_open("gov:print", &holders));
+    }
+}

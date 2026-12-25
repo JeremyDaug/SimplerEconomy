@@ -150,17 +150,17 @@ New laws, modules, and other gateable rules must declare a feature key and put i
 
 `Module::feature_key` and `DecreeKind::feature_key` name the key each module or decree requires. The root tech currently lists every live one so nothing is locked yet.
 
-## Access rules (wire later)
+## Access rules
 
-These are the rules for who has a feature. The check is not fully wired yet — `is_feature_open` takes a list of holders, and callers must pass the right ones. When a new unlockable feature lands, follow this:
+`Market::feature_holders` builds the list that `is_feature_open` should see:
 
-- A firm that discovers a tech gets immediate access to its features. The market does not.
-- Once the market knows the tech, everyone in the market gets access.
-- A government counts as having the tech of its institutions.
-- A government or an institution counts as having the tech of its firms.
+- A firm that discovers a tech gets immediate access (its own state is included). The market does not.
+- Once the market knows the tech, everyone gets access (the market state is always included).
+- A government includes the tech of firms it owns. An institution includes the tech of firms it owns.
+- Institutions do not hold their own tech state today (their research goes to the market), so a government counting as having its institutions' tech is covered by the market inclusion until institutions get their own state.
 - Knowledge does not flow down. A firm does not inherit from its government or institution unless that body chooses to grant it.
 
-When adding a new gated feature: declare the key, put it on a tech (root if universal, otherwise the unlocking tech), and at every use site call `is_feature_open` with the holders that the rules above say count. Do not leave the feature open by omission.
+When adding a new gated feature: declare the key, put it on a tech (root if universal, otherwise the unlocking tech), and at every use site call `is_feature_open` with `market.feature_holders(actor, firms)`. Do not leave the feature open by omission.
 
 ## Government and future feature keys
 

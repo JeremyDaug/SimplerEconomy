@@ -7,6 +7,7 @@ use rand::seq::SliceRandom;
 use rand::RngCore;
 
 use crate::game::actor::Actor;
+use crate::game::techtree::TechState;
 use crate::game::firm::{buffer_days, Firm, FirmBudget};
 use crate::game::good::TIME;
 use crate::game::deal::{self, DealDay, DealGood, DealStats};
@@ -473,6 +474,55 @@ impl Market {
     ///
     /// A stored value must be finite and above 0. Returns that value, or
     /// `None` when `good` has none.
+
+    /// # Feature Holders
+    ///
+    /// The tech states that count for `actor` under the upward-flow rules.
+    ///
+    /// Always includes this market's tech, so once the market knows a tech
+    /// everyone has its features. A firm also includes its own tech, so the
+    /// discoverer has the feature immediately. A nation includes the tech of
+    /// every firm it owns. An institution includes the tech of every firm it
+    /// owns. Knowledge does not flow down. Returns the list.
+    pub fn feature_holders<'a>(
+        &'a self,
+        actor: Actor,
+        firms: &'a HashMap<usize, Firm>,
+    ) -> Vec<&'a TechState> {
+        let mut out = vec![&self.tech];
+        match actor {
+            Actor::Firm(id) => {
+                if let Some(firm) = firms.get(&id) {
+                    out.push(&firm.tech);
+                }
+            }
+            Actor::Nation(id) => {
+                for right in &self.ownership {
+                    if let (OwnershipSubject::Firm(fid), Actor::Nation(nid)) = (right.subject, right.holder) {
+                        if nid == id {
+                            if let Some(firm) = firms.get(&fid) {
+                                out.push(&firm.tech);
+                            }
+                        }
+                    }
+                }
+            }
+            Actor::Institution(id) => {
+                for right in &self.ownership {
+                    if let (OwnershipSubject::Firm(fid), Actor::Institution(iid)) = (right.subject, right.holder) {
+                        if iid == id {
+                            if let Some(firm) = firms.get(&fid) {
+                                out.push(&firm.tech);
+                            }
+                        }
+                    }
+                }
+            }
+            Actor::Pop(_) => {}
+        }
+        out
+    }
+
     pub fn pay_owners(
         &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm],
     ) -> HashMap<usize, f64> {
