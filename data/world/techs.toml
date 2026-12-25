@@ -56,12 +56,26 @@ name = "root"
 description = "Universally available features. Known from the start."
 start = true
 features = [
-  "module:sales_tax",
-  "module:ban",
   "module:produce",
   "module:services",
+  "module:research",
   "module:festival",
-  "law:basic",
+  "module:sales_tax",
+  "module:charter",
+  "module:monopoly_charter",
+  "module:ban",
+  "module:wealth_tax",
+  "module:income_tax",
+  "module:vat",
+  "module:baby_tax",
+  "module:poll_tax",
+  "module:public_provision",
+  "module:tariff",
+  "module:subvention",
+  "law:special_tax",
+  "law:goodwill",
+  "law:bureaucracy_reform",
+  "law:military_reform",
   "share_cap:+0",
 ]
 
@@ -83,6 +97,8 @@ cost = 5000.0
 parents = [1]
 goods = [57]
 processes = [52, 53]
+# Example of a locked share-cap boost. Typical techs use *10 or *100.
+features = ["share_cap:*10"]
 
 # Steel joins the trinkets, the desire that holds iron, so it has buyers.
 # Trinkets are consumed, so steel is consumed there, as iron is.
