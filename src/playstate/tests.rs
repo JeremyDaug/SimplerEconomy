@@ -1218,6 +1218,7 @@ mod closed_market_should {
     /// it buys its bread.
     fn no_new_coin() -> PlayState {
         let mut state = closed_market();
+        state.player_pop = Some(0); // skip player seed coin
         state.factuals.goods.get_mut(&DUCKATS).expect("duckats").decay_rate = 0.0;
         state.actors.pop_mut(1).job = Job::new([
             JobLine::new(0, None, Vec::new()),
@@ -4433,6 +4434,7 @@ mod econ_module_should {
     /// 'price' now.
     fn dip_market(price: f64) -> PlayState {
         let mut state = closed_market();
+        state.player_pop = Some(0); // skip player starting coin
         state.factuals.goods.get_mut(&DUCKATS).expect("duckats").decay_rate = 0.0;
         state.actors.pop_mut(1).job = Job::new([JobLine::new(0, None, Vec::new()), JobLine::new(0, None, Vec::new())]);
         for process in state.factuals.processes.values_mut() {

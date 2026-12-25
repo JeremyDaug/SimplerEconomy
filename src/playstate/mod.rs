@@ -104,13 +104,22 @@ impl PlayState {
             self.seed_starting_land_use();
             self.seed_starting_shares();
             self.seed_government();
-            self.seed_player();
         }
         self.factuals.pick_bucket_goods(&self.market, self.turn);
         if self.turn == 1 {
             self.seed_external_market();
         }
         let mut day = self.open_ledger_day();
+        if self.turn == 1 {
+            let seeded = self.seed_player();
+            if seeded > 0.0 {
+                if let Some(coin) = self.market.principal() {
+                    if let Some(flows) = day.coins.get_mut(&coin) {
+                        flows.minted += seeded;
+                    }
+                }
+            }
+        }
         self.start_of_day();
         self.player_action_phase();
         self.apply_player_demographic_changes();
@@ -361,9 +370,9 @@ impl PlayState {
     /// by that pop. Both have [`controlled`] set so planning is skipped.
     ///
     /// [`controlled`]: crate::game::pop::Pop::controlled
-    pub fn seed_player(&mut self) {
+    pub fn seed_player(&mut self) -> f64 {
         if self.player_pop.is_some() {
-            return;
+            return 0.0;
         }
         let pop_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
         let mut pop = crate::game::pop::Pop::new(pop_id);
@@ -397,6 +406,7 @@ impl PlayState {
             crate::game::share::mint_for_firm(&mut self.factuals, firm, owner);
         }
         self.player_firm = Some(firm_id);
+        20.0
     }
 
     fn seed_starting_shares(&mut self) {
