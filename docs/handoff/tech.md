@@ -136,3 +136,13 @@ Steelmaking costs far more than the later techs because the metallurgy firms tha
 | machining | lowers the cutlery desire to common |
 
 Every process in the world and firm tester data carries `categories`, except subsistence, time, land use, rent land, and labor.
+
+## Feature unlocks
+
+A tech may list `features`: stable snake_case keys that the tech unlocks. A feature listed on no tech is open to all. A feature listed on a start tech is open to all. Otherwise it is open only when a holder knows a tech that lists it, see `TechTree::is_feature_open`.
+
+The root tech (id 100, start) holds the features that are available from day one. Later techs lock the rest.
+
+Share-count boosts use the key `share_cap:+N`. `TechTree::share_cap_boost` sums the `N` from every known (or start) boost. The effective cap is `SHARES_PER_FIRM` plus that boost.
+
+New laws, modules, and other gateable rules must declare a feature key and put it on a tech (root for universal, a specific tech otherwise). Code that uses the feature checks `is_feature_open`.
