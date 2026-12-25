@@ -7,12 +7,10 @@ use rand::SeedableRng;
 use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
-use crate::game::firm::{inputs_obtainable, Firm, FirmPRow, LineEvent, LineEventKind, LineReason, ProductionLine};
+use crate::game::firm::Firm;
 use crate::game::good::TIME;
-use crate::game::job::{Job, JobLine};
-use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnerReinvestment, OwnershipSubject};
-use crate::game::pop::{firm_purse, line_value, purchase_cost, Pop};
-use crate::game::process::{InputType, Process, ProcessTag};
+use crate::game::market::{CraftDeath, CraftDrop, Market, OwnershipSubject};
+use crate::game::pop::Pop;
 use crate::game::techtree::{TechState, TechUnlock};
 
 /// Salt on [`Market::day_seed`] for the rng that splits a day's tech
@@ -2601,4 +2599,4 @@ mod found;
 #[cfg(test)]
 mod tests;
 use found::{largest_pop, merge_target, take_listed};
-pub(crate) use found::{LineCandidate, give_owner_labor, line_relation, split_households};
+pub(crate) use found::line_relation;

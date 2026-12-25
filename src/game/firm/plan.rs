@@ -18,32 +18,24 @@ use crate::game::pop::{
     affordable_runs,
     can_fund_one,
     firm_purse,
-    market_price,
     optional_keeps_value_by,
     purchase_cost,
 };
 use crate::game::process::{InputEffect, InputType};
 use super::{
-    CapitalCost,
     DeathRecord,
-    LineEvent,
-    LineEventKind,
-    LineReason,
     LineStatus,
     STARVE_DAYS,
     StrategyMode,
     buffer_days,
-    capital_life_days,
     inputs_obtainable,
-    needs_daily_input,
     run_step,
-    trend_step,
 };
 use super::row::{bump, gap_toward, output_price_trend, output_short, recipe_pays};
-use rand::RngCore;
 
 
 /// Signals for one line's planning step.
+#[allow(dead_code)]
 struct LineSignals {
     short: bool,
     thin: bool,

@@ -114,7 +114,7 @@ impl Visualizer {
         let mut open = true;
         let title = format!("{} — details", institution_name(&self.state, id));
         egui::Window::new(title)
-            .id(egui::Id::new("institution_details_window"))
+            .id(egui::Id::unique("institution_details_window"))
             .open(&mut open)
             .default_width(520.0)
             .default_height(560.0)

@@ -1,16 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
-use rand::RngCore;
 
-use crate::game::config::{FIRM_FINISH_GRACE, FIRM_MIN_MARGIN, FIRM_MIN_TARGET, FIRM_SELL_SHARE, FIRM_GROW_AIM, FIRM_SHRINK_AIM, FIRM_GAP_STEP};
+use crate::game::config::FIRM_MIN_TARGET;
 use crate::game::factuals::Factuals;
-use crate::game::good::{GoodTag, TIME};
+use crate::game::good::TIME;
 use crate::game::market::Market;
 use crate::game::pop::{
-    affordable_runs, can_fund_one, firm_purse, line_value, market_price, optional_keeps_value_by, purchase_cost,
-    Pop, SellOffer, ShopBook,
+    line_value, market_price, optional_keeps_value_by, purchase_cost, SellOffer,
 };
-use crate::game::process::{fit_removal, InputEffect, InputType, Process, ProcessResult};
+use crate::game::process::{fit_removal, InputType, Process, ProcessResult};
 use crate::game::actor::Actor;
 
 /// The day's money, in abstract value.
