@@ -2596,6 +2596,8 @@ impl PlayState {
 }
 
 mod found;
+#[allow(unused_imports)]
+pub(crate) use found::{split_households, give_owner_labor, LineCandidate};
 #[cfg(test)]
 mod tests;
 use found::{largest_pop, merge_target, take_listed};

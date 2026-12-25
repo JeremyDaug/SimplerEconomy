@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 
-use crate::game::config::FIRM_MIN_TARGET;
+#[allow(unused_imports)]
+pub(crate) use crate::game::config::{FIRM_MIN_TARGET, FIRM_GAP_STEP};
 use crate::game::factuals::Factuals;
 use crate::game::good::TIME;
 use crate::game::market::Market;

@@ -16,6 +16,7 @@ use crate::game::config::{
 };
 use crate::game::effects::DesireEffect;
 use crate::game::factuals::Factuals;
+pub use crate::game::job::{Job, JobLine};
 use crate::game::good::{GoodTag, TIME};
 use crate::game::market::Market;
 use crate::game::process::{
@@ -27,7 +28,6 @@ use crate::game::demographic_source::DemographicSource;
 use crate::game::{
     desire::{Desire, DesireTargetType},
     household::Household,
-    job::Job,
 };
 
 /// Satisfaction a level may fall short by and still count as met.
@@ -3451,6 +3451,8 @@ impl Pop {
     }
 }
 
+#[allow(unused_imports)]
+pub(crate) use shop::{input_buffer_share, is_locked_bucket_current, shop_firm};
 mod shop;
 #[cfg(test)]
 pub(crate) use shop::pick_seller_with_relations;
@@ -3479,7 +3481,8 @@ use shop::{
 };
 pub use plan::{LineValue, line_value, market_price};
 pub use shop::{PlanVotes, ShopStop};
-pub(crate) use plan::{optional_gain, optional_keeps_value_by};
+#[allow(unused_imports)]
+pub(crate) use plan::{optional_gain, optional_keeps_value, optional_keeps_value_by};
 pub(crate) use shop::{
     OfferIndex,
     ShopBook,

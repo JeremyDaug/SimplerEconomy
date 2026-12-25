@@ -1656,6 +1656,8 @@ impl Market {
 
 mod day;
 mod deals;
+#[allow(unused_imports)]
+pub(crate) use deals::{stability, on_tick};
 mod ownership;
 mod prices;
 
