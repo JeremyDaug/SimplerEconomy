@@ -142,7 +142,7 @@ fn wealth_tax_respects_good_target() {
 fn legitimacy_target_from_mood() {
     use crate::game::actors::Actors;
     let mut actors = Actors::new();
-    let mut pop = crate::game::pop::Pop::new(1);
+    let pop = crate::game::pop::Pop::new(1);
     // Force content: no happiness, no anger → 0.75
     // Sentiment starts normalized; we just check the method runs
     // and stays in range.

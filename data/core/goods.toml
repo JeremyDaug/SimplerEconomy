@@ -1,0 +1,162 @@
+# Core goods (0-11). Always loaded.
+
+[[goods]]
+id = 0
+name = "time"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted", { transport = 1.0 }]
+
+[[goods]]
+id = 1
+name = "land"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["auctioned", "restricted", "immobile"]
+
+# A day's use of one plot of land. Subsistence rents it. Produced from held
+# auctioned land by the Internal land-use process. Buyable on the open market.
+
+[[goods]]
+id = 2
+name = "land use"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["land_use"]
+
+# Abstract share template. Firm shares are firm_id + 10000.
+# Always auctioned and bulkless. Created dynamically per firm.
+
+[[goods]]
+id = 3
+name = "shoreline"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["auctioned", "restricted", "immobile"]
+
+# A day's use of one plot of shoreline. Mirrors land use but carries no
+# land_use tag, so subsistence never rents it. Produced from held shoreline by
+# the Internal shoreline-use process, rented out by its owner, and spent by a
+# dock. Gone by night.
+
+[[goods]]
+id = 4
+name = "shoreline use"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Port handling. A day's dock throughput: loading, unloading and storing cargo
+# at the border. Made by competing dock firms, and bought by merchants and
+# foreign traders to move goods across the border. Gone by night, so a dock's
+# capacity is use-it-or-lose-it. Local, so it is never itself traded abroad.
+
+[[goods]]
+id = 5
+name = "longshoreman_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Warehousing. A day's covered storage: the first storage service. Each unit
+# is a bay that covers 100 units of dry goods for the night and cuts their
+# decay by 80%, see
+# crate::game::storage. Made by warehouse firms and bought on the open market
+# by the actors that hold stock, today the domestic merchants. Gone by night,
+# so a warehouse's capacity is use-it-or-lose-it, and local, so it is never
+# itself traded abroad. A new tier (cold storage) is one more good like this
+# with its own classes, capacity and multiplier.
+
+[[goods]]
+id = 6
+name = "port_handling"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Longshoreman labor. The dock hands' day's work, made from local time by the
+# longshoreman labor process. The Dock spends it on port handling. Gone by
+# night, and local, so it never crosses the border.
+
+[[goods]]
+id = 7
+name = "cargo"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted", { transport = 4.0 }]
+
+# Land. The first auctioned good. One unit is one plot of usable land.
+# Restricted and immobile so it stays in its market. Auctioned so it clears
+# only on the end-of-day highest-bid walk. Seed price is a capitalized
+# multiple of a notional daily rent; the auction updates it from there.
+
+[[goods]]
+id = 8
+name = "clerical_work"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Managerial work. The service firms buy to manage their complexity, see
+# crate::game::econ_module::management. Made from time by the managerial work
+# process, with paper as an optional booster. Gone by night if unused, and
+# local, so it never crosses the border.
+
+[[goods]]
+id = 9
+name = "managerial_work"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Bureaucracy. Produced from clerical work (and later other goods).
+# The nation buys it to meet its bureaucracy need.
+
+[[goods]]
+id = 10
+name = "bureaucracy"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Enforcement. Direct good for now. The nation buys it to meet its
+# enforcement need. Can grow a secondary production step later.
+
+[[goods]]
+id = 11
+name = "enforcement"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Paper. Input to bureaucracy. Made from wood.
+
+[[goods]]
+id = 12
+name = "research"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["research"]
+
+# A minted coin, the Duckat. make duckats is process 45. One coin takes 16 time.
+# Coin decays by one millionth a day, since little is minted to replace it.
+[[goods]]
+id = 13
+name = "duckats"
+mass = 1.0
+volume = 0.00001
+decay_rate = 0.000001
+tags = ["money"]

@@ -426,7 +426,7 @@ pub fn reissue(firm: &mut Firm, owner: &mut Pop) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::firm::{Firm, FirmBudget, FirmPRow};
+    use crate::game::firm::{Firm, FirmPRow};
     use crate::game::market::{Market, OwnershipSubject};
     use crate::game::pop::Pop;
     use crate::game::pop_property::PopPRow;
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn dividend_pays_shareholders_from_profit() {
-        let (factuals, market, mut owner, mut firm) = setup();
+        let (factuals, market, owner, mut firm) = setup();
         // Firm sold 20 worth, no costs. Profit is 20.
         firm.budget.sold_value = 20.0;
         let mut pops = vec![owner];

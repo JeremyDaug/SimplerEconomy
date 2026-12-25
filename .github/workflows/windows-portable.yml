@@ -1,0 +1,69 @@
+name: Portable Builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: visualizer
+
+      - name: Build visualizer
+        run: cargo build --release --example visualizer
+
+      - name: Package portable
+        run: |
+          mkdir dist
+          copy target\release\examples\visualizer.exe dist\
+          xcopy /E /I /Y data dist\data
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: visualizer-windows
+          path: dist
+          retention-days: 30
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: visualizer
+
+      - name: Build visualizer
+        run: cargo build --release --example visualizer
+
+      - name: Package portable
+        run: |
+          mkdir dist
+          cp target/release/examples/visualizer dist/
+          cp -r data dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: visualizer-linux
+          path: dist
+          retention-days: 30

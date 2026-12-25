@@ -802,29 +802,37 @@ pub(super) const WEALTH_SCORE_CEN: f64 = 0.15;
 
 /// Centralization above which (with intervention) a provision law is run by a
 /// state-owned firm.
+#[allow(dead_code)]
 pub(super) const STATE_OWNED_MIN_CEN: f64 = 0.25;
 
 /// Intervention above which (with centralization) a provision law is run by a
 /// state-owned firm.
+#[allow(dead_code)]
 pub(super) const STATE_OWNED_MIN_INTV: f64 = 0.25;
 
 /// Lowest intervention at which a ruler provides a staple.
+#[allow(dead_code)]
 pub(super) const PROVISION_MIN_INTERVENTION: f64 = -0.10;
 
 /// Base score of a staple provision law.
+#[allow(dead_code)]
 pub(super) const PROVISION_SCORE_BASE: f64 = 0.60;
 
 /// Score a state-owned staple enterprise gains per unit of centralization.
+#[allow(dead_code)]
 pub(super) const PROVISION_SCORE_CEN: f64 = 0.40;
 
 /// Score a staple provision law gains per unit of intervention.
+#[allow(dead_code)]
 pub(super) const PROVISION_SCORE_INTV: f64 = 0.45;
 
 /// Margin on the market price a buy-and-resell provision law sells at (15%
 /// below).
+#[allow(dead_code)]
 pub(super) const PROVISION_RESALE_MARGIN: f64 = -0.15;
 
 /// Legitimacy change from enacting a provision law.
+#[allow(dead_code)]
 pub(super) const PROVISION_ENACT_LEGITIMACY_DELTA: f64 = 0.02;
 
 /// Lowest intervention at which a ruler bans a moral or luxury good.
@@ -843,15 +851,19 @@ pub(super) const BAN_SCORE_AGG: f64 = 0.15;
 pub(super) const BAN_ENACT_LEGITIMACY_DELTA: f64 = -0.02;
 
 /// Lowest intervention at which a ruler subsidizes staple imports.
+#[allow(dead_code)]
 pub(super) const SUBVENTION_MIN_INTERVENTION: f64 = 0.10;
 
 /// Rate of a staple import subvention.
+#[allow(dead_code)]
 pub(super) const IMPORT_SUBVENTION_RATE: f64 = 0.10;
 
 /// Base score of a staple import subvention.
+#[allow(dead_code)]
 pub(super) const IMPORT_SUBVENTION_SCORE_BASE: f64 = 0.30;
 
 /// Score a staple import subvention gains per unit of intervention.
+#[allow(dead_code)]
 pub(super) const IMPORT_SUBVENTION_SCORE_INTV: f64 = 0.45;
 
 /// Lowest centralization at which a ruler subsidizes exports.

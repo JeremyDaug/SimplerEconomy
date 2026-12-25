@@ -1392,6 +1392,7 @@ fn has_offered_input(process: &crate::game::process::Process, market: &Market) -
     })
 }
 
+#[allow(dead_code)]
 fn materials_offered(process: &crate::game::process::Process, market: &Market) -> bool {
     process.inputs.iter().filter(|input| {
         input.good != crate::game::good::TIME
@@ -1431,6 +1432,7 @@ fn weighted_cost(items: &[(f64, f64, usize, usize)], rng: &mut impl Rng) -> Opti
     items.last().copied()
 }
 
+#[allow(dead_code)]
 fn weighted_good(items: &[(f64, usize, usize)], rng: &mut impl Rng) -> Option<(f64, usize, usize)> {
     let total: f64 = items.iter().map(|(weight, _, _)| weight.max(0.0)).sum();
     if total <= 0.0 {
@@ -1726,6 +1728,7 @@ pub(crate) fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: us
 /// is more, plus the good's demand gap, see [`Market::demand_gap`]; the
 /// caller compares it with the output of `firm.found_target` runs. Labor is
 /// priced at the market. Returns the candidates, lowest process id first.
+#[allow(dead_code)]
 pub(crate) fn line_candidates(firm: &Firm, factuals: &Factuals, market: &Market) -> Vec<LineCandidate> {
     line_candidates_worked(firm, factuals, market, &HashSet::new(), &HashMap::new())
 }

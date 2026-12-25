@@ -5,7 +5,7 @@
 use super::Firm;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
-use crate::game::process::{Process, InputType};
+use crate::game::process::InputType;
 use crate::game::pop::market_price;
 use super::{CapitalCost, capital_life_days};
 

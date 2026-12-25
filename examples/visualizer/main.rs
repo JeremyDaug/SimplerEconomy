@@ -31,11 +31,13 @@ mod goods;
 mod actors;
 mod government;
 mod player;
+mod research;
 mod canvas;
 mod action_book;
 mod common;
 mod popups;
 mod labels;
+pub(crate) use labels::*;
 mod details;
 mod coin;
 mod canvas_draw;
@@ -44,7 +46,6 @@ mod nation_view;
 pub(crate) use canvas_overlays::*;
 mod auction;
 
-pub(crate) use labels::*;
 pub(crate) use details::*;
 mod structures;
 mod banking;
@@ -235,6 +236,7 @@ struct Entity {
     /// Wander angle for pops.
     angle: f64,
     /// Preferred distance from home (firm for owners, personal home otherwise).
+    #[allow(dead_code)]
     radius: f32,
     /// Current velocity for the lively motion.
     vel: egui::Vec2,
@@ -258,6 +260,7 @@ enum Popup {
     Actor(usize, bool), // id, is_firm
     /// A nation, institution, or the foreign market clicked on the canvas.
     Landmark(ActorKey),
+    #[allow(dead_code)]
     OwnerLink(usize, usize), // pop, firm
     Inventory(usize, bool),
     PopDetails(usize),
@@ -483,6 +486,10 @@ struct Visualizer {
     show_government: bool,
     /// Whether the player control window is open.
     show_player: bool,
+    /// Whether the research window is open.
+    show_research: bool,
+    /// Selected tech for the detail popup.
+    selected_tech: Option<usize>,
     /// Search filter for the process dropdown.
     player_search: String,
     /// Selected process in the dropdown.
@@ -691,6 +698,8 @@ impl Visualizer {
             show_institutions: false,
             show_government: false,
             show_player: false,
+            show_research: false,
+            selected_tech: None,
             player_search: String::new(),
             player_selected: None,
             player_good_selected: None,
@@ -911,6 +920,9 @@ impl eframe::App for Visualizer {
                 if ui.button("Player").on_hover_text("Open or close the player control window.").clicked() {
                     self.show_player = !self.show_player;
                 }
+                if ui.button("Research").on_hover_text("Open or close the research tech tree.").clicked() {
+                    self.show_research = !self.show_research;
+                }
                 if ui.button("Structures").on_hover_text("Open or close Firms & Structures: structures, ownership tree, complexity, partnerships, group members.").clicked() {
                     self.show_structures = !self.show_structures;
                 }
@@ -969,6 +981,9 @@ impl eframe::App for Visualizer {
         }
         if self.show_player {
             self.show_player_window(&ctx);
+        }
+        if self.show_research {
+            self.show_research_window(&ctx);
         }
 
         // Goods history window
@@ -1050,7 +1065,7 @@ impl eframe::App for Visualizer {
 /// [`VISUALIZER_CONFIG`]. A relative path is under `data/`. Returns the
 /// path, joined to `data/` so an absolute path is used as given.
 fn config_path() -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+    let root = data_root().join("data");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--config" {
@@ -1075,7 +1090,7 @@ fn config_path() -> PathBuf {
 /// exported scenario uses its own `config.toml`. Returns the play state or
 /// the load error.
 pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config: bool) -> Result<PlayState, String> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
+    let root = data_root().join("data");
     let exported = scenario_path.join(load::EXPORT_MARKER).exists();
     let world = if exported { scenario_path.to_path_buf() } else { root.join(WORLD_DIR) };
     let mut factuals = Factuals::load_from_path(&world).map_err(|err| format!("load {}: {err}", world.display()))?;
@@ -1135,6 +1150,7 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
 }
 
 fn main() -> eframe::Result {
+    eprintln!("visualizer starting");
     // --check N runs N days and prints coin imbalances, then exits.
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == "--check") {
@@ -1182,6 +1198,7 @@ fn main() -> eframe::Result {
         eprintln!("all {days} days balanced");
         std::process::exit(0);
     }
+    eprintln!("loading data from {:?}", data_root());
     let make_options = |renderer| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0]),
         renderer,
@@ -1191,6 +1208,7 @@ fn main() -> eframe::Result {
         apply_style(&cc.egui_ctx);
         Ok(Box::new(Visualizer::new()) as Box<dyn eframe::App>)
     };
+    eprintln!("opening window");
     // Try Glow first, fall back to Wgpu if the GL context fails.
     match eframe::run_native("Market Visualizer", make_options(eframe::Renderer::Glow), Box::new(app_creator)) {
         Ok(()) => Ok(()),
@@ -1208,7 +1226,7 @@ fn main() -> eframe::Result {
 /// `--scenario <path>` picks the scenario: an absolute path, a path under
 /// the crate root, or a name under `data/`. Without it the firm tester.
 fn startup_paths() -> (PathBuf, PathBuf, bool) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = data_root();
     let args: Vec<String> = std::env::args().collect();
     let explicit = args.iter().any(|a| a == "--config");
     let scenario = match args.iter().position(|a| a == "--scenario").and_then(|at| args.get(at + 1)) {
@@ -1216,4 +1234,19 @@ fn startup_paths() -> (PathBuf, PathBuf, bool) {
         None => root.join("data").join(SCENARIO_DIR),
     };
     (scenario, config_path(), explicit)
+}
+
+/// # Data Root
+///
+/// The folder that holds `data/`. Prefers the folder next to the executable
+/// so a portable build works. Falls back to the crate root from the build.
+fn data_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("data").is_dir() {
+                return dir.to_path_buf();
+            }
+        }
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }

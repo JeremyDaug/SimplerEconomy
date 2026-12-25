@@ -7,12 +7,10 @@ use rand::SeedableRng;
 use crate::game::actors::Actors;
 use crate::game::factuals::Factuals;
 use crate::game::ledger::{CoinFlows, CoinLedger, LedgerDay};
-use crate::game::firm::{inputs_obtainable, Firm, FirmPRow, LineEvent, LineEventKind, LineReason, ProductionLine};
+use crate::game::firm::Firm;
 use crate::game::good::TIME;
-use crate::game::job::{Job, JobLine};
-use crate::game::market::{CraftDeath, CraftDrop, FirmFounding, LaborSplit, Market, OwnerReinvestment, OwnershipSubject};
-use crate::game::pop::{firm_purse, line_value, purchase_cost, Pop};
-use crate::game::process::{InputType, Process, ProcessTag};
+use crate::game::market::{CraftDeath, CraftDrop, Market, OwnershipSubject};
+use crate::game::pop::Pop;
 use crate::game::techtree::{TechState, TechUnlock};
 
 /// Salt on [`Market::day_seed`] for the rng that splits a day's tech
@@ -520,7 +518,7 @@ impl PlayState {
     /// with an ownership row for it, see [`crate::game::share::holders`].
     /// A market with no listed pop left is not checked, since no one is
     /// left to hold a firm. Debug builds run this at the end of each day.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     fn check_holders(&self) {
         if self.market.pops.is_empty() {
             return;
@@ -2618,7 +2616,9 @@ impl PlayState {
 }
 
 mod found;
+#[allow(unused_imports)]
+pub(crate) use found::{split_households, give_owner_labor, LineCandidate};
 #[cfg(test)]
 mod tests;
 use found::{largest_pop, merge_target, take_listed};
-pub(crate) use found::{LineCandidate, give_owner_labor, line_relation, split_households};
+pub(crate) use found::line_relation;

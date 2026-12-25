@@ -548,7 +548,7 @@ fn an_owner_of_several_firms_water_fills_its_time_without_waste() {
 
     // Two pop co-owners each with 3.0 time on a firm needing 6.0: together
     // they cover all 6.0, with no cap per firm.
-    let mut market = self::market(2.0);
+    let market = self::market(2.0);
     let mut firms = vec![saw_needing(1, 6.0)];
     let mut pops = vec![pop_with(7, 3.0, 0.0), pop_with(8, 3.0, 0.0)];
     for pop in pops.iter_mut() {

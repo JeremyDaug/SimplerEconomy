@@ -122,6 +122,7 @@ pub(crate) fn capitalized_value_with(
 /// decay of unsold land-use does not reduce this estimate.
 
 /// Private daily stream an actor has recorded for `good`, if any.
+#[allow(dead_code)]
 fn private_daily(actor: crate::game::actor::Actor, pops: &[Pop], firms: &[Firm], good: usize) -> Option<f64> {
     match actor {
         crate::game::actor::Actor::Pop(id) => pops.iter().find(|p| p.id == id).and_then(|p| p.auction_notes.get(&good)).map(|n| n.daily),
@@ -180,6 +181,7 @@ fn daily_land_stream(market: &Market, factuals: &Factuals, good: usize) -> f64 {
 /// Step a remembered price toward a target.
 ///
 /// Moves 15% of the gap, at least one price tick. Stops at the target.
+#[allow(dead_code)]
 fn step_price(current: f64, target: f64, tick: f64) -> f64 {
     if current <= 0.0 {
         return target;

@@ -54,78 +54,19 @@
 # yield one unit per 5 time. A gold token takes 4 time and one gold.
 # Tools, blades, and the bronze mirror take 8 time and yield one.
 # Pots and buckets take 4 time and yield one. Clay yields two per 4 time.
-
-[[processes]]
-id = 1
-name = "land use"
-complexity = 0.5
-tags = ["internal"]
-inputs = [
-    { good = 1, amount = 1.0, type = "capital" },
-    { good = 0, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
-]
-outputs = [
-    { good = 2, amount = 1.0 },
-]
-
-# Steel and its crafts, locked behind techs in data/world/techs.toml. Each
-# process id equals its output good id, except make steel with charcoal
-# (106), the second way to make steel. Steel takes iron and coal, or iron
-# and charcoal. Machine tools take a steel tool as capital, used and kept.
-# They are bought as tools (steel and machine tools sit in the tool
-# buckets), as inputs of the other steel processes, and by the desires
-# that tech desire changes in data/world/techs.toml add: steel, steel
-# tools, cutlery, and steel cookware.
-
-[[processes]]
-id = 2
-name = "shoreline use"
-complexity = 0.5
-tags = ["internal"]
-inputs = [
-    { good = 3, amount = 1.0, type = "capital" },
-    { good = 0, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
-]
-outputs = [
-    { good = 4, amount = 1.0 },
-]
-
-# Port handling. Dock and wharf firms run this. One plot of shoreline use and
-# two longshoreman labor (made from local time) handle 20
-# units of cargo capacity. A wood tool is optional capital, and wood
-# optional upkeep, each raising the throughput. Industrial, so the firm
-# founder can open it wherever port handling is dear. A shoreline or labor
-# shortage throttles it, because the input is the limit.
-[[processes]]
-id = 3
-name = "longshoreman labor"
-tags = ["labor"]
-inputs = [
-    { good = 0, amount = 1.0 },
-]
-outputs = [
-    { good = 5, amount = 1.0 },
-]
-
-# Warehousing. Warehouse firms run this. One plot of land use and 2 time
-# (hands to stack, count and air the stock) make 20 bays of warehousing, each
-# covering 100 units of dry goods for a night, see the warehousing good. A run
-# of 10 bays (half the inputs) was tried and founded more warehouses, 43 in 500
-# days against 14 to 37 at 20, so the larger run stays. Industrial, so the
-# firm founder can open it wherever storage is dear and unmet.
 [[processes]]
 id = 4
 name = "make grain"
 categories = ["farming"]
 inputs = [
     { good = 0, amount = 5.0 },
-    { good = 12, amount = 1.0 },
-    { good = 13, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
+    { good = 62, amount = 1.0 },
+    { good = 56, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 40, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 40, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
-    { good = 12, amount = 40.0 },
+    { good = 62, amount = 40.0 },
     { good = 40, amount = 0.01, fixed = true },
 ]
 
@@ -139,7 +80,7 @@ inputs = [
     { good = 41, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 41, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
-    { good = 13, amount = 8.0 },
+    { good = 56, amount = 8.0 },
     { good = 41, amount = 0.01, fixed = true },
 ]
 
@@ -149,8 +90,8 @@ name = "make bread"
 categories = ["baking"]
 inputs = [
     { good = 0, amount = 2.0 },
-    { good = 12, amount = 1.0 },
-    { good = 13, amount = 1.0 },
+    { good = 62, amount = 1.0 },
+    { good = 56, amount = 1.0 },
     { good = 18, amount = 0.2 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 42, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 42, amount = 1.1 } }, { output = 0.5 }] },
@@ -460,8 +401,8 @@ name = "make beer"
 categories = ["brewing"]
 inputs = [
     { good = 0, amount = 3.0 },
-    { good = 12, amount = 1.0 },
-    { good = 13, amount = 1.0 },
+    { good = 62, amount = 1.0 },
+    { good = 56, amount = 1.0 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
     { good = 49, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 49, amount = 1.1 } }, { output = 0.5 }] },
 ]
@@ -541,7 +482,7 @@ inputs = [
     { good = 0, amount = 0.25 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
-outputs = [{ good = 12, amount = 5.0 }]
+outputs = [{ good = 62, amount = 5.0 }]
 
 [[processes]]
 id = 33
@@ -552,7 +493,7 @@ inputs = [
     { good = 2, amount = 0.2 },
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
-outputs = [{ good = 12, amount = 5.0 }]
+outputs = [{ good = 62, amount = 5.0 }]
 
 # Bread is 2.5 a run, 5 sustenance at efficiency 2. A held grain unlocks
 # a second phase that bakes 1.25 more.
@@ -562,7 +503,7 @@ name = "subsist bread"
 tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.25 },
-    { good = 12, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 14, amount = 1.25 } }] },
+    { good = 62, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 14, amount = 1.25 } }] },
 ]
 outputs = [{ good = 14, amount = 2.5 }]
 
@@ -573,7 +514,7 @@ tags = ["subsistence"]
 inputs = [
     { good = 0, amount = 0.15 },
     { good = 2, amount = 0.2 },
-    { good = 12, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 14, amount = 1.25 } }] },
+    { good = 62, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 14, amount = 1.25 } }] },
 ]
 outputs = [{ good = 14, amount = 2.5 }]
 
@@ -585,7 +526,7 @@ inputs = [
     { good = 0, amount = 0.25 },
     { bucket = [22, 39], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
-outputs = [{ good = 13, amount = 5.0 }]
+outputs = [{ good = 56, amount = 5.0 }]
 
 [[processes]]
 id = 37
@@ -596,7 +537,7 @@ inputs = [
     { good = 2, amount = 0.2 },
     { bucket = [22, 39], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.5 }] },
 ]
-outputs = [{ good = 13, amount = 5.0 }]
+outputs = [{ good = 56, amount = 5.0 }]
 
 # Heating: 2.5 wood and 1.25 charcoal, 5 heating at efficiencies 1 and 2.
 [[processes]]
@@ -769,7 +710,7 @@ inputs = [
     { good = 43, amount = 1.0, optional = true, optional_effects = [{ extra_output = { good = 43, amount = 1.1 } }, { output = 0.5 }] },
 ]
 outputs = [
-    { good = 56, amount = 1.0 },
+    { good = 13, amount = 1.0 },
     { good = 43, amount = 0.01, fixed = true },
 ]
 
@@ -789,7 +730,7 @@ inputs = [
     { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ throughput = 1.0 }] },
 ]
 outputs = [
-    { good = 56, amount = 1.0 },
+    { good = 13, amount = 1.0 },
 ]
 
 # 4 time returns 2 cargo. At 4 cover per unit that is 8, against the 4 time spent.
@@ -909,40 +850,12 @@ inputs = [
     { good = 0, amount = 4.0 },
 ]
 outputs = [
-    { good = 62, amount = 1.0 },
+    { good = 12, amount = 1.0 },
 ]
 
 # Clerical work. Labor that feeds bureaucracy. 1 time makes 1 clerical work.
 # Paper is an optional booster, spent when used: half a paper a run raises the
 # output by a quarter. Without it the run still makes its base amount.
-[[processes]]
-id = 59
-name = "make clerical_work"
-categories = ["admin"]
-inputs = [
-    { good = 0, amount = 1.0 },
-    { good = 65, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
-]
-outputs = [
-    { good = 8, amount = 1.0 },
-]
-
-# Managerial work. Labor that firms buy to manage their complexity. 1 time
-# makes 1 managerial work, and paper boosts it as it does clerical work.
-[[processes]]
-id = 60
-name = "make managerial_work"
-categories = ["admin"]
-inputs = [
-    { good = 0, amount = 1.0 },
-    { good = 65, amount = 0.5, optional = true, optional_effects = [{ output = 0.25 }] },
-]
-outputs = [
-    { good = 9, amount = 1.0 },
-]
-
-# Craftsmanship. Tradeable labor that replaces time in recipes
-# that need to be buyable.
 [[processes]]
 id = 61
 name = "make craftsmanship"
@@ -984,22 +897,6 @@ outputs = [
 # Bureaucracy. Clerical work plus paper. Tools as optional capital.
 # No extra time; the clerical work is the labor.
 [[processes]]
-id = 66
-name = "port handling"
-tags = ["industrial"]
-inputs = [
-    { good = 4, amount = 1.0 },
-    { good = 5, amount = 2.0 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
-    { good = 18, amount = 0.2, optional = true, optional_effects = [{ output = 0.1 }] },
-]
-outputs = [
-    { good = 6, amount = 20.0 },
-]
-
-# Longshoreman labor. A pop that takes it up sells longshoreman labor to the
-# docks that hire it. 1 time makes 1 longshoreman labor.
-[[processes]]
 id = 67
 name = "warehouse"
 categories = ["storage"]
@@ -1012,19 +909,121 @@ outputs = [
     { good = 68, amount = 20.0 },
 ]
 [[processes]]
+id = 1
+name = "land use"
+complexity = 0.5
+tags = ["internal"]
+inputs = [
+    { good = 1, amount = 1.0, type = "capital" },
+    { good = 0, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [
+    { good = 2, amount = 1.0 },
+]
+
+# Steel and its crafts, locked behind techs in data/world/techs.toml. Each
+# process id equals its output good id, except make steel with charcoal
+# (106), the second way to make steel. Steel takes iron and coal, or iron
+# and charcoal. Machine tools take a steel tool as capital, used and kept.
+# They are bought as tools (steel and machine tools sit in the tool
+# buckets), as inputs of the other steel processes, and by the desires
+# that tech desire changes in data/world/techs.toml add: steel, steel
+# tools, cutlery, and steel cookware.
+
+[[processes]]
+id = 2
+name = "shoreline use"
+complexity = 0.5
+tags = ["internal"]
+inputs = [
+    { good = 3, amount = 1.0, type = "capital" },
+    { good = 0, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [
+    { good = 4, amount = 1.0 },
+]
+
+# Port handling. Dock and wharf firms run this. One plot of shoreline use and
+# two longshoreman labor (made from local time) handle 20
+# units of cargo capacity. A wood tool is optional capital, and wood
+# optional upkeep, each raising the throughput. Industrial, so the firm
+# founder can open it wherever port handling is dear. A shoreline or labor
+# shortage throttles it, because the input is the limit.
+
+[[processes]]
+id = 3
+name = "longshoreman labor"
+tags = ["labor"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 5, amount = 1.0 },
+]
+
+# Warehousing. Warehouse firms run this. One plot of land use and 2 time
+# (hands to stack, count and air the stock) make 20 bays of warehousing, each
+# covering 100 units of dry goods for a night, see the warehousing good. A run
+# of 10 bays (half the inputs) was tried and founded more warehouses, 43 in 500
+# days against 14 to 37 at 20, so the larger run stays. Industrial, so the
+# firm founder can open it wherever storage is dear and unmet.
+
+[[processes]]
+id = 59
+name = "make clerical_work"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 8, amount = 1.0 },
+]
+
+# Managerial work. Labor that firms buy to manage their complexity. 1 time
+# makes 1 managerial work, and paper boosts it as it does clerical work.
+
+[[processes]]
+id = 60
+name = "make managerial_work"
+categories = ["admin"]
+inputs = [
+    { good = 0, amount = 1.0 },
+]
+outputs = [
+    { good = 9, amount = 1.0 },
+]
+
+# Craftsmanship. Tradeable labor that replaces time in recipes
+# that need to be buyable.
+
+[[processes]]
+id = 66
+name = "port handling"
+tags = ["industrial"]
+inputs = [
+    { good = 4, amount = 1.0 },
+    { good = 5, amount = 2.0 },
+]
+outputs = [
+    { good = 6, amount = 20.0 },
+]
+
+# Longshoreman labor. A pop that takes it up sells longshoreman labor to the
+# docks that hire it. 1 time makes 1 longshoreman labor.
+
+[[processes]]
 id = 200
 name = "make bureaucracy"
 categories = ["admin"]
 inputs = [
     { good = 8, amount = 1.0 },
-    { good = 65, amount = 0.5 },
-    { bucket = [21, 24, 28, 59, 60], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital", optional = true, optional_effects = [{ output = 0.25 }] },
 ]
 outputs = [
     { good = 10, amount = 1.0 },
 ]
 
 # Enforcement. Direct labor good for now.
+
 [[processes]]
 id = 201
 name = "make enforcement"
