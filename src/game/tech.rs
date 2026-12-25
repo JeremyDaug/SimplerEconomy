@@ -53,7 +53,7 @@ pub struct Technology {
     /// Named features this tech unlocks. A feature listed on no tech is
     /// open to all. A feature listed only on non-start techs is locked
     /// until a holder knows one of those techs. Share-count boosts use
-    /// the form `share_cap:+N`. See [`crate::game::techtree::TechTree::is_feature_open`].
+    /// the form `share_cap:+N` (additive) or `share_cap:*N` / `share_cap:xN` (multiplicative). See [`crate::game::techtree::TechTree::is_feature_open`].
     pub features: Vec<String>,
 }
 
