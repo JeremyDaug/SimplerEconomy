@@ -1135,6 +1135,7 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
 }
 
 fn main() -> eframe::Result {
+    eprintln!("visualizer starting");
     // --check N runs N days and prints coin imbalances, then exits.
     let args: Vec<String> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == "--check") {
@@ -1182,6 +1183,7 @@ fn main() -> eframe::Result {
         eprintln!("all {days} days balanced");
         std::process::exit(0);
     }
+    eprintln!("loading data from {:?}", data_root());
     let make_options = |renderer| eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 860.0]),
         renderer,
@@ -1191,6 +1193,7 @@ fn main() -> eframe::Result {
         apply_style(&cc.egui_ctx);
         Ok(Box::new(Visualizer::new()) as Box<dyn eframe::App>)
     };
+    eprintln!("opening window");
     // Try Glow first, fall back to Wgpu if the GL context fails.
     match eframe::run_native("Market Visualizer", make_options(eframe::Renderer::Glow), Box::new(app_creator)) {
         Ok(()) => Ok(()),
