@@ -336,21 +336,51 @@ impl TechTree {
         locking.iter().any(|tech| tech.start || self.is_known(tech.id, holders))
     }
 
+    /// # Share Cap
+    ///
+    /// The share count cap for `holders`.
+    ///
+    /// Starts at [`crate::game::good::SHARES_PER_FIRM`]. Every known (or
+    /// start) feature of the form `share_cap:+N` adds `N`. Every known
+    /// feature of the form `share_cap:*N` (or `share_cap:xN`) multiplies
+    /// the running total by `N`. Additions apply first, then multiplies.
+    /// A malformed value is ignored. Returns the final cap.
+    pub fn share_cap(&self, holders: &[&TechState]) -> f64 {
+        let mut add = 0.0;
+        let mut mult = 1.0;
+        for tech in self.techs.values().filter(|tech| tech.start || self.is_known(tech.id, holders)) {
+            for feature in &tech.features {
+                if let Some(n) = feature.strip_prefix("share_cap:+") {
+                    if let Ok(v) = n.parse::<f64>() {
+                        if v.is_finite() && v >= 0.0 {
+                            add += v;
+                        }
+                    }
+                } else if let Some(n) = feature.strip_prefix("share_cap:*").or_else(|| feature.strip_prefix("share_cap:x")) {
+                    if let Ok(v) = n.parse::<f64>() {
+                        if v.is_finite() && v > 0.0 {
+                            mult *= v;
+                        }
+                    }
+                }
+            }
+        }
+        (crate::game::good::SHARES_PER_FIRM + add) * mult
+    }
+
     /// # Share Cap Boost
     ///
-    /// Extra shares a firm may issue from known `share_cap:+N` features.
+    /// Additive part of the share cap from known `share_cap:+N` features.
     ///
-    /// Sums the `N` from every feature of the form `share_cap:+N` on a
-    /// tech that `holders` know (or that is a start tech). A malformed
-    /// value adds nothing. Returns the total boost.
+    /// See [`Self::share_cap`] for the full additive-then-multiplicative
+    /// calculation. Returns the sum of the `N`s.
     pub fn share_cap_boost(&self, holders: &[&TechState]) -> f64 {
         self.techs
             .values()
             .filter(|tech| tech.start || self.is_known(tech.id, holders))
             .flat_map(|tech| tech.features.iter())
-            .filter_map(|feature| {
-                feature.strip_prefix("share_cap:+").and_then(|n| n.parse::<f64>().ok())
-            })
+            .filter_map(|feature| feature.strip_prefix("share_cap:+").and_then(|n| n.parse::<f64>().ok()))
+            .filter(|v| v.is_finite() && *v >= 0.0)
             .sum()
     }
 
