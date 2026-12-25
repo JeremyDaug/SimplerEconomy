@@ -76,6 +76,9 @@ features = [
   "law:goodwill",
   "law:bureaucracy_reform",
   "law:military_reform",
+  "gov:foreign_borrow",
+  "gov:print",
+  "gov:bonds",
   "share_cap:+0",
 ]
 
@@ -156,3 +159,22 @@ processes = [55]
 [[techs.desire_changes]]
 change = "lower_desire"
 with = 61
+
+# Placeholder tech for features that are not built yet. Not a start tech,
+# so nothing here is open until a holder unlocks it. Move a key onto root
+# (or a real tech) when the feature lands and should be available.
+[[techs]]
+id = 101
+name = "future_hooks"
+description = "Placeholder locks for features that are not built yet."
+categories = ["governance", "finance", "politics"]
+cost = 10000.0
+parents = [100]
+features = [
+  "gov:fiduciary_media",
+  "gov:central_bank",
+  "politics:factions",
+  "politics:parties",
+  "money:legal_tender",
+  "gov:conscription",
+]
