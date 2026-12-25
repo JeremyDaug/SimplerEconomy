@@ -10,6 +10,8 @@ mod coin_ledger_should {
     use std::collections::{HashMap, HashSet};
 
     use super::{founding_margin, split_households, PlayState};
+    use crate::game::market::OwnershipSubject;
+    use crate::game::scalingfactor::ScalingFactor;
     use crate::game::actor::Actor;
     use crate::game::actors::Actors;
     use crate::game::demographic_source::DemographicSource;
@@ -136,8 +138,8 @@ mod coin_ledger_should {
     /// `buyers` more pops mint Duckats and bake nothing, so they buy their
     /// bread. Pops 2 and 3 bake on one line and mint on the other. Returns
     /// that state.
-    pub(super) #[allow(dead_code)]
-fn settle_market(buyers: usize) -> PlayState {
+    #[allow(dead_code)]
+    pub(super) fn settle_market(buyers: usize) -> PlayState {
         let mut state = closed_market();
         for id in 4..4 + buyers {
             let buyer = pop(id, MINT, 20.0);

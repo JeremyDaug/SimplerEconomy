@@ -737,7 +737,7 @@ fn an_unmet_managerial_bid_stands_in_one_deal_step_up_capped_by_what_it_can_bear
         let mut pops: Vec<Pop> = Vec::new();
         let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
         run_management_phase(&market, &factuals, &mut pops, &mut firms, &mut offers, &HashSet::new(), &mut sales, &mut book);
-        let _short = overhead_need(&cfg, score(&firms[0], &factuals)).ceil();
+        let short = overhead_need(&cfg, score(&firms[0], &factuals)).ceil();
         (book.deal.stand_in.get(&MANAGERIAL).copied(), short, firms[0].holding(COIN))
     };
     // Ample coin: one deal step over the price, 2.0 x 1.075.
