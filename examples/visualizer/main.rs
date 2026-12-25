@@ -36,6 +36,7 @@ mod action_book;
 mod common;
 mod popups;
 mod labels;
+pub(crate) use labels::*;
 mod details;
 mod coin;
 mod canvas_draw;
@@ -44,7 +45,7 @@ mod nation_view;
 pub(crate) use canvas_overlays::*;
 mod auction;
 
-pub(crate) pub(crate) use details::*;
+pub(crate) use details::*;
 mod structures;
 mod banking;
 mod trade_view;

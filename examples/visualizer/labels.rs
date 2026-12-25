@@ -175,8 +175,8 @@ pub(crate) fn outlined_text(painter: &egui::Painter, pos: egui::Pos2, text: Stri
     painter.text(pos, egui::Align2::CENTER_TOP, text, font, egui::Color32::WHITE);
 }
 
-pub(crate) #[allow(dead_code)]
-fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+#[allow(dead_code)]
+pub(crate) fn point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = b - a;
     let ap = p - a;
     let len2 = ab.length_sq();
