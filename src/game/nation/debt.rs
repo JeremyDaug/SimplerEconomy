@@ -47,6 +47,7 @@ impl Nation {
     ///
     /// Structured as a clean hook so future sovereign creditworthiness and
     /// reputation systems can plug directly into foreign borrowing pricing.
+    /// Feature key `gov:foreign_borrow` (open on the root tech).
     pub fn foreign_risk_multiplier(&self) -> f64 {
         1.0 + 0.15 * (self.default_count.min(4) as f64)
     }
@@ -65,7 +66,8 @@ impl Nation {
     ///
     /// Adds `amount` coin to the treasury and records it as printed debt.
     /// Used as last-resort fiat financing when domestic banks and foreign
-    /// lenders cannot cover a shortfall. Returns the coin minted.
+    /// lenders cannot cover a shortfall. Feature key `gov:print` (open on
+    /// the root tech). Returns the coin minted.
     pub fn print_debt(&mut self, coin: usize, amount: f64) -> f64 {
         if amount > 0.0 && amount.is_finite() {
             self.receive(coin, amount);
