@@ -7,14 +7,11 @@ use rand::seq::SliceRandom;
 use rand::RngCore;
 
 use crate::game::actor::Actor;
-use crate::game::firm::{buffer_days, Firm, FirmBudget};
+use crate::game::firm::{Firm, FirmBudget};
 use crate::game::good::TIME;
-use crate::game::deal::{self, DealDay, DealGood, DealStats};
+use crate::game::deal::{self, DealDay, DealStats};
 use crate::game::pop::{Pop, SellOffer};
-use crate::game::process::{InputType, Process};
-use crate::game::config::{
-    CURRENCY_STEP, MIN_PRICE, MarketConfig,
-};
+use crate::game::config::MIN_PRICE;
 use crate::game::factuals::Factuals;
 pub use ownership::{OwnershipSubject, OwnershipRight};
 
@@ -1659,6 +1656,8 @@ impl Market {
 
 mod day;
 mod deals;
+#[allow(unused_imports)]
+pub(crate) use deals::{stability, on_tick};
 mod ownership;
 mod prices;
 
@@ -1685,9 +1684,7 @@ pub(crate) use deals::{
     excess_share,
     firm_profit,
     input_ceiling,
-    on_tick,
     pressure_factor,
     selection_scores,
     selection_weight,
-    stability,
 };

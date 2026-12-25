@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use super::Market;
-use crate::game::deal::DealDay;
 use crate::game::actor::Actor;
 use crate::game::factuals::Factuals;
 use crate::game::pop::{Pop, SellOffer};
@@ -446,12 +445,12 @@ impl Market {
         let margin = factuals.config.market.cost_margin;
         let fall = factuals.config.market.unsold_fall;
         let soft_fall_share = factuals.config.market.soft_fall_share;
-        let stab_weight = factuals.config.market.price_stab_weight;
+        let _stab_weight = factuals.config.market.price_stab_weight;
         let tick = factuals.config.market.price_tick;
         let deal_on = factuals.config.deal.enabled;
-        let (pull_rate, _pull_cap) = (factuals.config.deal.pull_rate, factuals.config.deal.pull_cap);
+        let (_pull_rate, _pull_cap) = (factuals.config.deal.pull_rate, factuals.config.deal.pull_cap);
         let _damp = factuals.config.market.no_trade_damp;
-        let core_weight = factuals.config.market.core_weight;
+        let _core_weight = factuals.config.market.core_weight;
         let mut moves: Vec<(usize, f64, f64, bool)> = Vec::new();
         let mut damped: Vec<usize> = Vec::new();
         // The highest ask standing for each good this morning. A price that
@@ -494,7 +493,7 @@ impl Market {
             } else {
                 let morning = self.price(good);
                 let hard = (row.offered - row.soft_offered).max(0.0);
-                let floor = hard + soft_fall_share * (row.offered - hard).max(0.0);
+                let _floor = hard + soft_fall_share * (row.offered - hard).max(0.0);
                 // Independent pricing. The market price is the average of
                 // the prices that cleared today, or the book midpoint when
                 // nothing cleared. The core step is set aside; the book

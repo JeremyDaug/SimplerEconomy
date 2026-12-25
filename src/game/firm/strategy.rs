@@ -8,7 +8,7 @@ use crate::game::market::Market;
 use crate::game::process::Process;
 use crate::game::config::{FIRM_GROW_AIM, FIRM_SHRINK_AIM, FIRM_MIN_TARGET};
 use crate::game::pop::line_value;
-use super::{StrategyMode, StrategyIntent, LineStatus, StrategyLine, run_step, output_price_trend};
+use super::{StrategyMode, LineStatus, StrategyLine, run_step, output_price_trend};
 
 
 /// Pick the strategy mode and aim from the day's signals.

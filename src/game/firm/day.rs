@@ -5,7 +5,6 @@
 use super::Firm;
 use crate::game::factuals::Factuals;
 use crate::game::market::Market;
-use crate::game::process::Process;
 use crate::game::pop::{SellOffer, Pop, ShopBook};
 use std::collections::HashMap;
 use super::{shared_needs, trend_step};
@@ -57,6 +56,7 @@ impl Firm {
     }
 
 
+    #[allow(dead_code)]
     pub(crate) fn market_day(
         &mut self,
         market: &Market,

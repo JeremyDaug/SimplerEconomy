@@ -10,7 +10,7 @@ use crate::game::config::{FIRM_MIN_TARGET, FIRM_GAP_STEP};
 use crate::game::good::TIME;
 use crate::game::process::InputType;
 use crate::game::pop::firm_purse;
-use super::{run_step, needs_daily_input, buffer_days, trend_step};
+use super::{needs_daily_input, buffer_days, trend_step};
 
 impl Firm {
     pub fn plan_batches(&mut self, factuals: &Factuals, market: Option<&Market>) {

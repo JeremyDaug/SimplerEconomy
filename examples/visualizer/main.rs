@@ -36,6 +36,7 @@ mod action_book;
 mod common;
 mod popups;
 mod labels;
+pub(crate) use labels::*;
 mod details;
 mod coin;
 mod canvas_draw;
@@ -44,7 +45,6 @@ mod nation_view;
 pub(crate) use canvas_overlays::*;
 mod auction;
 
-pub(crate) use labels::*;
 pub(crate) use details::*;
 mod structures;
 mod banking;
@@ -235,6 +235,7 @@ struct Entity {
     /// Wander angle for pops.
     angle: f64,
     /// Preferred distance from home (firm for owners, personal home otherwise).
+    #[allow(dead_code)]
     radius: f32,
     /// Current velocity for the lively motion.
     vel: egui::Vec2,
@@ -258,6 +259,7 @@ enum Popup {
     Actor(usize, bool), // id, is_firm
     /// A nation, institution, or the foreign market clicked on the canvas.
     Landmark(ActorKey),
+    #[allow(dead_code)]
     OwnerLink(usize, usize), // pop, firm
     Inventory(usize, bool),
     PopDetails(usize),

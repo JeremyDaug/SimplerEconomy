@@ -1015,7 +1015,7 @@ fn bank_bids_for_and_consumes_clerical_work_without_minting() {
 #[test]
 fn bank_never_spends_depositor_principal_on_overhead() {
     let factuals = overhead_factuals();
-    let mut market = overhead_market(0.2, 0.15);
+    let market = overhead_market(0.2, 0.15);
     // Deposits (100) exceed cash (50): no equity of its own in cash, so no bids.
     let mut bank = bank_with_books(10, 50.0, 0, 0);
     bank.bank_mut().unwrap().deposits.insert(Actor::Pop(1), 100.0);
