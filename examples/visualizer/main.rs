@@ -31,6 +31,7 @@ mod goods;
 mod actors;
 mod government;
 mod player;
+mod research;
 mod canvas;
 mod action_book;
 mod common;
@@ -485,6 +486,10 @@ struct Visualizer {
     show_government: bool,
     /// Whether the player control window is open.
     show_player: bool,
+    /// Whether the research window is open.
+    show_research: bool,
+    /// Selected tech for the detail popup.
+    selected_tech: Option<usize>,
     /// Search filter for the process dropdown.
     player_search: String,
     /// Selected process in the dropdown.
@@ -693,6 +698,8 @@ impl Visualizer {
             show_institutions: false,
             show_government: false,
             show_player: false,
+            show_research: false,
+            selected_tech: None,
             player_search: String::new(),
             player_selected: None,
             player_good_selected: None,
@@ -913,6 +920,9 @@ impl eframe::App for Visualizer {
                 if ui.button("Player").on_hover_text("Open or close the player control window.").clicked() {
                     self.show_player = !self.show_player;
                 }
+                if ui.button("Research").on_hover_text("Open or close the research tech tree.").clicked() {
+                    self.show_research = !self.show_research;
+                }
                 if ui.button("Structures").on_hover_text("Open or close Firms & Structures: structures, ownership tree, complexity, partnerships, group members.").clicked() {
                     self.show_structures = !self.show_structures;
                 }
@@ -971,6 +981,9 @@ impl eframe::App for Visualizer {
         }
         if self.show_player {
             self.show_player_window(&ctx);
+        }
+        if self.show_research {
+            self.show_research_window(&ctx);
         }
 
         // Goods history window
