@@ -50,6 +50,11 @@ pub struct Technology {
     /// Changes to pops' desires, made once the first holder in a market
     /// unlocks this tech, in list order, see [`DesireChange`].
     pub desire_changes: Vec<DesireChange>,
+    /// Named features this tech unlocks. A feature listed on no tech is
+    /// open to all. A feature listed only on non-start techs is locked
+    /// until a holder knows one of those techs. Share-count boosts use
+    /// the form `share_cap:+N` (additive) or `share_cap:*N` / `share_cap:xN` (multiplicative). See [`crate::game::techtree::TechTree::is_feature_open`].
+    pub features: Vec<String>,
 }
 
 /// # Desire Change
@@ -297,6 +302,8 @@ struct TechFile {
     goods: Vec<usize>,
     #[serde(default)]
     desire_changes: Vec<DesireChange>,
+    #[serde(default)]
+    features: Vec<String>,
 }
 
 impl Technology {
@@ -319,6 +326,7 @@ impl Technology {
             processes: Vec::new(),
             goods: Vec::new(),
             desire_changes: Vec::new(),
+            features: Vec::new(),
         }
     }
 
@@ -392,6 +400,7 @@ impl TechFile {
             ("parent", repeats(&self.parents)),
             ("process", repeats(&self.processes)),
             ("good", repeats(&self.goods)),
+            ("feature", repeats(&self.features)),
         ];
         if let Some((what, _)) = repeated.iter().find(|(_, repeated)| *repeated) {
             return Err(TechLoadError::Invalid(format!("tech {id} repeats a {what}")));
@@ -412,6 +421,7 @@ impl TechFile {
             processes: self.processes,
             goods: self.goods,
             desire_changes: self.desire_changes,
+            features: self.features,
         })
     }
 }

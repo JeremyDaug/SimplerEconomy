@@ -136,3 +136,47 @@ Steelmaking costs far more than the later techs because the metallurgy firms tha
 | machining | lowers the cutlery desire to common |
 
 Every process in the world and firm tester data carries `categories`, except subsistence, time, land use, rent land, and labor.
+
+## Feature unlocks
+
+A tech may list `features`: stable snake_case keys that the tech unlocks. A feature listed on no tech is open to all. A feature listed on a start tech is open to all. Otherwise it is open only when a holder knows a tech that lists it, see `TechTree::is_feature_open`.
+
+The root tech (id 100, start) holds the features that are available from day one. Later techs lock the rest.
+
+Share-count boosts use `share_cap:+N` (additive) or `share_cap:*N` / `share_cap:xN` (multiplicative). Typical locked techs use `*10` or `*100`. `TechTree::share_cap` applies additions first then multiplies: `(SHARES_PER_FIRM + sum of +N) * product of *N`. `share_cap_boost` still returns only the additive sum.
+
+New laws, modules, and other gateable rules must declare a feature key and put it on a tech (root for universal, a specific tech otherwise). Code that uses the feature checks `is_feature_open`.
+
+
+`Module::feature_key` and `DecreeKind::feature_key` name the key each module or decree requires. The root tech currently lists every live one so nothing is locked yet.
+
+## Access rules
+
+`Market::feature_holders` builds the list that `is_feature_open` should see:
+
+- A firm that discovers a tech gets immediate access (its own state is included). The market does not.
+- Once the market knows the tech, everyone gets access (the market state is always included).
+- A government includes the tech of firms it owns. An institution includes the tech of firms it owns.
+- Institutions do not hold their own tech state today (their research goes to the market), so a government counting as having its institutions' tech is covered by the market inclusion until institutions get their own state.
+- Knowledge does not flow down. A firm does not inherit from its government or institution unless that body chooses to grant it.
+
+When adding a new gated feature: declare the key, put it on a tech (root if universal, otherwise the unlocking tech), and at every use site call `is_feature_open` with `market.feature_holders(actor, firms)`. Do not leave the feature open by omission.
+
+## Government and future feature keys
+
+Live government features that already exist in code are on the root tech so they stay open:
+
+- `gov:foreign_borrow` — foreign debt draw and repayment
+- `gov:print` — `Nation::print_debt` and the capped variant
+- `gov:bonds` — domestic bond issuance
+
+Placeholders that are not built yet sit on tech 101 (`future_hooks`), which is not a start tech, so they stay locked until unlocked:
+
+- `gov:fiduciary_media`
+- `gov:central_bank`
+- `politics:factions`
+- `politics:parties`
+- `money:legal_tender`
+- `gov:conscription`
+
+Move a key onto root (or a real tech) when the feature lands and should be available from the start or at that tech.

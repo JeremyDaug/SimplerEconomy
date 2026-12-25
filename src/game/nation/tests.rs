@@ -2555,3 +2555,73 @@ fn provision_resale_counts_as_listed_when_the_nation_also_keeps_the_same_good() 
     assert!(row.volume > row.offered, "volume {} counts the re-listed units twice, offered {}", row.volume, row.offered);
     assert!(row.salability.is_finite() && row.salability <= 1.0 + 1e-9, "salability {}", row.salability);
 }
+
+#[test]
+fn locked_foreign_borrow_prints_then_unlock_switches() {
+    use std::collections::BTreeMap;
+    use crate::game::tech::Technology;
+    use crate::game::techtree::TechState;
+
+    // Root is start and does not list foreign borrow. Tech 2 locks it
+    // and a 10x share cap.
+    let mut tree = crate::game::techtree::TechTree::new();
+    let mut root = Technology::new(100, "root", 0.0, &[]);
+    root.start = true;
+    let mut locked = Technology::new(2, "finance", 50.0, &["governance"]);
+    locked.features = vec!["gov:foreign_borrow".into(), "share_cap:*10".into()];
+    tree.insert_techs(BTreeMap::from([(100, root), (2, locked)])).unwrap();
+
+    let mut market = Market::new(1);
+    let mut firms: HashMap<usize, crate::game::firm::Firm> = HashMap::new();
+    let mut nation = Nation::new(1, "test");
+    nation.receive(9, 20.0); // thin treasury
+    nation.revenue_ema = 200.0; // room to borrow before the cap
+
+    let coin = 9;
+    let need = 50.0;
+    let mut printed_before = 0.0;
+    let mut foreign_before = 0.0;
+
+    // 15 days locked: shortfall must print, foreign stays 0.
+    for day in 0..15 {
+        let holders = market.feature_holders(Actor::Nation(1), &firms);
+        nation.foreign_borrow_open = tree.is_feature_open("gov:foreign_borrow", &holders);
+        assert!(!nation.foreign_borrow_open, "day {day} should be locked");
+        let out = nation.borrow_shortfall_capped_slice(coin, need, &mut []);
+        assert_eq!(out.from_foreign, 0.0, "day {day} borrowed foreign while locked");
+        assert!(out.minted > 0.0, "day {day} did not print");
+        // Spend most of the new cash so the debt cannot be repaid.
+        let spend = (nation.holding(coin) - 2.0).max(0.0);
+        nation.pay_out(coin, spend);
+        nation.service_debt_with_firms(coin, 1.0, &mut firms);
+        printed_before = nation.debt;
+        foreign_before = nation.foreign_debt;
+    }
+    assert!(printed_before > 100.0, "printed debt did not build, got {printed_before}");
+    assert_eq!(foreign_before, 0.0);
+    let cap_locked = tree.share_cap(&[&market.tech]);
+    assert!((cap_locked - 10.0).abs() < 1e-9, "locked share cap {cap_locked}");
+
+    // Unlock on the market. Next days foreign-borrow and the cap jumps.
+    market.tech.unlocked.insert(2);
+    let mut foreign_after = 0.0;
+    for day in 0..10 {
+        let holders = market.feature_holders(Actor::Nation(1), &firms);
+        nation.foreign_borrow_open = tree.is_feature_open("gov:foreign_borrow", &holders);
+        assert!(nation.foreign_borrow_open, "day {day} should be open");
+        let out = nation.borrow_shortfall_capped_slice(coin, need, &mut []);
+        assert!(out.from_foreign > 0.0 || nation.foreign_debt > 0.0, "day {day} did not foreign-borrow");
+        let spend = (nation.holding(coin) - 2.0).max(0.0);
+        nation.pay_out(coin, spend);
+        nation.service_debt_with_firms(coin, 1.0, &mut firms);
+        foreign_after = nation.foreign_debt;
+    }
+    assert!(foreign_after > 0.0, "foreign debt stayed 0 after unlock");
+    let holders = market.feature_holders(Actor::Nation(1), &firms);
+    let cap_open = tree.share_cap(&holders);
+    assert!((cap_open - 100.0).abs() < 1e-9, "open share cap {cap_open}");
+
+    eprintln!(
+        "locked: printed={printed_before:.1} foreign={foreign_before:.1} cap={cap_locked:.0} | open: foreign={foreign_after:.1} cap={cap_open:.0}"
+    );
+}

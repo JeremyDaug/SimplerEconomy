@@ -64,6 +64,8 @@ pub struct Nation {
     pub bonds: Vec<BondHolding>,
     /// Outstanding sovereign debt owed to foreign lenders ('the world').
     pub foreign_debt: f64,
+    /// Whether foreign borrowing is open. Set from the feature check each day.
+    pub foreign_borrow_open: bool,
     /// Dynamic daily interest rate charged by foreign lenders; moves like a price.
     pub foreign_rate: f64,
     /// Daily interest rate. 5% per 50 days ≈ 0.001 per day.
@@ -150,6 +152,7 @@ impl Nation {
             debt: 0.0,
             bonds: Vec::new(),
             foreign_debt: 0.0,
+            foreign_borrow_open: true,
             foreign_rate: BASE_INTEREST_RATE,
             interest_rate: BASE_INTEREST_RATE,
             debt_crisis: false,

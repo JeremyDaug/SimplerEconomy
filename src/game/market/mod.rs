@@ -7,6 +7,7 @@ use rand::seq::SliceRandom;
 use rand::RngCore;
 
 use crate::game::actor::Actor;
+use crate::game::techtree::TechState;
 use crate::game::firm::{Firm, FirmBudget};
 use crate::game::good::TIME;
 use crate::game::deal::{self, DealDay, DealStats};
@@ -470,6 +471,55 @@ impl Market {
     ///
     /// A stored value must be finite and above 0. Returns that value, or
     /// `None` when `good` has none.
+
+    /// # Feature Holders
+    ///
+    /// The tech states that count for `actor` under the upward-flow rules.
+    ///
+    /// Always includes this market's tech, so once the market knows a tech
+    /// everyone has its features. A firm also includes its own tech, so the
+    /// discoverer has the feature immediately. A nation includes the tech of
+    /// every firm it owns. An institution includes the tech of every firm it
+    /// owns. Knowledge does not flow down. Returns the list.
+    pub fn feature_holders<'a>(
+        &'a self,
+        actor: Actor,
+        firms: &'a HashMap<usize, Firm>,
+    ) -> Vec<&'a TechState> {
+        let mut out = vec![&self.tech];
+        match actor {
+            Actor::Firm(id) => {
+                if let Some(firm) = firms.get(&id) {
+                    out.push(&firm.tech);
+                }
+            }
+            Actor::Nation(id) => {
+                for right in &self.ownership {
+                    if let (OwnershipSubject::Firm(fid), Actor::Nation(nid)) = (right.subject, right.holder) {
+                        if nid == id {
+                            if let Some(firm) = firms.get(&fid) {
+                                out.push(&firm.tech);
+                            }
+                        }
+                    }
+                }
+            }
+            Actor::Institution(id) => {
+                for right in &self.ownership {
+                    if let (OwnershipSubject::Firm(fid), Actor::Institution(iid)) = (right.subject, right.holder) {
+                        if iid == id {
+                            if let Some(firm) = firms.get(&fid) {
+                                out.push(&firm.tech);
+                            }
+                        }
+                    }
+                }
+            }
+            Actor::Pop(_) => {}
+        }
+        out
+    }
+
     pub fn pay_owners(
         &self, factuals: &Factuals, pops: &mut [Pop], firms: &mut [Firm],
     ) -> HashMap<usize, f64> {
@@ -856,6 +906,23 @@ impl Market {
         // them (admin and military goods), added back to `offered` below.
         let mut nation_kept: HashMap<usize, f64> = HashMap::new();
         if let Some(nation) = nation.as_mut() {
+            // Feature gate for this market day. Firms are a slice here, so
+            // build the holders from the map the caller would use; for the
+            // market-day path the nation uses the market tech plus any
+            // owned firm tech we can see in the slice.
+            let mut holders = vec![&self.tech];
+            for firm in firms.iter() {
+                if self.ownership.iter().any(|r| {
+                    matches!(r.subject, OwnershipSubject::Firm(fid) if fid == firm.id)
+                        && r.holder == Actor::Nation(nation.id)
+                }) {
+                    holders.push(&firm.tech);
+                }
+            }
+            nation.foreign_borrow_open = factuals.tech_tree.is_feature_open(
+                "gov:foreign_borrow",
+                &holders,
+            );
             // Drop offers the seller is not chartered to sell.
             offers.retain(|offer| {
                 let categories = factuals

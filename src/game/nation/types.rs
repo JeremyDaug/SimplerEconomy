@@ -131,6 +131,22 @@ pub enum DecreeKind {
 }
 
 impl DecreeKind {
+    /// # Feature Key
+    ///
+    /// The stable feature key this decree requires to be open.
+    ///
+    /// Checked against the tech tree with
+    /// [`crate::game::techtree::TechTree::is_feature_open`]. The root tech
+    /// lists the ones that are open from day 1. Returns the key.
+    pub fn feature_key(self) -> &'static str {
+        match self {
+            Self::SpecialTax { .. } => "law:special_tax",
+            Self::GoodwillDisbursement => "law:goodwill",
+            Self::BureaucracyReform => "law:bureaucracy_reform",
+            Self::MilitaryReform => "law:military_reform",
+        }
+    }
+
     /// Stable anti-spam lockout key for this decree kind.
     pub fn lockout_key(self) -> &'static str {
         match self {

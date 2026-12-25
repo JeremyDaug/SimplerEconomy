@@ -47,6 +47,41 @@
 # (2 then 1 stays 2), a merged desire keeps the larger amount, and a
 # second removal of the same good or desire finds nothing to remove.
 
+
+# Root tech: universally unlocked features. Anything listed here is open
+# from day 1. Later techs can list more specific features to lock them.
+[[techs]]
+id = 100
+name = "root"
+description = "Universally available features. Known from the start."
+start = true
+features = [
+  "module:produce",
+  "module:services",
+  "module:research",
+  "module:festival",
+  "module:sales_tax",
+  "module:charter",
+  "module:monopoly_charter",
+  "module:ban",
+  "module:wealth_tax",
+  "module:income_tax",
+  "module:vat",
+  "module:baby_tax",
+  "module:poll_tax",
+  "module:public_provision",
+  "module:tariff",
+  "module:subvention",
+  "law:special_tax",
+  "law:goodwill",
+  "law:bureaucracy_reform",
+  "law:military_reform",
+  "gov:foreign_borrow",
+  "gov:print",
+  "gov:bonds",
+  "share_cap:+0",
+]
+
 [[techs]]
 id = 1
 name = "ironworking"
@@ -65,6 +100,8 @@ cost = 5000.0
 parents = [1]
 goods = [57]
 processes = [52, 53]
+# Example of a locked share-cap boost. Typical techs use *10 or *100.
+features = ["share_cap:*10"]
 
 # Steel joins the trinkets, the desire that holds iron, so it has buyers.
 # Trinkets are consumed, so steel is consumed there, as iron is.
@@ -122,3 +159,22 @@ processes = [55]
 [[techs.desire_changes]]
 change = "lower_desire"
 with = 61
+
+# Placeholder tech for features that are not built yet. Not a start tech,
+# so nothing here is open until a holder unlocks it. Move a key onto root
+# (or a real tech) when the feature lands and should be available.
+[[techs]]
+id = 101
+name = "future_hooks"
+description = "Placeholder locks for features that are not built yet."
+categories = ["governance", "finance", "politics"]
+cost = 10000.0
+parents = [100]
+features = [
+  "gov:fiduciary_media",
+  "gov:central_bank",
+  "politics:factions",
+  "politics:parties",
+  "money:legal_tender",
+  "gov:conscription",
+]

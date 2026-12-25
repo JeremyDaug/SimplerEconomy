@@ -317,6 +317,83 @@ impl TechTree {
         self.good_tech.get(&good).is_none_or(|&tech| self.is_known(tech, holders))
     }
 
+    /// # Is Feature Open
+    ///
+    /// Whether `feature` is open to `holders`.
+    ///
+    /// A feature listed on no tech is open to all. A feature listed on a
+    /// start tech is open to all. Otherwise it is open when one of
+    /// `holders` knows a tech that lists it. Returns that check.
+    ///
+    /// Access rules: use [`crate::game::market::Market::feature_holders`]
+    /// to build the list. A firm that discovers a tech has it immediately
+    /// (its own state is included). Once the market knows, everyone has it
+    /// (the market state is always included). A nation includes the tech of
+    /// firms it owns; an institution includes the tech of firms it owns.
+    /// Knowledge does not flow down unless granted. Institutions do not
+    /// hold their own tech state today (their research goes to the market),
+    /// so a government counting as having its institutions' tech is covered
+    /// by the market inclusion until institutions get their own state.
+    pub fn is_feature_open(&self, feature: &str, holders: &[&TechState]) -> bool {
+        let locking: Vec<&Technology> = self
+            .techs
+            .values()
+            .filter(|tech| tech.features.iter().any(|f| f == feature))
+            .collect();
+        if locking.is_empty() {
+            return true;
+        }
+        locking.iter().any(|tech| tech.start || self.is_known(tech.id, holders))
+    }
+
+    /// # Share Cap
+    ///
+    /// The share count cap for `holders`.
+    ///
+    /// Starts at [`crate::game::good::SHARES_PER_FIRM`]. Every known (or
+    /// start) feature of the form `share_cap:+N` adds `N`. Every known
+    /// feature of the form `share_cap:*N` (or `share_cap:xN`) multiplies
+    /// the running total by `N`. Additions apply first, then multiplies.
+    /// A malformed value is ignored. Returns the final cap.
+    pub fn share_cap(&self, holders: &[&TechState]) -> f64 {
+        let mut add = 0.0;
+        let mut mult = 1.0;
+        for tech in self.techs.values().filter(|tech| tech.start || self.is_known(tech.id, holders)) {
+            for feature in &tech.features {
+                if let Some(n) = feature.strip_prefix("share_cap:+") {
+                    if let Ok(v) = n.parse::<f64>() {
+                        if v.is_finite() && v >= 0.0 {
+                            add += v;
+                        }
+                    }
+                } else if let Some(n) = feature.strip_prefix("share_cap:*").or_else(|| feature.strip_prefix("share_cap:x")) {
+                    if let Ok(v) = n.parse::<f64>() {
+                        if v.is_finite() && v > 0.0 {
+                            mult *= v;
+                        }
+                    }
+                }
+            }
+        }
+        (crate::game::good::SHARES_PER_FIRM + add) * mult
+    }
+
+    /// # Share Cap Boost
+    ///
+    /// Additive part of the share cap from known `share_cap:+N` features.
+    ///
+    /// See [`Self::share_cap`] for the full additive-then-multiplicative
+    /// calculation. Returns the sum of the `N`s.
+    pub fn share_cap_boost(&self, holders: &[&TechState]) -> f64 {
+        self.techs
+            .values()
+            .filter(|tech| tech.start || self.is_known(tech.id, holders))
+            .flat_map(|tech| tech.features.iter())
+            .filter_map(|feature| feature.strip_prefix("share_cap:+").and_then(|n| n.parse::<f64>().ok()))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .sum()
+    }
+
     /// # Learn Speed
     ///
     /// Share of each unit of experience that counts toward `tech` for
@@ -989,6 +1066,41 @@ outputs = [{ good = 2, amount = 1.0 }]
         // A tech the market knows does not spread again.
         assert!(tree.spread_day(&mut market, &mut progress, &two, 1000.0).is_empty());
         assert!(progress.is_empty());
+    }
+
+    #[test]
+    fn feature_open_and_share_cap() {
+        let mut tree = TechTree::new();
+        let mut root = Technology::new(100, "root", 0.0, &[]);
+        root.start = true;
+        root.features = vec![
+            "gov:print".into(),
+            "share_cap:+5".into(),
+        ];
+        let mut later = Technology::new(101, "future", 100.0, &["governance"]);
+        later.features = vec![
+            "gov:fiduciary_media".into(),
+            "share_cap:*10".into(),
+        ];
+        tree.insert_techs(BTreeMap::from([(100, root), (101, later)])).unwrap();
+
+        let empty = TechState::default();
+        // Start tech features are open to everyone.
+        assert!(tree.is_feature_open("gov:print", &[&empty]));
+        // Listed only on a non-start tech: locked until known.
+        assert!(!tree.is_feature_open("gov:fiduciary_media", &[&empty]));
+        // Not listed on any tech: open.
+        assert!(tree.is_feature_open("never_listed", &[&empty]));
+
+        // Additive only from the start tech.
+        near(tree.share_cap(&[&empty]), 10.0 + 5.0);
+
+        // Know the later tech: multiplicative applies after additive.
+        let mut known = TechState::default();
+        known.unlocked.insert(101);
+        assert!(tree.is_feature_open("gov:fiduciary_media", &[&known]));
+        near(tree.share_cap(&[&known]), (10.0 + 5.0) * 10.0);
+        near(tree.share_cap_boost(&[&known]), 5.0);
     }
 
     
