@@ -977,6 +977,16 @@ impl PlayState {
         ids.sort_unstable();
         for id in ids {
             let mut nation = self.actors.nations.remove(&id).expect("nation");
+            // Feature gate: foreign borrow is open when the market (or an
+            // owned firm) knows a tech that lists gov:foreign_borrow.
+            let holders = self.market.feature_holders(
+                crate::game::actor::Actor::Nation(id),
+                &self.actors.firms,
+            );
+            nation.foreign_borrow_open = self.factuals.tech_tree.is_feature_open(
+                "gov:foreign_borrow",
+                &holders,
+            );
             // Drift nation personality toward its leaders (currently ruler pop).
             if let Some(ruler_id) = nation.ruler {
                 if let Some(ruler) = self.actors.pops.get(&ruler_id) {

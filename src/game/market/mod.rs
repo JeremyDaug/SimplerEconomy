@@ -909,6 +909,23 @@ impl Market {
         // them (admin and military goods), added back to `offered` below.
         let mut nation_kept: HashMap<usize, f64> = HashMap::new();
         if let Some(nation) = nation.as_mut() {
+            // Feature gate for this market day. Firms are a slice here, so
+            // build the holders from the map the caller would use; for the
+            // market-day path the nation uses the market tech plus any
+            // owned firm tech we can see in the slice.
+            let mut holders = vec![&self.tech];
+            for firm in firms.iter() {
+                if self.ownership.iter().any(|r| {
+                    matches!(r.subject, OwnershipSubject::Firm(fid) if fid == firm.id)
+                        && r.holder == Actor::Nation(nation.id)
+                }) {
+                    holders.push(&firm.tech);
+                }
+            }
+            nation.foreign_borrow_open = factuals.tech_tree.is_feature_open(
+                "gov:foreign_borrow",
+                &holders,
+            );
             // Drop offers the seller is not chartered to sell.
             offers.retain(|offer| {
                 let categories = factuals

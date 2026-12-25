@@ -182,7 +182,7 @@ impl Nation {
     /// Borrows up to `need` from foreign lenders ('the world'), bounded by
     /// `FOREIGN_LENDING_CAP_SHARE * debt_cap()` and remaining total debt cap.
     fn borrow_from_foreign(&mut self, coin: usize, need: f64) -> f64 {
-        if need <= EPS_LOOSE || !need.is_finite() {
+        if !self.foreign_borrow_open || need <= EPS_LOOSE || !need.is_finite() {
             return 0.0;
         }
         let foreign_cap = self.debt_cap() * FOREIGN_LENDING_CAP_SHARE;
