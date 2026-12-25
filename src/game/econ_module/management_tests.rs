@@ -548,7 +548,7 @@ fn an_owner_of_several_firms_water_fills_its_time_without_waste() {
 
     // Two pop co-owners each with 3.0 time on a firm needing 6.0: together
     // they cover all 6.0, with no cap per firm.
-    let mut market = self::market(2.0);
+    let market = self::market(2.0);
     let mut firms = vec![saw_needing(1, 6.0)];
     let mut pops = vec![pop_with(7, 3.0, 0.0), pop_with(8, 3.0, 0.0)];
     for pop in pops.iter_mut() {
@@ -737,7 +737,7 @@ fn an_unmet_managerial_bid_stands_in_one_deal_step_up_capped_by_what_it_can_bear
         let mut pops: Vec<Pop> = Vec::new();
         let (mut sales, mut book) = (HashMap::new(), ShopBook::default());
         run_management_phase(&market, &factuals, &mut pops, &mut firms, &mut offers, &HashSet::new(), &mut sales, &mut book);
-        let short = overhead_need(&cfg, score(&firms[0], &factuals)).ceil();
+        let _short = overhead_need(&cfg, score(&firms[0], &factuals)).ceil();
         (book.deal.stand_in.get(&MANAGERIAL).copied(), short, firms[0].holding(COIN))
     };
     // Ample coin: one deal step over the price, 2.0 x 1.075.

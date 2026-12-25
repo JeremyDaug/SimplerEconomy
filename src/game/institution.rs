@@ -894,16 +894,13 @@ mod church_should {
     use std::collections::HashMap;
 
     use super::{Institution, InstitutionData};
-    use crate::game::desire::DemoDesire;
-    use crate::game::desire::{DesireTarget, DesireTargetType};
-    use crate::game::factuals::Factuals;
+            use crate::game::factuals::Factuals;
     use crate::game::good::TIME;
     use crate::game::household::Household;
     use crate::game::market::Market;
     use crate::game::pop::Pop;
     use crate::game::pop_property::PopPRow;
-    use crate::game::religion::Religion;
-
+    
     const COIN: usize = 45;
     const CHARITY: usize = 108;
     const SERVICES: usize = 109;
