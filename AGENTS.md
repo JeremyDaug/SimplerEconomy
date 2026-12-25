@@ -53,7 +53,7 @@ New features that can be locked behind technology must include a tech hook. This
 - Declare a stable feature key (snake_case string). Put it on a tech in `data/world/techs.toml` under `features`.
 - Universally available features go on the root tech (the start tech named "root"). Everything else goes on the tech that unlocks it.
 - Code that uses the feature checks `TechTree::is_feature_open` with the market's tech state (and the actor's when it has one). A feature listed on no tech is open to all; a feature listed only on non-start techs is locked until known.
-- Share-count boosts are features of the form `share_cap:+N`. The effective cap is `SHARES_PER_FIRM` plus the sum of known boosts.
+- Share-count boosts are features of the form `share_cap:+N` (additive) or `share_cap:*N` / `share_cap:xN` (multiplicative, typical 10x or 100x). Additions apply first, then multiplies. The effective cap is `(SHARES_PER_FIRM + sum of +N) * product of *N`.
 - When you add a new module kind, law action, or other gateable rule, add the hook in the same PR. Do not leave the feature open by omission if it is meant to be locked.
 
 Bump the patch version in `Cargo.toml` on every PR that changes library code. Only the user changes minor or major.
