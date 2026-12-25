@@ -518,6 +518,34 @@ impl Module {
         }
     }
 
+    /// # Feature Key
+    ///
+    /// The stable feature key this module requires to be open.
+    ///
+    /// Checked against the tech tree with
+    /// [`crate::game::techtree::TechTree::is_feature_open`]. The root tech
+    /// lists the ones that are open from day 1. Returns the key.
+    pub fn feature_key(&self) -> &'static str {
+        match self {
+            Self::Produce { .. } => "module:produce",
+            Self::Services { .. } => "module:services",
+            Self::Research { .. } => "module:research",
+            Self::Festival { .. } => "module:festival",
+            Self::SalesTax { .. } => "module:sales_tax",
+            Self::Charter { .. } => "module:charter",
+            Self::MonopolyCharter { .. } => "module:monopoly_charter",
+            Self::Ban { .. } => "module:ban",
+            Self::WealthTax { .. } => "module:wealth_tax",
+            Self::IncomeTax { .. } => "module:income_tax",
+            Self::Vat { .. } => "module:vat",
+            Self::BabyTax { .. } => "module:baby_tax",
+            Self::PollTax { .. } => "module:poll_tax",
+            Self::PublicProvision { .. } => "module:public_provision",
+            Self::Tariff { .. } => "module:tariff",
+            Self::Subvention { .. } => "module:subvention",
+        }
+    }
+
     /// Stable identifier for per-law soft lockouts (re-enacting or repealing
     /// the same law within its cooldown window).
     pub fn lockout_key(&self) -> String {
