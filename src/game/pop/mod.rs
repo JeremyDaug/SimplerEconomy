@@ -3,8 +3,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use rand::rngs::StdRng;
-use rand::seq::SliceRandom;
-use rand::RngCore;
 use rand::SeedableRng;
 
 use crate::game::actor::Actor;
@@ -12,29 +10,24 @@ use crate::game::actor::Actor;
 mod subsistence;
 pub use subsistence::{good_value, subsistence_cost_price, subsistence_options, InputSource, SubsistenceCache, SubsistenceRun};
 use crate::game::config::{
-    BASIC_UNMET_SENTIMENT, BUY_OVERSHOOT, COMMON_SENTIMENT, CONTENTMENT_PULL, CURRENCY_STEP,
-    LUXURY_SENTIMENT, PLAN_OFFER_DWARF, PLAN_SALABILITY_NAY, PLAN_SALABILITY_YAY, PLAN_SELL_NAY,
-    PLAN_RUN_NEAR, PLAN_SELL_YAY, PLAN_SOL_NAY_CAP, PLAN_SOL_VOTE,
-    PLAN_STOCK_COVER,
-    BULK_HAUL_SHARE, PopConfig, SOL_AVERAGE_DAYS, SOL_CHANGE_SENTIMENT, TRANSACTION_COST,
+    BASIC_UNMET_SENTIMENT, COMMON_SENTIMENT, CONTENTMENT_PULL,
+    LUXURY_SENTIMENT, SOL_AVERAGE_DAYS, SOL_CHANGE_SENTIMENT,
     WEALTH_SENTIMENT,
 };
 use crate::game::effects::DesireEffect;
 use crate::game::factuals::Factuals;
-use crate::game::firm::Firm;
+pub use crate::game::job::{Job, JobLine};
 use crate::game::good::{GoodTag, TIME};
-use crate::game::market::{Market, MarketGood};
+use crate::game::market::Market;
 use crate::game::process::{
-    fit_removal, fold_bucket_claims, split_units, InputEffect, InputType, Process, ProcessInput, ProcessResult,
+    fit_removal, InputType, Process, ProcessInput, ProcessResult,
 };
-use crate::game::util::whole_units_up;
 use crate::game::scalingfactor::ScalingFactor;
 use crate::game::sentiment::{Sentiment, SentimentKind, SentimentMod};
 use crate::game::demographic_source::DemographicSource;
 use crate::game::{
     desire::{Desire, DesireTargetType},
     household::Household,
-    job::{Job, JobLine},
 };
 
 /// Satisfaction a level may fall short by and still count as met.
@@ -855,7 +848,7 @@ impl Pop {
         market: Option<&Market>,
     ) -> bool {
         let count = self.tier_len(tier);
-        let config = &factuals.config.pop;
+        let _config = &factuals.config.pop;
         let mut taken: Vec<Vec<f64>> = Vec::with_capacity(count);
         let mut plans = Vec::with_capacity(count);
         for index in 0..count {
@@ -3458,6 +3451,8 @@ impl Pop {
     }
 }
 
+#[allow(unused_imports)]
+pub(crate) use shop::{input_buffer_share, is_locked_bucket_current, shop_firm};
 mod shop;
 #[cfg(test)]
 pub(crate) use shop::pick_seller_with_relations;
@@ -3486,6 +3481,7 @@ use shop::{
 };
 pub use plan::{LineValue, line_value, market_price};
 pub use shop::{PlanVotes, ShopStop};
+#[allow(unused_imports)]
 pub(crate) use plan::{optional_gain, optional_keeps_value, optional_keeps_value_by};
 pub(crate) use shop::{
     OfferIndex,
@@ -3497,11 +3493,8 @@ pub(crate) use shop::{
     firm_purse,
     grid_down,
     household_floor_steps,
-    input_buffer_share,
-    is_locked_bucket_current,
     keeper_floor_steps,
     owner_floor_steps,
     purchase_cost,
-    shop_firm,
     shop_firm_with,
 };

@@ -1074,11 +1074,12 @@ mod factuals_should {
     use crate::game::config::GameConfig;
     use crate::game::effects::ProcessEffect;
     use crate::game::actor::Actor;
-    use crate::game::good::{GoodTag, TIME};
+    use crate::game::good::{GoodTag};
     use crate::game::process::InputType;
     use std::path::PathBuf;
 
-    fn repo_goods_file() -> PathBuf {
+    #[allow(dead_code)]
+fn repo_goods_file() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/world/goods.toml")
     }
 

@@ -74,7 +74,7 @@ impl Visualizer {
             ui.label("%");
             ui.label("Units/day");
             ui.end_row();
-            for (i, (pid, name, good)) in labor_processes.iter().enumerate().take(2) {
+            for (i, (pid, name, _good)) in labor_processes.iter().enumerate().take(2) {
                 let current = self.state.actors.pops.get(&id).map(|p| {
                     if p.job.lines.get(i).map(|l| l.process) == Some(*pid) { p.job.lines[i].target.unwrap_or(0.0) } else { 0.0 }
                 }).unwrap_or(0.0);
@@ -164,7 +164,7 @@ impl Visualizer {
             .collect();
         if self.process_sort == 0 { available.sort_by(|a, b| a.1.cmp(&b.1)); }
         else { available.sort_by_key(|a| a.0); }
-        drop(firm);
+        let _ = firm;
 
         // Search and dropdown.
         ui.horizontal(|ui| {

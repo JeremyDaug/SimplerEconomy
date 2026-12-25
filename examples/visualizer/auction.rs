@@ -122,7 +122,7 @@ impl Visualizer {
             let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
             Some(Series::new(id, &name, hist.iter().map(|d| (d.day, d.trade)).collect()))
         }).collect();
-        let rev_series: Vec<Series> = auctioned.iter().map(|&id| {
+        let _rev_series: Vec<Series> = auctioned.iter().map(|&id| {
             let name = self.state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("{id}"));
             let points: Vec<(u64, f64)> = self.history.get(&id)
                 .map(|h| h.iter().map(|d| (d.day, d.price)).collect())
