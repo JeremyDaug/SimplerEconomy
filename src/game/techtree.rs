@@ -317,6 +317,43 @@ impl TechTree {
         self.good_tech.get(&good).is_none_or(|&tech| self.is_known(tech, holders))
     }
 
+    /// # Is Feature Open
+    ///
+    /// Whether `feature` is open to `holders`.
+    ///
+    /// A feature listed on no tech is open to all. A feature listed on a
+    /// start tech is open to all. Otherwise it is open when one of
+    /// `holders` knows a tech that lists it. Returns that check.
+    pub fn is_feature_open(&self, feature: &str, holders: &[&TechState]) -> bool {
+        let locking: Vec<&Technology> = self
+            .techs
+            .values()
+            .filter(|tech| tech.features.iter().any(|f| f == feature))
+            .collect();
+        if locking.is_empty() {
+            return true;
+        }
+        locking.iter().any(|tech| tech.start || self.is_known(tech.id, holders))
+    }
+
+    /// # Share Cap Boost
+    ///
+    /// Extra shares a firm may issue from known `share_cap:+N` features.
+    ///
+    /// Sums the `N` from every feature of the form `share_cap:+N` on a
+    /// tech that `holders` know (or that is a start tech). A malformed
+    /// value adds nothing. Returns the total boost.
+    pub fn share_cap_boost(&self, holders: &[&TechState]) -> f64 {
+        self.techs
+            .values()
+            .filter(|tech| tech.start || self.is_known(tech.id, holders))
+            .flat_map(|tech| tech.features.iter())
+            .filter_map(|feature| {
+                feature.strip_prefix("share_cap:+").and_then(|n| n.parse::<f64>().ok())
+            })
+            .sum()
+    }
+
     /// # Learn Speed
     ///
     /// Share of each unit of experience that counts toward `tech` for
