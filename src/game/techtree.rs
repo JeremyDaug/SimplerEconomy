@@ -1058,5 +1058,40 @@ outputs = [{ good = 2, amount = 1.0 }]
         assert!(progress.is_empty());
     }
 
+    #[test]
+    fn feature_open_and_share_cap() {
+        let mut tree = TechTree::new();
+        let mut root = Technology::new(100, "root", 0.0, &[]);
+        root.start = true;
+        root.features = vec![
+            "gov:print".into(),
+            "share_cap:+5".into(),
+        ];
+        let mut later = Technology::new(101, "future", 100.0, &["governance"]);
+        later.features = vec![
+            "gov:fiduciary_media".into(),
+            "share_cap:*10".into(),
+        ];
+        tree.insert_techs(BTreeMap::from([(100, root), (101, later)])).unwrap();
+
+        let empty = TechState::default();
+        // Start tech features are open to everyone.
+        assert!(tree.is_feature_open("gov:print", &[&empty]));
+        // Listed only on a non-start tech: locked until known.
+        assert!(!tree.is_feature_open("gov:fiduciary_media", &[&empty]));
+        // Not listed on any tech: open.
+        assert!(tree.is_feature_open("never_listed", &[&empty]));
+
+        // Additive only from the start tech.
+        near(tree.share_cap(&[&empty]), 10.0 + 5.0);
+
+        // Know the later tech: multiplicative applies after additive.
+        let mut known = TechState::default();
+        known.unlocked.insert(101);
+        assert!(tree.is_feature_open("gov:fiduciary_media", &[&known]));
+        near(tree.share_cap(&[&known]), (10.0 + 5.0) * 10.0);
+        near(tree.share_cap_boost(&[&known]), 5.0);
+    }
+
     
 }
