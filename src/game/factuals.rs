@@ -251,10 +251,6 @@ impl Factuals {
         if core.join("goods.toml").exists() {
             factuals.goods = Good::load_from_path(core.join("goods.toml"))?;
         }
-        if core.join("processes.toml").exists() {
-            let core_procs = Process::load_from_path(core.join("processes.toml"), &factuals.goods)?;
-            factuals.processes.extend(core_procs);
-        }
         // Then load the world/scenario data on top.
         let goods_path = dir.join("goods.toml");
         if goods_path.exists() {
