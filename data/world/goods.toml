@@ -34,7 +34,7 @@
 # Skills start at id 28. They are weightless and decay at 0.05. A skill
 # is priced. A deal offers at most one unit of a skill.
 [[goods]]
-id = 12
+id = 62
 name = "grain"
 mass = 1.0
 volume = 0.0015
@@ -473,17 +473,6 @@ decay_rate = 0.01
 # night if nobody buys it.
 storage = { classes = ["dry_goods"] }
 
-[[goods]]
-id = 62
-name = "research"
-mass = 0.0
-volume = 0.0
-decay_rate = 1.0
-tags = ["research"]
-
-# Charity. A church sells it to its wealthy believers at a fixed price, and
-# believers want it as a luxury. Nobody makes or trades it on the market.
-# See docs/handoff/religion.md.
 [[goods]]
 id = 63
 name = "charity"

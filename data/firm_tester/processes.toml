@@ -150,7 +150,7 @@ inputs = [
     { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
-    { good = 12, amount = 400.0 },
+    { good = 62, amount = 400.0 },
 ]
 
 [[processes]]
@@ -245,7 +245,7 @@ categories = ["baking"]
 tags = ["industrial"]
 inputs = [
     { good = 205, amount = 4.0 },
-    { good = 12, amount = 20.0 },
+    { good = 62, amount = 20.0 },
     { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]
 outputs = [
@@ -275,7 +275,7 @@ categories = ["baking"]
 tags = ["industrial"]
 inputs = [
     { good = 209, amount = 8.0 },
-    { good = 12, amount = 10.0 },
+    { good = 62, amount = 10.0 },
     { good = 13, amount = 10.0 },
     { good = 18, amount = 2.0 },
     { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
@@ -291,7 +291,7 @@ categories = ["brewing"]
 tags = ["industrial"]
 inputs = [
     { good = 210, amount = 8.0 },
-    { good = 12, amount = 10.0 },
+    { good = 62, amount = 10.0 },
     { good = 13, amount = 10.0 },
     { bucket = [20, 23, 27, 58, 59], efficiency = [1.0, 1.0, 1.0, 1.25, 1.5], amount = 1.0, type = "capital" },
 ]

@@ -142,3 +142,11 @@ decay_rate = 1.0
 tags = ["restricted"]
 
 # Paper. Input to bureaucracy. Made from wood.
+
+[[goods]]
+id = 12
+name = "research"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["research"]
