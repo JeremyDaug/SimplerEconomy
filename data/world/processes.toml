@@ -1434,3 +1434,148 @@ inputs = [
 outputs = [
     { good = 130, amount = 1.0 },
 ]
+
+# ---------------------------------------------------------------------------
+# Industry tech tree processes (ids match primary output good, 100+).
+# Provisional single-step recipes. Refine later.
+# ---------------------------------------------------------------------------
+
+[[processes]]
+id = 100
+name = "make hand_tools"
+categories = ["tools"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 100, amount = 1.0 }]
+
+[[processes]]
+id = 101
+name = "make pick_and_shovel"
+categories = ["mining", "tools"]
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 101, amount = 1.0 }]
+
+[[processes]]
+id = 102
+name = "make basic_metal_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 102, amount = 1.0 }]
+
+[[processes]]
+id = 103
+name = "provide wind_water_power"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 1.0 }]
+outputs = [{ good = 103, amount = 2.0 }]
+
+[[processes]]
+id = 104
+name = "make prepared_food"
+categories = ["food"]
+inputs = [{ good = 0, amount = 2.0 }]
+outputs = [{ good = 104, amount = 1.0 }]
+
+[[processes]]
+id = 105
+name = "make improved_farm_tools"
+categories = ["agriculture", "tools"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 100, amount = 1.0 }]
+outputs = [{ good = 105, amount = 1.0 }]
+
+[[processes]]
+id = 106
+name = "make mining_supports"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 18, amount = 2.0 }]
+outputs = [{ good = 106, amount = 1.0 }]
+
+[[processes]]
+id = 107
+name = "make iron_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 22, amount = 1.0 }]
+outputs = [{ good = 107, amount = 1.0 }]
+
+[[processes]]
+id = 108
+name = "make bronze_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 7.0 }, { good = 26, amount = 1.0 }]
+outputs = [{ good = 108, amount = 1.0 }]
+
+[[processes]]
+id = 109
+name = "provide mill_power"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 2.0 }]
+outputs = [{ good = 109, amount = 3.0 }]
+
+[[processes]]
+id = 110
+name = "make steam_engine"
+categories = ["energy", "machinery"]
+inputs = [{ good = 0, amount = 40.0 }, { good = 57, amount = 8.0 }]
+outputs = [{ good = 110, amount = 1.0 }]
+
+[[processes]]
+id = 111
+name = "make milled_grain"
+categories = ["food"]
+inputs = [{ good = 0, amount = 3.0 }, { good = 62, amount = 1.0 }]
+outputs = [{ good = 111, amount = 1.5 }]
+
+[[processes]]
+id = 112
+name = "make sulfuric_acid"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 112, amount = 1.0 }]
+
+[[processes]]
+id = 113
+name = "make machine_tools"
+categories = ["machinery"]
+inputs = [{ good = 0, amount = 20.0 }, { good = 107, amount = 2.0 }]
+outputs = [{ good = 113, amount = 1.0 }]
+
+[[processes]]
+id = 114
+name = "make improved_cart"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 15.0 }, { good = 18, amount = 4.0 }]
+outputs = [{ good = 114, amount = 1.0 }]
+
+[[processes]]
+id = 115
+name = "make official_records"
+categories = ["bureaucracy"]
+inputs = [{ good = 0, amount = 3.0 }]
+outputs = [{ good = 115, amount = 1.0 }]
+
+[[processes]]
+id = 116
+name = "make military_equipment"
+categories = ["military"]
+inputs = [{ good = 0, amount = 10.0 }, { good = 107, amount = 1.0 }]
+outputs = [{ good = 116, amount = 1.0 }]
+
+[[processes]]
+id = 117
+name = "make written_records"
+categories = ["information"]
+inputs = [{ good = 0, amount = 2.0 }]
+outputs = [{ good = 117, amount = 1.0 }]
+
+[[processes]]
+id = 118
+name = "make basic_remedies"
+categories = ["healthcare"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 118, amount = 1.0 }]
+
+[[processes]]
+id = 119
+name = "provide messenger_service"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 1.0 }]
+outputs = [{ good = 119, amount = 1.0 }]

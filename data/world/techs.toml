@@ -83,87 +83,6 @@ features = [
 ]
 
 [[techs]]
-id = 1
-name = "ironworking"
-description = "Smelting and forging iron. Known from the start."
-start = true
-categories = ["metallurgy", "smithing"]
-goods = [22, 23, 28]
-processes = [14, 15, 20]
-
-[[techs]]
-id = 2
-name = "steelmaking"
-description = "Carburizing iron with coal or charcoal into steel."
-categories = ["metallurgy"]
-cost = 5000.0
-parents = [1]
-goods = [57]
-processes = [52, 53]
-# Example of a locked share-cap boost. Typical techs use *10 or *100.
-features = ["share_cap:*10"]
-
-# Steel joins the trinkets, the desire that holds iron, so it has buyers.
-# Trinkets are consumed, so steel is consumed there, as iron is.
-[[techs.desire_changes]]
-change = "add_good"
-to = 11
-good = { good = 57, type = "consume" }
-
-[[techs]]
-id = 3
-name = "steel toolmaking"
-description = "Forging hard-wearing steel tools."
-categories = ["smithing", "tools"]
-cost = 250.0
-parents = [2]
-goods = [58]
-processes = [54]
-
-# Steel tools serve the household tools desire, a little better than iron.
-[[techs.desire_changes]]
-change = "add_good"
-to = 12
-good = { good = 58, efficiency = 1.25 }
-
-[[techs]]
-id = 4
-name = "fine steelwork"
-description = "Thin steel goods for the household: cutlery and cookware."
-categories = ["smithing"]
-cost = 250.0
-parents = [2]
-goods = [60, 61]
-processes = [56, 57]
-
-# Cutlery and steel cookware, new luxuries.
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 59 }]
-
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 60 }]
-
-[[techs]]
-id = 5
-name = "machining"
-description = "Shaping steel with steel tools into machine tools, a better tool tier for any process with a tool slot. Wood and bronze have no machine tier."
-categories = ["tools", "machinery"]
-cost = 500.0
-parents = [3, 4]
-goods = [59]
-processes = [55]
-
-# Machined steel makes cutlery an everyday good.
-[[techs.desire_changes]]
-change = "lower_desire"
-with = 61
-
-# Placeholder tech for features that are not built yet. Not a start tech,
-# so nothing here is open until a holder unlocks it. Move a key onto root
-# (or a real tech) when the feature lands and should be available.
-[[techs]]
 id = 101
 name = "future_hooks"
 description = "Placeholder locks for features that are not built yet."
@@ -179,207 +98,165 @@ features = [
   "gov:conscription",
 ]
 
+
 # ---------------------------------------------------------------------------
-# Comprehensive tech tree sketch (~1750-2000).
-# Builds on existing iron/steel/machining (ids 1-5).
-# Rough first pass: major eras with key goods and processes.
-# Refine costs, parents, categories, and desire_changes later.
-# Note: ids 100 and 101 are already used for root and future_hooks.
+# Industry-based tech tree sketch.
+# Wider root + early tech per industry. Goods from 100.
+# Energy starts with wind/water. Mining is its own line.
+# Rough first pass; recipes and costs provisional.
 # ---------------------------------------------------------------------------
 
+# Wide foundational root. Unlocks basic crafts across most industries.
 [[techs]]
-id = 6
-name = "steam power"
-description = "Practical steam engines for stationary power and early transport."
-categories = ["machinery", "metallurgy"]
-cost = 1500.0
-parents = [5]
-goods = [100, 101]
-processes = [100, 101]
+id = 1
+name = "basic crafts"
+description = "Foundational hand crafts: simple farming, pick-and-shovel mining, basic metalworking, wind and water power, and early food prep. Known from the start."
+start = true
+categories = ["agriculture", "mining", "metallurgy", "energy", "food"]
+goods = [100, 101, 102, 103, 104]
+processes = [100, 101, 102, 103, 104]
 
-[[techs]]
-id = 7
-name = "textile machinery"
-description = "Mechanized spinning and weaving. Boosts cloth production."
-categories = ["machinery", "clothworking"]
-cost = 800.0
-parents = [5]
-goods = [102, 103, 104]
-processes = [102, 103, 104]
-
-[[techs.desire_changes]]
-change = "add_good"
-to = 53
-good = { good = 104, efficiency = 1.1, type = "consume" }
-
-[[techs]]
-id = 8
-name = "railroads"
-description = "Iron rails, locomotives, and cars for bulk overland transport."
-categories = ["machinery", "metallurgy"]
-cost = 3000.0
-parents = [6]
-goods = [105, 106, 107]
-processes = [105, 106, 107]
-
-[[techs]]
-id = 9
-name = "basic chemicals"
-description = "Sulfuric acid and early fertilizers from coal and minerals."
-categories = ["chemicals"]
-cost = 1200.0
-parents = [5]
-goods = [108, 109]
-processes = [108, 109]
-
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 109, efficiency = 1.0, type = "consume" }]
-amount = 0.5
-tier = 1
-scalar = "household"
-
+# --- Primary ---
 [[techs]]
 id = 10
-name = "electricity"
-description = "Generators, motors, and usable electric power."
-categories = ["electricity", "machinery"]
-cost = 4000.0
-parents = [6, 8]
-goods = [110, 111, 112]
-processes = [110, 111, 112]
-
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 110, efficiency = 1.0, type = "use" }]
-amount = 2.0
-tier = 2
-scalar = "household"
+name = "improved agriculture"
+description = "Better tools and methods for crops and livestock."
+categories = ["agriculture"]
+cost = 800.0
+parents = [1]
+goods = [105]
+processes = [105]
 
 [[techs]]
 id = 11
-name = "petroleum"
-description = "Extraction and refining of crude oil into fuels."
-categories = ["petroleum", "mining"]
-cost = 2500.0
-parents = [9]
-goods = [113, 114, 115]
-processes = [113, 114, 115]
+name = "advanced mining"
+description = "Better tools and support for deeper or harder deposits."
+categories = ["mining"]
+cost = 900.0
+parents = [1]
+goods = [106]
+processes = [106]
 
 [[techs]]
 id = 12
-name = "internal combustion"
-description = "Engines that burn refined fuels, enabling automobiles."
-categories = ["machinery"]
-cost = 2000.0
-parents = [11]
-goods = [116, 117]
-processes = [116, 117]
+name = "iron and bronze working"
+description = "Reliable production of iron and bronze tools and goods."
+categories = ["metallurgy"]
+cost = 700.0
+parents = [1]
+goods = [107, 108]
+processes = [107, 108]
 
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 117, efficiency = 1.0, type = "use" }]
-amount = 0.2
-tier = 3
-scalar = "household"
-
+# --- Energy & power (wind/water root) ---
 [[techs]]
 id = 13
-name = "telecommunications"
-description = "Telegraph and telephone for rapid messaging."
-categories = ["communications"]
-cost = 1500.0
-parents = [10]
-goods = [118, 119]
-processes = [118, 119]
+name = "mechanical power"
+description = "Improved wind and water mills for reliable mechanical power."
+categories = ["energy"]
+cost = 600.0
+parents = [1]
+goods = [109]
+processes = [109]
 
 [[techs]]
 id = 14
-name = "radio"
-description = "Wireless transmission using vacuum tubes."
-categories = ["electronics", "communications"]
-cost = 1800.0
-parents = [13]
-goods = [120, 121]
-processes = [120, 121]
+name = "steam power"
+description = "Steam engines as a step beyond wind and water."
+categories = ["energy"]
+cost = 2000.0
+parents = [13, 12]
+goods = [110]
+processes = [110]
 
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 120, efficiency = 1.0, type = "use" }]
-amount = 0.3
-tier = 3
-scalar = "household"
-
+# --- Processing ---
 [[techs]]
 id = 15
-name = "aviation"
-description = "Heavier-than-air flight."
-categories = ["machinery", "aviation"]
-cost = 3500.0
-parents = [12]
-goods = [122]
-processes = [122]
+name = "food processing"
+description = "Milling, baking, and basic preservation."
+categories = ["food"]
+cost = 500.0
+parents = [1]
+goods = [111]
+processes = [111]
 
 [[techs]]
 id = 16
-name = "plastics and synthetics"
-description = "Synthetic materials from petroleum."
+name = "basic chemicals"
+description = "Early acids and simple chemical processes."
 categories = ["chemicals"]
-cost = 2200.0
-parents = [11]
-goods = [123, 124]
-processes = [123, 124]
+cost = 1000.0
+parents = [1, 11]
+goods = [112]
+processes = [112]
 
 [[techs]]
 id = 17
-name = "electronics"
-description = "Transistors and early computing."
-categories = ["electronics"]
-cost = 5000.0
-parents = [14]
-goods = [125, 126, 127]
-processes = [125, 126, 127]
+name = "machine tools"
+description = "Tools that make other tools. Foundation for machinery."
+categories = ["machinery"]
+cost = 1200.0
+parents = [12]
+goods = [113]
+processes = [113]
 
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 126, efficiency = 1.0, type = "use" }]
-amount = 0.1
-tier = 3
-scalar = "household"
-
+# --- Distribution & infrastructure ---
 [[techs]]
 id = 18
-name = "nuclear power"
-description = "Controlled nuclear fission for fuel and power."
-categories = ["nuclear"]
-cost = 8000.0
-parents = [10]
-goods = [128]
-processes = [128]
+name = "improved transport"
+description = "Better carts, roads, and early bulk movement."
+categories = ["transport"]
+cost = 800.0
+parents = [1, 17]
+goods = [114]
+processes = [114]
 
 [[techs]]
 id = 19
-name = "advanced materials"
-description = "Aluminum and other light metals via electricity."
-categories = ["metallurgy"]
-cost = 3000.0
-parents = [10]
-goods = [129]
-processes = [129]
+name = "bureaucracy"
+description = "Formal record-keeping and administration."
+categories = ["bureaucracy"]
+cost = 700.0
+parents = [1]
+goods = [115]
+processes = [115]
 
+# --- Specialized ---
 [[techs]]
 id = 20
-name = "biotechnology basics"
-description = "Early antibiotics and chemical medicine."
-categories = ["chemicals", "biotech"]
-cost = 4000.0
-parents = [9, 16]
-goods = [130]
-processes = [130]
+name = "military technology"
+description = "Organized weapons, armor, and military supply."
+categories = ["military"]
+cost = 900.0
+parents = [12]
+goods = [116]
+processes = [116]
 
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 130, efficiency = 1.0, type = "consume" }]
-amount = 0.1
-tier = 2
-scalar = "person"
+[[techs]]
+id = 21
+name = "information processing"
+description = "Writing systems, early printing, and record methods."
+categories = ["information"]
+cost = 600.0
+parents = [1]
+goods = [117]
+processes = [117]
+
+[[techs]]
+id = 22
+name = "healthcare basics"
+description = "Simple remedies and organized care goods."
+categories = ["healthcare"]
+cost = 800.0
+parents = [1, 16]
+goods = [118]
+processes = [118]
+
+[[techs]]
+id = 23
+name = "early communications"
+description = "Messengers improved, then telegraph foundations."
+categories = ["communications"]
+cost = 1000.0
+parents = [21]
+goods = [119]
+processes = [119]

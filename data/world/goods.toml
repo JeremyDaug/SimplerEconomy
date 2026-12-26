@@ -801,3 +801,157 @@ mass = 0.1
 volume = 0.0001
 decay_rate = 0.05
 storage = { classes = ["dry_goods"] }
+
+# ---------------------------------------------------------------------------
+# Industry tech tree goods (start at 100; 0-99 reserved for core).
+# Provisional. Linked from techs in data/world/techs.toml.
+# ---------------------------------------------------------------------------
+
+[[goods]]
+id = 100
+name = "hand_tools"
+mass = 2.0
+volume = 0.01
+decay_rate = 0.005
+
+[[goods]]
+id = 101
+name = "pick_and_shovel"
+mass = 3.0
+volume = 0.015
+decay_rate = 0.005
+
+[[goods]]
+id = 102
+name = "basic_metal_goods"
+mass = 1.5
+volume = 0.005
+decay_rate = 0.001
+
+[[goods]]
+id = 103
+name = "wind_water_power"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 104
+name = "prepared_food"
+mass = 0.5
+volume = 0.001
+decay_rate = 0.08
+storage = { classes = ["foods"] }
+
+[[goods]]
+id = 105
+name = "improved_farm_tools"
+mass = 4.0
+volume = 0.02
+decay_rate = 0.003
+
+[[goods]]
+id = 106
+name = "mining_supports"
+mass = 10.0
+volume = 0.05
+decay_rate = 0.002
+
+[[goods]]
+id = 107
+name = "iron_goods"
+mass = 2.0
+volume = 0.008
+decay_rate = 0.001
+
+[[goods]]
+id = 108
+name = "bronze_goods"
+mass = 2.0
+volume = 0.008
+decay_rate = 0.001
+
+[[goods]]
+id = 109
+name = "mill_power"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 110
+name = "steam_engine"
+mass = 400.0
+volume = 1.5
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 111
+name = "milled_grain"
+mass = 0.8
+volume = 0.0012
+decay_rate = 0.06
+storage = { classes = ["foods"] }
+
+[[goods]]
+id = 112
+name = "sulfuric_acid"
+mass = 1.8
+volume = 0.001
+decay_rate = 0.05
+storage = { classes = ["liquids"] }
+
+[[goods]]
+id = 113
+name = "machine_tools"
+mass = 50.0
+volume = 0.2
+decay_rate = 0.0005
+tags = ["industrial"]
+
+[[goods]]
+id = 114
+name = "improved_cart"
+mass = 80.0
+volume = 1.0
+decay_rate = 0.002
+
+[[goods]]
+id = 115
+name = "official_records"
+mass = 0.5
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 116
+name = "military_equipment"
+mass = 5.0
+volume = 0.02
+decay_rate = 0.002
+
+[[goods]]
+id = 117
+name = "written_records"
+mass = 0.3
+volume = 0.0005
+decay_rate = 0.005
+
+[[goods]]
+id = 118
+name = "basic_remedies"
+mass = 0.2
+volume = 0.0005
+decay_rate = 0.1
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 119
+name = "messenger_service"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
