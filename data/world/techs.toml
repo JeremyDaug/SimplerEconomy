@@ -83,87 +83,6 @@ features = [
 ]
 
 [[techs]]
-id = 1
-name = "ironworking"
-description = "Smelting and forging iron. Known from the start."
-start = true
-categories = ["metallurgy", "smithing"]
-goods = [22, 23, 28]
-processes = [14, 15, 20]
-
-[[techs]]
-id = 2
-name = "steelmaking"
-description = "Carburizing iron with coal or charcoal into steel."
-categories = ["metallurgy"]
-cost = 5000.0
-parents = [1]
-goods = [57]
-processes = [52, 53]
-# Example of a locked share-cap boost. Typical techs use *10 or *100.
-features = ["share_cap:*10"]
-
-# Steel joins the trinkets, the desire that holds iron, so it has buyers.
-# Trinkets are consumed, so steel is consumed there, as iron is.
-[[techs.desire_changes]]
-change = "add_good"
-to = 11
-good = { good = 57, type = "consume" }
-
-[[techs]]
-id = 3
-name = "steel toolmaking"
-description = "Forging hard-wearing steel tools."
-categories = ["smithing", "tools"]
-cost = 250.0
-parents = [2]
-goods = [58]
-processes = [54]
-
-# Steel tools serve the household tools desire, a little better than iron.
-[[techs.desire_changes]]
-change = "add_good"
-to = 12
-good = { good = 58, efficiency = 1.25 }
-
-[[techs]]
-id = 4
-name = "fine steelwork"
-description = "Thin steel goods for the household: cutlery and cookware."
-categories = ["smithing"]
-cost = 250.0
-parents = [2]
-goods = [60, 61]
-processes = [56, 57]
-
-# Cutlery and steel cookware, new luxuries.
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 59 }]
-
-[[techs.desire_changes]]
-change = "add_desire"
-goods = [{ good = 60 }]
-
-[[techs]]
-id = 5
-name = "machining"
-description = "Shaping steel with steel tools into machine tools, a better tool tier for any process with a tool slot. Wood and bronze have no machine tier."
-categories = ["tools", "machinery"]
-cost = 500.0
-parents = [3, 4]
-goods = [59]
-processes = [55]
-
-# Machined steel makes cutlery an everyday good.
-[[techs.desire_changes]]
-change = "lower_desire"
-with = 61
-
-# Placeholder tech for features that are not built yet. Not a start tech,
-# so nothing here is open until a holder unlocks it. Move a key onto root
-# (or a real tech) when the feature lands and should be available.
-[[techs]]
 id = 101
 name = "future_hooks"
 description = "Placeholder locks for features that are not built yet."
@@ -178,3 +97,435 @@ features = [
   "money:legal_tender",
   "gov:conscription",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Industry-based tech tree sketch.
+# Wider root + early tech per industry. Goods from 100.
+# Energy starts with wind/water. Mining is its own line.
+# Rough first pass; recipes and costs provisional.
+# ---------------------------------------------------------------------------
+
+# Wide foundational root. Unlocks basic crafts across most industries.
+[[techs]]
+id = 1
+name = "basic crafts"
+description = "Foundational hand crafts: simple farming, pick-and-shovel mining, basic metalworking, wind and water power, and early food prep. Known from the start."
+start = true
+categories = ["agriculture", "mining", "metallurgy", "energy", "food"]
+goods = [100, 101, 102, 103, 104]
+processes = [100, 101, 102, 103, 104]
+
+# --- Primary ---
+[[techs]]
+id = 10
+name = "improved agriculture"
+description = "Better tools and methods for crops and livestock."
+categories = ["agriculture"]
+cost = 800.0
+parents = [1]
+goods = [105]
+processes = [105]
+
+[[techs]]
+id = 11
+name = "advanced mining"
+description = "Better tools and support for deeper or harder deposits."
+categories = ["mining"]
+cost = 900.0
+parents = [1]
+goods = [106]
+processes = [106]
+
+[[techs]]
+id = 12
+name = "iron and bronze working"
+description = "Reliable production of iron and bronze tools and goods."
+categories = ["metallurgy"]
+cost = 700.0
+parents = [1]
+goods = [107, 108]
+processes = [107, 108]
+
+# --- Energy & power (wind/water root) ---
+[[techs]]
+id = 13
+name = "mechanical power"
+description = "Improved wind and water mills for reliable mechanical power."
+categories = ["energy"]
+cost = 600.0
+parents = [1]
+goods = [109]
+processes = [109]
+
+[[techs]]
+id = 14
+name = "steam power"
+description = "Steam engines as a step beyond wind and water."
+categories = ["energy"]
+cost = 2000.0
+parents = [13, 12]
+goods = [110]
+processes = [110]
+
+# --- Processing ---
+[[techs]]
+id = 15
+name = "food processing"
+description = "Milling, baking, and basic preservation."
+categories = ["food"]
+cost = 500.0
+parents = [1]
+goods = [111]
+processes = [111]
+
+[[techs]]
+id = 16
+name = "basic chemicals"
+description = "Early acids and simple chemical processes."
+categories = ["chemicals"]
+cost = 1000.0
+parents = [1, 11]
+goods = [112]
+processes = [112]
+
+[[techs]]
+id = 17
+name = "machine tools"
+description = "Tools that make other tools. Foundation for machinery."
+categories = ["machinery"]
+cost = 1200.0
+parents = [12]
+goods = [113]
+processes = [113]
+
+# --- Distribution & infrastructure ---
+[[techs]]
+id = 18
+name = "improved transport"
+description = "Better carts, roads, and early bulk movement."
+categories = ["transport"]
+cost = 800.0
+parents = [1, 17]
+goods = [114]
+processes = [114]
+
+[[techs]]
+id = 19
+name = "bureaucracy"
+description = "Formal record-keeping and administration."
+categories = ["bureaucracy"]
+cost = 700.0
+parents = [1]
+goods = [115]
+processes = [115]
+
+# --- Specialized ---
+[[techs]]
+id = 20
+name = "military technology"
+description = "Organized weapons, armor, and military supply."
+categories = ["military"]
+cost = 900.0
+parents = [12]
+goods = [116]
+processes = [116]
+
+[[techs]]
+id = 21
+name = "information processing"
+description = "Writing systems, early printing, and record methods."
+categories = ["information"]
+cost = 600.0
+parents = [1]
+goods = [117]
+processes = [117]
+
+[[techs]]
+id = 22
+name = "healthcare basics"
+description = "Simple remedies and organized care goods."
+categories = ["healthcare"]
+cost = 800.0
+parents = [1, 16]
+goods = [118]
+processes = [118]
+
+[[techs]]
+id = 23
+name = "early communications"
+description = "Messengers improved, then telegraph foundations."
+categories = ["communications"]
+cost = 1000.0
+parents = [21]
+goods = [119]
+processes = [119]
+
+# ---------------------------------------------------------------------------
+# Expansion: denser steps, forks, cross-links, crafts, textiles.
+# ---------------------------------------------------------------------------
+
+# Textiles
+[[techs]]
+id = 24
+name = "basic textiles"
+description = "Spinning and weaving for simple cloth and clothing."
+categories = ["textiles"]
+cost = 500.0
+parents = [1]
+goods = [120, 121]
+processes = [120, 121]
+
+[[techs]]
+id = 25
+name = "improved textiles"
+description = "Better looms and finishing. New clothing types."
+categories = ["textiles"]
+cost = 900.0
+parents = [24]
+goods = [122]
+processes = [122]
+
+[[techs]]
+id = 26
+name = "industrial textiles"
+description = "Mechanized spinning and weaving. Cross-link to machinery."
+categories = ["textiles", "machinery"]
+cost = 1800.0
+parents = [25, 17]
+goods = [123]
+processes = [123]
+
+# Crafts (consumer goods)
+[[techs]]
+id = 27
+name = "basic crafts goods"
+description = "Furniture, cooking utensils, and simple household goods."
+categories = ["crafts"]
+cost = 600.0
+parents = [1, 12]
+goods = [124, 125]
+processes = [124, 125]
+
+[[techs]]
+id = 28
+name = "improved household goods"
+description = "Better furniture and metal utensils. Fork from basic crafts."
+categories = ["crafts"]
+cost = 1000.0
+parents = [27]
+goods = [126]
+processes = [126]
+
+[[techs]]
+id = 29
+name = "early appliances"
+description = "Simple mechanical appliances. Cross-link to energy and machinery."
+categories = ["crafts", "machinery"]
+cost = 1500.0
+parents = [28, 13]
+goods = [127]
+processes = [127]
+
+# More energy forks
+[[techs]]
+id = 30
+name = "coal power"
+description = "Coal as a reliable fuel for steam. Cross-link from mining."
+categories = ["energy", "mining"]
+cost = 1200.0
+parents = [14, 11]
+goods = [128]
+processes = [128]
+
+[[techs]]
+id = 31
+name = "electricity basics"
+description = "Generators and early electric power. Fork after steam."
+categories = ["energy"]
+cost = 2500.0
+parents = [14, 17]
+goods = [129]
+processes = [129]
+
+# Metallurgy depth
+[[techs]]
+id = 32
+name = "steelmaking"
+description = "Consistent steel from iron. Unlocks better tools and machines."
+categories = ["metallurgy"]
+cost = 1500.0
+parents = [12]
+goods = [130]
+processes = [130]
+
+[[techs]]
+id = 33
+name = "alloy work"
+description = "Specialized alloys. Fork for tools vs structural."
+categories = ["metallurgy"]
+cost = 2000.0
+parents = [32]
+goods = [131]
+processes = [131]
+
+# Transport forks
+[[techs]]
+id = 34
+name = "rail transport"
+description = "Rails and early locomotives. Requires steel and steam."
+categories = ["transport"]
+cost = 2200.0
+parents = [18, 32, 14]
+goods = [132]
+processes = [132]
+
+[[techs]]
+id = 35
+name = "road vehicles"
+description = "Improved wheeled vehicles. Alternative path to rail."
+categories = ["transport"]
+cost = 1600.0
+parents = [18, 17]
+goods = [133]
+processes = [133]
+
+# Chemicals depth + cross to agriculture and healthcare
+[[techs]]
+id = 36
+name = "fertilizers"
+description = "Chemical fertilizers. Cross-link to agriculture."
+categories = ["chemicals", "agriculture"]
+cost = 1400.0
+parents = [16, 10]
+goods = [134]
+processes = [134]
+
+[[techs]]
+id = 37
+name = "basic pharmaceuticals"
+description = "Early medicines from chemical processes."
+categories = ["chemicals", "healthcare"]
+cost = 1600.0
+parents = [16, 22]
+goods = [135]
+processes = [135]
+
+# Information / communications depth
+[[techs]]
+id = 38
+name = "printing"
+description = "Mechanical printing. Boosts information and bureaucracy."
+categories = ["information"]
+cost = 1100.0
+parents = [21]
+goods = [136]
+processes = [136]
+
+[[techs]]
+id = 39
+name = "telegraph"
+description = "Wired long-distance signaling."
+categories = ["communications"]
+cost = 1800.0
+parents = [23, 31]
+goods = [137]
+processes = [137]
+
+# Mining depth
+[[techs]]
+id = 40
+name = "deep mining"
+description = "Shafts and better extraction. Feeds metallurgy and energy."
+categories = ["mining"]
+cost = 1300.0
+parents = [11]
+goods = [138]
+processes = [138]
+
+# Agriculture depth
+[[techs]]
+id = 41
+name = "crop rotation and tools"
+description = "Systematic improvements to yields."
+categories = ["agriculture"]
+cost = 700.0
+parents = [10]
+goods = [139]
+processes = [139]
+
+[[techs]]
+id = 42
+name = "livestock management"
+description = "Better animal husbandry. Fork from improved agriculture."
+categories = ["agriculture"]
+cost = 800.0
+parents = [10]
+goods = [140]
+processes = [140]
+
+# ---------------------------------------------------------------------------
+# Construction and infrastructure
+# Building, maintaining, and improving land and structures.
+# Bigger/better buildings, denser use, taller structures, improved land types.
+# ---------------------------------------------------------------------------
+
+[[techs]]
+id = 43
+name = "basic construction"
+description = "Simple buildings and land improvements. Homes, workshops, basic roads."
+categories = ["construction"]
+cost = 600.0
+parents = [1]
+goods = [141, 142]
+processes = [141, 142]
+
+[[techs]]
+id = 44
+name = "improved structures"
+description = "Better homes and workshops. Higher quality and slightly denser use."
+categories = ["construction"]
+cost = 1000.0
+parents = [43, 12]
+goods = [143]
+processes = [143]
+
+[[techs]]
+id = 45
+name = "industrial construction"
+description = "Factories and multi-process buildings. More output per plot."
+categories = ["construction", "machinery"]
+cost = 1800.0
+parents = [44, 17]
+goods = [144]
+processes = [144]
+
+[[techs]]
+id = 46
+name = "dense and tall buildings"
+description = "Multi-story and denser structures. Fork for urban intensity."
+categories = ["construction"]
+cost = 2200.0
+parents = [45, 32]
+goods = [145]
+processes = [145]
+
+[[techs]]
+id = 47
+name = "infrastructure networks"
+description = "Maintained roads, bridges, and utility improvements. Cross to transport and energy."
+categories = ["construction", "transport"]
+cost = 1500.0
+parents = [43, 18]
+goods = [146]
+processes = [146]
+
+[[techs]]
+id = 48
+name = "land improvement"
+description = "Converting and upgrading land types for higher productivity."
+categories = ["construction", "agriculture"]
+cost = 1200.0
+parents = [43, 10]
+goods = [147]
+processes = [147]

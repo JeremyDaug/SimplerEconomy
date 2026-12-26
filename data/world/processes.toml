@@ -1038,3 +1038,742 @@ outputs = [
 # Open shoreline-use process. Mirrors land use (process 40): anyone holding
 # auctioned shoreline can run it. Baseline is free (capital only), optional
 # time upkeep boosts the yield. Tagged Internal so it needs no firm line.
+# ---------------------------------------------------------------------------
+# Comprehensive tech tree expansion processes.
+# Each process id matches its primary output good id (100+).
+# Locked by the corresponding tech in techs.toml.
+# Basic recipes for the sketch; refine later.
+# ---------------------------------------------------------------------------
+
+[[processes]]
+id = 100
+name = "make steam_engine"
+categories = ["machinery", "metallurgy"]
+inputs = [
+    { good = 0, amount = 40.0 },
+    { good = 57, amount = 10.0 },
+    { good = 22, amount = 5.0 },
+    { good = 45, amount = 1.0, optional = true, optional_effects = [{ output = 0.5 }] },
+]
+outputs = [
+    { good = 100, amount = 1.0 },
+]
+
+[[processes]]
+id = 101
+name = "make coke"
+categories = ["metallurgy", "mining"]
+inputs = [
+    { good = 0, amount = 4.0 },
+    { good = 34, amount = 2.0 },
+]
+outputs = [
+    { good = 101, amount = 1.5 },
+]
+
+[[processes]]
+id = 102
+name = "make spinning_machine"
+categories = ["machinery", "clothworking"]
+inputs = [
+    { good = 0, amount = 30.0 },
+    { good = 18, amount = 5.0 },
+    { good = 57, amount = 3.0 },
+]
+outputs = [
+    { good = 102, amount = 1.0 },
+]
+
+[[processes]]
+id = 103
+name = "make power_loom"
+categories = ["machinery", "clothworking"]
+inputs = [
+    { good = 0, amount = 35.0 },
+    { good = 18, amount = 4.0 },
+    { good = 57, amount = 4.0 },
+]
+outputs = [
+    { good = 103, amount = 1.0 },
+]
+
+[[processes]]
+id = 104
+name = "make yarn"
+categories = ["clothworking"]
+inputs = [
+    { good = 0, amount = 2.0 },
+    { good = 50, amount = 1.0 },
+    { good = 102, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 1.5 }] },
+]
+outputs = [
+    { good = 104, amount = 2.0 },
+]
+
+[[processes]]
+id = 105
+name = "make rails"
+categories = ["metallurgy", "machinery"]
+inputs = [
+    { good = 0, amount = 8.0 },
+    { good = 57, amount = 2.0 },
+]
+outputs = [
+    { good = 105, amount = 1.0 },
+]
+
+[[processes]]
+id = 106
+name = "make locomotive"
+categories = ["machinery"]
+inputs = [
+    { good = 0, amount = 100.0 },
+    { good = 57, amount = 20.0 },
+    { good = 100, amount = 1.0 },
+    { good = 105, amount = 5.0 },
+]
+outputs = [
+    { good = 106, amount = 1.0 },
+]
+
+[[processes]]
+id = 107
+name = "make railway_car"
+categories = ["machinery"]
+inputs = [
+    { good = 0, amount = 40.0 },
+    { good = 57, amount = 8.0 },
+    { good = 18, amount = 10.0 },
+]
+outputs = [
+    { good = 107, amount = 1.0 },
+]
+
+[[processes]]
+id = 108
+name = "make sulfuric_acid"
+categories = ["chemicals"]
+inputs = [
+    { good = 0, amount = 6.0 },
+    { good = 34, amount = 1.0 },
+]
+outputs = [
+    { good = 108, amount = 1.0 },
+]
+
+[[processes]]
+id = 109
+name = "make fertilizer"
+categories = ["chemicals"]
+inputs = [
+    { good = 0, amount = 4.0 },
+    { good = 108, amount = 0.5 },
+]
+outputs = [
+    { good = 109, amount = 2.0 },
+]
+
+[[processes]]
+id = 110
+name = "generate electricity"
+categories = ["electricity"]
+inputs = [
+    { good = 0, amount = 2.0 },
+    { good = 111, amount = 0.1, type = "capital" },
+    { good = 34, amount = 0.5, optional = true },
+]
+outputs = [
+    { good = 110, amount = 5.0 },
+]
+
+[[processes]]
+id = 111
+name = "make electric_generator"
+categories = ["electricity", "machinery"]
+inputs = [
+    { good = 0, amount = 25.0 },
+    { good = 57, amount = 5.0 },
+    { good = 24, amount = 2.0 },
+]
+outputs = [
+    { good = 111, amount = 1.0 },
+]
+
+[[processes]]
+id = 112
+name = "make electric_motor"
+categories = ["electricity", "machinery"]
+inputs = [
+    { good = 0, amount = 15.0 },
+    { good = 57, amount = 2.0 },
+    { good = 24, amount = 1.0 },
+]
+outputs = [
+    { good = 112, amount = 1.0 },
+]
+
+[[processes]]
+id = 113
+name = "extract crude_oil"
+categories = ["mining", "petroleum"]
+inputs = [
+    { good = 0, amount = 8.0 },
+]
+outputs = [
+    { good = 113, amount = 2.0 },
+]
+
+[[processes]]
+id = 114
+name = "refine gasoline"
+categories = ["petroleum"]
+inputs = [
+    { good = 0, amount = 3.0 },
+    { good = 113, amount = 1.0 },
+]
+outputs = [
+    { good = 114, amount = 0.6 },
+]
+
+[[processes]]
+id = 115
+name = "refine kerosene"
+categories = ["petroleum"]
+inputs = [
+    { good = 0, amount = 3.0 },
+    { good = 113, amount = 1.0 },
+]
+outputs = [
+    { good = 115, amount = 0.3 },
+]
+
+[[processes]]
+id = 116
+name = "make internal_combustion_engine"
+categories = ["machinery"]
+inputs = [
+    { good = 0, amount = 30.0 },
+    { good = 57, amount = 6.0 },
+]
+outputs = [
+    { good = 116, amount = 1.0 },
+]
+
+[[processes]]
+id = 117
+name = "make automobile"
+categories = ["machinery"]
+inputs = [
+    { good = 0, amount = 50.0 },
+    { good = 57, amount = 8.0 },
+    { good = 116, amount = 1.0 },
+    { good = 18, amount = 5.0 },
+]
+outputs = [
+    { good = 117, amount = 1.0 },
+]
+
+[[processes]]
+id = 118
+name = "make telegraph"
+categories = ["communications"]
+inputs = [
+    { good = 0, amount = 10.0 },
+    { good = 24, amount = 1.0 },
+    { good = 18, amount = 1.0 },
+]
+outputs = [
+    { good = 118, amount = 1.0 },
+]
+
+[[processes]]
+id = 119
+name = "make telephone"
+categories = ["communications"]
+inputs = [
+    { good = 0, amount = 8.0 },
+    { good = 24, amount = 0.5 },
+    { good = 57, amount = 0.5 },
+]
+outputs = [
+    { good = 119, amount = 1.0 },
+]
+
+[[processes]]
+id = 120
+name = "make radio"
+categories = ["electronics", "communications"]
+inputs = [
+    { good = 0, amount = 12.0 },
+    { good = 121, amount = 2.0 },
+    { good = 24, amount = 1.0 },
+]
+outputs = [
+    { good = 120, amount = 1.0 },
+]
+
+[[processes]]
+id = 121
+name = "make vacuum_tube"
+categories = ["electronics"]
+inputs = [
+    { good = 0, amount = 4.0 },
+    { good = 37, amount = 1.0 },
+    { good = 24, amount = 0.2 },
+]
+outputs = [
+    { good = 121, amount = 1.0 },
+]
+
+[[processes]]
+id = 122
+name = "make airplane"
+categories = ["machinery", "aviation"]
+inputs = [
+    { good = 0, amount = 80.0 },
+    { good = 57, amount = 10.0 },
+    { good = 18, amount = 15.0 },
+    { good = 116, amount = 1.0 },
+]
+outputs = [
+    { good = 122, amount = 1.0 },
+]
+
+[[processes]]
+id = 123
+name = "make plastic"
+categories = ["chemicals"]
+inputs = [
+    { good = 0, amount = 5.0 },
+    { good = 113, amount = 1.0 },
+]
+outputs = [
+    { good = 123, amount = 1.5 },
+]
+
+[[processes]]
+id = 124
+name = "make synthetic_rubber"
+categories = ["chemicals"]
+inputs = [
+    { good = 0, amount = 5.0 },
+    { good = 113, amount = 1.0 },
+]
+outputs = [
+    { good = 124, amount = 1.0 },
+]
+
+[[processes]]
+id = 125
+name = "make transistor"
+categories = ["electronics"]
+inputs = [
+    { good = 0, amount = 6.0 },
+    { good = 24, amount = 0.1 },
+]
+outputs = [
+    { good = 125, amount = 1.0 },
+]
+
+[[processes]]
+id = 126
+name = "make computer"
+categories = ["electronics"]
+inputs = [
+    { good = 0, amount = 40.0 },
+    { good = 127, amount = 5.0 },
+    { good = 57, amount = 2.0 },
+]
+outputs = [
+    { good = 126, amount = 1.0 },
+]
+
+[[processes]]
+id = 127
+name = "make integrated_circuit"
+categories = ["electronics"]
+inputs = [
+    { good = 0, amount = 10.0 },
+    { good = 125, amount = 10.0 },
+]
+outputs = [
+    { good = 127, amount = 1.0 },
+]
+
+[[processes]]
+id = 128
+name = "process nuclear_fuel"
+categories = ["nuclear"]
+inputs = [
+    { good = 0, amount = 20.0 },
+]
+outputs = [
+    { good = 128, amount = 0.1 },
+]
+
+[[processes]]
+id = 129
+name = "smelt aluminum"
+categories = ["metallurgy"]
+inputs = [
+    { good = 0, amount = 12.0 },
+    { good = 110, amount = 5.0 },
+]
+outputs = [
+    { good = 129, amount = 1.0 },
+]
+
+[[processes]]
+id = 130
+name = "make antibiotic"
+categories = ["chemicals", "biotech"]
+inputs = [
+    { good = 0, amount = 8.0 },
+    { good = 108, amount = 0.2 },
+]
+outputs = [
+    { good = 130, amount = 1.0 },
+]
+
+# ---------------------------------------------------------------------------
+# Industry tech tree processes (ids match primary output good, 100+).
+# Provisional single-step recipes. Refine later.
+# ---------------------------------------------------------------------------
+
+[[processes]]
+id = 100
+name = "make hand_tools"
+categories = ["tools"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 100, amount = 1.0 }]
+
+[[processes]]
+id = 101
+name = "make pick_and_shovel"
+categories = ["mining", "tools"]
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 101, amount = 1.0 }]
+
+[[processes]]
+id = 102
+name = "make basic_metal_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 102, amount = 1.0 }]
+
+[[processes]]
+id = 103
+name = "provide wind_water_power"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 1.0 }]
+outputs = [{ good = 103, amount = 2.0 }]
+
+[[processes]]
+id = 104
+name = "make prepared_food"
+categories = ["food"]
+inputs = [{ good = 0, amount = 2.0 }]
+outputs = [{ good = 104, amount = 1.0 }]
+
+[[processes]]
+id = 105
+name = "make improved_farm_tools"
+categories = ["agriculture", "tools"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 100, amount = 1.0 }]
+outputs = [{ good = 105, amount = 1.0 }]
+
+[[processes]]
+id = 106
+name = "make mining_supports"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 18, amount = 2.0 }]
+outputs = [{ good = 106, amount = 1.0 }]
+
+[[processes]]
+id = 107
+name = "make iron_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 22, amount = 1.0 }]
+outputs = [{ good = 107, amount = 1.0 }]
+
+[[processes]]
+id = 108
+name = "make bronze_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 7.0 }, { good = 26, amount = 1.0 }]
+outputs = [{ good = 108, amount = 1.0 }]
+
+[[processes]]
+id = 109
+name = "provide mill_power"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 2.0 }]
+outputs = [{ good = 109, amount = 3.0 }]
+
+[[processes]]
+id = 110
+name = "make steam_engine"
+categories = ["energy", "machinery"]
+inputs = [{ good = 0, amount = 40.0 }, { good = 57, amount = 8.0 }]
+outputs = [{ good = 110, amount = 1.0 }]
+
+[[processes]]
+id = 111
+name = "make milled_grain"
+categories = ["food"]
+inputs = [{ good = 0, amount = 3.0 }, { good = 62, amount = 1.0 }]
+outputs = [{ good = 111, amount = 1.5 }]
+
+[[processes]]
+id = 112
+name = "make sulfuric_acid"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 112, amount = 1.0 }]
+
+[[processes]]
+id = 113
+name = "make machine_tools"
+categories = ["machinery"]
+inputs = [{ good = 0, amount = 20.0 }, { good = 107, amount = 2.0 }]
+outputs = [{ good = 113, amount = 1.0 }]
+
+[[processes]]
+id = 114
+name = "make improved_cart"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 15.0 }, { good = 18, amount = 4.0 }]
+outputs = [{ good = 114, amount = 1.0 }]
+
+[[processes]]
+id = 115
+name = "make official_records"
+categories = ["bureaucracy"]
+inputs = [{ good = 0, amount = 3.0 }]
+outputs = [{ good = 115, amount = 1.0 }]
+
+[[processes]]
+id = 116
+name = "make military_equipment"
+categories = ["military"]
+inputs = [{ good = 0, amount = 10.0 }, { good = 107, amount = 1.0 }]
+outputs = [{ good = 116, amount = 1.0 }]
+
+[[processes]]
+id = 117
+name = "make written_records"
+categories = ["information"]
+inputs = [{ good = 0, amount = 2.0 }]
+outputs = [{ good = 117, amount = 1.0 }]
+
+[[processes]]
+id = 118
+name = "make basic_remedies"
+categories = ["healthcare"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 118, amount = 1.0 }]
+
+[[processes]]
+id = 119
+name = "provide messenger_service"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 1.0 }]
+outputs = [{ good = 119, amount = 1.0 }]
+
+# Expansion processes 120+
+[[processes]]
+id = 120
+name = "make cloth"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 3.0 }]
+outputs = [{ good = 120, amount = 1.0 }]
+
+[[processes]]
+id = 121
+name = "make simple_clothes"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 4.0 }, { good = 120, amount = 1.0 }]
+outputs = [{ good = 121, amount = 1.0 }]
+
+[[processes]]
+id = 122
+name = "make fine_clothes"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 120, amount = 1.5 }]
+outputs = [{ good = 122, amount = 1.0 }]
+
+[[processes]]
+id = 123
+name = "make machine_spun_yarn"
+categories = ["textiles", "machinery"]
+inputs = [{ good = 0, amount = 2.0 }, { good = 113, amount = 0.1, type = "capital", optional = true }]
+outputs = [{ good = 123, amount = 2.0 }]
+
+[[processes]]
+id = 124
+name = "make furniture"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 18, amount = 3.0 }]
+outputs = [{ good = 124, amount = 1.0 }]
+
+[[processes]]
+id = 125
+name = "make cooking_utensils"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 125, amount = 1.0 }]
+
+[[processes]]
+id = 126
+name = "make metal_cookware"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 107, amount = 1.0 }]
+outputs = [{ good = 126, amount = 1.0 }]
+
+[[processes]]
+id = 127
+name = "make simple_appliance"
+categories = ["crafts", "machinery"]
+inputs = [{ good = 0, amount = 12.0 }, { good = 113, amount = 0.2, type = "capital" }]
+outputs = [{ good = 127, amount = 1.0 }]
+
+[[processes]]
+id = 128
+name = "process coal_fuel"
+categories = ["energy", "mining"]
+inputs = [{ good = 0, amount = 3.0 }, { good = 34, amount = 1.0 }]
+outputs = [{ good = 128, amount = 1.0 }]
+
+[[processes]]
+id = 129
+name = "generate electricity"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 129, amount = 5.0 }]
+
+[[processes]]
+id = 130
+name = "make steel"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 10.0 }, { good = 22, amount = 2.0 }]
+outputs = [{ good = 130, amount = 1.0 }]
+
+[[processes]]
+id = 131
+name = "make alloy_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 130, amount = 1.0 }]
+outputs = [{ good = 131, amount = 1.0 }]
+
+[[processes]]
+id = 132
+name = "make rails"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 12.0 }, { good = 130, amount = 2.0 }]
+outputs = [{ good = 132, amount = 1.0 }]
+
+[[processes]]
+id = 133
+name = "make road_vehicle"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 20.0 }, { good = 18, amount = 5.0 }]
+outputs = [{ good = 133, amount = 1.0 }]
+
+[[processes]]
+id = 134
+name = "make fertilizer"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 5.0 }, { good = 112, amount = 0.5 }]
+outputs = [{ good = 134, amount = 2.0 }]
+
+[[processes]]
+id = 135
+name = "make basic_medicine"
+categories = ["chemicals", "healthcare"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 135, amount = 1.0 }]
+
+[[processes]]
+id = 136
+name = "make printed_material"
+categories = ["information"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 136, amount = 2.0 }]
+
+[[processes]]
+id = 137
+name = "make telegraph"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 15.0 }, { good = 24, amount = 1.0 }]
+outputs = [{ good = 137, amount = 1.0 }]
+
+[[processes]]
+id = 138
+name = "extract mined_ore"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 101, amount = 0.2, type = "capital" }]
+outputs = [{ good = 138, amount = 1.0 }]
+
+[[processes]]
+id = 139
+name = "improve seed"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 3.0 }]
+outputs = [{ good = 139, amount = 1.0 }]
+
+[[processes]]
+id = 140
+name = "produce livestock_product"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 140, amount = 1.0 }]
+
+# Construction and infrastructure processes
+[[processes]]
+id = 141
+name = "build basic_building"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 20.0 }, { good = 18, amount = 5.0 }]
+outputs = [{ good = 141, amount = 1.0 }]
+
+[[processes]]
+id = 142
+name = "build simple_road"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 15.0 }]
+outputs = [{ good = 142, amount = 1.0 }]
+
+[[processes]]
+id = 143
+name = "build improved_building"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 30.0 }, { good = 107, amount = 2.0 }]
+outputs = [{ good = 143, amount = 1.0 }]
+
+[[processes]]
+id = 144
+name = "build factory_building"
+categories = ["construction", "machinery"]
+inputs = [{ good = 0, amount = 50.0 }, { good = 130, amount = 3.0 }, { good = 113, amount = 0.5, type = "capital" }]
+outputs = [{ good = 144, amount = 1.0 }]
+
+[[processes]]
+id = 145
+name = "build tall_building"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 60.0 }, { good = 130, amount = 4.0 }]
+outputs = [{ good = 145, amount = 1.0 }]
+
+[[processes]]
+id = 146
+name = "build infrastructure"
+categories = ["construction", "transport"]
+inputs = [{ good = 0, amount = 25.0 }, { good = 18, amount = 3.0 }]
+outputs = [{ good = 146, amount = 1.0 }]
+
+[[processes]]
+id = 147
+name = "improve land"
+categories = ["construction", "agriculture"]
+inputs = [{ good = 0, amount = 10.0 }]
+outputs = [{ good = 147, amount = 1.0 }]
