@@ -1579,3 +1579,151 @@ name = "provide messenger_service"
 categories = ["communications"]
 inputs = [{ good = 0, amount = 1.0 }]
 outputs = [{ good = 119, amount = 1.0 }]
+
+# Expansion processes 120+
+[[processes]]
+id = 120
+name = "make cloth"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 3.0 }]
+outputs = [{ good = 120, amount = 1.0 }]
+
+[[processes]]
+id = 121
+name = "make simple_clothes"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 4.0 }, { good = 120, amount = 1.0 }]
+outputs = [{ good = 121, amount = 1.0 }]
+
+[[processes]]
+id = 122
+name = "make fine_clothes"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 120, amount = 1.5 }]
+outputs = [{ good = 122, amount = 1.0 }]
+
+[[processes]]
+id = 123
+name = "make machine_spun_yarn"
+categories = ["textiles", "machinery"]
+inputs = [{ good = 0, amount = 2.0 }, { good = 113, amount = 0.1, type = "capital", optional = true }]
+outputs = [{ good = 123, amount = 2.0 }]
+
+[[processes]]
+id = 124
+name = "make furniture"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 18, amount = 3.0 }]
+outputs = [{ good = 124, amount = 1.0 }]
+
+[[processes]]
+id = 125
+name = "make cooking_utensils"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 125, amount = 1.0 }]
+
+[[processes]]
+id = 126
+name = "make metal_cookware"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 107, amount = 1.0 }]
+outputs = [{ good = 126, amount = 1.0 }]
+
+[[processes]]
+id = 127
+name = "make simple_appliance"
+categories = ["crafts", "machinery"]
+inputs = [{ good = 0, amount = 12.0 }, { good = 113, amount = 0.2, type = "capital" }]
+outputs = [{ good = 127, amount = 1.0 }]
+
+[[processes]]
+id = 128
+name = "process coal_fuel"
+categories = ["energy", "mining"]
+inputs = [{ good = 0, amount = 3.0 }, { good = 34, amount = 1.0 }]
+outputs = [{ good = 128, amount = 1.0 }]
+
+[[processes]]
+id = 129
+name = "generate electricity"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 129, amount = 5.0 }]
+
+[[processes]]
+id = 130
+name = "make steel"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 10.0 }, { good = 22, amount = 2.0 }]
+outputs = [{ good = 130, amount = 1.0 }]
+
+[[processes]]
+id = 131
+name = "make alloy_goods"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 8.0 }, { good = 130, amount = 1.0 }]
+outputs = [{ good = 131, amount = 1.0 }]
+
+[[processes]]
+id = 132
+name = "make rails"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 12.0 }, { good = 130, amount = 2.0 }]
+outputs = [{ good = 132, amount = 1.0 }]
+
+[[processes]]
+id = 133
+name = "make road_vehicle"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 20.0 }, { good = 18, amount = 5.0 }]
+outputs = [{ good = 133, amount = 1.0 }]
+
+[[processes]]
+id = 134
+name = "make fertilizer"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 5.0 }, { good = 112, amount = 0.5 }]
+outputs = [{ good = 134, amount = 2.0 }]
+
+[[processes]]
+id = 135
+name = "make basic_medicine"
+categories = ["chemicals", "healthcare"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 135, amount = 1.0 }]
+
+[[processes]]
+id = 136
+name = "make printed_material"
+categories = ["information"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 136, amount = 2.0 }]
+
+[[processes]]
+id = 137
+name = "make telegraph"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 15.0 }, { good = 24, amount = 1.0 }]
+outputs = [{ good = 137, amount = 1.0 }]
+
+[[processes]]
+id = 138
+name = "extract mined_ore"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 6.0 }, { good = 101, amount = 0.2, type = "capital" }]
+outputs = [{ good = 138, amount = 1.0 }]
+
+[[processes]]
+id = 139
+name = "improve seed"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 3.0 }]
+outputs = [{ good = 139, amount = 1.0 }]
+
+[[processes]]
+id = 140
+name = "produce livestock_product"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 140, amount = 1.0 }]

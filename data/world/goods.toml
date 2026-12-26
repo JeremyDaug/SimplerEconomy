@@ -955,3 +955,160 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["restricted"]
+
+# Expansion goods 120+
+[[goods]]
+id = 120
+name = "cloth"
+mass = 0.4
+volume = 0.001
+decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 121
+name = "simple_clothes"
+mass = 0.6
+volume = 0.002
+decay_rate = 0.015
+
+[[goods]]
+id = 122
+name = "fine_clothes"
+mass = 0.7
+volume = 0.002
+decay_rate = 0.01
+
+[[goods]]
+id = 123
+name = "machine_spun_yarn"
+mass = 0.3
+volume = 0.001
+decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 124
+name = "furniture"
+mass = 15.0
+volume = 0.5
+decay_rate = 0.001
+
+[[goods]]
+id = 125
+name = "cooking_utensils"
+mass = 1.0
+volume = 0.005
+decay_rate = 0.003
+
+[[goods]]
+id = 126
+name = "metal_cookware"
+mass = 2.5
+volume = 0.01
+decay_rate = 0.002
+
+[[goods]]
+id = 127
+name = "simple_appliance"
+mass = 20.0
+volume = 0.3
+decay_rate = 0.002
+tags = ["industrial"]
+
+[[goods]]
+id = 128
+name = "coal_fuel"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.01
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 129
+name = "electricity"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 130
+name = "steel"
+mass = 2.0
+volume = 0.001
+decay_rate = 0.0005
+
+[[goods]]
+id = 131
+name = "alloy_goods"
+mass = 1.5
+volume = 0.005
+decay_rate = 0.001
+
+[[goods]]
+id = 132
+name = "rails"
+mass = 40.0
+volume = 0.08
+decay_rate = 0.0005
+
+[[goods]]
+id = 133
+name = "road_vehicle"
+mass = 200.0
+volume = 2.0
+decay_rate = 0.001
+
+[[goods]]
+id = 134
+name = "fertilizer"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.03
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 135
+name = "basic_medicine"
+mass = 0.2
+volume = 0.0005
+decay_rate = 0.08
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 136
+name = "printed_material"
+mass = 0.4
+volume = 0.001
+decay_rate = 0.005
+
+[[goods]]
+id = 137
+name = "telegraph"
+mass = 30.0
+volume = 0.1
+decay_rate = 0.001
+
+[[goods]]
+id = 138
+name = "mined_ore"
+mass = 5.0
+volume = 0.003
+decay_rate = 0.001
+
+[[goods]]
+id = 139
+name = "improved_seed"
+mass = 0.1
+volume = 0.0002
+decay_rate = 0.05
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 140
+name = "livestock_product"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.1
+storage = { classes = ["foods"] }
