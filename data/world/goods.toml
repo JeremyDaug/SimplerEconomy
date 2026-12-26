@@ -550,3 +550,254 @@ tags = ["military_supply"]
 # plots a scenario hands out are the most docks the coast can hold.
 storage = { classes = ["dry_goods"] }
 
+
+# ---------------------------------------------------------------------------
+# Comprehensive tech tree expansion (v1/comprehensive-tech-tree)
+# Rough sketch: pre-industrial to modern (~250 years).
+# Goods start at id 100. Processes and techs follow in their files.
+# These are locked behind techs; buyers skip until the tech opens.
+# ---------------------------------------------------------------------------
+
+# Early Industrial
+[[goods]]
+id = 100
+name = "steam_engine"
+mass = 500.0
+volume = 2.0
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 101
+name = "coke"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.01
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 102
+name = "spinning_machine"
+mass = 200.0
+volume = 1.5
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 103
+name = "power_loom"
+mass = 300.0
+volume = 2.0
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 104
+name = "yarn"
+mass = 0.5
+volume = 0.001
+decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
+
+# High Industrial
+[[goods]]
+id = 105
+name = "rails"
+mass = 50.0
+volume = 0.1
+decay_rate = 0.0005
+
+[[goods]]
+id = 106
+name = "locomotive"
+mass = 20000.0
+volume = 50.0
+decay_rate = 0.0005
+tags = ["industrial"]
+
+[[goods]]
+id = 107
+name = "railway_car"
+mass = 5000.0
+volume = 20.0
+decay_rate = 0.0005
+
+[[goods]]
+id = 108
+name = "sulfuric_acid"
+mass = 1.8
+volume = 0.001
+decay_rate = 0.05
+storage = { classes = ["liquids"] }
+
+[[goods]]
+id = 109
+name = "fertilizer"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
+
+# Second Industrial Revolution
+[[goods]]
+id = 110
+name = "electricity"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 111
+name = "electric_generator"
+mass = 800.0
+volume = 3.0
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 112
+name = "electric_motor"
+mass = 100.0
+volume = 0.5
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 113
+name = "crude_oil"
+mass = 0.85
+volume = 0.001
+decay_rate = 0.01
+storage = { classes = ["liquids"] }
+
+[[goods]]
+id = 114
+name = "gasoline"
+mass = 0.75
+volume = 0.001
+decay_rate = 0.05
+storage = { classes = ["liquids"] }
+
+[[goods]]
+id = 115
+name = "kerosene"
+mass = 0.8
+volume = 0.001
+decay_rate = 0.03
+storage = { classes = ["liquids"] }
+
+[[goods]]
+id = 116
+name = "internal_combustion_engine"
+mass = 200.0
+volume = 1.0
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 117
+name = "automobile"
+mass = 1500.0
+volume = 10.0
+decay_rate = 0.0005
+tags = ["industrial"]
+
+[[goods]]
+id = 118
+name = "telegraph"
+mass = 50.0
+volume = 0.2
+decay_rate = 0.001
+
+[[goods]]
+id = 119
+name = "telephone"
+mass = 5.0
+volume = 0.01
+decay_rate = 0.001
+
+# Early 20th Century
+[[goods]]
+id = 120
+name = "radio"
+mass = 10.0
+volume = 0.05
+decay_rate = 0.001
+
+[[goods]]
+id = 121
+name = "vacuum_tube"
+mass = 0.2
+volume = 0.0005
+decay_rate = 0.01
+
+[[goods]]
+id = 122
+name = "airplane"
+mass = 2000.0
+volume = 30.0
+decay_rate = 0.0005
+tags = ["industrial"]
+
+[[goods]]
+id = 123
+name = "plastic"
+mass = 0.5
+volume = 0.001
+decay_rate = 0.005
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 124
+name = "synthetic_rubber"
+mass = 0.5
+volume = 0.001
+decay_rate = 0.005
+storage = { classes = ["dry_goods"] }
+
+# Mid to Late 20th Century
+[[goods]]
+id = 125
+name = "transistor"
+mass = 0.001
+volume = 0.000001
+decay_rate = 0.01
+
+[[goods]]
+id = 126
+name = "computer"
+mass = 20.0
+volume = 0.1
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 127
+name = "integrated_circuit"
+mass = 0.0001
+volume = 0.0000001
+decay_rate = 0.01
+
+[[goods]]
+id = 128
+name = "nuclear_fuel"
+mass = 1.0
+volume = 0.0001
+decay_rate = 0.001
+
+[[goods]]
+id = 129
+name = "aluminum"
+mass = 1.0
+volume = 0.0004
+decay_rate = 0.0001
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 130
+name = "antibiotic"
+mass = 0.1
+volume = 0.0001
+decay_rate = 0.05
+storage = { classes = ["dry_goods"] }
