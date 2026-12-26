@@ -1112,3 +1112,60 @@ mass = 1.0
 volume = 0.002
 decay_rate = 0.1
 storage = { classes = ["foods"] }
+
+# Construction and infrastructure goods
+[[goods]]
+id = 141
+name = "basic_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0005
+tags = ["immobile"]
+
+[[goods]]
+id = 142
+name = "simple_road"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.001
+tags = ["immobile"]
+
+[[goods]]
+id = 143
+name = "improved_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0004
+tags = ["immobile"]
+
+[[goods]]
+id = 144
+name = "factory_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0003
+tags = ["immobile", "industrial"]
+
+[[goods]]
+id = 145
+name = "tall_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0003
+tags = ["immobile"]
+
+[[goods]]
+id = 146
+name = "infrastructure"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0008
+tags = ["immobile"]
+
+[[goods]]
+id = 147
+name = "improved_land"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["immobile"]

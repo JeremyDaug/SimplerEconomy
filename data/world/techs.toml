@@ -463,3 +463,69 @@ cost = 800.0
 parents = [10]
 goods = [140]
 processes = [140]
+
+# ---------------------------------------------------------------------------
+# Construction and infrastructure
+# Building, maintaining, and improving land and structures.
+# Bigger/better buildings, denser use, taller structures, improved land types.
+# ---------------------------------------------------------------------------
+
+[[techs]]
+id = 43
+name = "basic construction"
+description = "Simple buildings and land improvements. Homes, workshops, basic roads."
+categories = ["construction"]
+cost = 600.0
+parents = [1]
+goods = [141, 142]
+processes = [141, 142]
+
+[[techs]]
+id = 44
+name = "improved structures"
+description = "Better homes and workshops. Higher quality and slightly denser use."
+categories = ["construction"]
+cost = 1000.0
+parents = [43, 12]
+goods = [143]
+processes = [143]
+
+[[techs]]
+id = 45
+name = "industrial construction"
+description = "Factories and multi-process buildings. More output per plot."
+categories = ["construction", "machinery"]
+cost = 1800.0
+parents = [44, 17]
+goods = [144]
+processes = [144]
+
+[[techs]]
+id = 46
+name = "dense and tall buildings"
+description = "Multi-story and denser structures. Fork for urban intensity."
+categories = ["construction"]
+cost = 2200.0
+parents = [45, 32]
+goods = [145]
+processes = [145]
+
+[[techs]]
+id = 47
+name = "infrastructure networks"
+description = "Maintained roads, bridges, and utility improvements. Cross to transport and energy."
+categories = ["construction", "transport"]
+cost = 1500.0
+parents = [43, 18]
+goods = [146]
+processes = [146]
+
+[[techs]]
+id = 48
+name = "land improvement"
+description = "Converting and upgrading land types for higher productivity."
+categories = ["construction", "agriculture"]
+cost = 1200.0
+parents = [43, 10]
+goods = [147]
+processes = [147]

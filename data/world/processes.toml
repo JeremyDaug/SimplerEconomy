@@ -1727,3 +1727,53 @@ name = "produce livestock_product"
 categories = ["agriculture"]
 inputs = [{ good = 0, amount = 4.0 }]
 outputs = [{ good = 140, amount = 1.0 }]
+
+# Construction and infrastructure processes
+[[processes]]
+id = 141
+name = "build basic_building"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 20.0 }, { good = 18, amount = 5.0 }]
+outputs = [{ good = 141, amount = 1.0 }]
+
+[[processes]]
+id = 142
+name = "build simple_road"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 15.0 }]
+outputs = [{ good = 142, amount = 1.0 }]
+
+[[processes]]
+id = 143
+name = "build improved_building"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 30.0 }, { good = 107, amount = 2.0 }]
+outputs = [{ good = 143, amount = 1.0 }]
+
+[[processes]]
+id = 144
+name = "build factory_building"
+categories = ["construction", "machinery"]
+inputs = [{ good = 0, amount = 50.0 }, { good = 130, amount = 3.0 }, { good = 113, amount = 0.5, type = "capital" }]
+outputs = [{ good = 144, amount = 1.0 }]
+
+[[processes]]
+id = 145
+name = "build tall_building"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 60.0 }, { good = 130, amount = 4.0 }]
+outputs = [{ good = 145, amount = 1.0 }]
+
+[[processes]]
+id = 146
+name = "build infrastructure"
+categories = ["construction", "transport"]
+inputs = [{ good = 0, amount = 25.0 }, { good = 18, amount = 3.0 }]
+outputs = [{ good = 146, amount = 1.0 }]
+
+[[processes]]
+id = 147
+name = "improve land"
+categories = ["construction", "agriculture"]
+inputs = [{ good = 0, amount = 10.0 }]
+outputs = [{ good = 147, amount = 1.0 }]
