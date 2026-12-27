@@ -5,6 +5,7 @@
 //! in-game HUD shell, and a 3D boid Market Lens, all on one 3D camera.
 
 pub mod boids;
+pub mod frame;
 pub mod hex;
 pub mod lens;
 pub mod lens_ui;
@@ -19,7 +20,7 @@ use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::Button;
 
-use lens::{GoodPanel, GoodTooltip, LegendRow, LegendSwatch, LensOnly, LensPiece, LensState, LENS_ORIGIN};
+use lens::{GoodPrefs, GoodTooltip, LensCamera, LensOnly, LensPiece, LensState, LENS_ORIGIN};
 use palette::{hex, Mood, MoodState, CREAM, INK, PAPER_SHADE, TERRACOTTA};
 use scene::*;
 use sim_bridge::{poll_sim, Sector, SimCommand, SimSnapshot, ThreadedSim};
@@ -70,9 +71,29 @@ pub struct CameraBlend(pub f32);
 #[derive(Component)]
 pub struct MainCamera;
 
-/// The bottom-left sector inspector, hidden while the lens is open.
+/// The shared left detail bar.
 #[derive(Component)]
-pub struct SectorCardRoot;
+pub struct DetailBar;
+
+/// Container inside the detail bar whose children are rebuilt on change.
+#[derive(Component)]
+pub struct DetailBody;
+
+/// The bottom bar holding favorites and the ticker.
+#[derive(Component)]
+pub struct BottomBar;
+
+/// Left dock of starred goods.
+#[derive(Component)]
+pub struct FavoritesZone;
+
+/// Clipped viewport of the scrolling ticker.
+#[derive(Component)]
+pub struct TickerViewport;
+
+/// Moving track of ticker items.
+#[derive(Component)]
+pub struct TickerTrack;
 
 /// UI roots tagged by the mode that shows them.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -100,16 +121,19 @@ pub enum UiAction {
     CrumbHex,
     CrumbLens,
     InspectLens,
-    SelectGoodSlot(usize),
     CloseGood,
     SelectSector(Sector),
+    ResetView,
+    ToggleFavorite(usize),
+    /// Set a good's color override; None resets it.
+    SetColor(usize, Option<u32>),
+    SelectGood(usize),
 }
 
 /// Text fields the UI refreshes.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiText {
     TopDay,
-    TopTicker,
     TopSummary,
     PlayPause,
     Speed,
@@ -117,13 +141,14 @@ pub enum UiText {
     Flows,
     BgPlayPause,
     BgStatus,
-    SectorCard,
     Breadcrumb,
-    LensLegend,
-    LegendRow(usize),
-    GoodDetail,
     GoodTooltip,
-    RingLabel(usize),
+    FlockLabel(usize),
+    AxisTickX(usize),
+    AxisTickY(usize),
+    AxisTitleX,
+    AxisTitleY,
+    DetailTitle,
     SectorLabel(Sector),
 }
 
@@ -152,7 +177,7 @@ pub fn build_app() -> App {
     .insert_resource(SimSnapshot::default())
     .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui).chain())
     .add_observer(on_button)
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation).chain())
     .add_systems(
         Update,
         (
@@ -165,6 +190,8 @@ pub fn build_app() -> App {
             lens::step_lens,
             refresh_ui,
             lens_ui::refresh_lens_ui,
+            frame::refresh_frame,
+            frame::scroll_ticker,
             place_labels,
         ),
     );
@@ -303,11 +330,8 @@ fn setup_ui(mut commands: Commands) {
         ))
         .with_children(|p| {
             p.spawn((text("Day 0", 18.0, INK), UiText::TopDay));
-            p.spawn((
-                Node { flex_grow: 1.0, overflow: Overflow::clip(), padding: UiRect::horizontal(px(8)), ..default() },
-                children![(text("", 15.0, INK), UiText::TopTicker)],
-            ));
             p.spawn((text("", 15.0, INK), UiText::TopSummary));
+            p.spawn(Node { flex_grow: 1.0, ..default() });
             spawn_button(p, "Pause", UiAction::PlayPause, true, 76.0);
             spawn_button(p, "Step", UiAction::Step, true, 62.0);
             spawn_button(p, "1x", UiAction::Speed(1), true, 46.0);
@@ -338,97 +362,117 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Market Lens", UiAction::CrumbLens, true, 120.0);
         });
 
-    // Playing: sector card, bottom left.
+    // Playing: shared left detail bar, hidden while nothing is selected.
     commands
         .spawn((
             ModeRoot(AppMode::Playing),
-        SectorCardRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(16),
-                bottom: px(16),
-                width: px(330),
-                ..panel_node()
-            },
-            BackgroundColor(hex(CREAM).with_alpha(0.94)),
-            BorderColor::all(hex(INK)),
-        ))
-        .with_children(|p| {
-            p.spawn((text("Click a sector to inspect it.", 15.0, INK), UiText::SectorCard));
-            spawn_button(p, "Inspect 3D Lens", UiAction::InspectLens, true, 170.0);
-        });
-
-    // Playing: lens legend, bottom right, only meaningful in the lens.
-    commands
-        .spawn((
-            ModeRoot(AppMode::Playing),
-            LensOnly,
+            DetailBar,
             GlobalZIndex(20),
             Node {
                 position_type: PositionType::Absolute,
-                left: px(16),
-                bottom: px(16),
-                width: px(440),
-                ..panel_node()
-            },
-            BackgroundColor(hex(CREAM).with_alpha(0.94)),
-            BorderColor::all(hex(INK)),
-        ))
-        .with_children(|p| {
-            p.spawn((text("", 14.0, INK), UiText::LensLegend));
-            for slot in 0..lens::MAX_FLOCKS {
-                p.spawn((
-                    Button,
-                    UiAction::SelectGoodSlot(slot),
-                    LegendRow(slot),
-                    Node {
-                        width: px(412),
-                        height: px(26),
-                        border: UiRect::all(px(1)),
-                        align_items: AlignItems::Center,
-                        padding: UiRect::horizontal(px(6)),
-                        column_gap: px(6),
-                        ..default()
-                    },
-                    BorderColor::all(hex(PAPER_SHADE)),
-                    BackgroundColor(hex(CREAM)),
-                ))
-                .with_children(|row| {
-                    row.spawn((
-                        LegendSwatch(slot),
-                        Node { width: px(14), height: px(14), border: UiRect::all(px(1)), ..default() },
-                        BorderColor::all(hex(INK)),
-                        BackgroundColor(hex(INK)),
-                    ));
-                    row.spawn((
-                        text("", 14.0, INK),
-                        UiText::LegendRow(slot),
-                        bevy::picking::Pickable::IGNORE,
-                    ));
-                });
-            }
-        });
-
-    // Playing: detail card for the selected good, right side.
-    commands
-        .spawn((
-            ModeRoot(AppMode::Playing),
-            LensOnly,
-            GoodPanel,
-            GlobalZIndex(20),
-            Node {
-                position_type: PositionType::Absolute,
-                right: px(16),
-                top: px(110),
-                width: px(340),
+                left: px(12),
+                top: px(112),
+                bottom: px(58),
+                width: px(380),
+                overflow: Overflow::scroll_y(),
+                min_height: px(0),
+                display: Display::None,
                 ..panel_node()
             },
             BackgroundColor(hex(CREAM).with_alpha(0.96)),
             BorderColor::all(hex(INK)),
         ))
         .with_children(|p| {
-            p.spawn((text("", 15.0, INK), UiText::GoodDetail));
-            spawn_button(p, "Close", UiAction::CloseGood, true, 90.0);
+            p.spawn((text("", 20.0, INK), UiText::DetailTitle));
+            p.spawn((DetailBody, Node { flex_direction: FlexDirection::Column, row_gap: px(8), ..default() }));
+            spawn_button(p, "Open Market Lens", UiAction::InspectLens, true, 180.0);
+        });
+
+    // Playing: lens header controls, top right.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            LensOnly,
+            GlobalZIndex(20),
+            Node { position_type: PositionType::Absolute, right: px(16), top: px(62), column_gap: px(6), ..default() },
+        ))
+        .with_children(|p| {
+            spawn_button(p, "Reset View", UiAction::ResetView, true, 120.0);
+        });
+
+    // Playing: lens key, bottom right above the ticker.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            LensOnly,
+            GlobalZIndex(20),
+            bevy::picking::Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(16),
+                bottom: px(64),
+                width: px(330),
+                ..panel_node()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.9)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                text(
+                    "Living Market Chart\nY: log rolling price. X: log rolling production.\nOne flock per good, all in the good's color.\nShapes: pops = points, firms = bricks,\ngovernment = stars, institutions = cylinders,\nforeign = diamonds.\nBuyers ride at the front, sellers at the back.\nCount and size scale logarithmically.\nDrag (right/middle) or WASD to pan, wheel to zoom.",
+                    13.0,
+                    INK,
+                ),
+                bevy::picking::Pickable::IGNORE,
+            ));
+        });
+
+    // Playing: bottom bar: favorites dock + scrolling market ticker.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            BottomBar,
+            GlobalZIndex(40),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                right: px(0),
+                bottom: px(0),
+                height: px(48),
+                align_items: AlignItems::Center,
+                border: UiRect::top(px(2)),
+                ..default()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.97)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn((
+                FavoritesZone,
+                BackgroundColor(hex(PAPER_SHADE)),
+                Node {
+                    height: px(46),
+                    min_width: px(230),
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
+                    padding: UiRect::horizontal(px(8)),
+                    border: UiRect::right(px(2)),
+                    overflow: Overflow::clip(),
+                    max_width: px(560),
+                    ..default()
+                },
+                BorderColor::all(hex(INK)),
+            ));
+            p.spawn((
+                TickerViewport,
+                BackgroundColor(hex(CREAM)),
+                Node { flex_grow: 1.0, position_type: PositionType::Relative, height: px(46), overflow: Overflow::clip(), align_items: AlignItems::Center, ..default() },
+            ))
+            .with_child((
+                TickerTrack,
+                Node { position_type: PositionType::Absolute, left: px(0), align_items: AlignItems::Center, column_gap: px(22), ..default() },
+            ));
         });
 
     // Playing: hover tooltip in the lens.
@@ -449,14 +493,38 @@ fn setup_ui(mut commands: Commands) {
         children![(text("", 14.0, INK), UiText::GoodTooltip, bevy::picking::Pickable::IGNORE)],
     ));
 
-    // Ring labels projected beside each lens ring.
+    // Flock labels projected beside each chart flock.
     for slot in 0..lens::MAX_FLOCKS {
         commands.spawn((
-            UiText::RingLabel(slot),
+            UiText::FlockLabel(slot),
             LensOnly,
             bevy::picking::Pickable::IGNORE,
             text("", 13.0, INK),
             Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
+            BackgroundColor(hex(CREAM).with_alpha(0.8)),
+        ));
+    }
+
+    // Axis tick labels and titles of the chart.
+    for i in 0..5 {
+        for kind in [UiText::AxisTickX(i), UiText::AxisTickY(i)] {
+            commands.spawn((
+                kind,
+                LensOnly,
+                bevy::picking::Pickable::IGNORE,
+                text("", 12.0, INK),
+                Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(2)), ..default() },
+                BackgroundColor(hex(CREAM).with_alpha(0.8)),
+            ));
+        }
+    }
+    for kind in [UiText::AxisTitleX, UiText::AxisTitleY] {
+        commands.spawn((
+            kind,
+            LensOnly,
+            bevy::picking::Pickable::IGNORE,
+            text("", 13.0, INK),
+            Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(2)), ..default() },
             BackgroundColor(hex(CREAM).with_alpha(0.8)),
         ));
     }
@@ -485,7 +553,8 @@ fn on_button(
     disabled: Query<(), With<InteractionDisabled>>,
     mut bridge: ResMut<ThreadedSim>,
     mut selected_good: ResMut<lens::SelectedGood>,
-    lens_state: Res<LensState>,
+    mut prefs: ResMut<GoodPrefs>,
+    mut lens_cam: ResMut<LensCamera>,
     mut next_mode: ResMut<NextState<AppMode>>,
     mut view: ResMut<View>,
     mut selection: ResMut<Selection>,
@@ -550,12 +619,25 @@ fn on_button(
             }
         }
         UiAction::SelectSector(s) => selection.sector = Some(s),
-        UiAction::SelectGoodSlot(slot) => {
-            if let Some(f) = lens_state.flocks.get(slot).filter(|f| f.listed) {
-                selected_good.0 = Some(f.good);
+        UiAction::SelectGood(good) => selected_good.0 = Some(good),
+        UiAction::CloseGood => {
+            selected_good.0 = None;
+            selection.sector = None;
+        }
+        UiAction::ResetView => *lens_cam = LensCamera::default(),
+        UiAction::ToggleFavorite(good) => {
+            if !prefs.favorites.remove(&good) {
+                prefs.favorites.insert(good);
             }
         }
-        UiAction::CloseGood => selected_good.0 = None,
+        UiAction::SetColor(good, color) => match color {
+            Some(c) => {
+                prefs.colors.insert(good, c);
+            }
+            None => {
+                prefs.colors.remove(&good);
+            }
+        },
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -564,8 +646,8 @@ fn handle_keys(
     keys: Res<ButtonInput<KeyCode>>,
     mut view: ResMut<View>,
     mode: Res<State<AppMode>>,
-    mut bridge: ResMut<ThreadedSim>,
     mut selected_good: ResMut<lens::SelectedGood>,
+    mut bridge: ResMut<ThreadedSim>,
 ) {
     if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
         // Esc clears a selected good first, then leaves the lens.
@@ -703,6 +785,7 @@ fn update_selection_ring(selection: Res<Selection>, view: Res<View>, time: Res<T
 fn update_camera(
     time: Res<Time>,
     view: Res<View>,
+    lens_cam: Res<LensCamera>,
     mut blend: ResMut<CameraBlend>,
     mut cams: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
 ) {
@@ -716,32 +799,92 @@ fn update_camera(
     let s = blend.0;
     let e = s * s * (3.0 - 2.0 * s);
     let hex_pos = Vec3::new(0.0, 26.0, 24.0);
-    let lens_pos = LENS_ORIGIN + Vec3::new(0.0, 7.0, 17.0);
+    let pan = Vec3::new(lens_cam.pan.x, lens_cam.pan.y, 0.0);
+    // Face-on to the chart plane so X is screen right and Y is screen up.
+    let lens_pos = LENS_ORIGIN + pan + Vec3::new(0.0, 0.0, 30.0);
     let hex_look = Vec3::ZERO;
-    let lens_look = LENS_ORIGIN + Vec3::new(0.0, 0.5, 0.0);
+    let lens_look = LENS_ORIGIN + pan;
     for (mut tf, mut proj) in cams.iter_mut() {
         let pos = hex_pos.lerp(lens_pos, e);
         let look = hex_look.lerp(lens_look, e);
-        *tf = Transform::from_translation(pos).looking_at(look, Vec3::Y);
-        // Slow orbit in the lens.
-        if e > 0.99 {
-            let a = time.elapsed_secs() * 0.08;
-            let orbit = LENS_ORIGIN + Vec3::new(a.sin() * 17.0, 7.0, a.cos() * 17.0);
-            *tf = Transform::from_translation(orbit).looking_at(look, Vec3::Y);
-        }
-        let want_perspective = e > 0.5;
-        let is_perspective = matches!(*proj, Projection::Perspective(_));
-        if want_perspective != is_perspective {
-            *proj = if want_perspective {
-                Projection::Perspective(PerspectiveProjection { fov: 0.7, ..default() })
-            } else {
-                Projection::Orthographic(OrthographicProjection {
-                    scaling_mode: ScalingMode::FixedVertical { viewport_height: 34.0 },
-                    ..OrthographicProjection::default_3d()
-                })
-            };
+        let up = Vec3::Y.lerp(Vec3::Y, e);
+        *tf = Transform::from_translation(pos).looking_at(look, up);
+        let lens_height = LENS_VIEW_HEIGHT / lens_cam.zoom;
+        let height = 34.0 + (lens_height - 34.0) * e;
+        *proj = Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical { viewport_height: height },
+            ..OrthographicProjection::default_3d()
+        });
+    }
+}
+
+/// Viewport height of the lens at zoom 1.
+pub const LENS_VIEW_HEIGHT: f32 = 22.0;
+
+/// # Lens Navigation
+///
+/// Pans the Market Lens with right- or middle-drag and WASD or arrow keys,
+/// and zooms with the mouse wheel or +/-.
+#[allow(clippy::too_many_arguments)]
+fn lens_navigation(
+    time: Res<Time>,
+    view: Res<View>,
+    mode: Res<State<AppMode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    hover: Res<HoverMap>,
+    nodes: Query<(), With<Node>>,
+    mut lens_cam: ResMut<LensCamera>,
+    mut last_cursor: Local<Option<Vec2>>,
+) {
+    let wheel_delta: f32 = wheel.read().map(|w| w.y).sum();
+    if *view != View::MarketLens || *mode.get() != AppMode::Playing {
+        *last_cursor = None;
+        return;
+    }
+    let cursor = windows.single().ok().and_then(|w| w.cursor_position());
+    let over_ui = hover.values().any(|hits| hits.keys().any(|e| nodes.get(*e).is_ok()));
+    let dragging = buttons.pressed(MouseButton::Right) || buttons.pressed(MouseButton::Middle);
+    if dragging {
+        if let (Some(c), Some(prev), Ok(window)) = (cursor, *last_cursor, windows.single()) {
+            let world_per_px = (LENS_VIEW_HEIGHT / lens_cam.zoom) / window.height().max(1.0);
+            let d = c - prev;
+            lens_cam.pan += Vec2::new(-d.x, d.y) * world_per_px;
         }
     }
+    *last_cursor = cursor;
+    let dt = time.delta_secs();
+    let speed = 14.0 / lens_cam.zoom * dt;
+    let mut dir = Vec2::ZERO;
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+        dir.x -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+        dir.x += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+        dir.y += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+        dir.y -= 1.0;
+    }
+    lens_cam.pan += dir * speed;
+    let mut zoom_steps = 0.0;
+    if !over_ui {
+        zoom_steps += wheel_delta;
+    }
+    if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+        zoom_steps += 1.0;
+    }
+    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+        zoom_steps -= 1.0;
+    }
+    if zoom_steps != 0.0 {
+        lens_cam.zoom = (lens_cam.zoom * 1.12f32.powf(zoom_steps)).clamp(0.3, 6.0);
+    }
+    lens_cam.pan = lens_cam.pan.clamp(Vec2::splat(-40.0), Vec2::splat(40.0));
 }
 
 /// Shows the board or the lens depending on the blend, and hides UI roots
@@ -752,15 +895,13 @@ fn update_visibility(
     mode: Res<State<AppMode>>,
     mut board: Query<&mut Visibility, (With<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
     mut lens_q: Query<&mut Visibility, (With<LensPiece>, Without<BoardPiece>, Without<ModeRoot>)>,
-    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<SectorCardRoot>)>,
-    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<BoardPiece>, Without<LensPiece>, Without<SectorCardRoot>)>,
-    mut sector_card: Query<&mut Visibility, (With<SectorCardRoot>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>)>,
-    mut selected_good: ResMut<lens::SelectedGood>,
+    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<DetailBar>)>,
+    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<BoardPiece>, Without<LensPiece>, Without<DetailBar>)>,
+    mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>)>,
     mut hovered_good: ResMut<lens::HoveredGood>,
 ) {
     let lens_on = blend.0 > 0.5;
-    if !lens_on && (selected_good.0.is_some() || hovered_good.0.is_some()) {
-        selected_good.0 = None;
+    if !lens_on && hovered_good.0.is_some() {
         hovered_good.0 = None;
     }
     for (mut v, root) in lens_only.iter_mut() {
@@ -770,7 +911,7 @@ fn update_visibility(
         }
     }
     for mut v in sector_card.iter_mut() {
-        *v = if !lens_on && *mode.get() == AppMode::Playing { Visibility::Inherited } else { Visibility::Hidden };
+        *v = if *mode.get() == AppMode::Playing { Visibility::Inherited } else { Visibility::Hidden };
     }
     for mut v in board.iter_mut() {
         *v = if lens_on { Visibility::Hidden } else { Visibility::Inherited };
@@ -826,63 +967,21 @@ fn refresh_ui(
     view: Res<View>,
     mood: Res<MoodState>,
     flows: Res<FlowVisible>,
-    lens_state: Res<LensState>,
     mut texts: Query<(&UiText, &mut Text)>,
     mut buttons: Query<(&UiAction, &Children)>,
     mut button_texts: Query<&mut Text, Without<UiText>>,
     mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
 ) {
-    let ticker = if snapshot.top_goods.is_empty() {
-        "No trades yet".to_string()
-    } else {
-        snapshot
-            .top_goods
-            .iter()
-            .map(|q| {
-                let arrow = if q.change > 1e-9 { "+" } else if q.change < -1e-9 { "-" } else { "=" };
-                format!("{} {:.2}{}", q.name, q.price, arrow)
-            })
-            .collect::<Vec<_>>()
-            .join("   ")
-    };
     let run_word = if bridge.paused { "paused" } else { "running" };
     for (kind, mut t) in texts.iter_mut() {
         let s = match kind {
             UiText::TopDay => format!("Day {}", snapshot.day),
-            UiText::TopTicker => ticker.clone(),
             UiText::TopSummary => format!(
                 "Treasury {:.0} {}  |  Pops {}  |  Firms {}",
                 snapshot.treasury, snapshot.currency_name, snapshot.pops, snapshot.firms
             ),
             UiText::BgStatus => format!("{} - Day {} - {}", snapshot.example_name, snapshot.day, run_word),
-            UiText::SectorCard => match selection.sector {
-                Some(sector) => {
-                    let sum = snapshot.sector(sector);
-                    let mut s = format!("{}\n", sector.name());
-                    for line in sum.lines {
-                        s.push_str(&line);
-                        s.push('\n');
-                    }
-                    if sector == Sector::Market && *view == View::HomeHex {
-                        s.push_str("Click Market again or Inspect 3D Lens.");
-                    }
-                    s
-                }
-                None => "Click a sector to inspect it.".into(),
-            },
             UiText::Breadcrumb => if *view == View::MarketLens { ">".into() } else { "".into() },
-            UiText::LensLegend => {
-                if *view == View::MarketLens {
-                    let mut s = String::from("Market Lens - flocks by traded volume\n");
-                    for (i, q) in snapshot.top_goods.iter().enumerate() {
-                        s.push_str(&format!("{}. {}  vol {:.0}  price {:.2}\n", i + 1, q.name, q.volume, q.price));
-                    }
-                    let _ = &lens_state;
-                    s
-                } else {
-                    String::new()
-                }
-            }
             _ => continue,
         };
         if t.0 != s {

@@ -115,7 +115,48 @@ pub struct GoodQuote {
     pub price_trend: f64,
     /// The market's own smoothed recent value.
     pub recent_price: f64,
+    /// Mean units made a day over the rolling window.
+    pub rolling_production: f64,
+    /// [rolling_trend] as a percent of the earlier rolling price, so goods
+    /// at different price levels compare. The multi-day move the tickers show.
+    pub trend_pct: f64,
+    /// Participants by actor type, each split into buyers and sellers.
+    pub pops: ActorCounts,
+    pub firms: ActorCounts,
+    pub government: ActorCounts,
+    pub institutions: ActorCounts,
+    pub foreign: ActorCounts,
 }
+
+/// # Actor Counts
+///
+/// How many actors of one type buy and sell a good.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActorCounts {
+    pub buyers: u32,
+    pub sellers: u32,
+}
+
+impl ActorCounts {
+    pub fn total(&self) -> u32 {
+        self.buyers + self.sellers
+    }
+}
+
+impl GoodQuote {
+    /// All buyers of this good, every actor type.
+    pub fn buyers(&self) -> u32 {
+        self.pops.buyers + self.firms.buyers + self.government.buyers + self.institutions.buyers + self.foreign.buyers
+    }
+
+    /// All sellers of this good, every actor type.
+    pub fn sellers(&self) -> u32 {
+        self.pops.sellers + self.firms.sellers + self.government.sellers + self.institutions.sellers + self.foreign.sellers
+    }
+}
+
+/// Most goods the snapshot lists (and the Market chart shows).
+pub const MAX_CHART_GOODS: usize = 32;
 
 /// Days in the rolling window used for rolling price and volume.
 pub const ROLLING_WINDOW_DAYS: usize = 10;
@@ -128,6 +169,8 @@ pub const ROLLING_WINDOW_DAYS: usize = 10;
 pub struct GoodHistory {
     pub prices: Vec<f64>,
     pub volumes: Vec<f64>,
+    /// Units made on each recorded day, oldest first.
+    pub productions: Vec<f64>,
     /// Rolling prices recorded on earlier captures, oldest first, at most
     /// [ROLLING_WINDOW_DAYS] + 1 long.
     pub rolling_prices: Vec<f64>,
@@ -166,7 +209,9 @@ pub struct SimSnapshot {
     pub market_volume: f64,
     pub treasury: f64,
     pub currency_name: String,
-    /// Top traded goods by rolling volume, highest first.
+    /// Active traded goods by rolling volume, highest first, at most
+    /// [MAX_CHART_GOODS]. Currencies, money, time, and untradeable goods
+    /// are left out.
     pub top_goods: Vec<GoodQuote>,
     /// Sum of rolling volumes over the goods ranked for `top_goods`.
     pub rolling_market_volume: f64,
@@ -183,7 +228,100 @@ pub struct SimSnapshot {
     pub commands_applied: u64,
 }
 
+
+/// # Participants
+///
+/// Real actor counts for one good, by actor type, read from the play state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Participants {
+    pub pops: ActorCounts,
+    pub firms: ActorCounts,
+    pub government: ActorCounts,
+    pub institutions: ActorCounts,
+    pub foreign: ActorCounts,
+}
+
+fn process_makes(state: &PlayState, process: usize, good: usize) -> bool {
+    process != 0 && state.factuals.get_process(process).is_some_and(|p| p.outputs.iter().any(|o| o.good == good))
+}
+
+fn process_draws(state: &PlayState, process: usize, good: usize) -> bool {
+    process != 0
+        && state
+            .factuals
+            .get_process(process)
+            .is_some_and(|p| p.inputs.iter().any(|i| i.good == good || i.bucket.contains(&good)))
+}
+
+/// # Participants
+///
+/// Counts who buys and sells a good, by actor type:
+/// - pops: buyers are pops whose desires name the good or whose job draws
+///   it; sellers are pops whose job makes it;
+/// - firms: buyers run a line that draws it; sellers run a line that makes it;
+/// - government: buyers are nations bidding for it or provisioning it;
+///   sellers are nations provisioning it (they resell what they bought);
+/// - institutions: sellers are institutions whose charity or services good
+///   it is; buyers are institutions holding it otherwise;
+/// - foreign: the external market sells it here when it lists it or has
+///   imported it, and buys it from here when it has exported it.
+pub fn participants(state: &PlayState, good: usize) -> Participants {
+    let mut out = Participants::default();
+    let currency = state.market.principal();
+    for pop in state.actors.pops.values() {
+        let wants = pop.desires.iter().flatten().any(|d| d.target.iter().any(|t| t.good == good));
+        let draws = pop.job.lines.iter().any(|l| process_draws(state, l.process, good));
+        if wants || draws {
+            out.pops.buyers += 1;
+        }
+        if pop.job.lines.iter().any(|l| process_makes(state, l.process, good)) {
+            out.pops.sellers += 1;
+        }
+    }
+    for firm in state.actors.firms.values() {
+        if firm.production_lines().any(|l| process_draws(state, l.process, good)) {
+            out.firms.buyers += 1;
+        }
+        if firm.production_lines().any(|l| process_makes(state, l.process, good)) {
+            out.firms.sellers += 1;
+        }
+    }
+    for nation in state.actors.nations.values() {
+        let provisions = nation.modules.iter().any(|m| m.public_provision().is_some_and(|p| p.0 == good));
+        if nation.buy_bids.contains_key(&good) || provisions {
+            out.government.buyers += 1;
+        }
+        if provisions && nation.property.get(&good).copied().unwrap_or(0.0) > 0.0 {
+            out.government.sellers += 1;
+        }
+    }
+    for inst in state.actors.institutions.values() {
+        let sells = state
+            .factuals
+            .institutions
+            .get(&inst.id)
+            .is_some_and(|d| d.charity_good == Some(good) || d.services_good == Some(good));
+        if sells {
+            out.institutions.sellers += 1;
+        } else if inst.holding(good) > 0.0 && Some(good) != currency {
+            out.institutions.buyers += 1;
+        }
+    }
+    if let Some(ext) = state.market.external.as_ref() {
+        let imported = ext.total.by_good.get(&good).is_some_and(|f| f.import_units > 0.0);
+        let exported = ext.total.by_good.get(&good).is_some_and(|f| f.export_units > 0.0);
+        if ext.goods.contains_key(&good) || imported {
+            out.foreign.sellers = 1;
+        }
+        if exported {
+            out.foreign.buyers = 1;
+        }
+    }
+    out
+}
+
 impl SimSnapshot {
+
     /// # Sector Summary
     ///
     /// The summary for the sector, or an empty one before the first capture.
@@ -220,7 +358,14 @@ impl SimSnapshot {
         // while its rolling volume is above zero, so a quiet day does not
         // drop it from the lens.
         let mut history = previous.map(|p| p.history.clone()).unwrap_or_default();
-        let currency_or_money = |id: usize| Some(id) == currency || factuals.is_money(id);
+        // Time is the labor/utility unit, not a market good.
+        let time_good = 0usize;
+        let currency_or_money = |id: usize| {
+            Some(id) == currency
+                || factuals.is_money(id)
+                || id == time_good
+                || factuals.get_good(id).is_some_and(|g| g.name == "time" || g.is_untradeable())
+        };
         for (&id, row) in market.goods.iter() {
             if currency_or_money(id) {
                 continue;
@@ -228,16 +373,22 @@ impl SimSnapshot {
             let h = history.entry(id).or_default();
             h.prices.push(market.price(id));
             h.volumes.push(row.volume.max(0.0));
+            h.productions.push(row.production.max(0.0));
             if h.prices.len() > ROLLING_WINDOW_DAYS {
                 h.prices.remove(0);
                 h.volumes.remove(0);
+                h.productions.remove(0);
             }
         }
         let mut ranked: Vec<(usize, f64, f64)> = history
             .iter()
             .filter(|(id, _)| market.goods.contains_key(id))
             .map(|(id, h)| (*id, mean(&h.volumes), mean(&h.prices)))
-            .filter(|(_, rolling_volume, _)| *rolling_volume > 0.0)
+            .filter(|(id, rolling_volume, _)| {
+                // Traded lately, or active today: offered, sought, or made.
+                *rolling_volume > 0.0
+                    || market.goods.get(id).is_some_and(|r| r.offered > 0.0 || r.sought > 0.0 || r.production > 0.0)
+            })
             .collect();
         ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
         let rolling_market_volume: f64 = ranked.iter().map(|(_, v, _)| v).sum();
@@ -259,11 +410,12 @@ impl SimSnapshot {
             }
         }
         let mut top_goods: Vec<GoodQuote> = Vec::new();
-        for &(good, rolling_volume, rolling_price) in ranked.iter().take(8) {
+        for &(good, rolling_volume, rolling_price) in ranked.iter().take(MAX_CHART_GOODS) {
             let row = &market.goods[&good];
             let price = market.price(good);
             let before = previous.and_then(|p| p.history.get(&good)).and_then(|h| h.prices.last().copied());
             let earlier_rolling = earlier[&good];
+            let parts = participants(state, good);
             top_goods.push(GoodQuote {
                 good,
                 name: factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}")),
@@ -283,6 +435,13 @@ impl SimSnapshot {
                 makers: row.makers,
                 price_trend: row.price_trend,
                 recent_price: row.recent_price,
+                rolling_production: mean(&history[&good].productions),
+                trend_pct: if earlier_rolling.abs() > 1e-12 { (rolling_price - earlier_rolling) / earlier_rolling * 100.0 } else { 0.0 },
+                pops: parts.pops,
+                firms: parts.firms,
+                government: parts.government,
+                institutions: parts.institutions,
+                foreign: parts.foreign,
             });
         }
 
@@ -966,5 +1125,45 @@ mod threaded_tests {
         }
         let a = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
         assert!(a.history.values().all(|h| h.prices.len() == 1));
+    }
+}
+
+
+#[cfg(test)]
+mod participant_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_lists_active_goods_with_real_participants_and_multiday_trend() {
+        let mut state = crate::scenario::load_example(0).unwrap();
+        let mut prev: Option<SimSnapshot> = None;
+        for _ in 0..30 {
+            state.advance_turn();
+            prev = Some(SimSnapshot::capture(&state, "Market Town", prev.as_ref()));
+        }
+        let snap = prev.unwrap();
+        assert!(snap.top_goods.len() > 8, "more than the old 8-good cap: {}", snap.top_goods.len());
+        assert!(snap.top_goods.len() <= MAX_CHART_GOODS);
+        let currency = state.market.principal();
+        for q in &snap.top_goods {
+            assert_ne!(Some(q.good), currency);
+            assert_ne!(q.name, "time");
+            assert!(!state.factuals.is_money(q.good));
+            let p = participants(&state, q.good);
+            assert_eq!(q.pops, p.pops);
+            assert_eq!(q.firms, p.firms);
+            assert_eq!(q.government, p.government);
+            assert_eq!(q.institutions, p.institutions);
+            assert_eq!(q.foreign, p.foreign);
+            let h = &snap.history[&q.good];
+            assert!((q.rolling_production - mean(&h.productions)).abs() < 1e-9);
+        }
+        assert!(snap.top_goods.iter().any(|q| q.buyers() > 0 && q.sellers() > 0));
+        // Multi-day trend compares rolling prices a window apart.
+        for q in &snap.top_goods {
+            let h = &snap.history[&q.good];
+            assert!(h.rolling_prices.len() <= ROLLING_WINDOW_DAYS + 1);
+            assert!(q.trend_pct.is_finite());
+        }
     }
 }

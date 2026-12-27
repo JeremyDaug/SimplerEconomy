@@ -1,24 +1,32 @@
 //! # Market Lens
 //!
-//! The 3D boid market visualization. Each top traded good in the snapshot
-//! is a flock of boids circling the clearing core on its own ring.
+//! The living boid market chart. Each active traded good is one persistent
+//! flock placed on a chart plane: X is log rolling production (rolling
+//! volume when nothing is made), Y is log rolling price, and Z is a gentle
+//! depth per good.
 //!
-//! Flocks are persistent and keyed by good id. When a new snapshot
-//! arrives, each flock's target ring, pace, and boid count follow the
-//! rolling averages, and the boids already flying keep flying. Counts
-//! change at the margin: one or two boids grow in or shrink out at a
-//! time. Rings are labeled on screen, hovering a ring shows a short
-//! summary, and clicking one selects the good for a cel-shaded highlight
-//! and a detail card.
+//! A flock's boids stand for its participants. Shape is the actor type
+//! (pops points, firms bricks, government stars, institutions cylinders,
+//! foreign diamonds); all share the good's color. Buyers gather at the
+//! front of the flock's local motion, sellers at the back. Counts per
+//! actor type and role, and boid size, scale logarithmically.
+//!
+//! Each flock follows a chart anchor that glides as rolling averages
+//! change. Its local target loops a small figure-8 around that anchor on
+//! wall-clock time, so flocks keep moving while the sim is paused.
 
 use std::collections::HashMap;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
-use crate::boids::{boid_count, orbit_radius, step_boids_on_rings, Boid, BoidParams};
+use crate::boids::{
+    chart_x_value, depth_offset, log_boid_count, log_boid_size, map_axis, roving_heading, roving_offset, step_chart_boids, ActorKind,
+    ChartBoid, MarketRole, CHART_HALF_H, CHART_HALF_W,
+};
 use crate::palette::*;
-use crate::scene::BoardAssets;
-use crate::sim_bridge::{GoodQuote, SimSnapshot};
+use crate::sim_bridge::{ActorCounts, GoodQuote, SimSnapshot};
 
 /// Marks lens entities, shown only while the lens is open.
 #[derive(Component)]
@@ -27,18 +35,6 @@ pub struct LensPiece;
 /// UI shown only while the lens is open.
 #[derive(Component)]
 pub struct LensOnly;
-
-/// A clickable legend row for a flock slot.
-#[derive(Component)]
-pub struct LegendRow(pub usize);
-
-/// The color swatch in a legend row.
-#[derive(Component)]
-pub struct LegendSwatch(pub usize);
-
-/// The detail card for the selected good.
-#[derive(Component)]
-pub struct GoodPanel;
 
 /// The hover tooltip.
 #[derive(Component)]
@@ -54,46 +50,76 @@ pub struct BoidEntity {
 #[derive(Component)]
 pub struct BoidOutline;
 
-/// One orbit ring on the lens floor, tied to a flock slot.
-#[derive(Component)]
-pub struct RingSlot(pub usize);
+/// Most flocks the lens shows at once.
+pub const MAX_FLOCKS: usize = crate::sim_bridge::MAX_CHART_GOODS;
 
-/// Most flocks (and rings) the lens shows at once.
-pub const MAX_FLOCKS: usize = 8;
+/// One boid in a chart flock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Boid {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub flock: usize,
+    pub id: u64,
+    pub scale: f32,
+    pub retiring: bool,
+    pub kind: ActorKind,
+    pub role: MarketRole,
+}
 
 /// One persistent flock, one traded good.
 #[derive(Clone, Debug)]
 pub struct Flock {
     pub good: usize,
     pub name: String,
-    /// Current ring radius, eased toward the target.
-    pub radius: f32,
-    pub target_radius: f32,
-    /// Current pace multiplier, eased toward the target.
-    pub pace: f32,
-    pub target_pace: f32,
-    pub target_count: usize,
+    /// Current chart anchor, eased toward the target.
+    pub anchor: Vec3,
+    pub target_anchor: Vec3,
+    /// Boid size from rolling volume.
+    pub size: f32,
+    pub target_size: f32,
+    /// Target boid count per actor kind and role, indexed [kind][role].
+    pub targets: [[usize; 2]; 5],
     pub color: u32,
-    /// False once the good left the ranked list; its boids retire.
+    /// False once the good left the list; its boids retire.
     pub listed: bool,
-    /// Latest quote for this good, for labels and panels.
     pub quote: Option<GoodQuote>,
+}
+
+impl Flock {
+    pub fn target_count(&self) -> usize {
+        self.targets.iter().flatten().sum()
+    }
+}
+
+/// Log ranges of the chart axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisRange {
+    pub x_lo: f64,
+    pub x_hi: f64,
+    pub y_lo: f64,
+    pub y_hi: f64,
+}
+
+impl Default for AxisRange {
+    fn default() -> Self {
+        AxisRange { x_lo: 0.0, x_hi: 1.0, y_lo: 0.0, y_hi: 1.0 }
+    }
 }
 
 /// The lens simulation state.
 #[derive(Resource, Default)]
 pub struct LensState {
     pub boids: Vec<Boid>,
-    /// Flocks in ring order, innermost first.
     pub flocks: Vec<Flock>,
+    pub axes: AxisRange,
+    /// Wall-clock seconds driving the roving targets, runs while paused.
+    pub clock: f32,
     next_id: u64,
-    /// Seconds until the next margin adjustment.
     adjust_in: f32,
-    /// Last snapshot day and world the flocks were synced from.
     synced: Option<(u64, String)>,
 }
 
-/// The good selected in the lens, by good id.
+/// The good selected, by good id. Shared by the lens, ticker, and detail bar.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SelectedGood(pub Option<usize>);
 
@@ -101,90 +127,147 @@ pub struct SelectedGood(pub Option<usize>);
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoveredGood(pub Option<usize>);
 
+/// Player choices per good: favorites and color overrides.
+#[derive(Resource, Default, Debug, Clone, PartialEq)]
+pub struct GoodPrefs {
+    pub favorites: std::collections::BTreeSet<usize>,
+    pub colors: std::collections::BTreeMap<usize, u32>,
+}
+
+/// Accent swatches offered as color overrides.
+pub const OVERRIDE_SWATCHES: [u32; 5] = [0xC0392B, 0x1F6FB2, 0x2E8B57, 0xD4A017, 0x7D3C98];
+
 /// Flock colors, muted cartographic tones.
 pub const FLOCK_COLORS: [u32; 8] = [TERRACOTTA, SLATE, SAGE, OCHRE, 0x7A4E6D, 0x8A6A45, 0x3F6F6A, 0x9A4F4F];
 
 /// Where the lens sits, away from the board so the two never overlap.
 pub const LENS_ORIGIN: Vec3 = Vec3::new(0.0, -200.0, 0.0);
 
-/// Seconds between margin adjustments of boid counts.
 const ADJUST_EVERY: f32 = 0.35;
-/// Most boids one flock gains or loses per adjustment.
 const ADJUST_STEP: usize = 2;
-/// How fast a boid grows in or shrinks out, scale units a second.
 const SCALE_RATE: f32 = 2.5;
 
 /// # Good Color
 ///
-/// A stable color for a good, by its id, so a good keeps its color when
-/// its rank changes.
+/// A stable color for a good by its id.
 pub fn good_color(good: usize) -> u32 {
     FLOCK_COLORS[good % FLOCK_COLORS.len()]
 }
 
+/// # Counts For
+///
+/// Target boid counts per actor kind and role from a quote.
+pub fn counts_for(q: &GoodQuote) -> [[usize; 2]; 5] {
+    let c = |a: ActorCounts| [log_boid_count(a.buyers), log_boid_count(a.sellers)];
+    [c(q.pops), c(q.firms), c(q.government), c(q.institutions), c(q.foreign)]
+}
+
+fn role_index(role: MarketRole) -> usize {
+    match role {
+        MarketRole::Buyer => 0,
+        MarketRole::Seller => 1,
+    }
+}
+
+/// # Axis Ranges
+///
+/// Log ranges covering the listed goods, padded a little.
+pub fn axis_ranges(quotes: &[GoodQuote]) -> AxisRange {
+    let mut r = AxisRange { x_lo: f64::INFINITY, x_hi: f64::NEG_INFINITY, y_lo: f64::INFINITY, y_hi: f64::NEG_INFINITY };
+    for q in quotes {
+        let x = crate::boids::log_axis(chart_x_value(q.rolling_production, q.rolling_volume));
+        let y = crate::boids::log_axis(q.rolling_price);
+        r.x_lo = r.x_lo.min(x);
+        r.x_hi = r.x_hi.max(x);
+        r.y_lo = r.y_lo.min(y);
+        r.y_hi = r.y_hi.max(y);
+    }
+    if !r.x_lo.is_finite() {
+        return AxisRange::default();
+    }
+    let pad = |lo: f64, hi: f64| {
+        let span = (hi - lo).max(0.5);
+        (lo - span * 0.08, hi + span * 0.08)
+    };
+    let (x_lo, x_hi) = pad(r.x_lo, r.x_hi);
+    let (y_lo, y_hi) = pad(r.y_lo, r.y_hi);
+    AxisRange { x_lo, x_hi, y_lo, y_hi }
+}
+
+/// # Chart Anchor
+///
+/// The chart position of a quote under the axis ranges.
+pub fn chart_anchor(q: &GoodQuote, axes: &AxisRange) -> Vec3 {
+    let x = map_axis(chart_x_value(q.rolling_production, q.rolling_volume), axes.x_lo, axes.x_hi, CHART_HALF_W);
+    // map_axis takes a value, not a log; ranges are logs, so map logs directly.
+    let map_log = |lv: f64, lo: f64, hi: f64, half: f32| {
+        let t = if (hi - lo).abs() < 1e-9 { 0.5 } else { ((lv - lo) / (hi - lo)).clamp(0.0, 1.0) };
+        (t as f32 * 2.0 - 1.0) * half
+    };
+    let _ = x;
+    Vec3::new(
+        map_log(crate::boids::log_axis(chart_x_value(q.rolling_production, q.rolling_volume)), axes.x_lo, axes.x_hi, CHART_HALF_W),
+        map_log(crate::boids::log_axis(q.rolling_price), axes.y_lo, axes.y_hi, CHART_HALF_H),
+        depth_offset(q.good),
+    )
+}
+
 impl LensState {
-    /// # Flock Of Good
-    ///
-    /// The slot of the flock for a good, if it has one.
     pub fn slot_of(&self, good: usize) -> Option<usize> {
         self.flocks.iter().position(|f| f.good == good)
     }
 
-    /// # Live Count
-    ///
-    /// Boids of a flock that are not retiring.
     pub fn live_count(&self, slot: usize) -> usize {
         self.boids.iter().filter(|b| b.flock == slot && !b.retiring).count()
     }
 
-    /// # Rings
-    ///
-    /// Each listed flock's good and current ring radius.
-    pub fn rings(&self) -> Vec<(usize, f32)> {
-        self.flocks.iter().filter(|f| f.listed).map(|f| (f.good, f.radius)).collect()
+    fn live_role(&self, slot: usize, kind: ActorKind, role: MarketRole) -> usize {
+        self.boids.iter().filter(|b| b.flock == slot && !b.retiring && b.kind == kind && b.role == role).count()
     }
 
-    fn spawn_boid(&mut self, slot: usize, k: usize, scale: f32) {
-        let r = self.flocks[slot].radius;
-        let ang = (self.next_id as f32) * 2.399_963 + slot as f32 + k as f32 * 0.7;
-        let rr = r + ((k % 5) as f32 - 2.0) * 0.25;
+    /// Local target of a flock: its anchor plus the roving offset.
+    pub fn local_target(&self, slot: usize) -> Vec3 {
+        let f = &self.flocks[slot];
+        f.anchor + roving_offset(self.clock, f.good)
+    }
+
+    fn spawn_boid(&mut self, slot: usize, kind: ActorKind, role: MarketRole, scale: f32) {
+        let target = self.local_target(slot);
+        let heading = roving_heading(self.clock, self.flocks[slot].good);
+        let base = crate::boids::role_slot(target, heading, kind, role);
         self.next_id += 1;
+        let a = self.next_id as f32 * 2.399_963;
         self.boids.push(Boid {
-            pos: Vec3::new(rr * ang.cos(), ((k % 7) as f32 - 3.0) * 0.25, rr * ang.sin()),
-            vel: Vec3::new(-ang.sin(), 0.0, ang.cos()) * 2.0,
+            pos: base + Vec3::new(a.cos(), a.sin(), 0.0) * 0.4,
+            vel: heading * 1.0,
             flock: slot,
             id: self.next_id,
             scale,
             retiring: false,
+            kind,
+            role,
         });
     }
 
     /// # Sync Targets
     ///
-    /// Reads a snapshot and updates flock targets: ring order by rolling
-    /// volume, target count from rolling volume, pace from rolling volume
-    /// share. Existing boids are kept and remapped to their good's new
-    /// slot. Returns nothing; boid counts change later in
-    /// [LensState::adjust_margin].
+    /// Reads a snapshot and updates flock anchors, sizes, and per-role
+    /// counts. Existing boids are kept and remapped to their good.
     pub fn sync_targets(&mut self, snapshot: &SimSnapshot) {
-        let quotes = &snapshot.top_goods;
-        let max_volume = quotes.iter().map(|q| q.rolling_volume).fold(0.0, f64::max);
-
-        // Remember which good each boid belongs to before slots change.
+        let quotes: Vec<&GoodQuote> = snapshot.top_goods.iter().take(MAX_FLOCKS).collect();
+        self.axes = axis_ranges(&snapshot.top_goods);
         let owner: Vec<Option<usize>> = self.boids.iter().map(|b| self.flocks.get(b.flock).map(|f| f.good)).collect();
-
         let mut next: Vec<Flock> = Vec::new();
-        for (rank, q) in quotes.iter().take(MAX_FLOCKS).enumerate() {
-            let share = if max_volume > 0.0 { (q.rolling_volume / max_volume).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            let target_radius = orbit_radius(rank);
-            let target_pace = 0.8 + 0.4 * share;
-            let target_count = boid_count(q.rolling_volume, max_volume);
+        for q in quotes {
+            let target_anchor = chart_anchor(q, &self.axes);
+            let target_size = log_boid_size(q.rolling_volume);
+            let targets = counts_for(q);
             match self.flocks.iter().find(|f| f.good == q.good) {
                 Some(old) => next.push(Flock {
                     name: q.name.clone(),
-                    target_radius,
-                    target_pace,
-                    target_count,
+                    target_anchor,
+                    target_size,
+                    targets,
                     listed: true,
                     quote: Some(q.clone()),
                     ..old.clone()
@@ -192,29 +275,26 @@ impl LensState {
                 None => next.push(Flock {
                     good: q.good,
                     name: q.name.clone(),
-                    radius: target_radius,
-                    target_radius,
-                    pace: target_pace,
-                    target_pace,
-                    target_count,
+                    anchor: target_anchor,
+                    target_anchor,
+                    size: target_size,
+                    target_size,
+                    targets,
                     color: good_color(q.good),
                     listed: true,
                     quote: Some(q.clone()),
                 }),
             }
         }
-        // Goods that dropped out keep their flock until their boids retire.
         for old in self.flocks.iter() {
             if !next.iter().any(|f| f.good == old.good) {
                 let mut leaving = old.clone();
                 leaving.listed = false;
-                leaving.target_count = 0;
+                leaving.targets = [[0; 2]; 5];
                 next.push(leaving);
             }
         }
         self.flocks = next;
-
-        // Remap boids to their good's slot; orphaned boids retire.
         for (b, good) in self.boids.iter_mut().zip(owner) {
             match good.and_then(|g| self.flocks.iter().position(|f| f.good == g)) {
                 Some(slot) => b.flock = slot,
@@ -223,9 +303,6 @@ impl LensState {
         }
     }
 
-    /// # Reset
-    ///
-    /// Clears every flock and boid, for a replaced world.
     pub fn reset(&mut self) {
         self.boids.clear();
         self.flocks.clear();
@@ -234,27 +311,29 @@ impl LensState {
 
     /// # Adjust Margin
     ///
-    /// Moves each flock's boid count toward its target by at most
-    /// [ADJUST_STEP]: new boids grow in on the ring, excess boids start
-    /// retiring. Flocks whose boids have all gone are dropped.
+    /// Moves each actor kind and role toward its target count by at most
+    /// [ADJUST_STEP].
     pub fn adjust_margin(&mut self) {
         for slot in 0..self.flocks.len() {
-            let target = self.flocks[slot].target_count;
-            let live = self.live_count(slot);
-            if live < target {
-                let add = (target - live).min(ADJUST_STEP);
-                for k in 0..add {
-                    self.spawn_boid(slot, live + k, 0.05);
-                }
-            } else if live > target {
-                let mut remove = (live - target).min(ADJUST_STEP);
-                for b in self.boids.iter_mut().rev() {
-                    if remove == 0 {
-                        break;
-                    }
-                    if b.flock == slot && !b.retiring {
-                        b.retiring = true;
-                        remove -= 1;
+            for kind in ActorKind::ALL {
+                for role in MarketRole::ALL {
+                    let target = self.flocks[slot].targets[kind.index()][role_index(role)];
+                    let live = self.live_role(slot, kind, role);
+                    if live < target {
+                        for _ in 0..(target - live).min(ADJUST_STEP) {
+                            self.spawn_boid(slot, kind, role, 0.05);
+                        }
+                    } else if live > target {
+                        let mut remove = (live - target).min(ADJUST_STEP);
+                        for b in self.boids.iter_mut().rev() {
+                            if remove == 0 {
+                                break;
+                            }
+                            if b.flock == slot && !b.retiring && b.kind == kind && b.role == role {
+                                b.retiring = true;
+                                remove -= 1;
+                            }
+                        }
                     }
                 }
             }
@@ -263,13 +342,14 @@ impl LensState {
 
     /// # Advance
     ///
-    /// Eases rings and paces toward their targets, grows and shrinks
-    /// boids, removes finished retirees, and drops empty unlisted flocks.
+    /// Advances the roving clock, eases anchors and sizes, grows and
+    /// shrinks boids, and drops empty unlisted flocks.
     pub fn advance(&mut self, dt: f32) {
+        self.clock += dt;
         let ease = 1.0 - (-dt * 1.5).exp();
         for f in self.flocks.iter_mut() {
-            f.radius += (f.target_radius - f.radius) * ease;
-            f.pace += (f.target_pace - f.pace) * ease;
+            f.anchor = f.anchor.lerp(f.target_anchor, ease);
+            f.size += (f.target_size - f.size) * ease;
         }
         for b in self.boids.iter_mut() {
             if b.retiring {
@@ -279,8 +359,6 @@ impl LensState {
             }
         }
         self.boids.retain(|b| !(b.retiring && b.scale <= 0.0));
-
-        // Drop unlisted flocks with no boids left, remapping slots.
         let keep: Vec<bool> = (0..self.flocks.len())
             .map(|slot| self.flocks[slot].listed || self.boids.iter().any(|b| b.flock == slot))
             .collect();
@@ -304,83 +382,214 @@ impl LensState {
             });
         }
     }
+
+    /// Steps the boids toward their flocks' local targets.
+    pub fn step(&mut self, dt: f32) {
+        let targets: Vec<Vec3> = (0..self.flocks.len()).map(|s| self.local_target(s)).collect();
+        let headings: Vec<Vec3> = self.flocks.iter().map(|f| roving_heading(self.clock, f.good)).collect();
+        let mut chart: Vec<ChartBoid> = self
+            .boids
+            .iter()
+            .map(|b| ChartBoid { pos: b.pos, vel: b.vel, flock: b.flock, kind: b.kind, role: b.role })
+            .collect();
+        step_chart_boids(&mut chart, &targets, &headings, dt);
+        for (b, c) in self.boids.iter_mut().zip(chart) {
+            b.pos = c.pos;
+            b.vel = c.vel;
+        }
+    }
 }
 
-/// # Ring At
+/// # Flock At
 ///
-/// Hit-tests a point on the lens floor, relative to the lens center, against
-/// rings given as (good, radius). Returns the good whose ring is nearest
-/// in radial distance, if within `band`.
-pub fn ring_at(point: Vec2, rings: &[(usize, f32)], band: f32) -> Option<usize> {
-    let r = point.length();
+/// The listed flock whose local target is nearest to a chart point, if
+/// within radius.
+pub fn flock_at(point: Vec2, targets: &[(usize, Vec2)], radius: f32) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
-    for &(good, radius) in rings {
-        let d = (r - radius).abs();
-        if d <= band && best.is_none_or(|(_, bd)| d < bd) {
+    for &(good, p) in targets {
+        let d = (p - point).length();
+        if d <= radius && best.is_none_or(|(_, bd)| d < bd) {
             best = Some((good, d));
         }
     }
     best.map(|(g, _)| g)
 }
 
-/// Half the gap between neighboring rings, the hit band for a ring.
-pub const RING_BAND: f32 = 0.45;
+pub const HIT_RADIUS: f32 = 1.6;
+
+// ---------- meshes ----------
+
+fn mesh_from(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Mesh {
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_indices(Indices::U32(indices));
+    mesh.duplicate_vertices();
+    mesh.compute_flat_normals();
+    mesh
+}
+
+/// Extrudes a 2D outline (counter-clockwise) into a prism along Z.
+fn prism(outline: &[Vec2], depth: f32) -> Mesh {
+    let n = outline.len();
+    let hz = depth / 2.0;
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    // Front and back fans.
+    for (z, front) in [(hz, true), (-hz, false)] {
+        let base = positions.len() as u32;
+        positions.push([0.0, 0.0, z]);
+        for p in outline {
+            positions.push([p.x, p.y, z]);
+        }
+        for i in 0..n as u32 {
+            let a = base + 1 + i;
+            let b = base + 1 + (i + 1) % n as u32;
+            if front {
+                indices.extend_from_slice(&[base, a, b]);
+            } else {
+                indices.extend_from_slice(&[base, b, a]);
+            }
+        }
+    }
+    for i in 0..n {
+        let a = outline[i];
+        let b = outline[(i + 1) % n];
+        let base = positions.len() as u32;
+        positions.extend_from_slice(&[[a.x, a.y, hz], [b.x, b.y, hz], [b.x, b.y, -hz], [a.x, a.y, -hz]]);
+        indices.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+    }
+    mesh_from(positions, indices)
+}
+
+/// A 5-point star prism.
+pub fn star_mesh() -> Mesh {
+    let mut pts = Vec::new();
+    for i in 0..10 {
+        let r = if i % 2 == 0 { 0.36 } else { 0.16 };
+        let a = std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        pts.push(Vec2::new(a.cos() * r, a.sin() * r));
+    }
+    prism(&pts, 0.16)
+}
+
+/// A faceted diamond (octahedron), point along +Y.
+pub fn diamond_mesh() -> Mesh {
+    let top = [0.0, 0.42, 0.0];
+    let bottom = [0.0, -0.42, 0.0];
+    let ring = [[0.26, 0.0, 0.0], [0.0, 0.0, 0.26], [-0.26, 0.0, 0.0], [0.0, 0.0, -0.26]];
+    let mut positions = Vec::new();
+    let mut indices = Vec::new();
+    for i in 0..4 {
+        let a = ring[i];
+        let b = ring[(i + 1) % 4];
+        let base = positions.len() as u32;
+        positions.extend_from_slice(&[top, a, b]);
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+        let base = positions.len() as u32;
+        positions.extend_from_slice(&[bottom, b, a]);
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+    mesh_from(positions, indices)
+}
+
+/// Meshes per actor kind.
+#[derive(Resource)]
+pub struct ActorMeshes {
+    pub meshes: [Handle<Mesh>; 5],
+}
+
+impl ActorMeshes {
+    pub fn get(&self, kind: ActorKind) -> Handle<Mesh> {
+        self.meshes[kind.index()].clone()
+    }
+}
+
+/// Chart axis line or gridline.
+#[derive(Component)]
+pub struct ChartLine;
 
 /// # Spawn Lens
 ///
-/// Builds the lens stage: paper backdrop, clearing core, and orbit rings.
-pub fn spawn_lens(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, assets: Res<BoardAssets>) {
+/// Builds the chart stage: paper backdrop, axes, and gridlines.
+pub fn spawn_lens(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let paper = materials.add(StandardMaterial { base_color: hex(CREAM), unlit: true, ..default() });
     commands.spawn((
         LensPiece,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(120.0, 120.0))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(160.0, 160.0))),
         MeshMaterial3d(paper),
-        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, -1.2, 0.0)),
+        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, 0.0, -3.0)).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         Visibility::Hidden,
     ));
-    // Clearing core: an ink-rimmed ochre disc.
+    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let ink = materials.add(StandardMaterial { base_color: hex(INK), unlit: true, ..default() });
+    let grid = materials.add(StandardMaterial { base_color: hex(0xD8CDB6), unlit: true, ..default() });
+    let z = -2.6;
+    // Axes: left and bottom.
     commands.spawn((
         LensPiece,
-        Mesh3d(assets.cylinder.clone()),
-        MeshMaterial3d(assets.ink.clone()),
-        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, -1.1, 0.0)).with_scale(Vec3::new(3.4, 0.2, 3.4)),
+        ChartLine,
+        Mesh3d(cube.clone()),
+        MeshMaterial3d(ink.clone()),
+        Transform::from_translation(LENS_ORIGIN + Vec3::new(-CHART_HALF_W - 0.6, 0.0, z)).with_scale(Vec3::new(0.06, CHART_HALF_H * 2.0 + 1.2, 0.02)),
         Visibility::Hidden,
     ));
-    let core = materials.add(StandardMaterial { base_color: hex(OCHRE), unlit: true, ..default() });
     commands.spawn((
         LensPiece,
-        Mesh3d(assets.cylinder.clone()),
-        MeshMaterial3d(core),
-        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, -1.0, 0.0)).with_scale(Vec3::new(3.0, 0.25, 3.0)),
+        ChartLine,
+        Mesh3d(cube.clone()),
+        MeshMaterial3d(ink),
+        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, -CHART_HALF_H - 0.6, z)).with_scale(Vec3::new(CHART_HALF_W * 2.0 + 1.2, 0.06, 0.02)),
         Visibility::Hidden,
     ));
-    // Unit rings, scaled to each flock's current radius.
-    let unit = meshes.add(Torus::new(0.97, 1.03));
-    for slot in 0..MAX_FLOCKS {
-        let ring = materials.add(StandardMaterial { base_color: hex(0xCFC4AC), unlit: true, ..default() });
+    for i in 1..5 {
+        let fx = -CHART_HALF_W + (CHART_HALF_W * 2.0) * i as f32 / 5.0;
         commands.spawn((
             LensPiece,
-            RingSlot(slot),
-            Mesh3d(unit.clone()),
-            MeshMaterial3d(ring),
-            Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, -0.85, 0.0)).with_scale(Vec3::new(orbit_radius(slot), 1.0, orbit_radius(slot))),
+            ChartLine,
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(grid.clone()),
+            Transform::from_translation(LENS_ORIGIN + Vec3::new(fx, 0.0, z - 0.05)).with_scale(Vec3::new(0.025, CHART_HALF_H * 2.0 + 1.2, 0.02)),
+            Visibility::Hidden,
+        ));
+        let fy = -CHART_HALF_H + (CHART_HALF_H * 2.0) * i as f32 / 5.0;
+        commands.spawn((
+            LensPiece,
+            ChartLine,
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(grid.clone()),
+            Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, fy, z - 0.05)).with_scale(Vec3::new(CHART_HALF_W * 2.0 + 1.2, 0.025, 0.02)),
             Visibility::Hidden,
         ));
     }
-    commands.insert_resource(BoidMesh(meshes.add(Cone::new(0.16, 0.55))));
+    commands.insert_resource(ActorMeshes {
+        meshes: [
+            meshes.add(Cone::new(0.17, 0.55)),
+            meshes.add(Cuboid::new(0.62, 0.26, 0.26)),
+            meshes.add(star_mesh()),
+            meshes.add(Cylinder::new(0.2, 0.46)),
+            meshes.add(diamond_mesh()),
+        ],
+    });
     commands.init_resource::<SelectedGood>();
     commands.init_resource::<HoveredGood>();
+    commands.init_resource::<GoodPrefs>();
+    commands.init_resource::<LensCamera>();
 }
 
-/// Handle to the boid mesh, stored as a resource by [spawn_lens].
-#[derive(Resource)]
-pub struct BoidMesh(pub Handle<Mesh>);
+/// Pan and zoom of the Market Lens camera.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct LensCamera {
+    pub pan: Vec2,
+    pub zoom: f32,
+}
+
+impl Default for LensCamera {
+    fn default() -> Self {
+        LensCamera { pan: Vec2::ZERO, zoom: 1.0 }
+    }
+}
 
 /// # Sync Flocks
-///
-/// When a new snapshot arrives, updates persistent flock targets. Boids
-/// are never despawned wholesale; only a replaced world (a different
-/// example, or the day going back to 0) starts the lens over.
 pub fn sync_flocks(snapshot: Res<SimSnapshot>, mut lens: ResMut<LensState>, time: Res<Time>) {
     let key = (snapshot.day, snapshot.example_name.clone());
     let fresh = lens.synced.as_ref() != Some(&key);
@@ -395,11 +604,14 @@ pub fn sync_flocks(snapshot: Res<SimSnapshot>, mut lens: ResMut<LensState>, time
         let first = lens.flocks.is_empty();
         lens.sync_targets(&snapshot);
         if first {
-            // Opening population: place every boid at once, full size.
             for slot in 0..lens.flocks.len() {
-                let target = lens.flocks[slot].target_count;
-                for k in 0..target {
-                    lens.spawn_boid(slot, k, 1.0);
+                for kind in ActorKind::ALL {
+                    for role in MarketRole::ALL {
+                        let n = lens.flocks[slot].targets[kind.index()][role_index(role)];
+                        for _ in 0..n {
+                            lens.spawn_boid(slot, kind, role, 1.0);
+                        }
+                    }
                 }
             }
         }
@@ -413,7 +625,6 @@ pub fn sync_flocks(snapshot: Res<SimSnapshot>, mut lens: ResMut<LensState>, time
     }
 }
 
-/// Materials for boids, cached by color and look.
 #[derive(Default)]
 pub struct BoidMaterials {
     cache: HashMap<(u32, u8), Handle<StandardMaterial>>,
@@ -424,16 +635,15 @@ fn mix(a: u32, b: u32, t: f32) -> Color {
     hex(a).mix(&hex(b), t)
 }
 
-/// Look codes for boid materials.
 const LOOK_NORMAL: u8 = 0;
 const LOOK_DIM: u8 = 1;
 const LOOK_SELECTED: u8 = 2;
 
 /// # Step Lens
 ///
-/// Advances flocks and boids, then keeps one rendered entity per boid,
-/// moving, scaling, and shading it. Selected flocks get a lit, stepped
-/// cel look with a dark ink hull; other flocks dim while one is selected.
+/// Advances flocks and boids and keeps one rendered entity per boid with
+/// the mesh of its actor kind and the color of its good (or the player's
+/// override).
 #[allow(clippy::too_many_arguments)]
 pub fn step_lens(
     time: Res<Time>,
@@ -441,25 +651,26 @@ pub fn step_lens(
     mut lens: ResMut<LensState>,
     selected: Res<SelectedGood>,
     hovered: Res<HoveredGood>,
-    boid_mesh: Res<BoidMesh>,
+    prefs: Res<GoodPrefs>,
+    actor_meshes: Res<ActorMeshes>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut cache: Local<BoidMaterials>,
-    mut entities: Query<(Entity, &BoidEntity, &mut Transform, &mut MeshMaterial3d<StandardMaterial>, &Children), Without<RingSlot>>,
+    mut entities: Query<(Entity, &BoidEntity, &mut Transform, &mut MeshMaterial3d<StandardMaterial>, &Children), Without<BoidOutline>>,
     mut outlines: Query<&mut Visibility, With<BoidOutline>>,
-    mut rings: Query<(&RingSlot, &mut Transform, &mut MeshMaterial3d<StandardMaterial>, &mut Visibility), (Without<BoidEntity>, Without<BoidOutline>)>,
 ) {
     let dt = time.delta_secs().min(0.05);
     lens.advance(dt);
-    let rings_r: Vec<f32> = lens.flocks.iter().map(|f| f.radius).collect();
-    let paces: Vec<f32> = lens.flocks.iter().map(|f| f.pace).collect();
-    let mut boids = std::mem::take(&mut lens.boids);
-    step_boids_on_rings(&mut boids, &BoidParams::default(), dt, &rings_r, &paces);
-    lens.boids = boids;
+    lens.step(dt);
 
     let selected_slot = selected.0.and_then(|g| lens.slot_of(g));
     let hovered_slot = hovered.0.and_then(|g| lens.slot_of(g));
+    let color_of = |slot: usize| {
+        lens.flocks
+            .get(slot)
+            .map(|f| prefs.colors.get(&f.good).copied().unwrap_or(f.color))
+            .unwrap_or(INK)
+    };
 
-    // Match rendered boids to live boids by id.
     let by_id: HashMap<u64, usize> = lens.boids.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
     let mut drawn: HashMap<u64, ()> = HashMap::new();
     for (entity, tag, mut tf, mut mat, children) in entities.iter_mut() {
@@ -468,13 +679,14 @@ pub fn step_lens(
             continue;
         };
         drawn.insert(tag.id, ());
-        let b = &lens.boids[i];
+        let b = lens.boids[i];
         tf.translation = LENS_ORIGIN + b.pos;
         if b.vel.length_squared() > 1e-6 {
             tf.rotation = Quat::from_rotation_arc(Vec3::Y, b.vel.normalize());
         }
         let sel = selected_slot == Some(b.flock);
-        tf.scale = Vec3::splat(b.scale.max(0.001) * if sel { 1.35 } else { 1.0 });
+        let size = lens.flocks.get(b.flock).map(|f| f.size).unwrap_or(1.0);
+        tf.scale = Vec3::splat(b.scale.max(0.001) * size * if sel { 1.3 } else { 1.0 });
         let look = if sel {
             LOOK_SELECTED
         } else if selected_slot.is_some() {
@@ -484,8 +696,7 @@ pub fn step_lens(
         } else {
             LOOK_NORMAL
         };
-        let color = lens.flocks.get(b.flock).map(|f| f.color).unwrap_or(INK);
-        let handle = boid_material(&mut materials, &mut cache, color, look);
+        let handle = boid_material(&mut materials, &mut cache, color_of(b.flock), look);
         if mat.0 != handle {
             mat.0 = handle;
         }
@@ -509,52 +720,24 @@ pub fn step_lens(
     let missing: Vec<usize> = lens.boids.iter().enumerate().filter(|(_, b)| !drawn.contains_key(&b.id)).map(|(i, _)| i).collect();
     for i in missing {
         let b = lens.boids[i];
-        let color = lens.flocks.get(b.flock).map(|f| f.color).unwrap_or(INK);
-        let mat = boid_material(&mut materials, &mut cache, color, LOOK_NORMAL);
+        let mat = boid_material(&mut materials, &mut cache, color_of(b.flock), LOOK_NORMAL);
+        let mesh = actor_meshes.get(b.kind);
         commands
             .spawn((
                 LensPiece,
                 BoidEntity { id: b.id },
-                Mesh3d(boid_mesh.0.clone()),
+                Mesh3d(mesh.clone()),
                 MeshMaterial3d(mat),
                 Transform::from_translation(LENS_ORIGIN + b.pos).with_scale(Vec3::splat(b.scale.max(0.001))),
                 Visibility::Hidden,
             ))
             .with_child((
                 BoidOutline,
-                Mesh3d(boid_mesh.0.clone()),
+                Mesh3d(mesh),
                 MeshMaterial3d(outline_mat.clone()),
                 Transform::from_scale(Vec3::splat(1.45)),
                 Visibility::Hidden,
             ));
-    }
-
-    // Rings follow their flock's radius and show selection.
-    for (slot, mut tf, mat, mut vis) in rings.iter_mut() {
-        match lens.flocks.get(slot.0) {
-            Some(f) => {
-                let sel = selected_slot == Some(slot.0);
-                let hov = hovered_slot == Some(slot.0);
-                let thickness = if sel { 3.0 } else if hov { 2.0 } else { 1.0 };
-                tf.scale = Vec3::new(f.radius, thickness, f.radius);
-                let color = if sel {
-                    hex(INK)
-                } else if selected_slot.is_some() {
-                    mix(f.color, CREAM, 0.65)
-                } else {
-                    mix(f.color, CREAM, 0.35)
-                };
-                if let Some(mut m) = materials.get_mut(&mat.0) {
-                    if m.base_color != color {
-                        m.base_color = color;
-                    }
-                }
-                let _ = &mut vis;
-            }
-            None => {
-                tf.scale = Vec3::new(0.001, 1.0, 0.001);
-            }
-        }
     }
 }
 
@@ -564,8 +747,6 @@ fn boid_material(materials: &mut Assets<StandardMaterial>, cache: &mut BoidMater
     }
     let m = match look {
         LOOK_SELECTED => StandardMaterial {
-            // Lit, so the directional light gives a stepped cel-like split
-            // between the lit and shaded faces of the cone.
             base_color: mix(color, 0xFFFFFF, 0.25),
             unlit: false,
             perceptual_roughness: 1.0,
@@ -582,109 +763,123 @@ fn boid_material(materials: &mut Assets<StandardMaterial>, cache: &mut BoidMater
 }
 
 #[cfg(test)]
-mod tests {
+mod living_chart_tests {
     use super::*;
+    use crate::boids::{ActorKind, MarketRole};
 
-    #[test]
-    fn lens_origin_is_far_from_board() {
-        assert!(LENS_ORIGIN.y < -100.0);
-    }
-
-    fn quote(good: usize, rolling_volume: f64) -> GoodQuote {
+    fn quote(good: usize, price: f64, volume: f64) -> GoodQuote {
         GoodQuote {
             good,
             name: format!("good {good}"),
-            price: 1.0,
-            volume: rolling_volume,
+            price,
+            volume,
             change: 0.0,
-            rolling_price: 1.0,
-            rolling_volume,
+            rolling_price: price,
+            rolling_volume: volume,
             rolling_trend: 0.0,
             market_share: 0.0,
             offered: 0.0,
             sought: 0.0,
             wanted: 0.0,
-            production: 0.0,
+            production: volume,
             consumption: 0.0,
             stock: 0.0,
             makers: 0,
             price_trend: 0.0,
-            recent_price: 0.0,
-        }
-    }
-
-    fn snap(day: u64, goods: &[(usize, f64)]) -> SimSnapshot {
-        SimSnapshot {
-            day,
-            example_name: "Market Town".into(),
-            top_goods: goods.iter().map(|&(g, v)| quote(g, v)).collect(),
-            ..default()
+            recent_price: price,
+            rolling_production: volume,
+            trend_pct: 0.0,
+            pops: ActorCounts { buyers: 20, sellers: 3 },
+            firms: ActorCounts { buyers: 2, sellers: 4 },
+            government: ActorCounts { buyers: 1, sellers: 0 },
+            institutions: ActorCounts { buyers: 0, sellers: 1 },
+            foreign: ActorCounts { buyers: 0, sellers: 1 },
         }
     }
 
     #[test]
-    fn persistent_flocks_keep_boid_positions_across_days() {
+    fn flocks_are_composed_by_actor_type_and_role() {
+        let q = quote(1, 1.0, 10.0);
+        let c = counts_for(&q);
+        assert_eq!(c[ActorKind::Pop.index()], [log_boid_count(20), log_boid_count(3)]);
+        assert_eq!(c[ActorKind::Firm.index()], [log_boid_count(2), log_boid_count(4)]);
+        assert_eq!(c[ActorKind::Government.index()], [1 + 0, 0].map(|n| if n == 0 { 0 } else { log_boid_count(1) }));
+        assert_eq!(c[ActorKind::Institution.index()][1], log_boid_count(1));
+        assert_eq!(c[ActorKind::Foreign.index()][0], 0);
         let mut lens = LensState::default();
-        let a = snap(1, &[(1, 100.0), (2, 40.0)]);
-        lens.sync_targets(&a);
-        lens.synced = Some((1, "Market Town".into()));
-        for slot in 0..lens.flocks.len() {
-            let n = lens.flocks[slot].target_count;
-            for k in 0..n {
-                lens.spawn_boid(slot, k, 1.0);
+        let snap = SimSnapshot { day: 1, example_name: "Market Town".into(), top_goods: vec![q], ..default() };
+        lens.sync_targets(&snap);
+        for kind in ActorKind::ALL {
+            for role in MarketRole::ALL {
+                let n = lens.flocks[0].targets[kind.index()][if role == MarketRole::Buyer { 0 } else { 1 }];
+                for _ in 0..n {
+                    lens.spawn_boid(0, kind, role, 1.0);
+                }
             }
         }
-        for _ in 0..30 {
-            let rings: Vec<f32> = lens.flocks.iter().map(|f| f.radius).collect();
-            let mut b = std::mem::take(&mut lens.boids);
-            step_boids_on_rings(&mut b, &BoidParams::default(), 1.0 / 60.0, &rings, &[]);
-            lens.boids = b;
-            lens.advance(1.0 / 60.0);
-        }
-        let before: HashMap<u64, Vec3> = lens.boids.iter().map(|b| (b.id, b.pos)).collect();
-        let counts_before: Vec<usize> = (0..lens.flocks.len()).map(|s| lens.live_count(s)).collect();
+        assert_eq!(lens.boids.len(), lens.flocks[0].target_count());
+        assert!(lens.boids.iter().any(|b| b.kind == ActorKind::Government && b.role == MarketRole::Buyer));
+        assert!(lens.boids.iter().any(|b| b.kind == ActorKind::Pop && b.role == MarketRole::Seller));
+    }
 
-        // Next day: volumes change and the ranking swaps.
-        let b = snap(2, &[(2, 90.0), (1, 30.0)]);
-        lens.sync_targets(&b);
-        assert_eq!(lens.flocks[0].good, 2, "rings reorder by rolling volume");
-        for (id, pos) in &before {
-            let now = lens.boids.iter().find(|b| b.id == *id).expect("boid kept");
-            assert_eq!(now.pos, *pos, "existing boid moved on sync");
-            assert_eq!(lens.flocks[now.flock].good, if before.len() > 0 { lens.flocks[now.flock].good } else { 0 });
-        }
-        // Each boid still belongs to its own good after the reorder.
-        let slot2 = lens.slot_of(2).unwrap();
-        assert_eq!(lens.flocks[slot2].target_radius, orbit_radius(0));
-        let slot1 = lens.slot_of(1).unwrap();
-        assert_eq!(lens.flocks[slot1].target_radius, orbit_radius(1));
+    #[test]
+    fn chart_places_dearer_goods_higher_and_bigger_producers_right() {
+        let cheap = quote(1, 0.1, 10.0);
+        let dear = quote(2, 10.0, 10.0);
+        let big = quote(3, 0.1, 1000.0);
+        let axes = axis_ranges(&[cheap.clone(), dear.clone(), big.clone()]);
+        assert!(chart_anchor(&dear, &axes).y > chart_anchor(&cheap, &axes).y);
+        assert!(chart_anchor(&big, &axes).x > chart_anchor(&cheap, &axes).x);
+    }
 
-        // Counts change only at the margin.
-        lens.adjust_margin();
+    #[test]
+    fn paused_flock_keeps_roving_around_a_fixed_anchor() {
+        let mut lens = LensState::default();
+        let snap = SimSnapshot { day: 1, example_name: "Market Town".into(), top_goods: vec![quote(1, 1.0, 10.0), quote(2, 3.0, 50.0)], ..default() };
+        lens.sync_targets(&snap);
         for slot in 0..lens.flocks.len() {
-            let good = lens.flocks[slot].good;
-            let old_slot_count = if good == 1 { counts_before[0] } else { counts_before[1] };
-            let live = lens.live_count(slot);
-            let total = lens.boids.iter().filter(|b| b.flock == slot).count();
-            assert!(live.abs_diff(old_slot_count) <= ADJUST_STEP || total.abs_diff(old_slot_count) <= ADJUST_STEP);
+            lens.spawn_boid(slot, ActorKind::Pop, MarketRole::Buyer, 1.0);
         }
-        for (id, pos) in &before {
-            let now = lens.boids.iter().find(|b| b.id == *id).expect("boid kept after margin adjust");
-            assert_eq!(now.pos, *pos);
+        // No new snapshot arrives while paused; only wall-clock time passes.
+        let anchors: Vec<Vec3> = lens.flocks.iter().map(|f| f.anchor).collect();
+        let t0: Vec<Vec3> = (0..lens.flocks.len()).map(|s| lens.local_target(s)).collect();
+        for _ in 0..60 {
+            lens.advance(1.0 / 60.0);
+            lens.step(1.0 / 60.0);
+        }
+        let t1: Vec<Vec3> = (0..lens.flocks.len()).map(|s| lens.local_target(s)).collect();
+        for s in 0..lens.flocks.len() {
+            assert!((lens.flocks[s].anchor - anchors[s]).length() < 1e-4, "anchor stays fixed while paused");
+            assert!((t1[s] - t0[s]).length() > 0.05, "local target keeps roving while paused");
+        }
+        let rel0 = (t0[1] - anchors[1]) - (t0[0] - anchors[0]);
+        let _ = rel0;
+        for b in &lens.boids {
+            assert!(b.pos.is_finite());
+            let a = lens.flocks[b.flock].anchor;
+            assert!((b.pos - a).length() < 6.0, "boid stays near its flock");
         }
     }
 
     #[test]
-    fn ring_hit_testing_finds_nearest_ring() {
-        let rings = vec![(7, orbit_radius(0)), (9, orbit_radius(1)), (11, orbit_radius(2))];
-        assert_eq!(ring_at(Vec2::new(orbit_radius(0), 0.0), &rings, RING_BAND), Some(7));
-        assert_eq!(ring_at(Vec2::new(0.0, -orbit_radius(1) - 0.2), &rings, RING_BAND), Some(9));
-        assert_eq!(ring_at(Vec2::new(-orbit_radius(2) + 0.1, 0.1), &rings, RING_BAND), Some(11));
-        assert_eq!(ring_at(Vec2::ZERO, &rings, RING_BAND), None, "the core is not a ring");
-        assert_eq!(ring_at(Vec2::new(20.0, 0.0), &rings, RING_BAND), None);
-        // Between rings, nearer one wins.
-        let mid = (orbit_radius(0) + orbit_radius(1)) / 2.0;
-        assert_eq!(ring_at(Vec2::new(mid - 0.1, 0.0), &rings, RING_BAND), Some(7));
-        assert_eq!(ring_at(Vec2::new(mid + 0.1, 0.0), &rings, RING_BAND), Some(9));
+    fn favorites_and_color_overrides_are_per_good() {
+        let mut prefs = GoodPrefs::default();
+        prefs.favorites.insert(4);
+        prefs.colors.insert(4, OVERRIDE_SWATCHES[1]);
+        assert!(prefs.favorites.contains(&4));
+        assert_eq!(crate::frame::badge_color(&prefs, 4), OVERRIDE_SWATCHES[1]);
+        assert_eq!(crate::frame::badge_color(&prefs, 5), good_color(5));
+        prefs.favorites.remove(&4);
+        prefs.colors.remove(&4);
+        assert!(prefs.favorites.is_empty());
+        assert_eq!(crate::frame::badge_color(&prefs, 4), good_color(4));
+    }
+
+    #[test]
+    fn flock_hit_testing_picks_nearest_flock() {
+        let pts = vec![(1, Vec2::new(0.0, 0.0)), (2, Vec2::new(5.0, 0.0))];
+        assert_eq!(flock_at(Vec2::new(0.3, 0.2), &pts, HIT_RADIUS), Some(1));
+        assert_eq!(flock_at(Vec2::new(4.8, -0.3), &pts, HIT_RADIUS), Some(2));
+        assert_eq!(flock_at(Vec2::new(2.5, 4.0), &pts, HIT_RADIUS), None);
     }
 }

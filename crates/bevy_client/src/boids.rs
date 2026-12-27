@@ -1,7 +1,7 @@
 //! # Market Boids
 //!
 //! The 3D flocking model behind the Market Lens. Each top traded good is
-//! a flock; each unit of trade is a few boids. Boids steer by separation,
+//! a flock. Boids steer by separation,
 //! alignment, and cohesion, and orbit a clearing core at the center.
 //! Pure math on [Vec3], so the tests run without a window.
 
@@ -148,6 +148,224 @@ pub fn step_boids_on_rings(boids: &mut [Boid], params: &BoidParams, dt: f32, rin
     }
 }
 
+
+// ---------- Living chart ----------
+
+/// # Actor Kind
+///
+/// Which kind of actor a boid stands for. The kind picks the boid's shape:
+/// pops are points (cones), firms bricks, government stars, institutions
+/// cylinders, and the foreign market cut-out diamonds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActorKind {
+    Pop,
+    Firm,
+    Government,
+    Institution,
+    Foreign,
+}
+
+impl ActorKind {
+    pub const ALL: [ActorKind; 5] = [ActorKind::Pop, ActorKind::Firm, ActorKind::Government, ActorKind::Institution, ActorKind::Foreign];
+
+    pub fn index(self) -> usize {
+        ActorKind::ALL.iter().position(|k| *k == self).unwrap_or(0)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ActorKind::Pop => "Pops",
+            ActorKind::Firm => "Firms",
+            ActorKind::Government => "Government",
+            ActorKind::Institution => "Institutions",
+            ActorKind::Foreign => "Foreign",
+        }
+    }
+
+    /// Shape word for legends.
+    pub fn shape(self) -> &'static str {
+        match self {
+            ActorKind::Pop => "point",
+            ActorKind::Firm => "brick",
+            ActorKind::Government => "star",
+            ActorKind::Institution => "cylinder",
+            ActorKind::Foreign => "diamond",
+        }
+    }
+}
+
+/// # Market Role
+///
+/// Whether a boid buys or sells its good. Buyers ride at the front of the
+/// flock's local motion, sellers at the back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarketRole {
+    Buyer,
+    Seller,
+}
+
+impl MarketRole {
+    pub const ALL: [MarketRole; 2] = [MarketRole::Buyer, MarketRole::Seller];
+
+    /// +1 for buyers (front), -1 for sellers (back).
+    pub fn front(self) -> f32 {
+        match self {
+            MarketRole::Buyer => 1.0,
+            MarketRole::Seller => -1.0,
+        }
+    }
+}
+
+/// # Log Boid Count
+///
+/// Boids drawn for a participant count: 0 for none, otherwise
+/// 1 + ln(1 + count), rounded, clamped to 1..=7.
+pub fn log_boid_count(count: u32) -> usize {
+    if count == 0 {
+        0
+    } else {
+        ((1.0 + (1.0 + count as f64).ln()).round() as usize).clamp(1, 7)
+    }
+}
+
+/// # Log Boid Size
+///
+/// Drawn size multiplier from rolling volume, growing with ln(1 + volume).
+pub fn log_boid_size(volume: f64) -> f32 {
+    (0.7 + 0.16 * (1.0 + volume.max(0.0)).ln() as f32).clamp(0.6, 1.9)
+}
+
+/// Half width and half height of the chart plane, in world units.
+pub const CHART_HALF_W: f32 = 12.0;
+pub const CHART_HALF_H: f32 = 7.0;
+
+/// Natural log of a positive quantity, with a floor so zeros stay finite.
+pub fn log_axis(v: f64) -> f64 {
+    v.max(1e-4).ln()
+}
+
+/// # Map Axis
+///
+/// Maps a value's log onto [-half, half] across the log range lo..hi.
+pub fn map_axis(v: f64, lo: f64, hi: f64, half: f32) -> f32 {
+    let lv = log_axis(v);
+    let t = if (hi - lo).abs() < 1e-9 { 0.5 } else { ((lv - lo) / (hi - lo)).clamp(0.0, 1.0) };
+    ((t as f32) * 2.0 - 1.0) * half
+}
+
+/// # Chart X Value
+///
+/// Rolling production, falling back to rolling volume when nothing is made.
+pub fn chart_x_value(rolling_production: f64, rolling_volume: f64) -> f64 {
+    if rolling_production > 0.0 { rolling_production } else { rolling_volume }
+}
+
+/// # Depth Offset
+///
+/// A gentle deterministic depth per good so overlapping flocks separate.
+pub fn depth_offset(good: usize) -> f32 {
+    ((good.wrapping_mul(37) % 7) as f32 - 3.0) * 0.3
+}
+
+/// # Roving Offset
+///
+/// Where a flock's local target sits relative to its chart anchor at time
+/// t: a small figure-8 loop, so paused flocks keep a moving target that
+/// stays fixed relative to the other goods.
+pub fn roving_offset(t: f32, good: usize) -> Vec3 {
+    let ph = t * 0.8 + good as f32 * 1.3;
+    Vec3::new(ph.cos() * 0.55, (ph * 2.0).sin() * 0.32, 0.0)
+}
+
+/// # Roving Heading
+///
+/// Direction the local target is moving, the flock's local "front".
+pub fn roving_heading(t: f32, good: usize) -> Vec3 {
+    let ph = t * 0.8 + good as f32 * 1.3;
+    Vec3::new(-ph.sin() * 0.55, (ph * 2.0).cos() * 0.64, 0.0).normalize_or_zero()
+}
+
+/// How far buyers sit ahead of, and sellers behind, the local target.
+pub const ROLE_BIAS: f32 = 0.8;
+
+/// # Role Slot
+///
+/// The point a boid of this kind and role gathers around: buyers ahead of
+/// the target along the heading, sellers behind, with government,
+/// institutions, and foreign nudged to the flanks.
+pub fn role_slot(target: Vec3, heading: Vec3, kind: ActorKind, role: MarketRole) -> Vec3 {
+    let side = Vec3::new(-heading.y, heading.x, 0.0);
+    let flank = match kind {
+        ActorKind::Government => 0.45,
+        ActorKind::Institution => -0.45,
+        ActorKind::Foreign => 0.0,
+        _ => 0.0,
+    };
+    target + heading * ROLE_BIAS * role.front() + side * flank
+}
+
+/// One chart boid's identity for steering.
+#[derive(Clone, Copy, Debug)]
+pub struct ChartBoid {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub flock: usize,
+    /// Local target of this boid's flock (anchor plus roving offset).
+    pub kind: ActorKind,
+    pub role: MarketRole,
+}
+
+/// # Step Chart Boids
+///
+/// Advances chart boids. targets and headings are indexed by flock.
+/// Boids separate from nearby boids, align and cohere with same-flock
+/// neighbors, and gather around their role slot near the flock's local
+/// target, circling it gently.
+pub fn step_chart_boids(boids: &mut [ChartBoid], targets: &[Vec3], headings: &[Vec3], dt: f32) {
+    let before = boids.to_vec();
+    let max_speed = 3.0;
+    for (i, boid) in boids.iter_mut().enumerate() {
+        let mut sep = Vec3::ZERO;
+        let mut align = Vec3::ZERO;
+        let mut n = 0.0;
+        for (j, other) in before.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let offset = boid.pos - other.pos;
+            let dist = offset.length();
+            if dist < 0.55 && dist > 1e-5 {
+                sep += offset / (dist * dist);
+            }
+            if other.flock == boid.flock && dist < 2.4 {
+                align += other.vel;
+                n += 1.0;
+            }
+        }
+        let mut accel = sep * 0.9;
+        if n > 0.0 {
+            accel += (align / n - boid.vel) * 0.6;
+        }
+        let target = targets.get(boid.flock).copied().unwrap_or(Vec3::ZERO);
+        let heading = headings.get(boid.flock).copied().unwrap_or(Vec3::X);
+        let slot = role_slot(target, heading, boid.kind, boid.role);
+        let to_slot = slot - boid.pos;
+        accel += to_slot * 2.2;
+        // Gentle swirl around the slot, in the chart plane.
+        let rel = boid.pos - slot;
+        accel += Vec3::new(-rel.y, rel.x, 0.0).normalize_or_zero() * 0.8;
+        // Depth stays near the target's depth.
+        accel.z += (target.z - boid.pos.z) * 2.0 - boid.vel.z * 1.5;
+        accel -= boid.vel * 0.9;
+        boid.vel += accel * dt;
+        let speed = boid.vel.length();
+        if speed > max_speed {
+            boid.vel *= max_speed / speed;
+        }
+        boid.pos += boid.vel * dt;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +422,67 @@ mod tests {
         assert_eq!(boid_count(0.0, 100.0), 3);
         assert!(boid_count(10.0, 100.0) < boid_count(100.0, 100.0));
         assert_eq!(boid_count(100.0, 100.0), 40);
+    }
+}
+
+#[cfg(test)]
+mod chart_tests {
+    use super::*;
+
+    #[test]
+    fn log_count_and_size_scale_logarithmically() {
+        assert_eq!(log_boid_count(0), 0);
+        assert_eq!(log_boid_count(1), 2);
+        assert!(log_boid_count(10) > log_boid_count(1));
+        assert!(log_boid_count(100) > log_boid_count(10));
+        assert!(log_boid_count(100_000) <= 7);
+        assert!(log_boid_size(1.0) < log_boid_size(100.0));
+        assert!(log_boid_size(1e9) <= 1.9);
+    }
+
+    #[test]
+    fn chart_mapping_is_monotonic_in_log_space() {
+        let lo = log_axis(0.01);
+        let hi = log_axis(100.0);
+        let a = map_axis(0.01, lo, hi, CHART_HALF_H);
+        let b = map_axis(1.0, lo, hi, CHART_HALF_H);
+        let c = map_axis(100.0, lo, hi, CHART_HALF_H);
+        assert!((a + CHART_HALF_H).abs() < 1e-3);
+        assert!(a < b && b < c);
+        assert!((c - CHART_HALF_H).abs() < 1e-3);
+        assert_eq!(chart_x_value(0.0, 12.0), 12.0);
+        assert_eq!(chart_x_value(5.0, 12.0), 5.0);
+    }
+
+    #[test]
+    fn buyers_sit_in_front_and_sellers_behind() {
+        let target = Vec3::ZERO;
+        let heading = Vec3::X;
+        let buyer = role_slot(target, heading, ActorKind::Pop, MarketRole::Buyer);
+        let seller = role_slot(target, heading, ActorKind::Firm, MarketRole::Seller);
+        assert!(buyer.x > 0.0, "buyers ahead of the heading");
+        assert!(seller.x < 0.0, "sellers behind the heading");
+        // Same role, different actor kinds share the front/back side.
+        let firm_buyer = role_slot(target, heading, ActorKind::Firm, MarketRole::Buyer);
+        assert!(firm_buyer.x > 0.0);
+        let gov = role_slot(target, heading, ActorKind::Government, MarketRole::Buyer);
+        assert!(gov.y.abs() > 0.0, "government rides a flank");
+    }
+
+    #[test]
+    fn roving_target_moves_while_anchor_stays_fixed() {
+        let a = roving_offset(0.0, 3);
+        let b = roving_offset(1.0, 3);
+        assert!((a - b).length() > 0.05);
+        assert!(a.length() < 1.0 && b.length() < 1.0);
+    }
+
+    #[test]
+    fn actor_shapes_are_distinct_kinds() {
+        assert_eq!(ActorKind::Pop.shape(), "point");
+        assert_eq!(ActorKind::Firm.shape(), "brick");
+        assert_eq!(ActorKind::Government.shape(), "star");
+        assert_eq!(ActorKind::Institution.shape(), "cylinder");
+        assert_eq!(ActorKind::Foreign.shape(), "diamond");
     }
 }
