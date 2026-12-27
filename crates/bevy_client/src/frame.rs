@@ -847,8 +847,8 @@ fn build_hidden_popout(p: &mut ChildSpawnerCommands, hidden: &[(usize, String)],
                     Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x(), ..default() },
                     bevy::picking::Pickable::IGNORE,
                 ))
-                .with_child((label(name.clone(), 13.0, prefs.colors.get(g).copied().unwrap_or(INK)), bevy::picking::Pickable::IGNORE));
-                row.spawn((label("Show", 12.0, MUTED), bevy::picking::Pickable::IGNORE));
+                .with_child(label(name.clone(), 13.0, prefs.colors.get(g).copied().unwrap_or(INK)));
+                row.spawn(label("Show", 12.0, MUTED));
             });
         }
     });
@@ -1246,5 +1246,103 @@ mod double_click_tests {
         assert!(!clicks.click(4, 2.0));
         assert!(!clicks.click(7, 2.1), "different good");
         assert!(clicks.click(7, 2.3), "second click on the new good");
+    }
+}
+
+#[cfg(test)]
+mod spawn_tests {
+    use super::*;
+    use bevy::ecs::world::World;
+
+    fn sample_quote(good: usize, name: &str) -> GoodQuote {
+        GoodQuote { good, name: name.into(), rolling_price: 2.5, trend_pct: 1.5, ..default() }
+    }
+
+    /// Spawns `build` under a fresh parent in a headless world (no window
+    /// or renderer). A bundle that lists the same component twice, such as
+    /// `Pickable` added on top of `label`, panics inside Bevy ECS here.
+    fn spawn_in_world(build: impl FnOnce(&mut ChildSpawnerCommands)) -> World {
+        let mut world = World::new();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let mut commands = Commands::new(&mut queue, &world);
+            commands.spawn(Node::default()).with_children(build);
+        }
+        queue.apply(&mut world);
+        world
+    }
+
+    fn count<T: Component>(world: &mut World) -> usize {
+        world.query::<&T>().iter(world).count()
+    }
+
+    #[test]
+    fn hidden_goods_popout_spawns_empty_and_populated() {
+        let prefs = GoodPrefs::default();
+        let mut empty = spawn_in_world(|p| build_hidden_popout(p, &[], &prefs));
+        let texts: Vec<String> = empty.query::<&Text>().iter(&empty).map(|t| t.0.clone()).collect();
+        assert!(texts.iter().any(|t| t == "No goods hidden"), "{texts:?}");
+
+        let hidden = vec![(1, "Bread".to_string()), (2, "Cloth".to_string()), (3, "Iron".to_string())];
+        let mut full = spawn_in_world(|p| build_hidden_popout(p, &hidden, &prefs));
+        let rows = full.query::<&UiAction>().iter(&full).filter(|a| matches!(a, UiAction::ShowGood(_))).count();
+        assert_eq!(rows, 3, "one unhide row per hidden good");
+        let texts: Vec<String> = full.query::<&Text>().iter(&full).map(|t| t.0.clone()).collect();
+        for name in ["Bread", "Cloth", "Iron"] {
+            assert!(texts.iter().any(|t| t == name), "{name} missing from {texts:?}");
+        }
+        // Every label keeps exactly one Pickable, so its clicks pass through to the row.
+        let labels = count::<Text>(&mut full);
+        let ignored = full.query::<(&Text, &bevy::picking::Pickable)>().iter(&full).count();
+        assert_eq!(labels, ignored);
+    }
+
+    #[test]
+    fn ticker_pills_spawn() {
+        let prefs = GoodPrefs::default();
+        let quotes = [sample_quote(0, "Bread"), sample_quote(1, "Cloth")];
+        let mut world = spawn_in_world(|p| {
+            for q in &quotes {
+                pill(p, q, &prefs);
+            }
+        });
+        assert_eq!(world.query::<&PillGood>().iter(&world).count(), 2);
+        assert!(count::<Text>(&mut world) >= 6);
+    }
+
+    #[test]
+    fn favorites_rows_spawn() {
+        let prefs = GoodPrefs::default();
+        let quotes = [sample_quote(0, "Bread"), sample_quote(1, "Cloth")];
+        let mut world = spawn_in_world(|p| {
+            favorites_header(p);
+            for (i, q) in quotes.iter().enumerate() {
+                favorite_row(p, q, &prefs, i);
+            }
+        });
+        assert_eq!(world.query::<&PillGood>().iter(&world).count(), 2);
+        assert!(count::<Text>(&mut world) >= 9);
+    }
+
+    #[test]
+    fn detail_bar_spawns() {
+        let prefs = GoodPrefs::default();
+        let mut world = spawn_in_world(|p| build_good_detail(p, 0, &prefs));
+        assert!(count::<Text>(&mut world) > 0);
+    }
+
+    #[test]
+    fn static_ui_including_help_menu_spawns() {
+        let mut world = World::new();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let commands = Commands::new(&mut queue, &world);
+            crate::setup_ui(commands);
+        }
+        queue.apply(&mut world);
+        assert_eq!(count::<crate::HelpPanel>(&mut world), 1, "help menu spawned");
+        assert_eq!(count::<HiddenGoodsPopout>(&mut world), 1);
+        let texts: Vec<String> = world.query::<&Text>().iter(&world).map(|t| t.0.clone()).collect();
+        assert!(texts.iter().any(|t| t == "Controls & Shortcuts"), "{texts:?}");
     }
 }
