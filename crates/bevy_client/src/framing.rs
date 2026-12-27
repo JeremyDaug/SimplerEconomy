@@ -22,6 +22,9 @@ use bevy::prelude::Vec3;
 
 use crate::hex::HEX_RADIUS;
 
+#[cfg(test)]
+use crate::sim_bridge::Sector;
+
 /// Camera position relative to its look-at point on the Home Hex.
 pub const HEX_EYE_OFFSET: Vec3 = Vec3::new(0.0, 26.0, 24.0);
 
@@ -105,14 +108,31 @@ pub fn home_framing(window: (f32, f32), band: (f32, f32), left_inset: f32, right
 pub const BOARD_EAST: f32 = 15.6;
 pub const BOARD_WEST: f32 = -15.8;
 
+/// East extent the title screen keeps inside the window. Smaller than
+/// [BOARD_EAST] so the core hex can sit centered in the open space right
+/// of the menu card; the outer part of Agriculture may clip at the right
+/// edge, but its middle stays on screen.
+pub const MENU_BOARD_EAST: f32 = 11.5;
+
 /// Keep the outer regions inside the window when the open-space centering
 /// would push one of them off the screen edge. Does not pull the board out
 /// from under side panels when the board is wider than the open space.
 pub fn keep_board_on_screen(look_x: f32, height: f32, window: (f32, f32), margin_px: f32) -> f32 {
+    keep_board_on_screen_within(look_x, height, window, margin_px, BOARD_EAST)
+}
+
+/// Title-screen version of [keep_board_on_screen]: centering the core hex
+/// wins over keeping all of Agriculture on screen, so only the softer
+/// [MENU_BOARD_EAST] extent is held inside the right edge.
+pub fn keep_menu_board_on_screen(look_x: f32, height: f32, window: (f32, f32), margin_px: f32) -> f32 {
+    keep_board_on_screen_within(look_x, height, window, margin_px, MENU_BOARD_EAST)
+}
+
+fn keep_board_on_screen_within(look_x: f32, height: f32, window: (f32, f32), margin_px: f32, board_east: f32) -> f32 {
     let (ww, wh) = window;
     let s = wh.max(1.0) / height.max(0.1);
     // screen_x = ww/2 + (x - look_x) * s
-    let min_look = BOARD_EAST - (ww / 2.0 - margin_px) / s;
+    let min_look = board_east - (ww / 2.0 - margin_px) / s;
     let max_look = BOARD_WEST + (ww / 2.0 - margin_px) / s;
     if min_look > max_look {
         look_x
@@ -212,18 +232,36 @@ mod tests {
     }
 
     #[test]
-    fn menu_shift_stays_on_screen_but_still_moves_right() {
+    fn menu_centers_the_core_hex_and_lets_agriculture_clip_a_little() {
         let menu_right = MENU_LEFT + 270.0;
         let left_inset = menu_right + MENU_RIGHT_GAP;
         let band = vertical_band(WIN.1, true, 48.0);
         let (h, look) = home_framing(WIN, band, left_inset, 0.0);
-        let clamped = keep_board_on_screen(look.x, h, WIN, 16.0);
-        assert!(clamped > look.x, "clamp reduces the rightward shift so the east edge stays on screen");
-        assert!(clamped < 0.0, "still shifted left in world, so the hex stays right of screen center: {clamped}");
+        let clamped = keep_menu_board_on_screen(look.x, h, WIN, 16.0);
+        assert!((clamped - look.x).abs() < 1e-4, "menu keeps the centered shift: {clamped} vs {}", look.x);
         let look2 = Vec3::new(clamped, look.y, look.z);
-        let (east_px, _) = project_home(Vec3::new(BOARD_EAST, 0.0, 1.2), look2, h, WIN);
-        assert!(east_px <= WIN.0 - 16.0 + 0.5, "east edge {east_px} stays inside the window");
         let (cx, _) = project_home(Vec3::ZERO, look2, h, WIN);
-        assert!(cx > WIN.0 / 2.0, "hex still sits right of center: {cx}");
+        let mid = (left_inset + WIN.0) / 2.0;
+        assert!((cx - mid).abs() < 0.5, "core hex {cx} centered in open space {mid}");
+        // Agriculture's middle stays on screen even if its outer edge clips.
+        let agri = crate::hex::sector_center(Sector::Agriculture);
+        let (ax, _) = project_home(Vec3::new(agri.x, 0.0, agri.y), look2, h, WIN);
+        assert!(ax < WIN.0 - 16.0, "agriculture center {ax} stays on screen");
+        let (east_px, _) = project_home(Vec3::new(BOARD_EAST, 0.0, 1.2), look2, h, WIN);
+        let clip = (east_px - WIN.0).max(0.0);
+        let (agri_west, _) = project_home(Vec3::new(8.66, 0.0, 1.2), look2, h, WIN);
+        assert!(clip < 0.4 * (east_px - agri_west), "agriculture clips only a little: {clip} px");
+        // The old hub clamp would have pulled the hex left of center.
+        assert!(keep_board_on_screen(look.x, h, WIN, 16.0) > look.x);
+    }
+
+    #[test]
+    fn menu_clamp_still_stops_agriculture_leaving_entirely() {
+        let band = vertical_band(WIN.1, true, 48.0);
+        let (h, look) = home_framing(WIN, band, 900.0, 0.0);
+        let clamped = keep_menu_board_on_screen(look.x, h, WIN, 16.0);
+        let look2 = Vec3::new(clamped, look.y, look.z);
+        let (soft_east, _) = project_home(Vec3::new(MENU_BOARD_EAST, 0.0, 1.2), look2, h, WIN);
+        assert!(soft_east <= WIN.0 - 16.0 + 0.5, "soft east extent {soft_east} stays inside");
     }
 }

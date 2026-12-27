@@ -231,14 +231,23 @@ pub enum UiText {
 /// The configured app, before running. Split out so tests can step it.
 pub fn build_app() -> App {
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
         primary_window: Some(Window {
             title: "SimplerEconomy".into(),
             resolution: (1600u32, 900u32).into(),
             ..default()
         }),
-        ..default()
-    }))
+            ..default()
+        })
+        // Resolve assets from this crate's folder even when the binary is
+        // launched directly from the workspace root or elsewhere.
+        .set(AssetPlugin {
+            file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+            ..default()
+        }),
+    )
     .insert_resource(ClearColor(hex(CREAM)))
     .init_state::<AppMode>()
     .init_resource::<View>()
@@ -1096,22 +1105,26 @@ fn animate_board(
     for (mut puff, mut tf, mut vis) in smoke.iter_mut() {
         puff.phase = (puff.phase + dt * puff.speed * (0.6 + firm_activity)).fract();
         let ph = puff.phase;
-        tf.translation = puff.origin + Vec3::new(ph * 0.8, ph * 2.6, ph * 0.3);
-        let size = (0.25 + ph * 0.7) * firm_activity.sqrt() * density.min(1.4);
+        tf.translation = puff.origin + scene::screen_up() * (ph * 1.6) + Vec3::X * (ph * 0.5);
+        let size = (0.35 + ph * 0.75) * firm_activity.sqrt() * density.min(1.4);
         tf.scale = Vec3::splat(size.max(0.05));
         // Thin the puffs when the mood asks for less smoke.
         *vis = if density < 1.0 && puff.phase > 0.75 { Visibility::Hidden } else { Visibility::Inherited };
     }
     for (sail, mut tf) in sails.iter_mut() {
-        tf.rotation = Quat::from_rotation_z(t * sail.speed);
+        // Keep the sail plate parallel to the view and spin it in that plane.
+        tf.rotation = scene::billboard_rotation() * Quat::from_rotation_z(t * sail.speed);
     }
     for (ship, mut tf) in ships.iter_mut() {
-        let span = 16.0;
+        let span = 13.0;
         let x = ((t * ship.speed + ship.offset).rem_euclid(span)) - span / 2.0;
         let x = if ship.dir < 0.0 { -x } else { x };
-        tf.translation = Vec3::new(x, -0.05 + (t * 1.1 + ship.offset).sin() * 0.06, ship.lane);
-        let facing = Quat::from_rotation_y(if ship.dir < 0.0 { std::f32::consts::PI } else { 0.0 });
-        tf.rotation = facing * Quat::from_rotation_z((t * 0.9 + ship.offset).sin() * 0.03);
+        let bob = (t * 1.1 + ship.offset).sin() * 0.06;
+        tf.translation = Vec3::new(x, ship.lane_y() + bob, ship.lane);
+        // Face the direction of travel by mirroring the flat sprite.
+        let w = tf.scale.x.abs();
+        tf.scale.x = if ship.dir < 0.0 { -w } else { w };
+        tf.rotation = scene::billboard_rotation() * Quat::from_rotation_z((t * 0.9 + ship.offset).sin() * 0.03);
     }
     for (m, mut tf) in towns.iter_mut() {
         let a = t * m.speed + m.phase;
@@ -1139,7 +1152,7 @@ fn update_selection_ring(selection: Res<Selection>, view: Res<View>, time: Res<T
                 let c = hex::sector_center(sector);
                 let pulse = 1.0 + (time.elapsed_secs() * 2.0).sin() * 0.05;
                 let size = if sector == Sector::Market { 2.0 } else { 2.6 } * pulse;
-                tf.translation = Vec3::new(c.x, 0.12, c.y);
+                tf.translation = Vec3::new(c.x, 0.0, c.y) + scene::toward_camera() * 2.2;
                 tf.scale = Vec3::splat(size);
                 *vis = Visibility::Inherited;
             }
@@ -1183,7 +1196,11 @@ fn update_home_framing(
     };
     let band = framing::vertical_band(size.1, is_menu, frame::BOTTOM_BAR_HEIGHT);
     let (height, mut look) = framing::home_framing(size, band, left_inset, right_inset);
-    look.x = framing::keep_board_on_screen(look.x, height, size, 16.0);
+    look.x = if is_menu {
+        framing::keep_menu_board_on_screen(look.x, height, size, 16.0)
+    } else {
+        framing::keep_board_on_screen(look.x, height, size, 16.0)
+    };
     if !framing.primed {
         framing.height = height;
         framing.look = look;
@@ -1349,6 +1366,7 @@ fn apply_mood(
     mood: Res<MoodState>,
     mut clear: ResMut<ClearColor>,
     mut prints: Query<(&PrintColor, &MeshMaterial3d<StandardMaterial>)>,
+    plates: Query<&MeshMaterial3d<StandardMaterial>, With<PlateArt>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ambient: Query<&mut AmbientLight, With<MainCamera>>,
     smoke: Query<&MeshMaterial3d<StandardMaterial>, With<SmokePuff>>,
@@ -1362,6 +1380,11 @@ fn apply_mood(
     for (c, mat) in prints.iter_mut() {
         if let Some(mut m) = materials.get_mut(&mat.0) {
             m.base_color = mood.0.tint(hex(c.0));
+        }
+    }
+    for mat in plates.iter() {
+        if let Some(mut m) = materials.get_mut(&mat.0) {
+            m.base_color = mood.0.tint(Color::WHITE);
         }
     }
     for mut a in ambient.iter_mut() {
