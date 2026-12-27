@@ -1,0 +1,900 @@
+//! # Bevy UI
+//!
+//! First Bevy pass for SimplerEconomy: a cartographic Home Hex over a live
+//! simulation, an offset title menu whose background is that live sim, an
+//! in-game HUD shell, and a 3D boid Market Lens, all on one 3D camera.
+
+pub mod boids;
+pub mod hex;
+pub mod lens;
+pub mod palette;
+pub mod scenario;
+pub mod scene;
+pub mod sim_bridge;
+
+use bevy::camera::ScalingMode;
+use bevy::picking::hover::HoverMap;
+use bevy::prelude::*;
+use bevy::ui::InteractionDisabled;
+use bevy::ui_widgets::Button;
+
+use lens::{LensPiece, LensState, LENS_ORIGIN};
+use palette::{hex, Mood, MoodState, CREAM, INK, PAPER_SHADE, TERRACOTTA};
+use scene::*;
+use sim_bridge::{drive_sim, Sector, SimBridge, SimCommand, SimSnapshot};
+
+/// # App Mode
+///
+/// Title screen or a running game.
+#[derive(States, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AppMode {
+    #[default]
+    MainMenu,
+    Playing,
+}
+
+/// # View
+///
+/// Which view the single 3D camera shows.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    HomeHex,
+    MarketLens,
+}
+
+/// The selected sector, if any.
+#[derive(Resource, Default, Debug)]
+pub struct Selection {
+    pub sector: Option<Sector>,
+    /// True once the Market was clicked while already selected.
+    pub open_lens_request: bool,
+}
+
+/// Whether the sector flow beads are drawn.
+#[derive(Resource, Debug)]
+pub struct FlowVisible(pub bool);
+
+impl Default for FlowVisible {
+    fn default() -> Self {
+        FlowVisible(true)
+    }
+}
+
+/// Blend from the Home Hex (0) to the Market Lens (1).
+#[derive(Resource, Default)]
+pub struct CameraBlend(pub f32);
+
+/// The single 3D camera.
+#[derive(Component)]
+pub struct MainCamera;
+
+/// UI roots tagged by the mode that shows them.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub struct ModeRoot(pub AppMode);
+
+/// A menu or HUD button and what it does.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiAction {
+    NewGame,
+    LoadGame,
+    Editor,
+    Mods,
+    Settings,
+    Quit,
+    BgPlayPause,
+    BgReset,
+    BgSwitch,
+    BgJumpIn,
+    PlayPause,
+    Step,
+    Speed(u8),
+    CycleMood,
+    ToggleFlows,
+    MainMenu,
+    CrumbHex,
+    CrumbLens,
+    InspectLens,
+    SelectSector(Sector),
+}
+
+/// Text fields the UI refreshes.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiText {
+    TopDay,
+    TopTicker,
+    TopSummary,
+    PlayPause,
+    Speed,
+    Mood,
+    Flows,
+    BgPlayPause,
+    BgStatus,
+    SectorCard,
+    Breadcrumb,
+    LensLegend,
+    SectorLabel(Sector),
+}
+
+/// # Build App
+///
+/// The configured app, before running. Split out so tests can step it.
+pub fn build_app() -> App {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "SimplerEconomy".into(),
+            resolution: (1600u32, 900u32).into(),
+            ..default()
+        }),
+        ..default()
+    }))
+    .insert_resource(ClearColor(hex(CREAM)))
+    .init_state::<AppMode>()
+    .init_resource::<View>()
+    .init_resource::<Selection>()
+    .init_resource::<FlowVisible>()
+    .init_resource::<CameraBlend>()
+    .init_resource::<MoodState>()
+    .init_resource::<LensState>()
+    .insert_resource(SimBridge::new(0, false))
+    .insert_resource(SimSnapshot::default())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui).chain())
+    .add_observer(on_button)
+    .add_systems(Update, (drive_sim, handle_keys, pick_sector).chain())
+    .add_systems(
+        Update,
+        (
+            animate_board,
+            update_selection_ring,
+            update_camera,
+            apply_mood,
+            update_visibility,
+            lens::sync_flocks,
+            lens::step_lens,
+            refresh_ui,
+            place_labels,
+        ),
+    );
+    app
+}
+
+fn setup_camera(mut commands: Commands) {
+    commands.spawn((
+        MainCamera,
+        Camera3d::default(),
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical { viewport_height: 34.0 },
+            ..OrthographicProjection::default_3d()
+        }),
+        Transform::from_xyz(0.0, 26.0, 24.0).looking_at(Vec3::ZERO, Vec3::Y),
+        AmbientLight { brightness: 650.0, ..default() },
+        // No tonemapping, so the flat print colors stay as authored.
+        bevy::core_pipeline::tonemapping::Tonemapping::None,
+    ));
+    commands.spawn((
+        DirectionalLight { illuminance: 4000.0, shadow_maps_enabled: false, ..default() },
+        Transform::from_xyz(-10.0, 20.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+}
+
+// ---------- UI ----------
+
+fn text(label: impl Into<String>, size: f32, color: u32) -> impl Bundle {
+    (Text::new(label), TextFont { font_size: FontSize::Px(size), ..default() }, TextColor(hex(color)))
+}
+
+fn panel_node() -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::all(px(14)),
+        row_gap: px(8),
+        border: UiRect::all(px(2)),
+        ..default()
+    }
+}
+
+/// Spawns a cartographic button. Disabled buttons are placeholders.
+fn spawn_button(parent: &mut ChildSpawnerCommands, label: &str, action: UiAction, enabled: bool, width: f32) {
+    let mut e = parent.spawn((
+        Button,
+        action,
+        Node {
+            width: px(width),
+            height: px(38),
+            border: UiRect::all(px(2)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(10)),
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(if enabled { CREAM } else { PAPER_SHADE })),
+        children![(
+            Text::new(if enabled { label.to_string() } else { format!("{label}  (soon)") }),
+            TextLayout::no_wrap(),
+            TextFont { font_size: FontSize::Px(17.0), ..default() },
+            TextColor(hex(if enabled { INK } else { 0x8A8378 })),
+        )],
+    ));
+    if !enabled {
+        e.insert(InteractionDisabled);
+    }
+}
+
+fn setup_ui(mut commands: Commands) {
+    // Title screen: offset menu panel on the left.
+    commands
+        .spawn((
+            ModeRoot(AppMode::MainMenu),
+            Node { position_type: PositionType::Absolute, left: px(48), top: px(90), ..panel_node() },
+            BackgroundColor(hex(CREAM).with_alpha(0.94)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn(text("SIMPLER ECONOMY", 38.0, INK));
+            p.spawn(text("A cartographic market game", 15.0, 0x5E5952));
+            p.spawn(Node { height: px(10), ..default() });
+            spawn_button(p, "New Game", UiAction::NewGame, true, 260.0);
+            spawn_button(p, "Load Game", UiAction::LoadGame, false, 260.0);
+            spawn_button(p, "Editor", UiAction::Editor, false, 260.0);
+            spawn_button(p, "Mods", UiAction::Mods, false, 260.0);
+            spawn_button(p, "Settings", UiAction::Settings, false, 260.0);
+            spawn_button(p, "Quit", UiAction::Quit, true, 260.0);
+        });
+
+    // Title screen: background sim controls, bottom right.
+    commands
+        .spawn((
+            ModeRoot(AppMode::MainMenu),
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(24),
+                bottom: px(24),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(10)),
+                row_gap: px(6),
+                border: UiRect::all(px(2)),
+                ..default()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.94)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn((text("Background sim", 14.0, INK), UiText::BgStatus));
+            p.spawn(Node { column_gap: px(6), ..default() }).with_children(|row| {
+                spawn_button(row, "Pause", UiAction::BgPlayPause, true, 90.0);
+                spawn_button(row, "Reset", UiAction::BgReset, true, 80.0);
+                spawn_button(row, "Switch Example", UiAction::BgSwitch, true, 160.0);
+                spawn_button(row, "Jump Into This World", UiAction::BgJumpIn, true, 210.0);
+            });
+        });
+
+    // Playing: top bar.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                right: px(0),
+                top: px(0),
+                height: px(52),
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+                padding: UiRect::horizontal(px(12)),
+                border: UiRect::bottom(px(2)),
+                ..default()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.95)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn((text("Day 0", 18.0, INK), UiText::TopDay));
+            p.spawn((
+                Node { flex_grow: 1.0, overflow: Overflow::clip(), padding: UiRect::horizontal(px(8)), ..default() },
+                children![(text("", 15.0, INK), UiText::TopTicker)],
+            ));
+            p.spawn((text("", 15.0, INK), UiText::TopSummary));
+            spawn_button(p, "Pause", UiAction::PlayPause, true, 76.0);
+            spawn_button(p, "Step", UiAction::Step, true, 62.0);
+            spawn_button(p, "1x", UiAction::Speed(1), true, 46.0);
+            spawn_button(p, "2x", UiAction::Speed(2), true, 46.0);
+            spawn_button(p, "5x", UiAction::Speed(5), true, 46.0);
+            spawn_button(p, "Mood: Neutral", UiAction::CycleMood, true, 130.0);
+            spawn_button(p, "Flows: On", UiAction::ToggleFlows, true, 100.0);
+            spawn_button(p, "Main Menu", UiAction::MainMenu, true, 110.0);
+        });
+
+    // Playing: breadcrumb bar under the top bar.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(12),
+                top: px(62),
+                align_items: AlignItems::Center,
+                column_gap: px(6),
+                padding: UiRect::all(px(4)),
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            spawn_button(p, "Region Hex", UiAction::CrumbHex, true, 120.0);
+            p.spawn((text(">", 18.0, INK), UiText::Breadcrumb));
+            spawn_button(p, "Market Lens", UiAction::CrumbLens, true, 120.0);
+        });
+
+    // Playing: sector card, bottom left.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(16),
+                bottom: px(16),
+                width: px(330),
+                ..panel_node()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.94)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn((text("Click a sector to inspect it.", 15.0, INK), UiText::SectorCard));
+            spawn_button(p, "Inspect 3D Lens", UiAction::InspectLens, true, 170.0);
+        });
+
+    // Playing: lens legend, bottom right, only meaningful in the lens.
+    commands.spawn((
+        ModeRoot(AppMode::Playing),
+        UiText::LensLegend,
+        text("", 15.0, INK),
+        Node { position_type: PositionType::Absolute, right: px(20), bottom: px(20), ..default() },
+    ));
+
+    // Sector labels projected from the board, in both modes.
+    for sector in Sector::ALL {
+        commands.spawn((
+            UiText::SectorLabel(sector),
+            // Labels float over the board and must not swallow clicks meant for buttons or sectors.
+            bevy::picking::Pickable::IGNORE,
+            text(sector.name(), 13.0, INK),
+            Node { position_type: PositionType::Absolute, ..default() },
+            BackgroundColor(hex(CREAM).with_alpha(0.75)),
+        ));
+    }
+}
+
+/// # On Button
+///
+/// Runs the action of the activated button.
+#[allow(clippy::too_many_arguments)]
+fn on_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    disabled: Query<(), With<InteractionDisabled>>,
+    mut bridge: ResMut<SimBridge>,
+    mut next_mode: ResMut<NextState<AppMode>>,
+    mut view: ResMut<View>,
+    mut selection: ResMut<Selection>,
+    mut mood: ResMut<MoodState>,
+    mut flows: ResMut<FlowVisible>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    // A click on a button's label targets the text child; walk up to the button.
+    let mut entity = activate.entity;
+    while actions.get(entity).is_err() {
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    if disabled.get(entity).is_ok() {
+        return;
+    }
+    let Ok(action) = actions.get(entity) else { return };
+    match *action {
+        UiAction::NewGame => {
+            let current = bridge.example;
+            bridge.send(SimCommand::NewGame(current));
+            selection.sector = None;
+            *view = View::HomeHex;
+            next_mode.set(AppMode::Playing);
+        }
+        UiAction::Quit => {
+            exit.write(AppExit::Success);
+        }
+        UiAction::BgPlayPause | UiAction::PlayPause => {
+            let paused = bridge.paused;
+            bridge.send(SimCommand::SetPaused(!paused));
+        }
+        UiAction::BgReset => bridge.send(SimCommand::Reset),
+        UiAction::BgSwitch => {
+            let next = bridge.example + 1;
+            bridge.send(SimCommand::SwitchExample(next));
+        }
+        UiAction::BgJumpIn => {
+            // Continue the exact live background simulation.
+            selection.sector = None;
+            *view = View::HomeHex;
+            next_mode.set(AppMode::Playing);
+        }
+        UiAction::Step => bridge.send(SimCommand::StepOnce),
+        UiAction::Speed(s) => bridge.send(SimCommand::SetSpeed(s as f32)),
+        UiAction::CycleMood => mood.0 = mood.0.next(),
+        UiAction::ToggleFlows => flows.0 = !flows.0,
+        UiAction::MainMenu => {
+            *view = View::HomeHex;
+            next_mode.set(AppMode::MainMenu);
+        }
+        UiAction::CrumbHex => *view = View::HomeHex,
+        UiAction::CrumbLens => {
+            selection.sector = Some(Sector::Market);
+            *view = View::MarketLens;
+        }
+        UiAction::InspectLens => {
+            if selection.sector == Some(Sector::Market) {
+                *view = View::MarketLens;
+            }
+        }
+        UiAction::SelectSector(s) => selection.sector = Some(s),
+        UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
+    }
+}
+
+fn handle_keys(keys: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mode: Res<State<AppMode>>, mut bridge: ResMut<SimBridge>) {
+    if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
+        *view = View::HomeHex;
+    }
+    if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) {
+        let paused = bridge.paused;
+        bridge.send(SimCommand::SetPaused(!paused));
+    }
+}
+
+/// # Pointer Over UI
+///
+/// Whether the mouse is over a UI node.
+fn pointer_over_ui(hover: &HoverMap, nodes: &Query<(), With<Node>>) -> bool {
+    hover.values().any(|hits| hits.keys().any(|e| nodes.get(*e).is_ok()))
+}
+
+/// # Pick Sector
+///
+/// On a left click over the board, casts the cursor ray onto the ground
+/// plane and selects the sector there. Clicking the Market while it is
+/// already selected opens the Market Lens while playing.
+#[allow(clippy::too_many_arguments)]
+fn pick_sector(
+    buttons: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    hover: Res<HoverMap>,
+    nodes: Query<(), With<Node>>,
+    mode: Res<State<AppMode>>,
+    mut selection: ResMut<Selection>,
+    mut next_view: ResMut<View>,
+) {
+    if !buttons.just_pressed(MouseButton::Left) || pointer_over_ui(&hover, &nodes) {
+        return;
+    }
+    let (Ok(window), Ok((camera, cam_tf))) = (windows.single(), cameras.single()) else { return };
+    let Some(cursor) = window.cursor_position() else { return };
+    let Ok(ray) = camera.viewport_to_world(cam_tf, cursor) else { return };
+    let dir = ray.direction.as_vec3();
+    if dir.y.abs() < 1e-5 {
+        return;
+    }
+    let t = -ray.origin.y / dir.y;
+    if t < 0.0 {
+        return;
+    }
+    let hit = ray.origin + dir * t;
+    if let Some(sector) = hex::sector_at(Vec2::new(hit.x, hit.z)) {
+        if sector == Sector::Market && selection.sector == Some(Sector::Market) && *mode.get() == AppMode::Playing {
+            *next_view = View::MarketLens;
+        }
+        selection.sector = Some(sector);
+    } else {
+        selection.sector = None;
+    }
+}
+
+// ---------- animation ----------
+
+fn animate_board(
+    time: Res<Time>,
+    snapshot: Res<SimSnapshot>,
+    mood: Res<MoodState>,
+    flows: Res<FlowVisible>,
+    mut smoke: Query<(&mut SmokePuff, &mut Transform, &mut Visibility), (Without<Ship>, Without<TownMotion>, Without<FlowBead>)>,
+    mut ships: Query<(&Ship, &mut Transform), (Without<TownMotion>, Without<FlowBead>)>,
+    mut towns: Query<(&TownMotion, &mut Transform), Without<FlowBead>>,
+    mut beads: Query<(&mut FlowBead, &mut Transform, &mut Visibility)>,
+) {
+    let t = time.elapsed_secs();
+    let dt = time.delta_secs();
+    let firm_activity = snapshot.sector(Sector::Firms).activity.max(0.25);
+    let (_, density) = mood.0.smoke();
+    for (mut puff, mut tf, mut vis) in smoke.iter_mut() {
+        puff.phase = (puff.phase + dt * puff.speed * (0.6 + firm_activity)).fract();
+        let ph = puff.phase;
+        tf.translation = puff.origin + Vec3::new(ph * 0.8, ph * 2.6, ph * 0.3);
+        let size = (0.25 + ph * 0.7) * firm_activity.sqrt() * density.min(1.4);
+        tf.scale = Vec3::splat(size.max(0.05));
+        // Thin the puffs when the mood asks for less smoke.
+        *vis = if density < 1.0 && puff.phase > 0.75 { Visibility::Hidden } else { Visibility::Inherited };
+    }
+    for (ship, mut tf) in ships.iter_mut() {
+        let span = 16.0;
+        let x = ((t * ship.speed + ship.offset).rem_euclid(span)) - span / 2.0;
+        let x = if ship.dir < 0.0 { -x } else { x };
+        tf.translation = Vec3::new(x, -0.05 + (t * 1.5 + ship.offset).sin() * 0.03, ship.lane);
+        tf.rotation = Quat::from_rotation_y(if ship.dir < 0.0 { std::f32::consts::PI } else { 0.0 });
+    }
+    for (m, mut tf) in towns.iter_mut() {
+        let a = t * m.speed + m.phase;
+        tf.translation = m.center + Vec3::new(a.cos() * m.radius, 0.0, a.sin() * m.radius * 0.7);
+    }
+    for (mut bead, mut tf, mut vis) in beads.iter_mut() {
+        bead.t = (bead.t + dt * bead.speed).fract();
+        // Quadratic curve bowed sideways from the straight line.
+        let a = bead.from;
+        let b = bead.to;
+        let mid = (a + b) / 2.0;
+        let side = (b - a).perp().normalize_or_zero() * bead.bend;
+        let ctrl = mid + side;
+        let u = bead.t;
+        let p = a * (1.0 - u) * (1.0 - u) + ctrl * 2.0 * (1.0 - u) * u + b * u * u;
+        tf.translation = Vec3::new(p.x, 0.4, p.y);
+        *vis = if flows.0 { Visibility::Inherited } else { Visibility::Hidden };
+    }
+}
+
+fn update_selection_ring(selection: Res<Selection>, view: Res<View>, time: Res<Time>, mut rings: Query<(&mut Transform, &mut Visibility), With<SelectionRing>>) {
+    for (mut tf, mut vis) in rings.iter_mut() {
+        match selection.sector {
+            Some(sector) if *view == View::HomeHex => {
+                let c = hex::sector_center(sector);
+                let pulse = 1.0 + (time.elapsed_secs() * 2.0).sin() * 0.05;
+                let size = if sector == Sector::Market { 2.0 } else { 2.6 } * pulse;
+                tf.translation = Vec3::new(c.x, 0.12, c.y);
+                tf.scale = Vec3::splat(size);
+                *vis = Visibility::Inherited;
+            }
+            _ => *vis = Visibility::Hidden,
+        }
+    }
+}
+
+/// # Update Camera
+///
+/// Moves the single camera between the orthographic Home Hex framing and
+/// the perspective Market Lens framing.
+fn update_camera(
+    time: Res<Time>,
+    view: Res<View>,
+    mut blend: ResMut<CameraBlend>,
+    mut cams: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
+) {
+    let target = if *view == View::MarketLens { 1.0 } else { 0.0 };
+    let step = time.delta_secs() * 1.4;
+    if blend.0 < target {
+        blend.0 = (blend.0 + step).min(target);
+    } else if blend.0 > target {
+        blend.0 = (blend.0 - step).max(target);
+    }
+    let s = blend.0;
+    let e = s * s * (3.0 - 2.0 * s);
+    let hex_pos = Vec3::new(0.0, 26.0, 24.0);
+    let lens_pos = LENS_ORIGIN + Vec3::new(0.0, 7.0, 17.0);
+    let hex_look = Vec3::ZERO;
+    let lens_look = LENS_ORIGIN + Vec3::new(0.0, 0.5, 0.0);
+    for (mut tf, mut proj) in cams.iter_mut() {
+        let pos = hex_pos.lerp(lens_pos, e);
+        let look = hex_look.lerp(lens_look, e);
+        *tf = Transform::from_translation(pos).looking_at(look, Vec3::Y);
+        // Slow orbit in the lens.
+        if e > 0.99 {
+            let a = time.elapsed_secs() * 0.08;
+            let orbit = LENS_ORIGIN + Vec3::new(a.sin() * 17.0, 7.0, a.cos() * 17.0);
+            *tf = Transform::from_translation(orbit).looking_at(look, Vec3::Y);
+        }
+        let want_perspective = e > 0.5;
+        let is_perspective = matches!(*proj, Projection::Perspective(_));
+        if want_perspective != is_perspective {
+            *proj = if want_perspective {
+                Projection::Perspective(PerspectiveProjection { fov: 0.7, ..default() })
+            } else {
+                Projection::Orthographic(OrthographicProjection {
+                    scaling_mode: ScalingMode::FixedVertical { viewport_height: 34.0 },
+                    ..OrthographicProjection::default_3d()
+                })
+            };
+        }
+    }
+}
+
+/// Shows the board or the lens depending on the blend, and hides UI roots
+/// of the other mode.
+#[allow(clippy::type_complexity)]
+fn update_visibility(
+    blend: Res<CameraBlend>,
+    mode: Res<State<AppMode>>,
+    mut board: Query<&mut Visibility, (With<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
+    mut lens_q: Query<&mut Visibility, (With<LensPiece>, Without<BoardPiece>, Without<ModeRoot>)>,
+    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>)>,
+) {
+    let lens_on = blend.0 > 0.5;
+    for mut v in board.iter_mut() {
+        *v = if lens_on { Visibility::Hidden } else { Visibility::Inherited };
+    }
+    for mut v in lens_q.iter_mut() {
+        *v = if lens_on { Visibility::Inherited } else { Visibility::Hidden };
+    }
+    for (root, mut v) in roots.iter_mut() {
+        *v = if root.0 == *mode.get() { Visibility::Inherited } else { Visibility::Hidden };
+    }
+}
+
+/// Applies the mood to paper, clear color, ambient light, and smoke color.
+#[allow(clippy::type_complexity)]
+fn apply_mood(
+    mood: Res<MoodState>,
+    mut clear: ResMut<ClearColor>,
+    mut prints: Query<(&PrintColor, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut ambient: Query<&mut AmbientLight, With<MainCamera>>,
+    smoke: Query<&MeshMaterial3d<StandardMaterial>, With<SmokePuff>>,
+    mut last: Local<Option<Mood>>,
+) {
+    if *last == Some(mood.0) {
+        return;
+    }
+    *last = Some(mood.0);
+    clear.0 = mood.0.paper();
+    for (c, mat) in prints.iter_mut() {
+        if let Some(mut m) = materials.get_mut(&mat.0) {
+            m.base_color = mood.0.tint(hex(c.0));
+        }
+    }
+    for mut a in ambient.iter_mut() {
+        a.brightness = mood.0.ambient();
+        a.color = mood.0.fog();
+    }
+    let (smoke_color, _) = mood.0.smoke();
+    for mat in smoke.iter() {
+        if let Some(mut m) = materials.get_mut(&mat.0) {
+            m.base_color = smoke_color;
+        }
+    }
+}
+
+// ---------- UI refresh ----------
+
+#[allow(clippy::type_complexity)]
+fn refresh_ui(
+    snapshot: Res<SimSnapshot>,
+    bridge: Res<SimBridge>,
+    selection: Res<Selection>,
+    view: Res<View>,
+    mood: Res<MoodState>,
+    flows: Res<FlowVisible>,
+    lens_state: Res<LensState>,
+    mut texts: Query<(&UiText, &mut Text)>,
+    mut buttons: Query<(&UiAction, &Children)>,
+    mut button_texts: Query<&mut Text, Without<UiText>>,
+    mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
+) {
+    let ticker = if snapshot.top_goods.is_empty() {
+        "No trades yet".to_string()
+    } else {
+        snapshot
+            .top_goods
+            .iter()
+            .map(|q| {
+                let arrow = if q.change > 1e-9 { "+" } else if q.change < -1e-9 { "-" } else { "=" };
+                format!("{} {:.2}{}", q.name, q.price, arrow)
+            })
+            .collect::<Vec<_>>()
+            .join("   ")
+    };
+    let run_word = if bridge.paused { "paused" } else { "running" };
+    for (kind, mut t) in texts.iter_mut() {
+        let s = match kind {
+            UiText::TopDay => format!("Day {}", snapshot.day),
+            UiText::TopTicker => ticker.clone(),
+            UiText::TopSummary => format!(
+                "Treasury {:.0} {}  |  Pops {}  |  Firms {}",
+                snapshot.treasury, snapshot.currency_name, snapshot.pops, snapshot.firms
+            ),
+            UiText::BgStatus => format!("{} - Day {} - {}", snapshot.example_name, snapshot.day, run_word),
+            UiText::SectorCard => match selection.sector {
+                Some(sector) => {
+                    let sum = snapshot.sector(sector);
+                    let mut s = format!("{}\n", sector.name());
+                    for line in sum.lines {
+                        s.push_str(&line);
+                        s.push('\n');
+                    }
+                    if sector == Sector::Market && *view == View::HomeHex {
+                        s.push_str("Click Market again or Inspect 3D Lens.");
+                    }
+                    s
+                }
+                None => "Click a sector to inspect it.".into(),
+            },
+            UiText::Breadcrumb => if *view == View::MarketLens { ">".into() } else { "".into() },
+            UiText::LensLegend => {
+                if *view == View::MarketLens {
+                    let mut s = String::from("Market Lens - flocks by traded volume\n");
+                    for (i, q) in snapshot.top_goods.iter().enumerate() {
+                        s.push_str(&format!("{}. {}  vol {:.0}  price {:.2}\n", i + 1, q.name, q.volume, q.price));
+                    }
+                    let _ = &lens_state;
+                    s
+                } else {
+                    String::new()
+                }
+            }
+            _ => continue,
+        };
+        if t.0 != s {
+            t.0 = s;
+        }
+    }
+    for (action, children) in buttons.iter_mut() {
+        let label = match action {
+            UiAction::PlayPause | UiAction::BgPlayPause => Some(if bridge.paused { "Play" } else { "Pause" }.to_string()),
+            UiAction::CycleMood => Some(format!("Mood: {}", mood.0.name())),
+            UiAction::ToggleFlows => Some(format!("Flows: {}", if flows.0 { "On" } else { "Off" })),
+            _ => None,
+        };
+        if let Some(label) = label {
+            for c in children.iter() {
+                if let Ok(mut t) = button_texts.get_mut(c) {
+                    if t.0 != label {
+                        t.0 = label.clone();
+                    }
+                }
+            }
+        }
+    }
+    for (action, mut node) in inspect.iter_mut() {
+        if *action == UiAction::InspectLens {
+            node.display = if selection.sector == Some(Sector::Market) && *view == View::HomeHex { Display::Flex } else { Display::None };
+        }
+    }
+    let _ = UiAction::Speed(1);
+    let _ = UiText::PlayPause;
+    let _ = UiText::Speed;
+    let _ = UiText::Mood;
+    let _ = UiText::Flows;
+    let _ = TERRACOTTA;
+}
+
+/// # Label Half Width
+///
+/// Rough half width of a sector label in pixels, to center it.
+fn label_half_width(sector: Sector) -> f32 {
+    sector.name().len() as f32 * 3.6
+}
+
+/// Places sector name labels over their sectors on screen.
+fn place_labels(
+    cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    blend: Res<CameraBlend>,
+    mut labels: Query<(&UiText, &mut Node, &mut Visibility)>,
+) {
+    let Ok((camera, cam_tf)) = cameras.single() else { return };
+    for (kind, mut node, mut vis) in labels.iter_mut() {
+        let UiText::SectorLabel(sector) = kind else { continue };
+        if blend.0 > 0.5 {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        // Label anchor per sector, placed clear of the buildings.
+        let c = match sector {
+            Sector::Government => Vec2::new(0.0, -8.3),
+            Sector::Market => Vec2::new(0.0, 2.9),
+            Sector::Firms => Vec2::new(-5.2, 3.4),
+            Sector::Pops => Vec2::new(5.2, 3.4),
+            Sector::Player => Vec2::new(0.0, 8.6),
+            Sector::Harbor => Vec2::new(0.0, -16.4),
+            Sector::Extraction => Vec2::new(-12.6, 6.4),
+            Sector::Agriculture => Vec2::new(12.6, 6.4),
+        };
+        let world = Vec3::new(c.x, 0.3, c.y);
+        match camera.world_to_viewport(cam_tf, world) {
+            Ok(p) => {
+                node.left = px(p.x - label_half_width(*sector));
+                node.top = px(p.y);
+                *vis = Visibility::Inherited;
+            }
+            Err(_) => *vis = Visibility::Hidden,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::{load_example, EXAMPLES};
+
+    #[test]
+    fn examples_load_and_differ() {
+        let mut days = Vec::new();
+        for i in 0..EXAMPLES.len() {
+            let mut state = load_example(i).unwrap_or_else(|e| panic!("example {i}: {e}"));
+            for _ in 0..20 {
+                state.advance_turn();
+            }
+            let snap = SimSnapshot::capture(&state, EXAMPLES[i].name, None);
+            assert_eq!(snap.day, 20);
+            assert!(snap.pops > 0, "example {i} has pops");
+            days.push((snap.pops, snap.firms, snap.market_volume, snap.households));
+        }
+        assert_ne!(days[0], days[1], "different seeds should diverge");
+    }
+
+    #[test]
+    fn snapshot_reports_sectors_and_goods() {
+        let mut state = load_example(0).unwrap();
+        for _ in 0..10 {
+            state.advance_turn();
+        }
+        let snap = SimSnapshot::capture(&state, "Market Town", None);
+        assert_eq!(snap.sectors.len(), Sector::ALL.len());
+        assert!(snap.households > 0.0);
+        assert!(!snap.top_goods.is_empty(), "some goods traded by day 10");
+        for pair in snap.top_goods.windows(2) {
+            assert!(pair[0].volume >= pair[1].volume);
+        }
+        assert!(snap.sector(Sector::Firms).lines.iter().any(|l| l.starts_with("Firms:")));
+    }
+
+    #[test]
+    fn commands_control_clock_and_worlds() {
+        let mut bridge = SimBridge::new(0, true);
+        bridge.send(SimCommand::StepOnce);
+        bridge.apply();
+        assert_eq!(bridge.state.turn, 1);
+        assert_eq!(bridge.tick(10.0), 0, "paused clock does not run");
+        bridge.send(SimCommand::SetPaused(false));
+        bridge.send(SimCommand::SetSpeed(5.0));
+        bridge.apply();
+        assert_eq!(bridge.speed, 5.0);
+        assert!(bridge.tick(1.0) > 0);
+        bridge.send(SimCommand::SwitchExample(2));
+        assert!(bridge.apply());
+        assert_eq!(bridge.example, 2);
+        assert_eq!(bridge.state.turn, 0);
+        let turn_before = {
+            bridge.send(SimCommand::StepOnce);
+            bridge.apply();
+            bridge.state.turn
+        };
+        // Jumping in keeps the live world: nothing resets it.
+        assert_eq!(bridge.state.turn, turn_before);
+        bridge.send(SimCommand::Reset);
+        bridge.apply();
+        assert_eq!(bridge.state.turn, 0);
+        assert_eq!(bridge.example, 2);
+        bridge.send(SimCommand::NewGame(1));
+        bridge.apply();
+        assert_eq!(bridge.example, 1);
+        assert!(!bridge.paused);
+    }
+
+    #[test]
+    fn stub_commands_are_recorded_not_applied() {
+        let mut bridge = SimBridge::new(0, true);
+        bridge.send(SimCommand::Debug(sim_bridge::DebugCommand::RunDays(5)));
+        bridge.send(SimCommand::Player(sim_bridge::PlayerAction::Placeholder));
+        bridge.apply();
+        assert_eq!(bridge.deferred.len(), 2);
+        assert_eq!(bridge.state.turn, 0);
+    }
+}
