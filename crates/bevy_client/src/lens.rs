@@ -26,8 +26,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
 use crate::boids::{
-    chart_x_value, depth_offset, log_boid_count, log_boid_size, map_axis, roving_heading, roving_offset, step_chart_boids, ActorKind,
-    ChartBoid, MarketRole, CHART_HALF_H, CHART_HALF_W,
+    chart_x_value, depth_offset, log_boid_count, log_boid_size, roving_heading, roving_offset, step_chart_boids, ActorKind,
+    ChartBoid, MarketRole,
 };
 use crate::palette::*;
 use crate::sim_bridge::{ActorCounts, GoodQuote, SimSnapshot};
@@ -101,21 +101,6 @@ impl Flock {
     }
 }
 
-/// Log ranges of the chart axes.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AxisRange {
-    pub x_lo: f64,
-    pub x_hi: f64,
-    pub y_lo: f64,
-    pub y_hi: f64,
-}
-
-impl Default for AxisRange {
-    fn default() -> Self {
-        AxisRange { x_lo: 0.0, x_hi: 1.0, y_lo: 0.0, y_hi: 1.0 }
-    }
-}
-
 /// Which goods the Market Lens chart shows.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LensGoodsView {
@@ -141,7 +126,6 @@ impl LensGoodsView {
 pub struct LensState {
     pub boids: Vec<Boid>,
     pub flocks: Vec<Flock>,
-    pub axes: AxisRange,
     /// Wall-clock seconds driving the roving targets, runs while paused.
     pub clock: f32,
     next_id: u64,
@@ -200,45 +184,31 @@ fn role_index(role: MarketRole) -> usize {
     }
 }
 
-/// # Axis Ranges
-///
-/// Log ranges covering the listed goods, padded a little.
-pub fn axis_ranges(quotes: &[GoodQuote]) -> AxisRange {
-    let mut r = AxisRange { x_lo: f64::INFINITY, x_hi: f64::NEG_INFINITY, y_lo: f64::INFINITY, y_hi: f64::NEG_INFINITY };
-    for q in quotes {
-        let x = crate::boids::log_axis(chart_x_value(q.rolling_production, q.rolling_volume));
-        let y = crate::boids::log_axis(q.rolling_price);
-        r.x_lo = r.x_lo.min(x);
-        r.x_hi = r.x_hi.max(x);
-        r.y_lo = r.y_lo.min(y);
-        r.y_hi = r.y_hi.max(y);
-    }
-    if !r.x_lo.is_finite() {
-        return AxisRange::default();
-    }
-    let pad = |lo: f64, hi: f64| {
-        let span = (hi - lo).max(0.5);
-        (lo - span * 0.08, hi + span * 0.08)
-    };
-    let (x_lo, x_hi) = pad(r.x_lo, r.x_hi);
-    let (y_lo, y_hi) = pad(r.y_lo, r.y_hi);
-    AxisRange { x_lo, x_hi, y_lo, y_hi }
-}
+/// World units per natural-log unit (one decade is about 2.3 log units)
+/// on the chart's fixed X axis (log rolling production or volume).
+pub const CHART_UNITS_PER_LOG_X: f32 = 1.5;
+/// World units per natural-log unit on the chart's fixed Y axis (log
+/// rolling price).
+pub const CHART_UNITS_PER_LOG_Y: f32 = 2.2;
+/// Natural log of the activity placed at the chart origin on X.
+pub const CHART_REF_LN_X: f64 = 4.0;
+/// Natural log of the price placed at the chart origin on Y.
+pub const CHART_REF_LN_Y: f64 = -1.5;
 
 /// # Chart Anchor
 ///
-/// The chart position of a quote under the axis ranges.
-pub fn chart_anchor(q: &GoodQuote, axes: &AxisRange) -> Vec3 {
-    let x = map_axis(chart_x_value(q.rolling_production, q.rolling_volume), axes.x_lo, axes.x_hi, CHART_HALF_W);
-    // map_axis takes a value, not a log; ranges are logs, so map logs directly.
-    let map_log = |lv: f64, lo: f64, hi: f64, half: f32| {
-        let t = if (hi - lo).abs() < 1e-9 { 0.5 } else { ((lv - lo) / (hi - lo)).clamp(0.0, 1.0) };
-        (t as f32 * 2.0 - 1.0) * half
-    };
-    let _ = x;
+/// The chart position of a quote on fixed, absolute log-scale axes:
+/// X is log rolling production (rolling volume when nothing is made),
+/// Y is log rolling price. The mapping does not depend on any other
+/// good, so a good whose rolling price and activity are unchanged keeps
+/// exactly the same chart position from day to day, and outliers simply
+/// sit further out where the camera can pan to them.
+pub fn chart_anchor(q: &GoodQuote) -> Vec3 {
+    let lx = crate::boids::log_axis(chart_x_value(q.rolling_production, q.rolling_volume));
+    let ly = crate::boids::log_axis(q.rolling_price);
     Vec3::new(
-        map_log(crate::boids::log_axis(chart_x_value(q.rolling_production, q.rolling_volume)), axes.x_lo, axes.x_hi, CHART_HALF_W),
-        map_log(crate::boids::log_axis(q.rolling_price), axes.y_lo, axes.y_hi, CHART_HALF_H),
+        CHART_UNITS_PER_LOG_X * (lx - CHART_REF_LN_X) as f32,
+        CHART_UNITS_PER_LOG_Y * (ly - CHART_REF_LN_Y) as f32,
         depth_offset(q.good),
     )
 }
@@ -296,11 +266,10 @@ impl LensState {
     pub fn sync_targets_for(&mut self, snapshot: &SimSnapshot, view: LensGoodsView) {
         let shown = view.quotes(snapshot);
         let quotes: Vec<&GoodQuote> = shown.iter().take(MAX_FLOCKS).collect();
-        self.axes = axis_ranges(shown);
         let owner: Vec<Option<usize>> = self.boids.iter().map(|b| self.flocks.get(b.flock).map(|f| f.good)).collect();
         let mut next: Vec<Flock> = Vec::new();
         for q in quotes {
-            let target_anchor = chart_anchor(q, &self.axes);
+            let target_anchor = chart_anchor(q);
             let target_size = log_boid_size(q.rolling_volume);
             let targets = counts_for(q);
             match self.flocks.iter().find(|f| f.good == q.good) {
@@ -525,10 +494,13 @@ pub fn diamond_mesh() -> Mesh {
         let a = ring[i];
         let b = ring[(i + 1) % 4];
         let base = positions.len() as u32;
-        positions.extend_from_slice(&[top, a, b]);
+        // Wound top, b, a so the face normal points outward (away from the
+        // diamond's center); the reverse order faced inward and let the
+        // front-culled ink outline paint the front faces black.
+        positions.extend_from_slice(&[top, b, a]);
         indices.extend_from_slice(&[base, base + 1, base + 2]);
         let base = positions.len() as u32;
-        positions.extend_from_slice(&[bottom, b, a]);
+        positions.extend_from_slice(&[bottom, a, b]);
         indices.extend_from_slice(&[base, base + 1, base + 2]);
     }
     mesh_from(positions, indices)
@@ -878,9 +850,39 @@ mod living_chart_tests {
         let cheap = quote(1, 0.1, 10.0);
         let dear = quote(2, 10.0, 10.0);
         let big = quote(3, 0.1, 1000.0);
-        let axes = axis_ranges(&[cheap.clone(), dear.clone(), big.clone()]);
-        assert!(chart_anchor(&dear, &axes).y > chart_anchor(&cheap, &axes).y);
-        assert!(chart_anchor(&big, &axes).x > chart_anchor(&cheap, &axes).x);
+        assert!(chart_anchor(&dear).y > chart_anchor(&cheap).y);
+        assert!(chart_anchor(&big).x > chart_anchor(&cheap).x);
+    }
+
+    #[test]
+    fn chart_position_is_fixed_regardless_of_other_goods() {
+        let stable = quote(1, 0.5, 40.0);
+        let before = chart_anchor(&stable);
+        // Other goods jump 100x up or down, and an extreme outlier appears.
+        let mut lens = LensState::default();
+        let snap_a = SimSnapshot {
+            day: 1,
+            example_name: "Market Town".into(),
+            top_goods: vec![stable.clone(), quote(2, 1.0, 10.0), quote(3, 2.0, 80.0)],
+            ..default()
+        };
+        lens.sync_targets(&snap_a);
+        let a = lens.flocks.iter().find(|f| f.good == 1).unwrap().target_anchor;
+        let snap_b = SimSnapshot {
+            day: 2,
+            example_name: "Market Town".into(),
+            top_goods: vec![stable.clone(), quote(2, 100.0, 0.1), quote(3, 0.02, 8000.0), quote(9, 1.0e6, 1.0e-6)],
+            ..default()
+        };
+        lens.sync_targets(&snap_b);
+        let b = lens.flocks.iter().find(|f| f.good == 1).unwrap().target_anchor;
+        assert_eq!(a, b, "an unchanged good keeps its chart position");
+        assert_eq!(before, b);
+        // Same good alone gives the same position too.
+        assert_eq!(chart_anchor(&stable), b);
+        // Log scale: a  e-fold price rise moves Y by a fixed number of units.
+        let up = quote(1, 0.5 * std::f64::consts::E, 40.0);
+        assert!((chart_anchor(&up).y - b.y - CHART_UNITS_PER_LOG_Y).abs() < 1e-4);
     }
 
     #[test]
@@ -934,3 +936,45 @@ mod living_chart_tests {
         assert_eq!(flock_at(Vec2::new(2.5, 4.0), &pts, HIT_RADIUS), None);
     }
 }
+
+#[cfg(test)]
+mod mesh_winding_tests {
+    use super::*;
+    use bevy::mesh::VertexAttributeValues;
+
+    /// Every triangle's geometric normal points away from the mesh center.
+    fn assert_outward(name: &str, mesh: &Mesh) {
+        let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("{name}: no positions") };
+        let tris: Vec<[usize; 3]> = match mesh.indices() {
+            Some(Indices::U32(ix)) => ix.chunks(3).map(|c| [c[0] as usize, c[1] as usize, c[2] as usize]).collect(),
+            Some(Indices::U16(ix)) => ix.chunks(3).map(|c| [c[0] as usize, c[1] as usize, c[2] as usize]).collect(),
+            None => (0..pos.len()).step_by(3).map(|i| [i, i + 1, i + 2]).collect(),
+        };
+        assert!(!tris.is_empty(), "{name}: no triangles");
+        let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(n)) => Some(n.clone()),
+            _ => None,
+        };
+        let mut bad = 0;
+        for t in &tris {
+            let v: Vec<Vec3> = t.iter().map(|&i| Vec3::from(pos[i])).collect();
+            let n = (v[1] - v[0]).cross(v[2] - v[0]);
+            let centroid = (v[0] + v[1] + v[2]) / 3.0;
+            if n.dot(centroid) <= 0.0 {
+                bad += 1;
+            }
+            if let Some(normals) = &normals {
+                let stored = Vec3::from(normals[t[0]]);
+                assert!(stored.dot(n) > 0.0, "{name}: stored normal disagrees with winding");
+            }
+        }
+        assert_eq!(bad, 0, "{name}: {bad} of {} triangles face inward", tris.len());
+    }
+
+    #[test]
+    fn custom_procedural_meshes_have_outward_winding() {
+        assert_outward("diamond", &diamond_mesh());
+        assert_outward("star", &star_mesh());
+    }
+}
+
