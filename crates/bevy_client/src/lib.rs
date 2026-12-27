@@ -148,10 +148,6 @@ pub enum UiText {
     Breadcrumb,
     GoodTooltip,
     FlockLabel(usize),
-    AxisTickX(usize),
-    AxisTickY(usize),
-    AxisTitleX,
-    AxisTitleY,
     DetailTitle,
     SectorLabel(Sector),
 }
@@ -419,9 +415,11 @@ fn setup_ui(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 right: px(FAVORITES_WIDTH + 12.0),
-                bottom: px(64),
-                width: px(330),
-                ..panel_node()
+                bottom: px(56),
+                max_width: px(760),
+                padding: UiRect::axes(px(8), px(3)),
+                border: UiRect::all(px(1)),
+                ..default()
             },
             BackgroundColor(hex(CREAM).with_alpha(0.9)),
             BorderColor::all(hex(INK)),
@@ -429,8 +427,8 @@ fn setup_ui(mut commands: Commands) {
         .with_children(|p| {
             p.spawn((
                 text(
-                    "Living Market Chart\nY: log rolling price. X: log rolling production.\nOne flock per good, all in the good's color.\nShapes: pops = points, firms = bricks,\ngovernment = stars, institutions = cylinders,\nforeign = diamonds.\nBuyers ride at the front, sellers at the back.\nCount and size scale logarithmically.\nDrag (right/middle) or WASD to pan, wheel to zoom.",
-                    13.0,
+                    "Market chart: one streamer per good  |  points pops, bricks firms, stars gov, cylinders institutions, diamonds foreign  |  buyers lead, sellers trail",
+                    11.0,
                     INK,
                 ),
                 bevy::picking::Pickable::IGNORE,
@@ -517,30 +515,6 @@ fn setup_ui(mut commands: Commands) {
             bevy::picking::Pickable::IGNORE,
             text("", 13.0, INK),
             Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
-            BackgroundColor(hex(CREAM).with_alpha(0.8)),
-        ));
-    }
-
-    // Axis tick labels and titles of the chart.
-    for i in 0..5 {
-        for kind in [UiText::AxisTickX(i), UiText::AxisTickY(i)] {
-            commands.spawn((
-                kind,
-                LensOnly,
-                bevy::picking::Pickable::IGNORE,
-                text("", 12.0, INK),
-                Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(2)), ..default() },
-                BackgroundColor(hex(CREAM).with_alpha(0.8)),
-            ));
-        }
-    }
-    for kind in [UiText::AxisTitleX, UiText::AxisTitleY] {
-        commands.spawn((
-            kind,
-            LensOnly,
-            bevy::picking::Pickable::IGNORE,
-            text("", 13.0, INK),
-            Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(2)), ..default() },
             BackgroundColor(hex(CREAM).with_alpha(0.8)),
         ));
     }

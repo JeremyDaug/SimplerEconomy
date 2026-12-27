@@ -1,20 +1,19 @@
 //! # Lens UI
 //!
-//! Pointer hover and click on the living market chart, plus flock labels,
-//! axis tick labels, and the hover tooltip.
+//! Pointer hover and click on the living market chart, plus flock labels
+//! and the hover tooltip. The chart draws no axis ticks or titles.
 
 use bevy::prelude::*;
 use bevy::picking::hover::HoverMap;
 
-use crate::boids::{CHART_HALF_H, CHART_HALF_W};
 use crate::lens::{self, Flock, GoodTooltip, HoveredGood, LensState, SelectedGood, LENS_ORIGIN};
 use crate::sim_bridge::{GoodQuote, SimSnapshot, ROLLING_WINDOW_DAYS};
 use crate::{MainCamera, UiText, View};
 
+/// Offset from a flock's leading point to the middle of its streamer.
+const STREAMER_CENTER: Vec3 = Vec3::new(-1.0, 0.0, 0.0);
+
 /// Formats a multi-day percent trend.
-fn x_or(x: f32, shift: f32) -> f32 {
-    x - shift
-}
 
 pub fn trend_text(pct: f64) -> String {
     if pct > 0.05 {
@@ -48,7 +47,7 @@ fn flock_points(lens_state: &LensState) -> Vec<(usize, Vec2)> {
     (0..lens_state.flocks.len())
         .filter(|&s| lens_state.flocks[s].listed)
         .map(|s| {
-            let t = lens_state.local_target(s);
+            let t = lens_state.local_target(s) + STREAMER_CENTER;
             (lens_state.flocks[s].good, Vec2::new(t.x, t.y))
         })
         .collect()
@@ -105,7 +104,7 @@ pub fn quote_of(snapshot: &SimSnapshot, good: usize) -> Option<&GoodQuote> {
 
 /// # Refresh Lens UI
 ///
-/// Updates flock labels, axis tick labels, and the hover tooltip.
+/// Updates flock labels and the hover tooltip.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn refresh_lens_ui(
     snapshot: Res<SimSnapshot>,
@@ -120,7 +119,6 @@ pub fn refresh_lens_ui(
 ) {
     let lens_on = blend.0 > 0.5;
     let listed = listed(&lens_state);
-    let axes = lens_state.axes;
 
     for (kind, mut t) in texts.iter_mut() {
         let s = match kind {
@@ -131,16 +129,6 @@ pub fn refresh_lens_ui(
                 },
                 None => String::new(),
             },
-            UiText::AxisTickX(i) => {
-                let lv = axes.x_lo + (axes.x_hi - axes.x_lo) * *i as f64 / 4.0;
-                format!("{:.3}", lv.exp())
-            }
-            UiText::AxisTickY(i) => {
-                let lv = axes.y_lo + (axes.y_hi - axes.y_lo) * *i as f64 / 4.0;
-                format!("{:.3}", lv.exp())
-            }
-            UiText::AxisTitleX => "log rolling production (volume if none made)  →".to_string(),
-            UiText::AxisTitleY => "↑ log rolling price".to_string(),
             UiText::GoodTooltip => match hovered_good.0.and_then(|g| quote_of(&snapshot, g)) {
                 Some(q) => format!(
                     "{}\nRolling price ({ROLLING_WINDOW_DAYS}d): {:.3}\nMulti-day trend: {}\nRolling volume: {:.1}\nBuyers: {}   Sellers: {}",
@@ -212,35 +200,6 @@ pub fn refresh_lens_ui(
                 }
                 _ => *vis = Visibility::Hidden,
             }
-            continue;
         }
-        let world = match kind {
-            UiText::AxisTickX(i) => {
-                let x = -CHART_HALF_W + CHART_HALF_W * 2.0 * *i as f32 / 4.0;
-                Some(LENS_ORIGIN + Vec3::new(x, -CHART_HALF_H - 0.9, 0.0))
-            }
-            UiText::AxisTickY(i) => {
-                let y = -CHART_HALF_H + CHART_HALF_H * 2.0 * *i as f32 / 4.0;
-                Some(LENS_ORIGIN + Vec3::new(-CHART_HALF_W - 0.9, y, 0.0))
-            }
-            UiText::AxisTitleX => Some(LENS_ORIGIN + Vec3::new(0.0, -CHART_HALF_H - 1.8, 0.0)),
-            UiText::AxisTitleY => Some(LENS_ORIGIN + Vec3::new(-CHART_HALF_W - 2.2, CHART_HALF_H + 0.6, 0.0)),
-            _ => continue,
-        };
-        let mut placed = false;
-        if lens_on {
-            if let (Some(world), Some((camera, cam_tf))) = (world, cam) {
-                if let Ok(p) = camera.world_to_viewport(cam_tf, world) {
-                    let shift = match kind {
-                        UiText::AxisTickY(_) | UiText::AxisTitleY => 40.0,
-                        _ => 16.0,
-                    };
-                    node.left = px(x_or(p.x, shift));
-                    node.top = px(p.y - 8.0);
-                    placed = true;
-                }
-            }
-        }
-        *vis = if placed { Visibility::Inherited } else { Visibility::Hidden };
     }
 }

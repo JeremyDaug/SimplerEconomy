@@ -289,40 +289,79 @@ pub fn roving_heading(_t: f32, _good: usize) -> Vec3 {
     Vec3::X
 }
 
-/// How far buyers sit ahead of, and sellers behind, the local target.
-pub const ROLE_BIAS: f32 = 0.55;
+/// How far behind the leading point buyers hold station.
+pub const BUYER_TRAIL: f32 = 0.5;
 
-/// Half-length of the stretch of the path one role group drafts along.
-pub const DRAFT_HALF: f32 = 0.55;
+/// How far behind the leading point sellers hold station, in the slipstream.
+pub const SELLER_TRAIL: f32 = 1.45;
 
-/// Slowest forward (+X) speed a chart boid may have.
-pub const MIN_FORWARD: f32 = 0.12;
+/// Half-length of the stretch one role group spreads along behind the leader.
+pub const DRAFT_HALF: f32 = 0.32;
+
+/// Forward (+X) thrust of a boid swimming against the current, used for facing.
+pub const SWIM_THRUST: f32 = 1.0;
 
 /// # Role Slot
 ///
-/// The point a boid of this kind and role gathers around: buyers ahead of
-/// the target (+X), sellers behind (-X), with government, institutions,
-/// and foreign nudged to the flanks.
-pub fn role_slot(target: Vec3, heading: Vec3, kind: ActorKind, role: MarketRole) -> Vec3 {
+/// The station a boid of this kind and role holds in the streamer trailing
+/// behind the leading point: buyers just behind the leader, sellers further
+/// back in the slipstream, with government, institutions, and foreign nudged
+/// to the flanks.
+pub fn role_slot(leader: Vec3, heading: Vec3, kind: ActorKind, role: MarketRole) -> Vec3 {
+    streamer_slot(leader, heading, kind, role, 0.5)
+}
+
+/// # Streamer Slot
+///
+/// Like [role_slot], with an explicit spread (0..1) that spaces members of
+/// one group along and across the streamer so they do not stack.
+pub fn streamer_slot(leader: Vec3, heading: Vec3, kind: ActorKind, role: MarketRole, spread: f32) -> Vec3 {
     let heading = if heading.length_squared() < 1e-6 { Vec3::X } else { heading.normalize() };
     let side = Vec3::new(-heading.y, heading.x, 0.0);
     let flank = match kind {
-        ActorKind::Government => 0.32,
-        ActorKind::Institution => -0.32,
+        ActorKind::Government => 0.3,
+        ActorKind::Institution => -0.3,
         ActorKind::Foreign => 0.0,
         _ => 0.0,
     };
-    target + heading * ROLE_BIAS * role.front() + side * flank
+    let spread = spread.clamp(0.0, 1.0);
+    let trail = match role {
+        MarketRole::Buyer => BUYER_TRAIL,
+        MarketRole::Seller => SELLER_TRAIL,
+    } + (spread - 0.5) * DRAFT_HALF * 2.0;
+    let lane = (spread - 0.5) * 0.5;
+    leader - heading * trail + side * (flank + lane)
+}
+
+/// Stable 0..1 spread for a boid id.
+pub fn id_spread(id: u64) -> f32 {
+    (id.wrapping_mul(2_654_435_761) % 1000) as f32 / 999.0
+}
+
+/// Stable phase offset for a boid id.
+pub fn id_phase(id: u64) -> f32 {
+    (id.wrapping_mul(40_503) % 6283) as f32 / 1000.0
+}
+
+/// # Streamer Weave
+///
+/// Gentle phase-offset harmonic weave of one boid around its station at
+/// time t: a small forward surge and drift back along X, and smooth
+/// undulation in Y and Z, like a ribbon holding in a steady current.
+pub fn streamer_weave(t: f32, id: u64) -> Vec3 {
+    let ph = id_phase(id);
+    Vec3::new((t * 1.1 + ph).sin() * 0.14, (t * 1.5 + ph * 1.3).sin() * 0.09, (t * 0.8 + ph * 0.7).cos() * 0.06)
 }
 
 /// # Forward Facing
 ///
-/// The direction a chart boid is drawn facing: its velocity, but never
-/// pointing backward. If the velocity's x is not positive, the facing
-/// keeps the velocity's pitch and yaw magnitudes but points +X.
+/// The direction a chart boid is drawn facing: its apparent swimming
+/// vector, the forward thrust against the current plus its local motion,
+/// always pointing +X and never flipping backward, with subtle pitch and
+/// yaw into its vertical and depth undulation.
 pub fn forward_facing(vel: Vec3) -> Vec3 {
-    let v = if vel.length_squared() < 1e-8 { Vec3::X } else { vel };
-    Vec3::new(v.x.abs().max(0.35), v.y.clamp(-0.6, 0.6), v.z.clamp(-0.6, 0.6)).normalize()
+    let v = if vel.is_finite() { vel } else { Vec3::ZERO };
+    Vec3::new(SWIM_THRUST + v.x.clamp(-0.5, 0.8), v.y.clamp(-0.5, 0.5), v.z.clamp(-0.5, 0.5)).normalize()
 }
 
 /// One chart boid's identity for steering.
@@ -333,56 +372,61 @@ pub struct ChartBoid {
     pub flock: usize,
     pub kind: ActorKind,
     pub role: MarketRole,
+    /// Stable id, used for the station spread and weave phase.
+    pub id: u64,
 }
 
 /// # Step Chart Boids
 ///
-/// Advances chart boids. targets are indexed by flock. Every boid cruises
-/// left to right (+X): it drafts forward through its role slot, weaves
-/// gently in y and z, separates from nearby boids, and is drawn back
-/// toward its slot's height and depth. When a boid drafts past the front
-/// of its slot's stretch it slips back to the rear of that stretch, still
-/// facing and moving +X, so the flock stays around its anchor without any
-/// boid turning around. Forward speed is kept positive.
-pub fn step_chart_boids(boids: &mut [ChartBoid], targets: &[Vec3], _headings: &[Vec3], dt: f32) {
+/// Advances chart boids in the streamer model. leaders (indexed by flock)
+/// are the leading points each flock follows. A steady current carries the
+/// water leftward while every boid swims rightward against it, holding
+/// station in the streamer trailing behind its leader. Each boid is sprung
+/// toward its station plus a gentle harmonic weave, softly separated from
+/// neighbors and aligned with same-flock neighbors. Nothing wraps,
+/// teleports, or pops: motion is a continuous integration of velocity, and
+/// the per-step displacement is bounded. clock is wall-clock time, so the
+/// weave continues while paused.
+pub fn step_chart_boids(boids: &mut [ChartBoid], leaders: &[Vec3], _headings: &[Vec3], clock: f32, dt: f32) {
     let before = boids.to_vec();
-    let max_speed = 2.2;
+    let max_speed = 2.4;
+    let dt = dt.clamp(0.0, 0.05);
     for (i, boid) in boids.iter_mut().enumerate() {
         let mut sep = Vec3::ZERO;
+        let mut align = Vec3::ZERO;
+        let mut n = 0.0;
         for (j, other) in before.iter().enumerate() {
             if i == j {
                 continue;
             }
             let offset = boid.pos - other.pos;
             let dist = offset.length();
-            if dist < 0.38 && dist > 1e-5 {
-                sep += offset / (dist * dist);
+            if dist < 0.34 && dist > 1e-5 {
+                sep += offset / dist * (0.34 - dist) / 0.34;
+            }
+            if other.flock == boid.flock && dist < 1.4 {
+                align += other.vel;
+                n += 1.0;
             }
         }
-        let mut accel = sep * 0.35;
-        let target = targets.get(boid.flock).copied().unwrap_or(Vec3::ZERO);
-        let slot = role_slot(target, Vec3::X, boid.kind, boid.role);
-        // Cruise forward, faster than the slot's own small surge.
-        let cruise = 0.75;
-        accel.x += (cruise - boid.vel.x) * 2.0;
-        // Keep station across the path: pull y and z toward the slot.
-        accel.y += (slot.y - boid.pos.y) * 2.4 - boid.vel.y * 1.6;
-        accel.z += (slot.z - boid.pos.z) * 2.4 - boid.vel.z * 1.6;
+        let leader = leaders.get(boid.flock).copied().unwrap_or(Vec3::ZERO);
+        let station = streamer_slot(leader, Vec3::X, boid.kind, boid.role, id_spread(boid.id)) + streamer_weave(clock, boid.id);
+        let mut accel = (station - boid.pos) * 6.0 - boid.vel * 4.2;
+        accel += sep * 1.6;
+        if n > 0.0 {
+            accel += (align / n - boid.vel) * 0.6;
+        }
         boid.vel += accel * dt;
-        boid.vel.x = boid.vel.x.max(MIN_FORWARD);
         let speed = boid.vel.length();
         if speed > max_speed {
             boid.vel *= max_speed / speed;
-            boid.vel.x = boid.vel.x.max(MIN_FORWARD);
         }
         boid.pos += boid.vel * dt;
-        // Draft past the front: slip back to the rear, still moving +X.
-        let span = DRAFT_HALF * 2.0;
-        while boid.pos.x > slot.x + DRAFT_HALF {
-            boid.pos.x -= span;
-        }
-        if boid.pos.x < slot.x - DRAFT_HALF - 0.6 {
-            boid.pos.x = slot.x - DRAFT_HALF;
+        // Safety leash only for boids left far behind by a big anchor jump
+        // (for example an axis rescale): ease them back, never teleport.
+        let rel = boid.pos - leader;
+        if rel.length() > 4.0 {
+            boid.pos = leader + rel * (1.0 - (dt * 3.0).min(0.5));
         }
     }
 }
@@ -477,17 +521,17 @@ mod chart_tests {
     }
 
     #[test]
-    fn buyers_sit_in_front_and_sellers_behind() {
-        let target = Vec3::ZERO;
+    fn buyers_trail_just_behind_the_leader_and_sellers_further_back() {
+        let leader = Vec3::ZERO;
         let heading = Vec3::X;
-        let buyer = role_slot(target, heading, ActorKind::Pop, MarketRole::Buyer);
-        let seller = role_slot(target, heading, ActorKind::Firm, MarketRole::Seller);
-        assert!(buyer.x > 0.0, "buyers ahead of the heading");
-        assert!(seller.x < 0.0, "sellers behind the heading");
+        let buyer = role_slot(leader, heading, ActorKind::Pop, MarketRole::Buyer);
+        let seller = role_slot(leader, heading, ActorKind::Firm, MarketRole::Seller);
+        assert!(buyer.x < leader.x, "buyers trail behind the leading point");
+        assert!(seller.x < buyer.x, "sellers trail behind buyers");
         // Same role, different actor kinds share the front/back side.
-        let firm_buyer = role_slot(target, heading, ActorKind::Firm, MarketRole::Buyer);
-        assert!(firm_buyer.x > 0.0);
-        let gov = role_slot(target, heading, ActorKind::Government, MarketRole::Buyer);
+        let firm_buyer = role_slot(leader, heading, ActorKind::Firm, MarketRole::Buyer);
+        assert!(firm_buyer.x < leader.x && firm_buyer.x > seller.x);
+        let gov = role_slot(leader, heading, ActorKind::Government, MarketRole::Buyer);
         assert!(gov.y.abs() > 0.0, "government rides a flank");
     }
 
@@ -501,47 +545,62 @@ mod chart_tests {
 
     #[test]
     fn forward_facing_never_points_backward() {
-        for v in [Vec3::X, -Vec3::X, Vec3::new(-2.0, 0.5, -0.3), Vec3::new(0.0, -1.0, 0.0), Vec3::ZERO] {
+        for v in [Vec3::X, -Vec3::X, Vec3::new(-2.0, 0.5, -0.3), Vec3::new(0.0, -1.0, 0.0), Vec3::ZERO, Vec3::new(-50.0, 3.0, 0.0)] {
             assert!(forward_facing(v).x > 0.0, "{v:?}");
         }
     }
 
-    #[test]
-    fn chart_boids_fly_left_to_right_with_buyers_ahead_of_sellers() {
+    fn streamer_sample() -> Vec<ChartBoid> {
         let mut boids = Vec::new();
+        let mut id = 0;
         for flock in 0..3 {
-            for k in 0..6 {
+            for k in 0..8 {
+                id += 1;
                 let role = if k % 2 == 0 { MarketRole::Buyer } else { MarketRole::Seller };
                 let kind = ActorKind::ALL[k % 5];
-                let x = flock as f32 * 4.0 + (k as f32 - 3.0) * 0.2;
-                boids.push(ChartBoid { pos: Vec3::new(x, (k as f32) * 0.1, 0.0), vel: Vec3::new(-1.0, 0.2, 0.0), flock, kind, role });
+                let x = flock as f32 * 4.0 + (k as f32 - 4.0) * 0.2;
+                boids.push(ChartBoid { pos: Vec3::new(x, (k as f32) * 0.1, 0.0), vel: Vec3::ZERO, flock, kind, role, id });
             }
         }
-        let targets: Vec<Vec3> = (0..3).map(|f| Vec3::new(f as f32 * 4.0, 0.0, 0.0)).collect();
+        boids
+    }
+
+    #[test]
+    fn streamer_boids_move_continuously_behind_the_leader_with_buyers_ahead_of_sellers() {
+        let mut boids = streamer_sample();
+        let leaders: Vec<Vec3> = (0..3).map(|f| Vec3::new(f as f32 * 4.0, 0.0, 0.0)).collect();
         let headings = vec![Vec3::X; 3];
-        let mut forward_steps = 0;
-        let mut total_steps = 0;
-        let mut prev: Vec<f32> = boids.iter().map(|b| b.pos.x).collect();
+        let dt = 1.0 / 60.0;
+        let mut prev: Vec<Vec3> = boids.iter().map(|b| b.pos).collect();
+        let mut moved = 0;
+        let mut steps = 0;
         let mut buyer_ahead = 0;
         let mut samples = 0;
-        for step in 0..900 {
-            step_chart_boids(&mut boids, &targets, &headings, 1.0 / 60.0);
+        let mut max_step = 0.0f32;
+        for step in 0..1200 {
+            let clock = step as f32 * dt;
+            step_chart_boids(&mut boids, &leaders, &headings, clock, dt);
             for (b, p) in boids.iter().zip(prev.iter_mut()) {
-                assert!(b.vel.x > 0.0, "boid velocity turned backward: {:?}", b.vel);
-                assert!(forward_facing(b.vel).x > 0.0);
-                let dx = b.pos.x - *p;
-                // A backward jump is only the slip from the front to the rear.
-                if dx >= 0.0 {
-                    forward_steps += 1;
-                } else {
-                    assert!(dx < -DRAFT_HALF, "boid swam backward by {dx}");
+                let d = (b.pos - *p).length();
+                // Bounded per-step displacement: no wrap, teleport, or pop.
+                assert!(d < 0.08, "boid jumped {d} in one step");
+                max_step = max_step.max(d);
+                if step > 180 {
+                    steps += 1;
+                    if d > 1e-5 {
+                        moved += 1;
+                    }
                 }
-                total_steps += 1;
-                *p = b.pos.x;
-                let slot = role_slot(targets[b.flock], Vec3::X, b.kind, b.role);
-                assert!((b.pos.x - slot.x).abs() < DRAFT_HALF + 0.7, "boid left its flock: {:?}", b.pos);
+                *p = b.pos;
+                assert!(forward_facing(b.vel).x > 0.0, "boid faced backward");
+                let leader = leaders[b.flock];
+                // Boids spawned ahead of the leader settle back behind it.
+                if step > 180 {
+                    assert!(b.pos.x < leader.x + 0.05, "boid passed its leading point: {:?}", b.pos);
+                }
+                assert!((b.pos - leader).length() < 3.0, "boid left its streamer: {:?}", b.pos);
             }
-            if step > 120 {
+            if step > 180 {
                 for f in 0..3 {
                     let mean = |role: MarketRole| {
                         let xs: Vec<f32> = boids.iter().filter(|b| b.flock == f && b.role == role).map(|b| b.pos.x).collect();
@@ -554,8 +613,34 @@ mod chart_tests {
                 }
             }
         }
-        assert!(forward_steps as f32 / total_steps as f32 > 0.95, "boids mostly advance: {forward_steps}/{total_steps}");
-        assert!(buyer_ahead as f32 / samples as f32 > 0.9, "buyers ahead of sellers: {buyer_ahead}/{samples}");
+        assert!(moved as f32 / steps as f32 > 0.9, "boids keep moving smoothly: {moved}/{steps}");
+        assert!(buyer_ahead as f32 / samples as f32 > 0.99, "buyers ahead of sellers: {buyer_ahead}/{samples}");
+        assert!(max_step > 0.0);
+    }
+
+    #[test]
+    fn streamer_follows_a_moving_leader_without_jumps() {
+        let mut boids = streamer_sample();
+        let dt = 1.0 / 60.0;
+        let mut leaders: Vec<Vec3> = (0..3).map(|f| Vec3::new(f as f32 * 4.0, 0.0, 0.0)).collect();
+        for step in 0..300 {
+            step_chart_boids(&mut boids, &leaders, &[], step as f32 * dt, dt);
+        }
+        let mut prev: Vec<Vec3> = boids.iter().map(|b| b.pos).collect();
+        for step in 300..900 {
+            let clock = step as f32 * dt;
+            // Leaders drift as rolling averages change.
+            for (f, l) in leaders.iter_mut().enumerate() {
+                l.x += 0.004;
+                l.y += (clock * 0.5 + f as f32).cos() * 0.003;
+            }
+            step_chart_boids(&mut boids, &leaders, &[], clock, dt);
+            for (b, p) in boids.iter().zip(prev.iter_mut()) {
+                assert!((b.pos - *p).length() < 0.08, "boid jumped while following");
+                *p = b.pos;
+                assert!((b.pos - leaders[b.flock]).length() < 3.0);
+            }
+        }
     }
 
     #[test]

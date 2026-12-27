@@ -11,10 +11,13 @@
 //! front of the flock's local motion, sellers at the back. Counts per
 //! actor type and role, and boid size, scale logarithmically.
 //!
-//! Each flock follows a chart anchor that glides as rolling averages
-//! change. Its boids always draft left to right (+X) through a small
-//! stretch around that anchor, weaving gently on wall-clock time, so
-//! flocks keep moving while the sim is paused and never loop back.
+//! Each flock follows a leading point at the front of its chart anchor,
+//! which glides as rolling averages change and weaves gently on
+//! wall-clock time. Its boids form a continuous streamer trailing behind
+//! that point: they swim rightward (+X) against a steady leftward
+//! current, holding station, buyers just behind the leader and sellers
+//! further back. Nothing wraps, teleports, or pops, and the streamer
+//! keeps swimming while the sim is paused.
 
 use std::collections::HashMap;
 
@@ -58,7 +61,7 @@ pub const MAX_FLOCKS: usize = crate::sim_bridge::MAX_CHART_GOODS;
 pub const BOID_MESH_SCALE: f32 = 0.6;
 
 /// Ink outline hull scale for selected boids: a thin rim, not a shell.
-pub const OUTLINE_SCALE: f32 = 1.08;
+pub const OUTLINE_SCALE: f32 = 1.07;
 
 /// One boid in a chart flock.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -232,7 +235,8 @@ impl LensState {
         self.boids.iter().filter(|b| b.flock == slot && !b.retiring && b.kind == kind && b.role == role).count()
     }
 
-    /// Local target of a flock: its anchor plus the roving offset.
+    /// Leading point of a flock: its chart anchor plus the roving offset.
+    /// The flock's boids trail behind this point in a streamer.
     pub fn local_target(&self, slot: usize) -> Vec3 {
         let f = &self.flocks[slot];
         f.anchor + roving_offset(self.clock, f.good)
@@ -241,11 +245,12 @@ impl LensState {
     fn spawn_boid(&mut self, slot: usize, kind: ActorKind, role: MarketRole, scale: f32) {
         let target = self.local_target(slot);
         let heading = roving_heading(self.clock, self.flocks[slot].good);
-        let base = crate::boids::role_slot(target, heading, kind, role);
         self.next_id += 1;
-        let a = self.next_id as f32 * 2.399_963;
+        // Grow in at the station in the streamer behind the leading point.
+        let base = crate::boids::streamer_slot(target, heading, kind, role, crate::boids::id_spread(self.next_id))
+            + crate::boids::streamer_weave(self.clock, self.next_id);
         self.boids.push(Boid {
-            pos: base + Vec3::new(a.cos(), a.sin(), 0.0) * 0.4,
+            pos: base,
             vel: heading * 1.0,
             flock: slot,
             id: self.next_id,
@@ -397,9 +402,9 @@ impl LensState {
         let mut chart: Vec<ChartBoid> = self
             .boids
             .iter()
-            .map(|b| ChartBoid { pos: b.pos, vel: b.vel, flock: b.flock, kind: b.kind, role: b.role })
+            .map(|b| ChartBoid { pos: b.pos, vel: b.vel, flock: b.flock, kind: b.kind, role: b.role, id: b.id })
             .collect();
-        step_chart_boids(&mut chart, &targets, &headings, dt);
+        step_chart_boids(&mut chart, &targets, &headings, self.clock, dt);
         for (b, c) in self.boids.iter_mut().zip(chart) {
             b.pos = c.pos;
             b.vel = c.vel;
@@ -708,23 +713,26 @@ fn boid_material(materials: &mut Assets<StandardMaterial>, cache: &mut BoidMater
     if let Some(h) = cache.cache.get(&(color, look)) {
         return h.clone();
     }
+    // Clean matte cartographic shapes: lit softly so faces read with gentle
+    // shading, never muddy.
+    let matte = |base: Color, emissive: LinearRgba| StandardMaterial {
+        base_color: base,
+        unlit: false,
+        perceptual_roughness: 0.88,
+        reflectance: 0.08,
+        metallic: 0.0,
+        emissive,
+        ..default()
+    };
     let m = match look {
-        LOOK_SELECTED => StandardMaterial {
-            base_color: mix(color, 0xFFFFFF, 0.25),
-            unlit: false,
-            perceptual_roughness: 1.0,
-            reflectance: 0.0,
-            emissive: LinearRgba::from(hex(color)) * 0.35,
-            ..default()
-        },
-        LOOK_DIM => StandardMaterial { base_color: mix(color, CREAM, 0.6), unlit: true, ..default() },
-        _ => StandardMaterial { base_color: hex(color), unlit: true, ..default() },
+        LOOK_SELECTED => matte(mix(color, 0xFFFFFF, 0.18), LinearRgba::from(hex(color)) * 0.12),
+        LOOK_DIM => matte(mix(color, CREAM, 0.6), LinearRgba::BLACK),
+        _ => matte(hex(color), LinearRgba::BLACK),
     };
     let h = materials.add(m);
     cache.cache.insert((color, look), h.clone());
     h
 }
-
 
 /// The marker drawn at the selected good's true chart anchor.
 #[derive(Component)]
@@ -750,8 +758,8 @@ pub fn spawn_anchor_marker(mut commands: Commands, mut meshes: ResMut<Assets<Mes
 
 /// # Update Anchor Marker
 ///
-/// Places the marker at the selected good's chart anchor (the "real"
-/// point its flock follows) and hides it when no listed good is selected.
+/// Places the marker at the selected good's leading point (the "real"
+/// point its streamer of boids follows, always ahead of them) and hides it when no listed good is selected.
 pub fn update_anchor_marker(
     selected: Res<SelectedGood>,
     lens: Res<LensState>,
@@ -762,7 +770,7 @@ pub fn update_anchor_marker(
         .0
         .and_then(|g| lens.slot_of(g))
         .filter(|&slot| lens.flocks[slot].listed)
-        .map(|slot| lens.flocks[slot].anchor);
+        .map(|slot| lens.local_target(slot));
     for (mut tf, mut vis) in markers.iter_mut() {
         match anchor {
             Some(a) if blend.0 > 0.5 => {
