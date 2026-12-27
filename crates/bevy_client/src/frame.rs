@@ -12,7 +12,7 @@ use crate::lens::{good_color, GoodPrefs, HiddenGoods, SelectedGood, OVERRIDE_SWA
 use crate::lens_ui::{quote_of, trend_text};
 use crate::palette::{hex, CREAM, INK, PAPER_SHADE, SAGE};
 use crate::sim_bridge::{ActorCounts, GoodQuote, Sector, SimSnapshot, ROLLING_WINDOW_DAYS};
-use crate::{AppMode, DetailBar, DetailBody, FavoritesZone, HiddenGoodsPanel, Selection, TickerTrack, TickerViewport, UiAction, View};
+use crate::{AppMode, DetailBar, DetailBody, FavoritesZone, HiddenGoodsPopout, Selection, TickerTrack, TickerViewport, UiAction, View};
 
 const UP: u32 = 0x2E7D32;
 const DOWN: u32 = 0xB3261E;
@@ -28,13 +28,44 @@ pub const TICKER_PILL_WIDTH: f32 = 343.0;
 pub const TICKER_GAP: f32 = 22.0;
 
 const TICKER_SWATCH: f32 = 10.0;
-const TICKER_NAME_W: f32 = 127.0;
+const TICKER_NAME_W: f32 = 150.0;
 const TICKER_PRICE_W: f32 = 70.0;
 const TICKER_TREND_W: f32 = 84.0;
-/// Hide button inside each ticker pill.
-const TICKER_HIDE_W: f32 = 18.0;
-/// Width of the lower-left Hidden Goods box.
-pub const HIDDEN_BOX_WIDTH: f32 = 250.0;
+/// Height of the bottom ticker bar.
+pub const BOTTOM_BAR_HEIGHT: f32 = 48.0;
+/// Width of the lower-right Hidden Goods corner button, which fills the
+/// corner where the bottom ticker meets the right-side favorites bar.
+pub const HIDDEN_CORNER_WIDTH: f32 = 120.0;
+/// Width of the Hidden Goods pop-out.
+pub const HIDDEN_POPOUT_WIDTH: f32 = 280.0;
+
+/// Longest gap between two right-clicks on the same ticker pill that
+/// still counts as a double right-click.
+pub const DOUBLE_RIGHT_CLICK_SECS: f64 = 0.4;
+
+/// # Ticker Right Clicks
+///
+/// Remembers the last right-clicked ticker good and when, so a second
+/// right-click on the same good within [DOUBLE_RIGHT_CLICK_SECS] hides it.
+#[derive(Resource, Default, Debug)]
+pub struct TickerRightClicks {
+    last: Option<(usize, f64)>,
+}
+
+impl TickerRightClicks {
+    /// Records a right-click on `good` at `now` seconds. Returns true when
+    /// it completes a double right-click (same good, within the window).
+    pub fn click(&mut self, good: usize, now: f64) -> bool {
+        let double = matches!(self.last, Some((g, t)) if g == good && now - t <= DOUBLE_RIGHT_CLICK_SECS && now >= t);
+        // A completed double click starts over, so a third click is a new first.
+        self.last = if double { None } else { Some((good, now)) };
+        double
+    }
+}
+
+/// Marks a bottom ticker pill (favorites rows are not ticker pills).
+#[derive(Component)]
+pub struct TickerPill;
 
 /// Fixed column widths of the right-side favorites table.
 const FAV_PRICE_W: f32 = 58.0;
@@ -405,10 +436,10 @@ fn build_sector_detail(p: &mut ChildSpawnerCommands, sector: Sector, snapshot: &
     }
 }
 
-/// The favorites zone, ticker track, and Hidden Goods box.
+/// The favorites zone, ticker track, and Hidden Goods pop-out.
 #[derive(bevy::ecs::query::QueryFilter)]
 pub struct FrameZones {
-    zone: Or<(With<FavoritesZone>, With<TickerTrack>, With<HiddenGoodsPanel>)>,
+    zone: Or<(With<FavoritesZone>, With<TickerTrack>, With<HiddenGoodsPopout>)>,
     not_bar: Without<DetailBar>,
 }
 
@@ -420,7 +451,7 @@ pub struct FrameMemory {
     ticker: Option<Vec<(usize, String)>>,
     /// Persistent per-world ticker order.
     order: TickerOrder,
-    /// Hidden set the Hidden Goods box was last built for, with names.
+    /// Hidden set the Hidden Goods pop-out was last built for, with names.
     hidden_box: Option<Vec<(usize, String)>>,
 }
 
@@ -441,11 +472,11 @@ pub fn refresh_frame(
     view: Res<View>,
     mode: Res<State<AppMode>>,
     bodies: Query<Entity, With<DetailBody>>,
-    mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPanel>)>,
+    mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPopout>)>,
     mut titles: Query<(&crate::UiText, &mut Text), Without<DetailCell>>,
-    mut zones: Query<(Entity, Option<&Children>, &mut Node, Has<HiddenGoodsPanel>, Has<FavoritesZone>, Has<TickerTrack>), FrameZones>,
+    zones: Query<(Entity, Option<&Children>, &mut Node, Has<HiddenGoodsPopout>, Has<FavoritesZone>, Has<TickerTrack>), FrameZones>,
     mut cells: Query<(&DetailCell, &mut Text, Option<&mut TextColor>), Without<crate::UiText>>,
-    mut cell_nodes: Query<(&DetailCell, &mut BackgroundColor, &mut Node), (Without<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPanel>, Without<TickerTrack>)>,
+    mut cell_nodes: Query<(&DetailCell, &mut BackgroundColor, &mut Node), (Without<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPopout>, Without<TickerTrack>)>,
     mut last: Local<FrameMemory>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
@@ -546,28 +577,18 @@ pub fn refresh_frame(
         }
     }
 
-    // Hidden Goods box: lower left, just above the ticker, shifted right
-    // of the left detail bar while that bar is open.
-    let detail_open = key != DetailKey::None;
+    // Hidden Goods pop-out: rebuilt when the hidden set changes. Its
+    // visibility and the corner button's count are set by `sync_popouts`.
     let hidden_list: Vec<(usize, String)> = hidden
         .goods
         .iter()
         .map(|g| (*g, quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_else(|| format!("good {g}"))))
         .collect();
-    let want_left = if detail_open { 12.0 + 380.0 + 10.0 } else { 12.0 };
-    let hidden_panels: Vec<Entity> = zones.iter().filter(|(_, _, _, h, _, _)| *h).map(|(e, ..)| e).collect();
-    for panel in hidden_panels {
-        let mut node = zones.get_mut(panel).expect("hidden panel").2;
-        if node.left != px(want_left) {
-            node.left = px(want_left);
-        }
-        let want_display = if playing { Display::Flex } else { Display::None };
-        if node.display != want_display {
-            node.display = want_display;
-        }
+    let popouts: Vec<Entity> = zones.iter().filter(|(_, _, _, h, _, _)| *h).map(|(e, ..)| e).collect();
+    for panel in popouts {
         if last.hidden_box.as_ref() != Some(&hidden_list) {
             commands.entity(panel).despawn_related::<Children>();
-            commands.entity(panel).with_children(|p| build_hidden_box(p, &hidden_list, &prefs));
+            commands.entity(panel).with_children(|p| build_hidden_popout(p, &hidden_list, &prefs));
         }
     }
     if last.hidden_box.as_ref() != Some(&hidden_list) {
@@ -731,6 +752,7 @@ fn pill(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs) {
         Button,
         UiAction::SelectGood(q.good),
         PillGood(q.good),
+        TickerPill,
         Node {
             width: px(TICKER_PILL_WIDTH),
             min_width: px(TICKER_PILL_WIDTH),
@@ -761,37 +783,19 @@ fn pill(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs) {
             .with_child((label(format!("{:.2}", q.rolling_price), 14.0, INK), PillPart::Price));
         b.spawn((fixed_slot(TICKER_TREND_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
             .with_child((label(trend_text(q.trend_pct), 14.0, trend_color(q.trend_pct)), PillPart::Trend));
-        // Its own button: a click here hides the good. The click bubbles on
-        // to the pill, but the button observer acts only on the original
-        // target, so the pill's SelectGood never fires from this button.
-        b.spawn((
-            Button,
-            UiAction::HideGood(q.good),
-            Node {
-                width: px(TICKER_HIDE_W),
-                min_width: px(TICKER_HIDE_W),
-                height: px(18),
-                flex_shrink: 0.0,
-                border: UiRect::all(px(1)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BorderColor::all(hex(PAPER_SHADE)),
-            BackgroundColor(hex(PAPER_SHADE)),
-        ))
-        .with_child(label("x", 13.0, MUTED));
     });
 }
 
-/// # Build Hidden Box
+/// # Build Hidden Popout
 ///
-/// The lower-left Hidden Goods box. With nothing hidden it is a small
-/// "Hidden: 0" chip, so the player can see where it lives; otherwise it
-/// lists the hidden goods with a Show button each, plus Show All.
-fn build_hidden_box(p: &mut ChildSpawnerCommands, hidden: &[(usize, String)], prefs: &GoodPrefs) {
+/// The Hidden Goods pop-out above the lower-right corner button. With
+/// nothing hidden it shows a "No goods hidden" note; otherwise a header
+/// with Show All and a scrollable list where clicking a row shows that
+/// good again.
+fn build_hidden_popout(p: &mut ChildSpawnerCommands, hidden: &[(usize, String)], prefs: &GoodPrefs) {
     if hidden.is_empty() {
-        p.spawn((label("Hidden: 0", 12.0, MUTED),));
+        p.spawn(label("Hidden Goods", 14.0, INK));
+        p.spawn(label("No goods hidden", 13.0, MUTED));
         return;
     }
     p.spawn(Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(6), flex_shrink: 0.0, ..default() })
@@ -799,13 +803,14 @@ fn build_hidden_box(p: &mut ChildSpawnerCommands, hidden: &[(usize, String)], pr
             row.spawn(Node { flex_grow: 1.0, ..default() }).with_child(label(format!("Hidden Goods ({})", hidden.len()), 14.0, INK));
             small_button(row, "Show All", UiAction::ShowAllGoods, CREAM, 70.0);
         });
+    p.spawn(label("Click a good to show it again.", 11.0, MUTED));
     p.spawn((
         HiddenGoodsList,
         ScrollPosition::default(),
         Node {
             width: percent(100),
             flex_direction: FlexDirection::Column,
-            max_height: px(190),
+            max_height: px(260),
             min_height: px(0),
             overflow: Overflow::scroll_y(),
             border: UiRect::all(px(1)),
@@ -815,13 +820,16 @@ fn build_hidden_box(p: &mut ChildSpawnerCommands, hidden: &[(usize, String)], pr
     ))
     .with_children(|list| {
         for (i, (g, name)) in hidden.iter().enumerate() {
+            // The whole row is a button: clicking it shows the good again.
             list.spawn((
+                Button,
+                UiAction::ShowGood(*g),
                 Node {
                     width: percent(100),
                     flex_shrink: 0.0,
                     align_items: AlignItems::Center,
                     column_gap: px(5),
-                    padding: UiRect::axes(px(4), px(2)),
+                    padding: UiRect::axes(px(6), px(3)),
                     border: UiRect::bottom(px(1)),
                     ..default()
                 },
@@ -835,14 +843,12 @@ fn build_hidden_box(p: &mut ChildSpawnerCommands, hidden: &[(usize, String)], pr
                     BackgroundColor(hex(badge_color(prefs, *g))),
                     bevy::picking::Pickable::IGNORE,
                 ));
-                // Clicking the name opens the good's detail screen.
                 row.spawn((
-                    Button,
-                    UiAction::SelectGood(*g),
                     Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x(), ..default() },
+                    bevy::picking::Pickable::IGNORE,
                 ))
-                .with_child(label(name.clone(), 13.0, prefs.colors.get(g).copied().unwrap_or(INK)));
-                small_button(row, "Show", UiAction::ShowGood(*g), CREAM, 52.0);
+                .with_child((label(name.clone(), 13.0, prefs.colors.get(g).copied().unwrap_or(INK)), bevy::picking::Pickable::IGNORE));
+                row.spawn((label("Show", 12.0, MUTED), bevy::picking::Pickable::IGNORE));
             });
         }
     });
@@ -1153,26 +1159,26 @@ mod tests {
     fn ticker_loop_width_is_pill_count_times_fixed_pitch() {
         assert_eq!(ticker_loop_width(0), 0.0);
         assert_eq!(ticker_loop_width(12), 12.0 * (TICKER_PILL_WIDTH + TICKER_GAP));
-        // Slots plus swatch, hide button, gaps, padding, and border fit exactly in the pill.
-        let inner = TICKER_SWATCH + TICKER_NAME_W + TICKER_PRICE_W + TICKER_TREND_W + TICKER_HIDE_W + 4.0 * 5.0 + 2.0 * 6.0 + 2.0;
+        // Slots plus swatch, gaps, padding, and border fit exactly in the pill.
+        let inner = TICKER_SWATCH + TICKER_NAME_W + TICKER_PRICE_W + TICKER_TREND_W + 3.0 * 5.0 + 2.0 * 6.0 + 2.0;
         assert_eq!(inner, TICKER_PILL_WIDTH);
     }
 }
 
-/// The scrollable list inside the Hidden Goods box.
+/// The scrollable list inside the Hidden Goods pop-out.
 #[derive(Component)]
 pub struct HiddenGoodsList;
 
 /// # Scroll Hidden Goods
 ///
 /// Scrolls the Hidden Goods list with the mouse wheel while the pointer
-/// is over the box.
+/// is over the pop-out.
 #[allow(clippy::type_complexity)]
 pub fn scroll_hidden_goods(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     hover: Res<bevy::picking::hover::HoverMap>,
     parents: Query<&ChildOf>,
-    panels: Query<(), With<HiddenGoodsPanel>>,
+    panels: Query<(), With<HiddenGoodsPopout>>,
     mut scrolls: Query<(&mut ScrollPosition, &ComputedNode), With<HiddenGoodsList>>,
 ) {
     let mut dy = 0.0;
@@ -1205,5 +1211,40 @@ pub fn scroll_hidden_goods(
     for (mut scroll, computed) in scrolls.iter_mut() {
         let max = ((computed.content_size().y - computed.size().y) * computed.inverse_scale_factor()).max(0.0);
         scroll.0.y = (scroll.0.y - dy).clamp(0.0, max);
+    }
+}
+
+#[cfg(test)]
+mod double_click_tests {
+    use super::*;
+
+    #[test]
+    fn single_right_click_does_not_hide() {
+        let mut clicks = TickerRightClicks::default();
+        assert!(!clicks.click(4, 1.0));
+    }
+
+    #[test]
+    fn second_right_click_on_same_good_within_window_hides() {
+        let mut clicks = TickerRightClicks::default();
+        assert!(!clicks.click(4, 1.0));
+        assert!(clicks.click(4, 1.3));
+        // After hiding, the next click starts a new pair.
+        assert!(!clicks.click(4, 1.4));
+        assert!(clicks.click(4, 1.4 + DOUBLE_RIGHT_CLICK_SECS));
+    }
+
+    #[test]
+    fn slow_or_different_second_right_click_does_not_hide() {
+        let mut clicks = TickerRightClicks::default();
+        assert!(!clicks.click(4, 1.0));
+        assert!(!clicks.click(4, 1.0 + DOUBLE_RIGHT_CLICK_SECS + 0.05), "too slow");
+        // The slow click becomes the new first click.
+        assert!(clicks.click(4, 1.6));
+
+        let mut clicks = TickerRightClicks::default();
+        assert!(!clicks.click(4, 2.0));
+        assert!(!clicks.click(7, 2.1), "different good");
+        assert!(clicks.click(7, 2.3), "second click on the new good");
     }
 }

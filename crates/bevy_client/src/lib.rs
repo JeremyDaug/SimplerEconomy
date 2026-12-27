@@ -83,9 +83,46 @@ pub struct DetailBody;
 #[derive(Component)]
 pub struct BottomBar;
 
-/// Lower-left Hidden Goods box, just above the bottom ticker.
+/// Lower-right corner button (where the bottom ticker meets the favorites
+/// bar) that opens the Hidden Goods pop-out.
 #[derive(Component)]
-pub struct HiddenGoodsPanel;
+pub struct HiddenCornerButton;
+
+/// Label of the lower-right Hidden Goods corner button.
+#[derive(Component)]
+pub struct HiddenCornerLabel;
+
+/// Hidden Goods pop-out anchored above the lower-right corner button.
+#[derive(Component)]
+pub struct HiddenGoodsPopout;
+
+/// Whether the Hidden Goods pop-out is open.
+#[derive(Resource, Default, Debug)]
+pub struct HiddenPopoutOpen(pub bool);
+
+impl HiddenPopoutOpen {
+    pub fn toggle(&mut self) {
+        self.0 = !self.0;
+    }
+}
+
+/// Controls & Shortcuts help pop-out.
+#[derive(Component)]
+pub struct HelpPanel;
+
+/// Whether the help pop-out is open.
+#[derive(Resource, Default, Debug)]
+pub struct HelpOpen(pub bool);
+
+impl HelpOpen {
+    pub fn toggle(&mut self) {
+        self.0 = !self.0;
+    }
+
+    pub fn close(&mut self) {
+        self.0 = false;
+    }
+}
 
 /// Right-side bar of starred goods.
 #[derive(Component)]
@@ -140,12 +177,16 @@ pub enum UiAction {
     SelectGood(usize),
     /// Hide a shown good, or show a hidden one (detail bar button).
     ToggleHidden(usize),
-    /// Hide a good (ticker pill's hide button).
-    HideGood(usize),
-    /// Show a hidden good again (Hidden Goods box).
+    /// Show a hidden good again (Hidden Goods pop-out row).
     ShowGood(usize),
     /// Show every hidden good again.
     ShowAllGoods,
+    /// Open or close the Hidden Goods pop-out (corner button).
+    ToggleHiddenPopout,
+    /// Open or close the Controls & Shortcuts help pop-out.
+    ToggleHelp,
+    /// Close the help pop-out.
+    CloseHelp,
 }
 
 /// Text fields the UI refreshes.
@@ -189,12 +230,17 @@ pub fn build_app() -> App {
     .init_resource::<LensState>()
     .init_resource::<lens::LensGoodsView>()
     .init_resource::<lens::HiddenGoods>()
+    .init_resource::<HiddenPopoutOpen>()
+    .init_resource::<HelpOpen>()
+    .init_resource::<frame::TickerRightClicks>()
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
     .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui).chain())
     .add_observer(on_button)
+    .add_observer(on_ticker_right_click)
+    .add_observer(on_popup_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, sync_popouts).chain())
     .add_systems(
         Update,
         (
@@ -362,6 +408,7 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Mood: Neutral", UiAction::CycleMood, true, 130.0);
             spawn_button(p, "Flows: On", UiAction::ToggleFlows, true, 100.0);
             spawn_button(p, "Main Menu", UiAction::MainMenu, true, 110.0);
+            spawn_button(p, "?", UiAction::ToggleHelp, true, 40.0);
         });
 
     // Playing: breadcrumb bar under the top bar.
@@ -463,9 +510,10 @@ fn setup_ui(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
-                right: px(0),
+                // Stops short of the lower-right Hidden Goods corner button.
+                right: px(frame::HIDDEN_CORNER_WIDTH),
                 bottom: px(0),
-                height: px(48),
+                height: px(frame::BOTTOM_BAR_HEIGHT),
                 align_items: AlignItems::Center,
                 border: UiRect::top(px(2)),
                 ..default()
@@ -485,26 +533,125 @@ fn setup_ui(mut commands: Commands) {
             ));
         });
 
-    // Playing: lower-left Hidden Goods box, just above the bottom ticker.
-    // refresh_frame shifts it right of the left detail bar while open.
+    // Playing: lower-right Hidden Goods corner button, filling the corner
+    // where the bottom ticker meets the right-side favorites bar.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            HiddenCornerButton,
+            Button,
+            UiAction::ToggleHiddenPopout,
+            GlobalZIndex(45),
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(0),
+                bottom: px(0),
+                width: px(frame::HIDDEN_CORNER_WIDTH),
+                height: px(frame::BOTTOM_BAR_HEIGHT),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                border: UiRect { left: px(2), top: px(2), ..default() },
+                ..default()
+            },
+            BackgroundColor(hex(PAPER_SHADE)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_child((
+            text("Hidden (0)", 14.0, INK),
+            HiddenCornerLabel,
+            bevy::picking::Pickable::IGNORE,
+        ));
+
+    // Playing: Hidden Goods pop-out, anchored above the corner button.
     commands.spawn((
         ModeRoot(AppMode::Playing),
-        HiddenGoodsPanel,
-        GlobalZIndex(36),
+        HiddenGoodsPopout,
+        GlobalZIndex(60),
         Node {
             position_type: PositionType::Absolute,
-            left: px(12),
-            bottom: px(56),
-            width: px(frame::HIDDEN_BOX_WIDTH),
+            right: px(8),
+            bottom: px(frame::BOTTOM_BAR_HEIGHT + 6.0),
+            width: px(frame::HIDDEN_POPOUT_WIDTH),
             flex_direction: FlexDirection::Column,
             row_gap: px(4),
-            padding: UiRect::axes(px(8), px(4)),
+            padding: UiRect::axes(px(8), px(6)),
             border: UiRect::all(px(2)),
+            display: Display::None,
             ..default()
         },
-        BackgroundColor(hex(CREAM).with_alpha(0.95)),
+        BackgroundColor(hex(CREAM).with_alpha(0.97)),
         BorderColor::all(hex(INK)),
     ));
+
+    // Playing: Controls & Shortcuts help pop-out, below the top bar on the right.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            HelpPanel,
+            GlobalZIndex(60),
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(12),
+                top: px(60),
+                width: px(560),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(4),
+                padding: UiRect::all(px(10)),
+                border: UiRect::all(px(2)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.97)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn(Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(6), ..default() })
+                .with_children(|row| {
+                    row.spawn(Node { flex_grow: 1.0, ..default() }).with_child(text("Controls & Shortcuts", 17.0, INK));
+                    row.spawn((
+                        Button,
+                        UiAction::CloseHelp,
+                        Node {
+                            min_width: px(64),
+                            height: px(26),
+                            border: UiRect::all(px(1)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::horizontal(px(6)),
+                            ..default()
+                        },
+                        BorderColor::all(hex(INK)),
+                        BackgroundColor(hex(CREAM)),
+                    ))
+                    .with_child(text("Close", 14.0, INK));
+                });
+            p.spawn((
+                Node {
+                    width: percent(100),
+                    border: UiRect::bottom(px(1)),
+                    padding: UiRect::axes(px(4), px(2)),
+                    column_gap: px(8),
+                    ..default()
+                },
+                BorderColor::all(hex(INK)),
+                BackgroundColor(hex(PAPER_SHADE)),
+            ))
+            .with_children(|row| {
+                row.spawn(Node { width: px(210), flex_shrink: 0.0, ..default() }).with_child(text("Control", 13.0, INK));
+                row.spawn(Node { flex_grow: 1.0, ..default() }).with_child(text("Action", 13.0, INK));
+            });
+            for (i, (control, action)) in HELP_CONTROLS.iter().enumerate() {
+                p.spawn((
+                    Node { width: percent(100), padding: UiRect::axes(px(4), px(2)), column_gap: px(8), ..default() },
+                    BackgroundColor(hex(if i % 2 == 0 { CREAM } else { 0xEFE8D8 })),
+                ))
+                .with_children(|row| {
+                    row.spawn(Node { width: px(210), flex_shrink: 0.0, ..default() }).with_child(text(*control, 13.0, INK));
+                    row.spawn(Node { flex_grow: 1.0, ..default() }).with_child(text(*action, 13.0, INK));
+                });
+            }
+            p.spawn(text("Esc closes this menu.", 11.0, 0x5E5952));
+        });
 
     // Playing: right-side favorites bar, vertically scrollable.
     commands.spawn((
@@ -574,6 +721,25 @@ fn setup_ui(mut commands: Commands) {
     }
 }
 
+/// Controls listed in the help pop-out: only bindings that actually work.
+pub const HELP_CONTROLS: &[(&str, &str)] = &[
+    ("Space", "Pause or resume the simulation"),
+    ("Esc", "Market Lens: clear the selected good, then return to the Home Hex"),
+    ("W A S D / Arrow keys", "Pan the Market Lens"),
+    ("+ or =", "Zoom the Market Lens in"),
+    ("-", "Zoom the Market Lens out"),
+    ("? or /", "Open or close this help menu"),
+    ("Left-click a sector", "Select it and open its detail bar"),
+    ("Left-click Market again", "Open the Market Lens"),
+    ("Left-click a flock", "Select that good (empty chart clears it)"),
+    ("Left-click a ticker pill", "Open that good's detail bar"),
+    ("Left-click a favorite", "Open that good's detail bar"),
+    ("Right-click a flock", "Hide that good (right-drag pans instead)"),
+    ("Double right-click a ticker pill", "Hide that good"),
+    ("Right-drag or middle-drag", "Pan the Market Lens"),
+    ("Scroll wheel", "Zoom the Market Lens; scroll favorites or the hidden list"),
+];
+
 /// # On Button
 ///
 /// Runs the action of the activated button.
@@ -601,6 +767,11 @@ fn on_button(
     // original target so one click is one action (otherwise a click on the
     // "Pause" label toggled twice and appeared to do nothing).
     if activate.original_event_target() != activate.entity {
+        return;
+    }
+    // Only the left mouse button activates buttons; right-clicks are for
+    // hiding (double right-click on a ticker pill) and never select.
+    if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
     }
     // A click on a button's label targets the text child; walk up to the button.
@@ -680,9 +851,10 @@ fn on_button(
             }
         },
         UiAction::ToggleHidden(good) => hidden.toggle(good),
-        UiAction::HideGood(good) => hidden.hide(good),
         UiAction::ShowGood(good) => hidden.show(good),
         UiAction::ShowAllGoods => hidden.show_all(),
+        // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
+        UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -693,7 +865,23 @@ fn handle_keys(
     mode: Res<State<AppMode>>,
     mut selected_good: ResMut<lens::SelectedGood>,
     mut bridge: ResMut<ThreadedSim>,
+    mut help: ResMut<HelpOpen>,
+    mut popout: ResMut<HiddenPopoutOpen>,
 ) {
+    let playing = *mode.get() == AppMode::Playing;
+    if playing && keys.just_pressed(KeyCode::Slash) {
+        help.toggle();
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && help.0 {
+        // Esc closes the help menu first.
+        help.close();
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && popout.0 {
+        // Then the Hidden Goods pop-out.
+        popout.0 = false;
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
         // Esc clears a selected good first, then leaves the lens.
         if selected_good.0.is_some() {
@@ -704,6 +892,117 @@ fn handle_keys(
     }
     if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) {
         bridge.send(SimCommand::TogglePause);
+    }
+}
+
+/// # On Popup Button
+///
+/// Opens or closes the Hidden Goods pop-out and the help menu. Kept apart
+/// from [on_button], which is at the system parameter limit.
+fn on_popup_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    mut popout: ResMut<HiddenPopoutOpen>,
+    mut help: ResMut<HelpOpen>,
+) {
+    if activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    if activate.original_event_target() != activate.entity {
+        return;
+    }
+    let mut entity = activate.entity;
+    while actions.get(entity).is_err() {
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    let Ok(action) = actions.get(entity) else { return };
+    match *action {
+        UiAction::ToggleHiddenPopout => popout.toggle(),
+        UiAction::ToggleHelp => help.toggle(),
+        UiAction::CloseHelp => help.close(),
+        _ => {}
+    }
+}
+
+/// # On Ticker Right Click
+///
+/// Double right-click on a bottom ticker pill hides that good. A single
+/// right-click only records the good and time.
+fn on_ticker_right_click(
+    click: On<bevy::picking::events::PointerClick>,
+    pills: Query<&frame::PillGood, With<frame::TickerPill>>,
+    parents: Query<&ChildOf>,
+    time: Res<Time>,
+    mut clicks: ResMut<frame::TickerRightClicks>,
+    mut hidden: ResMut<lens::HiddenGoods>,
+) {
+    if click.button != bevy::picking::pointer::PointerButton::Secondary {
+        return;
+    }
+    if click.original_event_target() != click.entity {
+        return;
+    }
+    let mut entity = click.entity;
+    let good = loop {
+        if let Ok(pill) = pills.get(entity) {
+            break pill.0;
+        }
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    };
+    if clicks.click(good, time.elapsed_secs_f64()) {
+        hidden.hide(good);
+    }
+}
+
+/// # Sync Popouts
+///
+/// Shows or hides the help pop-out and the Hidden Goods pop-out, updates
+/// the lower-right corner button's "Hidden (N)" count, and tints that
+/// button while its pop-out is open. Leaving play closes both pop-outs.
+#[allow(clippy::type_complexity)]
+fn sync_popouts(
+    mode: Res<State<AppMode>>,
+    mut help: ResMut<HelpOpen>,
+    mut popout: ResMut<HiddenPopoutOpen>,
+    hidden: Res<lens::HiddenGoods>,
+    mut panels: Query<(Entity, &mut Node), Or<(With<HelpPanel>, With<HiddenGoodsPopout>)>>,
+    helps: Query<(), With<HelpPanel>>,
+    mut corners: Query<&mut BackgroundColor, With<HiddenCornerButton>>,
+    mut corner_labels: Query<&mut Text, With<HiddenCornerLabel>>,
+) {
+    if *mode.get() != AppMode::Playing {
+        if help.0 {
+            help.0 = false;
+        }
+        if popout.0 {
+            popout.0 = false;
+        }
+    }
+    for (entity, mut node) in panels.iter_mut() {
+        let open = if helps.get(entity).is_ok() { help.0 } else { popout.0 };
+        let want = if open { Display::Flex } else { Display::None };
+        if node.display != want {
+            node.display = want;
+        }
+    }
+    let corner_text = format!("Hidden ({})", hidden.goods.len());
+    for mut t in corner_labels.iter_mut() {
+        if t.0 != corner_text {
+            t.0 = corner_text.clone();
+        }
+    }
+    for mut bg in corners.iter_mut() {
+        let want = hex(if popout.0 { 0xF1DFA8 } else { PAPER_SHADE });
+        if bg.0 != want {
+            bg.0 = want;
+        }
     }
 }
 
@@ -1207,5 +1506,40 @@ mod tests {
         bridge.apply();
         assert_eq!(bridge.deferred.len(), 2);
         assert_eq!(bridge.state.turn, 0);
+    }
+
+    #[test]
+    fn hidden_popout_toggle_and_unhide_behavior() {
+        let mut popout = HiddenPopoutOpen::default();
+        assert!(!popout.0, "pop-out starts closed");
+        popout.toggle();
+        assert!(popout.0, "corner button opens the pop-out");
+        popout.toggle();
+        assert!(!popout.0, "corner button closes it again");
+
+        let mut hidden = lens::HiddenGoods::default();
+        hidden.hide(3);
+        hidden.hide(5);
+        // Clicking a pop-out row shows that good again.
+        hidden.show(3);
+        assert!(!hidden.is_hidden(3));
+        assert!(hidden.is_hidden(5), "other hidden goods stay hidden");
+        hidden.hide(3);
+        hidden.show_all();
+        assert!(hidden.goods.is_empty(), "Show All unhides everything");
+    }
+
+    #[test]
+    fn help_menu_toggle_state() {
+        let mut help = HelpOpen::default();
+        assert!(!help.0, "help starts closed");
+        help.toggle();
+        assert!(help.0, "? button or / opens help");
+        help.toggle();
+        assert!(!help.0, "pressing again closes help");
+        help.toggle();
+        help.close();
+        assert!(!help.0, "Close or Esc closes help");
+        assert!(HELP_CONTROLS.iter().any(|(c, _)| c.contains("Double right-click")));
     }
 }
