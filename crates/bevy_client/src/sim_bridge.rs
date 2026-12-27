@@ -78,7 +78,7 @@ impl Sector {
 /// price since the day before, rolling averages over the last
 /// [ROLLING_WINDOW_DAYS] days, trend, market share, and the market's own
 /// supply and demand records for that good.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GoodQuote {
     pub good: usize,
     pub name: String,
@@ -155,7 +155,8 @@ impl GoodQuote {
     }
 }
 
-/// Most goods the snapshot lists (and the Market chart shows).
+/// Most goods the Market chart shows at once. The snapshot itself lists
+/// every market good that has traded, so the ticker never drops one.
 pub const MAX_CHART_GOODS: usize = 32;
 
 /// Days in the rolling window used for rolling price and volume.
@@ -174,6 +175,10 @@ pub struct GoodHistory {
     /// Rolling prices recorded on earlier captures, oldest first, at most
     /// [ROLLING_WINDOW_DAYS] + 1 long.
     pub rolling_prices: Vec<f64>,
+    /// True once this good has been ranked as active in this world. A good
+    /// that has traded stays listed afterwards, even through quiet spells,
+    /// so the ticker never loses a good it has already shown.
+    pub listed: bool,
 }
 
 fn mean(values: &[f64]) -> f64 {
@@ -209,9 +214,11 @@ pub struct SimSnapshot {
     pub market_volume: f64,
     pub treasury: f64,
     pub currency_name: String,
-    /// Active traded market goods by rolling volume, highest first, at most
-    /// [MAX_CHART_GOODS]. Currencies, money, time, and untradeable goods
-    /// are left out, and so are auction goods (see [SimSnapshot::auction_goods]).
+    /// Market goods that have traded in this world, by rolling volume,
+    /// highest first, with no cap (the Market chart draws at most
+    /// [MAX_CHART_GOODS] of them). A good stays listed once it has been
+    /// active, even on quiet days. Currencies, money, time, and untradeable
+    /// goods are left out, and so are auction goods (see [SimSnapshot::auction_goods]).
     pub top_goods: Vec<GoodQuote>,
     /// Auction goods (tagged auctioned: land, shoreline, firm shares, ...),
     /// kept apart from [SimSnapshot::top_goods] because they trade only
@@ -391,10 +398,17 @@ impl SimSnapshot {
             .map(|(id, h)| (*id, mean(&h.volumes), mean(&h.prices)))
             .filter(|(id, rolling_volume, _)| {
                 // Traded lately, or active today: offered, sought, or made.
-                *rolling_volume > 0.0
+                // Once active, a good stays listed for the rest of this world.
+                history.get(id).is_some_and(|h| h.listed)
+                    || *rolling_volume > 0.0
                     || market.goods.get(id).is_some_and(|r| r.offered > 0.0 || r.sought > 0.0 || r.production > 0.0)
             })
             .collect();
+        for &(good, _, _) in ranked.iter() {
+            if let Some(h) = history.get_mut(&good) {
+                h.listed = true;
+            }
+        }
         ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
         let rolling_market_volume: f64 = ranked.iter().map(|(_, v, _)| v).sum();
         let market_volume: f64 = market
@@ -454,7 +468,6 @@ impl SimSnapshot {
         let top_goods: Vec<GoodQuote> = ranked
             .iter()
             .filter(|(good, _, _)| !is_auction(*good))
-            .take(MAX_CHART_GOODS)
             .map(|&(good, rolling_volume, rolling_price)| quote_for(good, rolling_volume, rolling_price))
             .collect();
         let auction_goods: Vec<GoodQuote> = ranked
@@ -1167,7 +1180,10 @@ mod participant_tests {
         }
         let snap = prev.unwrap();
         assert!(snap.top_goods.len() > 8, "more than the old 8-good cap: {}", snap.top_goods.len());
-        assert!(snap.top_goods.len() <= MAX_CHART_GOODS);
+        // No cap on the listed market goods: the chart caps its flocks instead.
+        assert!(snap.top_goods.iter().all(|q| snap.history[&q.good].listed));
+        let listed = snap.top_goods.len();
+        println!("market goods listed at day 30: {listed}");
         let currency = state.market.principal();
         for q in &snap.top_goods {
             assert_ne!(Some(q.good), currency);

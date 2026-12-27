@@ -51,6 +51,54 @@ pub fn ticker_loop_width(pill_count: usize) -> f32 {
     pill_count as f32 * (TICKER_PILL_WIDTH + TICKER_GAP)
 }
 
+/// Pills in one copy of the tape, counted from the children actually on
+/// the track (the tape holds two copies back to back). Using the track's
+/// own count keeps the wrap seam right even on a frame where the snapshot
+/// lists a different number of goods than the track currently shows.
+pub fn track_copy_len(children: usize) -> usize {
+    children / 2
+}
+
+/// # Persistent Ticker Order
+///
+/// The bottom ticker's good order for one world. Seeded alphabetically on
+/// the first populated snapshot, then only ever appended to: a good that
+/// trades for the first time later goes at the end, and a listed good is
+/// never dropped. Existing pills therefore keep their exact slot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TickerOrder {
+    /// Loaded example and world name this order belongs to.
+    world: Option<(usize, String)>,
+    /// Last day seen, to notice a world restarted back to day 0.
+    last_day: u64,
+    order: Vec<usize>,
+}
+
+impl TickerOrder {
+    /// Updates the order from a snapshot and returns the goods to show.
+    pub fn update(&mut self, snapshot: &SimSnapshot) -> &[usize] {
+        let world = (snapshot.example, snapshot.example_name.clone());
+        let restarted = snapshot.day == 0 || snapshot.day < self.last_day;
+        if self.world.as_ref() != Some(&world) || restarted {
+            self.order.clear();
+        }
+        self.world = Some(world);
+        self.last_day = snapshot.day;
+        if self.order.is_empty() {
+            self.order = ticker_order(&snapshot.top_goods);
+        } else {
+            let fresh: Vec<GoodQuote> = snapshot.top_goods.iter().filter(|q| !self.order.contains(&q.good)).cloned().collect();
+            // Several newcomers on one day join in alphabetical order, at the tail.
+            self.order.extend(ticker_order(&fresh));
+        }
+        &self.order
+    }
+
+    pub fn goods(&self) -> &[usize] {
+        &self.order
+    }
+}
+
 fn label(text: impl Into<String>, size: f32, color: u32) -> impl Bundle {
     (
         Text::new(text),
@@ -328,6 +376,8 @@ pub struct FrameMemory {
     detail: Option<(DetailKey, bool)>,
     favs: Option<Vec<usize>>,
     ticker: Option<Vec<(usize, String)>>,
+    /// Persistent per-world ticker order.
+    order: TickerOrder,
 }
 
 /// # Refresh Frame
@@ -459,21 +509,28 @@ pub fn refresh_frame(
         }
     }
 
-    // Ticker: fixed alphabetical order; rebuild only when the listed goods change.
-    let order = ticker_order(&snapshot.top_goods);
-    let listed: Vec<(usize, String)> = order.iter().filter_map(|g| quote_of(&snapshot, *g)).map(|q| (q.good, q.name.clone())).collect();
+    // Ticker: persistent order (alphabetical seed, newcomers appended at the
+    // end, nothing dropped); rebuild only when the listed goods change.
+    let order: Vec<usize> = last.order.update(&snapshot).to_vec();
+    let listed: Vec<(usize, String)> = order
+        .iter()
+        .map(|g| (*g, quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_else(|| format!("good {g}"))))
+        .collect();
     if last.ticker.as_ref() != Some(&listed) {
-        last.ticker = Some(listed);
+        last.ticker = Some(listed.clone());
         for track in tracks.iter() {
             commands.entity(track).despawn_related::<Children>();
             commands.entity(track).with_children(|p| {
                 if order.is_empty() {
                     p.spawn(label("No trades yet", 14.0, MUTED));
                 }
+                // Every listed good gets a pill in both copies, so slot
+                // indices always match the persistent order.
                 for _ in 0..2 {
-                    for g in &order {
-                        if let Some(q) = quote_of(&snapshot, *g) {
-                            pill(p, q, &prefs);
+                    for (g, name) in &listed {
+                        match quote_of(&snapshot, *g) {
+                            Some(q) => pill(p, q, &prefs),
+                            None => pill(p, &GoodQuote { good: *g, name: name.clone(), ..default() }, &prefs),
                         }
                     }
                 }
@@ -687,12 +744,13 @@ fn favorite_row(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs, 
 pub fn scroll_ticker(
     time: Res<Time>,
     mut tracks: Query<(&mut Node, &ComputedNode, &Children), With<TickerTrack>>,
-    items: Query<&ComputedNode>,
-    goods: Res<SimSnapshot>,
+    items: Query<(&PillGood, &ComputedNode)>,
 ) {
-    let n = goods.top_goods.len();
     for (mut node, computed, children) in tracks.iter_mut() {
-        if n == 0 || children.len() < n * 2 {
+        // Count the pills actually on the track, not the snapshot's goods.
+        let n = children.iter().filter(|c| items.get(*c).is_ok()).count();
+        let n = track_copy_len(n);
+        if n == 0 {
             continue;
         }
         // Width of one copy: every pill has the same fixed width, so the
@@ -704,7 +762,8 @@ pub fn scroll_ticker(
             _ => 0.0,
         };
         let mut next = left - TICKER_SPEED * time.delta_secs();
-        if width > 1.0 && -next >= width {
+        // A world reset can shrink the tape, so wrap as many copies as needed.
+        while width > 1.0 && -next >= width {
             next += width;
         }
         node.left = px(next);
@@ -810,6 +869,49 @@ mod tests {
     fn ticker_order_breaks_name_ties_by_good_id() {
         let goods = vec![quote(8, "salt", 1.0), quote(2, "Salt", 9.0)];
         assert_eq!(ticker_order(&goods), vec![2, 8]);
+    }
+
+    fn snap(day: u64, example: usize, goods: Vec<GoodQuote>) -> SimSnapshot {
+        SimSnapshot { day, example, example_name: format!("world {example}"), top_goods: goods, ..default() }
+    }
+
+    #[test]
+    fn persistent_ticker_keeps_slots_and_appends_newcomers() {
+        let mut order = TickerOrder::default();
+        // First populated snapshot seeds alphabetically.
+        let day1 = snap(1, 0, vec![quote(7, "wheat", 900.0), quote(3, "Bread", 400.0), quote(5, "iron", 50.0)]);
+        assert_eq!(order.update(&day1), &[3, 5, 7]);
+
+        // Volumes reshuffle and iron has a quiet day (still listed by the snapshot).
+        let day2 = snap(2, 0, vec![quote(5, "iron", 0.0), quote(7, "wheat", 1.0), quote(3, "Bread", 5000.0)]);
+        assert_eq!(order.update(&day2), &[3, 5, 7], "existing goods keep their slots");
+
+        // A good missing from the snapshot for a day is still never dropped.
+        let day3 = snap(3, 0, vec![quote(7, "wheat", 3.0), quote(3, "Bread", 2.0)]);
+        assert_eq!(order.update(&day3), &[3, 5, 7], "a quiet good keeps its slot");
+
+        // New goods (even ones alphabetically first) append at the tail.
+        let day4 = snap(4, 0, vec![quote(1, "apples", 10.0), quote(3, "Bread", 2.0), quote(5, "iron", 1.0), quote(7, "wheat", 3.0), quote(9, "cloth", 4.0)]);
+        assert_eq!(order.update(&day4), &[3, 5, 7, 1, 9], "newcomers append alphabetically at the end");
+        for (i, g) in [3, 5, 7].iter().enumerate() {
+            assert_eq!(order.goods()[i], *g);
+        }
+
+        // Restarting the world (back to day 0) resets the list.
+        let fresh = snap(0, 0, vec![]);
+        assert!(order.update(&fresh).is_empty());
+        let again = snap(1, 0, vec![quote(9, "cloth", 4.0), quote(1, "apples", 10.0)]);
+        assert_eq!(order.update(&again), &[1, 9], "reseeds alphabetically after a reset");
+
+        // Loading another world resets the list too.
+        let other = snap(5, 1, vec![quote(7, "wheat", 1.0), quote(5, "iron", 1.0)]);
+        assert_eq!(order.update(&other), &[5, 7]);
+    }
+
+    #[test]
+    fn track_copy_len_counts_one_copy_of_the_tape() {
+        assert_eq!(track_copy_len(0), 0);
+        assert_eq!(track_copy_len(24), 12);
     }
 
     #[test]
