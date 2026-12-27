@@ -79,7 +79,7 @@ pub struct DetailBar;
 #[derive(Component)]
 pub struct DetailBody;
 
-/// The bottom bar holding favorites and the ticker.
+/// The bottom bar holding the scrolling market ticker.
 #[derive(Component)]
 pub struct BottomBar;
 
@@ -88,7 +88,7 @@ pub struct BottomBar;
 pub struct FavoritesZone;
 
 /// Width of the right-side favorites bar.
-pub const FAVORITES_WIDTH: f32 = 200.0;
+pub const FAVORITES_WIDTH: f32 = 340.0;
 
 /// Clipped viewport of the scrolling ticker.
 #[derive(Component)]
@@ -406,7 +406,7 @@ fn setup_ui(mut commands: Commands) {
         ))
         .with_children(|p| {
             spawn_button(p, "Goods", UiAction::LensGoods(false), true, 84.0);
-            spawn_button(p, "Auctions", UiAction::LensGoods(true), true, 100.0);
+            spawn_button(p, "Stock Market", UiAction::LensGoods(true), true, 124.0);
             spawn_button(p, "Reset View", UiAction::ResetView, true, 120.0);
         });
 

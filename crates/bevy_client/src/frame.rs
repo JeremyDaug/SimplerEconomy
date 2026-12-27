@@ -1,8 +1,9 @@
 //! # Shared Frame
 //!
 //! The collapsible tabular left detail bar (selected good or sector), and
-//! the bottom bar: a docked favorites zone plus a steady news-style
-//! scrolling market ticker.
+//! the bottom bar: a steady news-style scrolling market ticker in a fixed
+//! alphabetical order with fixed-width pills, and the right-side favorites
+//! table.
 
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
@@ -19,6 +20,36 @@ const MUTED: u32 = 0x5E5952;
 
 /// Pixels per second the ticker scrolls.
 pub const TICKER_SPEED: f32 = 55.0;
+
+/// Fixed width of every bottom ticker pill, so changing digits never
+/// shift neighboring pills.
+pub const TICKER_PILL_WIDTH: f32 = 343.0;
+/// Gap between ticker pills (matches the track's `column_gap`).
+pub const TICKER_GAP: f32 = 22.0;
+
+const TICKER_SWATCH: f32 = 10.0;
+const TICKER_NAME_W: f32 = 150.0;
+const TICKER_PRICE_W: f32 = 70.0;
+const TICKER_TREND_W: f32 = 84.0;
+
+/// Fixed column widths of the right-side favorites table.
+const FAV_PRICE_W: f32 = 58.0;
+const FAV_TREND_W: f32 = 80.0;
+/// Width of the Good column: the panel minus its padding, left border, and the numeric columns.
+const FAV_GOOD_W: f32 = crate::FAVORITES_WIDTH - 16.0 - 2.0 - FAV_PRICE_W - FAV_TREND_W;
+
+/// Stable ticker order: alphabetical by name (case-insensitive), then by
+/// good id. Independent of volume, so goods never swap slots between days.
+pub fn ticker_order(goods: &[GoodQuote]) -> Vec<usize> {
+    let mut items: Vec<(String, usize)> = goods.iter().map(|q| (q.name.to_lowercase(), q.good)).collect();
+    items.sort();
+    items.into_iter().map(|(_, g)| g).collect()
+}
+
+/// Width of one copy of the ticker: every pill is the same fixed width.
+pub fn ticker_loop_width(pill_count: usize) -> f32 {
+    pill_count as f32 * (TICKER_PILL_WIDTH + TICKER_GAP)
+}
 
 fn label(text: impl Into<String>, size: f32, color: u32) -> impl Bundle {
     (
@@ -401,44 +432,49 @@ pub fn refresh_frame(
     }
 
     // Favorites: rebuild only when the pinned set (or which goods exist) changes.
-    let favs: Vec<usize> = snapshot
+    let pinned: Vec<GoodQuote> = snapshot
         .top_goods
         .iter()
         .chain(snapshot.auction_goods.iter())
         .filter(|q| prefs.favorites.contains(&q.good))
-        .map(|q| q.good)
+        .cloned()
         .collect();
+    let favs: Vec<usize> = ticker_order(&pinned);
     if last.favs.as_ref() != Some(&favs) {
         last.favs = Some(favs.clone());
         for (zone, _) in favorites.iter() {
             commands.entity(zone).despawn_related::<Children>();
             commands.entity(zone).with_children(|p| {
                 p.spawn(label("Favorites", 15.0, INK));
+                favorites_header(p);
                 if favs.is_empty() {
                     p.spawn(label("pin any good", 12.0, MUTED));
                 }
-                for g in &favs {
+                for (i, g) in favs.iter().enumerate() {
                     if let Some(q) = quote_of(&snapshot, *g) {
-                        pill(p, q, &prefs, true);
+                        favorite_row(p, q, &prefs, i);
                     }
                 }
             });
         }
     }
 
-    // Ticker: rebuild only when the listed goods change.
-    let listed: Vec<(usize, String)> = snapshot.top_goods.iter().map(|q| (q.good, q.name.clone())).collect();
+    // Ticker: fixed alphabetical order; rebuild only when the listed goods change.
+    let order = ticker_order(&snapshot.top_goods);
+    let listed: Vec<(usize, String)> = order.iter().filter_map(|g| quote_of(&snapshot, *g)).map(|q| (q.good, q.name.clone())).collect();
     if last.ticker.as_ref() != Some(&listed) {
         last.ticker = Some(listed);
         for track in tracks.iter() {
             commands.entity(track).despawn_related::<Children>();
             commands.entity(track).with_children(|p| {
-                if snapshot.top_goods.is_empty() {
+                if order.is_empty() {
                     p.spawn(label("No trades yet", 14.0, MUTED));
                 }
                 for _ in 0..2 {
-                    for q in &snapshot.top_goods {
-                        pill(p, q, &prefs, false);
+                    for g in &order {
+                        if let Some(q) = quote_of(&snapshot, *g) {
+                            pill(p, q, &prefs);
+                        }
                     }
                 }
             });
@@ -457,11 +493,22 @@ pub fn refresh_pills(
     snapshot: Res<SimSnapshot>,
     prefs: Res<GoodPrefs>,
     pills: Query<(&PillGood, &Children)>,
+    slot_children: Query<&Children>,
     mut parts: Query<(&PillPart, Option<&mut Text>, Option<&mut TextColor>, Option<&mut BackgroundColor>)>,
 ) {
     for (pill, children) in pills.iter() {
         let Some(q) = quote_of(&snapshot, pill.0) else { continue };
-        for child in children.iter() {
+        let mut stack: Vec<Entity> = children.iter().collect();
+        let mut flat: Vec<Entity> = Vec::new();
+        while let Some(e) = stack.pop() {
+            flat.push(e);
+            if parts.get(e).is_err()
+                && let Ok(kids) = slot_children.get(e)
+            {
+                stack.extend(kids.iter());
+            }
+        }
+        for child in flat {
             let Ok((part, text, color, bg)) = parts.get_mut(child) else { continue };
             match part {
                 PillPart::Swatch => {
@@ -512,34 +559,125 @@ pub fn refresh_pills(
     }
 }
 
-fn pill(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs, favorite: bool) {
+fn fixed_slot(width: f32, justify: JustifyContent) -> Node {
+    Node {
+        width: px(width),
+        min_width: px(0),
+        max_width: px(width),
+        flex_shrink: 0.0,
+        overflow: Overflow::clip_x(),
+        justify_content: justify,
+        align_items: AlignItems::Center,
+        ..default()
+    }
+}
+
+fn pill(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs) {
     p.spawn((
         Button,
         UiAction::SelectGood(q.good),
         PillGood(q.good),
         Node {
+            width: px(TICKER_PILL_WIDTH),
+            min_width: px(TICKER_PILL_WIDTH),
+            max_width: px(TICKER_PILL_WIDTH),
             align_items: AlignItems::Center,
             column_gap: px(5),
             padding: UiRect::axes(px(6), px(3)),
             border: UiRect::all(px(1)),
             flex_shrink: 0.0,
+            overflow: Overflow::clip_x(),
             ..default()
         },
         BorderColor::all(hex(PAPER_SHADE)),
-        BackgroundColor(hex(if favorite { 0xF7EFDA } else { CREAM })),
+        BackgroundColor(hex(CREAM)),
     ))
     .with_children(|b| {
         b.spawn((
             PillPart::Swatch,
-            Node { width: px(10), height: px(10), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
+            Node { width: px(TICKER_SWATCH), height: px(TICKER_SWATCH), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
             BorderColor::all(hex(INK)),
             BackgroundColor(hex(badge_color(prefs, q.good))),
             bevy::picking::Pickable::IGNORE,
         ));
         let name_color = prefs.colors.get(&q.good).copied().unwrap_or(INK);
-        b.spawn((label(q.name.clone(), 14.0, name_color), PillPart::Name));
-        b.spawn((label(format!("{:.2}", q.rolling_price), 14.0, INK), PillPart::Price));
-        b.spawn((label(trend_text(q.trend_pct), 14.0, trend_color(q.trend_pct)), PillPart::Trend));
+        b.spawn((fixed_slot(TICKER_NAME_W, JustifyContent::FlexStart), bevy::picking::Pickable::IGNORE))
+            .with_child((label(q.name.clone(), 14.0, name_color), PillPart::Name));
+        b.spawn((fixed_slot(TICKER_PRICE_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+            .with_child((label(format!("{:.2}", q.rolling_price), 14.0, INK), PillPart::Price));
+        b.spawn((fixed_slot(TICKER_TREND_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+            .with_child((label(trend_text(q.trend_pct), 14.0, trend_color(q.trend_pct)), PillPart::Trend));
+    });
+}
+
+fn fav_cell(width: Option<f32>, justify: JustifyContent) -> Node {
+    let mut n = Node {
+        padding: UiRect::axes(px(4), px(4)),
+        justify_content: justify,
+        align_items: AlignItems::Center,
+        overflow: Overflow::clip_x(),
+        flex_shrink: 0.0,
+        column_gap: px(5),
+        ..default()
+    };
+    match width {
+        Some(w) => {
+            n.width = px(w);
+            n.min_width = px(w);
+            n.max_width = px(w);
+        }
+        None => {
+            n.width = px(FAV_GOOD_W);
+            n.min_width = px(FAV_GOOD_W);
+            n.max_width = px(FAV_GOOD_W);
+        }
+    }
+    n
+}
+
+fn favorites_header(p: &mut ChildSpawnerCommands) {
+    p.spawn((
+        Node { width: percent(100), flex_shrink: 0.0, border: UiRect::bottom(px(1)), ..default() },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(PAPER_SHADE)),
+        bevy::picking::Pickable::IGNORE,
+    ))
+    .with_children(|row| {
+        row.spawn((fav_cell(None, JustifyContent::FlexStart), bevy::picking::Pickable::IGNORE)).with_child(label("Good", 13.0, INK));
+        row.spawn((fav_cell(Some(FAV_PRICE_W), JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE)).with_child(label("Price", 13.0, INK));
+        row.spawn((fav_cell(Some(FAV_TREND_W), JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+            .with_child(label(format!("{ROLLING_WINDOW_DAYS}d Trend"), 13.0, INK));
+    });
+}
+
+/// One favorites table row: a button so clicking it selects the good.
+/// Its cells carry [PillPart] tags and update in place on new snapshots.
+fn favorite_row(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs, i: usize) {
+    p.spawn((
+        Button,
+        UiAction::SelectGood(q.good),
+        PillGood(q.good),
+        Node { width: percent(100), flex_shrink: 0.0, align_items: AlignItems::Center, border: UiRect::bottom(px(1)), ..default() },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(if i.is_multiple_of(2) { CREAM } else { 0xEFE8D8 })),
+    ))
+    .with_children(|row| {
+        row.spawn((fav_cell(None, JustifyContent::FlexStart), bevy::picking::Pickable::IGNORE))
+            .with_children(|c| {
+                c.spawn((
+                    PillPart::Swatch,
+                    Node { width: px(10), height: px(10), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
+                    BorderColor::all(hex(INK)),
+                    BackgroundColor(hex(badge_color(prefs, q.good))),
+                    bevy::picking::Pickable::IGNORE,
+                ));
+                let name_color = prefs.colors.get(&q.good).copied().unwrap_or(INK);
+                c.spawn((label(q.name.clone(), 13.0, name_color), PillPart::Name));
+            });
+        row.spawn((fav_cell(Some(FAV_PRICE_W), JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+            .with_child((label(format!("{:.2}", q.rolling_price), 13.0, INK), PillPart::Price));
+        row.spawn((fav_cell(Some(FAV_TREND_W), JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+            .with_child((label(trend_text(q.trend_pct), 13.0, trend_color(q.trend_pct)), PillPart::Trend));
     });
 }
 
@@ -557,16 +695,10 @@ pub fn scroll_ticker(
         if n == 0 || children.len() < n * 2 {
             continue;
         }
-        // Width of one copy: from the first item to the first item of the second copy.
-        let scale = computed.inverse_scale_factor();
-        let mut width = 0.0;
-        let gap = 22.0;
-        for c in children.iter().take(n) {
-            if let Ok(cn) = items.get(c) {
-                width += cn.size().x * cn.inverse_scale_factor() + gap;
-            }
-        }
-        let _ = scale;
+        // Width of one copy: every pill has the same fixed width, so the
+        // loop seam lands exactly where the second copy begins.
+        let _ = (computed, items);
+        let width = ticker_loop_width(n);
         let left = match node.left {
             Val::Px(x) => x,
             _ => 0.0,
@@ -625,5 +757,67 @@ pub fn scroll_favorites(
     for (mut scroll, computed) in scrolls.iter_mut() {
         let max = ((computed.content_size().y - computed.size().y) * computed.inverse_scale_factor()).max(0.0);
         scroll.0.y = (scroll.0.y - dy).clamp(0.0, max);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quote(good: usize, name: &str, rolling_volume: f64) -> GoodQuote {
+        GoodQuote {
+            good,
+            name: name.into(),
+            price: 1.0,
+            volume: rolling_volume,
+            change: 0.0,
+            rolling_price: 1.0,
+            rolling_volume,
+            rolling_trend: 0.0,
+            market_share: 0.0,
+            offered: 0.0,
+            sought: 0.0,
+            wanted: 0.0,
+            production: 0.0,
+            consumption: 0.0,
+            stock: 0.0,
+            makers: 0,
+            price_trend: 0.0,
+            recent_price: 1.0,
+            rolling_production: 0.0,
+            trend_pct: 0.0,
+            pops: ActorCounts::default(),
+            firms: ActorCounts::default(),
+            government: ActorCounts::default(),
+            institutions: ActorCounts::default(),
+            foreign: ActorCounts::default(),
+        }
+    }
+
+    #[test]
+    fn ticker_order_is_alphabetical_and_ignores_volume() {
+        // Day 1: ranked by rolling volume, highest first.
+        let day1 = vec![quote(7, "wheat", 900.0), quote(3, "Bread", 400.0), quote(5, "iron", 50.0), quote(9, "cloth", 10.0)];
+        // Day 2: volumes reshuffled, and the ranked input arrives in a new order.
+        let day2 = vec![quote(9, "cloth", 5000.0), quote(5, "iron", 800.0), quote(7, "wheat", 1.0), quote(3, "Bread", 0.5)];
+        let a = ticker_order(&day1);
+        let b = ticker_order(&day2);
+        assert_eq!(a, b, "ticker order must not change when volumes fluctuate");
+        assert_eq!(a, vec![3, 9, 5, 7], "alphabetical, case-insensitive: Bread, cloth, iron, wheat");
+    }
+
+    #[test]
+    fn ticker_order_breaks_name_ties_by_good_id() {
+        let goods = vec![quote(8, "salt", 1.0), quote(2, "Salt", 9.0)];
+        assert_eq!(ticker_order(&goods), vec![2, 8]);
+    }
+
+    #[test]
+    fn ticker_loop_width_is_pill_count_times_fixed_pitch() {
+        assert_eq!(ticker_loop_width(0), 0.0);
+        assert_eq!(ticker_loop_width(12), 12.0 * (TICKER_PILL_WIDTH + TICKER_GAP));
+        // Slots plus swatch, gaps, padding, and border fit exactly in the pill.
+        let inner = TICKER_SWATCH + TICKER_NAME_W + TICKER_PRICE_W + TICKER_TREND_W + 3.0 * 5.0 + 2.0 * 6.0 + 2.0;
+        assert_eq!(inner, TICKER_PILL_WIDTH);
     }
 }
