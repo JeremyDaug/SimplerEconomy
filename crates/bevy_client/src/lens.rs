@@ -12,8 +12,9 @@
 //! actor type and role, and boid size, scale logarithmically.
 //!
 //! Each flock follows a chart anchor that glides as rolling averages
-//! change. Its local target loops a small figure-8 around that anchor on
-//! wall-clock time, so flocks keep moving while the sim is paused.
+//! change. Its boids always draft left to right (+X) through a small
+//! stretch around that anchor, weaving gently on wall-clock time, so
+//! flocks keep moving while the sim is paused and never loop back.
 
 use std::collections::HashMap;
 
@@ -52,6 +53,12 @@ pub struct BoidOutline;
 
 /// Most flocks the lens shows at once.
 pub const MAX_FLOCKS: usize = crate::sim_bridge::MAX_CHART_GOODS;
+
+/// Actor meshes are drawn at this fraction of their original size.
+pub const BOID_MESH_SCALE: f32 = 0.6;
+
+/// Ink outline hull scale for selected boids: a thin rim, not a shell.
+pub const OUTLINE_SCALE: f32 = 1.08;
 
 /// One boid in a chart flock.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -465,18 +472,19 @@ fn prism(outline: &[Vec2], depth: f32) -> Mesh {
 pub fn star_mesh() -> Mesh {
     let mut pts = Vec::new();
     for i in 0..10 {
-        let r = if i % 2 == 0 { 0.36 } else { 0.16 };
+        let r = if i % 2 == 0 { 0.36 * BOID_MESH_SCALE } else { 0.16 * BOID_MESH_SCALE };
         let a = std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
         pts.push(Vec2::new(a.cos() * r, a.sin() * r));
     }
-    prism(&pts, 0.16)
+    prism(&pts, 0.16 * BOID_MESH_SCALE)
 }
 
 /// A faceted diamond (octahedron), point along +Y.
 pub fn diamond_mesh() -> Mesh {
-    let top = [0.0, 0.42, 0.0];
-    let bottom = [0.0, -0.42, 0.0];
-    let ring = [[0.26, 0.0, 0.0], [0.0, 0.0, 0.26], [-0.26, 0.0, 0.0], [0.0, 0.0, -0.26]];
+    let top = [0.0, 0.42 * BOID_MESH_SCALE, 0.0];
+    let bottom = [0.0, -0.42 * BOID_MESH_SCALE, 0.0];
+    let k = 0.26 * BOID_MESH_SCALE;
+    let ring = [[k, 0.0, 0.0], [0.0, 0.0, k], [-k, 0.0, 0.0], [0.0, 0.0, -k]];
     let mut positions = Vec::new();
     let mut indices = Vec::new();
     for i in 0..4 {
@@ -504,13 +512,10 @@ impl ActorMeshes {
     }
 }
 
-/// Chart axis line or gridline.
-#[derive(Component)]
-pub struct ChartLine;
-
 /// # Spawn Lens
 ///
-/// Builds the chart stage: paper backdrop, axes, and gridlines.
+/// Builds the chart stage: a plain paper backdrop, actor meshes, and the
+/// selected good's anchor marker. No gridlines or axis lines are drawn.
 pub fn spawn_lens(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let paper = materials.add(StandardMaterial { base_color: hex(CREAM), unlit: true, ..default() });
     commands.spawn((
@@ -520,53 +525,12 @@ pub fn spawn_lens(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut 
         Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, 0.0, -3.0)).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         Visibility::Hidden,
     ));
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    let ink = materials.add(StandardMaterial { base_color: hex(INK), unlit: true, ..default() });
-    let grid = materials.add(StandardMaterial { base_color: hex(0xD8CDB6), unlit: true, ..default() });
-    let z = -2.6;
-    // Axes: left and bottom.
-    commands.spawn((
-        LensPiece,
-        ChartLine,
-        Mesh3d(cube.clone()),
-        MeshMaterial3d(ink.clone()),
-        Transform::from_translation(LENS_ORIGIN + Vec3::new(-CHART_HALF_W - 0.6, 0.0, z)).with_scale(Vec3::new(0.06, CHART_HALF_H * 2.0 + 1.2, 0.02)),
-        Visibility::Hidden,
-    ));
-    commands.spawn((
-        LensPiece,
-        ChartLine,
-        Mesh3d(cube.clone()),
-        MeshMaterial3d(ink),
-        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, -CHART_HALF_H - 0.6, z)).with_scale(Vec3::new(CHART_HALF_W * 2.0 + 1.2, 0.06, 0.02)),
-        Visibility::Hidden,
-    ));
-    for i in 1..5 {
-        let fx = -CHART_HALF_W + (CHART_HALF_W * 2.0) * i as f32 / 5.0;
-        commands.spawn((
-            LensPiece,
-            ChartLine,
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(grid.clone()),
-            Transform::from_translation(LENS_ORIGIN + Vec3::new(fx, 0.0, z - 0.05)).with_scale(Vec3::new(0.025, CHART_HALF_H * 2.0 + 1.2, 0.02)),
-            Visibility::Hidden,
-        ));
-        let fy = -CHART_HALF_H + (CHART_HALF_H * 2.0) * i as f32 / 5.0;
-        commands.spawn((
-            LensPiece,
-            ChartLine,
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(grid.clone()),
-            Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, fy, z - 0.05)).with_scale(Vec3::new(CHART_HALF_W * 2.0 + 1.2, 0.025, 0.02)),
-            Visibility::Hidden,
-        ));
-    }
     commands.insert_resource(ActorMeshes {
         meshes: [
-            meshes.add(Cone::new(0.17, 0.55)),
-            meshes.add(Cuboid::new(0.62, 0.26, 0.26)),
+            meshes.add(Cone::new(0.17 * BOID_MESH_SCALE, 0.55 * BOID_MESH_SCALE)),
+            meshes.add(Cuboid::new(0.26 * BOID_MESH_SCALE, 0.62 * BOID_MESH_SCALE, 0.26 * BOID_MESH_SCALE)),
             meshes.add(star_mesh()),
-            meshes.add(Cylinder::new(0.2, 0.46)),
+            meshes.add(Cylinder::new(0.2 * BOID_MESH_SCALE, 0.46 * BOID_MESH_SCALE)),
             meshes.add(diamond_mesh()),
         ],
     });
@@ -681,12 +645,11 @@ pub fn step_lens(
         drawn.insert(tag.id, ());
         let b = lens.boids[i];
         tf.translation = LENS_ORIGIN + b.pos;
-        if b.vel.length_squared() > 1e-6 {
-            tf.rotation = Quat::from_rotation_arc(Vec3::Y, b.vel.normalize());
-        }
+        // Meshes point along local +Y; face the velocity but never backward.
+        tf.rotation = Quat::from_rotation_arc(Vec3::Y, crate::boids::forward_facing(b.vel));
         let sel = selected_slot == Some(b.flock);
         let size = lens.flocks.get(b.flock).map(|f| f.size).unwrap_or(1.0);
-        tf.scale = Vec3::splat(b.scale.max(0.001) * size * if sel { 1.3 } else { 1.0 });
+        tf.scale = Vec3::splat(b.scale.max(0.001) * size * if sel { 1.15 } else { 1.0 });
         let look = if sel {
             LOOK_SELECTED
         } else if selected_slot.is_some() {
@@ -735,7 +698,7 @@ pub fn step_lens(
                 BoidOutline,
                 Mesh3d(mesh),
                 MeshMaterial3d(outline_mat.clone()),
-                Transform::from_scale(Vec3::splat(1.45)),
+                Transform::from_scale(Vec3::splat(OUTLINE_SCALE)),
                 Visibility::Hidden,
             ));
     }
@@ -760,6 +723,55 @@ fn boid_material(materials: &mut Assets<StandardMaterial>, cache: &mut BoidMater
     let h = materials.add(m);
     cache.cache.insert((color, look), h.clone());
     h
+}
+
+
+/// The marker drawn at the selected good's true chart anchor.
+#[derive(Component)]
+pub struct AnchorMarker;
+
+/// # Spawn Anchor Marker
+///
+/// A small ink ring around a paper-centered dot, hidden until a good is selected.
+pub fn spawn_anchor_marker(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let ink = materials.add(StandardMaterial { base_color: hex(INK), unlit: true, ..default() });
+    let paper = materials.add(StandardMaterial { base_color: hex(0xFFFDF6), unlit: true, ..default() });
+    let ring = meshes.add(Torus { minor_radius: 0.035, major_radius: 0.34 });
+    let dot = meshes.add(Sphere::new(0.09));
+    let face = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    commands
+        .spawn((LensPiece, AnchorMarker, Transform::from_translation(LENS_ORIGIN), Visibility::Hidden))
+        .with_children(|p| {
+            p.spawn((Mesh3d(ring.clone()), MeshMaterial3d(ink.clone()), Transform::from_rotation(face)));
+            p.spawn((Mesh3d(dot.clone()), MeshMaterial3d(ink.clone()), Transform::from_xyz(0.0, 0.0, 0.01).with_scale(Vec3::splat(1.0))));
+            p.spawn((Mesh3d(dot), MeshMaterial3d(paper.clone()), Transform::from_xyz(0.0, 0.0, 0.02).with_scale(Vec3::splat(0.55))));
+        });
+}
+
+/// # Update Anchor Marker
+///
+/// Places the marker at the selected good's chart anchor (the "real"
+/// point its flock follows) and hides it when no listed good is selected.
+pub fn update_anchor_marker(
+    selected: Res<SelectedGood>,
+    lens: Res<LensState>,
+    blend: Res<crate::CameraBlend>,
+    mut markers: Query<(&mut Transform, &mut Visibility), With<AnchorMarker>>,
+) {
+    let anchor = selected
+        .0
+        .and_then(|g| lens.slot_of(g))
+        .filter(|&slot| lens.flocks[slot].listed)
+        .map(|slot| lens.flocks[slot].anchor);
+    for (mut tf, mut vis) in markers.iter_mut() {
+        match anchor {
+            Some(a) if blend.0 > 0.5 => {
+                tf.translation = LENS_ORIGIN + a + Vec3::new(0.0, 0.0, 1.6);
+                *vis = Visibility::Inherited;
+            }
+            _ => *vis = Visibility::Hidden,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -83,9 +83,12 @@ pub struct DetailBody;
 #[derive(Component)]
 pub struct BottomBar;
 
-/// Left dock of starred goods.
+/// Right-side bar of starred goods.
 #[derive(Component)]
 pub struct FavoritesZone;
+
+/// Width of the right-side favorites bar.
+pub const FAVORITES_WIDTH: f32 = 200.0;
 
 /// Clipped viewport of the scrolling ticker.
 #[derive(Component)]
@@ -114,7 +117,8 @@ pub enum UiAction {
     BgJumpIn,
     PlayPause,
     Step,
-    Speed(u8),
+    /// Speed choice in hundredths: 25 = 0.25x, 50 = 0.5x, 100 = 1x, ...
+    Speed(u16),
     CycleMood,
     ToggleFlows,
     MainMenu,
@@ -175,7 +179,7 @@ pub fn build_app() -> App {
     .init_resource::<LensState>()
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui).chain())
     .add_observer(on_button)
     .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation).chain())
     .add_systems(
@@ -191,7 +195,10 @@ pub fn build_app() -> App {
             refresh_ui,
             lens_ui::refresh_lens_ui,
             frame::refresh_frame,
+            frame::refresh_pills,
             frame::scroll_ticker,
+            frame::scroll_favorites,
+            lens::update_anchor_marker,
             place_labels,
         ),
     );
@@ -334,9 +341,11 @@ fn setup_ui(mut commands: Commands) {
             p.spawn(Node { flex_grow: 1.0, ..default() });
             spawn_button(p, "Pause", UiAction::PlayPause, true, 76.0);
             spawn_button(p, "Step", UiAction::Step, true, 62.0);
-            spawn_button(p, "1x", UiAction::Speed(1), true, 46.0);
-            spawn_button(p, "2x", UiAction::Speed(2), true, 46.0);
-            spawn_button(p, "5x", UiAction::Speed(5), true, 46.0);
+            spawn_button(p, "0.25x", UiAction::Speed(25), true, 58.0);
+            spawn_button(p, "0.5x", UiAction::Speed(50), true, 52.0);
+            spawn_button(p, "1x", UiAction::Speed(100), true, 46.0);
+            spawn_button(p, "2x", UiAction::Speed(200), true, 46.0);
+            spawn_button(p, "5x", UiAction::Speed(500), true, 46.0);
             spawn_button(p, "Mood: Neutral", UiAction::CycleMood, true, 130.0);
             spawn_button(p, "Flows: On", UiAction::ToggleFlows, true, 100.0);
             spawn_button(p, "Main Menu", UiAction::MainMenu, true, 110.0);
@@ -409,7 +418,7 @@ fn setup_ui(mut commands: Commands) {
             bevy::picking::Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                right: px(16),
+                right: px(FAVORITES_WIDTH + 12.0),
                 bottom: px(64),
                 width: px(330),
                 ..panel_node()
@@ -428,7 +437,7 @@ fn setup_ui(mut commands: Commands) {
             ));
         });
 
-    // Playing: bottom bar: favorites dock + scrolling market ticker.
+    // Playing: bottom bar: full-width scrolling market ticker.
     commands
         .spawn((
             ModeRoot(AppMode::Playing),
@@ -449,22 +458,6 @@ fn setup_ui(mut commands: Commands) {
         ))
         .with_children(|p| {
             p.spawn((
-                FavoritesZone,
-                BackgroundColor(hex(PAPER_SHADE)),
-                Node {
-                    height: px(46),
-                    min_width: px(230),
-                    align_items: AlignItems::Center,
-                    column_gap: px(6),
-                    padding: UiRect::horizontal(px(8)),
-                    border: UiRect::right(px(2)),
-                    overflow: Overflow::clip(),
-                    max_width: px(560),
-                    ..default()
-                },
-                BorderColor::all(hex(INK)),
-            ));
-            p.spawn((
                 TickerViewport,
                 BackgroundColor(hex(CREAM)),
                 Node { flex_grow: 1.0, position_type: PositionType::Relative, height: px(46), overflow: Overflow::clip(), align_items: AlignItems::Center, ..default() },
@@ -474,6 +467,29 @@ fn setup_ui(mut commands: Commands) {
                 Node { position_type: PositionType::Absolute, left: px(0), align_items: AlignItems::Center, column_gap: px(22), ..default() },
             ));
         });
+
+    // Playing: right-side favorites bar, vertically scrollable.
+    commands.spawn((
+        ModeRoot(AppMode::Playing),
+        FavoritesZone,
+        GlobalZIndex(35),
+        ScrollPosition::default(),
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(0),
+            top: px(104),
+            bottom: px(48),
+            width: px(FAVORITES_WIDTH),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(4),
+            padding: UiRect::all(px(8)),
+            border: UiRect::left(px(2)),
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+        BackgroundColor(hex(PAPER_SHADE).with_alpha(0.95)),
+        BorderColor::all(hex(INK)),
+    ));
 
     // Playing: hover tooltip in the lens.
     commands.spawn((
@@ -562,6 +578,13 @@ fn on_button(
     mut flows: ResMut<FlowVisible>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    // PointerClick bubbles from the clicked label up through its button, and a
+    // global observer runs once per step of that bubble. Act only on the
+    // original target so one click is one action (otherwise a click on the
+    // "Pause" label toggled twice and appeared to do nothing).
+    if activate.original_event_target() != activate.entity {
+        return;
+    }
     // A click on a button's label targets the text child; walk up to the button.
     let mut entity = activate.entity;
     while actions.get(entity).is_err() {
@@ -585,10 +608,7 @@ fn on_button(
         UiAction::Quit => {
             exit.write(AppExit::Success);
         }
-        UiAction::BgPlayPause | UiAction::PlayPause => {
-            let paused = bridge.paused;
-            bridge.send(SimCommand::SetPaused(!paused));
-        }
+        UiAction::BgPlayPause | UiAction::PlayPause => bridge.send(SimCommand::TogglePause),
         UiAction::BgReset => bridge.send(SimCommand::Reset),
         UiAction::BgSwitch => {
             let next = bridge.example + 1;
@@ -601,7 +621,7 @@ fn on_button(
             next_mode.set(AppMode::Playing);
         }
         UiAction::Step => bridge.send(SimCommand::StepOnce),
-        UiAction::Speed(s) => bridge.send(SimCommand::SetSpeed(s as f32)),
+        UiAction::Speed(s) => bridge.send(SimCommand::SetSpeed(s as f32 / 100.0)),
         UiAction::CycleMood => mood.0 = mood.0.next(),
         UiAction::ToggleFlows => flows.0 = !flows.0,
         UiAction::MainMenu => {
@@ -658,8 +678,7 @@ fn handle_keys(
         }
     }
     if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) {
-        let paused = bridge.paused;
-        bridge.send(SimCommand::SetPaused(!paused));
+        bridge.send(SimCommand::TogglePause);
     }
 }
 
@@ -971,6 +990,7 @@ fn refresh_ui(
     mut buttons: Query<(&UiAction, &Children)>,
     mut button_texts: Query<&mut Text, Without<UiText>>,
     mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
+    mut speed_buttons: Query<(&UiAction, &mut BackgroundColor)>,
 ) {
     let run_word = if bridge.paused { "paused" } else { "running" };
     for (kind, mut t) in texts.iter_mut() {
@@ -1005,12 +1025,21 @@ fn refresh_ui(
             }
         }
     }
+    for (action, mut bg) in speed_buttons.iter_mut() {
+        if let UiAction::Speed(hundredths) = *action {
+            let active = (bridge.speed * 100.0 - hundredths as f32).abs() < 0.5;
+            let want = hex(if active { 0xF1DFA8 } else { CREAM });
+            if bg.0 != want {
+                bg.0 = want;
+            }
+        }
+    }
     for (action, mut node) in inspect.iter_mut() {
         if *action == UiAction::InspectLens {
             node.display = if selection.sector == Some(Sector::Market) && *view == View::HomeHex { Display::Flex } else { Display::None };
         }
     }
-    let _ = UiAction::Speed(1);
+    let _ = UiAction::Speed(100);
     let _ = UiText::PlayPause;
     let _ = UiText::Speed;
     let _ = UiText::Mood;

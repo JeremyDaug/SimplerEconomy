@@ -64,70 +64,6 @@ fn small_button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, bg: 
     .with_child(label(text, 14.0, INK));
 }
 
-/// A table: a title and rows of cells. The last numeric columns are right aligned.
-fn table(p: &mut ChildSpawnerCommands, title: &str, header: Option<&[&str]>, rows: &[Vec<(String, u32)>]) {
-    p.spawn(label(title, 15.0, INK));
-    p.spawn((
-        Node {
-            flex_direction: FlexDirection::Column,
-            border: UiRect::all(px(1)),
-            width: percent(100),
-            ..default()
-        },
-        BorderColor::all(hex(INK)),
-    ))
-    .with_children(|t| {
-        let cols = rows.first().map(|r| r.len()).unwrap_or(2);
-        let mut all: Vec<(Vec<(String, u32)>, bool)> = Vec::new();
-        if let Some(h) = header {
-            all.push((h.iter().map(|s| (s.to_string(), INK)).collect(), true));
-        }
-        for r in rows {
-            all.push((r.clone(), false));
-        }
-        for (i, (cells, is_header)) in all.into_iter().enumerate() {
-            t.spawn((
-                Node {
-                    width: percent(100),
-                    border: UiRect::bottom(px(1)),
-                    ..default()
-                },
-                BorderColor::all(hex(PAPER_SHADE)),
-                BackgroundColor(hex(if is_header { PAPER_SHADE } else if i % 2 == 0 { CREAM } else { 0xEFE8D8 })),
-            ))
-            .with_children(|row| {
-                let n = cells.len().max(1);
-                for (c, (text, color)) in cells.into_iter().enumerate() {
-                    let numeric = c > 0 && n >= 2;
-                    row.spawn(Node {
-                        width: percent(if c == 0 { 100.0 / cols as f32 + 8.0 } else { 92.0 / (cols as f32 - 1.0).max(1.0) - 8.0 / (cols as f32 - 1.0).max(1.0) }),
-                        padding: UiRect::axes(px(6), px(3)),
-                        justify_content: if numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
-                        ..default()
-                    })
-                    .with_child(label(text, 13.0, color));
-                }
-            });
-        }
-    });
-}
-
-fn cell(s: impl Into<String>) -> (String, u32) {
-    (s.into(), INK)
-}
-
-fn participants_rows(q: &GoodQuote) -> Vec<Vec<(String, u32)>> {
-    let row = |name: &str, shape: &str, c: ActorCounts| vec![cell(format!("{name} ({shape})")), cell(c.buyers.to_string()), cell(c.sellers.to_string())];
-    vec![
-        row("Pops", "points", q.pops),
-        row("Firms", "bricks", q.firms),
-        row("Government", "stars", q.government),
-        row("Institutions", "cylinders", q.institutions),
-        row("Foreign", "diamonds", q.foreign),
-        vec![cell("All"), cell(q.buyers().to_string()), cell(q.sellers().to_string())],
-    ]
-}
-
 /// What the detail bar shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DetailKey {
@@ -136,11 +72,240 @@ pub(crate) enum DetailKey {
     Sector(Sector),
 }
 
+/// Marks a text (or swatch) that shows one live value, updated in place.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetailCell {
+    SpotPrice,
+    RollingPrice,
+    Trend,
+    DayChange,
+    MarketTrend,
+    RollingVolume,
+    SpotVolume,
+    MarketShare,
+    RollingProduction,
+    Production,
+    Consumption,
+    Stock,
+    OfferedSought,
+    /// Buyers (false) or sellers (true) of actor kind index.
+    Participants(usize, bool),
+    SectorLine(usize),
+    PinLabel,
+    PinButton,
+    Swatch(Option<u32>),
+}
+
+/// A ticker or favorites pill for one good.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PillGood(pub usize);
+
+/// Which part of a pill a child is.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillPart {
+    Swatch,
+    Name,
+    Price,
+    Trend,
+}
+
+fn actor_counts(q: &GoodQuote) -> [ActorCounts; 6] {
+    let all = ActorCounts { buyers: q.buyers(), sellers: q.sellers() };
+    [q.pops, q.firms, q.government, q.institutions, q.foreign, all]
+}
+
+/// Text and color of one detail cell.
+fn cell_value(cell: DetailCell, q: Option<&GoodQuote>, snapshot: &SimSnapshot, sector: Option<Sector>, prefs: &GoodPrefs) -> (String, u32) {
+    if let DetailCell::SectorLine(i) = cell {
+        let Some(sector) = sector else { return (String::new(), INK) };
+        let sum = snapshot.sector(sector);
+        return match sum.lines.get(i) {
+            Some(line) => match line.split_once(": ") {
+                Some((_, v)) => (v.to_string(), INK),
+                None => (String::new(), INK),
+            },
+            None => (String::new(), INK),
+        };
+    }
+    let Some(q) = q else { return (String::new(), INK) };
+    let cur = &snapshot.currency_name;
+    match cell {
+        DetailCell::SpotPrice => (format!("{:.3} {cur}", q.price), INK),
+        DetailCell::RollingPrice => (format!("{:.3} {cur}", q.rolling_price), INK),
+        DetailCell::Trend => (trend_text(q.trend_pct), trend_color(q.trend_pct)),
+        DetailCell::DayChange => (format!("{:+.3}", q.change), trend_color(q.change)),
+        DetailCell::MarketTrend => (format!("{:+.2}% / day", q.price_trend * 100.0), trend_color(q.price_trend)),
+        DetailCell::RollingVolume => (format!("{:.1}", q.rolling_volume), INK),
+        DetailCell::SpotVolume => (format!("{:.1}", q.volume), INK),
+        DetailCell::MarketShare => (format!("{:.1}%", q.market_share), INK),
+        DetailCell::RollingProduction => (format!("{:.1}", q.rolling_production), INK),
+        DetailCell::Production => (format!("{:.1}", q.production), INK),
+        DetailCell::Consumption => (format!("{:.1}", q.consumption), INK),
+        DetailCell::Stock => (format!("{:.1}", q.stock), INK),
+        DetailCell::OfferedSought => (format!("{:.1} / {:.1}", q.offered, q.sought), INK),
+        DetailCell::Participants(k, sellers) => {
+            let c = actor_counts(q)[k.min(5)];
+            ((if sellers { c.sellers } else { c.buyers }).to_string(), INK)
+        }
+        DetailCell::PinLabel => (if prefs.favorites.contains(&q.good) { "Unpin favorite" } else { "Pin favorite" }.into(), INK),
+        DetailCell::SectorLine(_) | DetailCell::PinButton | DetailCell::Swatch(_) => (String::new(), INK),
+    }
+}
+
+/// A table whose value cells carry [DetailCell] tags so they update in place.
+fn live_table(p: &mut ChildSpawnerCommands, title: &str, header: Option<&[&str]>, rows: &[Vec<(String, Option<DetailCell>)>]) {
+    p.spawn(label(title, 15.0, INK));
+    p.spawn((
+        Node { flex_direction: FlexDirection::Column, border: UiRect::all(px(1)), width: percent(100), ..default() },
+        BorderColor::all(hex(INK)),
+    ))
+    .with_children(|t| {
+        let cols = rows.first().map(|r| r.len()).unwrap_or(2);
+        let mut all: Vec<(Vec<(String, Option<DetailCell>)>, bool)> = Vec::new();
+        if let Some(h) = header {
+            all.push((h.iter().map(|s| (s.to_string(), None)).collect(), true));
+        }
+        for r in rows {
+            all.push((r.clone(), false));
+        }
+        for (i, (cells, is_header)) in all.into_iter().enumerate() {
+            t.spawn((
+                Node { width: percent(100), border: UiRect::bottom(px(1)), ..default() },
+                BorderColor::all(hex(PAPER_SHADE)),
+                BackgroundColor(hex(if is_header { PAPER_SHADE } else if i % 2 == 0 { CREAM } else { 0xEFE8D8 })),
+            ))
+            .with_children(|row| {
+                let n = cells.len().max(1);
+                for (c, (text, tag)) in cells.into_iter().enumerate() {
+                    let numeric = c > 0 && n >= 2;
+                    let denom = (cols as f32 - 1.0).max(1.0);
+                    let mut e = row.spawn(Node {
+                        width: percent(if c == 0 { 100.0 / cols as f32 + 8.0 } else { 92.0 / denom - 8.0 / denom }),
+                        padding: UiRect::axes(px(6), px(3)),
+                        justify_content: if numeric { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+                        ..default()
+                    });
+                    e.with_children(|cc| {
+                        let mut t = cc.spawn(label(text, 13.0, INK));
+                        if let Some(tag) = tag {
+                            t.insert(tag);
+                        }
+                    });
+                }
+            });
+        }
+    });
+}
+
+fn build_good_detail(p: &mut ChildSpawnerCommands, good: usize, prefs: &GoodPrefs) {
+    let fav = prefs.favorites.contains(&good);
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
+        row.spawn((
+            Button,
+            UiAction::ToggleFavorite(good),
+            DetailCell::PinButton,
+            Node {
+                min_width: px(120),
+                height: px(26),
+                border: UiRect::all(px(1)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(px(6)),
+                ..default()
+            },
+            BorderColor::all(hex(INK)),
+            BackgroundColor(hex(if fav { 0xF1DFA8 } else { CREAM })),
+        ))
+        .with_child((label(if fav { "Unpin favorite" } else { "Pin favorite" }, 14.0, INK), DetailCell::PinLabel));
+        small_button(row, "Close", UiAction::CloseGood, CREAM, 64.0);
+    });
+    p.spawn(label("Color override", 13.0, MUTED));
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
+        small_button(row, "Reset", UiAction::SetColor(good, None), CREAM, 52.0);
+        for c in OVERRIDE_SWATCHES {
+            let active = prefs.colors.get(&good) == Some(&c);
+            row.spawn((
+                Button,
+                UiAction::SetColor(good, Some(c)),
+                DetailCell::Swatch(Some(c)),
+                Node { width: px(26), height: px(26), border: UiRect::all(px(if active { 3 } else { 1 })), ..default() },
+                BorderColor::all(hex(INK)),
+                BackgroundColor(hex(c)),
+            ));
+        }
+    });
+    let v = |name: String, c: DetailCell| vec![(name, None), (String::new(), Some(c))];
+    live_table(
+        p,
+        "Pricing & Trend",
+        None,
+        &[
+            v("Spot price".into(), DetailCell::SpotPrice),
+            v(format!("{ROLLING_WINDOW_DAYS}d rolling price"), DetailCell::RollingPrice),
+            v(format!("Multi-day trend ({ROLLING_WINDOW_DAYS}d)"), DetailCell::Trend),
+            v("Day change".into(), DetailCell::DayChange),
+            v("Market trend".into(), DetailCell::MarketTrend),
+        ],
+    );
+    live_table(
+        p,
+        "Volume & Flow",
+        None,
+        &[
+            v(format!("{ROLLING_WINDOW_DAYS}d rolling volume"), DetailCell::RollingVolume),
+            v("Spot volume".into(), DetailCell::SpotVolume),
+            v("Market share".into(), DetailCell::MarketShare),
+            v(format!("{ROLLING_WINDOW_DAYS}d rolling production"), DetailCell::RollingProduction),
+            v("Production today".into(), DetailCell::Production),
+            v("Consumption today".into(), DetailCell::Consumption),
+            v("Stock".into(), DetailCell::Stock),
+            v("Offered / sought today".into(), DetailCell::OfferedSought),
+        ],
+    );
+    let names = [("Pops", "points"), ("Firms", "bricks"), ("Government", "stars"), ("Institutions", "cylinders"), ("Foreign", "diamonds"), ("All", "")];
+    let rows: Vec<Vec<(String, Option<DetailCell>)>> = names
+        .iter()
+        .enumerate()
+        .map(|(k, (name, shape))| {
+            let n = if shape.is_empty() { name.to_string() } else { format!("{name} ({shape})") };
+            vec![(n, None), (String::new(), Some(DetailCell::Participants(k, false))), (String::new(), Some(DetailCell::Participants(k, true)))]
+        })
+        .collect();
+    live_table(p, "Market Participants", Some(&["Actor (shape)", "Buyers", "Sellers"]), &rows);
+}
+
+fn build_sector_detail(p: &mut ChildSpawnerCommands, sector: Sector, snapshot: &SimSnapshot) {
+    let sum = snapshot.sector(sector);
+    let rows: Vec<Vec<(String, Option<DetailCell>)>> = sum
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| match line.split_once(": ") {
+            Some((k, _)) => vec![(k.to_string(), None), (String::new(), Some(DetailCell::SectorLine(i)))],
+            None => vec![(line.clone(), None), (String::new(), None)],
+        })
+        .collect();
+    live_table(p, "Sector", Some(&["Metric", "Value"]), &rows);
+    if sector == Sector::Market {
+        p.spawn(label("Click Market again or use Open Market Lens.", 13.0, MUTED));
+    }
+}
+
+/// What the frame last built, so it rebuilds only on structural changes.
+#[derive(Default)]
+pub struct FrameMemory {
+    detail: Option<(DetailKey, bool)>,
+    favs: Option<Vec<usize>>,
+    ticker: Option<Vec<(usize, String)>>,
+}
+
 /// # Refresh Frame
 ///
-/// Rebuilds the left detail bar when the selection or its data changes,
-/// and rebuilds favorites and ticker items when goods or prefs change.
-#[allow(clippy::too_many_arguments)]
+/// Rebuilds the left detail bar only when the selection changes, and
+/// updates its table cells in place as days pass, so its Pin, Close, and
+/// color buttons are never despawned under the pointer. Favorites and
+/// ticker pills are likewise rebuilt only when the set of goods changes.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn refresh_frame(
     mut commands: Commands,
     snapshot: Res<SimSnapshot>,
@@ -151,11 +316,12 @@ pub fn refresh_frame(
     mode: Res<State<AppMode>>,
     bodies: Query<Entity, With<DetailBody>>,
     mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>)>,
-    mut titles: Query<(&crate::UiText, &mut Text)>,
-    favorites: Query<Entity, With<FavoritesZone>>,
+    mut titles: Query<(&crate::UiText, &mut Text), Without<DetailCell>>,
+    favorites: Query<(Entity, Option<&Children>), With<FavoritesZone>>,
     tracks: Query<Entity, With<TickerTrack>>,
-    mut last: Local<Option<String>>,
-    mut last_ticker: Local<Option<String>>,
+    mut cells: Query<(&DetailCell, &mut Text, Option<&mut TextColor>), Without<crate::UiText>>,
+    mut cell_nodes: Query<(&DetailCell, &mut BackgroundColor, &mut Node), (Without<DetailBar>, Without<FavoritesZone>)>,
+    mut last: Local<FrameMemory>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
     let key = if !playing {
@@ -167,133 +333,103 @@ pub fn refresh_frame(
     } else {
         DetailKey::None
     };
-    // Data fingerprint so tables refresh as days pass.
-    let fingerprint = format!("{:?}|{}|{:?}|{:?}|{}", key, snapshot.day, prefs.favorites, prefs.colors, snapshot.example_name);
     let show_lens_button = matches!(key, DetailKey::Sector(Sector::Market)) && *view == View::HomeHex;
-    let stamp = format!("{fingerprint}|{show_lens_button}");
-    if last.as_ref() != Some(&stamp) {
-        *last = Some(stamp);
+    if last.detail.as_ref() != Some(&(key.clone(), show_lens_button)) {
+        last.detail = Some((key.clone(), show_lens_button));
         for mut node in bars.iter_mut() {
             node.display = if key == DetailKey::None { Display::None } else { Display::Flex };
-        }
-        for (kind, mut t) in titles.iter_mut() {
-            if *kind == crate::UiText::DetailTitle {
-                let s = match &key {
-                    DetailKey::Good(g) => quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_default(),
-                    DetailKey::Sector(s) => s.name().to_string(),
-                    DetailKey::None => String::new(),
-                };
-                if t.0 != s {
-                    t.0 = s;
-                }
-            }
         }
         for body in bodies.iter() {
             commands.entity(body).despawn_related::<Children>();
             commands.entity(body).with_children(|p| match &key {
-                DetailKey::Good(g) => {
-                    let Some(q) = quote_of(&snapshot, *g) else { return };
-                    let good = *g;
-                    let fav = prefs.favorites.contains(&good);
-                    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
-                        small_button(row, if fav { "Unpin favorite" } else { "Pin favorite" }, UiAction::ToggleFavorite(good), if fav { 0xF1DFA8 } else { CREAM }, 120.0);
-                        small_button(row, "Close", UiAction::CloseGood, CREAM, 64.0);
-                    });
-                    p.spawn(label("Color override", 13.0, MUTED));
-                    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
-                        small_button(row, "Reset", UiAction::SetColor(good, None), CREAM, 52.0);
-                        for c in OVERRIDE_SWATCHES {
-                            let active = prefs.colors.get(&good) == Some(&c);
-                            row.spawn((
-                                Button,
-                                UiAction::SetColor(good, Some(c)),
-                                Node { width: px(26), height: px(26), border: UiRect::all(px(if active { 3 } else { 1 })), ..default() },
-                                BorderColor::all(hex(INK)),
-                                BackgroundColor(hex(c)),
-                            ));
-                        }
-                    });
-                    let cur = &snapshot.currency_name;
-                    let trend_col = trend_color(q.trend_pct);
-                    table(
-                        p,
-                        "Pricing & Trend",
-                        None,
-                        &[
-                            vec![cell("Spot price"), cell(format!("{:.3} {cur}", q.price))],
-                            vec![cell(format!("{ROLLING_WINDOW_DAYS}d rolling price")), cell(format!("{:.3} {cur}", q.rolling_price))],
-                            vec![cell(format!("Multi-day trend ({ROLLING_WINDOW_DAYS}d)")), (trend_text(q.trend_pct), trend_col)],
-                            vec![cell("Day change"), (format!("{:+.3}", q.change), trend_color(q.change))],
-                            vec![cell("Market trend"), (format!("{:+.2}% / day", q.price_trend * 100.0), trend_color(q.price_trend))],
-                        ],
-                    );
-                    table(
-                        p,
-                        "Volume & Flow",
-                        None,
-                        &[
-                            vec![cell(format!("{ROLLING_WINDOW_DAYS}d rolling volume")), cell(format!("{:.1}", q.rolling_volume))],
-                            vec![cell("Spot volume"), cell(format!("{:.1}", q.volume))],
-                            vec![cell("Market share"), cell(format!("{:.1}%", q.market_share))],
-                            vec![cell(format!("{ROLLING_WINDOW_DAYS}d rolling production")), cell(format!("{:.1}", q.rolling_production))],
-                            vec![cell("Production today"), cell(format!("{:.1}", q.production))],
-                            vec![cell("Consumption today"), cell(format!("{:.1}", q.consumption))],
-                            vec![cell("Stock"), cell(format!("{:.1}", q.stock))],
-                            vec![cell("Offered / sought today"), cell(format!("{:.1} / {:.1}", q.offered, q.sought))],
-                        ],
-                    );
-                    table(p, "Market Participants", Some(&["Actor (shape)", "Buyers", "Sellers"]), &participants_rows(q));
-                }
-                DetailKey::Sector(sector) => {
-                    let sum = snapshot.sector(*sector);
-                    let rows: Vec<Vec<(String, u32)>> = sum
-                        .lines
-                        .iter()
-                        .map(|line| match line.split_once(": ") {
-                            Some((k, v)) => vec![cell(k), cell(v)],
-                            None => vec![cell(line), cell("")],
-                        })
-                        .collect();
-                    table(p, "Sector", Some(&["Metric", "Value"]), &rows);
-                    if *sector == Sector::Market {
-                        p.spawn(label("Click Market again or use Open Market Lens.", 13.0, MUTED));
-                    }
-                }
+                DetailKey::Good(g) => build_good_detail(p, *g, &prefs),
+                DetailKey::Sector(sector) => build_sector_detail(p, *sector, &snapshot),
                 DetailKey::None => {}
             });
         }
     }
+    for (kind, mut t) in titles.iter_mut() {
+        if *kind == crate::UiText::DetailTitle {
+            let s = match &key {
+                DetailKey::Good(g) => quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_default(),
+                DetailKey::Sector(s) => s.name().to_string(),
+                DetailKey::None => String::new(),
+            };
+            if t.0 != s {
+                t.0 = s;
+            }
+        }
+    }
+    // Update detail values in place.
+    let (good_q, sector) = match &key {
+        DetailKey::Good(g) => (quote_of(&snapshot, *g), None),
+        DetailKey::Sector(s) => (None, Some(*s)),
+        DetailKey::None => (None, None),
+    };
+    for (cell, mut t, color) in cells.iter_mut() {
+        let (s, c) = cell_value(*cell, good_q, &snapshot, sector, &prefs);
+        if t.0 != s {
+            t.0 = s;
+        }
+        if let Some(mut color) = color {
+            let want = hex(c);
+            if color.0 != want {
+                color.0 = want;
+            }
+        }
+    }
+    if let Some(q) = good_q {
+        let fav = prefs.favorites.contains(&q.good);
+        for (cell, mut bg, _) in cell_nodes.iter_mut() {
+            if *cell == DetailCell::PinButton {
+                let want = hex(if fav { 0xF1DFA8 } else { CREAM });
+                if bg.0 != want {
+                    bg.0 = want;
+                }
+            }
+        }
+        // Active swatch gets a thicker border.
+        for (cell, _, mut node) in cell_nodes.iter_mut() {
+            if let DetailCell::Swatch(Some(c)) = *cell {
+                let active = prefs.colors.get(&q.good) == Some(&c);
+                let want = UiRect::all(px(if active { 3 } else { 1 }));
+                if node.border != want {
+                    node.border = want;
+                }
+            }
+        }
+    }
 
-    // Favorites and ticker.
-    let ticker_key = format!(
-        "{}|{:?}|{:?}|{}",
-        snapshot.day,
-        prefs.favorites,
-        prefs.colors,
-        snapshot.top_goods.iter().map(|q| format!("{}{:.3}{:.2}", q.good, q.rolling_price, q.trend_pct)).collect::<Vec<_>>().join(",")
-    );
-    if last_ticker.as_ref() != Some(&ticker_key) {
-        *last_ticker = Some(ticker_key);
-        for zone in favorites.iter() {
+    // Favorites: rebuild only when the pinned set (or which goods exist) changes.
+    let favs: Vec<usize> = snapshot.top_goods.iter().filter(|q| prefs.favorites.contains(&q.good)).map(|q| q.good).collect();
+    if last.favs.as_ref() != Some(&favs) {
+        last.favs = Some(favs.clone());
+        for (zone, _) in favorites.iter() {
             commands.entity(zone).despawn_related::<Children>();
             commands.entity(zone).with_children(|p| {
-                p.spawn(label("Favorites:", 14.0, INK));
-                let favs: Vec<&GoodQuote> = snapshot.top_goods.iter().filter(|q| prefs.favorites.contains(&q.good)).collect();
+                p.spawn(label("Favorites", 15.0, INK));
                 if favs.is_empty() {
-                    p.spawn(label("none pinned", 13.0, MUTED));
+                    p.spawn(label("pin any good", 12.0, MUTED));
                 }
-                for q in favs {
-                    pill(p, q, &prefs, true);
+                for g in &favs {
+                    if let Some(q) = quote_of(&snapshot, *g) {
+                        pill(p, q, &prefs, true);
+                    }
                 }
             });
         }
+    }
+
+    // Ticker: rebuild only when the listed goods change.
+    let listed: Vec<(usize, String)> = snapshot.top_goods.iter().map(|q| (q.good, q.name.clone())).collect();
+    if last.ticker.as_ref() != Some(&listed) {
+        last.ticker = Some(listed);
         for track in tracks.iter() {
             commands.entity(track).despawn_related::<Children>();
             commands.entity(track).with_children(|p| {
                 if snapshot.top_goods.is_empty() {
                     p.spawn(label("No trades yet", 14.0, MUTED));
                 }
-                // Two copies so the scroll loops seamlessly.
                 for _ in 0..2 {
                     for q in &snapshot.top_goods {
                         pill(p, q, &prefs, false);
@@ -302,18 +438,85 @@ pub fn refresh_frame(
             });
         }
     }
+
     let _ = SAGE;
+}
+
+/// # Refresh Pills
+///
+/// Updates ticker and favorites pill contents (swatch, name, price,
+/// trend) in place, so pills are never despawned under the pointer.
+#[allow(clippy::type_complexity)]
+pub fn refresh_pills(
+    snapshot: Res<SimSnapshot>,
+    prefs: Res<GoodPrefs>,
+    pills: Query<(&PillGood, &Children)>,
+    mut parts: Query<(&PillPart, Option<&mut Text>, Option<&mut TextColor>, Option<&mut BackgroundColor>)>,
+) {
+    for (pill, children) in pills.iter() {
+        let Some(q) = quote_of(&snapshot, pill.0) else { continue };
+        for child in children.iter() {
+            let Ok((part, text, color, bg)) = parts.get_mut(child) else { continue };
+            match part {
+                PillPart::Swatch => {
+                    if let Some(mut bg) = bg {
+                        let want = hex(badge_color(&prefs, q.good));
+                        if bg.0 != want {
+                            bg.0 = want;
+                        }
+                    }
+                }
+                PillPart::Name => {
+                    if let Some(mut text) = text {
+                        if text.0 != q.name {
+                            text.0 = q.name.clone();
+                        }
+                    }
+                    if let Some(mut color) = color {
+                        let want = hex(prefs.colors.get(&q.good).copied().unwrap_or(INK));
+                        if color.0 != want {
+                            color.0 = want;
+                        }
+                    }
+                }
+                PillPart::Price => {
+                    if let Some(mut text) = text {
+                        let s = format!("{:.2}", q.rolling_price);
+                        if text.0 != s {
+                            text.0 = s;
+                        }
+                    }
+                }
+                PillPart::Trend => {
+                    if let Some(mut text) = text {
+                        let s = trend_text(q.trend_pct);
+                        if text.0 != s {
+                            text.0 = s;
+                        }
+                    }
+                    if let Some(mut color) = color {
+                        let want = hex(trend_color(q.trend_pct));
+                        if color.0 != want {
+                            color.0 = want;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn pill(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs, favorite: bool) {
     p.spawn((
         Button,
         UiAction::SelectGood(q.good),
+        PillGood(q.good),
         Node {
             align_items: AlignItems::Center,
             column_gap: px(5),
             padding: UiRect::axes(px(6), px(3)),
             border: UiRect::all(px(1)),
+            flex_shrink: 0.0,
             ..default()
         },
         BorderColor::all(hex(PAPER_SHADE)),
@@ -321,15 +524,16 @@ fn pill(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs, favorite
     ))
     .with_children(|b| {
         b.spawn((
-            Node { width: px(10), height: px(10), border: UiRect::all(px(1)), ..default() },
+            PillPart::Swatch,
+            Node { width: px(10), height: px(10), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
             BorderColor::all(hex(INK)),
             BackgroundColor(hex(badge_color(prefs, q.good))),
             bevy::picking::Pickable::IGNORE,
         ));
         let name_color = prefs.colors.get(&q.good).copied().unwrap_or(INK);
-        b.spawn(label(q.name.clone(), 14.0, name_color));
-        b.spawn(label(format!("{:.2}", q.rolling_price), 14.0, INK));
-        b.spawn(label(trend_text(q.trend_pct), 14.0, trend_color(q.trend_pct)));
+        b.spawn((label(q.name.clone(), 14.0, name_color), PillPart::Name));
+        b.spawn((label(format!("{:.2}", q.rolling_price), 14.0, INK), PillPart::Price));
+        b.spawn((label(trend_text(q.trend_pct), 14.0, trend_color(q.trend_pct)), PillPart::Trend));
     });
 }
 
@@ -372,3 +576,48 @@ pub fn scroll_ticker(
 /// Unused marker to keep viewport query type referenced.
 #[allow(dead_code)]
 fn _viewport_marker(_: &TickerViewport) {}
+
+/// # Scroll Favorites
+///
+/// Scrolls the right-side favorites bar with the mouse wheel while the
+/// pointer is over it.
+#[allow(clippy::type_complexity)]
+pub fn scroll_favorites(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    hover: Res<bevy::picking::hover::HoverMap>,
+    parents: Query<&ChildOf>,
+    zones: Query<(), With<FavoritesZone>>,
+    mut scrolls: Query<(&mut ScrollPosition, &ComputedNode), With<FavoritesZone>>,
+) {
+    let mut dy = 0.0;
+    for w in wheel.read() {
+        dy += match w.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => w.y * 28.0,
+            bevy::input::mouse::MouseScrollUnit::Pixel => w.y,
+        };
+    }
+    if dy == 0.0 {
+        return;
+    }
+    let over = hover.values().any(|hits| {
+        hits.keys().any(|&e| {
+            let mut cur = e;
+            loop {
+                if zones.get(cur).is_ok() {
+                    return true;
+                }
+                match parents.get(cur) {
+                    Ok(p) => cur = p.parent(),
+                    Err(_) => return false,
+                }
+            }
+        })
+    });
+    if !over {
+        return;
+    }
+    for (mut scroll, computed) in scrolls.iter_mut() {
+        let max = ((computed.content_size().y - computed.size().y) * computed.inverse_scale_factor()).max(0.0);
+        scroll.0.y = (scroll.0.y - dy).clamp(0.0, max);
+    }
+}

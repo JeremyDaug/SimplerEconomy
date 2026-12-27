@@ -605,6 +605,8 @@ pub enum PlayerAction {
 pub enum SimCommand {
     /// Pause or resume the clock.
     SetPaused(bool),
+    /// Flip the clock between paused and running, from its current state.
+    TogglePause,
     /// Advance one day even while paused.
     StepOnce,
     /// Speed multiplier on the base days per second.
@@ -629,7 +631,7 @@ pub struct SimBridge {
     pub state: PlayState,
     pub example: usize,
     pub paused: bool,
-    /// Speed multiplier: 1, 2, or 5.
+    /// Speed multiplier: 0.25, 0.5, 1, 2, or 5.
     pub speed: f32,
     /// Days per second at 1x.
     pub base_days_per_second: f32,
@@ -711,6 +713,7 @@ impl SimBridge {
         for command in queue {
             match command {
                 SimCommand::SetPaused(paused) => self.paused = paused,
+                SimCommand::TogglePause => self.paused = !self.paused,
                 SimCommand::StepOnce => {
                     self.state.advance_turn();
                     self.days_run += 1;
@@ -862,6 +865,7 @@ impl ThreadedSim {
     pub fn send(&mut self, command: SimCommand) {
         match command {
             SimCommand::SetPaused(p) => self.paused = p,
+            SimCommand::TogglePause => self.paused = !self.paused,
             SimCommand::SetSpeed(s) => self.speed = s.clamp(0.25, 10.0),
             SimCommand::Reset => {}
             SimCommand::SwitchExample(i) => self.example = i % EXAMPLES.len(),
@@ -1165,5 +1169,79 @@ mod participant_tests {
             assert!(h.rolling_prices.len() <= ROLLING_WINDOW_DAYS + 1);
             assert!(q.trend_pct.is_finite());
         }
+    }
+}
+
+#[cfg(test)]
+mod pause_speed_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn toggle_pause_flips_the_clock_both_ways() {
+        let mut bridge = SimBridge::new(0, false);
+        bridge.send(SimCommand::TogglePause);
+        bridge.apply();
+        assert!(bridge.paused, "toggle pauses a running clock");
+        assert_eq!(bridge.tick(10.0), 0);
+        bridge.send(SimCommand::TogglePause);
+        bridge.apply();
+        assert!(!bridge.paused, "toggle resumes a paused clock");
+        assert!(bridge.tick(1.0) > 0);
+        // Two toggles in one batch cancel out; order is preserved.
+        bridge.send(SimCommand::TogglePause);
+        bridge.send(SimCommand::SetPaused(true));
+        bridge.send(SimCommand::TogglePause);
+        bridge.apply();
+        assert!(!bridge.paused);
+    }
+
+    #[test]
+    fn slow_speeds_pace_the_clock() {
+        for (speed, expect_days) in [(0.25f32, 0u32), (0.5, 1), (1.0, 2)] {
+            let mut bridge = SimBridge::new(0, false);
+            bridge.send(SimCommand::SetSpeed(speed));
+            bridge.apply();
+            assert_eq!(bridge.speed, speed);
+            // Base is 2 days per second, so one second runs 2 * speed days.
+            let days = bridge.tick(1.0);
+            assert_eq!(days, expect_days, "speed {speed}");
+        }
+        let mut bridge = SimBridge::new(0, false);
+        bridge.send(SimCommand::SetSpeed(0.25));
+        bridge.apply();
+        assert_eq!(bridge.tick(2.0), 1, "0.25x runs one day every two seconds");
+    }
+
+    #[test]
+    fn threaded_toggle_pause_and_slow_speeds() {
+        let mut sim = ThreadedSim::new(0, false);
+        assert!(!sim.paused);
+        sim.send(SimCommand::TogglePause);
+        assert!(sim.paused, "mirror flips at once");
+        sim.send(SimCommand::TogglePause);
+        assert!(!sim.paused, "mirror flips back at once");
+        sim.send(SimCommand::TogglePause);
+        assert!(sim.paused);
+        sim.send(SimCommand::SetSpeed(0.5));
+        assert_eq!(sim.speed, 0.5);
+        sim.send(SimCommand::SetSpeed(0.25));
+        assert_eq!(sim.speed, 0.25);
+        let start = Instant::now();
+        let mut seen = None;
+        while start.elapsed() < Duration::from_secs(60) {
+            if let Some(s) = sim.poll() {
+                if s.commands_applied >= 5 {
+                    seen = Some(s);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let s = seen.expect("thread applied the commands");
+        assert!(s.paused);
+        assert_eq!(s.speed, 0.25);
+        assert!(sim.paused, "reconciled mirror stays paused");
+        assert_eq!(sim.speed, 0.25);
     }
 }
