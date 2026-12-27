@@ -401,7 +401,13 @@ pub fn refresh_frame(
     }
 
     // Favorites: rebuild only when the pinned set (or which goods exist) changes.
-    let favs: Vec<usize> = snapshot.top_goods.iter().filter(|q| prefs.favorites.contains(&q.good)).map(|q| q.good).collect();
+    let favs: Vec<usize> = snapshot
+        .top_goods
+        .iter()
+        .chain(snapshot.auction_goods.iter())
+        .filter(|q| prefs.favorites.contains(&q.good))
+        .map(|q| q.good)
+        .collect();
     if last.favs.as_ref() != Some(&favs) {
         last.favs = Some(favs.clone());
         for (zone, _) in favorites.iter() {

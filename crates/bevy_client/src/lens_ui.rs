@@ -99,7 +99,11 @@ fn listed(lens_state: &LensState) -> Vec<(usize, &Flock)> {
 }
 
 pub fn quote_of(snapshot: &SimSnapshot, good: usize) -> Option<&GoodQuote> {
-    snapshot.top_goods.iter().find(|q| q.good == good)
+    snapshot
+        .top_goods
+        .iter()
+        .chain(snapshot.auction_goods.iter())
+        .find(|q| q.good == good)
 }
 
 /// # Refresh Lens UI

@@ -128,6 +128,8 @@ pub enum UiAction {
     CloseGood,
     SelectSector(Sector),
     ResetView,
+    /// Show open-market goods (false) or auction goods (true) in the Market Lens.
+    LensGoods(bool),
     ToggleFavorite(usize),
     /// Set a good's color override; None resets it.
     SetColor(usize, Option<u32>),
@@ -173,6 +175,7 @@ pub fn build_app() -> App {
     .init_resource::<CameraBlend>()
     .init_resource::<MoodState>()
     .init_resource::<LensState>()
+    .init_resource::<lens::LensGoodsView>()
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
     .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui).chain())
@@ -402,6 +405,8 @@ fn setup_ui(mut commands: Commands) {
             Node { position_type: PositionType::Absolute, right: px(16), top: px(62), column_gap: px(6), ..default() },
         ))
         .with_children(|p| {
+            spawn_button(p, "Goods", UiAction::LensGoods(false), true, 84.0);
+            spawn_button(p, "Auctions", UiAction::LensGoods(true), true, 100.0);
             spawn_button(p, "Reset View", UiAction::ResetView, true, 120.0);
         });
 
@@ -545,6 +550,7 @@ fn on_button(
     mut selected_good: ResMut<lens::SelectedGood>,
     mut prefs: ResMut<GoodPrefs>,
     mut lens_cam: ResMut<LensCamera>,
+    mut goods_view: ResMut<lens::LensGoodsView>,
     mut next_mode: ResMut<NextState<AppMode>>,
     mut view: ResMut<View>,
     mut selection: ResMut<Selection>,
@@ -619,6 +625,9 @@ fn on_button(
             selection.sector = None;
         }
         UiAction::ResetView => *lens_cam = LensCamera::default(),
+        UiAction::LensGoods(auctions) => {
+            *goods_view = if auctions { lens::LensGoodsView::Auctions } else { lens::LensGoodsView::Market };
+        }
         UiAction::ToggleFavorite(good) => {
             if !prefs.favorites.remove(&good) {
                 prefs.favorites.insert(good);
@@ -965,6 +974,7 @@ fn refresh_ui(
     mut button_texts: Query<&mut Text, Without<UiText>>,
     mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
     mut speed_buttons: Query<(&UiAction, &mut BackgroundColor)>,
+    goods_view: Res<lens::LensGoodsView>,
 ) {
     let run_word = if bridge.paused { "paused" } else { "running" };
     for (kind, mut t) in texts.iter_mut() {
@@ -1011,6 +1021,16 @@ fn refresh_ui(
     for (action, mut node) in inspect.iter_mut() {
         if *action == UiAction::InspectLens {
             node.display = if selection.sector == Some(Sector::Market) && *view == View::HomeHex { Display::Flex } else { Display::None };
+        }
+    }
+    // Highlight the active Goods / Auctions choice.
+    for (action, mut bg) in speed_buttons.iter_mut() {
+        if let UiAction::LensGoods(auctions) = *action {
+            let active = auctions == (*goods_view == lens::LensGoodsView::Auctions);
+            let want = hex(if active { 0xF1DFA8 } else { CREAM });
+            if bg.0 != want {
+                bg.0 = want;
+            }
         }
     }
     let _ = UiAction::Speed(100);

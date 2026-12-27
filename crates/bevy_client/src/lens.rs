@@ -116,6 +116,26 @@ impl Default for AxisRange {
     }
 }
 
+/// Which goods the Market Lens chart shows.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LensGoodsView {
+    /// Open-market goods ([SimSnapshot::top_goods]). The default.
+    #[default]
+    Market,
+    /// Auction goods ([SimSnapshot::auction_goods]).
+    Auctions,
+}
+
+impl LensGoodsView {
+    /// The snapshot list this view charts.
+    pub fn quotes(self, snapshot: &SimSnapshot) -> &[GoodQuote] {
+        match self {
+            LensGoodsView::Market => &snapshot.top_goods,
+            LensGoodsView::Auctions => &snapshot.auction_goods,
+        }
+    }
+}
+
 /// The lens simulation state.
 #[derive(Resource, Default)]
 pub struct LensState {
@@ -127,6 +147,7 @@ pub struct LensState {
     next_id: u64,
     adjust_in: f32,
     synced: Option<(u64, String)>,
+    synced_view: Option<LensGoodsView>,
 }
 
 /// The good selected, by good id. Shared by the lens, ticker, and detail bar.
@@ -266,8 +287,16 @@ impl LensState {
     /// Reads a snapshot and updates flock anchors, sizes, and per-role
     /// counts. Existing boids are kept and remapped to their good.
     pub fn sync_targets(&mut self, snapshot: &SimSnapshot) {
-        let quotes: Vec<&GoodQuote> = snapshot.top_goods.iter().take(MAX_FLOCKS).collect();
-        self.axes = axis_ranges(&snapshot.top_goods);
+        self.sync_targets_for(snapshot, LensGoodsView::Market);
+    }
+
+    /// # Sync Targets For
+    ///
+    /// Like [LensState::sync_targets], charting the goods of `view`.
+    pub fn sync_targets_for(&mut self, snapshot: &SimSnapshot, view: LensGoodsView) {
+        let shown = view.quotes(snapshot);
+        let quotes: Vec<&GoodQuote> = shown.iter().take(MAX_FLOCKS).collect();
+        self.axes = axis_ranges(shown);
         let owner: Vec<Option<usize>> = self.boids.iter().map(|b| self.flocks.get(b.flock).map(|f| f.good)).collect();
         let mut next: Vec<Flock> = Vec::new();
         for q in quotes {
@@ -559,9 +588,10 @@ impl Default for LensCamera {
 }
 
 /// # Sync Flocks
-pub fn sync_flocks(snapshot: Res<SimSnapshot>, mut lens: ResMut<LensState>, time: Res<Time>) {
+pub fn sync_flocks(snapshot: Res<SimSnapshot>, goods_view: Res<LensGoodsView>, mut lens: ResMut<LensState>, time: Res<Time>) {
     let key = (snapshot.day, snapshot.example_name.clone());
-    let fresh = lens.synced.as_ref() != Some(&key);
+    // A Goods/Auctions switch re-syncs even while paused.
+    let fresh = lens.synced.as_ref() != Some(&key) || lens.synced_view != Some(*goods_view);
     if fresh {
         let replaced = lens
             .synced
@@ -571,7 +601,8 @@ pub fn sync_flocks(snapshot: Res<SimSnapshot>, mut lens: ResMut<LensState>, time
             lens.reset();
         }
         let first = lens.flocks.is_empty();
-        lens.sync_targets(&snapshot);
+        lens.sync_targets_for(&snapshot, *goods_view);
+        lens.synced_view = Some(*goods_view);
         if first {
             for slot in 0..lens.flocks.len() {
                 for kind in ActorKind::ALL {

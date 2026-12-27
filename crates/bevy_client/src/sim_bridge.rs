@@ -209,10 +209,15 @@ pub struct SimSnapshot {
     pub market_volume: f64,
     pub treasury: f64,
     pub currency_name: String,
-    /// Active traded goods by rolling volume, highest first, at most
+    /// Active traded market goods by rolling volume, highest first, at most
     /// [MAX_CHART_GOODS]. Currencies, money, time, and untradeable goods
-    /// are left out.
+    /// are left out, and so are auction goods (see [SimSnapshot::auction_goods]).
     pub top_goods: Vec<GoodQuote>,
+    /// Auction goods (tagged auctioned: land, shoreline, firm shares, ...),
+    /// kept apart from [SimSnapshot::top_goods] because they trade only
+    /// intermittently. Same ranking and metrics as `top_goods`, at most
+    /// [MAX_CHART_GOODS].
+    pub auction_goods: Vec<GoodQuote>,
     /// Sum of rolling volumes over the goods ranked for `top_goods`.
     pub rolling_market_volume: f64,
     pub sectors: Vec<SectorSummary>,
@@ -409,14 +414,13 @@ impl SimSnapshot {
                 h.rolling_prices.remove(0);
             }
         }
-        let mut top_goods: Vec<GoodQuote> = Vec::new();
-        for &(good, rolling_volume, rolling_price) in ranked.iter().take(MAX_CHART_GOODS) {
+        let quote_for = |good: usize, rolling_volume: f64, rolling_price: f64| -> GoodQuote {
             let row = &market.goods[&good];
             let price = market.price(good);
             let before = previous.and_then(|p| p.history.get(&good)).and_then(|h| h.prices.last().copied());
             let earlier_rolling = earlier[&good];
             let parts = participants(state, good);
-            top_goods.push(GoodQuote {
+            GoodQuote {
                 good,
                 name: factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}")),
                 price,
@@ -442,8 +446,23 @@ impl SimSnapshot {
                 government: parts.government,
                 institutions: parts.institutions,
                 foreign: parts.foreign,
-            });
-        }
+            }
+        };
+        // Auction goods trade only on the end-of-day auction walk, so they
+        // sit idle most days; keep them out of the normal market list.
+        let is_auction = |good: usize| factuals.is_auctioned(good);
+        let top_goods: Vec<GoodQuote> = ranked
+            .iter()
+            .filter(|(good, _, _)| !is_auction(*good))
+            .take(MAX_CHART_GOODS)
+            .map(|&(good, rolling_volume, rolling_price)| quote_for(good, rolling_volume, rolling_price))
+            .collect();
+        let auction_goods: Vec<GoodQuote> = ranked
+            .iter()
+            .filter(|(good, _, _)| is_auction(*good))
+            .take(MAX_CHART_GOODS)
+            .map(|&(good, rolling_volume, rolling_price)| quote_for(good, rolling_volume, rolling_price))
+            .collect();
 
         // Count production lines by process tag, for sector activity.
         let tag_of = |process: usize, tag: ProcessTag| {
@@ -567,6 +586,7 @@ impl SimSnapshot {
             treasury,
             currency_name,
             top_goods,
+            auction_goods,
             rolling_market_volume,
             sectors,
             history,
@@ -1243,5 +1263,38 @@ mod pause_speed_tests {
         assert_eq!(s.speed, 0.25);
         assert!(sim.paused, "reconciled mirror stays paused");
         assert_eq!(sim.speed, 0.25);
+    }
+}
+
+#[cfg(test)]
+mod auction_split_tests {
+    use super::*;
+
+    #[test]
+    fn auction_goods_are_separated_from_market_goods() {
+        let mut state = crate::scenario::load_example(0).unwrap();
+        let mut prev: Option<SimSnapshot> = None;
+        let mut saw_auction = false;
+        for _ in 0..30 {
+            state.advance_turn();
+            let snap = SimSnapshot::capture(&state, "Market Town", prev.as_ref());
+            for q in &snap.top_goods {
+                assert!(!state.factuals.is_auctioned(q.good), "auction good {} ({}) leaked into top_goods", q.good, q.name);
+            }
+            for q in &snap.auction_goods {
+                assert!(state.factuals.is_auctioned(q.good), "{} ({}) is not an auction good", q.good, q.name);
+                assert!(!snap.top_goods.iter().any(|m| m.good == q.good));
+                let h = &snap.history[&q.good];
+                assert!((q.rolling_volume - mean(&h.volumes)).abs() < 1e-9);
+                assert!((q.rolling_production - mean(&h.productions)).abs() < 1e-9);
+            }
+            saw_auction |= !snap.auction_goods.is_empty();
+            prev = Some(snap);
+        }
+        let snap = prev.unwrap();
+        assert!(!snap.top_goods.is_empty());
+        assert!(saw_auction, "expected at least one auction good to be ranked over 30 days");
+        let names: Vec<&str> = snap.auction_goods.iter().map(|q| q.name.as_str()).collect();
+        println!("auction goods at day 30: {names:?}; market goods: {}", snap.top_goods.len());
     }
 }
