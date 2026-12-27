@@ -374,7 +374,7 @@ impl SimBridge {
         let (state, last_error) = match load_example(example) {
             Ok(state) => (state, None),
             Err(err) => {
-                eprintln!("bevy_ui: {err}");
+                eprintln!("bevy_client: {err}");
                 (load_example(0).expect("the first example scenario loads"), Some(err))
             }
         };

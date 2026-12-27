@@ -799,7 +799,7 @@ fn place_labels(
         let c = match sector {
             Sector::Government => Vec2::new(0.0, -8.3),
             Sector::Market => Vec2::new(0.0, 2.9),
-            Sector::Firms => Vec2::new(-5.2, 3.4),
+            Sector::Firms => Vec2::new(-7.4, 3.6),
             Sector::Pops => Vec2::new(5.2, 3.4),
             Sector::Player => Vec2::new(0.0, 8.6),
             Sector::Harbor => Vec2::new(0.0, -16.4),

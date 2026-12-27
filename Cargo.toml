@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/bevy_ui"]
+members = [".", "crates/bevy_client"]
 default-members = ["."]
 
 [package]
