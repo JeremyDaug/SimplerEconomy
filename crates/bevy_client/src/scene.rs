@@ -51,6 +51,12 @@ pub struct TownMotion {
     pub speed: f32,
 }
 
+/// The rotating sails of the agriculture windmill.
+#[derive(Component)]
+pub struct WindmillSail {
+    pub speed: f32,
+}
+
 /// A flow bead travelling a smoothed path between two sectors.
 #[derive(Component)]
 pub struct FlowBead {
@@ -194,12 +200,23 @@ pub fn spawn_board(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
         MeshMaterial3d(ground),
         Transform::from_xyz(0.0, -0.35, 0.0),
     ));
-    commands.spawn((
-        BoardPiece,
-        Mesh3d(hex_mesh.clone()),
-        MeshMaterial3d(assets.ink.clone()),
-        Transform::from_xyz(0.0, -0.2, 0.0).with_scale(Vec3::new(HEX_RADIUS + 0.35, 0.3, HEX_RADIUS + 0.35)),
-    ));
+    // Crisp double-rule ink border: outer ink, paper gap, inner ink, paper core.
+    for (radius, y, ink_rule) in [
+        (HEX_RADIUS + 0.62, -0.24, true),
+        (HEX_RADIUS + 0.42, -0.20, false),
+        (HEX_RADIUS + 0.22, -0.16, true),
+    ] {
+        let mat = if ink_rule { assets.ink.clone() } else { assets.print(&mut materials, PAPER_SHADE) };
+        let mut e = commands.spawn((
+            BoardPiece,
+            Mesh3d(hex_mesh.clone()),
+            MeshMaterial3d(mat),
+            Transform::from_xyz(0.0, y, 0.0).with_scale(Vec3::new(radius, 0.3, radius)),
+        ));
+        if !ink_rule {
+            e.insert(PrintColor(PAPER_SHADE));
+        }
+    }
     let core = assets.print(&mut materials, CREAM);
     commands.spawn((
         BoardPiece,
@@ -208,6 +225,10 @@ pub fn spawn_board(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
         MeshMaterial3d(core),
         Transform::from_xyz(0.0, -0.1, 0.0).with_scale(Vec3::new(HEX_RADIUS, 0.3, HEX_RADIUS)),
     ));
+
+    spawn_sector_plinths(&mut commands, &mut assets, &mut materials, &hex_mesh);
+    spawn_coast(&mut commands, &mut assets, &mut materials);
+    spawn_roads(&mut commands, &mut assets);
 
     // Ink sector dividers from the market edge to the rim.
     for deg in [45.0f32, 135.0, 225.0, 315.0] {
@@ -252,109 +273,114 @@ pub fn spawn_board(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut
 
 fn spawn_government(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
     let c = sector_center(Sector::Government);
-    // Civic hall with a dome, flanked by two columned wings.
-    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), SLATE, Transform::from_xyz(c.x, 0.6, c.y).with_scale(Vec3::new(2.6, 1.2, 1.8)), 0.06);
-    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), CREAM, Transform::from_xyz(c.x, 1.45, c.y).with_scale(Vec3::new(1.5, 0.6, 1.5)), 0.08);
-    inked(commands, a, m, &mut Assets::default(), a.sphere.clone(), OCHRE, Transform::from_xyz(c.x, 1.8, c.y).with_scale(Vec3::new(1.6, 1.1, 1.6)), 0.06);
-    for dx in [-2.4f32, 2.4] {
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), PAPER_SHADE, Transform::from_xyz(c.x + dx, 0.45, c.y + 0.4).with_scale(Vec3::new(1.5, 0.9, 1.3)), 0.07);
-        for k in 0..3 {
-            inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), CREAM, Transform::from_xyz(c.x + dx - 0.5 + k as f32 * 0.5, 0.5, c.y + 1.15).with_scale(Vec3::new(0.16, 1.0, 0.16)), 0.0);
-        }
+    let z = c.y - 0.2;
+    // Stepped civic plinth.
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), PAPER_SHADE, Transform::from_xyz(c.x, 0.16, z).with_scale(Vec3::new(5.6, 0.16, 3.2)), 0.04);
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), CREAM, Transform::from_xyz(c.x, 0.30, z).with_scale(Vec3::new(4.8, 0.14, 2.6)), 0.03);
+    // Central domed hall.
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), SLATE, Transform::from_xyz(c.x, 0.95, z).with_scale(Vec3::new(2.4, 1.15, 1.7)), 0.06);
+    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), CREAM, Transform::from_xyz(c.x, 1.62, z).with_scale(Vec3::new(1.55, 0.28, 1.55)), 0.06);
+    inked(commands, a, m, &mut Assets::default(), a.sphere.clone(), OCHRE, Transform::from_xyz(c.x, 1.95, z).with_scale(Vec3::new(1.5, 1.05, 1.5)), 0.05);
+    // Colonnade across the front.
+    for k in 0..5 {
+        let x = c.x - 1.0 + k as f32 * 0.5;
+        inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), CREAM, Transform::from_xyz(x, 0.85, z + 1.05).with_scale(Vec3::new(0.16, 1.05, 0.16)), 0.0);
+    }
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), CREAM, Transform::from_xyz(c.x, 1.42, z + 1.05).with_scale(Vec3::new(2.5, 0.12, 0.28)), 0.04);
+    // Flanking wings.
+    for dx in [-2.15f32, 2.15] {
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), PAPER_SHADE, Transform::from_xyz(c.x + dx, 0.72, z + 0.15).with_scale(Vec3::new(1.35, 0.8, 1.25)), 0.06);
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), SLATE, Transform::from_xyz(c.x + dx, 1.18, z + 0.15).with_scale(Vec3::new(1.5, 0.12, 1.4)), 0.04);
     }
 }
 
 fn spawn_firms(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
     let c = sector_center(Sector::Firms);
-    let blocks = [(-1.3f32, -0.8f32, 1.6f32, 1.3f32), (0.6, -1.2, 1.4, 1.8), (-0.6, 1.1, 2.0, 1.1), (1.4, 0.9, 1.2, 1.2)];
-    for (i, (dx, dz, w, d)) in blocks.iter().enumerate() {
-        let h = 1.0 + (i % 3) as f32 * 0.35;
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), BRICK, Transform::from_xyz(c.x + dx, h / 2.0, c.y + dz).with_scale(Vec3::new(*w, h, *d)), 0.06);
-        // Sawtooth roof hint.
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), SLATE, Transform::from_xyz(c.x + dx, h + 0.08, c.y + dz).with_scale(Vec3::new(*w * 0.9, 0.16, *d * 0.9)), 0.05);
+    // Sawtooth-roof factory sheds.
+    let sheds = [(-1.1f32, -0.7f32, 2.3f32, 1.5f32), (0.9, 0.9, 2.0, 1.4)];
+    for (dx, dz, w, d) in sheds {
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), BRICK, Transform::from_xyz(c.x + dx, 0.62, c.y + dz).with_scale(Vec3::new(w, 1.05, d)), 0.06);
+        for tooth in 0..3 {
+            let x = c.x + dx - w * 0.32 + tooth as f32 * w * 0.32;
+            inked(
+                commands,
+                a,
+                m,
+                &mut Assets::default(),
+                a.cube.clone(),
+                SLATE,
+                Transform::from_xyz(x, 1.28, c.y + dz)
+                    .with_rotation(Quat::from_rotation_z(0.55))
+                    .with_scale(Vec3::new(w * 0.34, 0.12, d * 0.92)),
+                0.04,
+            );
+        }
     }
-    // Smokestacks and their puffs.
-    for (k, (dx, dz)) in [(-1.8f32, -1.4f32), (1.2, -1.8), (-1.4, 1.6)].iter().enumerate() {
-        inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), INK, Transform::from_xyz(c.x + dx, 1.6, c.y + dz).with_scale(Vec3::new(0.36, 2.2, 0.36)), 0.0);
-        for p in 0..4 {
-            let origin = Vec3::new(c.x + dx, 2.8, c.y + dz);
+    // Two tapered chimneys and three soft smoke puffs.
+    let stacks = [(-2.0f32, -1.5f32), (1.9, -0.2)];
+    for (k, (dx, dz)) in stacks.iter().enumerate() {
+        inked(commands, a, m, &mut Assets::default(), a.cone.clone(), BRICK, Transform::from_xyz(c.x + dx, 1.55, c.y + dz).with_scale(Vec3::new(0.55, 2.4, 0.55)), 0.05);
+        inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), INK, Transform::from_xyz(c.x + dx, 2.72, c.y + dz).with_scale(Vec3::new(0.34, 0.12, 0.34)), 0.0);
+        let puffs = if k == 0 { 2 } else { 1 };
+        for p in 0..puffs {
+            let origin = Vec3::new(c.x + dx, 2.9, c.y + dz);
             commands.spawn((
                 BoardPiece,
-                SmokePuff { origin, phase: p as f32 / 4.0 + k as f32 * 0.3, speed: 0.18 + k as f32 * 0.03 },
+                SmokePuff { origin, phase: p as f32 / 2.0 + k as f32 * 0.35, speed: 0.12 },
                 Mesh3d(a.sphere.clone()),
                 MeshMaterial3d(a.print(m, 0x5E5952)),
-                Transform::from_translation(origin).with_scale(Vec3::splat(0.4)),
+                Transform::from_translation(origin).with_scale(Vec3::splat(0.32)),
             ));
         }
     }
 }
 
+fn pitched_roof(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>, x: f32, y: f32, z: f32, w: f32, d: f32, color: u32) {
+    // Two ink-edged slabs meeting at a ridge, so the roof reads as pitched from above.
+    for side in [-1.0f32, 1.0] {
+        inked(
+            commands,
+            a,
+            m,
+            &mut Assets::default(),
+            a.cube.clone(),
+            color,
+            Transform::from_xyz(x + side * w * 0.24, y, z)
+                .with_rotation(Quat::from_rotation_z(-side * 0.62))
+                .with_scale(Vec3::new(w * 0.62, 0.08, d)),
+            0.06,
+        );
+    }
+}
+
 fn house(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>, x: f32, z: f32, s: f32, wall: u32, roof: u32) {
     inked(commands, a, m, &mut Assets::default(), a.cube.clone(), wall, Transform::from_xyz(x, 0.35 * s, z).with_scale(Vec3::new(0.9 * s, 0.7 * s, 0.8 * s)), 0.08);
-    inked(
-        commands,
-        a,
-        m,
-        &mut Assets::default(),
-        a.cone.clone(),
-        roof,
-        Transform::from_xyz(x, 0.95 * s, z).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4)).with_scale(Vec3::new(1.25 * s, 0.6 * s, 1.25 * s)),
-        0.07,
-    );
+    pitched_roof(commands, a, m, x, 0.86 * s, z, 1.25 * s, 1.05 * s, roof);
 }
 
 fn spawn_pops(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
     let c = sector_center(Sector::Pops);
-    let spots = [(-1.6f32, -1.4f32), (-0.2, -1.8), (1.2, -1.1), (-1.9, 0.2), (1.7, 0.3), (-0.9, 1.6), (0.8, 1.7)];
-    for (i, (dx, dz)) in spots.iter().enumerate() {
-        let wall = if i % 2 == 0 { CREAM } else { PAPER_SHADE };
-        house(commands, a, m, c.x + dx, c.y + dz, 0.9 + (i % 3) as f32 * 0.1, wall, TERRACOTTA);
+    // Small craft courtyard.
+    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), PAPER_SHADE, Transform::from_xyz(c.x, 0.12, c.y).with_scale(Vec3::new(1.7, 0.06, 1.7)), 0.05);
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(c.x, 0.32, c.y).with_scale(Vec3::new(0.7, 0.35, 0.55)), 0.07);
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), OCHRE, Transform::from_xyz(c.x, 0.54, c.y + 0.1).with_scale(Vec3::new(0.9, 0.07, 0.7)), 0.04);
+    // Six varied pitched-roof townhouses around the courtyard.
+    let spots = [
+        (-1.9f32, -1.5f32, 1.05f32, CREAM, TERRACOTTA),
+        (-0.3, -2.0, 0.9, PAPER_SHADE, OCHRE),
+        (1.6, -1.4, 1.15, CREAM, SAGE),
+        (-2.0, 0.9, 0.95, PAPER_SHADE, TERRACOTTA),
+        (1.8, 0.8, 1.0, CREAM, OCHRE),
+        (0.1, 1.9, 0.88, PAPER_SHADE, SAGE),
+    ];
+    for (dx, dz, sc, wall, roof) in spots {
+        house(commands, a, m, c.x + dx, c.y + dz, sc, wall, roof);
     }
-    // Crafts workshops inside the pop district: low sheds with ochre awnings.
-    for (dx, dz) in [(0.2f32, -0.2f32), (-0.4, 0.6)] {
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(c.x + dx, 0.3, c.y + dz).with_scale(Vec3::new(1.1, 0.6, 0.8)), 0.08);
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), OCHRE, Transform::from_xyz(c.x + dx, 0.66, c.y + dz + 0.2).with_scale(Vec3::new(1.2, 0.08, 0.6)), 0.05);
-    }
-    // Townsfolk walking loops.
-    for k in 0..5 {
-        let center = Vec3::new(c.x, 0.2, c.y);
+    for k in 0..4 {
+        let center = Vec3::new(c.x, 0.22, c.y);
         commands.spawn((
             BoardPiece,
-            TownMotion { center, radius: 1.2 + k as f32 * 0.35, phase: k as f32 * 1.3, speed: 0.25 + k as f32 * 0.04 },
-            Mesh3d(a.cylinder.clone()),
-            MeshMaterial3d(a.ink.clone()),
-            Transform::from_translation(center).with_scale(Vec3::new(0.14, 0.36, 0.14)),
-        ));
-    }
-}
-
-fn spawn_market(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>, hex_mesh: &Handle<Mesh>) {
-    // Plaza disc with an ink rim.
-    commands.spawn((
-        BoardPiece,
-        Mesh3d(a.cylinder.clone()),
-        MeshMaterial3d(a.ink.clone()),
-        Transform::from_xyz(0.0, 0.07, 0.0).with_scale(Vec3::new(MARKET_RADIUS * 2.0 + 0.2, 0.06, MARKET_RADIUS * 2.0 + 0.2)),
-    ));
-    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), PAPER_SHADE, Transform::from_xyz(0.0, 0.1, 0.0).with_scale(Vec3::new(MARKET_RADIUS * 2.0, 0.08, MARKET_RADIUS * 2.0)), 0.0);
-    let _ = hex_mesh;
-    // Stalls around the plaza, alternating awning colors.
-    let colors = [TERRACOTTA, OCHRE, SAGE, SLATE];
-    for k in 0..8 {
-        let ang = k as f32 / 8.0 * std::f32::consts::TAU + 0.2;
-        let x = ang.cos() * 1.8;
-        let z = ang.sin() * 1.8;
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(x, 0.32, z).with_rotation(Quat::from_rotation_y(-ang)).with_scale(Vec3::new(0.7, 0.4, 0.5)), 0.08);
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), colors[k % 4], Transform::from_xyz(x, 0.62, z).with_rotation(Quat::from_rotation_y(-ang)).with_scale(Vec3::new(0.85, 0.1, 0.65)), 0.06);
-    }
-    // Central well.
-    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), SLATE, Transform::from_xyz(0.0, 0.35, 0.0).with_scale(Vec3::new(0.7, 0.45, 0.7)), 0.1);
-    for k in 0..6 {
-        let ang = k as f32 / 6.0 * std::f32::consts::TAU;
-        let center = Vec3::new(0.0, 0.22, 0.0);
-        commands.spawn((
-            BoardPiece,
-            TownMotion { center, radius: 1.1, phase: ang, speed: 0.35 },
+            TownMotion { center, radius: 1.15 + k as f32 * 0.22, phase: k as f32 * 1.5, speed: 0.22 + k as f32 * 0.03 },
             Mesh3d(a.cylinder.clone()),
             MeshMaterial3d(a.ink.clone()),
             Transform::from_translation(center).with_scale(Vec3::new(0.13, 0.34, 0.13)),
@@ -362,24 +388,60 @@ fn spawn_market(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<Sta
     }
 }
 
+fn spawn_market(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>, hex_mesh: &Handle<Mesh>) {
+    // Stepped hexagonal plaza plinth with ink rims.
+    for (r, y, color) in [(MARKET_RADIUS + 0.15, 0.06, None), (MARKET_RADIUS, 0.10, Some(PAPER_SHADE)), (MARKET_RADIUS - 0.45, 0.16, Some(CREAM))] {
+        if let Some(color) = color {
+            let mat = a.print(m, color);
+            commands.spawn((
+                BoardPiece,
+                PrintColor(color),
+                Mesh3d(hex_mesh.clone()),
+                MeshMaterial3d(mat),
+                Transform::from_xyz(0.0, y, 0.0).with_scale(Vec3::new(r, 0.08, r)),
+            ));
+        } else {
+            commands.spawn((
+                BoardPiece,
+                Mesh3d(hex_mesh.clone()),
+                MeshMaterial3d(a.ink.clone()),
+                Transform::from_xyz(0.0, y, 0.0).with_scale(Vec3::new(r, 0.06, r)),
+            ));
+        }
+    }
+    // Central market pavilion with a warm pitched roof.
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), CREAM, Transform::from_xyz(0.0, 0.55, 0.0).with_scale(Vec3::new(1.35, 0.7, 1.15)), 0.07);
+    pitched_roof(commands, a, m, 0.0, 1.05, 0.0, 1.9, 1.6, TERRACOTTA);
+    // Four small flanking stall awnings.
+    let awnings = [TERRACOTTA, OCHRE, SAGE, SLATE];
+    for (k, (dx, dz)) in [(-1.7f32, -0.9f32), (1.7, -0.9), (-1.7, 1.0), (1.7, 1.0)].iter().enumerate() {
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(*dx, 0.38, *dz).with_scale(Vec3::new(0.75, 0.36, 0.5)), 0.07);
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), awnings[k], Transform::from_xyz(*dx, 0.62, *dz).with_scale(Vec3::new(0.95, 0.08, 0.68)), 0.05);
+    }
+}
+
 fn spawn_player(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
     let c = sector_center(Sector::Player);
-    // Walled compound: four ink-dark wall runs with a gate gap to the north.
+    // Walled courtyard, gate gap to the north.
     let walls = [
-        (Vec3::new(c.x - 2.4, 0.35, c.y), Vec3::new(0.18, 0.7, 3.4)),
-        (Vec3::new(c.x + 2.4, 0.35, c.y), Vec3::new(0.18, 0.7, 3.4)),
-        (Vec3::new(c.x, 0.35, c.y + 1.7), Vec3::new(5.0, 0.7, 0.18)),
-        (Vec3::new(c.x - 1.5, 0.35, c.y - 1.7), Vec3::new(1.9, 0.7, 0.18)),
-        (Vec3::new(c.x + 1.5, 0.35, c.y - 1.7), Vec3::new(1.9, 0.7, 0.18)),
+        (Vec3::new(c.x - 2.4, 0.38, c.y), Vec3::new(0.18, 0.72, 3.4)),
+        (Vec3::new(c.x + 2.4, 0.38, c.y), Vec3::new(0.18, 0.72, 3.4)),
+        (Vec3::new(c.x, 0.38, c.y + 1.7), Vec3::new(5.0, 0.72, 0.18)),
+        (Vec3::new(c.x - 1.5, 0.38, c.y - 1.7), Vec3::new(1.9, 0.72, 0.18)),
+        (Vec3::new(c.x + 1.5, 0.38, c.y - 1.7), Vec3::new(1.9, 0.72, 0.18)),
     ];
-    for (p, s) in walls {
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), PAPER_SHADE, Transform::from_translation(p).with_scale(s), 0.12);
+    for (p, sc) in walls {
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), PAPER_SHADE, Transform::from_translation(p).with_scale(sc), 0.12);
     }
-    // Manor and warehouses.
-    house(commands, a, m, c.x, c.y + 0.3, 1.5, CREAM, SLATE);
-    for dx in [-1.4f32, 1.4] {
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(c.x + dx, 0.4, c.y - 0.6).with_scale(Vec3::new(1.1, 0.8, 0.9)), 0.08);
-    }
+    // Courtyard manor.
+    house(commands, a, m, c.x - 0.2, c.y + 0.25, 1.55, CREAM, TERRACOTTA);
+    // Corner tower with a pennant.
+    let tx = c.x + 1.85;
+    let tz = c.y + 1.15;
+    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), PAPER_SHADE, Transform::from_xyz(tx, 0.95, tz).with_scale(Vec3::new(0.85, 1.7, 0.85)), 0.07);
+    inked(commands, a, m, &mut Assets::default(), a.cone.clone(), SLATE, Transform::from_xyz(tx, 2.05, tz).with_scale(Vec3::new(1.15, 0.7, 1.15)), 0.05);
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), INK, Transform::from_xyz(tx, 2.65, tz).with_scale(Vec3::new(0.05, 0.7, 0.05)), 0.0);
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), TERRACOTTA, Transform::from_xyz(tx + 0.32, 2.85, tz).with_scale(Vec3::new(0.55, 0.28, 0.04)), 0.0);
 }
 
 fn spawn_harbor(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>, meshes: &mut Assets<Mesh>) {
@@ -389,19 +451,22 @@ fn spawn_harbor(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<Sta
         BoardPiece,
         Mesh3d(a.cube.clone()),
         MeshMaterial3d(a.ink.clone()),
-        Transform::from_xyz(c.x, -0.22, c.y).with_scale(Vec3::new(17.4, 0.1, 5.6)),
+        Transform::from_xyz(c.x, -0.22, c.y).with_scale(Vec3::new(17.15, 0.1, 5.35)),
     ));
     inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WATER, Transform::from_xyz(c.x, -0.18, c.y).with_scale(Vec3::new(17.0, 0.1, 5.2)), 0.0);
-    // Quay and warehouse on the shore.
+    // Timber quay along the shore and piers reaching into the water.
     inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(c.x, -0.05, c.y + 2.3).with_scale(Vec3::new(8.0, 0.2, 0.6)), 0.06);
+    for dx in [-2.6f32, 2.6] {
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(c.x + dx, -0.04, c.y + 1.1).with_scale(Vec3::new(0.45, 0.16, 2.2)), 0.06);
+    }
     inked(commands, a, m, &mut Assets::default(), a.cube.clone(), PAPER_SHADE, Transform::from_xyz(c.x - 5.5, 0.4, c.y + 2.2).with_scale(Vec3::new(1.8, 0.9, 1.1)), 0.07);
-    // Ships: hull, cabin, mast, sail.
+    // Two merchant vessels: hull, cabin, mast, matte paper sail.
     let hull = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    for (k, (lane, dir)) in [(-0.8f32, 1.0f32), (0.9, -1.0), (0.1, 1.0)].iter().enumerate() {
+    for (k, (lane, dir)) in [(-0.6f32, 1.0f32), (0.7, -1.0)].iter().enumerate() {
         let ship = commands
             .spawn((
                 BoardPiece,
-                Ship { lane: c.y + lane, offset: k as f32 * 5.0, speed: 0.6 + k as f32 * 0.15, dir: *dir },
+                Ship { lane: c.y + lane, offset: k as f32 * 6.0, speed: 0.35 + k as f32 * 0.08, dir: *dir },
                 Transform::from_xyz(0.0, 0.0, c.y + lane),
                 Visibility::Inherited,
             ))
@@ -412,10 +477,10 @@ fn spawn_harbor(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<Sta
             (a.cube.clone(), INK, Vec3::new(0.25, 0.75, 0.0), Vec3::new(0.06, 1.2, 0.06)),
             (a.cube.clone(), CREAM, Vec3::new(0.25, 0.8, 0.0), Vec3::new(0.04, 0.8, 0.7)),
         ];
-        for (mesh, color, p, s) in parts {
+        for (mesh, color, p, sc) in parts {
             let mat = a.print(m, color);
             let child = commands
-                .spawn((BoardPiece, PrintColor(color), Mesh3d(mesh), MeshMaterial3d(mat), Transform::from_translation(p).with_scale(s)))
+                .spawn((BoardPiece, PrintColor(color), Mesh3d(mesh), MeshMaterial3d(mat), Transform::from_translation(p).with_scale(sc)))
                 .id();
             commands.entity(ship).add_child(child);
         }
@@ -424,66 +489,119 @@ fn spawn_harbor(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<Sta
 
 fn spawn_extraction(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
     let c = sector_center(Sector::Extraction);
-    // Rocky ground patch.
-    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), 0xB9AE98, Transform::from_xyz(c.x, -0.12, c.y).with_scale(Vec3::new(5.6, 0.12, 9.0)), 0.04);
-    // Mine hill with a timbered adit.
-    inked(commands, a, m, &mut Assets::default(), a.cone.clone(), 0x8A8175, Transform::from_xyz(c.x - 0.6, 0.9, c.y - 2.2).with_scale(Vec3::new(3.2, 2.0, 3.2)), 0.04);
-    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), INK, Transform::from_xyz(c.x - 0.6, 0.35, c.y - 0.75).with_scale(Vec3::new(0.7, 0.7, 0.1)), 0.0);
-    // Oil derricks: tapering lattice suggested by a tall thin pyramid and cross bars.
-    for (dx, dz) in [(0.6f32, 1.2f32), (-0.8, 3.0)] {
-        inked(commands, a, m, &mut Assets::default(), a.cone.clone(), WOOD, Transform::from_xyz(c.x + dx, 1.5, c.y + dz).with_scale(Vec3::new(1.1, 3.0, 1.1)), 0.05);
-        for y in [0.8f32, 1.6, 2.3] {
-            let w = 1.0 - y * 0.25;
-            commands.spawn((
-                BoardPiece,
-                Mesh3d(a.cube.clone()),
-                MeshMaterial3d(a.ink.clone()),
-                Transform::from_xyz(c.x + dx, y, c.y + dz).with_scale(Vec3::new(w, 0.06, w)),
-            ));
-        }
+    // Stepped stone quarry terraces.
+    let steps = [
+        (0.0f32, 0.0f32, 5.4f32, 0.16f32, 7.6f32, 0xC4B8A2),
+        (-0.3, -0.4, 4.2, 0.42, 5.8, 0xB3A68F),
+        (-0.6, -0.8, 3.0, 0.72, 4.0, 0xA39680),
+    ];
+    for (dx, dz, w, y, d, color) in steps {
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), color, Transform::from_xyz(c.x + dx, y, c.y + dz).with_scale(Vec3::new(w, 0.28, d)), 0.04);
     }
-    // Ore carts.
-    for dz in [0.2f32, 0.9] {
-        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), SLATE, Transform::from_xyz(c.x + 1.6, 0.25, c.y + dz).with_scale(Vec3::new(0.6, 0.4, 0.5)), 0.1);
+    // Timber mine headframe: two splayed legs, a crossbeam, and a wheel.
+    let hx = c.x + 1.3;
+    let hz = c.y + 2.2;
+    for side in [-1.0f32, 1.0] {
+        inked(
+            commands,
+            a,
+            m,
+            &mut Assets::default(),
+            a.cube.clone(),
+            WOOD,
+            Transform::from_xyz(hx + side * 0.45, 1.5, hz)
+                .with_rotation(Quat::from_rotation_z(side * 0.22))
+                .with_scale(Vec3::new(0.14, 2.6, 0.14)),
+            0.0,
+        );
+    }
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), WOOD, Transform::from_xyz(hx, 2.7, hz).with_scale(Vec3::new(1.5, 0.14, 0.18)), 0.0);
+    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), INK, Transform::from_xyz(hx, 2.95, hz).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)).with_scale(Vec3::new(0.7, 0.08, 0.7)), 0.0);
+    // Ore carts at the terrace foot.
+    for dz in [0.4f32, 1.2] {
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), SLATE, Transform::from_xyz(c.x + 2.0, 0.28, c.y + dz).with_scale(Vec3::new(0.6, 0.4, 0.5)), 0.1);
     }
 }
 
 fn spawn_agriculture(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
     let c = sector_center(Sector::Agriculture);
-    // Farm plots: alternating sage and ochre strips with ink furrows.
-    for row in 0..4 {
-        for col in 0..2 {
-            let x = c.x - 1.2 + col as f32 * 2.4;
-            let z = c.y - 3.4 + row as f32 * 1.7;
-            let color = if (row + col) % 2 == 0 { SAGE } else { OCHRE };
-            inked(commands, a, m, &mut Assets::default(), a.cube.clone(), color, Transform::from_xyz(x, -0.1, z).with_scale(Vec3::new(2.2, 0.1, 1.5)), 0.05);
-            for f in 0..3 {
-                commands.spawn((
-                    BoardPiece,
-                    Mesh3d(a.cube.clone()),
-                    MeshMaterial3d(a.ink.clone()),
-                    Transform::from_xyz(x, -0.04, z - 0.45 + f as f32 * 0.45).with_scale(Vec3::new(2.0, 0.01, 0.04)),
-                ));
-            }
+    // Five alternating muted wheat and sage terraced crop strips.
+    for row in 0..5 {
+        let z = c.y - 3.6 + row as f32 * 1.35;
+        let color = if row % 2 == 0 { 0xCDB56A } else { SAGE };
+        let y = -0.08 + row as f32 * 0.015;
+        inked(commands, a, m, &mut Assets::default(), a.cube.clone(), color, Transform::from_xyz(c.x - 0.6, y, z).with_scale(Vec3::new(4.2, 0.1, 1.05)), 0.04);
+        for f in 0..2 {
+            commands.spawn((
+                BoardPiece,
+                Mesh3d(a.cube.clone()),
+                MeshMaterial3d(a.ink.clone()),
+                Transform::from_xyz(c.x - 0.6, y + 0.06, z - 0.22 + f as f32 * 0.44).with_scale(Vec3::new(3.8, 0.01, 0.035)),
+            ));
         }
     }
-    // Barn and silo.
-    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), TERRACOTTA, Transform::from_xyz(c.x + 0.2, 0.55, c.y + 3.6).with_scale(Vec3::new(1.8, 1.1, 1.3)), 0.06);
-    inked(commands, a, m, &mut Assets::default(), a.cone.clone(), 0x8E3F2A, Transform::from_xyz(c.x + 0.2, 1.45, c.y + 3.6).with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4)).with_scale(Vec3::new(2.2, 0.8, 1.7)), 0.05);
-    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), PAPER_SHADE, Transform::from_xyz(c.x + 1.8, 0.8, c.y + 3.4).with_scale(Vec3::new(0.8, 1.6, 0.8)), 0.08);
+    // Barn and granary.
+    inked(commands, a, m, &mut Assets::default(), a.cube.clone(), TERRACOTTA, Transform::from_xyz(c.x + 0.4, 0.55, c.y + 3.5).with_scale(Vec3::new(1.7, 1.05, 1.25)), 0.06);
+    pitched_roof(commands, a, m, c.x + 0.4, 1.25, c.y + 3.5, 2.1, 1.6, 0x8E3F2A);
+    inked(commands, a, m, &mut Assets::default(), a.cylinder.clone(), PAPER_SHADE, Transform::from_xyz(c.x + 2.0, 0.75, c.y + 3.3).with_scale(Vec3::new(0.75, 1.5, 0.75)), 0.08);
+
+    // Windmill: tapered tower, cap, and four sails on a slowly turning hub.
+    let wx = c.x - 2.6;
+    let wz = c.y + 2.6;
+    inked(commands, a, m, &mut Assets::default(), a.cone.clone(), CREAM, Transform::from_xyz(wx, 1.15, wz).with_scale(Vec3::new(1.15, 2.3, 1.15)), 0.05);
+    inked(commands, a, m, &mut Assets::default(), a.cone.clone(), SLATE, Transform::from_xyz(wx, 2.45, wz).with_scale(Vec3::new(1.0, 0.55, 1.0)), 0.04);
+    let hub = commands
+        .spawn((
+            BoardPiece,
+            WindmillSail { speed: 0.45 },
+            Transform::from_xyz(wx, 2.15, wz + 0.62),
+            Visibility::Inherited,
+        ))
+        .id();
+    for k in 0..4 {
+        let ang = k as f32 * std::f32::consts::FRAC_PI_2;
+        let blade = commands
+            .spawn((
+                BoardPiece,
+                PrintColor(PAPER_SHADE),
+                Mesh3d(a.cube.clone()),
+                MeshMaterial3d(a.print(m, PAPER_SHADE)),
+                Transform::from_rotation(Quat::from_rotation_z(ang)).with_translation(Quat::from_rotation_z(ang) * Vec3::new(0.0, 0.85, 0.0)).with_scale(Vec3::new(0.22, 1.5, 0.05)),
+            ))
+            .id();
+        let outline = commands
+            .spawn((
+                BoardPiece,
+                Mesh3d(a.cube.clone()),
+                MeshMaterial3d(a.ink.clone()),
+                Transform::from_rotation(Quat::from_rotation_z(ang)).with_translation(Quat::from_rotation_z(ang) * Vec3::new(0.0, 0.85, -0.02)).with_scale(Vec3::new(0.28, 1.58, 0.03)),
+            ))
+            .id();
+        commands.entity(hub).add_child(outline);
+        commands.entity(hub).add_child(blade);
+    }
+    let axle = commands
+        .spawn((
+            BoardPiece,
+            Mesh3d(a.cylinder.clone()),
+            MeshMaterial3d(a.ink.clone()),
+            Transform::from_xyz(wx, 2.15, wz + 0.66).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)).with_scale(Vec3::new(0.18, 0.12, 0.18)),
+        ))
+        .id();
+    let _ = axle;
 }
 
 fn spawn_flows(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
     use crate::hex::FLOW_PATHS;
     let mat = a.print(m, TERRACOTTA);
-    for (i, (from, to)) in FLOW_PATHS.iter().enumerate() {
+    for (from, to) in FLOW_PATHS.iter() {
         for k in 0..3 {
             commands.spawn((
                 BoardPiece,
                 FlowBead {
                     from: sector_center(*from),
                     to: sector_center(*to),
-                    bend: if i % 2 == 0 { 1.2 } else { -1.2 },
+                    bend: 0.0,
                     t: k as f32 / 3.0,
                     speed: 0.12,
                 },
@@ -493,5 +611,92 @@ fn spawn_flows(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<Stan
                 Visibility::Inherited,
             ));
         }
+    }
+}
+
+/// Warm paper-wash terraced plinth under each core sector, so each region
+/// reads as its own terrace.
+fn spawn_sector_plinths(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>, hex_mesh: &Handle<Mesh>) {
+    let terraces = [
+        (Sector::Government, 0xEFE3C8, 0xE4D4B2),
+        (Sector::Firms, 0xE9DCC4, 0xDCCDB0),
+        (Sector::Pops, 0xE8E2C6, 0xD9D6B4),
+        (Sector::Player, 0xEDE0C2, 0xE0CFAE),
+    ];
+    for (sector, lower, upper) in terraces {
+        let c = sector_center(sector);
+        for (r, y, color) in [(2.9f32, 0.03f32, lower), (2.45, 0.09, upper)] {
+            let mat = a.print(m, color);
+            commands.spawn((
+                BoardPiece,
+                PrintColor(color),
+                Mesh3d(hex_mesh.clone()),
+                MeshMaterial3d(mat),
+                Transform::from_xyz(c.x, y, c.y).with_scale(Vec3::new(r, 0.08, r)),
+            ));
+        }
+    }
+}
+
+/// Spawns a thin ink strip from `from` to `to` on the ground.
+fn ink_strip(commands: &mut Commands, a: &BoardAssets, from: Vec2, to: Vec2, width: f32, y: f32) {
+    let d = to - from;
+    let len = d.length();
+    if len < 1e-3 {
+        return;
+    }
+    let mid = (from + to) * 0.5;
+    let yaw = (-d.y).atan2(d.x);
+    commands.spawn((
+        BoardPiece,
+        Mesh3d(a.cube.clone()),
+        MeshMaterial3d(a.ink.clone()),
+        Transform::from_xyz(mid.x, y, mid.y)
+            .with_rotation(Quat::from_rotation_y(yaw))
+            .with_scale(Vec3::new(len, 0.015, width)),
+    ));
+}
+
+/// Delicate ink radial roads from the Market Plaza to the four core
+/// sectors and on to Global Harbor, Extraction, and Agriculture.
+fn spawn_roads(commands: &mut Commands, a: &mut BoardAssets) {
+    let spokes = [
+        Sector::Government,
+        Sector::Pops,
+        Sector::Player,
+        Sector::Firms,
+        Sector::Harbor,
+        Sector::Extraction,
+        Sector::Agriculture,
+    ];
+    for sector in spokes {
+        let end = sector_center(sector);
+        let dir = end.normalize_or_zero();
+        let start = dir * (MARKET_RADIUS + 0.15);
+        // Stop short of the buildings at the sector center.
+        let stop = end - dir * 1.6;
+        ink_strip(commands, a, start, stop, 0.045, 0.17);
+    }
+}
+
+/// Subtle coastal water wash along the northern rim under Global Harbor,
+/// with a few fine ink wave dashes.
+fn spawn_coast(commands: &mut Commands, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
+    let wash = 0xB7C6CB;
+    let mat = a.print(m, wash);
+    commands.spawn((
+        BoardPiece,
+        PrintColor(wash),
+        Mesh3d(a.cube.clone()),
+        MeshMaterial3d(mat),
+        Transform::from_xyz(0.0, -0.16, -11.2).with_scale(Vec3::new(15.0, 0.04, 1.6)),
+    ));
+    for (x, z, w) in [(-5.6f32, -11.0f32, 1.3f32), (-2.6, -11.5, 0.9), (2.8, -11.4, 1.1), (5.8, -10.9, 1.4), (0.4, -10.7, 0.7)] {
+        commands.spawn((
+            BoardPiece,
+            Mesh3d(a.cube.clone()),
+            MeshMaterial3d(a.ink.clone()),
+            Transform::from_xyz(x, -0.12, z).with_scale(Vec3::new(w, 0.012, 0.05)),
+        ));
     }
 }

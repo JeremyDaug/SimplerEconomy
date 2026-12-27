@@ -6,6 +6,7 @@
 
 pub mod boids;
 pub mod frame;
+pub mod framing;
 pub mod hex;
 pub mod lens;
 pub mod lens_ui;
@@ -124,6 +125,24 @@ impl HelpOpen {
     }
 }
 
+/// The offset title menu card, measured so the board centers beside it.
+#[derive(Component)]
+pub struct TitleMenuPanel;
+
+/// Smoothed Home Hex framing: view height and look-at point.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct HomeFraming {
+    pub height: f32,
+    pub look: Vec3,
+    primed: bool,
+}
+
+impl Default for HomeFraming {
+    fn default() -> Self {
+        HomeFraming { height: 34.0, look: Vec3::ZERO, primed: false }
+    }
+}
+
 /// Right-side bar of starred goods.
 #[derive(Component)]
 pub struct FavoritesZone;
@@ -226,6 +245,7 @@ pub fn build_app() -> App {
     .init_resource::<Selection>()
     .init_resource::<FlowVisible>()
     .init_resource::<CameraBlend>()
+    .init_resource::<HomeFraming>()
     .init_resource::<MoodState>()
     .init_resource::<LensState>()
     .init_resource::<lens::LensGoodsView>()
@@ -246,6 +266,7 @@ pub fn build_app() -> App {
         (
             animate_board,
             update_selection_ring,
+            update_home_framing,
             update_camera,
             apply_mood,
             update_visibility,
@@ -332,7 +353,8 @@ fn setup_ui(mut commands: Commands) {
     commands
         .spawn((
             ModeRoot(AppMode::MainMenu),
-            Node { position_type: PositionType::Absolute, left: px(48), top: px(90), ..panel_node() },
+            TitleMenuPanel,
+            Node { position_type: PositionType::Absolute, left: px(framing::MENU_LEFT), top: px(90), ..panel_node() },
             BackgroundColor(hex(CREAM).with_alpha(0.94)),
             BorderColor::all(hex(INK)),
         ))
@@ -1065,6 +1087,7 @@ fn animate_board(
     mut ships: Query<(&Ship, &mut Transform), (Without<TownMotion>, Without<FlowBead>)>,
     mut towns: Query<(&TownMotion, &mut Transform), Without<FlowBead>>,
     mut beads: Query<(&mut FlowBead, &mut Transform, &mut Visibility)>,
+    mut sails: Query<(&WindmillSail, &mut Transform), (Without<Ship>, Without<TownMotion>, Without<FlowBead>, Without<SmokePuff>)>,
 ) {
     let t = time.elapsed_secs();
     let dt = time.delta_secs();
@@ -1079,12 +1102,16 @@ fn animate_board(
         // Thin the puffs when the mood asks for less smoke.
         *vis = if density < 1.0 && puff.phase > 0.75 { Visibility::Hidden } else { Visibility::Inherited };
     }
+    for (sail, mut tf) in sails.iter_mut() {
+        tf.rotation = Quat::from_rotation_z(t * sail.speed);
+    }
     for (ship, mut tf) in ships.iter_mut() {
         let span = 16.0;
         let x = ((t * ship.speed + ship.offset).rem_euclid(span)) - span / 2.0;
         let x = if ship.dir < 0.0 { -x } else { x };
-        tf.translation = Vec3::new(x, -0.05 + (t * 1.5 + ship.offset).sin() * 0.03, ship.lane);
-        tf.rotation = Quat::from_rotation_y(if ship.dir < 0.0 { std::f32::consts::PI } else { 0.0 });
+        tf.translation = Vec3::new(x, -0.05 + (t * 1.1 + ship.offset).sin() * 0.06, ship.lane);
+        let facing = Quat::from_rotation_y(if ship.dir < 0.0 { std::f32::consts::PI } else { 0.0 });
+        tf.rotation = facing * Quat::from_rotation_z((t * 0.9 + ship.offset).sin() * 0.03);
     }
     for (m, mut tf) in towns.iter_mut() {
         let a = t * m.speed + m.phase;
@@ -1121,6 +1148,53 @@ fn update_selection_ring(selection: Res<Selection>, view: Res<View>, time: Res<T
     }
 }
 
+/// # Update Home Framing
+///
+/// Measures the side panels and eases the Home Hex framing toward the
+/// target: larger, filling the space between the top bar and the bottom
+/// ticker on the hub, and centered in the open space beside the panels.
+#[allow(clippy::too_many_arguments)]
+fn update_home_framing(
+    time: Res<Time>,
+    mode: Res<State<AppMode>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    menu: Query<&ComputedNode, With<TitleMenuPanel>>,
+    detail: Query<&Node, With<DetailBar>>,
+    mut framing: ResMut<HomeFraming>,
+) {
+    let Ok(window) = windows.single() else { return };
+    let size = (window.width(), window.height());
+    if size.0 < 1.0 || size.1 < 1.0 {
+        return;
+    }
+    let is_menu = *mode.get() == AppMode::MainMenu;
+    let (left_inset, right_inset) = if is_menu {
+        let width = menu
+            .single()
+            .ok()
+            .filter(|c| c.size.x > 1.0)
+            .map(|c| c.size.x * c.inverse_scale_factor)
+            .unwrap_or(framing::MENU_FALLBACK_WIDTH);
+        (framing::MENU_LEFT + width + framing::MENU_RIGHT_GAP, 0.0)
+    } else {
+        let detail_open = detail.iter().any(|n| n.display != Display::None);
+        let left = if detail_open { framing::DETAIL_BAR_RIGHT_EDGE } else { 0.0 };
+        (left, FAVORITES_WIDTH)
+    };
+    let band = framing::vertical_band(size.1, is_menu, frame::BOTTOM_BAR_HEIGHT);
+    let (height, mut look) = framing::home_framing(size, band, left_inset, right_inset);
+    look.x = framing::keep_board_on_screen(look.x, height, size, 16.0);
+    if !framing.primed {
+        framing.height = height;
+        framing.look = look;
+        framing.primed = true;
+        return;
+    }
+    let k = 1.0 - (-time.delta_secs() * 7.0).exp();
+    framing.height += (height - framing.height) * k;
+    framing.look = framing.look.lerp(look, k);
+}
+
 /// # Update Camera
 ///
 /// Moves the single camera between the orthographic Home Hex framing and
@@ -1129,6 +1203,7 @@ fn update_camera(
     time: Res<Time>,
     view: Res<View>,
     lens_cam: Res<LensCamera>,
+    home: Res<HomeFraming>,
     mut blend: ResMut<CameraBlend>,
     mut cams: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
 ) {
@@ -1141,19 +1216,18 @@ fn update_camera(
     }
     let s = blend.0;
     let e = s * s * (3.0 - 2.0 * s);
-    let hex_pos = Vec3::new(0.0, 26.0, 24.0);
+    let hex_look = home.look;
+    let hex_pos = hex_look + framing::HEX_EYE_OFFSET;
     let pan = Vec3::new(lens_cam.pan.x, lens_cam.pan.y, 0.0);
     // Face-on to the chart plane so X is screen right and Y is screen up.
     let lens_pos = LENS_ORIGIN + pan + Vec3::new(0.0, 0.0, 30.0);
-    let hex_look = Vec3::ZERO;
     let lens_look = LENS_ORIGIN + pan;
     for (mut tf, mut proj) in cams.iter_mut() {
         let pos = hex_pos.lerp(lens_pos, e);
         let look = hex_look.lerp(lens_look, e);
-        let up = Vec3::Y.lerp(Vec3::Y, e);
-        *tf = Transform::from_translation(pos).looking_at(look, up);
+        *tf = Transform::from_translation(pos).looking_at(look, Vec3::Y);
         let lens_height = LENS_VIEW_HEIGHT / lens_cam.zoom;
-        let height = 34.0 + (lens_height - 34.0) * e;
+        let height = home.height + (lens_height - home.height) * e;
         *proj = Projection::Orthographic(OrthographicProjection {
             scaling_mode: ScalingMode::FixedVertical { viewport_height: height },
             ..OrthographicProjection::default_3d()
