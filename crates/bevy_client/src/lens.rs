@@ -767,6 +767,8 @@ pub fn update_anchor_marker(
     selected: Res<SelectedGood>,
     lens: Res<LensState>,
     blend: Res<crate::CameraBlend>,
+    mode: Res<State<crate::AppMode>>,
+    view: Res<crate::View>,
     mut markers: Query<(&mut Transform, &mut Visibility), With<AnchorMarker>>,
 ) {
     let anchor = selected
@@ -774,13 +776,20 @@ pub fn update_anchor_marker(
         .and_then(|g| lens.slot_of(g))
         .filter(|&slot| lens.flocks[slot].listed)
         .map(|slot| lens.local_target(slot));
+    // Sole owner of the marker's visibility (update_visibility skips
+    // AnchorMarker), so it never flickers while nothing is selected.
+    let lens_shown = *mode.get() == crate::AppMode::Playing && *view == crate::View::MarketLens && blend.0 > 0.5;
     for (mut tf, mut vis) in markers.iter_mut() {
         match anchor {
-            Some(a) if blend.0 > 0.5 => {
+            Some(a) if lens_shown => {
                 tf.translation = LENS_ORIGIN + a + Vec3::new(0.0, 0.0, 1.6);
                 *vis = Visibility::Inherited;
             }
-            _ => *vis = Visibility::Hidden,
+            _ => {
+                if *vis != Visibility::Hidden {
+                    *vis = Visibility::Hidden;
+                }
+            }
         }
     }
 }

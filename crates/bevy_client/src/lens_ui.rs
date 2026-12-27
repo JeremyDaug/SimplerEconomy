@@ -115,6 +115,8 @@ pub fn refresh_lens_ui(
     lens_state: Res<LensState>,
     hovered_good: Res<HoveredGood>,
     blend: Res<crate::CameraBlend>,
+    mode: Res<State<crate::AppMode>>,
+    view: Res<crate::View>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     mut texts: Query<(&UiText, &mut Text)>,
@@ -122,6 +124,7 @@ pub fn refresh_lens_ui(
     mut labels: Query<(&UiText, &mut Node, &mut Visibility), Without<GoodTooltip>>,
 ) {
     let lens_on = blend.0 > 0.5;
+    let tooltip_allowed = *mode.get() == crate::AppMode::Playing && *view == crate::View::MarketLens && lens_on;
     let listed = listed(&lens_state);
 
     for (kind, mut t) in texts.iter_mut() {
@@ -154,8 +157,17 @@ pub fn refresh_lens_ui(
 
     let cursor = windows.single().ok().and_then(|w| w.cursor_position());
     for (mut node, mut vis) in tooltip.iter_mut() {
-        let show = lens_on && hovered_good.0.and_then(|g| quote_of(&snapshot, g)).is_some();
-        *vis = if show { Visibility::Inherited } else { Visibility::Hidden };
+        // Sole owner of the tooltip's visibility: hide it completely (no
+        // layout, no paint) unless a hovered good has a quote to show.
+        let show = tooltip_allowed && hovered_good.0.and_then(|g| quote_of(&snapshot, g)).is_some();
+        let want_display = if show { Display::Flex } else { Display::None };
+        if node.display != want_display {
+            node.display = want_display;
+        }
+        let want_vis = if show { Visibility::Inherited } else { Visibility::Hidden };
+        if *vis != want_vis {
+            *vis = want_vis;
+        }
         if let (true, Some(c)) = (show, cursor) {
             node.left = px(c.x + 18.0);
             node.top = px(c.y + 18.0);

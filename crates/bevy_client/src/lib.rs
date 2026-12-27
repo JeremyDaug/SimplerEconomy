@@ -505,8 +505,10 @@ fn setup_ui(mut commands: Commands) {
             position_type: PositionType::Absolute,
             padding: UiRect::all(px(8)),
             border: UiRect::all(px(2)),
+            display: Display::None,
             ..default()
         },
+        Visibility::Hidden,
         BackgroundColor(hex(CREAM).with_alpha(0.96)),
         BorderColor::all(hex(INK)),
         children![(text("", 14.0, INK), UiText::GoodTooltip, bevy::picking::Pickable::IGNORE)],
@@ -896,9 +898,9 @@ fn update_visibility(
     blend: Res<CameraBlend>,
     mode: Res<State<AppMode>>,
     mut board: Query<&mut Visibility, (With<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
-    mut lens_q: Query<&mut Visibility, (With<LensPiece>, Without<BoardPiece>, Without<ModeRoot>)>,
+    mut lens_q: Query<&mut Visibility, (With<LensPiece>, Without<lens::AnchorMarker>, Without<BoardPiece>, Without<ModeRoot>)>,
     mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<DetailBar>)>,
-    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<BoardPiece>, Without<LensPiece>, Without<DetailBar>)>,
+    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<GoodTooltip>, Without<BoardPiece>, Without<LensPiece>, Without<DetailBar>)>,
     mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>)>,
     mut hovered_good: ResMut<lens::HoveredGood>,
 ) {
@@ -907,7 +909,9 @@ fn update_visibility(
         hovered_good.0 = None;
     }
     for (mut v, root) in lens_only.iter_mut() {
-        // Ring labels manage their own visibility in refresh_lens_ui.
+        // Flock labels manage their own visibility in refresh_lens_ui, and the
+        // hover tooltip (GoodTooltip) and the anchor marker (AnchorMarker) are
+        // owned solely by refresh_lens_ui / update_anchor_marker.
         if root.is_some() {
             *v = if lens_on && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
         }
