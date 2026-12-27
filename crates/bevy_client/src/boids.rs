@@ -14,6 +14,12 @@ pub struct Boid {
     pub vel: Vec3,
     /// Which flock (good) this boid belongs to.
     pub flock: usize,
+    /// Stable id, so the renderer can follow one boid while others come and go.
+    pub id: u64,
+    /// Drawn size, 0..=1. New boids grow in and retiring boids shrink out.
+    pub scale: f32,
+    /// True while this boid is shrinking away before removal.
+    pub retiring: bool,
 }
 
 /// Tuning for one flocking step.
@@ -76,6 +82,18 @@ pub fn boid_count(volume: f64, max_volume: f64) -> usize {
 /// all nearby boids for separation, is pushed out of the core, and is
 /// steered toward circling its flock's orbit ring. Speeds are clamped.
 pub fn step_boids(boids: &mut [Boid], params: &BoidParams, dt: f32) {
+    let rings: Vec<f32> = (0..boids.iter().map(|b| b.flock + 1).max().unwrap_or(0)).map(orbit_radius).collect();
+    step_boids_on_rings(boids, params, dt, &rings, &[]);
+}
+
+/// # Step Boids On Rings
+///
+/// Like [step_boids], but each flock circles the radius given in `rings`
+/// (indexed by flock; missing entries fall back to [orbit_radius]) and
+/// cruises at `max_speed` times `speeds[flock]` (missing entries: 1).
+/// Lets the lens move a flock's ring and pace smoothly as rolling
+/// volumes change rank.
+pub fn step_boids_on_rings(boids: &mut [Boid], params: &BoidParams, dt: f32, rings: &[f32], speeds: &[f32]) {
     let before = boids.to_vec();
     for (i, boid) in boids.iter_mut().enumerate() {
         let mut sep = Vec3::ZERO;
@@ -107,9 +125,10 @@ pub fn step_boids(boids: &mut [Boid], params: &BoidParams, dt: f32) {
         let flat = Vec3::new(boid.pos.x, 0.0, boid.pos.z);
         let radial = flat.normalize_or_zero();
         let tangent = Vec3::Y.cross(radial);
-        let ring = orbit_radius(boid.flock);
+        let ring = rings.get(boid.flock).copied().unwrap_or_else(|| orbit_radius(boid.flock));
+        let pace = speeds.get(boid.flock).copied().unwrap_or(1.0);
         let height_pull = Vec3::new(0.0, -boid.pos.y * 0.6, 0.0);
-        accel += (tangent * params.max_speed * 0.8 + radial * (ring - flat.length()) * 1.5 + height_pull - boid.vel * 0.3)
+        accel += (tangent * params.max_speed * 0.8 * pace + radial * (ring - flat.length()) * 1.5 + height_pull - boid.vel * 0.3)
             * params.orbit;
 
         // Keep out of the clearing core.
@@ -143,6 +162,9 @@ mod tests {
                     pos: Vec3::new(r * a.cos(), ((k % 5) as f32 - 2.0) * 0.3, r * a.sin()),
                     vel: Vec3::new(-a.sin(), 0.0, a.cos()) * 2.0,
                     flock,
+                    id: 0,
+                    scale: 1.0,
+                    retiring: false,
                 });
             }
         }
@@ -167,8 +189,8 @@ mod tests {
     fn overlapping_boids_separate() {
         let params = BoidParams { orbit: 0.0, ..Default::default() };
         let mut boids = vec![
-            Boid { pos: Vec3::new(5.0, 0.0, 0.0), vel: Vec3::X, flock: 0 },
-            Boid { pos: Vec3::new(5.1, 0.0, 0.0), vel: Vec3::X, flock: 1 },
+            Boid { pos: Vec3::new(5.0, 0.0, 0.0), vel: Vec3::X, flock: 0, id: 0, scale: 1.0, retiring: false },
+            Boid { pos: Vec3::new(5.1, 0.0, 0.0), vel: Vec3::X, flock: 1, id: 1, scale: 1.0, retiring: false },
         ];
         let before = (boids[1].pos - boids[0].pos).length();
         for _ in 0..10 {

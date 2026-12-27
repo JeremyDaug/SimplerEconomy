@@ -74,15 +74,71 @@ impl Sector {
 
 /// # Good Quote
 ///
-/// One traded good on the ticker: its name, price, units exchanged on the
-/// last day, and price change since the day before.
+/// One traded good: spot (last day) price and volume, the change in spot
+/// price since the day before, rolling averages over the last
+/// [ROLLING_WINDOW_DAYS] days, trend, market share, and the market's own
+/// supply and demand records for that good.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GoodQuote {
     pub good: usize,
     pub name: String,
+    /// Spot price on the last simulated day.
     pub price: f64,
+    /// Spot units exchanged on the last simulated day.
     pub volume: f64,
+    /// Spot price minus the previous day's spot price.
     pub change: f64,
+    /// Mean spot price over the rolling window.
+    pub rolling_price: f64,
+    /// Mean units exchanged a day over the rolling window.
+    pub rolling_volume: f64,
+    /// Rolling price now minus the rolling price one window ago (or at the
+    /// oldest day recorded), so it reads as the window's drift.
+    pub rolling_trend: f64,
+    /// Share of all goods' rolling volume, in percent (0..=100).
+    pub market_share: f64,
+    /// Units offered by sellers on the last day.
+    pub offered: f64,
+    /// Units sought by buyers on the last day.
+    pub sought: f64,
+    /// Units buyers would have taken whatever their purse, last day.
+    pub wanted: f64,
+    /// Units made on the last day.
+    pub production: f64,
+    /// Units consumed on the last day.
+    pub consumption: f64,
+    /// Units carried over from the day before.
+    pub stock: f64,
+    /// Live firms with a line whose first output is this good.
+    pub makers: u32,
+    /// The market's own smoothed fractional price change a day.
+    pub price_trend: f64,
+    /// The market's own smoothed recent value.
+    pub recent_price: f64,
+}
+
+/// Days in the rolling window used for rolling price and volume.
+pub const ROLLING_WINDOW_DAYS: usize = 10;
+
+/// # Good History
+///
+/// Recent spot prices and volumes of one good, oldest first, plus the
+/// rolling price recorded a window ago for the trend.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GoodHistory {
+    pub prices: Vec<f64>,
+    pub volumes: Vec<f64>,
+    /// Rolling prices recorded on earlier captures, oldest first, at most
+    /// [ROLLING_WINDOW_DAYS] + 1 long.
+    pub rolling_prices: Vec<f64>,
+}
+
+fn mean(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        0.0
+    } else {
+        values.iter().sum::<f64>() / values.len() as f64
+    }
 }
 
 /// # Sector Summary
@@ -110,9 +166,21 @@ pub struct SimSnapshot {
     pub market_volume: f64,
     pub treasury: f64,
     pub currency_name: String,
-    /// Top traded goods by the last day's volume, highest first.
+    /// Top traded goods by rolling volume, highest first.
     pub top_goods: Vec<GoodQuote>,
+    /// Sum of rolling volumes over the goods ranked for `top_goods`.
+    pub rolling_market_volume: f64,
     pub sectors: Vec<SectorSummary>,
+    /// Recent prices and volumes per good, carried from snapshot to snapshot.
+    pub history: std::collections::BTreeMap<usize, GoodHistory>,
+    /// Whether the sim clock is paused when this snapshot was taken.
+    pub paused: bool,
+    /// Speed multiplier when this snapshot was taken.
+    pub speed: f32,
+    /// Loaded example index when this snapshot was taken.
+    pub example: usize,
+    /// Commands the worker had carried out when this snapshot was taken.
+    pub commands_applied: u64,
 }
 
 impl SimSnapshot {
@@ -148,30 +216,75 @@ impl SimSnapshot {
             None => 0.0,
         };
 
-        // Goods traded on the last day, currencies and time left out.
-        let mut traded: Vec<(usize, f64)> = market
+        // Goods traded, currencies and time left out. A good stays ranked
+        // while its rolling volume is above zero, so a quiet day does not
+        // drop it from the lens.
+        let mut history = previous.map(|p| p.history.clone()).unwrap_or_default();
+        let currency_or_money = |id: usize| Some(id) == currency || factuals.is_money(id);
+        for (&id, row) in market.goods.iter() {
+            if currency_or_money(id) {
+                continue;
+            }
+            let h = history.entry(id).or_default();
+            h.prices.push(market.price(id));
+            h.volumes.push(row.volume.max(0.0));
+            if h.prices.len() > ROLLING_WINDOW_DAYS {
+                h.prices.remove(0);
+                h.volumes.remove(0);
+            }
+        }
+        let mut ranked: Vec<(usize, f64, f64)> = history
+            .iter()
+            .filter(|(id, _)| market.goods.contains_key(id))
+            .map(|(id, h)| (*id, mean(&h.volumes), mean(&h.prices)))
+            .filter(|(_, rolling_volume, _)| *rolling_volume > 0.0)
+            .collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+        let rolling_market_volume: f64 = ranked.iter().map(|(_, v, _)| v).sum();
+        let market_volume: f64 = market
             .goods
             .iter()
-            .filter(|(id, row)| row.volume > 0.0 && Some(**id) != currency && !factuals.is_money(**id))
-            .map(|(id, row)| (*id, row.volume))
-            .collect();
-        traded.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
-        let market_volume: f64 = traded.iter().map(|(_, v)| v).sum();
-        let top_goods: Vec<GoodQuote> = traded
-            .iter()
-            .take(8)
-            .map(|&(good, volume)| {
-                let price = market.price(good);
-                let before = previous.and_then(|p| p.top_goods.iter().find(|q| q.good == good)).map(|q| q.price);
-                GoodQuote {
-                    good,
-                    name: factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}")),
-                    price,
-                    volume,
-                    change: before.map(|b| price - b).unwrap_or(0.0),
-                }
-            })
-            .collect();
+            .filter(|(id, row)| row.volume > 0.0 && !currency_or_money(**id))
+            .map(|(_, row)| row.volume)
+            .sum();
+        let traded_today = market.goods.iter().filter(|(id, row)| row.volume > 0.0 && !currency_or_money(**id)).count();
+        // Record each ranked good's rolling price so its trend can look back a window.
+        let mut earlier: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
+        for &(good, _, rolling_price) in ranked.iter() {
+            let h = history.get_mut(&good).expect("ranked goods have history");
+            earlier.insert(good, h.rolling_prices.first().copied().unwrap_or(rolling_price));
+            h.rolling_prices.push(rolling_price);
+            if h.rolling_prices.len() > ROLLING_WINDOW_DAYS + 1 {
+                h.rolling_prices.remove(0);
+            }
+        }
+        let mut top_goods: Vec<GoodQuote> = Vec::new();
+        for &(good, rolling_volume, rolling_price) in ranked.iter().take(8) {
+            let row = &market.goods[&good];
+            let price = market.price(good);
+            let before = previous.and_then(|p| p.history.get(&good)).and_then(|h| h.prices.last().copied());
+            let earlier_rolling = earlier[&good];
+            top_goods.push(GoodQuote {
+                good,
+                name: factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}")),
+                price,
+                volume: row.volume,
+                change: before.map(|b| price - b).unwrap_or(0.0),
+                rolling_price,
+                rolling_volume,
+                rolling_trend: rolling_price - earlier_rolling,
+                market_share: if rolling_market_volume > 0.0 { rolling_volume / rolling_market_volume * 100.0 } else { 0.0 },
+                offered: row.offered,
+                sought: row.sought,
+                wanted: row.wanted,
+                production: row.production,
+                consumption: row.consumption,
+                stock: row.stock,
+                makers: row.makers,
+                price_trend: row.price_trend,
+                recent_price: row.recent_price,
+            });
+        }
 
         // Count production lines by process tag, for sector activity.
         let tag_of = |process: usize, tag: ProcessTag| {
@@ -251,9 +364,9 @@ impl SimSnapshot {
                     ],
                 },
                 Sector::Market => SectorSummary {
-                    activity: share(traded.len() as f64, 20.0),
+                    activity: share(traded_today as f64, 20.0),
                     lines: vec![
-                        format!("Goods traded today: {}", traded.len()),
+                        format!("Goods traded today: {}", traded_today),
                         format!("Volume: {market_volume:.0}"),
                         match top_goods.first() {
                             Some(q) => format!("Top good: {} at {:.2}", q.name, q.price),
@@ -295,7 +408,13 @@ impl SimSnapshot {
             treasury,
             currency_name,
             top_goods,
+            rolling_market_volume,
             sectors,
+            history,
+            paused: false,
+            speed: 1.0,
+            example: 0,
+            commands_applied: 0,
         }
     }
 }
@@ -492,5 +611,360 @@ pub fn drive_sim(time: Res<Time>, mut bridge: ResMut<SimBridge>, mut snapshot: R
         let previous = if replaced { None } else { Some(snapshot.clone()) };
         let name = bridge.example_name();
         *snapshot = SimSnapshot::capture(&bridge.state, name, previous.as_ref());
+    }
+}
+
+impl SimBridge {
+    /// # Stamp
+    ///
+    /// Writes the clock state and the carried-out command count into a
+    /// snapshot, so the UI can read pause, speed, and example from it.
+    pub fn stamp(&self, snapshot: &mut SimSnapshot, commands_applied: u64) {
+        snapshot.paused = self.paused;
+        snapshot.speed = self.speed;
+        snapshot.example = self.example;
+        snapshot.commands_applied = commands_applied;
+    }
+
+    /// # Seconds Until Next Day
+    ///
+    /// How long until the clock runs its next day, or `None` while paused.
+    pub fn seconds_until_next_day(&self) -> Option<f32> {
+        if self.paused {
+            return None;
+        }
+        let rate = (self.base_days_per_second * self.speed).max(0.01);
+        Some(((1.0 - self.accumulator).max(0.0)) / rate)
+    }
+}
+
+/// # Worker Message
+///
+/// What the UI sends the simulation thread.
+enum WorkerMsg {
+    Command(SimCommand),
+    Shutdown,
+}
+
+/// # Threaded Sim
+///
+/// A [SimBridge] running on its own thread. The UI sends [SimCommand]s
+/// without waiting and picks up the newest [SimSnapshot] each frame with
+/// [ThreadedSim::poll], so a slow simulated day never stalls rendering.
+///
+/// The thread keeps the clock: it sleeps on `recv_timeout` until the next
+/// command or the next day is due, so it never busy-spins. Dropping the
+/// resource tells the thread to stop and joins it.
+#[derive(Resource)]
+pub struct ThreadedSim {
+    tx: std::sync::mpsc::Sender<WorkerMsg>,
+    rx: std::sync::Mutex<std::sync::mpsc::Receiver<SimSnapshot>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    /// Commands sent so far.
+    commands_sent: u64,
+    /// Clock mirror, updated when commands are sent and reconciled from
+    /// snapshots that reflect every command sent so far.
+    pub paused: bool,
+    pub speed: f32,
+    pub example: usize,
+    /// Last error reported by loading an example, if any.
+    pub last_error: Option<String>,
+}
+
+impl ThreadedSim {
+    /// # New
+    ///
+    /// Starts the simulation thread on an example, paused or not.
+    pub fn new(example: usize, paused: bool) -> Self {
+        let (tx, cmd_rx) = std::sync::mpsc::channel::<WorkerMsg>();
+        let (snap_tx, rx) = std::sync::mpsc::channel::<SimSnapshot>();
+        let bridge = SimBridge::new(example, paused);
+        let example = bridge.example;
+        let last_error = bridge.last_error.clone();
+        let handle = std::thread::Builder::new()
+            .name("simpler-economy-sim".into())
+            .spawn(move || run_worker(bridge, cmd_rx, snap_tx))
+            .expect("spawn the simulation thread");
+        ThreadedSim {
+            tx,
+            rx: std::sync::Mutex::new(rx),
+            handle: Some(handle),
+            commands_sent: 0,
+            paused,
+            speed: 1.0,
+            example,
+            last_error,
+        }
+    }
+
+    /// # Send
+    ///
+    /// Queues a command for the simulation thread. Never blocks.
+    pub fn send(&mut self, command: SimCommand) {
+        match command {
+            SimCommand::SetPaused(p) => self.paused = p,
+            SimCommand::SetSpeed(s) => self.speed = s.clamp(0.25, 10.0),
+            SimCommand::Reset => {}
+            SimCommand::SwitchExample(i) => self.example = i % EXAMPLES.len(),
+            SimCommand::NewGame(i) => {
+                self.example = i % EXAMPLES.len();
+                self.paused = false;
+            }
+            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) => {}
+        }
+        self.commands_sent += 1;
+        let _ = self.tx.send(WorkerMsg::Command(command));
+    }
+
+    /// # Poll
+    ///
+    /// Takes the newest snapshot the thread has published since the last
+    /// poll, if any. Never blocks.
+    pub fn poll(&mut self) -> Option<SimSnapshot> {
+        let mut newest = None;
+        let rx = self.rx.get_mut().unwrap_or_else(|e| e.into_inner());
+        while let Ok(snapshot) = rx.try_recv() {
+            newest = Some(snapshot);
+        }
+        if let Some(s) = &newest {
+            if s.commands_applied >= self.commands_sent {
+                self.paused = s.paused;
+                self.speed = s.speed;
+                self.example = s.example;
+            }
+        }
+        newest
+    }
+
+    /// # Is Running
+    ///
+    /// Whether the simulation thread is still alive.
+    pub fn is_running(&self) -> bool {
+        self.handle.as_ref().is_some_and(|h| !h.is_finished())
+    }
+}
+
+impl Drop for ThreadedSim {
+    fn drop(&mut self) {
+        let _ = self.tx.send(WorkerMsg::Shutdown);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// # Run Worker
+///
+/// The simulation thread body.
+fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, tx: std::sync::mpsc::Sender<SimSnapshot>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    use std::time::{Duration, Instant};
+
+    let mut applied = 0u64;
+    let mut snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
+    bridge.stamp(&mut snapshot, applied);
+    if tx.send(snapshot.clone()).is_err() {
+        return;
+    }
+    let mut last = Instant::now();
+    loop {
+        let wait = match bridge.seconds_until_next_day() {
+            // Wake a little after the day is due; cap so a clock change is never missed for long.
+            Some(secs) => Duration::from_secs_f32(secs.clamp(0.0, 0.25)) + Duration::from_micros(200),
+            None => Duration::from_millis(250),
+        };
+        let mut commands = Vec::new();
+        let mut stop = false;
+        match rx.recv_timeout(wait) {
+            Ok(WorkerMsg::Shutdown) => break,
+            Ok(WorkerMsg::Command(c)) => commands.push(c),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        loop {
+            match rx.try_recv() {
+                Ok(WorkerMsg::Shutdown) => {
+                    stop = true;
+                    break;
+                }
+                Ok(WorkerMsg::Command(c)) => commands.push(c),
+                Err(_) => break,
+            }
+        }
+
+        let now = Instant::now();
+        let dt = now.duration_since(last).as_secs_f32();
+        last = now;
+
+        let mut changed = false;
+        // Commands first, then the clock, matching the old synchronous order.
+        for command in commands {
+            bridge.send(command);
+            let was_replaced = bridge.apply();
+            applied += 1;
+            changed = true;
+            if was_replaced {
+                // Publish the fresh world before later commands act on it.
+                snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
+                bridge.stamp(&mut snapshot, applied);
+                if tx.send(snapshot.clone()).is_err() {
+                    return;
+                }
+                changed = false;
+            } else if bridge.days_run > 0 && snapshot.day != bridge.state.turn {
+                snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
+                bridge.stamp(&mut snapshot, applied);
+                if tx.send(snapshot.clone()).is_err() {
+                    return;
+                }
+                changed = false;
+            }
+        }
+
+        // Run due days one at a time so every day enters the rolling window.
+        if !bridge.paused {
+            bridge.accumulator += dt * bridge.base_days_per_second * bridge.speed;
+            let mut days = 0;
+            while bridge.accumulator >= 1.0 && days < 8 {
+                bridge.accumulator -= 1.0;
+                bridge.state.advance_turn();
+                bridge.days_run += 1;
+                days += 1;
+                snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
+                bridge.stamp(&mut snapshot, applied);
+                if tx.send(snapshot.clone()).is_err() {
+                    return;
+                }
+                changed = false;
+            }
+            if bridge.accumulator > 8.0 {
+                bridge.accumulator = 0.0;
+            }
+        }
+        if changed {
+            bridge.stamp(&mut snapshot, applied);
+            if tx.send(snapshot.clone()).is_err() {
+                return;
+            }
+        }
+        if stop {
+            break;
+        }
+    }
+}
+
+/// # Poll Sim
+///
+/// Copies the newest snapshot from the simulation thread into
+/// [SimSnapshot] when one arrived. Never waits on the simulation.
+pub fn poll_sim(mut sim: ResMut<ThreadedSim>, mut snapshot: ResMut<SimSnapshot>) {
+    if let Some(newest) = sim.poll() {
+        *snapshot = newest;
+    }
+}
+
+#[cfg(test)]
+mod threaded_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(sim: &mut ThreadedSim, mut done: impl FnMut(&SimSnapshot) -> bool) -> SimSnapshot {
+        let start = Instant::now();
+        let mut last = None;
+        while start.elapsed() < Duration::from_secs(60) {
+            if let Some(s) = sim.poll() {
+                if done(&s) {
+                    return s;
+                }
+                last = Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for the simulation thread; last {last:?}");
+    }
+
+    #[test]
+    fn threaded_sim_round_trip_without_blocking() {
+        let mut sim = ThreadedSim::new(0, true);
+        let first = wait_for(&mut sim, |s| s.commands_applied == 0);
+        assert_eq!(first.day, 0);
+        assert!(first.paused);
+        let t = Instant::now();
+        sim.send(SimCommand::StepOnce);
+        sim.send(SimCommand::StepOnce);
+        assert!(t.elapsed() < Duration::from_millis(50), "send must not block");
+        let s = wait_for(&mut sim, |s| s.day >= 2 && s.commands_applied >= 2);
+        assert_eq!(s.day, 2);
+        assert!(s.paused);
+        sim.send(SimCommand::SwitchExample(2));
+        let s = wait_for(&mut sim, |s| s.example == 2 && s.commands_applied >= 3);
+        assert_eq!(s.day, 0);
+        assert_eq!(sim.example, 2);
+        assert!(sim.is_running());
+    }
+
+    #[test]
+    fn threaded_sim_clock_runs_and_pauses() {
+        let mut sim = ThreadedSim::new(0, false);
+        let s = wait_for(&mut sim, |s| s.day >= 2);
+        assert!(s.day >= 2);
+        sim.send(SimCommand::SetPaused(true));
+        let s = wait_for(&mut sim, |s| s.paused && s.commands_applied >= 1);
+        std::thread::sleep(Duration::from_millis(300));
+        let later = sim.poll().map(|s| s.day).unwrap_or(s.day);
+        assert!(later <= s.day + 1, "paused clock keeps running: {} -> {later}", s.day);
+        assert!(sim.paused);
+    }
+
+    #[test]
+    fn threaded_sim_drop_stops_thread() {
+        let sim = ThreadedSim::new(0, false);
+        let t = Instant::now();
+        drop(sim);
+        assert!(t.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn rolling_average_smooths_daily_volume() {
+        let mut state = crate::scenario::load_example(0).unwrap();
+        let mut prev: Option<SimSnapshot> = None;
+        let mut spot_jumps = 0.0;
+        let mut rolling_jumps = 0.0;
+        let mut checked = 0;
+        for day in 0..30 {
+            state.advance_turn();
+            let snap = SimSnapshot::capture(&state, "Market Town", prev.as_ref());
+            for q in &snap.top_goods {
+                let h = &snap.history[&q.good];
+                assert!(h.volumes.len() <= ROLLING_WINDOW_DAYS);
+                let expect = h.volumes.iter().sum::<f64>() / h.volumes.len() as f64;
+                assert!((q.rolling_volume - expect).abs() < 1e-9);
+                assert!((0.0..=100.0 + 1e-9).contains(&q.market_share));
+                if day > 12 {
+                    if let Some(p) = prev.as_ref().and_then(|p| p.top_goods.iter().find(|p| p.good == q.good)) {
+                        spot_jumps += (q.volume - p.volume).abs();
+                        rolling_jumps += (q.rolling_volume - p.rolling_volume).abs();
+                        checked += 1;
+                    }
+                }
+            }
+            for pair in snap.top_goods.windows(2) {
+                assert!(pair[0].rolling_volume >= pair[1].rolling_volume);
+            }
+            prev = Some(snap);
+        }
+        assert!(checked > 0);
+        assert!(rolling_jumps < spot_jumps, "rolling {rolling_jumps} should move less than spot {spot_jumps}");
+    }
+
+    #[test]
+    fn replaced_world_starts_fresh_history() {
+        let mut bridge = SimBridge::new(0, true);
+        for _ in 0..5 {
+            bridge.send(SimCommand::StepOnce);
+            bridge.apply();
+        }
+        let a = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
+        assert!(a.history.values().all(|h| h.prices.len() == 1));
     }
 }

@@ -7,6 +7,7 @@
 pub mod boids;
 pub mod hex;
 pub mod lens;
+pub mod lens_ui;
 pub mod palette;
 pub mod scenario;
 pub mod scene;
@@ -18,10 +19,10 @@ use bevy::prelude::*;
 use bevy::ui::InteractionDisabled;
 use bevy::ui_widgets::Button;
 
-use lens::{LensPiece, LensState, LENS_ORIGIN};
+use lens::{GoodPanel, GoodTooltip, LegendRow, LegendSwatch, LensOnly, LensPiece, LensState, LENS_ORIGIN};
 use palette::{hex, Mood, MoodState, CREAM, INK, PAPER_SHADE, TERRACOTTA};
 use scene::*;
-use sim_bridge::{drive_sim, Sector, SimBridge, SimCommand, SimSnapshot};
+use sim_bridge::{poll_sim, Sector, SimCommand, SimSnapshot, ThreadedSim};
 
 /// # App Mode
 ///
@@ -69,6 +70,10 @@ pub struct CameraBlend(pub f32);
 #[derive(Component)]
 pub struct MainCamera;
 
+/// The bottom-left sector inspector, hidden while the lens is open.
+#[derive(Component)]
+pub struct SectorCardRoot;
+
 /// UI roots tagged by the mode that shows them.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub struct ModeRoot(pub AppMode);
@@ -95,6 +100,8 @@ pub enum UiAction {
     CrumbHex,
     CrumbLens,
     InspectLens,
+    SelectGoodSlot(usize),
+    CloseGood,
     SelectSector(Sector),
 }
 
@@ -113,6 +120,10 @@ pub enum UiText {
     SectorCard,
     Breadcrumb,
     LensLegend,
+    LegendRow(usize),
+    GoodDetail,
+    GoodTooltip,
+    RingLabel(usize),
     SectorLabel(Sector),
 }
 
@@ -137,11 +148,11 @@ pub fn build_app() -> App {
     .init_resource::<CameraBlend>()
     .init_resource::<MoodState>()
     .init_resource::<LensState>()
-    .insert_resource(SimBridge::new(0, false))
+    .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
     .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui).chain())
     .add_observer(on_button)
-    .add_systems(Update, (drive_sim, handle_keys, pick_sector).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer).chain())
     .add_systems(
         Update,
         (
@@ -153,6 +164,7 @@ pub fn build_app() -> App {
             lens::sync_flocks,
             lens::step_lens,
             refresh_ui,
+            lens_ui::refresh_lens_ui,
             place_labels,
         ),
     );
@@ -330,6 +342,7 @@ fn setup_ui(mut commands: Commands) {
     commands
         .spawn((
             ModeRoot(AppMode::Playing),
+        SectorCardRoot,
             Node {
                 position_type: PositionType::Absolute,
                 left: px(16),
@@ -346,12 +359,107 @@ fn setup_ui(mut commands: Commands) {
         });
 
     // Playing: lens legend, bottom right, only meaningful in the lens.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            LensOnly,
+            GlobalZIndex(20),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(16),
+                bottom: px(16),
+                width: px(440),
+                ..panel_node()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.94)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn((text("", 14.0, INK), UiText::LensLegend));
+            for slot in 0..lens::MAX_FLOCKS {
+                p.spawn((
+                    Button,
+                    UiAction::SelectGoodSlot(slot),
+                    LegendRow(slot),
+                    Node {
+                        width: px(412),
+                        height: px(26),
+                        border: UiRect::all(px(1)),
+                        align_items: AlignItems::Center,
+                        padding: UiRect::horizontal(px(6)),
+                        column_gap: px(6),
+                        ..default()
+                    },
+                    BorderColor::all(hex(PAPER_SHADE)),
+                    BackgroundColor(hex(CREAM)),
+                ))
+                .with_children(|row| {
+                    row.spawn((
+                        LegendSwatch(slot),
+                        Node { width: px(14), height: px(14), border: UiRect::all(px(1)), ..default() },
+                        BorderColor::all(hex(INK)),
+                        BackgroundColor(hex(INK)),
+                    ));
+                    row.spawn((
+                        text("", 14.0, INK),
+                        UiText::LegendRow(slot),
+                        bevy::picking::Pickable::IGNORE,
+                    ));
+                });
+            }
+        });
+
+    // Playing: detail card for the selected good, right side.
+    commands
+        .spawn((
+            ModeRoot(AppMode::Playing),
+            LensOnly,
+            GoodPanel,
+            GlobalZIndex(20),
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(16),
+                top: px(110),
+                width: px(340),
+                ..panel_node()
+            },
+            BackgroundColor(hex(CREAM).with_alpha(0.96)),
+            BorderColor::all(hex(INK)),
+        ))
+        .with_children(|p| {
+            p.spawn((text("", 15.0, INK), UiText::GoodDetail));
+            spawn_button(p, "Close", UiAction::CloseGood, true, 90.0);
+        });
+
+    // Playing: hover tooltip in the lens.
     commands.spawn((
         ModeRoot(AppMode::Playing),
-        UiText::LensLegend,
-        text("", 15.0, INK),
-        Node { position_type: PositionType::Absolute, right: px(20), bottom: px(20), ..default() },
+        LensOnly,
+        GoodTooltip,
+        GlobalZIndex(30),
+        bevy::picking::Pickable::IGNORE,
+        Node {
+            position_type: PositionType::Absolute,
+            padding: UiRect::all(px(8)),
+            border: UiRect::all(px(2)),
+            ..default()
+        },
+        BackgroundColor(hex(CREAM).with_alpha(0.96)),
+        BorderColor::all(hex(INK)),
+        children![(text("", 14.0, INK), UiText::GoodTooltip, bevy::picking::Pickable::IGNORE)],
     ));
+
+    // Ring labels projected beside each lens ring.
+    for slot in 0..lens::MAX_FLOCKS {
+        commands.spawn((
+            UiText::RingLabel(slot),
+            LensOnly,
+            bevy::picking::Pickable::IGNORE,
+            text("", 13.0, INK),
+            Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
+            BackgroundColor(hex(CREAM).with_alpha(0.8)),
+        ));
+    }
 
     // Sector labels projected from the board, in both modes.
     for sector in Sector::ALL {
@@ -375,7 +483,9 @@ fn on_button(
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     disabled: Query<(), With<InteractionDisabled>>,
-    mut bridge: ResMut<SimBridge>,
+    mut bridge: ResMut<ThreadedSim>,
+    mut selected_good: ResMut<lens::SelectedGood>,
+    lens_state: Res<LensState>,
     mut next_mode: ResMut<NextState<AppMode>>,
     mut view: ResMut<View>,
     mut selection: ResMut<Selection>,
@@ -440,13 +550,30 @@ fn on_button(
             }
         }
         UiAction::SelectSector(s) => selection.sector = Some(s),
+        UiAction::SelectGoodSlot(slot) => {
+            if let Some(f) = lens_state.flocks.get(slot).filter(|f| f.listed) {
+                selected_good.0 = Some(f.good);
+            }
+        }
+        UiAction::CloseGood => selected_good.0 = None,
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
 
-fn handle_keys(keys: Res<ButtonInput<KeyCode>>, mut view: ResMut<View>, mode: Res<State<AppMode>>, mut bridge: ResMut<SimBridge>) {
+fn handle_keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut view: ResMut<View>,
+    mode: Res<State<AppMode>>,
+    mut bridge: ResMut<ThreadedSim>,
+    mut selected_good: ResMut<lens::SelectedGood>,
+) {
     if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
-        *view = View::HomeHex;
+        // Esc clears a selected good first, then leaves the lens.
+        if selected_good.0.is_some() {
+            selected_good.0 = None;
+        } else {
+            *view = View::HomeHex;
+        }
     }
     if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) {
         let paused = bridge.paused;
@@ -625,9 +752,26 @@ fn update_visibility(
     mode: Res<State<AppMode>>,
     mut board: Query<&mut Visibility, (With<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
     mut lens_q: Query<&mut Visibility, (With<LensPiece>, Without<BoardPiece>, Without<ModeRoot>)>,
-    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>)>,
+    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<SectorCardRoot>)>,
+    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<BoardPiece>, Without<LensPiece>, Without<SectorCardRoot>)>,
+    mut sector_card: Query<&mut Visibility, (With<SectorCardRoot>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>)>,
+    mut selected_good: ResMut<lens::SelectedGood>,
+    mut hovered_good: ResMut<lens::HoveredGood>,
 ) {
     let lens_on = blend.0 > 0.5;
+    if !lens_on && (selected_good.0.is_some() || hovered_good.0.is_some()) {
+        selected_good.0 = None;
+        hovered_good.0 = None;
+    }
+    for (mut v, root) in lens_only.iter_mut() {
+        // Ring labels manage their own visibility in refresh_lens_ui.
+        if root.is_some() {
+            *v = if lens_on && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
+        }
+    }
+    for mut v in sector_card.iter_mut() {
+        *v = if !lens_on && *mode.get() == AppMode::Playing { Visibility::Inherited } else { Visibility::Hidden };
+    }
     for mut v in board.iter_mut() {
         *v = if lens_on { Visibility::Hidden } else { Visibility::Inherited };
     }
@@ -677,7 +821,7 @@ fn apply_mood(
 #[allow(clippy::type_complexity)]
 fn refresh_ui(
     snapshot: Res<SimSnapshot>,
-    bridge: Res<SimBridge>,
+    bridge: Res<ThreadedSim>,
     selection: Res<Selection>,
     view: Res<View>,
     mood: Res<MoodState>,
@@ -822,6 +966,7 @@ fn place_labels(
 mod tests {
     use super::*;
     use crate::scenario::{load_example, EXAMPLES};
+    use crate::sim_bridge::SimBridge;
 
     #[test]
     fn examples_load_and_differ() {
