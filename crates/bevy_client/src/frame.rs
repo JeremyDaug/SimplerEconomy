@@ -8,11 +8,11 @@
 use bevy::prelude::*;
 use bevy::ui_widgets::Button;
 
-use crate::lens::{good_color, GoodPrefs, SelectedGood, OVERRIDE_SWATCHES};
+use crate::lens::{good_color, GoodPrefs, HiddenGoods, SelectedGood, OVERRIDE_SWATCHES};
 use crate::lens_ui::{quote_of, trend_text};
 use crate::palette::{hex, CREAM, INK, PAPER_SHADE, SAGE};
 use crate::sim_bridge::{ActorCounts, GoodQuote, Sector, SimSnapshot, ROLLING_WINDOW_DAYS};
-use crate::{AppMode, DetailBar, DetailBody, FavoritesZone, Selection, TickerTrack, TickerViewport, UiAction, View};
+use crate::{AppMode, DetailBar, DetailBody, FavoritesZone, HiddenGoodsPanel, Selection, TickerTrack, TickerViewport, UiAction, View};
 
 const UP: u32 = 0x2E7D32;
 const DOWN: u32 = 0xB3261E;
@@ -28,9 +28,13 @@ pub const TICKER_PILL_WIDTH: f32 = 343.0;
 pub const TICKER_GAP: f32 = 22.0;
 
 const TICKER_SWATCH: f32 = 10.0;
-const TICKER_NAME_W: f32 = 150.0;
+const TICKER_NAME_W: f32 = 127.0;
 const TICKER_PRICE_W: f32 = 70.0;
 const TICKER_TREND_W: f32 = 84.0;
+/// Hide button inside each ticker pill.
+const TICKER_HIDE_W: f32 = 18.0;
+/// Width of the lower-left Hidden Goods box.
+pub const HIDDEN_BOX_WIDTH: f32 = 250.0;
 
 /// Fixed column widths of the right-side favorites table.
 const FAV_PRICE_W: f32 = 58.0;
@@ -49,6 +53,13 @@ pub fn ticker_order(goods: &[GoodQuote]) -> Vec<usize> {
 /// Width of one copy of the ticker: every pill is the same fixed width.
 pub fn ticker_loop_width(pill_count: usize) -> f32 {
     pill_count as f32 * (TICKER_PILL_WIDTH + TICKER_GAP)
+}
+
+/// Goods of the persistent ticker order that are not hidden, in the same
+/// order. Hidden goods keep their slot in `order`, so showing one again
+/// puts it back exactly where it was.
+pub fn visible_ticker_goods(order: &[usize], hidden: &HiddenGoods) -> Vec<usize> {
+    order.iter().copied().filter(|g| !hidden.is_hidden(*g)).collect()
 }
 
 /// Pills in one copy of the tape, counted from the children actually on
@@ -172,6 +183,10 @@ pub enum DetailCell {
     SectorLine(usize),
     PinLabel,
     PinButton,
+    /// Label of the Hide / Show button.
+    HideLabel,
+    /// The Hide / Show button itself (background shows hidden state).
+    HideButton,
     Swatch(Option<u32>),
 }
 
@@ -227,7 +242,7 @@ fn cell_value(cell: DetailCell, q: Option<&GoodQuote>, snapshot: &SimSnapshot, s
             ((if sellers { c.sellers } else { c.buyers }).to_string(), INK)
         }
         DetailCell::PinLabel => (if prefs.favorites.contains(&q.good) { "Unpin favorite" } else { "Pin favorite" }.into(), INK),
-        DetailCell::SectorLine(_) | DetailCell::PinButton | DetailCell::Swatch(_) => (String::new(), INK),
+        DetailCell::SectorLine(_) | DetailCell::PinButton | DetailCell::Swatch(_) | DetailCell::HideLabel | DetailCell::HideButton => (String::new(), INK),
     }
 }
 
@@ -297,6 +312,26 @@ fn build_good_detail(p: &mut ChildSpawnerCommands, good: usize, prefs: &GoodPref
         ))
         .with_child((label(if fav { "Unpin favorite" } else { "Pin favorite" }, 14.0, INK), DetailCell::PinLabel));
         small_button(row, "Close", UiAction::CloseGood, CREAM, 64.0);
+    });
+    // Hide / Show: turns this good off (chart and ticker) or back on.
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
+        row.spawn((
+            Button,
+            UiAction::ToggleHidden(good),
+            DetailCell::HideButton,
+            Node {
+                min_width: px(120),
+                height: px(26),
+                border: UiRect::all(px(1)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::horizontal(px(6)),
+                ..default()
+            },
+            BorderColor::all(hex(INK)),
+            BackgroundColor(hex(CREAM)),
+        ))
+        .with_child((label("Hide good", 14.0, INK), DetailCell::HideLabel));
     });
     p.spawn(label("Color override", 13.0, MUTED));
     p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
@@ -370,6 +405,13 @@ fn build_sector_detail(p: &mut ChildSpawnerCommands, sector: Sector, snapshot: &
     }
 }
 
+/// The favorites zone, ticker track, and Hidden Goods box.
+#[derive(bevy::ecs::query::QueryFilter)]
+pub struct FrameZones {
+    zone: Or<(With<FavoritesZone>, With<TickerTrack>, With<HiddenGoodsPanel>)>,
+    not_bar: Without<DetailBar>,
+}
+
 /// What the frame last built, so it rebuilds only on structural changes.
 #[derive(Default)]
 pub struct FrameMemory {
@@ -378,6 +420,8 @@ pub struct FrameMemory {
     ticker: Option<Vec<(usize, String)>>,
     /// Persistent per-world ticker order.
     order: TickerOrder,
+    /// Hidden set the Hidden Goods box was last built for, with names.
+    hidden_box: Option<Vec<(usize, String)>>,
 }
 
 /// # Refresh Frame
@@ -393,15 +437,15 @@ pub fn refresh_frame(
     selection: Res<Selection>,
     selected_good: Res<SelectedGood>,
     prefs: Res<GoodPrefs>,
+    hidden: Res<HiddenGoods>,
     view: Res<View>,
     mode: Res<State<AppMode>>,
     bodies: Query<Entity, With<DetailBody>>,
-    mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>)>,
+    mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPanel>)>,
     mut titles: Query<(&crate::UiText, &mut Text), Without<DetailCell>>,
-    favorites: Query<(Entity, Option<&Children>), With<FavoritesZone>>,
-    tracks: Query<Entity, With<TickerTrack>>,
+    mut zones: Query<(Entity, Option<&Children>, &mut Node, Has<HiddenGoodsPanel>, Has<FavoritesZone>, Has<TickerTrack>), FrameZones>,
     mut cells: Query<(&DetailCell, &mut Text, Option<&mut TextColor>), Without<crate::UiText>>,
-    mut cell_nodes: Query<(&DetailCell, &mut BackgroundColor, &mut Node), (Without<DetailBar>, Without<FavoritesZone>)>,
+    mut cell_nodes: Query<(&DetailCell, &mut BackgroundColor, &mut Node), (Without<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPanel>, Without<TickerTrack>)>,
     mut last: Local<FrameMemory>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
@@ -481,6 +525,55 @@ pub fn refresh_frame(
         }
     }
 
+    // Hide / Show button reflects whether the selected good is hidden.
+    if let DetailKey::Good(g) = &key {
+        let off = hidden.is_hidden(*g);
+        for (cell, mut t, _) in cells.iter_mut() {
+            if *cell == DetailCell::HideLabel {
+                let s = if off { "Show good" } else { "Hide good" };
+                if t.0 != s {
+                    t.0 = s.into();
+                }
+            }
+        }
+        for (cell, mut bg, _) in cell_nodes.iter_mut() {
+            if *cell == DetailCell::HideButton {
+                let want = hex(if off { PAPER_SHADE } else { CREAM });
+                if bg.0 != want {
+                    bg.0 = want;
+                }
+            }
+        }
+    }
+
+    // Hidden Goods box: lower left, just above the ticker, shifted right
+    // of the left detail bar while that bar is open.
+    let detail_open = key != DetailKey::None;
+    let hidden_list: Vec<(usize, String)> = hidden
+        .goods
+        .iter()
+        .map(|g| (*g, quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_else(|| format!("good {g}"))))
+        .collect();
+    let want_left = if detail_open { 12.0 + 380.0 + 10.0 } else { 12.0 };
+    let hidden_panels: Vec<Entity> = zones.iter().filter(|(_, _, _, h, _, _)| *h).map(|(e, ..)| e).collect();
+    for panel in hidden_panels {
+        let mut node = zones.get_mut(panel).expect("hidden panel").2;
+        if node.left != px(want_left) {
+            node.left = px(want_left);
+        }
+        let want_display = if playing { Display::Flex } else { Display::None };
+        if node.display != want_display {
+            node.display = want_display;
+        }
+        if last.hidden_box.as_ref() != Some(&hidden_list) {
+            commands.entity(panel).despawn_related::<Children>();
+            commands.entity(panel).with_children(|p| build_hidden_box(p, &hidden_list, &prefs));
+        }
+    }
+    if last.hidden_box.as_ref() != Some(&hidden_list) {
+        last.hidden_box = Some(hidden_list);
+    }
+
     // Favorites: rebuild only when the pinned set (or which goods exist) changes.
     let pinned: Vec<GoodQuote> = snapshot
         .top_goods
@@ -492,7 +585,8 @@ pub fn refresh_frame(
     let favs: Vec<usize> = ticker_order(&pinned);
     if last.favs.as_ref() != Some(&favs) {
         last.favs = Some(favs.clone());
-        for (zone, _) in favorites.iter() {
+        let fav_zones: Vec<Entity> = zones.iter().filter(|(_, _, _, _, f, _)| *f).map(|(e, ..)| e).collect();
+        for zone in fav_zones {
             commands.entity(zone).despawn_related::<Children>();
             commands.entity(zone).with_children(|p| {
                 p.spawn(label("Favorites", 15.0, INK));
@@ -512,17 +606,20 @@ pub fn refresh_frame(
     // Ticker: persistent order (alphabetical seed, newcomers appended at the
     // end, nothing dropped); rebuild only when the listed goods change.
     let order: Vec<usize> = last.order.update(&snapshot).to_vec();
-    let listed: Vec<(usize, String)> = order
+    // Hidden goods are left out of the tape but keep their slot in `order`.
+    let visible = visible_ticker_goods(&order, &hidden);
+    let listed: Vec<(usize, String)> = visible
         .iter()
         .map(|g| (*g, quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_else(|| format!("good {g}"))))
         .collect();
     if last.ticker.as_ref() != Some(&listed) {
         last.ticker = Some(listed.clone());
-        for track in tracks.iter() {
+        let track_ids: Vec<Entity> = zones.iter().filter(|(_, _, _, _, _, t)| *t).map(|(e, ..)| e).collect();
+        for track in track_ids {
             commands.entity(track).despawn_related::<Children>();
             commands.entity(track).with_children(|p| {
-                if order.is_empty() {
-                    p.spawn(label("No trades yet", 14.0, MUTED));
+                if listed.is_empty() {
+                    p.spawn(label(if order.is_empty() { "No trades yet" } else { "All goods hidden" }, 14.0, MUTED));
                 }
                 // Every listed good gets a pill in both copies, so slot
                 // indices always match the persistent order.
@@ -664,6 +761,90 @@ fn pill(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs) {
             .with_child((label(format!("{:.2}", q.rolling_price), 14.0, INK), PillPart::Price));
         b.spawn((fixed_slot(TICKER_TREND_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
             .with_child((label(trend_text(q.trend_pct), 14.0, trend_color(q.trend_pct)), PillPart::Trend));
+        // Its own button: a click here hides the good. The click bubbles on
+        // to the pill, but the button observer acts only on the original
+        // target, so the pill's SelectGood never fires from this button.
+        b.spawn((
+            Button,
+            UiAction::HideGood(q.good),
+            Node {
+                width: px(TICKER_HIDE_W),
+                min_width: px(TICKER_HIDE_W),
+                height: px(18),
+                flex_shrink: 0.0,
+                border: UiRect::all(px(1)),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BorderColor::all(hex(PAPER_SHADE)),
+            BackgroundColor(hex(PAPER_SHADE)),
+        ))
+        .with_child(label("x", 13.0, MUTED));
+    });
+}
+
+/// # Build Hidden Box
+///
+/// The lower-left Hidden Goods box. With nothing hidden it is a small
+/// "Hidden: 0" chip, so the player can see where it lives; otherwise it
+/// lists the hidden goods with a Show button each, plus Show All.
+fn build_hidden_box(p: &mut ChildSpawnerCommands, hidden: &[(usize, String)], prefs: &GoodPrefs) {
+    if hidden.is_empty() {
+        p.spawn((label("Hidden: 0", 12.0, MUTED),));
+        return;
+    }
+    p.spawn(Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(6), flex_shrink: 0.0, ..default() })
+        .with_children(|row| {
+            row.spawn(Node { flex_grow: 1.0, ..default() }).with_child(label(format!("Hidden Goods ({})", hidden.len()), 14.0, INK));
+            small_button(row, "Show All", UiAction::ShowAllGoods, CREAM, 70.0);
+        });
+    p.spawn((
+        HiddenGoodsList,
+        ScrollPosition::default(),
+        Node {
+            width: percent(100),
+            flex_direction: FlexDirection::Column,
+            max_height: px(190),
+            min_height: px(0),
+            overflow: Overflow::scroll_y(),
+            border: UiRect::all(px(1)),
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+    ))
+    .with_children(|list| {
+        for (i, (g, name)) in hidden.iter().enumerate() {
+            list.spawn((
+                Node {
+                    width: percent(100),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    column_gap: px(5),
+                    padding: UiRect::axes(px(4), px(2)),
+                    border: UiRect::bottom(px(1)),
+                    ..default()
+                },
+                BorderColor::all(hex(PAPER_SHADE)),
+                BackgroundColor(hex(if i.is_multiple_of(2) { CREAM } else { 0xEFE8D8 })),
+            ))
+            .with_children(|row| {
+                row.spawn((
+                    Node { width: px(10), height: px(10), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
+                    BorderColor::all(hex(INK)),
+                    BackgroundColor(hex(badge_color(prefs, *g))),
+                    bevy::picking::Pickable::IGNORE,
+                ));
+                // Clicking the name opens the good's detail screen.
+                row.spawn((
+                    Button,
+                    UiAction::SelectGood(*g),
+                    Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x(), ..default() },
+                ))
+                .with_child(label(name.clone(), 13.0, prefs.colors.get(g).copied().unwrap_or(INK)));
+                small_button(row, "Show", UiAction::ShowGood(*g), CREAM, 52.0);
+            });
+        }
     });
 }
 
@@ -909,6 +1090,60 @@ mod tests {
     }
 
     #[test]
+    fn hiding_a_good_drops_it_from_the_ticker_but_keeps_its_slot() {
+        let mut order = TickerOrder::default();
+        let day1 = snap(1, 0, vec![quote(7, "wheat", 3.0), quote(3, "Bread", 2.0), quote(5, "iron", 1.0), quote(9, "cloth", 4.0)]);
+        let slots = order.update(&day1).to_vec();
+        assert_eq!(slots, vec![3, 9, 5, 7]);
+        let mut hidden = HiddenGoods::default();
+        hidden.observe(&day1);
+        assert_eq!(visible_ticker_goods(&slots, &hidden), vec![3, 9, 5, 7]);
+
+        hidden.hide(9);
+        assert_eq!(visible_ticker_goods(&slots, &hidden), vec![3, 5, 7], "hidden good leaves the tape");
+        assert_eq!(order.goods(), &[3, 9, 5, 7], "but keeps its slot in the persistent order");
+
+        // Days pass while it is hidden; the order is untouched.
+        let day2 = snap(2, 0, vec![quote(1, "apples", 1.0), quote(7, "wheat", 3.0), quote(3, "Bread", 2.0), quote(5, "iron", 1.0), quote(9, "cloth", 4.0)]);
+        let slots = order.update(&day2).to_vec();
+        assert_eq!(slots, vec![3, 9, 5, 7, 1]);
+        assert_eq!(visible_ticker_goods(&slots, &hidden), vec![3, 5, 7, 1]);
+
+        // Showing it again returns it to its exact original slot.
+        hidden.show(9);
+        assert_eq!(visible_ticker_goods(&slots, &hidden), vec![3, 9, 5, 7, 1]);
+
+        // Show All restores everything.
+        hidden.hide(3);
+        hidden.hide(1);
+        hidden.toggle(7);
+        assert_eq!(visible_ticker_goods(&slots, &hidden), vec![9, 5]);
+        hidden.toggle(7);
+        assert!(!hidden.is_hidden(7), "toggle shows a hidden good");
+        hidden.show_all();
+        assert!(hidden.goods.is_empty());
+        assert_eq!(visible_ticker_goods(&slots, &hidden), slots);
+    }
+
+    #[test]
+    fn hidden_goods_reset_on_world_switch_but_not_while_on_day_zero() {
+        let mut hidden = HiddenGoods::default();
+        let day0 = snap(0, 0, vec![]);
+        hidden.observe(&day0);
+        hidden.hide(3);
+        hidden.observe(&day0);
+        assert!(hidden.is_hidden(3), "day 0 is a normal day for hiding");
+        hidden.observe(&snap(4, 0, vec![]));
+        assert!(hidden.is_hidden(3), "same world keeps the set");
+        hidden.observe(&snap(5, 1, vec![]));
+        assert!(hidden.goods.is_empty(), "another world clears the set");
+        hidden.hide(5);
+        hidden.observe(&snap(9, 1, vec![]));
+        hidden.observe(&snap(0, 1, vec![]));
+        assert!(hidden.goods.is_empty(), "a restart clears the set");
+    }
+
+    #[test]
     fn track_copy_len_counts_one_copy_of_the_tape() {
         assert_eq!(track_copy_len(0), 0);
         assert_eq!(track_copy_len(24), 12);
@@ -918,8 +1153,57 @@ mod tests {
     fn ticker_loop_width_is_pill_count_times_fixed_pitch() {
         assert_eq!(ticker_loop_width(0), 0.0);
         assert_eq!(ticker_loop_width(12), 12.0 * (TICKER_PILL_WIDTH + TICKER_GAP));
-        // Slots plus swatch, gaps, padding, and border fit exactly in the pill.
-        let inner = TICKER_SWATCH + TICKER_NAME_W + TICKER_PRICE_W + TICKER_TREND_W + 3.0 * 5.0 + 2.0 * 6.0 + 2.0;
+        // Slots plus swatch, hide button, gaps, padding, and border fit exactly in the pill.
+        let inner = TICKER_SWATCH + TICKER_NAME_W + TICKER_PRICE_W + TICKER_TREND_W + TICKER_HIDE_W + 4.0 * 5.0 + 2.0 * 6.0 + 2.0;
         assert_eq!(inner, TICKER_PILL_WIDTH);
+    }
+}
+
+/// The scrollable list inside the Hidden Goods box.
+#[derive(Component)]
+pub struct HiddenGoodsList;
+
+/// # Scroll Hidden Goods
+///
+/// Scrolls the Hidden Goods list with the mouse wheel while the pointer
+/// is over the box.
+#[allow(clippy::type_complexity)]
+pub fn scroll_hidden_goods(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    hover: Res<bevy::picking::hover::HoverMap>,
+    parents: Query<&ChildOf>,
+    panels: Query<(), With<HiddenGoodsPanel>>,
+    mut scrolls: Query<(&mut ScrollPosition, &ComputedNode), With<HiddenGoodsList>>,
+) {
+    let mut dy = 0.0;
+    for w in wheel.read() {
+        dy += match w.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => w.y * 28.0,
+            bevy::input::mouse::MouseScrollUnit::Pixel => w.y,
+        };
+    }
+    if dy == 0.0 {
+        return;
+    }
+    let over = hover.values().any(|hits| {
+        hits.keys().any(|&e| {
+            let mut cur = e;
+            loop {
+                if panels.get(cur).is_ok() {
+                    return true;
+                }
+                match parents.get(cur) {
+                    Ok(p) => cur = p.parent(),
+                    Err(_) => return false,
+                }
+            }
+        })
+    });
+    if !over {
+        return;
+    }
+    for (mut scroll, computed) in scrolls.iter_mut() {
+        let max = ((computed.content_size().y - computed.size().y) * computed.inverse_scale_factor()).max(0.0);
+        scroll.0.y = (scroll.0.y - dy).clamp(0.0, max);
     }
 }

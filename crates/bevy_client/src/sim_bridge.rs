@@ -157,7 +157,7 @@ impl GoodQuote {
 
 /// Most goods the Market chart shows at once. The snapshot itself lists
 /// every market good that has traded, so the ticker never drops one.
-pub const MAX_CHART_GOODS: usize = 32;
+pub const MAX_CHART_GOODS: usize = 128;
 
 /// Days in the rolling window used for rolling price and volume.
 pub const ROLLING_WINDOW_DAYS: usize = 10;
@@ -222,8 +222,8 @@ pub struct SimSnapshot {
     pub top_goods: Vec<GoodQuote>,
     /// Auction goods (tagged auctioned: land, shoreline, firm shares, ...),
     /// kept apart from [SimSnapshot::top_goods] because they trade only
-    /// intermittently. Same ranking and metrics as `top_goods`, at most
-    /// [MAX_CHART_GOODS].
+    /// intermittently. Same ranking and metrics as `top_goods`, with no
+    /// cap (the Stock Market chart draws at most [MAX_CHART_GOODS]).
     pub auction_goods: Vec<GoodQuote>,
     /// Sum of rolling volumes over the goods ranked for `top_goods`.
     pub rolling_market_volume: f64,
@@ -473,7 +473,6 @@ impl SimSnapshot {
         let auction_goods: Vec<GoodQuote> = ranked
             .iter()
             .filter(|(good, _, _)| is_auction(*good))
-            .take(MAX_CHART_GOODS)
             .map(|&(good, rolling_volume, rolling_price)| quote_for(good, rolling_volume, rolling_price))
             .collect();
 

@@ -132,6 +132,8 @@ pub struct LensState {
     adjust_in: f32,
     synced: Option<(u64, String)>,
     synced_view: Option<LensGoodsView>,
+    /// Hidden set used by the last sync, so a hide or show re-syncs at once.
+    synced_hidden: std::collections::BTreeSet<usize>,
 }
 
 /// The good selected, by good id. Shared by the lens, ticker, and detail bar.
@@ -147,6 +149,69 @@ pub struct HoveredGood(pub Option<usize>);
 pub struct GoodPrefs {
     pub favorites: std::collections::BTreeSet<usize>,
     pub colors: std::collections::BTreeMap<usize, u32>,
+}
+
+/// # Hidden Goods
+///
+/// Goods the player turned off. A hidden good is left out of the Market
+/// Lens flocks (both the Market Goods and Stock Market views) and out of
+/// the bottom ticker, but keeps its ticker slot and stays inspectable in
+/// the left detail bar, so it can be turned back on. The set belongs to
+/// one world: it clears when another world is loaded or the world is
+/// restarted.
+#[derive(Resource, Default, Debug, Clone, PartialEq)]
+pub struct HiddenGoods {
+    /// Loaded example and world name this set belongs to.
+    world: Option<(usize, String)>,
+    /// Last day seen, to notice a world restarted back to an earlier day.
+    last_day: u64,
+    pub goods: std::collections::BTreeSet<usize>,
+}
+
+impl HiddenGoods {
+    /// Clears the set when the snapshot comes from another world or a restart.
+    pub fn observe(&mut self, snapshot: &SimSnapshot) {
+        let world = (snapshot.example, snapshot.example_name.clone());
+        // Only a day going backwards is a restart: day 0 itself is a normal
+        // day on which the player may hide goods.
+        let restarted = snapshot.day < self.last_day;
+        if self.world.as_ref().is_some_and(|w| *w != world) || restarted {
+            self.goods.clear();
+        }
+        self.world = Some(world);
+        self.last_day = snapshot.day;
+    }
+
+    pub fn is_hidden(&self, good: usize) -> bool {
+        self.goods.contains(&good)
+    }
+
+    pub fn hide(&mut self, good: usize) {
+        self.goods.insert(good);
+    }
+
+    pub fn show(&mut self, good: usize) {
+        self.goods.remove(&good);
+    }
+
+    /// Hides a shown good or shows a hidden one.
+    pub fn toggle(&mut self, good: usize) {
+        if !self.goods.remove(&good) {
+            self.goods.insert(good);
+        }
+    }
+
+    pub fn show_all(&mut self) {
+        self.goods.clear();
+    }
+}
+
+/// # Track Hidden World
+///
+/// Keeps [HiddenGoods] tied to the current world. Runs before the lens
+/// and frame read the set.
+pub fn track_hidden_world(snapshot: Res<SimSnapshot>, mut hidden: ResMut<HiddenGoods>) {
+    hidden.observe(&snapshot);
 }
 
 /// Accent swatches offered as color overrides.
@@ -264,8 +329,18 @@ impl LensState {
     ///
     /// Like [LensState::sync_targets], charting the goods of `view`.
     pub fn sync_targets_for(&mut self, snapshot: &SimSnapshot, view: LensGoodsView) {
+        self.sync_targets_hiding(snapshot, view, &std::collections::BTreeSet::new());
+    }
+
+    /// # Sync Targets Hiding
+    ///
+    /// Like [LensState::sync_targets_for], but goods in `hidden` are left
+    /// out of the chart: their flocks are unlisted and their boids retire.
+    /// Hidden goods are skipped before the [MAX_FLOCKS] cap, so hiding a
+    /// good frees its slot for the next one.
+    pub fn sync_targets_hiding(&mut self, snapshot: &SimSnapshot, view: LensGoodsView, hidden: &std::collections::BTreeSet<usize>) {
         let shown = view.quotes(snapshot);
-        let quotes: Vec<&GoodQuote> = shown.iter().take(MAX_FLOCKS).collect();
+        let quotes: Vec<&GoodQuote> = shown.iter().filter(|q| !hidden.contains(&q.good)).take(MAX_FLOCKS).collect();
         let owner: Vec<Option<usize>> = self.boids.iter().map(|b| self.flocks.get(b.flock).map(|f| f.good)).collect();
         let mut next: Vec<Flock> = Vec::new();
         for q in quotes {
@@ -560,10 +635,16 @@ impl Default for LensCamera {
 }
 
 /// # Sync Flocks
-pub fn sync_flocks(snapshot: Res<SimSnapshot>, goods_view: Res<LensGoodsView>, mut lens: ResMut<LensState>, time: Res<Time>) {
+pub fn sync_flocks(
+    snapshot: Res<SimSnapshot>,
+    goods_view: Res<LensGoodsView>,
+    hidden: Res<HiddenGoods>,
+    mut lens: ResMut<LensState>,
+    time: Res<Time>,
+) {
     let key = (snapshot.day, snapshot.example_name.clone());
-    // A Goods/Auctions switch re-syncs even while paused.
-    let fresh = lens.synced.as_ref() != Some(&key) || lens.synced_view != Some(*goods_view);
+    // A Goods/Auctions switch or a hide/show re-syncs even while paused.
+    let fresh = lens.synced.as_ref() != Some(&key) || lens.synced_view != Some(*goods_view) || lens.synced_hidden != hidden.goods;
     if fresh {
         let replaced = lens
             .synced
@@ -573,8 +654,9 @@ pub fn sync_flocks(snapshot: Res<SimSnapshot>, goods_view: Res<LensGoodsView>, m
             lens.reset();
         }
         let first = lens.flocks.is_empty();
-        lens.sync_targets_for(&snapshot, *goods_view);
+        lens.sync_targets_hiding(&snapshot, *goods_view, &hidden.goods);
         lens.synced_view = Some(*goods_view);
+        lens.synced_hidden = hidden.goods.clone();
         if first {
             for slot in 0..lens.flocks.len() {
                 for kind in ActorKind::ALL {
@@ -987,3 +1069,101 @@ mod mesh_winding_tests {
     }
 }
 
+#[cfg(test)]
+mod hidden_goods_tests {
+    use super::*;
+    use crate::sim_bridge::MAX_CHART_GOODS;
+
+    fn quote(good: usize) -> GoodQuote {
+        GoodQuote {
+            good,
+            name: format!("good {good}"),
+            price: 1.0,
+            rolling_price: 1.0,
+            volume: 10.0,
+            rolling_volume: 10.0,
+            rolling_production: 10.0,
+            production: 10.0,
+            ..default()
+        }
+    }
+
+    fn listed_goods(lens: &LensState) -> Vec<usize> {
+        let mut v: Vec<usize> = lens.flocks.iter().filter(|f| f.listed).map(|f| f.good).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn chart_cap_is_at_least_128_and_fits_every_market_town_good() {
+        assert!(MAX_CHART_GOODS >= 128, "chart cap is {MAX_CHART_GOODS}");
+        assert_eq!(MAX_FLOCKS, MAX_CHART_GOODS);
+        for example in 0..crate::scenario::EXAMPLES.len() {
+            let mut state = crate::scenario::load_example(example).unwrap();
+            let mut prev: Option<SimSnapshot> = None;
+            for _ in 0..30 {
+                state.advance_turn();
+                prev = Some(SimSnapshot::capture(&state, crate::scenario::EXAMPLES[example].name, prev.as_ref()));
+            }
+            let snap = prev.unwrap();
+            println!("{}: {} market goods, {} auction goods", snap.example_name, snap.top_goods.len(), snap.auction_goods.len());
+            assert!(snap.top_goods.len() <= MAX_CHART_GOODS, "{} market goods exceed the chart cap", snap.top_goods.len());
+            assert!(snap.auction_goods.len() <= MAX_CHART_GOODS, "{} auction goods exceed the chart cap", snap.auction_goods.len());
+            let mut lens = LensState::default();
+            lens.sync_targets_for(&snap, LensGoodsView::Market);
+            assert_eq!(listed_goods(&lens).len(), snap.top_goods.len(), "every market good gets a flock");
+            lens.sync_targets_for(&snap, LensGoodsView::Auctions);
+            assert_eq!(listed_goods(&lens).len(), snap.auction_goods.len(), "every auction good gets a flock");
+        }
+    }
+
+    #[test]
+    fn hidden_goods_leave_the_chart_in_both_views_and_return_when_shown() {
+        let market: Vec<GoodQuote> = (1..=40).map(quote).collect();
+        let auctions: Vec<GoodQuote> = (100..=103).map(quote).collect();
+        let snap = SimSnapshot { day: 3, example_name: "Market Town".into(), top_goods: market, auction_goods: auctions, ..default() };
+        let mut hidden = HiddenGoods::default();
+        let mut lens = LensState::default();
+
+        lens.sync_targets_hiding(&snap, LensGoodsView::Market, &hidden.goods);
+        assert_eq!(listed_goods(&lens).len(), 40, "more than the old 32-good cap is drawn");
+
+        hidden.hide(5);
+        hidden.hide(101);
+        lens.sync_targets_hiding(&snap, LensGoodsView::Market, &hidden.goods);
+        let shown = listed_goods(&lens);
+        assert_eq!(shown.len(), 39);
+        assert!(!shown.contains(&5), "hidden good has no flock");
+        // Still selectable in the detail bar: its quote is still in the snapshot.
+        assert!(crate::lens_ui::quote_of(&snap, 5).is_some());
+
+        lens.sync_targets_hiding(&snap, LensGoodsView::Auctions, &hidden.goods);
+        let shown = listed_goods(&lens);
+        assert_eq!(shown, vec![100, 102, 103], "hidden auction good has no flock");
+
+        hidden.show(5);
+        hidden.show(101);
+        lens.sync_targets_hiding(&snap, LensGoodsView::Market, &hidden.goods);
+        assert!(listed_goods(&lens).contains(&5), "shown again, the flock returns");
+        hidden.hide(2);
+        hidden.hide(3);
+        hidden.show_all();
+        lens.sync_targets_hiding(&snap, LensGoodsView::Auctions, &hidden.goods);
+        assert_eq!(listed_goods(&lens), vec![100, 101, 102, 103]);
+    }
+
+    #[test]
+    fn hiding_frees_a_chart_slot_past_the_cap() {
+        let market: Vec<GoodQuote> = (1..=(MAX_CHART_GOODS as usize + 3)).map(quote).collect();
+        let snap = SimSnapshot { day: 3, example_name: "Market Town".into(), top_goods: market, ..default() };
+        let mut lens = LensState::default();
+        lens.sync_targets_for(&snap, LensGoodsView::Market);
+        assert_eq!(listed_goods(&lens).len(), MAX_CHART_GOODS);
+        let hidden: std::collections::BTreeSet<usize> = [1].into_iter().collect();
+        lens.sync_targets_hiding(&snap, LensGoodsView::Market, &hidden);
+        let shown = listed_goods(&lens);
+        assert_eq!(shown.len(), MAX_CHART_GOODS);
+        assert!(!shown.contains(&1));
+        assert!(shown.contains(&(MAX_CHART_GOODS + 1)), "the next good takes the freed slot");
+    }
+}

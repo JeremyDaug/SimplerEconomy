@@ -83,6 +83,10 @@ pub struct DetailBody;
 #[derive(Component)]
 pub struct BottomBar;
 
+/// Lower-left Hidden Goods box, just above the bottom ticker.
+#[derive(Component)]
+pub struct HiddenGoodsPanel;
+
 /// Right-side bar of starred goods.
 #[derive(Component)]
 pub struct FavoritesZone;
@@ -134,6 +138,14 @@ pub enum UiAction {
     /// Set a good's color override; None resets it.
     SetColor(usize, Option<u32>),
     SelectGood(usize),
+    /// Hide a shown good, or show a hidden one (detail bar button).
+    ToggleHidden(usize),
+    /// Hide a good (ticker pill's hide button).
+    HideGood(usize),
+    /// Show a hidden good again (Hidden Goods box).
+    ShowGood(usize),
+    /// Show every hidden good again.
+    ShowAllGoods,
 }
 
 /// Text fields the UI refreshes.
@@ -176,11 +188,13 @@ pub fn build_app() -> App {
     .init_resource::<MoodState>()
     .init_resource::<LensState>()
     .init_resource::<lens::LensGoodsView>()
+    .init_resource::<lens::HiddenGoods>()
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
     .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui).chain())
     .add_observer(on_button)
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation).chain())
+    .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods).chain())
     .add_systems(
         Update,
         (
@@ -432,7 +446,7 @@ fn setup_ui(mut commands: Commands) {
         .with_children(|p| {
             p.spawn((
                 text(
-                    "Market chart: one streamer per good  |  points pops, bricks firms, stars gov, cylinders institutions, diamonds foreign  |  buyers lead, sellers trail",
+                    "Market chart: one streamer per good  |  points pops, bricks firms, stars gov, cylinders institutions, diamonds foreign  |  buyers lead, sellers trail  |  right-click a flock: hide",
                     11.0,
                     INK,
                 ),
@@ -470,6 +484,27 @@ fn setup_ui(mut commands: Commands) {
                 Node { position_type: PositionType::Absolute, left: px(0), align_items: AlignItems::Center, column_gap: px(22), ..default() },
             ));
         });
+
+    // Playing: lower-left Hidden Goods box, just above the bottom ticker.
+    // refresh_frame shifts it right of the left detail bar while open.
+    commands.spawn((
+        ModeRoot(AppMode::Playing),
+        HiddenGoodsPanel,
+        GlobalZIndex(36),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(12),
+            bottom: px(56),
+            width: px(frame::HIDDEN_BOX_WIDTH),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(4),
+            padding: UiRect::axes(px(8), px(4)),
+            border: UiRect::all(px(2)),
+            ..default()
+        },
+        BackgroundColor(hex(CREAM).with_alpha(0.95)),
+        BorderColor::all(hex(INK)),
+    ));
 
     // Playing: right-side favorites bar, vertically scrollable.
     commands.spawn((
@@ -551,6 +586,7 @@ fn on_button(
     mut bridge: ResMut<ThreadedSim>,
     mut selected_good: ResMut<lens::SelectedGood>,
     mut prefs: ResMut<GoodPrefs>,
+    mut hidden: ResMut<lens::HiddenGoods>,
     mut lens_cam: ResMut<LensCamera>,
     mut goods_view: ResMut<lens::LensGoodsView>,
     mut next_mode: ResMut<NextState<AppMode>>,
@@ -643,6 +679,10 @@ fn on_button(
                 prefs.colors.remove(&good);
             }
         },
+        UiAction::ToggleHidden(good) => hidden.toggle(good),
+        UiAction::HideGood(good) => hidden.hide(good),
+        UiAction::ShowGood(good) => hidden.show(good),
+        UiAction::ShowAllGoods => hidden.show_all(),
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }

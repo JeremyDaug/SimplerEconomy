@@ -6,7 +6,7 @@
 use bevy::prelude::*;
 use bevy::picking::hover::HoverMap;
 
-use crate::lens::{self, Flock, GoodTooltip, HoveredGood, LensState, SelectedGood, LENS_ORIGIN};
+use crate::lens::{self, Flock, GoodTooltip, HiddenGoods, HoveredGood, LensState, SelectedGood, LENS_ORIGIN};
 use crate::sim_bridge::{GoodQuote, SimSnapshot, ROLLING_WINDOW_DAYS};
 use crate::{MainCamera, UiText, View};
 
@@ -53,10 +53,24 @@ fn flock_points(lens_state: &LensState) -> Vec<(usize, Vec2)> {
         .collect()
 }
 
+/// Pointer travel (logical px) under which a right press and release
+/// counts as a right-click rather than a right-drag pan.
+pub const RIGHT_CLICK_SLOP: f32 = 5.0;
+
+/// # Right Click Is Hide
+///
+/// Whether a right press at `press` released at `release` is a click (not
+/// a pan drag).
+pub fn is_right_click(press: Vec2, release: Vec2) -> bool {
+    (release - press).length() <= RIGHT_CLICK_SLOP
+}
+
 /// # Lens Pointer
 ///
 /// Hovers the flock under the cursor and selects it on click. Clicking
-/// empty space clears the selection.
+/// empty space clears the selection. A right-click (press and release
+/// without dragging, since right-drag pans the chart) on a flock hides
+/// that good.
 #[allow(clippy::too_many_arguments)]
 pub fn lens_pointer(
     buttons: Res<ButtonInput<MouseButton>>,
@@ -69,11 +83,14 @@ pub fn lens_pointer(
     lens_state: Res<LensState>,
     mut hovered_good: ResMut<HoveredGood>,
     mut selected_good: ResMut<SelectedGood>,
+    mut hidden: ResMut<HiddenGoods>,
+    mut right_press: Local<Option<(Vec2, Option<usize>)>>,
 ) {
     if *view != View::MarketLens || blend.0 < 0.99 {
         if hovered_good.0.is_some() {
             hovered_good.0 = None;
         }
+        *right_press = None;
         return;
     }
     let over_ui = hover.values().any(|hits| hits.keys().any(|e| nodes.get(*e).is_ok()));
@@ -91,6 +108,21 @@ pub fn lens_pointer(
     }
     if buttons.just_pressed(MouseButton::Left) && !over_ui && selected_good.0 != hit_good {
         selected_good.0 = hit_good;
+    }
+    let cursor = windows.single().ok().and_then(|w| w.cursor_position());
+    if buttons.just_pressed(MouseButton::Right) {
+        *right_press = if over_ui { None } else { cursor.map(|c| (c, hit_good)) };
+    }
+    if buttons.just_released(MouseButton::Right)
+        && let Some((press, pressed_good)) = right_press.take()
+        && let (Some(release), Some(good)) = (cursor, pressed_good)
+        && !over_ui
+        && is_right_click(press, release)
+        && hit_good == Some(good)
+    {
+        // Hide the flock; a selected good stays selected so its detail
+        // bar (with the Show button) remains open.
+        hidden.hide(good);
     }
 }
 
@@ -145,7 +177,7 @@ pub fn refresh_lens_ui(
                     q.rolling_volume,
                     q.buyers(),
                     q.sellers(),
-                ),
+                ) + "\nRight-click: hide",
                 None => String::new(),
             },
             _ => continue,
@@ -217,5 +249,16 @@ pub fn refresh_lens_ui(
                 _ => *vis = Visibility::Hidden,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod right_click_tests {
+    use super::*;
+
+    #[test]
+    fn right_click_is_distinguished_from_a_right_drag_pan() {
+        assert!(is_right_click(Vec2::new(100.0, 100.0), Vec2::new(102.0, 101.0)));
+        assert!(!is_right_click(Vec2::new(100.0, 100.0), Vec2::new(140.0, 100.0)), "a drag pans, it does not hide");
     }
 }
