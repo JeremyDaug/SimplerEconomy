@@ -1169,3 +1169,31 @@ mass = 0.0
 volume = 0.0
 decay_rate = 0.0
 tags = ["immobile"]
+
+[[goods]]
+id = 148
+name = "irrigation_works"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 149
+name = "farm_machinery"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 150
+name = "crude_oil"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 151
+name = "early_aircraft"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01

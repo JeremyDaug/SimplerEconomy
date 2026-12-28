@@ -1777,3 +1777,31 @@ name = "improve land"
 categories = ["construction", "agriculture"]
 inputs = [{ good = 0, amount = 10.0 }]
 outputs = [{ good = 147, amount = 1.0 }]
+
+[[processes]]
+id = 148
+name = "make irrigation_works"
+categories = ['agriculture']
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 148, amount = 1.0 }]
+
+[[processes]]
+id = 149
+name = "make farm_machinery"
+categories = ['agriculture', 'machinery']
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 149, amount = 1.0 }]
+
+[[processes]]
+id = 150
+name = "make crude_oil"
+categories = ['energy']
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 150, amount = 1.0 }]
+
+[[processes]]
+id = 151
+name = "make early_aircraft"
+categories = ['transport']
+inputs = [{ good = 0, amount = 5.0 }]
+outputs = [{ good = 151, amount = 1.0 }]
