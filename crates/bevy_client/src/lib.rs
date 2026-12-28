@@ -288,6 +288,25 @@ pub enum UiText {
     SectorLabel(Sector),
 }
 
+/// # Asset Root
+///
+/// The Bevy assets folder. Prefers an `assets` folder next to the executable
+/// so a portable build works without the source tree. Falls back to this
+/// crate's `assets` folder from the build.
+///
+/// Returns the assets folder path.
+fn asset_root() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let next_to_exe = dir.join("assets");
+            if next_to_exe.is_dir() {
+                return next_to_exe.to_string_lossy().into_owned();
+            }
+        }
+    }
+    concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into()
+}
+
 /// # Build App
 ///
 /// The configured app, before running. Split out so tests can step it.
@@ -303,10 +322,11 @@ pub fn build_app() -> App {
         }),
             ..default()
         })
-        // Resolve assets from this crate's folder even when the binary is
-        // launched directly from the workspace root or elsewhere.
+        // Prefer assets next to the executable so a portable build finds them.
+        // Otherwise resolve assets from this crate's folder even when the binary
+        // is launched directly from the workspace root or elsewhere.
         .set(AssetPlugin {
-            file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+            file_path: asset_root(),
             ..default()
         }),
     )
