@@ -7,6 +7,7 @@
 pub mod boids;
 pub mod frame;
 pub mod framing;
+pub mod good_details;
 pub mod hex;
 pub mod lens;
 pub mod lens_ui;
@@ -206,6 +207,12 @@ pub enum UiAction {
     ToggleHelp,
     /// Close the help pop-out.
     CloseHelp,
+    /// Open Expanded Good Details for the selected good.
+    ExpandGood,
+    /// Leave Expanded Good Details and return to the previous screen.
+    CloseExpanded,
+    /// Chart timeframe on Expanded Good Details.
+    SetTimeframe(good_details::Timeframe),
 }
 
 /// Text fields the UI refreshes.
@@ -261,15 +268,16 @@ pub fn build_app() -> App {
     .init_resource::<lens::HiddenGoods>()
     .init_resource::<HiddenPopoutOpen>()
     .init_resource::<HelpOpen>()
+    .init_resource::<good_details::ExpandedDetails>()
     .init_resource::<frame::TickerRightClicks>()
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui, good_details::setup_expanded).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
     .add_observer(on_popup_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, sync_popouts).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -284,6 +292,7 @@ pub fn build_app() -> App {
             refresh_ui,
             lens_ui::refresh_lens_ui,
             frame::refresh_frame,
+            good_details::refresh_expanded,
             frame::refresh_pills,
             frame::scroll_ticker,
             frame::scroll_favorites,
@@ -755,7 +764,7 @@ fn setup_ui(mut commands: Commands) {
 /// Controls listed in the help pop-out: only bindings that actually work.
 pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("Space", "Pause or resume the simulation"),
-    ("Esc", "Market Lens: clear the selected good, then return to the Home Hex"),
+    ("Esc", "Close help, then Hidden Goods, then Expanded Details; in the Market Lens clear the good, then return to the Home Hex"),
     ("W A S D / Arrow keys", "Pan the Market Lens"),
     ("+ or =", "Zoom the Market Lens in"),
     ("-", "Zoom the Market Lens out"),
@@ -764,12 +773,14 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("Left-click Market again", "Open the Market Lens"),
     ("Left-click a flock", "Select that good (empty chart clears it)"),
     ("Left-click a ticker pill", "Open that good's detail bar"),
+    ("Expand Details (good detail bar)", "Open Expanded Good Details: charts and tables for that good"),
     ("Left-click a favorite", "Open that good's detail bar"),
     ("Right-click a flock", "Hide that good (right-drag pans instead)"),
     ("Double right-click a ticker pill", "Hide that good"),
     ("Right-drag or middle-drag", "Pan the Market Lens"),
     ("Scroll wheel", "Zoom the Market Lens; scroll favorites or the hidden list"),
 ];
+
 
 /// # On Button
 ///
@@ -886,6 +897,7 @@ fn on_button(
         UiAction::ShowAllGoods => hidden.show_all(),
         // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
+        UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -898,6 +910,8 @@ fn handle_keys(
     mut bridge: ResMut<ThreadedSim>,
     mut help: ResMut<HelpOpen>,
     mut popout: ResMut<HiddenPopoutOpen>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    
 ) {
     let playing = *mode.get() == AppMode::Playing;
     if playing && keys.just_pressed(KeyCode::Slash) {
@@ -911,6 +925,12 @@ fn handle_keys(
     if keys.just_pressed(KeyCode::Escape) && playing && popout.0 {
         // Then the Hidden Goods pop-out.
         popout.0 = false;
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && expanded.is_open() {
+        // Then Expanded Good Details returns to the screen it was opened from.
+        expanded.good = None;
+        bridge.send(SimCommand::InspectGood(None));
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
@@ -936,6 +956,10 @@ fn on_popup_button(
     parents: Query<&ChildOf>,
     mut popout: ResMut<HiddenPopoutOpen>,
     mut help: ResMut<HelpOpen>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    selected_good: Res<lens::SelectedGood>,
+    view: Res<View>,
+    mut bridge: ResMut<ThreadedSim>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -955,8 +979,50 @@ fn on_popup_button(
         UiAction::ToggleHiddenPopout => popout.toggle(),
         UiAction::ToggleHelp => help.toggle(),
         UiAction::CloseHelp => help.close(),
+        UiAction::ExpandGood => {
+            if let Some(good) = selected_good.0 {
+                expanded.from_lens = *view == View::MarketLens;
+                expanded.good = Some(good);
+                bridge.send(SimCommand::InspectGood(Some(good)));
+            }
+        }
+        UiAction::CloseExpanded => {
+            if expanded.is_open() {
+                expanded.good = None;
+                bridge.send(SimCommand::InspectGood(None));
+            }
+        }
+        UiAction::SetTimeframe(tf) => expanded.timeframe = tf,
         _ => {}
     }
+}
+
+/// # Sync Inspection
+///
+/// While Expanded Good Details is open, follows the selected good: a
+/// ticker pill or favorite clicked meanwhile switches the screen to that
+/// good and asks the sim thread for its detail (even while paused).
+/// Leaving play closes the screen.
+fn sync_inspection(
+    mode: Res<State<AppMode>>,
+    selected_good: Res<lens::SelectedGood>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    mut bridge: ResMut<ThreadedSim>,
+    mut last_selected: Local<Option<usize>>,
+) {
+    if *mode.get() != AppMode::Playing && expanded.is_open() {
+        expanded.good = None;
+        bridge.send(SimCommand::InspectGood(None));
+    }
+    if expanded.is_open() && selected_good.0 != *last_selected {
+        if let Some(good) = selected_good.0 {
+            if expanded.good != Some(good) {
+                expanded.good = Some(good);
+                bridge.send(SimCommand::InspectGood(Some(good)));
+            }
+        }
+    }
+    *last_selected = selected_good.0;
 }
 
 /// # On Ticker Right Click

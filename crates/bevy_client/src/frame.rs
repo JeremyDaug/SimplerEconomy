@@ -344,6 +344,9 @@ fn build_good_detail(p: &mut ChildSpawnerCommands, good: usize, prefs: &GoodPref
         .with_child((label(if fav { "Unpin favorite" } else { "Pin favorite" }, 14.0, INK), DetailCell::PinLabel));
         small_button(row, "Close", UiAction::CloseGood, CREAM, 64.0);
     });
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
+        small_button(row, "Expand Details", UiAction::ExpandGood, 0xF1DFA8, 130.0);
+    });
     // Hide / Show: turns this good off (chart and ticker) or back on.
     p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
         row.spawn((
@@ -471,6 +474,7 @@ pub fn refresh_frame(
     hidden: Res<HiddenGoods>,
     view: Res<View>,
     mode: Res<State<AppMode>>,
+    expanded: Res<crate::good_details::ExpandedDetails>,
     bodies: Query<Entity, With<DetailBody>>,
     mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPopout>)>,
     mut titles: Query<(&crate::UiText, &mut Text), Without<DetailCell>>,
@@ -493,7 +497,8 @@ pub fn refresh_frame(
     if last.detail.as_ref() != Some(&(key.clone(), show_lens_button)) {
         last.detail = Some((key.clone(), show_lens_button));
         for mut node in bars.iter_mut() {
-            node.display = if key == DetailKey::None { Display::None } else { Display::Flex };
+            // Tucked away while Expanded Good Details has the canvas.
+            node.display = if key == DetailKey::None || expanded.is_open() { Display::None } else { Display::Flex };
         }
         for body in bodies.iter() {
             commands.entity(body).despawn_related::<Children>();
@@ -502,6 +507,12 @@ pub fn refresh_frame(
                 DetailKey::Sector(sector) => build_sector_detail(p, *sector, &snapshot),
                 DetailKey::None => {}
             });
+        }
+    }
+    for mut node in bars.iter_mut() {
+        let want = if key == DetailKey::None || expanded.is_open() { Display::None } else { Display::Flex };
+        if node.display != want {
+            node.display = want;
         }
     }
     for (kind, mut t) in titles.iter_mut() {
