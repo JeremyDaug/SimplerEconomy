@@ -882,8 +882,21 @@ pub(crate) fn fit_removal(spent: f64, used: f64, held: f64) -> (f64, f64) {
     if spent == 0.0 {
         return (0.0, held);
     }
-    let used = used * held / removed;
-    ((held - used).max(0.0), used)
+    let mut used = (used * held / removed).min(held);
+    let mut spent = (held - used).max(0.0);
+    // IEEE-754 rounding can make (held - used) + used exceed held by 1 ulp,
+    // or make (held - spent) - used go slightly negative. Trim by ulps so
+    // the returned pair always fits inside held in both sum and subtraction.
+    while spent + used > held || (held - spent) - used < 0.0 {
+        if spent > 0.0 {
+            spent = f64::from_bits(spent.to_bits() - 1);
+        } else if used > 0.0 {
+            used = f64::from_bits(used.to_bits() - 1);
+        } else {
+            break;
+        }
+    }
+    (spent, used)
 }
 
 /// # Process Result
@@ -3105,6 +3118,17 @@ mod fit_removal_should {
     fn leave_a_take_that_fits_or_a_real_overdraw() {
         assert_eq!(fit_removal(2.0, 1.0, 4.0), (2.0, 1.0));
         assert_eq!(fit_removal(5.0, 0.0, 4.0), (5.0, 0.0));
+    }
+
+    #[test]
+    fn never_overshoots_held_when_splitting_spent_and_used() {
+        // Values where naive (held - used) + used rounds up to held + 1 ulp.
+        let held = 921.5275135263299_f64;
+        let used_in = 375.0512073695581_f64;
+        let spent_in = (held - used_in) + 1e-11;
+        let (spent, used) = fit_removal(spent_in, used_in, held);
+        assert!(spent + used <= held, "sum {} exceeded held {}", spent + used, held);
+        assert!((held - spent) - used >= 0.0, "two-step subtract went negative");
     }
 }
 

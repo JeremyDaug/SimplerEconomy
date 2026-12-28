@@ -117,6 +117,10 @@ pub struct GoodQuote {
     pub recent_price: f64,
     /// Mean units made a day over the rolling window.
     pub rolling_production: f64,
+    /// Mean units offered a day over the rolling window.
+    pub rolling_offered: f64,
+    /// Mean units sought a day over the rolling window.
+    pub rolling_sought: f64,
     /// [rolling_trend] as a percent of the earlier rolling price, so goods
     /// at different price levels compare. The multi-day move the tickers show.
     pub trend_pct: f64,
@@ -172,6 +176,10 @@ pub struct GoodHistory {
     pub volumes: Vec<f64>,
     /// Units made on each recorded day, oldest first.
     pub productions: Vec<f64>,
+    /// Units offered on each recorded day, oldest first.
+    pub offereds: Vec<f64>,
+    /// Units sought on each recorded day, oldest first.
+    pub soughts: Vec<f64>,
     /// Rolling prices recorded on earlier captures, oldest first, at most
     /// [ROLLING_WINDOW_DAYS] + 1 long.
     pub rolling_prices: Vec<f64>,
@@ -474,6 +482,534 @@ pub fn capture_techs(state: &PlayState) -> Vec<TechSnapshot> {
         .collect()
 }
 
+/// # Actor Key
+///
+/// Identifies one actor across the four actor kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ActorKey {
+    Pop(usize),
+    Firm(usize),
+    Government(usize),
+    Institution(usize),
+}
+
+impl ActorKey {
+    pub fn id(self) -> usize {
+        match self {
+            ActorKey::Pop(id) | ActorKey::Firm(id) | ActorKey::Government(id) | ActorKey::Institution(id) => id,
+        }
+    }
+
+    pub fn kind(self) -> ActorSummaryKind {
+        match self {
+            ActorKey::Pop(_) => ActorSummaryKind::Pop,
+            ActorKey::Firm(_) => ActorSummaryKind::Firm,
+            ActorKey::Government(_) => ActorSummaryKind::Government,
+            ActorKey::Institution(_) => ActorSummaryKind::Institution,
+        }
+    }
+
+    fn from_actor(actor: simpler_economy::game::actor::Actor) -> Option<ActorKey> {
+        use simpler_economy::game::actor::Actor;
+        match actor {
+            Actor::Pop(id) => Some(ActorKey::Pop(id)),
+            Actor::Firm(id) => Some(ActorKey::Firm(id)),
+            Actor::Institution(id) => Some(ActorKey::Institution(id)),
+            Actor::Nation(id) => Some(ActorKey::Government(id)),
+        }
+    }
+}
+
+/// # Actor Summary Kind
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActorSummaryKind {
+    Pop,
+    Firm,
+    Government,
+    Institution,
+}
+
+impl ActorSummaryKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ActorSummaryKind::Pop => "Pop",
+            ActorSummaryKind::Firm => "Firm",
+            ActorSummaryKind::Government => "Government",
+            ActorSummaryKind::Institution => "Institution",
+        }
+    }
+}
+
+/// # Work Mode
+///
+/// How an actor makes its living, which decides how it flies on the Actor
+/// Summary screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WorkMode {
+    /// Governments, institutions, firms, and pops that neither sell labor
+    /// nor live off subsistence or a cottage craft (for example owners).
+    Independent,
+    /// A pop whose labor someone bought today, or that works for an
+    /// institution or the government.
+    Employed,
+    /// A pop living mostly off subsistence.
+    Subsistence,
+    /// A pop running its own cottage craft.
+    Craft,
+}
+
+impl WorkMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkMode::Independent => "Independent",
+            WorkMode::Employed => "Employed",
+            WorkMode::Subsistence => "Subsistence",
+            WorkMode::Craft => "Craft",
+        }
+    }
+}
+
+/// # Actor Node Snapshot
+///
+/// One actor on the Actor Summary screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActorNodeSnapshot {
+    pub key: ActorKey,
+    pub name: String,
+    pub kind: ActorSummaryKind,
+    /// Market value of everything the actor holds (coin, savings, bank
+    /// deposits, goods, capital), time and untradeable goods left out.
+    /// Governments subtract their debt.
+    pub wealth: f64,
+    /// Mean wealth over the last [ROLLING_WINDOW_DAYS] recorded days
+    /// (fewer while the world is younger), so daily swings do not whip
+    /// the Actor Summary fliers up and down.
+    pub rolling_wealth: f64,
+    /// Coin in the actor's purse (the principal currency on hand).
+    pub cash: f64,
+    /// Log-scaled rolling-average wealth across all actors, 0 for the
+    /// poorest and 1 for the richest.
+    pub relative_wealth: f64,
+    /// Who this actor orbits: for an employed pop, the actor that bought
+    /// most of its labor today (or the institution or government it works
+    /// for); for a sub-firm, its controlling parent firm, or the
+    /// government whose chancellery it is; for an institution joined to a
+    /// government, that government. `None` for independent actors and for
+    /// subsistence and craft pops.
+    pub parent: Option<ActorKey>,
+    pub work_mode: WorkMode,
+    /// Households in a pop.
+    pub households: f64,
+    /// Pops that orbit this actor because it buys their labor.
+    pub workers: u32,
+    /// Units of labor this pop sold today.
+    pub labor_sold: f64,
+    /// Primary activity: a pop's main job line, a firm's main production
+    /// line, an institution's kind, or a government's chancellery.
+    pub activity: String,
+    /// Share of the day a pop spends on subsistence.
+    pub subsistence_rate: f64,
+    /// Standard of living for a pop (`Pop::recorded_living`).
+    pub sol: Option<f64>,
+    /// Daily return on costs / ROI for a firm (profit / costs, or profit / wealth).
+    pub roi: Option<f64>,
+    /// Believer households for an institution.
+    pub followers: Option<f64>,
+    /// Daily fiscal balance (income - expenses) for a government.
+    pub balance: Option<f64>,
+}
+
+fn process_name(state: &PlayState, process: usize) -> Option<String> {
+    if process == 0 {
+        return None;
+    }
+    state.factuals.get_process(process).map(|p| p.name.clone())
+}
+
+
+/// # Actor Day Sample
+///
+/// One actor's wealth and raw parent (labor buyer) on one recorded day.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActorDaySample {
+    pub day: u64,
+    pub wealth: f64,
+    /// Parent as captured that day, before employer smoothing.
+    pub parent: Option<ActorKey>,
+}
+
+/// # Smooth Actors
+///
+/// Fills each actor's 10-day rolling-average wealth and, for pops, keeps
+/// the employer steady: the smoothed employer is the one that bought the
+/// pop's labor on the most of the last [ROLLING_WINDOW_DAYS] days (ties
+/// keep the previous employer, then today's), so a one-day flip does not
+/// move a worker to another orbit. Also returns the updated history.
+fn smooth_actors(
+    day: u64,
+    previous: Option<&SimSnapshot>,
+    nodes: &mut [ActorNodeSnapshot],
+) -> std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>> {
+    use std::collections::BTreeMap;
+    let restarted = previous.is_none_or(|p| day < p.day);
+    let mut history: BTreeMap<ActorKey, Vec<ActorDaySample>> = if restarted {
+        BTreeMap::new()
+    } else {
+        previous.map(|p| (*p.actor_history).clone()).unwrap_or_default()
+    };
+    let prev_parent: BTreeMap<ActorKey, Option<ActorKey>> = if restarted {
+        BTreeMap::new()
+    } else {
+        previous.map(|p| p.actors.iter().map(|n| (n.key, n.parent)).collect()).unwrap_or_default()
+    };
+    let live: std::collections::BTreeSet<ActorKey> = nodes.iter().map(|n| n.key).collect();
+    history.retain(|k, _| live.contains(k));
+    for n in nodes.iter_mut() {
+        let series = history.entry(n.key).or_default();
+        if series.last().is_some_and(|s| s.day == day) {
+            series.pop();
+        }
+        // A restarted day counter inside the same world: drop newer samples.
+        series.retain(|s| s.day < day);
+        series.push(ActorDaySample { day, wealth: n.wealth, parent: n.parent });
+        if series.len() > ROLLING_WINDOW_DAYS {
+            let drop = series.len() - ROLLING_WINDOW_DAYS;
+            series.drain(0..drop);
+        }
+        n.rolling_wealth = series.iter().map(|s| s.wealth).sum::<f64>() / series.len().max(1) as f64;
+
+        if n.kind == ActorSummaryKind::Pop {
+            let mut counts: BTreeMap<Option<ActorKey>, usize> = BTreeMap::new();
+            for s in series.iter() {
+                *counts.entry(s.parent).or_insert(0) += 1;
+            }
+            let best = counts.values().copied().max().unwrap_or(0);
+            let leaders: Vec<Option<ActorKey>> = counts.iter().filter(|(_, c)| **c == best).map(|(k, _)| *k).collect();
+            let prev = prev_parent.get(&n.key).copied().flatten();
+            let chosen = if leaders.contains(&n.parent) && leaders.len() == 1 {
+                n.parent
+            } else if prev.is_some_and(|p| leaders.contains(&Some(p))) {
+                prev
+            } else if leaders.contains(&n.parent) {
+                n.parent
+            } else {
+                leaders.first().copied().flatten()
+            };
+            let chosen = chosen.filter(|p| live.contains(p));
+            if chosen != n.parent {
+                n.parent = chosen;
+                if chosen.is_some() {
+                    n.work_mode = WorkMode::Employed;
+                } else if n.work_mode == WorkMode::Employed {
+                    // No steady employer: fall back to its own living.
+                    n.work_mode = if n.subsistence_rate >= 0.5 { WorkMode::Subsistence } else { WorkMode::Independent };
+                }
+            } else if chosen.is_some() {
+                n.work_mode = WorkMode::Employed;
+            }
+        }
+    }
+    // Worker counts follow the smoothed employers.
+    let mut workers: BTreeMap<ActorKey, u32> = BTreeMap::new();
+    for n in nodes.iter() {
+        if n.kind == ActorSummaryKind::Pop
+            && let Some(p) = n.parent
+        {
+            *workers.entry(p).or_insert(0) += 1;
+        }
+    }
+    for n in nodes.iter_mut() {
+        n.workers = workers.get(&n.key).copied().unwrap_or(0);
+    }
+    history
+}
+
+/// # Capture Actors
+///
+/// Copies every live actor into an [ActorNodeSnapshot], with wealth from
+/// real holdings and parents from real labor purchases, hiring, roles,
+/// and ownership.
+pub fn capture_actors(
+    state: &PlayState,
+    previous: Option<&SimSnapshot>,
+) -> (Vec<ActorNodeSnapshot>, std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>>) {
+    use simpler_economy::game::actor::Actor;
+    use simpler_economy::game::good::TIME;
+    use simpler_economy::game::pop::PopRole;
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    let factuals = &state.factuals;
+    let market = &state.market;
+    let coin = market.principal();
+    let price = |good: usize| -> f64 {
+        if good == TIME || factuals.get_good(good).is_some_and(|g| g.is_untradeable()) {
+            return 0.0;
+        }
+        let p = market.price(good);
+        if p.is_finite() && p > 0.0 { p } else { 0.0 }
+    };
+    let labor_goods: BTreeSet<usize> = factuals
+        .processes
+        .values()
+        .filter(|p| p.is_labor())
+        .flat_map(|p| p.outputs.iter().map(|o| o.good))
+        .collect();
+
+    let live_firms: BTreeSet<usize> = state.actors.firms.values().filter(|f| !f.dead).map(|f| f.id).collect();
+    let mut nodes: Vec<ActorNodeSnapshot> = Vec::new();
+    let blank = |key: ActorKey, name: String| ActorNodeSnapshot {
+        key,
+        name,
+        kind: key.kind(),
+        wealth: 0.0,
+        rolling_wealth: 0.0,
+        cash: 0.0,
+        relative_wealth: 0.5,
+        parent: None,
+        work_mode: WorkMode::Independent,
+        households: 0.0,
+        workers: 0,
+        labor_sold: 0.0,
+        activity: String::new(),
+        subsistence_rate: 0.0,
+        sol: None,
+        roi: None,
+        followers: None,
+        balance: None,
+    };
+
+    // Governments.
+    let mut nation_ids: Vec<usize> = state.actors.nations.keys().copied().collect();
+    nation_ids.sort_unstable();
+    for id in &nation_ids {
+        let n = &state.actors.nations[id];
+        let mut node = blank(ActorKey::Government(*id), if n.name.is_empty() { format!("Government {id}") } else { n.name.clone() });
+        node.wealth = n.property.iter().map(|(&g, &q)| q * price(g)).sum::<f64>() - n.debt.max(0.0) - n.foreign_debt.max(0.0);
+        node.cash = coin.and_then(|c| n.property.get(&c).copied()).unwrap_or(0.0);
+        node.balance = Some(n.last_day.income() - n.last_day.expenses());
+        node.activity = match n.bureaucracy_firm.filter(|f| live_firms.contains(f)) {
+            Some(f) => format!("Chancellery: {}", state.actors.firms[&f].name),
+            None => "Government".into(),
+        };
+        nodes.push(node);
+    }
+
+    // Institutions.
+    let mut inst_ids: Vec<usize> = state.actors.institutions.keys().copied().collect();
+    inst_ids.sort_unstable();
+    for id in &inst_ids {
+        let inst = &state.actors.institutions[id];
+        let data = factuals.institutions.get(id);
+        let name = data.map(|d| d.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Institution {id}"));
+        let mut node = blank(ActorKey::Institution(*id), name);
+        let holdings = inst.holdings();
+        node.wealth = holdings.iter().map(|&(g, q)| q * price(g)).sum();
+        node.cash = coin.and_then(|c| holdings.iter().find(|(g, _)| *g == c).map(|(_, q)| *q)).unwrap_or(0.0);
+        node.followers = Some(inst.last_day.believer_households.max(0.0));
+        node.activity = data.map(|d| format!("{:?}", d.kind)).unwrap_or_else(|| "Institution".into());
+        node.parent = inst.nation_id.filter(|n| state.actors.nations.contains_key(n)).map(ActorKey::Government);
+        nodes.push(node);
+    }
+
+    // Firms.
+    let mut firm_ids: Vec<usize> = live_firms.iter().copied().collect();
+    firm_ids.sort_unstable();
+    let bureau_owner: HashMap<usize, usize> = state
+        .actors
+        .nations
+        .values()
+        .filter_map(|n| n.bureaucracy_firm.map(|f| (f, n.id)))
+        .collect();
+    for id in &firm_ids {
+        let f = &state.actors.firms[id];
+        let mut node = blank(ActorKey::Firm(*id), if f.name.is_empty() { format!("Firm {id}") } else { f.name.clone() });
+        node.wealth = f.property.iter().map(|(&g, row)| row.quantity * price(g)).sum();
+        node.cash = coin.and_then(|c| f.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
+        let b = &f.budget;
+        let costs = b.input_cost + b.rot_cost + b.depreciation + b.wage + b.research;
+        let profit = b.sold_value - costs;
+        node.roi = Some(if costs > 1e-9 {
+            profit / costs
+        } else if node.wealth > 1e-9 {
+            profit / node.wealth
+        } else {
+            0.0
+        });
+        let mut lines: Vec<(f64, usize)> = f
+            .production_lines()
+            .filter(|l| l.process != 0)
+            .map(|l| (l.completed.max(l.target.unwrap_or(0.0)), l.process))
+            .collect();
+        lines.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        node.activity = lines.first().and_then(|(_, p)| process_name(state, *p)).unwrap_or_else(|| "No production line".into());
+        node.parent = market
+            .ownership_graph
+            .controlling_parent_of(*id)
+            .filter(|p| live_firms.contains(p) && p != id)
+            .map(ActorKey::Firm)
+            .or_else(|| bureau_owner.get(id).map(|n| ActorKey::Government(*n)));
+        nodes.push(node);
+    }
+
+    // Break parent cycles between firms (mutual holdings) by dropping the
+    // link of the higher id.
+    {
+        let parents: HashMap<ActorKey, ActorKey> = nodes.iter().filter_map(|n| n.parent.map(|p| (n.key, p))).collect();
+        let mut drop: Vec<ActorKey> = Vec::new();
+        for start in parents.keys() {
+            let mut seen = vec![*start];
+            let mut cur = *start;
+            while let Some(&next) = parents.get(&cur) {
+                if let Some(at) = seen.iter().position(|k| *k == next) {
+                    let cycle = &seen[at..];
+                    if let Some(&top) = cycle.iter().max() {
+                        drop.push(top);
+                    }
+                    break;
+                }
+                seen.push(next);
+                cur = next;
+            }
+        }
+        for n in nodes.iter_mut() {
+            if drop.contains(&n.key) {
+                n.parent = None;
+            }
+        }
+    }
+
+    // Labor buyers per pop: units of labor goods each buyer took from it today.
+    let mut labor_buyers: HashMap<usize, BTreeMap<ActorKey, f64>> = HashMap::new();
+    for (&(seller, buyer, good), &units) in &market.deal_pairs {
+        if let Actor::Pop(pop) = seller
+            && labor_goods.contains(&good)
+            && units > 0.0
+            && let Some(b) = ActorKey::from_actor(buyer)
+        {
+            if b == ActorKey::Pop(pop) {
+                continue;
+            }
+            *labor_buyers.entry(pop).or_default().entry(b).or_insert(0.0) += units;
+        }
+    }
+    // Priest time hired by institutions.
+    let mut priest_of: HashMap<usize, (usize, f64)> = HashMap::new();
+    for inst in state.actors.institutions.values() {
+        for (&pop, &time) in &inst.last_day.priests {
+            // Token priest time (tiny slivers of spare time) does not make a
+            // pop an institution's worker.
+            if time >= 0.25 {
+                let slot = priest_of.entry(pop).or_insert((inst.id, 0.0));
+                if time > slot.1 {
+                    *slot = (inst.id, time);
+                }
+            }
+        }
+    }
+    let exists = |k: ActorKey| match k {
+        ActorKey::Pop(id) => state.actors.pops.contains_key(&id),
+        ActorKey::Firm(id) => live_firms.contains(&id),
+        ActorKey::Government(id) => state.actors.nations.contains_key(&id),
+        ActorKey::Institution(id) => state.actors.institutions.contains_key(&id),
+    };
+
+    let mut pop_ids: Vec<usize> = state.actors.pops.keys().copied().collect();
+    pop_ids.sort_unstable();
+    for id in &pop_ids {
+        let p = &state.actors.pops[id];
+        let mut node = blank(ActorKey::Pop(*id), format!("Pop {id}"));
+        node.households = p.demographics.household.count;
+        node.subsistence_rate = p.subsistence_rate;
+        node.sol = p.recorded_living().filter(|s| s.is_finite());
+        node.wealth = p.property.iter().map(|(&g, row)| row.quantity * price(g)).sum::<f64>()
+            + p.savings().iter().map(|(&g, &q)| q * price(g)).sum::<f64>()
+            + p.bank_deposits().max(0.0);
+        node.cash = coin.and_then(|c| p.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0)
+            + coin.and_then(|c| p.savings().get(&c).copied()).unwrap_or(0.0);
+
+        // Main job line: the one that finished the most runs.
+        let mut best_labor: Option<(f64, usize)> = None;
+        let mut best_craft: Option<(f64, usize)> = None;
+        for line in p.job.lines.iter().filter(|l| l.process != 0) {
+            let Some(proc) = factuals.get_process(line.process) else { continue };
+            let work = line.completed.max(0.0);
+            let slot = if proc.is_labor() { &mut best_labor } else { &mut best_craft };
+            if slot.is_none_or(|(w, _)| work > w) {
+                *slot = Some((work, line.process));
+            }
+        }
+
+        let sold: f64 = labor_goods.iter().map(|g| market.sold.get(&(Actor::Pop(*id), *g)).map(|v| v.0).unwrap_or(0.0)).sum();
+        node.labor_sold = sold;
+        let buyer = labor_buyers
+            .get(id)
+            .and_then(|m| {
+                m.iter()
+                    .filter(|(k, _)| exists(**k))
+                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(a.0)))
+                    .map(|(k, _)| *k)
+            });
+        let gov_role = matches!(p.role, PopRole::Soldier | PopRole::Conscript | PopRole::GovernmentAgent | PopRole::Politico);
+        let government = nation_ids.first().map(|n| ActorKey::Government(*n));
+        if gov_role && government.is_some() {
+            node.parent = government;
+            node.work_mode = WorkMode::Employed;
+        } else if let Some(b) = buyer {
+            node.parent = Some(b);
+            node.work_mode = WorkMode::Employed;
+        } else if let Some(&(inst, _)) = priest_of.get(id) {
+            node.parent = Some(ActorKey::Institution(inst));
+            node.work_mode = WorkMode::Employed;
+        } else {
+            let craft_work = best_craft.map(|(w, _)| w).unwrap_or(0.0);
+            let labor_work = best_labor.map(|(w, _)| w).unwrap_or(0.0);
+            node.work_mode = if craft_work > 1e-9 && craft_work >= labor_work {
+                WorkMode::Craft
+            } else if p.subsistence_rate >= 0.5 {
+                WorkMode::Subsistence
+            } else {
+                WorkMode::Independent
+            };
+        }
+        let labor_name = best_labor.and_then(|(_, pr)| process_name(state, pr));
+        let craft_name = best_craft.and_then(|(_, pr)| process_name(state, pr));
+        node.activity = match node.work_mode {
+            WorkMode::Employed => labor_name.or(craft_name).unwrap_or_else(|| format!("{:?}", p.role)),
+            WorkMode::Craft => craft_name.or(labor_name).unwrap_or_else(|| "Cottage craft".into()),
+            _ => craft_name.or(labor_name).unwrap_or_else(|| "Subsistence".into()),
+        };
+        if gov_role {
+            node.activity = format!("{:?}", p.role);
+        }
+        nodes.push(node);
+    }
+
+    // Worker counts.
+    let mut workers: HashMap<ActorKey, u32> = HashMap::new();
+    for n in &nodes {
+        if n.kind == ActorSummaryKind::Pop
+            && let Some(p) = n.parent
+        {
+            *workers.entry(p).or_insert(0) += 1;
+        }
+    }
+    for n in nodes.iter_mut() {
+        n.workers = workers.get(&n.key).copied().unwrap_or(0);
+    }
+
+    let history = smooth_actors(state.turn, previous, &mut nodes);
+
+    // Relative wealth: log-scaled rolling-average wealth across all actors.
+    let logs: Vec<f64> = nodes.iter().map(|n| (1.0 + n.rolling_wealth.max(0.0)).ln()).collect();
+    let lo = logs.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = logs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    for (n, l) in nodes.iter_mut().zip(logs) {
+        n.relative_wealth = if hi - lo > 1e-9 { ((l - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.5 };
+    }
+    (nodes, history)
+}
+
+
 /// # Sim Snapshot
 ///
 /// A read-only copy of what the UI shows from the live sim.
@@ -515,13 +1051,23 @@ pub struct SimSnapshot {
     pub commands_applied: u64,
     /// Daily market records per good, oldest first, up to
     /// [DETAIL_HISTORY_DAYS] days, carried from snapshot to snapshot.
-    pub detail_history: std::collections::BTreeMap<usize, Vec<GoodDaySample>>,
+    pub detail_history: std::sync::Arc<std::collections::BTreeMap<usize, Vec<GoodDaySample>>>,
     /// The good the Expanded Good Details screen is inspecting, if any.
     pub inspected_good: Option<usize>,
     /// Detail for [SimSnapshot::inspected_good], built only for that good.
     pub good_detail: Option<GoodDetailSnapshot>,
     /// Every tech of the world's tech tree with its standing, for the Tech Tree screen.
     pub techs: Vec<TechSnapshot>,
+    /// Every live actor with its wealth, work mode, and parent, for the
+    /// Actor Summary screen.
+    pub actors: Vec<ActorNodeSnapshot>,
+    /// Per-actor daily wealth and raw parent, oldest first, up to
+    /// [ROLLING_WINDOW_DAYS] days, carried from snapshot to snapshot.
+    pub actor_history: std::sync::Arc<std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>>>,
+    /// Aggregate metrics of every actor category, for the overview.
+    pub actor_overview: ActorOverviewSnapshot,
+    /// Last simulation or load error reported by the worker, if any.
+    pub last_error: Option<String>,
 }
 
 
@@ -671,10 +1217,14 @@ impl SimSnapshot {
             h.prices.push(market.price(id));
             h.volumes.push(row.volume.max(0.0));
             h.productions.push(row.production.max(0.0));
+            h.offereds.push(row.offered.max(0.0));
+            h.soughts.push(row.sought.max(0.0));
             if h.prices.len() > ROLLING_WINDOW_DAYS {
                 h.prices.remove(0);
                 h.volumes.remove(0);
                 h.productions.remove(0);
+                h.offereds.remove(0);
+                h.soughts.remove(0);
             }
         }
         let mut ranked: Vec<(usize, f64, f64)> = history
@@ -739,6 +1289,8 @@ impl SimSnapshot {
                 price_trend: row.price_trend,
                 recent_price: row.recent_price,
                 rolling_production: mean(&history[&good].productions),
+                rolling_offered: mean(&history[&good].offereds),
+                rolling_sought: mean(&history[&good].soughts),
                 trend_pct: if earlier_rolling.abs() > 1e-12 { (rolling_price - earlier_rolling) / earlier_rolling * 100.0 } else { 0.0 },
                 pops: parts.pops,
                 firms: parts.firms,
@@ -871,6 +1423,9 @@ impl SimSnapshot {
             })
             .collect();
 
+        let (actors, actor_history) = capture_actors(state, previous);
+        let actor_overview = capture_actor_overview(state, &actors);
+
         SimSnapshot {
             day: state.turn,
             example_name: example_name.to_string(),
@@ -891,10 +1446,14 @@ impl SimSnapshot {
             speed: 1.0,
             example: 0,
             commands_applied: 0,
-            detail_history,
+            detail_history: std::sync::Arc::new(detail_history),
             inspected_good: None,
             good_detail: None,
             techs: capture_techs(state),
+            actors,
+            actor_history: std::sync::Arc::new(actor_history),
+            actor_overview,
+            last_error: None,
         }
     }
 
@@ -1190,7 +1749,7 @@ impl GoodDetailSnapshot {
 /// history used by the Expanded Good Details charts. A capture repeated
 /// on the same day replaces that day's sample instead of adding one.
 fn record_detail_history(state: &PlayState, previous: Option<&SimSnapshot>) -> std::collections::BTreeMap<usize, Vec<GoodDaySample>> {
-    let mut history = previous.map(|p| p.detail_history.clone()).unwrap_or_default();
+    let mut history = previous.map(|p| (*p.detail_history).clone()).unwrap_or_default();
     for (&id, row) in state.market.goods.iter() {
         let series = history.entry(id).or_default();
         if series.last().is_some_and(|s| s.day == state.turn) {
@@ -1360,8 +1919,7 @@ impl SimBridge {
                 SimCommand::SetPaused(paused) => self.paused = paused,
                 SimCommand::TogglePause => self.paused = !self.paused,
                 SimCommand::StepOnce => {
-                    self.state.advance_turn();
-                    self.days_run += 1;
+                    self.advance_day_checked();
                 }
                 SimCommand::SetSpeed(speed) => self.speed = speed.clamp(0.25, 10.0),
                 SimCommand::Reset => {
@@ -1398,8 +1956,9 @@ impl SimBridge {
         // Cap days per frame so a slow frame does not spiral.
         while self.accumulator >= 1.0 && days < 8 {
             self.accumulator -= 1.0;
-            self.state.advance_turn();
-            self.days_run += 1;
+            if !self.advance_day_checked() {
+                break;
+            }
             days += 1;
         }
         if self.accumulator > 8.0 {
@@ -1428,11 +1987,42 @@ impl SimBridge {
     ///
     /// Writes the clock state and the carried-out command count into a
     /// snapshot, so the UI can read pause, speed, and example from it.
+    /// # Advance Day Checked
+    ///
+    /// Runs one simulation day inside `catch_unwind` so a panic in the
+    /// simulation pauses cleanly and surfaces `last_error` instead of
+    /// killing the background worker thread silently.
+    pub fn advance_day_checked(&mut self) -> bool {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.state.advance_turn();
+        }));
+        match res {
+            Ok(()) => {
+                self.days_run += 1;
+                true
+            }
+            Err(payload) => {
+                let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "simulation panicked".to_string()
+                };
+                self.paused = true;
+                self.accumulator = 0.0;
+                self.last_error = Some(format!("Day {} error: {msg}", self.state.turn));
+                false
+            }
+        }
+    }
+
     pub fn stamp(&self, snapshot: &mut SimSnapshot, commands_applied: u64) {
         snapshot.paused = self.paused;
         snapshot.speed = self.speed;
         snapshot.example = self.example;
         snapshot.commands_applied = commands_applied;
+        snapshot.last_error = self.last_error.clone();
     }
 
     /// # Seconds Until Next Day
@@ -1542,6 +2132,10 @@ impl ThreadedSim {
                 self.speed = s.speed;
                 self.example = s.example;
             }
+            self.last_error = s.last_error.clone();
+        } else if !self.is_running() && self.last_error.is_none() {
+            self.paused = true;
+            self.last_error = Some("Simulation worker stopped unexpectedly".into());
         }
         newest
     }
@@ -1646,8 +2240,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             let mut days = 0;
             while bridge.accumulator >= 1.0 && days < 8 {
                 bridge.accumulator -= 1.0;
-                bridge.state.advance_turn();
-                bridge.days_run += 1;
+                let ok = bridge.advance_day_checked();
                 days += 1;
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
                 snapshot.attach_detail(&bridge.state, inspected);
@@ -1656,6 +2249,9 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                     return;
                 }
                 changed = false;
+                if !ok {
+                    break;
+                }
             }
             if bridge.accumulator > 8.0 {
                 bridge.accumulator = 0.0;
@@ -2048,5 +2644,207 @@ mod good_detail_tests {
         assert_eq!(longest, DETAIL_HISTORY_DAYS);
         let fresh = SimSnapshot::capture(&state, "Market Town", None);
         assert!(fresh.detail_history.values().all(|h| h.len() == 1));
+    }
+}
+
+/// # Actor Overview Snapshot
+///
+/// Aggregate metrics across every actor category, shown in the left detail
+/// box as the all-actor-categories overview.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActorOverviewSnapshot {
+    pub firms: usize,
+    pub firm_wealth: f64,
+    pub firm_avg_wealth: f64,
+    /// Sum of today's firm profit: sold value less inputs, rot,
+    /// depreciation, owner wage, and research.
+    pub firm_profit: f64,
+    /// Mean over firms of today's profit divided by the firm's wealth
+    /// (capital), as a fraction. Firms with no wealth are left out.
+    pub firm_avg_roi: f64,
+    /// Firms whose smoothed profit a day (`profit_avg`) is positive.
+    pub profitable_firms: usize,
+    pub pops: usize,
+    pub households: f64,
+    pub pop_wealth: f64,
+    pub pop_avg_wealth: f64,
+    /// Household-weighted mean standard of living recorded by pops
+    /// (`Pop::recorded_living`: desire tiers satisfied plus bonuses).
+    pub pop_sol: f64,
+    pub employed: usize,
+    pub subsistence: usize,
+    pub craft: usize,
+    pub independent_pops: usize,
+    pub institutions: usize,
+    pub institution_wealth: f64,
+    /// Believer households counted today across institutions.
+    pub institution_followers: f64,
+    /// Tithe collected today across institutions.
+    pub institution_tithe: f64,
+    pub governments: usize,
+    pub government_wealth: f64,
+    pub government_treasury: f64,
+    pub government_revenue: f64,
+    pub government_expenses: f64,
+    pub government_tax: f64,
+    pub government_wages: f64,
+    pub government_debt: f64,
+}
+
+/// # Capture Actor Overview
+///
+/// Reads real firm budgets, pop desire satisfaction, institution days,
+/// and nation days.
+pub fn capture_actor_overview(state: &PlayState, actors: &[ActorNodeSnapshot]) -> ActorOverviewSnapshot {
+    let mut o = ActorOverviewSnapshot::default();
+    let wealth_of = |key: ActorKey| actors.iter().find(|n| n.key == key).map(|n| n.wealth).unwrap_or(0.0);
+    let mut roi_sum = 0.0;
+    let mut roi_n = 0usize;
+    for f in state.actors.firms.values().filter(|f| !f.dead) {
+        o.firms += 1;
+        let w = wealth_of(ActorKey::Firm(f.id));
+        o.firm_wealth += w;
+        let b = &f.budget;
+        let profit = b.sold_value - b.input_cost - b.rot_cost - b.depreciation - b.wage - b.research;
+        o.firm_profit += profit;
+        if w > 1e-9 {
+            roi_sum += profit / w;
+            roi_n += 1;
+        }
+        if f.profit_avg.is_some_and(|p| p > 0.0) {
+            o.profitable_firms += 1;
+        }
+    }
+    o.firm_avg_wealth = if o.firms > 0 { o.firm_wealth / o.firms as f64 } else { 0.0 };
+    o.firm_avg_roi = if roi_n > 0 { roi_sum / roi_n as f64 } else { 0.0 };
+
+    let mut sol_weight = 0.0;
+    for p in state.actors.pops.values() {
+        o.pops += 1;
+        let hh = p.demographics.household.count.max(0.0);
+        o.households += hh;
+        o.pop_wealth += wealth_of(ActorKey::Pop(p.id));
+        // Desire satisfaction is decayed before the day ends, so read the
+        // standard of living the pop recorded during sentiments.
+        if let Some(sol) = p.recorded_living().filter(|s| s.is_finite()) {
+            let w = if hh > 0.0 { hh } else { 1.0 };
+            o.pop_sol += sol * w;
+            sol_weight += w;
+        }
+    }
+    o.pop_avg_wealth = if o.pops > 0 { o.pop_wealth / o.pops as f64 } else { 0.0 };
+    o.pop_sol = if sol_weight > 0.0 { o.pop_sol / sol_weight } else { 0.0 };
+    for n in actors.iter().filter(|n| n.kind == ActorSummaryKind::Pop) {
+        match n.work_mode {
+            WorkMode::Employed => o.employed += 1,
+            WorkMode::Subsistence => o.subsistence += 1,
+            WorkMode::Craft => o.craft += 1,
+            WorkMode::Independent => o.independent_pops += 1,
+        }
+    }
+
+    for inst in state.actors.institutions.values() {
+        o.institutions += 1;
+        o.institution_wealth += wealth_of(ActorKey::Institution(inst.id));
+        o.institution_followers += inst.last_day.believer_households.max(0.0);
+        o.institution_tithe += inst.last_day.tithe;
+    }
+
+    let coin = state.market.principal();
+    for n in state.actors.nations.values() {
+        o.governments += 1;
+        o.government_wealth += wealth_of(ActorKey::Government(n.id));
+        o.government_treasury += coin.and_then(|c| n.property.get(&c).copied()).unwrap_or(0.0);
+        o.government_revenue += n.last_day.income();
+        o.government_expenses += n.last_day.expenses();
+        o.government_tax += n.last_day.tax_collected;
+        o.government_wages += n.last_day.wages_paid;
+        o.government_debt += n.debt.max(0.0) + n.foreign_debt.max(0.0);
+    }
+    o
+}
+
+#[cfg(test)]
+mod actor_smoothing_tests {
+    use super::*;
+
+    #[test]
+    fn rolling_wealth_averages_the_last_ten_days_and_overview_reads_real_metrics() {
+        let mut state = crate::scenario::load_example(0).expect("load firm_tester");
+        let mut prev: Option<SimSnapshot> = None;
+        let mut daily: std::collections::BTreeMap<ActorKey, Vec<f64>> = std::collections::BTreeMap::new();
+        for _ in 0..40 {
+            state.advance_turn();
+            let snap = SimSnapshot::capture(&state, "firm_tester", prev.as_ref());
+            for n in &snap.actors {
+                daily.entry(n.key).or_default().push(n.wealth);
+            }
+            for n in &snap.actors {
+                let series = &daily[&n.key];
+                let start = series.len().saturating_sub(ROLLING_WINDOW_DAYS);
+                let window = &series[start..];
+                let mean = window.iter().sum::<f64>() / window.len() as f64;
+                assert!((n.rolling_wealth - mean).abs() < 1e-6 * (1.0 + mean.abs()), "{:?} rolling {} vs mean {}", n.key, n.rolling_wealth, mean);
+                let hist = &snap.actor_history[&n.key];
+                assert!(hist.len() <= ROLLING_WINDOW_DAYS);
+            }
+            prev = Some(snap);
+        }
+        let snap = prev.unwrap();
+        // Smoothing actually differs from spot wealth for some actor.
+        assert!(snap.actors.iter().any(|n| (n.rolling_wealth - n.wealth).abs() > 1e-9), "rolling average smooths daily wealth");
+
+        let o = &snap.actor_overview;
+        assert_eq!(o.firms, snap.actors.iter().filter(|n| n.kind == ActorSummaryKind::Firm).count());
+        assert!(o.firms > 0 && o.pops > 0 && o.governments > 0 && o.institutions > 0);
+        assert!(o.firm_avg_roi.is_finite());
+        assert!(o.pop_sol.is_finite(), "SoL {}", o.pop_sol);
+        assert!(o.pop_sol > 0.0, "pops have a recorded standard of living");
+        assert_eq!(o.employed + o.subsistence + o.craft + o.independent_pops, o.pops);
+        let followers: f64 = state.actors.institutions.values().map(|i| i.last_day.believer_households).sum();
+        assert!((o.institution_followers - followers).abs() < 1e-9);
+        let revenue: f64 = state.actors.nations.values().map(|n| n.last_day.income()).sum();
+        let expenses: f64 = state.actors.nations.values().map(|n| n.last_day.expenses()).sum();
+        assert!((o.government_revenue - revenue).abs() < 1e-9);
+        assert!((o.government_expenses - expenses).abs() < 1e-9);
+        let profit: f64 = state
+            .actors
+            .firms
+            .values()
+            .filter(|f| !f.dead)
+            .map(|f| {
+                let b = &f.budget;
+                b.sold_value - b.input_cost - b.rot_cost - b.depreciation - b.wage - b.research
+            })
+            .sum();
+        assert!((o.firm_profit - profit).abs() < 1e-6);
+    }
+
+    #[test]
+    fn employer_smoothing_ignores_one_day_flip_flops() {
+        let mut state = crate::scenario::load_example(0).expect("load firm_tester");
+        let mut prev: Option<SimSnapshot> = None;
+        let mut flips = 0;
+        let mut raw_flips = 0;
+        for _ in 0..80 {
+            state.advance_turn();
+            let snap = SimSnapshot::capture(&state, "firm_tester", prev.as_ref());
+            if let Some(p) = &prev {
+                for n in snap.actors.iter().filter(|n| n.kind == ActorSummaryKind::Pop) {
+                    let raw_now = snap.actor_history.get(&n.key).and_then(|h| h.last()).map(|s| s.parent);
+                    let raw_prev = p.actor_history.get(&n.key).and_then(|h| h.last()).map(|s| s.parent);
+                    if raw_now != raw_prev {
+                        raw_flips += 1;
+                    }
+                    if let Some(old) = p.actors.iter().find(|m| m.key == n.key)
+                        && old.parent != n.parent
+                    {
+                        flips += 1;
+                    }
+                }
+            }
+            prev = Some(snap);
+        }
+        assert!(flips <= raw_flips, "smoothed employer changes {flips} <= raw changes {raw_flips}");
     }
 }

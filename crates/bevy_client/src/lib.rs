@@ -4,6 +4,7 @@
 //! simulation, an offset title menu whose background is that live sim, an
 //! in-game HUD shell, and a 3D boid Market Lens, all on one 3D camera.
 
+pub mod actor_summary;
 pub mod boid_instances;
 pub mod boids;
 pub mod frame;
@@ -224,6 +225,48 @@ pub enum UiAction {
     CloseTechTree,
     /// Select a tech on the Tech Tree screen.
     SelectTech(usize),
+    /// Reset pan and zoom on the Tech Tree screen.
+    TechResetView,
+    /// Show or hide a Tech Tree industry category by index.
+    TechCategoryToggle(usize),
+    /// Move a Tech Tree industry category left (-1) or right (+1).
+    TechCategoryMove(usize, i8),
+    /// Show all hidden Tech Tree industry categories.
+    TechCategoriesShowAll,
+    /// Open or close the Actor Summary screen.
+    ToggleActors,
+    /// Leave the Actor Summary screen.
+    CloseActors,
+    /// Select an actor on the Actor Summary screen.
+    SelectActor(sim_bridge::ActorKey),
+    /// Open the Actor Summary screen (from the firms overview).
+    OpenActorSummary,
+    /// Open the Actor Summary screen pre-filtered to specific actor categories.
+    OpenActorSummaryFiltered(actor_summary::ActorFilter),
+    /// Show or hide the all-actor-categories overview in the left box.
+    ToggleActorOverview,
+    /// Leave the selected actor's details (back to the overview, or close).
+    CloseActorDetail,
+    /// Show or hide stable labels on the Actor Summary.
+    ToggleActorLabels,
+    /// Reset the Actor Summary pan and zoom.
+    ResetActorView,
+    /// Drop category filter on Actor Summary (show All).
+    ActorFilterAll,
+    /// Toggle one category filter on Actor Summary.
+    ActorFilterToggle(sim_bridge::ActorSummaryKind),
+    /// Pin or unpin an actor in the Favorites bar.
+    ToggleActorPin(sim_bridge::ActorKey),
+    /// Sort the Market Lens right-panel collective goods table by column.
+    MarketTableSort(frame::MarketSortCol),
+    /// Toggle Market Lens collective goods table between 10-day Averages and Daily values.
+    MarketTableToggleMode,
+    /// Expand or collapse the Market Lens legend.
+    ToggleMarketLegend,
+    /// Expand or collapse the Actor Summary legend.
+    ToggleActorLegend,
+    /// Show or hide all Market Lens good labels (selected good is always shown).
+    ToggleLensLabels,
 }
 
 /// Text fields the UI refreshes.
@@ -245,6 +288,25 @@ pub enum UiText {
     SectorLabel(Sector),
 }
 
+/// # Asset Root
+///
+/// The Bevy assets folder. Prefers an `assets` folder next to the executable
+/// so a portable build works without the source tree. Falls back to this
+/// crate's `assets` folder from the build.
+///
+/// Returns the assets folder path.
+fn asset_root() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let next_to_exe = dir.join("assets");
+            if next_to_exe.is_dir() {
+                return next_to_exe.to_string_lossy().into_owned();
+            }
+        }
+    }
+    concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into()
+}
+
 /// # Build App
 ///
 /// The configured app, before running. Split out so tests can step it.
@@ -260,10 +322,11 @@ pub fn build_app() -> App {
         }),
             ..default()
         })
-        // Resolve assets from this crate's folder even when the binary is
-        // launched directly from the workspace root or elsewhere.
+        // Prefer assets next to the executable so a portable build finds them.
+        // Otherwise resolve assets from this crate's folder even when the binary
+        // is launched directly from the workspace root or elsewhere.
         .set(AssetPlugin {
-            file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+            file_path: asset_root(),
             ..default()
         }),
     )
@@ -277,12 +340,21 @@ pub fn build_app() -> App {
     .init_resource::<MoodState>()
     .init_resource::<LensState>()
     .init_resource::<lens::LensGoodsView>()
+    .init_resource::<lens::LensLabelsOn>()
     .init_resource::<lens::HiddenGoods>()
     .init_resource::<HiddenPopoutOpen>()
     .init_resource::<HelpOpen>()
     .init_resource::<good_details::ExpandedDetails>()
     .init_resource::<tech_tree::TechTreeState>()
     .init_resource::<tech_tree::TechTreeMemory>()
+    .init_resource::<actor_summary::ActorSummaryState>()
+    .init_resource::<actor_summary::ActorSummarySim>()
+    .init_resource::<actor_summary::ActorSummaryMemory>()
+    .init_resource::<actor_summary::PackedActors>()
+    .init_resource::<actor_summary::ActorCamera>()
+    .init_resource::<frame::ActorPrefs>()
+    .init_resource::<frame::MarketGoodsTableState>()
+    .init_resource::<frame::LegendState>()
     .init_resource::<frame::TickerRightClicks>()
     .init_resource::<frame::GoodLeftClicks>()
     .init_resource::<frame::TickerScroll>()
@@ -295,8 +367,9 @@ pub fn build_app() -> App {
     .add_observer(on_ticker_right_click)
     .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
+    .add_observer(on_extra_ui_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -316,19 +389,23 @@ pub fn build_app() -> App {
             tech_tree::refresh_tech_tree,
             frame::refresh_pills.run_if(frame::pills_dirty),
             frame::scroll_ticker,
-            frame::scroll_favorites,
             lens::update_anchor_marker,
             place_labels,
         ),
     )
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends).chain())
     .add_systems(Update, update_fps);
     app
 }
 
 fn setup_camera(mut commands: Commands) {
+    // Every 3D stage (Home Hex, Market Lens, Actor Summary) uses flat unlit
+    // cartographic materials, so disabling 4x MSAA and skipping an unused
+    // directional light keeps frame times well under 33 ms (>= 30 FPS).
     commands.spawn((
         MainCamera,
         Camera3d::default(),
+        Msaa::Off,
         Projection::Orthographic(OrthographicProjection {
             scaling_mode: ScalingMode::FixedVertical { viewport_height: 34.0 },
             ..OrthographicProjection::default_3d()
@@ -337,10 +414,6 @@ fn setup_camera(mut commands: Commands) {
         AmbientLight { brightness: 650.0, ..default() },
         // No tonemapping, so the flat print colors stay as authored.
         bevy::core_pipeline::tonemapping::Tonemapping::None,
-    ));
-    commands.spawn((
-        DirectionalLight { illuminance: 4000.0, shadow_maps_enabled: false, ..default() },
-        Transform::from_xyz(-10.0, 20.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
 
@@ -447,6 +520,10 @@ fn setup_ui(mut commands: Commands) {
                 right: px(0),
                 top: px(0),
                 height: px(52),
+                min_height: px(52),
+                max_height: px(52),
+                flex_wrap: FlexWrap::NoWrap,
+                overflow: Overflow::clip(),
                 align_items: AlignItems::Center,
                 column_gap: px(8),
                 padding: UiRect::horizontal(px(12)),
@@ -457,9 +534,9 @@ fn setup_ui(mut commands: Commands) {
             BorderColor::all(hex(INK)),
         ))
         .with_children(|p| {
-            p.spawn((text("Day 0", 18.0, INK), UiText::TopDay));
-            p.spawn((text("", 15.0, INK), UiText::TopSummary));
-            p.spawn((text("", 12.0, MUTED_INK), UiText::Fps, bevy::picking::Pickable::IGNORE));
+            p.spawn((text("Day 0", 18.0, INK), TextLayout::no_wrap(), UiText::TopDay));
+            p.spawn((text("", 14.0, INK), TextLayout::no_wrap(), UiText::TopSummary));
+            p.spawn((text("", 12.0, MUTED_INK), TextLayout::no_wrap(), UiText::Fps, bevy::picking::Pickable::IGNORE));
             p.spawn(Node { flex_grow: 1.0, ..default() });
             spawn_button(p, "Pause", UiAction::PlayPause, true, 76.0);
             spawn_button(p, "Step", UiAction::Step, true, 62.0);
@@ -494,6 +571,7 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Market Lens", UiAction::CrumbLens, true, 120.0);
             p.spawn(Node { width: px(10), ..default() });
             spawn_button(p, "Tech Tree", UiAction::ToggleTechTree, true, 110.0);
+            spawn_button(p, "Actors", UiAction::ToggleActors, true, 90.0);
         });
 
     // Playing: shared left detail bar, hidden while nothing is selected.
@@ -501,6 +579,7 @@ fn setup_ui(mut commands: Commands) {
         .spawn((
             ModeRoot(AppMode::Playing),
             DetailBar,
+            ScrollPosition::default(),
             GlobalZIndex(20),
             Node {
                 position_type: PositionType::Absolute,
@@ -533,37 +612,74 @@ fn setup_ui(mut commands: Commands) {
         .with_children(|p| {
             spawn_button(p, "Goods", UiAction::LensGoods(false), true, 84.0);
             spawn_button(p, "Stock Market", UiAction::LensGoods(true), true, 124.0);
-            spawn_button(p, "Reset View", UiAction::ResetView, true, 120.0);
+            spawn_button(p, "Labels: Off", UiAction::ToggleLensLabels, true, 112.0);
+            spawn_button(p, "Reset View", UiAction::ResetView, true, 112.0);
         });
 
-    // Playing: lens key, bottom right above the ticker.
+    // Playing: collapsible Market Lens legend, bottom-left above the ticker
+    // and dynamically shifted right when the left detail sidebar is open.
     commands
         .spawn((
             ModeRoot(AppMode::Playing),
             LensOnly,
-            GlobalZIndex(20),
+            frame::MarketLegendBox,
+            GlobalZIndex(22),
             bevy::picking::Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                right: px(FAVORITES_WIDTH + 12.0),
-                bottom: px(56),
-                max_width: px(760),
-                padding: UiRect::axes(px(8), px(3)),
-                border: UiRect::all(px(1)),
+                left: px(12),
+                bottom: px(frame::BOTTOM_BAR_HEIGHT + 8.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexStart,
+                row_gap: px(4),
                 ..default()
             },
-            BackgroundColor(hex(CREAM).with_alpha(0.9)),
-            BorderColor::all(hex(INK)),
         ))
-        .with_children(|p| {
-            p.spawn((
-                text(
-                    "Market chart: one streamer per good  |  points pops, bricks firms, stars gov, cylinders institutions, diamonds foreign  |  buyers lead, sellers trail  |  right-click a flock: hide",
-                    11.0,
-                    INK,
-                ),
-                bevy::picking::Pickable::IGNORE,
-            ));
+        .with_children(|box_node| {
+            box_node
+                .spawn((
+                    frame::MarketLegendBody,
+                    bevy::picking::Pickable::IGNORE,
+                    Node {
+                        display: Display::None,
+                        max_width: px(520),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2),
+                        padding: UiRect::all(px(8)),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BackgroundColor(hex(CREAM).with_alpha(0.94)),
+                    BorderColor::all(hex(INK)),
+                ))
+                .with_children(|p| {
+                    p.spawn((text("Market chart: one streamer per good (buyers lead, sellers trail)", 11.0, INK), bevy::picking::Pickable::IGNORE));
+                    p.spawn((text("Shapes: points = pops, bricks = firms, stars = gov, cylinders = institutions, diamonds = foreign", 11.0, INK), bevy::picking::Pickable::IGNORE));
+                    p.spawn((text("Click: select good  |  Double-click: expanded details  |  Right-click: hide", 11.0, MUTED_INK), bevy::picking::Pickable::IGNORE));
+                });
+            box_node
+                .spawn((
+                    Button,
+                    UiAction::ToggleMarketLegend,
+                    Node {
+                        height: px(26),
+                        border: UiRect::all(px(1)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::horizontal(px(10)),
+                        ..default()
+                    },
+                    BorderColor::all(hex(INK)),
+                    BackgroundColor(hex(CREAM).with_alpha(0.94)),
+                ))
+                .with_child((
+                    Text::new("Legend ^"),
+                    TextLayout::no_wrap(),
+                    TextFont { font_size: FontSize::Px(12.0), ..default() },
+                    TextColor(hex(INK)),
+                    frame::MarketLegendToggleLabel,
+                    bevy::picking::Pickable::IGNORE,
+                ));
         });
 
     // Playing: bottom bar: full-width scrolling market ticker.
@@ -765,7 +881,7 @@ fn setup_ui(mut commands: Commands) {
 
 
 /// Spawns the sector name labels projected over the Home Hex board.
-pub fn spawn_sector_labels(commands: &mut Commands, hidden: bool) {
+pub(crate) fn spawn_sector_labels(commands: &mut Commands, hidden: bool) {
     for sector in Sector::ALL {
         commands.spawn((
             UiText::SectorLabel(sector),
@@ -844,6 +960,7 @@ fn on_button(
     mut mood: ResMut<MoodState>,
     mut flows: ResMut<FlowVisible>,
     mut exit: MessageWriter<AppExit>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
 ) {
     // PointerClick bubbles from the clicked label up through its button, and a
     // global observer runs once per step of that bubble. Act only on the
@@ -900,8 +1017,12 @@ fn on_button(
             *view = View::HomeHex;
             next_mode.set(AppMode::MainMenu);
         }
-        UiAction::CrumbHex => *view = View::HomeHex,
+        UiAction::CrumbHex => {
+            actors_screen.open = false;
+            *view = View::HomeHex;
+        }
         UiAction::CrumbLens => {
+            actors_screen.open = false;
             selection.sector = Some(Sector::Market);
             *view = View::MarketLens;
         }
@@ -939,7 +1060,30 @@ fn on_button(
         // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
-        UiAction::ToggleTechTree | UiAction::CloseTechTree | UiAction::SelectTech(_) => {}
+        UiAction::ToggleTechTree
+        | UiAction::CloseTechTree
+        | UiAction::SelectTech(_)
+        | UiAction::TechResetView
+        | UiAction::TechCategoryToggle(_)
+        | UiAction::TechCategoryMove(_, _)
+        | UiAction::TechCategoriesShowAll => {}
+        UiAction::ToggleActors
+        | UiAction::CloseActors
+        | UiAction::SelectActor(_)
+        | UiAction::OpenActorSummary
+        | UiAction::OpenActorSummaryFiltered(_)
+        | UiAction::ToggleActorOverview
+        | UiAction::CloseActorDetail
+        | UiAction::ToggleActorLabels
+        | UiAction::ResetActorView
+        | UiAction::ActorFilterAll
+        | UiAction::ActorFilterToggle(_)
+        | UiAction::ToggleActorPin(_)
+        | UiAction::MarketTableSort(_)
+        | UiAction::MarketTableToggleMode
+        | UiAction::ToggleMarketLegend
+        | UiAction::ToggleActorLegend
+        | UiAction::ToggleLensLabels => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -954,6 +1098,7 @@ fn handle_keys(
     mut popout: ResMut<HiddenPopoutOpen>,
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
     if playing && keys.just_pressed(KeyCode::Slash) {
@@ -972,6 +1117,11 @@ fn handle_keys(
     if keys.just_pressed(KeyCode::Escape) && playing && tech_tree.open {
         // Then the Tech Tree returns to the screen under it.
         tech_tree.open = false;
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && actors_screen.open {
+        // Then the Actor Summary returns to the screen under it.
+        actors_screen.open = false;
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && expanded.is_open() {
@@ -1005,6 +1155,9 @@ fn on_popup_button(
     mut help: ResMut<HelpOpen>,
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    mut actor_prefs: ResMut<frame::ActorPrefs>,
+    mut actor_cam: ResMut<actor_summary::ActorCamera>,
     selected_good: Res<lens::SelectedGood>,
     view: Res<View>,
     mut bridge: ResMut<ThreadedSim>,
@@ -1029,12 +1182,83 @@ fn on_popup_button(
         UiAction::CloseHelp => help.close(),
         UiAction::ToggleTechTree => {
             tech_tree.open = !tech_tree.open;
+            if tech_tree.open {
+                actors_screen.open = false;
+            }
             if tech_tree.open && expanded.is_open() {
                 expanded.good = None;
                 bridge.send(SimCommand::InspectGood(None));
             }
         }
         UiAction::CloseTechTree => tech_tree.open = false,
+        UiAction::ToggleActors => {
+            actors_screen.open = !actors_screen.open;
+            if actors_screen.open {
+                tech_tree.open = false;
+                if expanded.is_open() {
+                    expanded.good = None;
+                    bridge.send(SimCommand::InspectGood(None));
+                }
+            }
+        }
+        UiAction::CloseActors => actors_screen.open = false,
+        UiAction::SelectActor(key) => {
+            actors_screen.selected = Some(key);
+            // Pinned actors in the Favorites bar open the Actor Summary.
+            if !actors_screen.open {
+                actors_screen.open = true;
+                tech_tree.open = false;
+                if expanded.is_open() {
+                    expanded.good = None;
+                    bridge.send(SimCommand::InspectGood(None));
+                }
+            }
+        }
+        UiAction::OpenActorSummary => {
+            actors_screen.open = true;
+            actors_screen.selected = None;
+            actors_screen.filter = actor_summary::ActorFilter::all();
+            actors_screen.overview = true;
+            tech_tree.open = false;
+            if expanded.is_open() {
+                expanded.good = None;
+                bridge.send(SimCommand::InspectGood(None));
+            }
+        }
+        UiAction::OpenActorSummaryFiltered(filter) => {
+            actors_screen.open = true;
+            actors_screen.selected = None;
+            actors_screen.filter = filter;
+            actors_screen.overview = false;
+            tech_tree.open = false;
+            if expanded.is_open() {
+                expanded.good = None;
+                bridge.send(SimCommand::InspectGood(None));
+            }
+        }
+        UiAction::ActorFilterAll => {
+            actors_screen.filter = actor_summary::ActorFilter::all();
+        }
+        UiAction::ActorFilterToggle(kind) => {
+            actors_screen.filter.toggle(kind);
+            if actors_screen.selected.is_some_and(|k| !actors_screen.filter.matches_key(k)) {
+                actors_screen.selected = None;
+            }
+        }
+        UiAction::TechResetView => tech_tree.reset_view(),
+        UiAction::TechCategoryToggle(idx) => tech_tree.toggle_category(idx),
+        UiAction::TechCategoryMove(idx, delta) => tech_tree.move_category(idx, delta),
+        UiAction::TechCategoriesShowAll => tech_tree.show_all_categories(),
+        UiAction::ToggleActorOverview => {
+            actors_screen.overview = !actors_screen.overview;
+            if actors_screen.overview {
+                actors_screen.selected = None;
+            }
+        }
+        UiAction::CloseActorDetail => actors_screen.selected = None,
+        UiAction::ToggleActorLabels => actors_screen.labels_on = !actors_screen.labels_on,
+        UiAction::ToggleActorPin(key) => actor_prefs.toggle(key),
+        UiAction::ResetActorView => *actor_cam = actor_summary::ActorCamera::default(),
         UiAction::SelectTech(tech) => tech_tree.selected = Some(tech),
         UiAction::ExpandGood => {
             if let Some(good) = selected_good.0 {
@@ -1051,6 +1275,39 @@ fn on_popup_button(
             }
         }
         UiAction::SetTimeframe(tf) => expanded.timeframe = tf,
+        _ => {}
+    }
+}
+
+/// Handles Market Lens goods table controls, label toggle, and collapsible legend toggles.
+fn on_extra_ui_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    mut market_table: ResMut<frame::MarketGoodsTableState>,
+    mut legends: ResMut<frame::LegendState>,
+    mut lens_labels: ResMut<lens::LensLabelsOn>,
+) {
+    if activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    if activate.original_event_target() != activate.entity {
+        return;
+    }
+    let mut entity = activate.entity;
+    while actions.get(entity).is_err() {
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    let Ok(action) = actions.get(entity) else { return };
+    match *action {
+        UiAction::MarketTableSort(col) => market_table.toggle_sort(col),
+        UiAction::MarketTableToggleMode => market_table.toggle_mode(),
+        UiAction::ToggleMarketLegend => legends.market_open = !legends.market_open,
+        UiAction::ToggleActorLegend => legends.actors_open = !legends.actors_open,
+        UiAction::ToggleLensLabels => lens_labels.0 = !lens_labels.0,
         _ => {}
     }
 }
@@ -1234,7 +1491,12 @@ fn pick_sector(
     mode: Res<State<AppMode>>,
     mut selection: ResMut<Selection>,
     mut next_view: ResMut<View>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    tech_tree: Res<tech_tree::TechTreeState>,
 ) {
+    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open {
+        return;
+    }
     if !buttons.just_pressed(MouseButton::Left) || pointer_over_ui(&hover, &nodes) {
         return;
     }
@@ -1251,8 +1513,29 @@ fn pick_sector(
     }
     let hit = ray.origin + dir * t;
     if let Some(sector) = hex::sector_at(Vec2::new(hit.x, hit.z)) {
-        if sector == Sector::Market && selection.sector == Some(Sector::Market) && *mode.get() == AppMode::Playing {
-            *next_view = View::MarketLens;
+        if selection.sector == Some(sector) && *mode.get() == AppMode::Playing {
+            match sector {
+                Sector::Market => *next_view = View::MarketLens,
+                Sector::Firms => {
+                    actors_screen.filter = actor_summary::ActorFilter::firms_only();
+                    actors_screen.selected = None;
+                    actors_screen.overview = false;
+                    actors_screen.open = true;
+                }
+                Sector::Pops => {
+                    actors_screen.filter = actor_summary::ActorFilter::pops_only();
+                    actors_screen.selected = None;
+                    actors_screen.overview = false;
+                    actors_screen.open = true;
+                }
+                Sector::Government => {
+                    actors_screen.filter = actor_summary::ActorFilter::gov_and_institutions();
+                    actors_screen.selected = None;
+                    actors_screen.overview = false;
+                    actors_screen.open = true;
+                }
+                _ => {}
+            }
         }
         selection.sector = Some(sector);
     } else {
@@ -1424,8 +1707,11 @@ fn update_camera(
     home: Res<HomeFraming>,
     mut blend: ResMut<CameraBlend>,
     mut cams: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
+    actors_screen: Res<actor_summary::ActorSummaryState>,
+    actor_cam: Res<actor_summary::ActorCamera>,
 ) {
-    let target = if *view == View::MarketLens { 1.0 } else { 0.0 };
+    // The Actor Summary shares the lens framing: face-on to the chart plane.
+    let target = if *view == View::MarketLens || actors_screen.open { 1.0 } else { 0.0 };
     let step = time.delta_secs() * 1.4;
     let mut next_blend = blend.0;
     if next_blend < target {
@@ -1440,7 +1726,9 @@ fn update_camera(
     let e = s * s * (3.0 - 2.0 * s);
     let hex_look = home.look;
     let hex_pos = hex_look + framing::HEX_EYE_OFFSET;
-    let pan = Vec3::new(lens_cam.pan.x, lens_cam.pan.y, 0.0);
+    // The Actor Summary has its own pan and zoom.
+    let (cam_pan, cam_zoom) = if actors_screen.open { (actor_cam.pan, actor_cam.zoom) } else { (lens_cam.pan, lens_cam.zoom) };
+    let pan = Vec3::new(cam_pan.x, cam_pan.y, 0.0);
     // Face-on to the chart plane so X is screen right and Y is screen up.
     let lens_pos = LENS_ORIGIN + pan + Vec3::new(0.0, 0.0, 30.0);
     let lens_look = LENS_ORIGIN + pan;
@@ -1453,7 +1741,7 @@ fn update_camera(
         if tf.translation != want_tf.translation || tf.rotation != want_tf.rotation || tf.scale != want_tf.scale {
             *tf = want_tf;
         }
-        let lens_height = LENS_VIEW_HEIGHT / lens_cam.zoom;
+        let lens_height = LENS_VIEW_HEIGHT / cam_zoom;
         let height = home.height + (lens_height - home.height) * e;
         let same = matches!(&*proj, Projection::Orthographic(o) if matches!(o.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height));
         if !same {
@@ -1556,12 +1844,13 @@ pub fn lens_wanted(view: View, blend: f32, expanded: bool) -> bool {
 /// handles when they are focused again. LensState (flock and boid
 /// positions) lives in a resource, so the lens resumes where it left off.
 #[allow(clippy::too_many_arguments)]
-fn sync_view_lifecycle(
+pub(crate) fn sync_view_lifecycle(
     mut commands: Commands,
     view: Res<View>,
     blend: Res<CameraBlend>,
     expanded: Res<good_details::ExpandedDetails>,
     tech_tree: Res<tech_tree::TechTreeState>,
+    actors_screen: Res<actor_summary::ActorSummaryState>,
     mode: Res<State<AppMode>>,
     board_cache: Option<Res<scene::BoardCache>>,
     lens_cache: Option<Res<lens::LensCache>>,
@@ -1569,8 +1858,13 @@ fn sync_view_lifecycle(
     board: Query<Entity, With<scene::BoardRoot>>,
     sector_labels: Query<(Entity, &UiText)>,
     lens_pieces: Query<Entity, (With<LensPiece>, Without<ChildOf>)>,
+    actor_pieces: Query<Entity, (With<actor_summary::ActorPiece>, Without<ChildOf>)>,
+    actor_batches: Query<(), With<actor_summary::ActorBatch>>,
+    lens_cache2: Option<Res<lens::LensCache>>,
 ) {
-    let covered = expanded.is_open() || (tech_tree.open && *mode.get() == AppMode::Playing);
+    let playing = *mode.get() == AppMode::Playing;
+    let actors_open = actors_screen.open && playing;
+    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open;
     let want_board = board_wanted(*view, blend.0, covered);
     let board_live = !board.is_empty();
     if want_board && !board_live {
@@ -1606,6 +1900,18 @@ fn sync_view_lifecycle(
             }
         }
     }
+
+    // The Actor Summary stage: backdrop, instanced batches, labels, tooltip.
+    let stage_live = !actor_batches.is_empty();
+    if actors_open && !stage_live {
+        if let (Some(cache), Some(actors)) = (lens_cache2.as_deref(), actors.as_deref()) {
+            actor_summary::spawn_actor_stage(&mut commands, cache, actors);
+        }
+    } else if !actors_open && !actor_pieces.is_empty() {
+        for e in actor_pieces.iter() {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 /// Shows the board or the lens depending on the blend, and hides UI roots
@@ -1622,9 +1928,10 @@ fn update_visibility(
     mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<scene::BoardRoot>)>,
     mut hovered_good: ResMut<lens::HoveredGood>,
     tech_tree: Res<tech_tree::TechTreeState>,
+    actors_screen: Res<actor_summary::ActorSummaryState>,
 ) {
     // The Tech Tree covers the screen, so the lens controls hide under it.
-    let lens_on = blend.0 > 0.5 && !tech_tree.open;
+    let lens_on = blend.0 > 0.5 && !tech_tree.open && !actors_screen.open;
     if !lens_on && hovered_good.0.is_some() {
         hovered_good.0 = None;
     }
@@ -1723,6 +2030,7 @@ struct UiRefreshKey {
     mood: Mood,
     flows: bool,
     auctions: bool,
+    lens_labels: bool,
 }
 
 #[allow(clippy::type_complexity)]
@@ -1739,6 +2047,7 @@ fn refresh_ui(
     mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
     mut speed_buttons: Query<(&UiAction, &mut BackgroundColor)>,
     goods_view: Res<lens::LensGoodsView>,
+    lens_labels: Res<lens::LensLabelsOn>,
     mut last: Local<Option<UiRefreshKey>>,
 ) {
     // poll_sim borrows the bridge mutably every frame, so compare the
@@ -1757,6 +2066,7 @@ fn refresh_ui(
         mood: mood.0,
         flows: flows.0,
         auctions: *goods_view == lens::LensGoodsView::Auctions,
+        lens_labels: lens_labels.0,
     };
     if last.as_ref() == Some(&key) {
         return;
@@ -1783,6 +2093,7 @@ fn refresh_ui(
             UiAction::PlayPause | UiAction::BgPlayPause => Some(if bridge.paused { "Play" } else { "Pause" }.to_string()),
             UiAction::CycleMood => Some(format!("Mood: {}", mood.0.name())),
             UiAction::ToggleFlows => Some(format!("Flows: {}", if flows.0 { "On" } else { "Off" })),
+            UiAction::ToggleLensLabels => Some(if lens_labels.0 { "Labels: On" } else { "Labels: Off" }.to_string()),
             _ => None,
         };
         if let Some(label) = label {
@@ -1812,14 +2123,23 @@ fn refresh_ui(
             }
         }
     }
-    // Highlight the active Goods / Auctions choice.
+    // Highlight the active Goods / Auctions choice and Lens Labels toggle.
     for (action, mut bg) in speed_buttons.iter_mut() {
-        if let UiAction::LensGoods(auctions) = *action {
-            let active = auctions == (*goods_view == lens::LensGoodsView::Auctions);
-            let want = hex(if active { 0xF1DFA8 } else { CREAM });
-            if bg.0 != want {
-                bg.0 = want;
+        match *action {
+            UiAction::LensGoods(auctions) => {
+                let active = auctions == (*goods_view == lens::LensGoodsView::Auctions);
+                let want = hex(if active { 0xF1DFA8 } else { CREAM });
+                if bg.0 != want {
+                    bg.0 = want;
+                }
             }
+            UiAction::ToggleLensLabels => {
+                let want = hex(if lens_labels.0 { 0xF1DFA8 } else { CREAM });
+                if bg.0 != want {
+                    bg.0 = want;
+                }
+            }
+            _ => {}
         }
     }
     let _ = UiAction::Speed(100);
@@ -2049,6 +2369,7 @@ mod view_lifecycle_tests {
         world.insert_resource(CameraBlend(0.0));
         world.insert_resource(good_details::ExpandedDetails::default());
         world.insert_resource(tech_tree::TechTreeState::default());
+        world.insert_resource(actor_summary::ActorSummaryState::default());
         world.insert_resource(State::new(AppMode::Playing));
         world.insert_resource(scene::BoardCache {
             quad: default(),
@@ -2153,7 +2474,6 @@ mod view_lifecycle_tests {
     }
 
     #[test]
-    #[test]
     fn tech_tree_unloads_home_and_lens_and_restores_them() {
         let mut w = world();
         let board_pieces = count::<BoardPiece>(&mut w);
@@ -2195,5 +2515,3 @@ mod view_lifecycle_tests {
         assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
     }
 }
-
-

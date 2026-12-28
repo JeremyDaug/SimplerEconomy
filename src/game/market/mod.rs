@@ -234,6 +234,9 @@ pub struct Market {
     /// Units and coin value each seller gave today, by seller and good.
     /// Filled by [`Self::write_deal_day`] so taxes can read it after the shops.
     pub sold: HashMap<(Actor, usize), (f64, f64)>,
+    /// Units each buyer took from each seller in today's deals, by seller,
+    /// buyer, and good. Filled by [`Self::write_deal_day`].
+    pub deal_pairs: HashMap<(Actor, Actor, usize), f64>,
     /// The outside world this market trades with, see
     /// [`crate::game::trade::ExternalMarket`]. `None` means no trade across
     /// the border.
@@ -436,6 +439,7 @@ impl Market {
             deal_mean_coin: 0.0,
             deal_stats: crate::game::deal::DealStats::default(),
             sold: HashMap::new(),
+            deal_pairs: HashMap::new(),
             external: None,
         }
     }
@@ -1647,6 +1651,7 @@ impl Market {
             }
         }
         self.sold = day.sold.clone();
+        self.deal_pairs = day.pairs.clone();
         self.deal_stats = DealStats {
             tries: day.tries.clone(),
             misses: day.misses.clone(),

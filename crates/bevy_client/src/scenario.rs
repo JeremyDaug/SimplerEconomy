@@ -41,10 +41,20 @@ pub const EXAMPLES: [ExampleSim; 3] = [
 
 /// # Data Root
 ///
-/// The repo's `data` folder, found from this crate's manifest folder.
+/// The repo's `data` folder. Prefers a `data` folder next to the executable
+/// so a portable build works without the source tree. Falls back to this
+/// crate's manifest folder from the build.
 ///
-/// Returns `<repo>/data`.
+/// Returns the `data` folder path.
 pub fn data_root() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let next_to_exe = dir.join("data");
+            if next_to_exe.is_dir() {
+                return next_to_exe;
+            }
+        }
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data")
 }
 

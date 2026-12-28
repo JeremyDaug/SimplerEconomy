@@ -152,7 +152,7 @@ pub fn spawn_batches(commands: &mut Commands, meshes: &crate::lens::ActorMeshes)
 }
 
 /// Copies packed lists into the batch entities, only writing changed lists.
-pub fn write_batches(packed: &PackedBoids, batches: &mut Query<(&BoidBatch, &mut InstanceMaterialData)>) {
+pub fn write_batches<F: bevy::ecs::query::QueryFilter>(packed: &PackedBoids, batches: &mut Query<(&BoidBatch, &mut InstanceMaterialData), F>) {
     for (batch, mut data) in batches.iter_mut() {
         let want = if batch.outline { &packed.outlines[batch.kind.index()] } else { &packed.bodies[batch.kind.index()] };
         if data.0 != *want {
