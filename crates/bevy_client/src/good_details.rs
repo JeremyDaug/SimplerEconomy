@@ -148,7 +148,7 @@ fn label(text: impl Into<String>, size: f32, color: u32) -> impl Bundle {
     )
 }
 
-fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32, mark: Option<ExpandedMark>) {
+fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32, mark: Option<ExpandedMark>, owner: Option<GoodButton>) {
     let mut e = p.spawn((
         Button,
         action,
@@ -167,6 +167,9 @@ fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32
     ));
     if let Some(m) = mark {
         e.insert(m);
+    }
+    if let Some(o) = owner {
+        e.insert(o);
     }
     e.with_child(label(text, 14.0, INK));
 }
@@ -617,13 +620,16 @@ fn kpi_card(p: &mut ChildSpawnerCommands, title: &str, i: usize) {
     });
 }
 
-fn legend_item(p: &mut ChildSpawnerCommands, color: u32, text: &str, line: bool) {
+fn legend_item(p: &mut ChildSpawnerCommands, color: u32, text: &str, line: bool, good_colored: bool) {
     p.spawn(Node { align_items: AlignItems::Center, column_gap: px(4), ..default() }).with_children(|r| {
-        r.spawn((
+        let mut swatch = r.spawn((
             Node { width: px(if line { 18 } else { 10 }), height: px(if line { 3 } else { 10 }), ..default() },
             BackgroundColor(hex(color)),
             bevy::picking::Pickable::IGNORE,
         ));
+        if good_colored {
+            swatch.insert(GoodSwatch);
+        }
         r.spawn(label(text, 12.0, INK));
     });
 }
@@ -640,13 +646,13 @@ fn chart_block(p: &mut ChildSpawnerCommands, title: &str, kind: ChartKind, image
             r.spawn(label(title, 15.0, INK));
             match kind {
                 ChartKind::Price => {
-                    legend_item(r, color, "Daily price", true);
-                    legend_item(r, SLATE, "Rolling avg (dashed)", true);
+                    legend_item(r, color, "Daily price", true, true);
+                    legend_item(r, SLATE, "Rolling avg (dashed)", true, false);
                 }
                 ChartKind::Volume => {
-                    legend_item(r, color, "Volume traded", false);
-                    legend_item(r, SAGE, "Offered (supply)", true);
-                    legend_item(r, TERRACOTTA, "Sought (demand)", true);
+                    legend_item(r, color, "Volume traded", false, true);
+                    legend_item(r, SAGE, "Offered (supply)", true, false);
+                    legend_item(r, TERRACOTTA, "Sought (demand)", true, false);
                 }
             }
             r.spawn((label("", 12.0, MUTED), note));
@@ -694,56 +700,203 @@ fn chart_block(p: &mut ChildSpawnerCommands, title: &str, kind: ChartKind, image
 
 type Cell = (String, u32);
 
-/// Static aligned table with a header row. `numeric` marks columns
-/// whose values are right-aligned.
-fn table(p: &mut ChildSpawnerCommands, title: &str, header: &[&str], widths: &[f32], numeric: &[usize], wrap_col: Option<usize>, rows: &[Vec<Cell>], empty: &str) {
+/// Rows kept in the Top Actors pool: four lists of at most
+/// [crate::sim_bridge::TOP_ACTOR_ROWS] actors each.
+pub const TOP_ROW_POOL: usize = 4 * crate::sim_bridge::TOP_ACTOR_ROWS;
+/// Rows kept in the Actor Breakdown table: Pops, Firms, Government,
+/// Institutions, Foreign Market, and All.
+const ACTOR_ROW_POOL: usize = 6;
+
+/// Which table a pooled row or cell belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableKind {
+    Actors,
+    Top,
+    Produced,
+    Consumed,
+}
+
+/// A pooled table row, shown or hidden as the data needs.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableRow {
+    pub table: TableKind,
+    pub row: usize,
+}
+
+/// One text cell of a pooled table row, updated in place.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableCell {
+    pub table: TableKind,
+    pub row: usize,
+    pub col: usize,
+}
+
+/// The "nothing to show" line under a pooled table, shown while it has no rows.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableEmpty(pub TableKind);
+
+/// Holds the process rows of one process table. The rows are spawned once
+/// per good, when its detail first arrives.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessHost(pub TableKind);
+
+/// Marks a legend swatch painted in the good's color.
+#[derive(Component)]
+pub struct GoodSwatch;
+
+/// Buttons on the expanded screen whose action names a good. They are
+/// retargeted in place when the screen switches to another good.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoodButton {
+    Pin,
+    Hide,
+    ResetColor,
+    Swatch(u32),
+}
+
+impl GoodButton {
+    fn action(self, good: usize) -> UiAction {
+        match self {
+            GoodButton::Pin => UiAction::ToggleFavorite(good),
+            GoodButton::Hide => UiAction::ToggleHidden(good),
+            GoodButton::ResetColor => UiAction::SetColor(good, None),
+            GoodButton::Swatch(c) => UiAction::SetColor(good, Some(c)),
+        }
+    }
+}
+
+/// Spawns one table row. `tag` marks pooled rows and their cells.
+#[allow(clippy::too_many_arguments)]
+fn table_row(
+    t: &mut ChildSpawnerCommands,
+    i: usize,
+    cells: Vec<Cell>,
+    is_header: bool,
+    widths: &[f32],
+    numeric: &[usize],
+    wrap_col: Option<usize>,
+    tag: Option<(TableKind, usize)>,
+    hidden: bool,
+) {
+    let mut row = t.spawn((
+        Node {
+            border: UiRect::bottom(px(1)),
+            display: if hidden { Display::None } else { Display::Flex },
+            ..default()
+        },
+        BorderColor::all(hex(PAPER_SHADE)),
+        BackgroundColor(hex(if is_header { PAPER_SHADE } else if i % 2 == 0 { CREAM } else { ROW_ALT })),
+    ));
+    if let Some((table, r)) = tag {
+        row.insert(TableRow { table, row: r });
+    }
+    row.with_children(|row| {
+        for (c, (text, color)) in cells.into_iter().enumerate() {
+            let w = widths.get(c).copied().unwrap_or(100.0);
+            row.spawn(Node {
+                width: px(w),
+                flex_shrink: 0.0,
+                padding: UiRect::axes(px(6), px(3)),
+                justify_content: if numeric.contains(&c) { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
+                overflow: Overflow::clip(),
+                ..default()
+            })
+            .with_children(|cell| {
+                let color = hex(if is_header { INK } else { color });
+                let mut e = if wrap_col == Some(c) && !is_header {
+                    cell.spawn((
+                        Text::new(text),
+                        TextFont { font_size: FontSize::Px(12.0), ..default() },
+                        TextColor(color),
+                        bevy::picking::Pickable::IGNORE,
+                    ))
+                } else {
+                    cell.spawn((
+                        Text::new(text),
+                        TextLayout::no_wrap(),
+                        TextFont { font_size: FontSize::Px(12.5), ..default() },
+                        TextColor(color),
+                        bevy::picking::Pickable::IGNORE,
+                    ))
+                };
+                if let Some((table, r)) = tag {
+                    e.insert(TableCell { table, row: r, col: c });
+                }
+            });
+        }
+    });
+}
+
+fn table_title(p: &mut ChildSpawnerCommands, title: &str) {
     p.spawn(Node { margin: UiRect::top(px(6)), ..default() }).with_child(label(title, 15.0, INK));
+}
+
+fn empty_line(t: &mut ChildSpawnerCommands, kind: TableKind, empty: &str) {
+    t.spawn((
+        TableEmpty(kind),
+        Node { padding: UiRect::axes(px(6), px(3)), display: Display::None, ..default() },
+        BackgroundColor(hex(CREAM)),
+    ))
+    .with_child(label(empty, 12.5, MUTED));
+}
+
+/// # Pooled Table
+///
+/// A table whose header and `pool` body rows are spawned once. Body rows
+/// are filled, shown, or hidden in place by [refresh_expanded].
+#[allow(clippy::too_many_arguments)]
+fn pooled_table(p: &mut ChildSpawnerCommands, kind: TableKind, title: &str, header: &[&str], widths: &[f32], numeric: &[usize], pool: usize, empty: &str) {
+    table_title(p, title);
     p.spawn((
         Node { flex_direction: FlexDirection::Column, border: UiRect::all(px(1)), align_self: AlignSelf::FlexStart, ..default() },
         BorderColor::all(hex(INK)),
     ))
     .with_children(|t| {
-        let mut all: Vec<(Vec<Cell>, bool)> = vec![(header.iter().map(|s| (s.to_string(), INK)).collect(), true)];
-        for r in rows {
-            all.push((r.clone(), false));
+        let head: Vec<Cell> = header.iter().map(|s| (s.to_string(), INK)).collect();
+        table_row(t, 0, head, true, widths, numeric, None, None, false);
+        let blank: Vec<Cell> = header.iter().map(|_| (String::new(), INK)).collect();
+        for r in 0..pool {
+            table_row(t, r + 1, blank.clone(), false, widths, numeric, None, Some((kind, r)), true);
         }
-        for (i, (cells, is_header)) in all.into_iter().enumerate() {
-            t.spawn((
-                Node { border: UiRect::bottom(px(1)), ..default() },
-                BorderColor::all(hex(PAPER_SHADE)),
-                BackgroundColor(hex(if is_header { PAPER_SHADE } else if i % 2 == 0 { CREAM } else { ROW_ALT })),
-            ))
-            .with_children(|row| {
-                for (c, (text, color)) in cells.into_iter().enumerate() {
-                    let w = widths.get(c).copied().unwrap_or(100.0);
-                    row.spawn(Node {
-                        width: px(w),
-                        flex_shrink: 0.0,
-                        padding: UiRect::axes(px(6), px(3)),
-                        justify_content: if numeric.contains(&c) { JustifyContent::FlexEnd } else { JustifyContent::FlexStart },
-                        overflow: Overflow::clip(),
-                        ..default()
-                    })
-                    .with_children(|cell| {
-                    if wrap_col == Some(c) && !is_header {
-                        cell.spawn((
-                            Text::new(text),
-                            TextFont { font_size: FontSize::Px(12.0), ..default() },
-                            TextColor(hex(if is_header { INK } else { color })),
-                            bevy::picking::Pickable::IGNORE,
-                        ));
-                    } else {
-                        cell.spawn(label(text, 12.5, if is_header { INK } else { color }));
-                    }
-                    });
-                }
-            });
-        }
-        if rows.is_empty() {
-            t.spawn((Node { padding: UiRect::axes(px(6), px(3)), ..default() }, BackgroundColor(hex(CREAM)))).with_child(label(empty, 12.5, MUTED));
+        empty_line(t, kind, empty);
+    });
+}
+
+/// # Process Table
+///
+/// A process table with its header and an empty [ProcessHost]; its rows
+/// are spawned once per good by [fill_processes].
+fn process_table(p: &mut ChildSpawnerCommands, kind: TableKind, title: &str, empty: &str) {
+    let w = [128.0, 56.0, 290.0, 46.0, 42.0, 96.0];
+    let hdr = ["Process", "Amount", "Recipe (per run)", "Firms", "Pops", "Tech"];
+    table_title(p, title);
+    p.spawn((
+        Node { flex_direction: FlexDirection::Column, border: UiRect::all(px(1)), align_self: AlignSelf::FlexStart, ..default() },
+        BorderColor::all(hex(INK)),
+    ))
+    .with_children(|t| {
+        let head: Vec<Cell> = hdr.iter().map(|s| (s.to_string(), INK)).collect();
+        table_row(t, 0, head, true, &w, &[1, 3, 4], None, None, false);
+        t.spawn((ProcessHost(kind), Node { flex_direction: FlexDirection::Column, ..default() }));
+        empty_line(t, kind, empty);
+    });
+}
+
+/// # Fill Processes
+///
+/// Spawns the rows of one process table into its host. Called once per
+/// good, since the processes that make or draw a good never change.
+fn fill_processes(commands: &mut Commands, host: Entity, kind: TableKind, list: &[ProcessLink]) {
+    let w = [128.0, 56.0, 290.0, 46.0, 42.0, 96.0];
+    let rows = process_rows(list);
+    commands.entity(host).despawn_related::<Children>();
+    commands.entity(host).with_children(|t| {
+        for (r, cells) in rows.into_iter().enumerate() {
+            table_row(t, r + 1, cells, false, &w, &[1, 3, 4], Some(2), Some((kind, r)), false);
         }
     });
 }
+
 
 fn opt(v: Option<f64>) -> String {
     v.map(fmt_units).unwrap_or_else(|| "-".into())
@@ -817,14 +970,15 @@ fn process_rows(list: &[ProcessLink]) -> Vec<Vec<Cell>> {
 
 /// # Build Expanded Body
 ///
-/// Builds the whole expanded screen for one good.
+/// Builds the whole expanded screen skeleton once: header, KPI strip,
+/// both charts, the pooled Actor Breakdown and Top Actors tables, and
+/// the empty process tables. Numbers are filled in place afterwards.
 pub fn build_expanded(
     p: &mut ChildSpawnerCommands,
     good: usize,
     prefs: &GoodPrefs,
     price: Handle<Image>,
     volume: Handle<Image>,
-    detail: Option<&GoodDetailSnapshot>,
 ) {
     let color = badge_color(prefs, good);
     let fav = prefs.favorites.contains(&good);
@@ -841,7 +995,7 @@ pub fn build_expanded(
         BorderColor::all(hex(INK)),
     ))
     .with_children(|h| {
-        button(h, "< Back", UiAction::CloseExpanded, 76.0, None);
+        button(h, "< Back", UiAction::CloseExpanded, 76.0, None, None);
         compass(h);
         swatch(h, color, 18.0);
         h.spawn((label("", 26.0, INK), ExpandedText::Title));
@@ -853,14 +1007,15 @@ pub fn build_expanded(
         .with_child((label("", 12.0, INK), ExpandedText::Badge));
         h.spawn((label("", 12.0, MUTED), ExpandedText::Subtitle));
         h.spawn(Node { flex_grow: 1.0, ..default() });
-        button(h, if fav { "Unpin favorite" } else { "Pin favorite" }, UiAction::ToggleFavorite(good), 110.0, Some(ExpandedMark::Pin));
-        button(h, "Hide good", UiAction::ToggleHidden(good), 86.0, Some(ExpandedMark::Hide));
+        button(h, if fav { "Unpin favorite" } else { "Pin favorite" }, UiAction::ToggleFavorite(good), 110.0, Some(ExpandedMark::Pin), Some(GoodButton::Pin));
+        button(h, "Hide good", UiAction::ToggleHidden(good), 86.0, Some(ExpandedMark::Hide), Some(GoodButton::Hide));
         h.spawn(label("Color", 12.0, MUTED));
-        button(h, "Reset", UiAction::SetColor(good, None), 50.0, None);
+        button(h, "Reset", UiAction::SetColor(good, None), 50.0, None, Some(GoodButton::ResetColor));
         for c in OVERRIDE_SWATCHES {
             h.spawn((
                 Button,
                 UiAction::SetColor(good, Some(c)),
+                GoodButton::Swatch(c),
                 ExpandedMark::Swatch(c),
                 Node { width: px(24), height: px(24), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
                 BorderColor::all(hex(INK)),
@@ -869,7 +1024,7 @@ pub fn build_expanded(
         }
         h.spawn(Node { width: px(6), ..default() });
         for tf in [Timeframe::D30, Timeframe::D90, Timeframe::All] {
-            button(h, tf.label(), UiAction::SetTimeframe(tf), 44.0, Some(ExpandedMark::Timeframe(tf)));
+            button(h, tf.label(), UiAction::SetTimeframe(tf), 44.0, Some(ExpandedMark::Timeframe(tf)), None);
         }
     });
     // KPI strip.
@@ -905,19 +1060,15 @@ pub fn build_expanded(
     .with_children(|s| {
         chart_block(s, "Price History", ChartKind::Price, price, color, ExpandedText::PriceNote);
         chart_block(s, "Daily Volume, Supply & Demand", ChartKind::Volume, volume, color, ExpandedText::VolumeNote);
-        let Some(d) = detail else {
-            s.spawn(label("Reading this good's detail from the simulation...", 13.0, MUTED));
-            return;
-        };
         let actor_w = [120.0, 62.0, 62.0, 76.0, 72.0, 72.0, 72.0, 72.0, 72.0, 72.0];
-        table(
+        pooled_table(
             s,
+            TableKind::Actors,
             "Actor Breakdown",
             &["Actor type", "Buyers", "Sellers", "Held", "Offered", "Sought", "Bought", "Sold", "Made", "Used"],
             &actor_w,
             &[1, 2, 3, 4, 5, 6, 7, 8, 9],
-            None,
-            &actor_rows(d),
+            ACTOR_ROW_POOL,
             "No actor records",
         );
         s.spawn(label(
@@ -929,14 +1080,14 @@ pub fn build_expanded(
             .with_children(|cols| {
                 cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(2), flex_shrink: 0.0, ..default() })
                     .with_children(|c| {
-                        table(
+                        pooled_table(
                             c,
+                            TableKind::Top,
                             "Top Actors",
                             &["Role", "Actor", "Name", "Units"],
                             &[120.0, 90.0, 220.0, 80.0],
                             &[3],
-                            None,
-                            &top_rows(d),
+                            TOP_ROW_POOL,
                             "No actor holds, makes, or consumes this good yet",
                         );
                         c.spawn(Node { max_width: px(510), ..default() }).with_child((
@@ -948,10 +1099,8 @@ pub fn build_expanded(
                     });
                 cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(2), flex_grow: 1.0, min_width: px(0), ..default() })
                     .with_children(|c| {
-                        let w = [128.0, 56.0, 290.0, 46.0, 42.0, 96.0];
-                        let hdr = ["Process", "Amount", "Recipe (per run)", "Firms", "Pops", "Tech"];
-                        table(c, "Produced By", &hdr, &w, &[1, 3, 4], Some(2), &process_rows(&d.produced_by), "No process makes this good");
-                        table(c, "Consumed By", &hdr, &w, &[1, 3, 4], Some(2), &process_rows(&d.consumed_by), "No process draws this good");
+                        process_table(c, TableKind::Produced, "Produced By", "No process makes this good");
+                        process_table(c, TableKind::Consumed, "Consumed By", "No process draws this good");
                     });
             });
     });
@@ -989,39 +1138,66 @@ pub fn kpi(i: usize, d: &GoodDetailSnapshot, cur: &str) -> (String, String, u32)
 
 #[derive(Default)]
 pub struct ExpandedMemory {
-    built: Option<(usize, bool, Option<(u64, usize, usize, usize)>)>,
+    /// Good whose skeleton is on screen, or None while closed or unbuilt.
+    built: Option<usize>,
+    /// Good whose process rows have been spawned.
+    processes: Option<usize>,
     drawn: Option<(usize, Timeframe, u64, usize, u32)>,
+}
+
+/// Writes `s` into a text component only when it changed.
+fn set_text(t: &mut Text, s: &str) {
+    if t.0 != s {
+        t.0 = s.to_string();
+    }
 }
 
 /// # Refresh Expanded
 ///
-/// Shows or hides the Expanded Good Details screen, rebuilds its body
-/// when the good (or the arrival of its detail) changes, redraws the
-/// charts when the data, timeframe, or color changes, and updates live
-/// text in place.
+/// Shows or hides the Expanded Good Details screen. The skeleton is built
+/// once when the screen opens and kept while it stays open: switching to
+/// another good retargets its buttons in place, and each new day only
+/// redraws the two chart images (reusing their assets) and rewrites text
+/// in place, so no entity is despawned and the scroll position stays put.
+/// The scroll position returns to the top only when the screen opens or
+/// switches to a different good.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// Queries and resources [refresh_expanded] reads and writes, grouped so
+/// the system stays within Bevy's system parameter limit.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ExpandedUi<'w, 's> {
+    snapshot: Res<'w, SimSnapshot>,
+    expanded: Res<'w, ExpandedDetails>,
+    prefs: Res<'w, GoodPrefs>,
+    hidden: Res<'w, HiddenGoods>,
+    mode: Res<'w, State<crate::AppMode>>,
+    charts: Option<Res<'w, ChartImages>>,
+    images: ResMut<'w, Assets<Image>>,
+    roots: Query<'w, 's, &'static mut Node, (With<ExpandedRoot>, Without<ExpandedScroll>, Without<ExpandedMark>, Without<ChartLabel>, Without<TableRow>, Without<TableEmpty>)>,
+    bodies: Query<'w, 's, Entity, With<ExpandedBody>>,
+    texts: Query<'w, 's, (&'static ExpandedText, &'static mut Text, &'static mut TextColor)>,
+    marks: Query<'w, 's, (&'static ExpandedMark, &'static mut BackgroundColor, &'static mut Node), (Without<ExpandedRoot>, Without<ExpandedScroll>, Without<ChartLabel>, Without<TableRow>, Without<TableEmpty>)>,
+    chart_labels: Query<'w, 's, (&'static ChartLabel, &'static mut Text, &'static mut Node), (Without<ExpandedText>, Without<ExpandedRoot>, Without<ExpandedScroll>, Without<ExpandedMark>, Without<TableRow>, Without<TableEmpty>)>,
+    buttons: Query<'w, 's, (&'static Children, &'static ExpandedMark)>,
+    button_texts: Query<'w, 's, &'static mut Text, (Without<ExpandedText>, Without<ChartLabel>, Without<TableCell>)>,
+    good_buttons: Query<'w, 's, (&'static GoodButton, &'static mut UiAction)>,
+    swatches: Query<'w, 's, &'static mut BackgroundColor, (With<GoodSwatch>, Without<ExpandedMark>)>,
+    cells: Query<'w, 's, (&'static TableCell, &'static mut Text, &'static mut TextColor), (Without<ExpandedText>, Without<ChartLabel>)>,
+    rows: Query<'w, 's, (&'static TableRow, &'static mut Node), (Without<ExpandedRoot>, Without<ExpandedScroll>, Without<ExpandedMark>, Without<ChartLabel>, Without<TableEmpty>)>,
+    empties: Query<'w, 's, (&'static TableEmpty, &'static mut Node), (Without<ExpandedRoot>, Without<ExpandedScroll>, Without<ExpandedMark>, Without<ChartLabel>, Without<TableRow>)>,
+    hosts: Query<'w, 's, (Entity, &'static ProcessHost)>,
+    scrolls: Query<'w, 's, &'static mut ScrollPosition, With<ExpandedScroll>>,
+}
+
 pub fn refresh_expanded(
     mut commands: Commands,
-    snapshot: Res<SimSnapshot>,
-    expanded: Res<ExpandedDetails>,
-    prefs: Res<GoodPrefs>,
-    hidden: Res<HiddenGoods>,
-    mode: Res<State<crate::AppMode>>,
-    charts: Option<Res<ChartImages>>,
-    mut images: ResMut<Assets<Image>>,
-    mut roots: Query<&mut Node, (With<ExpandedRoot>, Without<ExpandedScroll>, Without<ExpandedMark>, Without<ChartLabel>)>,
-    bodies: Query<Entity, With<ExpandedBody>>,
-    mut texts: Query<(&ExpandedText, &mut Text, &mut TextColor)>,
-    mut marks: Query<(&ExpandedMark, &mut BackgroundColor, &mut Node), (Without<ExpandedRoot>, Without<ExpandedScroll>, Without<ChartLabel>)>,
-    mut chart_labels: Query<(&ChartLabel, &mut Text, &mut Node), (Without<ExpandedText>, Without<ExpandedRoot>, Without<ExpandedScroll>, Without<ExpandedMark>)>,
-    buttons: Query<(&UiAction, &Children, &ExpandedMark)>,
-    mut button_texts: Query<&mut Text, (Without<ExpandedText>, Without<ChartLabel>)>,
+    mut ui: ExpandedUi,
     mut last: Local<ExpandedMemory>,
 ) {
-    let Some(charts) = charts else { return };
-    let playing = *mode.get() == crate::AppMode::Playing;
-    let open = expanded.is_open() && playing;
-    for mut node in roots.iter_mut() {
+    let Some(charts) = ui.charts.as_ref() else { return };
+    let playing = *ui.mode.get() == crate::AppMode::Playing;
+    let open = ui.expanded.is_open() && playing;
+    for mut node in ui.roots.iter_mut() {
         let want = if open { Display::Flex } else { Display::None };
         if node.display != want {
             node.display = want;
@@ -1031,37 +1207,83 @@ pub fn refresh_expanded(
         last.built = None;
         return;
     }
-    let good = expanded.good.unwrap_or(0);
-    let detail = snapshot.good_detail.as_ref().filter(|d| d.good == good);
-    let shape = detail.map(|d| {
-        (
-            d.day,
-            d.produced_by.len(),
-            d.consumed_by.len(),
-            d.top_holders.len() + d.top_producers.len() + d.top_consumers.len() + d.top_sellers.len(),
-        )
-    });
-    let key = (good, detail.is_some(), shape);
-    if last.built.as_ref() != Some(&key) {
-        last.built = Some(key);
-        for body in bodies.iter() {
+    let good = ui.expanded.good.unwrap_or(0);
+    let detail = ui.snapshot.good_detail.as_ref().filter(|d| d.good == good);
+
+    // Build the skeleton once per opening.
+    let opening = last.built.is_none();
+    if opening {
+        for body in ui.bodies.iter() {
             commands.entity(body).despawn_related::<Children>();
-            commands.entity(body).with_children(|p| build_expanded(p, good, &prefs, charts.price.clone(), charts.volume.clone(), detail));
+            commands.entity(body).with_children(|p| build_expanded(p, good, &ui.prefs, charts.price.clone(), charts.volume.clone()));
         }
+        last.processes = None;
         last.drawn = None;
+    } else if last.built != Some(good) {
+        // Another good: retarget the per-good ui.buttons; the process ui.rows
+        // are respawned once its detail arrives.
+        for (owner, mut action) in ui.good_buttons.iter_mut() {
+            let want = owner.action(good);
+            if *action != want {
+                *action = want;
+            }
+        }
+        if last.processes != Some(good) {
+            last.processes = None;
+        }
+    }
+    let switched = !opening && last.built != Some(good);
+    if switched {
+        // Drop the previous good's process ui.rows until this good's detail arrives.
+        for (host, _) in ui.hosts.iter() {
+            commands.entity(host).despawn_related::<Children>();
+        }
+    }
+    last.built = Some(good);
+    if opening || switched {
+        for mut scroll in ui.scrolls.iter_mut() {
+            if scroll.0 != Vec2::ZERO {
+                scroll.0 = Vec2::ZERO;
+            }
+        }
     }
 
-    let color = badge_color(&prefs, good);
+    // Process ui.rows: spawned once per good when its detail is available.
+    if let Some(d) = detail
+        && !opening
+        && last.processes != Some(good)
+    {
+        for (host, kind) in ui.hosts.iter() {
+            let list = match kind.0 {
+                TableKind::Consumed => &d.consumed_by,
+                _ => &d.produced_by,
+            };
+            fill_processes(&mut commands, host, kind.0, list);
+        }
+        last.processes = Some(good);
+    }
+
+    let color = badge_color(&ui.prefs, good);
+    for mut bg in ui.swatches.iter_mut() {
+        if bg.0 != hex(color) {
+            bg.0 = hex(color);
+        }
+    }
     let history: &[GoodDaySample] = detail.map(|d| d.history.as_slice()).unwrap_or(&[]);
-    let samples = slice_history(history, expanded.timeframe);
-    let draw_key = (good, expanded.timeframe, snapshot.day, history.len(), color);
+    let samples = slice_history(history, ui.expanded.timeframe);
+    let draw_key = (good, ui.expanded.timeframe, ui.snapshot.day, history.len(), color);
     if last.drawn.as_ref() != Some(&draw_key) {
         last.drawn = Some(draw_key);
-        if let Some(mut img) = images.get_mut(&charts.price) {
-            img.data = Some(draw_price_chart(samples, color).px);
-        }
-        if let Some(mut img) = images.get_mut(&charts.volume) {
-            img.data = Some(draw_volume_chart(samples, color).px);
+        for (handle, px) in [
+            (&charts.price, draw_price_chart(samples, color).px),
+            (&charts.volume, draw_volume_chart(samples, color).px),
+        ] {
+            if let Some(mut img) = ui.images.get_mut(handle) {
+                match img.data.as_mut() {
+                    Some(data) if data.len() == px.len() => data.copy_from_slice(&px),
+                    _ => img.data = Some(px),
+                }
+            }
         }
     }
 
@@ -1072,7 +1294,7 @@ pub fn refresh_expanded(
     let ticks = x_ticks(n);
     let left = M.0 + 4.0;
     let right = PLOT_W as f32 - M.1 - 4.0;
-    for (kind, mut t, mut node) in chart_labels.iter_mut() {
+    for (kind, mut t, mut node) in ui.chart_labels.iter_mut() {
         let (text, left_px) = match *kind {
             ChartLabel::PriceY(k) | ChartLabel::VolumeY(k) => {
                 let (lo, hi) = if matches!(kind, ChartLabel::PriceY(_)) { (plo, phi) } else { (vlo, vhi) };
@@ -1098,9 +1320,7 @@ pub fn refresh_expanded(
                 None => (String::new(), None),
             },
         };
-        if t.0 != text {
-            t.0 = text;
-        }
+        set_text(&mut t, &text);
         if let Some(lx) = left_px {
             let want = px(lx);
             if node.left != want {
@@ -1110,12 +1330,12 @@ pub fn refresh_expanded(
     }
 
     // Header and KPI text.
-    let quote = quote_of(&snapshot, good);
+    let quote = quote_of(&ui.snapshot, good);
     let name = detail.map(|d| d.name.clone()).or_else(|| quote.map(|q| q.name.clone())).unwrap_or_else(|| format!("good {good}"));
-    let auction = detail.map(|d| d.is_auctioned).unwrap_or_else(|| snapshot.auction_goods.iter().any(|q| q.good == good));
-    let cur = snapshot.currency_name.clone();
-    let off = hidden.is_hidden(good);
-    for (kind, mut t, mut c) in texts.iter_mut() {
+    let auction = detail.map(|d| d.is_auctioned).unwrap_or_else(|| ui.snapshot.auction_goods.iter().any(|q| q.good == good));
+    let cur = ui.snapshot.currency_name.clone();
+    let off = ui.hidden.is_hidden(good);
+    for (kind, mut t, mut c) in ui.texts.iter_mut() {
         let (s, col) = match *kind {
             ExpandedText::Title => (name.clone(), INK),
             ExpandedText::Badge => (if auction { "Stock Market (auction)".to_string() } else { "Open Market".to_string() }, INK),
@@ -1139,44 +1359,79 @@ pub fn refresh_expanded(
                 },
                 MUTED,
             ),
-            ExpandedText::VolumeNote => (format!("timeframe {}", expanded.timeframe.label()), MUTED),
+            ExpandedText::VolumeNote => (format!("timeframe {}", ui.expanded.timeframe.label()), MUTED),
             ExpandedText::Status => (
                 if detail.is_none() {
                     "Waiting for the simulation thread to send this good's detail...".to_string()
                 } else if off {
-                    "This good is hidden from the chart and ticker.".to_string()
+                    "This good is ui.hidden from the chart and ticker.".to_string()
                 } else {
                     String::new()
                 },
                 MUTED,
             ),
         };
-        if t.0 != s {
-            t.0 = s;
-        }
+        set_text(&mut t, &s);
         let want = hex(col);
         if c.0 != want {
             c.0 = want;
         }
     }
-    let fav = prefs.favorites.contains(&good);
-    for (action, children, mark) in buttons.iter() {
-        let s = match (*mark, *action) {
-            (ExpandedMark::Pin, _) => Some(if fav { "Unpin favorite" } else { "Pin favorite" }),
-            (ExpandedMark::Hide, _) => Some(if off { "Show good" } else { "Hide good" }),
+
+    // Tables: pooled ui.rows are rewritten and shown or ui.hidden in place.
+    let actors = detail.map(actor_rows).unwrap_or_default();
+    let tops = detail.map(top_rows).unwrap_or_default();
+    let produced = detail.map(|d| process_rows(&d.produced_by)).unwrap_or_default();
+    let consumed = detail.map(|d| process_rows(&d.consumed_by)).unwrap_or_default();
+    let rows_of = |kind: TableKind| -> &[Vec<Cell>] {
+        match kind {
+            TableKind::Actors => &actors,
+            TableKind::Top => &tops,
+            TableKind::Produced => &produced,
+            TableKind::Consumed => &consumed,
+        }
+    };
+    let processes_ready = last.processes == Some(good);
+    for (cell, mut t, mut c) in ui.cells.iter_mut() {
+        let Some((text, col)) = rows_of(cell.table).get(cell.row).and_then(|r| r.get(cell.col)) else { continue };
+        set_text(&mut t, text);
+        let want = hex(*col);
+        if c.0 != want {
+            c.0 = want;
+        }
+    }
+    for (row, mut node) in ui.rows.iter_mut() {
+        let shown = row.row < rows_of(row.table).len();
+        let want = if shown { Display::Flex } else { Display::None };
+        if node.display != want {
+            node.display = want;
+        }
+    }
+    for (empty, mut node) in ui.empties.iter_mut() {
+        let is_process = matches!(empty.0, TableKind::Produced | TableKind::Consumed);
+        let known = detail.is_some() && (!is_process || processes_ready);
+        let want = if known && rows_of(empty.0).is_empty() { Display::Flex } else { Display::None };
+        if node.display != want {
+            node.display = want;
+        }
+    }
+
+    let fav = ui.prefs.favorites.contains(&good);
+    for (children, mark) in ui.buttons.iter() {
+        let s = match *mark {
+            ExpandedMark::Pin => Some(if fav { "Unpin favorite" } else { "Pin favorite" }),
+            ExpandedMark::Hide => Some(if off { "Show good" } else { "Hide good" }),
             _ => None,
         };
         if let Some(s) = s {
             for c in children.iter() {
-                if let Ok(mut t) = button_texts.get_mut(c) {
-                    if t.0 != s {
-                        t.0 = s.into();
-                    }
+                if let Ok(mut t) = ui.button_texts.get_mut(c) {
+                    set_text(&mut t, s);
                 }
             }
         }
     }
-    for (mark, mut bg, mut node) in marks.iter_mut() {
+    for (mark, mut bg, mut node) in ui.marks.iter_mut() {
         match *mark {
             ExpandedMark::Pin => {
                 let want = hex(if fav { ACTIVE } else { CREAM });
@@ -1191,13 +1446,13 @@ pub fn refresh_expanded(
                 }
             }
             ExpandedMark::Timeframe(tf) => {
-                let want = hex(if tf == expanded.timeframe { ACTIVE } else { CREAM });
+                let want = hex(if tf == ui.expanded.timeframe { ACTIVE } else { CREAM });
                 if bg.0 != want {
                     bg.0 = want;
                 }
             }
             ExpandedMark::Swatch(c) => {
-                let active = prefs.colors.get(&good) == Some(&c);
+                let active = ui.prefs.colors.get(&good) == Some(&c);
                 let want = UiRect::all(px(if active { 3 } else { 1 }));
                 if node.border != want {
                     node.border = want;
@@ -1318,17 +1573,17 @@ mod tests {
             produced_by: vec![ProcessLink { name: "Bake".into(), recipe: "1 flour -> 1 bread".into(), ..default() }],
             ..default()
         };
-        for d in [None, Some(&detail)] {
-            let mut world = spawn_in_world(|p| build_expanded(p, 3, &prefs, Handle::default(), Handle::default(), d));
+        let _ = &detail;
+        for d in [None::<&GoodDetailSnapshot>] {
+            let mut world = spawn_in_world(|p| build_expanded(p, 3, &prefs, Handle::default(), Handle::default()));
             let texts: Vec<String> = world.query::<&Text>().iter(&world).map(|t| t.0.clone()).collect();
             assert!(texts.iter().any(|t| t == "< Back"), "{texts:?}");
             assert!(texts.iter().any(|t| t == "Price History"));
             assert_eq!(world.query::<&ChartKind>().iter(&world).count(), 2);
-            if d.is_some() {
-                assert!(texts.iter().any(|t| t == "Actor Breakdown"));
-                assert!(texts.iter().any(|t| t == "Bakery  #1"));
-                assert!(texts.iter().any(|t| t == "Bake"));
-            }
+            assert!(texts.iter().any(|t| t == "Actor Breakdown"));
+            assert!(texts.iter().any(|t| t == "Top Actors"));
+            assert!(texts.iter().any(|t| t == "Produced By"));
+            let _ = d;
             let labels = world.query::<&Text>().iter(&world).count();
             let ignored = world.query::<(&Text, &bevy::picking::Pickable)>().iter(&world).count();
             assert_eq!(labels, ignored);
@@ -1341,5 +1596,132 @@ mod tests {
         }
         queue.apply(&mut world);
         assert_eq!(world.query::<&ExpandedRoot>().iter(&world).count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod in_place_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    fn detail(day: u64, price: f64, holders: &[(&str, usize)], firms: u32) -> GoodDetailSnapshot {
+        GoodDetailSnapshot {
+            good: 3,
+            name: "Bread".into(),
+            day,
+            price,
+            history: (0..=day).map(|d| GoodDaySample { day: d, price: price + (d % 3) as f64, rolling_avg: price, volume: 2.0, offered: 3.0, sought: 2.5, ..default() }).collect(),
+            actors: vec![crate::sim_bridge::ActorBreakdownRow { kind: "Pops".into(), buyers: day as u32, ..default() }],
+            top_holders: holders.iter().map(|(n, id)| ActorGoodRow { actor: "Firm".into(), id: *id, name: n.to_string(), amount: 4.0 + *id as f64 }).collect(),
+            produced_by: vec![ProcessLink { process: 1, name: "Bake".into(), recipe: "1 flour -> 1 bread".into(), active_firms: firms, active_pops: 1, ..default() }],
+            ..default()
+        }
+    }
+
+    fn entities(world: &mut World) -> Vec<Entity> {
+        let mut q = world.query::<Entity>();
+        let mut v: Vec<Entity> = q.iter(world).collect();
+        v.sort();
+        v
+    }
+
+    fn texts(world: &mut World) -> Vec<String> {
+        world.query::<&Text>().iter(world).map(|t| t.0.clone()).collect()
+    }
+
+    /// Runs the refresh through one schedule so its `Local` memory persists
+    /// between frames, as it does in the app.
+    fn refresh(world: &mut World) {
+        let id = world.get_resource::<RefreshSchedule>().map(|s| s.0);
+        let id = match id {
+            Some(id) => id,
+            None => {
+                let mut schedule = Schedule::new(RefreshLabel);
+                schedule.add_systems(refresh_expanded);
+                let mut schedules = bevy::ecs::schedule::Schedules::default();
+                
+                schedules.insert(schedule);
+                world.insert_resource(schedules);
+                world.insert_resource(RefreshSchedule(()));
+                ()
+            }
+        };
+        let _ = id;
+        world.run_schedule(RefreshLabel);
+    }
+
+    #[derive(Resource)]
+    struct RefreshSchedule(());
+
+    #[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+    struct RefreshLabel;
+
+    #[test]
+    fn new_day_updates_good_details_in_place_and_keeps_scroll() {
+        let mut world = World::new();
+        world.insert_resource(Assets::<Image>::default());
+        world.insert_resource(State::new(crate::AppMode::Playing));
+        world.insert_resource(GoodPrefs::default());
+        world.insert_resource(HiddenGoods::default());
+        world.insert_resource(ExpandedDetails { good: Some(3), from_lens: false, timeframe: Timeframe::All });
+        let mut snap = SimSnapshot { day: 5, good_detail: Some(detail(5, 2.0, &[("Bakery", 1), ("Mill", 2)], 2)), ..default() };
+        world.insert_resource(snap.clone());
+        world.run_system_once(setup_expanded).unwrap();
+        refresh(&mut world);
+        // Process rows arrive through commands on the frame the detail does.
+        refresh(&mut world);
+        let t = texts(&mut world);
+        assert!(t.iter().any(|s| s == "Bakery  #1"), "{t:?}");
+        assert!(t.iter().any(|s| s == "Bake"), "{t:?}");
+        let before = entities(&mut world);
+        let images_before = world.resource::<Assets<Image>>().len();
+        let chart_ids: Vec<AssetId<Image>> = {
+            let c = world.resource::<ChartImages>();
+            vec![c.price.id(), c.volume.id()]
+        };
+        let kpi_before: Vec<String> = world.query::<(&ExpandedText, &Text)>().iter(&world).filter(|(k, _)| matches!(k, ExpandedText::Kpi(_))).map(|(_, t)| t.0.clone()).collect();
+
+        // The player scrolls down, then a new day arrives with different data.
+        for mut s in world.query_filtered::<&mut ScrollPosition, With<ExpandedScroll>>().iter_mut(&mut world) {
+            s.0.y = 120.0;
+        }
+        snap.day = 6;
+        snap.good_detail = Some(detail(6, 7.5, &[("Mill", 2)], 5));
+        world.insert_resource(snap.clone());
+        refresh(&mut world);
+        refresh(&mut world);
+
+        assert_eq!(before, entities(&mut world), "no entity despawned or spawned on a new day");
+        assert_eq!(images_before, world.resource::<Assets<Image>>().len(), "chart images reused");
+        let c = world.resource::<ChartImages>();
+        assert_eq!(chart_ids, vec![c.price.id(), c.volume.id()]);
+        let scroll = world.query_filtered::<&ScrollPosition, With<ExpandedScroll>>().single(&world).unwrap().0.y;
+        assert_eq!(scroll, 120.0, "scroll position kept across days");
+        let t = texts(&mut world);
+        assert!(t.iter().any(|s| s == "Mill  #2"), "{t:?}");
+        assert!(!t.iter().any(|s| s == "Bakery  #1"), "stale holder row hidden and rewritten: {t:?}");
+        assert!(t.iter().any(|s| s == "5"), "process firm count updated: {t:?}");
+        let kpi_after: Vec<String> = world.query::<(&ExpandedText, &Text)>().iter(&world).filter(|(k, _)| matches!(k, ExpandedText::Kpi(_))).map(|(_, t)| t.0.clone()).collect();
+        assert_ne!(kpi_before, kpi_after, "KPI values updated");
+
+        // Switching to another good keeps the skeleton but resets the scroll.
+        world.resource_mut::<ExpandedDetails>().good = Some(4);
+        snap.good_detail = Some(GoodDetailSnapshot { good: 4, name: "Flour".into(), ..detail(6, 1.0, &[], 0) });
+        world.insert_resource(snap.clone());
+        refresh(&mut world);
+        refresh(&mut world);
+        let scroll = world.query_filtered::<&ScrollPosition, With<ExpandedScroll>>().single(&world).unwrap().0.y;
+        assert_eq!(scroll, 0.0, "scroll resets when switching good");
+        let pin: Vec<UiAction> = world.query::<(&GoodButton, &UiAction)>().iter(&world).filter(|(b, _)| **b == GoodButton::Pin).map(|(_, a)| *a).collect();
+        assert_eq!(pin, vec![UiAction::ToggleFavorite(4)], "buttons retargeted to the new good");
+        assert!(texts(&mut world).iter().any(|s| s == "Flour"));
+
+        // Closing and reopening rebuilds once and starts at the top.
+        world.resource_mut::<ExpandedDetails>().good = None;
+        refresh(&mut world);
+        world.resource_mut::<ExpandedDetails>().good = Some(4);
+        refresh(&mut world);
+        refresh(&mut world);
+        assert!(texts(&mut world).iter().any(|s| s == "Price History"));
     }
 }

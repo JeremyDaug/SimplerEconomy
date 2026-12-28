@@ -63,6 +63,36 @@ impl TickerRightClicks {
     }
 }
 
+/// Longest gap between two left-clicks on the same good that still
+/// counts as a double left-click.
+pub const DOUBLE_LEFT_CLICK_SECS: f64 = 0.4;
+
+/// # Good Left Clicks
+///
+/// Remembers the last left-clicked good (ticker pill, favorite row, or
+/// lens flock) and when, so a second left-click on the same good within
+/// [DOUBLE_LEFT_CLICK_SECS] opens Expanded Good Details.
+#[derive(Resource, Default, Debug)]
+pub struct GoodLeftClicks {
+    last: Option<(usize, f64)>,
+}
+
+impl GoodLeftClicks {
+    /// Records a left-click on `good` at `now` seconds. Returns true when
+    /// it completes a double left-click (same good, within the window).
+    pub fn click(&mut self, good: usize, now: f64) -> bool {
+        let double = matches!(self.last, Some((g, t)) if g == good && now - t <= DOUBLE_LEFT_CLICK_SECS && now >= t);
+        // A completed double click starts over, so a third click is a new first.
+        self.last = if double { None } else { Some((good, now)) };
+        double
+    }
+
+    /// Forgets the last click, so the next click starts a new pair.
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+}
+
 /// Marks a bottom ticker pill (favorites rows are not ticker pills).
 #[derive(Component)]
 pub struct TickerPill;
@@ -1243,6 +1273,41 @@ mod double_click_tests {
         // After hiding, the next click starts a new pair.
         assert!(!clicks.click(4, 1.4));
         assert!(clicks.click(4, 1.4 + DOUBLE_RIGHT_CLICK_SECS));
+    }
+
+    #[test]
+    fn single_left_click_does_not_open_expanded_details() {
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 1.0));
+    }
+
+    #[test]
+    fn second_left_click_on_same_good_within_window_opens_expanded_details() {
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 1.0));
+        assert!(clicks.click(4, 1.3));
+        // After opening, the next click starts a new pair.
+        assert!(!clicks.click(4, 1.35));
+        assert!(clicks.click(4, 1.35 + DOUBLE_LEFT_CLICK_SECS));
+    }
+
+    #[test]
+    fn slow_different_or_reset_second_left_click_does_not_open() {
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 1.0));
+        assert!(!clicks.click(4, 1.0 + DOUBLE_LEFT_CLICK_SECS + 0.05), "too slow");
+        // The slow click becomes the new first click.
+        assert!(clicks.click(4, 1.6));
+
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 2.0));
+        assert!(!clicks.click(7, 2.1), "different good");
+        assert!(clicks.click(7, 2.3), "second click on the new good");
+
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 3.0));
+        clicks.reset();
+        assert!(!clicks.click(4, 3.1), "a click elsewhere broke the pair");
     }
 
     #[test]

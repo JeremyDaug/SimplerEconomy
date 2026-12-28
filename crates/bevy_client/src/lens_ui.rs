@@ -85,6 +85,10 @@ pub fn lens_pointer(
     mut selected_good: ResMut<SelectedGood>,
     mut hidden: ResMut<HiddenGoods>,
     mut right_press: Local<Option<(Vec2, Option<usize>)>>,
+    time: Res<Time>,
+    mut clicks: ResMut<crate::frame::GoodLeftClicks>,
+    mut expanded: ResMut<crate::good_details::ExpandedDetails>,
+    mut bridge: ResMut<crate::sim_bridge::ThreadedSim>,
 ) {
     if *view != View::MarketLens || blend.0 < 0.99 {
         if hovered_good.0.is_some() {
@@ -106,8 +110,22 @@ pub fn lens_pointer(
     if hovered_good.0 != hit_good {
         hovered_good.0 = hit_good;
     }
-    if buttons.just_pressed(MouseButton::Left) && !over_ui && selected_good.0 != hit_good {
-        selected_good.0 = hit_good;
+    if buttons.just_pressed(MouseButton::Left) && !over_ui {
+        // First click selects the flock's good; a second click on the same
+        // good within the double-click window opens Expanded Good Details.
+        match hit_good {
+            Some(good) => {
+                if clicks.click(good, time.elapsed_secs_f64()) {
+                    expanded.from_lens = true;
+                    expanded.good = Some(good);
+                    bridge.send(crate::sim_bridge::SimCommand::InspectGood(Some(good)));
+                }
+            }
+            None => clicks.reset(),
+        }
+        if selected_good.0 != hit_good {
+            selected_good.0 = hit_good;
+        }
     }
     let cursor = windows.single().ok().and_then(|w| w.cursor_position());
     if buttons.just_pressed(MouseButton::Right) {

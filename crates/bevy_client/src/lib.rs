@@ -270,11 +270,13 @@ pub fn build_app() -> App {
     .init_resource::<HelpOpen>()
     .init_resource::<good_details::ExpandedDetails>()
     .init_resource::<frame::TickerRightClicks>()
+    .init_resource::<frame::GoodLeftClicks>()
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
     .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui, good_details::setup_expanded).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
+    .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
     .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, sync_popouts, sync_inspection).chain())
@@ -777,6 +779,7 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("Left-click a favorite", "Open that good's detail bar"),
     ("Right-click a flock", "Hide that good (right-drag pans instead)"),
     ("Double right-click a ticker pill", "Hide that good"),
+    ("Double left-click a good (ticker, favorites, or flock)", "Open Expanded Good Details"),
     ("Right-drag or middle-drag", "Pan the Market Lens"),
     ("Scroll wheel", "Zoom the Market Lens; scroll favorites or the hidden list"),
 ];
@@ -1023,6 +1026,57 @@ fn sync_inspection(
         }
     }
     *last_selected = selected_good.0;
+}
+
+/// # On Good Left Click
+///
+/// A left-click on a bottom ticker pill or a favorites row selects that
+/// good as before. A second left-click on the same good within
+/// [frame::DOUBLE_LEFT_CLICK_SECS] also opens Expanded Good Details for
+/// it, remembering whether it was opened from the Market Lens so Back
+/// and Esc return there.
+#[allow(clippy::too_many_arguments)]
+fn on_good_left_click(
+    click: On<bevy::picking::events::PointerClick>,
+    pills: Query<&frame::PillGood>,
+    parents: Query<&ChildOf>,
+    time: Res<Time>,
+    view: Res<View>,
+    mode: Res<State<AppMode>>,
+    mut clicks: ResMut<frame::GoodLeftClicks>,
+    mut selected_good: ResMut<lens::SelectedGood>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    mut bridge: ResMut<ThreadedSim>,
+) {
+    if click.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    if click.original_event_target() != click.entity {
+        return;
+    }
+    if *mode.get() != AppMode::Playing {
+        return;
+    }
+    let mut entity = click.entity;
+    let good = loop {
+        if let Ok(pill) = pills.get(entity) {
+            break pill.0;
+        }
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => {
+                // A left-click on anything else breaks a pending pair.
+                clicks.reset();
+                return;
+            }
+        }
+    };
+    if clicks.click(good, time.elapsed_secs_f64()) {
+        selected_good.0 = Some(good);
+        expanded.from_lens = *view == View::MarketLens;
+        expanded.good = Some(good);
+        bridge.send(SimCommand::InspectGood(Some(good)));
+    }
 }
 
 /// # On Ticker Right Click
