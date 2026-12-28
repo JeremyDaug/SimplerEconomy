@@ -143,6 +143,11 @@ pub struct SelectedGood(pub Option<usize>);
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoveredGood(pub Option<usize>);
 
+/// Whether all visible Market Lens flock labels are shown (Off by default;
+/// the selected good's label is always shown regardless).
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LensLabelsOn(pub bool);
+
 /// Player choices per good: favorites and color overrides.
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct GoodPrefs {
@@ -601,22 +606,25 @@ pub fn spawn_lens(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut 
     commands.insert_resource(LensCache {
         backdrop_mesh: meshes.add(Plane3d::default().mesh().size(160.0, 160.0)),
         backdrop_mat: paper,
-        anchor_ring: meshes.add(Torus { minor_radius: 0.035, major_radius: 0.34 }),
-        anchor_dot: meshes.add(Sphere::new(0.09)),
+        anchor_ring: meshes.add(Torus { minor_radius: 0.035, major_radius: 0.34 }.mesh().minor_resolution(6).major_resolution(16)),
+        anchor_dot: meshes.add(Sphere::new(0.09).mesh().ico(1).expect("ico sphere")),
         anchor_ink: materials.add(StandardMaterial { base_color: hex(INK), unlit: true, ..default() }),
         anchor_paper: materials.add(StandardMaterial { base_color: hex(0xFFFDF6), unlit: true, ..default() }),
     });
+    // Low-poly crisp geometric boid shapes (6-sided dart, 8-sided cylinder)
+    // keep the same cartographic silhouette at 4-8x lower triangle count.
     commands.insert_resource(ActorMeshes {
         meshes: [
-            meshes.add(Cone::new(0.17 * BOID_MESH_SCALE, 0.55 * BOID_MESH_SCALE)),
+            meshes.add(Cone::new(0.17 * BOID_MESH_SCALE, 0.55 * BOID_MESH_SCALE).mesh().resolution(6)),
             meshes.add(Cuboid::new(0.26 * BOID_MESH_SCALE, 0.62 * BOID_MESH_SCALE, 0.26 * BOID_MESH_SCALE)),
             meshes.add(star_mesh()),
-            meshes.add(Cylinder::new(0.2 * BOID_MESH_SCALE, 0.46 * BOID_MESH_SCALE)),
+            meshes.add(Cylinder::new(0.2 * BOID_MESH_SCALE, 0.46 * BOID_MESH_SCALE).mesh().resolution(8)),
             meshes.add(diamond_mesh()),
         ],
     });
     commands.init_resource::<SelectedGood>();
     commands.init_resource::<HoveredGood>();
+    commands.init_resource::<LensLabelsOn>();
     commands.init_resource::<GoodPrefs>();
     commands.init_resource::<LensCamera>();
 }

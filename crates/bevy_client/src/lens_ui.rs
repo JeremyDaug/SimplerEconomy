@@ -183,6 +183,12 @@ pub fn quote_of(snapshot: &SimSnapshot, good: usize) -> Option<&GoodQuote> {
         .find(|q| q.good == good)
 }
 
+/// Whether a flock label for `good` should be visible: always when
+/// `labels_on` is true, or when `good` is the currently selected good.
+pub fn should_show_flock_label(good: usize, selected: Option<usize>, labels_on: bool) -> bool {
+    labels_on || selected == Some(good)
+}
+
 /// # Refresh Lens UI
 ///
 /// Updates flock labels and the hover tooltip.
@@ -191,6 +197,8 @@ pub fn refresh_lens_ui(
     snapshot: Res<SimSnapshot>,
     lens_state: Res<LensState>,
     hovered_good: Res<HoveredGood>,
+    selected_good: Res<SelectedGood>,
+    labels_on: Res<lens::LensLabelsOn>,
     blend: Res<crate::CameraBlend>,
     mode: Res<State<crate::AppMode>>,
     view: Res<crate::View>,
@@ -255,9 +263,12 @@ pub fn refresh_lens_ui(
     // longer overlaps a label already placed, so dense charts stay readable.
     let mut placed_boxes: Vec<(f32, f32, f32, f32)> = Vec::new();
     let mut flock_place: std::collections::HashMap<usize, Option<(f32, f32)>> = std::collections::HashMap::new();
-    if lens_on {
+    if lens_on && (labels_on.0 || selected_good.0.is_some()) {
         if let Some((camera, cam_tf)) = cam {
             for (slot, (s, f)) in listed.iter().enumerate() {
+                if !should_show_flock_label(f.good, selected_good.0, labels_on.0) {
+                    continue;
+                }
                 let t = lens_state.local_target(*s);
                 let world = LENS_ORIGIN + t + Vec3::new(0.0, 1.1, 0.0);
                 let Ok(p) = camera.world_to_viewport(cam_tf, world) else { continue };
@@ -363,5 +374,24 @@ mod cursor_priority_tests {
         assert_eq!(good_at_cursor(Vec2::new(0.35, 0.0), &state), Some(20));
         // Cursor near good 10's streamer center but far from good 20's boid falls back to good 10.
         assert_eq!(good_at_cursor(Vec2::new(-0.8, 0.0), &state), Some(10));
+    }
+}
+
+#[cfg(test)]
+mod lens_label_toggle_tests {
+    use super::*;
+
+    #[test]
+    fn lens_labels_default_off_and_always_show_selected_good() {
+        assert!(!lens::LensLabelsOn::default().0, "Market Lens labels start Off by default");
+        // Off + nothing selected -> no labels.
+        assert!(!should_show_flock_label(1, None, false));
+        // Off + good 1 selected -> only good 1 labeled.
+        assert!(should_show_flock_label(1, Some(1), false));
+        assert!(!should_show_flock_label(2, Some(1), false));
+        // On -> all goods labeled, including selected.
+        assert!(should_show_flock_label(1, Some(1), true));
+        assert!(should_show_flock_label(2, Some(1), true));
+        assert!(should_show_flock_label(2, None, true));
     }
 }

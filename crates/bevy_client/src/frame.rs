@@ -320,6 +320,8 @@ pub struct MarketLegendToggleLabel;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DetailKey {
     None,
+    /// Market Lens collective goods table (hidden when a specific good is selected).
+    MarketGoods(Vec<usize>, MarketGoodsTableState),
     Good(usize),
     Sector(Sector),
     /// Actor overview scoped to one or more categories.
@@ -346,6 +348,10 @@ pub enum DetailCell {
     OfferedSought,
     /// Buyers (false) or sellers (true) of actor kind index.
     Participants(usize, bool),
+    /// Market Lens collective goods table live values (updated in place).
+    MarketPrice(usize),
+    MarketSupply(usize),
+    MarketDemand(usize),
     SectorLine(usize),
     PinLabel,
     PinButton,
@@ -408,7 +414,7 @@ fn cell_value(cell: DetailCell, q: Option<&GoodQuote>, snapshot: &SimSnapshot, s
             ((if sellers { c.sellers } else { c.buyers }).to_string(), INK)
         }
         DetailCell::PinLabel => (if prefs.favorites.contains(&q.good) { "Unpin favorite" } else { "Pin favorite" }.into(), INK),
-        DetailCell::SectorLine(_) | DetailCell::PinButton | DetailCell::Swatch(_) | DetailCell::HideLabel | DetailCell::HideButton => (String::new(), INK),
+        DetailCell::SectorLine(_) | DetailCell::PinButton | DetailCell::Swatch(_) | DetailCell::HideLabel | DetailCell::HideButton | DetailCell::MarketPrice(_) | DetailCell::MarketSupply(_) | DetailCell::MarketDemand(_) => (String::new(), INK),
     }
 }
 
@@ -457,7 +463,7 @@ fn live_table(p: &mut ChildSpawnerCommands, title: &str, header: Option<&[&str]>
     });
 }
 
-fn build_good_detail(p: &mut ChildSpawnerCommands, good: usize, prefs: &GoodPrefs) {
+fn build_good_detail(p: &mut ChildSpawnerCommands, good: usize, prefs: &GoodPrefs, on_market_lens: bool) {
     let fav = prefs.favorites.contains(&good);
     p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
         row.spawn((
@@ -477,7 +483,7 @@ fn build_good_detail(p: &mut ChildSpawnerCommands, good: usize, prefs: &GoodPref
             BackgroundColor(hex(if fav { 0xF1DFA8 } else { CREAM })),
         ))
         .with_child((label(if fav { "Unpin favorite" } else { "Pin favorite" }, 14.0, INK), DetailCell::PinLabel));
-        small_button(row, "Close", UiAction::CloseGood, CREAM, 64.0);
+        small_button(row, if on_market_lens { "< Goods" } else { "Close" }, UiAction::CloseGood, CREAM, if on_market_lens { 84.0 } else { 64.0 });
     });
     p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
         small_button(row, "Expand Details", UiAction::ExpandGood, 0xF1DFA8, 130.0);
@@ -588,8 +594,6 @@ pub struct FrameMemory {
     favs: Option<Vec<usize>>,
     /// Pinned actors (by kind) and their names, as last built.
     pinned_actors: Option<Vec<(crate::sim_bridge::ActorKey, String)>>,
-    /// Market Lens collective table signature (on_lens, table_state, ordered good ids, day).
-    market_table_sig: Option<(bool, MarketGoodsTableState, Vec<usize>, u64)>,
     favs_built: bool,
     ticker: Option<Vec<(usize, String)>>,
     /// Persistent per-world ticker order.
@@ -670,6 +674,14 @@ pub fn refresh_frame(
         }
     } else if let Some(g) = selected_good.0.filter(|g| quote_of(&snapshot, *g).is_some()) {
         DetailKey::Good(g)
+    } else if *view == View::MarketLens {
+        let ids: Vec<usize> = actors
+            .market_table
+            .sorted_quotes(actors.goods_view.quotes(&snapshot))
+            .into_iter()
+            .map(|q| q.good)
+            .collect();
+        DetailKey::MarketGoods(ids, *actors.market_table)
     } else if *view == View::HomeHex {
         match selection.sector {
             // Hub quadrants show category-scoped overviews of only those actors.
@@ -691,7 +703,11 @@ pub fn refresh_frame(
         for body in bodies.iter() {
             commands.entity(body).despawn_related::<Children>();
             commands.entity(body).with_children(|p| match &key {
-                DetailKey::Good(g) => build_good_detail(p, *g, &prefs),
+                DetailKey::MarketGoods(_, table) => {
+                    let quotes = table.sorted_quotes(actors.goods_view.quotes(&snapshot));
+                    build_market_goods_table(p, &quotes, &prefs, *table);
+                }
+                DetailKey::Good(g) => build_good_detail(p, *g, &prefs, *view == View::MarketLens),
                 DetailKey::Sector(sector) => build_sector_detail(p, *sector, &snapshot),
                 DetailKey::ActorOverview(filter) => build_actor_overview(p, actors.screen.open, *filter),
                 DetailKey::Actor(k) => build_actor_detail(p, *k, &snapshot, &actors.prefs, actors.screen.overview),
@@ -712,6 +728,7 @@ pub fn refresh_frame(
     for (kind, mut t) in titles.iter_mut() {
         if *kind == crate::UiText::DetailTitle {
             let s = match &key {
+                DetailKey::MarketGoods(_, _) => "Market Goods".to_string(),
                 DetailKey::Good(g) => quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_default(),
                 DetailKey::Sector(s) => s.name().to_string(),
                 DetailKey::ActorOverview(filter) => {
@@ -739,10 +756,25 @@ pub fn refresh_frame(
     let (good_q, sector) = match &key {
         DetailKey::Good(g) => (quote_of(&snapshot, *g), None),
         DetailKey::Sector(s) => (None, Some(*s)),
-        DetailKey::None | DetailKey::ActorOverview(_) | DetailKey::Actor(_) => (None, None),
+        DetailKey::None | DetailKey::MarketGoods(_, _) | DetailKey::ActorOverview(_) | DetailKey::Actor(_) => (None, None),
     };
+    let table_state = *actors.market_table;
     for (cell, mut t, color) in cells.iter_mut() {
-        let (s, c) = cell_value(*cell, good_q, &snapshot, sector, &prefs);
+        let (s, c) = match *cell {
+            DetailCell::MarketPrice(g) => (
+                quote_of(&snapshot, g).map(|q| format!("{:.2}", table_state.price_of(q))).unwrap_or_default(),
+                INK,
+            ),
+            DetailCell::MarketSupply(g) => (
+                quote_of(&snapshot, g).map(|q| fmt_compact(table_state.supply_of(q))).unwrap_or_default(),
+                INK,
+            ),
+            DetailCell::MarketDemand(g) => (
+                quote_of(&snapshot, g).map(|q| fmt_compact(table_state.demand_of(q))).unwrap_or_default(),
+                INK,
+            ),
+            other => cell_value(other, good_q, &snapshot, sector, &prefs),
+        };
         if t.0 != s {
             t.0 = s;
         }
@@ -836,38 +868,18 @@ pub fn refresh_frame(
     let favs: Vec<usize> = ticker_order(&pinned);
     let groups = pinned_actor_groups(&snapshot, &actors.prefs);
     let pinned_actors: Vec<(crate::sim_bridge::ActorKey, String)> = groups.iter().flat_map(|(_, ks)| ks.iter().map(|k| (*k, actor_node(&snapshot, *k).map(|n| n.name.clone()).unwrap_or_default()))).collect();
-    let on_market_lens = *view == View::MarketLens && !actors.screen.open;
-    let market_quotes = if on_market_lens {
-        actors.market_table.sorted_quotes(actors.goods_view.quotes(&snapshot))
-    } else {
-        Vec::new()
-    };
-    let market_sig = (
-        on_market_lens,
-        *actors.market_table,
-        market_quotes.iter().map(|q| q.good).collect::<Vec<_>>(),
-        if on_market_lens { snapshot.day } else { 0 },
-    );
     if last.favs.as_ref() != Some(&favs)
         || last.pinned_actors.as_ref() != Some(&pinned_actors)
-        || last.market_table_sig.as_ref() != Some(&market_sig)
         || !last.favs_built
     {
         last.favs = Some(favs.clone());
         last.pinned_actors = Some(pinned_actors.clone());
-        last.market_table_sig = Some(market_sig);
         last.favs_built = true;
         let fav_zones: Vec<Entity> = zones.iter().filter(|(_, _, _, _, f, _)| *f).map(|(e, ..)| e).collect();
         for zone in fav_zones {
             commands.entity(zone).despawn_related::<Children>();
             commands.entity(zone).with_children(|p| {
-                if on_market_lens {
-                    build_market_goods_table(p, &market_quotes, &prefs, *actors.market_table, selected_good.0);
-                    p.spawn((Node { margin: UiRect::top(px(10)), ..default() }, bevy::picking::Pickable::IGNORE))
-                        .with_child(label("Favorites", 15.0, INK));
-                } else {
-                    p.spawn(label("Favorites", 15.0, INK));
-                }
+                p.spawn(label("Favorites", 15.0, INK));
                 favorites_header(p);
                 if favs.is_empty() {
                     p.spawn(label("pin any good", 12.0, MUTED));
@@ -1272,23 +1284,23 @@ fn sort_indicator(active: bool, asc: bool) -> &'static str {
     if !active { "" } else if asc { " ^" } else { " v" }
 }
 
-const MKT_PRICE_W: f32 = 54.0;
-const MKT_SUP_W: f32 = 54.0;
-const MKT_DEM_W: f32 = 54.0;
-const MKT_GOOD_W: f32 = crate::FAVORITES_WIDTH - 16.0 - 2.0 - MKT_PRICE_W - MKT_SUP_W - MKT_DEM_W;
+const MKT_PRICE_W: f32 = 60.0;
+const MKT_SUP_W: f32 = 60.0;
+const MKT_DEM_W: f32 = 60.0;
+/// Width of the Good column inside the 380px left DetailBar (minus 28px padding + 4px border).
+const MKT_GOOD_W: f32 = 380.0 - 32.0 - MKT_PRICE_W - MKT_SUP_W - MKT_DEM_W;
 
 fn build_market_goods_table(
     p: &mut ChildSpawnerCommands,
     quotes: &[&GoodQuote],
     prefs: &GoodPrefs,
     table: MarketGoodsTableState,
-    selected: Option<usize>,
 ) {
     p.spawn(Node { width: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: px(6), flex_shrink: 0.0, ..default() })
         .with_children(|row| {
-            row.spawn(label("Market Goods", 15.0, INK));
+            row.spawn(label("Click a row for details", 12.0, MUTED));
             let mode_text = if table.use_daily { "Mode: Daily" } else { "Mode: Avg (10d)" };
-            small_button(row, mode_text, UiAction::MarketTableToggleMode, if table.use_daily { 0xF1DFA8 } else { CREAM }, 112.0);
+            small_button(row, mode_text, UiAction::MarketTableToggleMode, if table.use_daily { 0xF1DFA8 } else { CREAM }, 118.0);
         });
     // Sortable column header row.
     p.spawn((
@@ -1336,8 +1348,7 @@ fn build_market_goods_table(
         return;
     }
     for (i, q) in quotes.iter().enumerate() {
-        let is_sel = selected == Some(q.good);
-        let bg = if is_sel { 0xF1DFA8 } else if i % 2 == 0 { CREAM } else { 0xEFE8D8 };
+        let bg = if i % 2 == 0 { CREAM } else { 0xEFE8D8 };
         p.spawn((
             Button,
             UiAction::SelectGood(q.good),
@@ -1367,11 +1378,11 @@ fn build_market_goods_table(
                 g.spawn(label(q.name.clone(), 12.0, prefs.colors.get(&q.good).copied().unwrap_or(INK)));
             });
             row.spawn((fixed_slot(MKT_PRICE_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
-                .with_child(label(format!("{:.2}", table.price_of(q)), 12.0, INK));
+                .with_child((label(format!("{:.2}", table.price_of(q)), 12.0, INK), DetailCell::MarketPrice(q.good)));
             row.spawn((fixed_slot(MKT_SUP_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
-                .with_child(label(fmt_compact(table.supply_of(q)), 12.0, INK));
+                .with_child((label(fmt_compact(table.supply_of(q)), 12.0, INK), DetailCell::MarketSupply(q.good)));
             row.spawn((fixed_slot(MKT_DEM_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
-                .with_child(label(fmt_compact(table.demand_of(q)), 12.0, INK));
+                .with_child((label(fmt_compact(table.demand_of(q)), 12.0, INK), DetailCell::MarketDemand(q.good)));
         });
     }
 }
@@ -2028,6 +2039,7 @@ pub enum ActorCell {
     PinLabel,
     Overview(u8),
     PinnedWealth(crate::sim_bridge::ActorKey),
+    PinnedMetric(crate::sim_bridge::ActorKey),
 }
 
 /// # Build Actor Detail
@@ -2197,6 +2209,7 @@ fn actor_cell_value(cell: ActorCell, snapshot: &SimSnapshot, selected: Option<cr
     match cell {
         ActorCell::Overview(i) => overview_value(i, &snapshot.actor_overview),
         ActorCell::PinnedWealth(k) => actor_node(snapshot, k).map(|n| fmt_num(n.rolling_wealth)).unwrap_or_default(),
+        ActorCell::PinnedMetric(k) => actor_node(snapshot, k).map(pinned_actor_metric_value).unwrap_or_default(),
         ActorCell::PinLabel => selected.map(|k| if prefs.is_pinned(k) { "Unpin" } else { "Pin favorite" }).unwrap_or("").to_string(),
         other => {
             let Some(n) = selected.and_then(|k| actor_node(snapshot, k)) else { return String::new() };
@@ -2234,6 +2247,34 @@ fn pinned_actor_groups(snapshot: &SimSnapshot, prefs: &ActorPrefs) -> Vec<(crate
         .collect()
 }
 
+/// Column header for the secondary metric of a pinned actor category.
+pub fn pinned_actor_metric_header(kind: crate::sim_bridge::ActorSummaryKind) -> &'static str {
+    use crate::sim_bridge::ActorSummaryKind::{Firm, Government, Institution, Pop};
+    match kind {
+        Government => "Balance",
+        Institution => "Flw",
+        Firm => "ROI",
+        Pop => "SOL",
+    }
+}
+
+/// Formatted secondary metric for a pinned actor (Pop SOL, Firm ROI,
+/// Institution followers, Government daily balance).
+pub fn pinned_actor_metric_value(n: &crate::sim_bridge::ActorNodeSnapshot) -> String {
+    use crate::actor_summary::fmt_num;
+    use crate::sim_bridge::ActorSummaryKind::{Firm, Government, Institution, Pop};
+    match n.kind {
+        Pop => n.sol.map(|s| format!("{s:.2}")).unwrap_or_else(|| "-".into()),
+        Firm => n.roi.map(|r| format!("{:+.1}%", r * 100.0)).unwrap_or_else(|| "-".into()),
+        Institution => n.followers.map(|f| format!("{f:.0}")).unwrap_or_else(|| "-".into()),
+        Government => n.balance.map(|b| if b >= 0.0 { format!("+{}", fmt_num(b)) } else { fmt_num(b) }).unwrap_or_else(|| "-".into()),
+    }
+}
+
+const PIN_WEALTH_W: f32 = 66.0;
+const PIN_METRIC_W: f32 = 64.0;
+const PIN_NAME_W: f32 = crate::FAVORITES_WIDTH - 16.0 - 2.0 - PIN_WEALTH_W - PIN_METRIC_W;
+
 fn pinned_actor_rows(p: &mut ChildSpawnerCommands, snapshot: &SimSnapshot, groups: &[(crate::sim_bridge::ActorSummaryKind, Vec<crate::sim_bridge::ActorKey>)]) {
     use crate::sim_bridge::ActorSummaryKind::{Firm, Government, Institution, Pop};
     p.spawn((Node { margin: UiRect::top(px(10)), ..default() }, bevy::picking::Pickable::IGNORE)).with_child(label("Pinned Actors", 15.0, INK));
@@ -2247,27 +2288,51 @@ fn pinned_actor_rows(p: &mut ChildSpawnerCommands, snapshot: &SimSnapshot, group
             Firm => "Firms",
             Pop => "Pops",
         };
-        p.spawn(label(title, 13.0, MUTED));
+        let metric_hdr = pinned_actor_metric_header(*kind);
+        p.spawn((
+            Node {
+                width: percent(100),
+                flex_shrink: 0.0,
+                align_items: AlignItems::Center,
+                margin: UiRect::top(px(4)),
+                padding: UiRect::vertical(px(2)),
+                border: UiRect::bottom(px(1)),
+                ..default()
+            },
+            BorderColor::all(hex(INK)),
+            bevy::picking::Pickable::IGNORE,
+        ))
+        .with_children(|hdr| {
+            hdr.spawn((fixed_slot(PIN_NAME_W, JustifyContent::FlexStart), bevy::picking::Pickable::IGNORE))
+                .with_child(label(title, 12.0, MUTED));
+            hdr.spawn((fixed_slot(PIN_WEALTH_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                .with_child(label("Wealth", 12.0, MUTED));
+            hdr.spawn((fixed_slot(PIN_METRIC_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                .with_child(label(metric_hdr, 12.0, MUTED));
+        });
         for key in keys {
             let Some(n) = actor_node(snapshot, *key) else { continue };
             p.spawn((
                 Button,
                 UiAction::SelectActor(*key),
-                Node { width: percent(100), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: px(5), border: UiRect::bottom(px(1)), padding: UiRect::vertical(px(2)), ..default() },
-                BorderColor::all(hex(INK)),
+                Node { width: percent(100), flex_shrink: 0.0, align_items: AlignItems::Center, border: UiRect::bottom(px(1)), padding: UiRect::vertical(px(2)), ..default() },
+                BorderColor::all(hex(PAPER_SHADE)),
                 BackgroundColor(hex(CREAM)),
             ))
             .with_children(|row| {
-                row.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(5), ..default() }, bevy::picking::Pickable::IGNORE)).with_children(|c| {
+                row.spawn((fixed_slot(PIN_NAME_W, JustifyContent::FlexStart), bevy::picking::Pickable::IGNORE)).with_children(|c| {
                     c.spawn((
-                        Node { width: px(10), height: px(10), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
+                        Node { width: px(9), height: px(9), margin: UiRect::right(px(4)), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
                         BorderColor::all(hex(INK)),
                         BackgroundColor(hex(crate::actor_summary::actor_color(n))),
                         bevy::picking::Pickable::IGNORE,
                     ));
-                    c.spawn(label(n.name.clone(), 13.0, INK));
+                    c.spawn(label(n.name.clone(), 12.0, INK));
                 });
-                row.spawn((label(crate::actor_summary::fmt_num(n.rolling_wealth), 13.0, INK), ActorCell::PinnedWealth(*key)));
+                row.spawn((fixed_slot(PIN_WEALTH_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                    .with_child((label(crate::actor_summary::fmt_num(n.rolling_wealth), 12.0, INK), ActorCell::PinnedWealth(*key)));
+                row.spawn((fixed_slot(PIN_METRIC_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                    .with_child((label(pinned_actor_metric_value(n), 12.0, INK), ActorCell::PinnedMetric(*key)));
             });
         }
     }
@@ -2392,5 +2457,63 @@ mod pass2_polish_tests {
         assert_eq!(firms_rows, vec![0, 1, 2, 3, 4, 5]);
         assert_eq!(pops_rows, vec![6, 7, 8, 9, 10, 11, 12]);
         assert_eq!(gov_rows, (13..=25).collect::<Vec<_>>());
+    }
+}
+
+#[cfg(test)]
+mod pass2_followup_tests {
+    use super::*;
+    use crate::sim_bridge::{ActorKey, ActorNodeSnapshot, ActorSummaryKind, WorkMode};
+
+    fn dummy_actor(kind: ActorSummaryKind) -> ActorNodeSnapshot {
+        ActorNodeSnapshot {
+            key: match kind {
+                ActorSummaryKind::Pop => ActorKey::Pop(1),
+                ActorSummaryKind::Firm => ActorKey::Firm(2),
+                ActorSummaryKind::Institution => ActorKey::Institution(3),
+                ActorSummaryKind::Government => ActorKey::Government(4),
+            },
+            name: "Actor".into(),
+            kind,
+            wealth: 100.0,
+            rolling_wealth: 100.0,
+            cash: 50.0,
+            relative_wealth: 0.5,
+            parent: None,
+            work_mode: WorkMode::Independent,
+            households: 10.0,
+            workers: 0,
+            labor_sold: 0.0,
+            activity: String::new(),
+            subsistence_rate: 0.0,
+            sol: if kind == ActorSummaryKind::Pop { Some(2.35) } else { None },
+            roi: if kind == ActorSummaryKind::Firm { Some(0.145) } else { None },
+            followers: if kind == ActorSummaryKind::Institution { Some(42.0) } else { None },
+            balance: if kind == ActorSummaryKind::Government { Some(18.5) } else { None },
+        }
+    }
+
+    #[test]
+    fn pinned_actor_headers_and_metrics_label_sol_and_roi() {
+        assert_eq!(pinned_actor_metric_header(ActorSummaryKind::Pop), "SOL");
+        assert_eq!(pinned_actor_metric_header(ActorSummaryKind::Firm), "ROI");
+        assert_eq!(pinned_actor_metric_header(ActorSummaryKind::Institution), "Flw");
+        assert_eq!(pinned_actor_metric_header(ActorSummaryKind::Government), "Balance");
+
+        assert_eq!(pinned_actor_metric_value(&dummy_actor(ActorSummaryKind::Pop)), "2.35");
+        assert_eq!(pinned_actor_metric_value(&dummy_actor(ActorSummaryKind::Firm)), "+14.5%");
+        assert_eq!(pinned_actor_metric_value(&dummy_actor(ActorSummaryKind::Institution)), "42");
+        assert_eq!(pinned_actor_metric_value(&dummy_actor(ActorSummaryKind::Government)), "+18.5");
+    }
+
+    #[test]
+    fn sim_snapshot_populates_pop_sol_and_firm_roi() {
+        let mut state = crate::scenario::load_example(0).expect("load firm_tester");
+        for _ in 0..15 {
+            state.advance_turn();
+        }
+        let snap = SimSnapshot::capture(&state, "Market Town", None);
+        assert!(snap.actors.iter().any(|n| n.kind == ActorSummaryKind::Pop && n.sol.is_some()));
+        assert!(snap.actors.iter().any(|n| n.kind == ActorSummaryKind::Firm && n.roi.is_some()));
     }
 }

@@ -609,6 +609,14 @@ pub struct ActorNodeSnapshot {
     pub activity: String,
     /// Share of the day a pop spends on subsistence.
     pub subsistence_rate: f64,
+    /// Standard of living for a pop (`Pop::recorded_living`).
+    pub sol: Option<f64>,
+    /// Daily return on costs / ROI for a firm (profit / costs, or profit / wealth).
+    pub roi: Option<f64>,
+    /// Believer households for an institution.
+    pub followers: Option<f64>,
+    /// Daily fiscal balance (income - expenses) for a government.
+    pub balance: Option<f64>,
 }
 
 fn process_name(state: &PlayState, process: usize) -> Option<String> {
@@ -647,7 +655,7 @@ fn smooth_actors(
     let mut history: BTreeMap<ActorKey, Vec<ActorDaySample>> = if restarted {
         BTreeMap::new()
     } else {
-        previous.map(|p| p.actor_history.clone()).unwrap_or_default()
+        previous.map(|p| (*p.actor_history).clone()).unwrap_or_default()
     };
     let prev_parent: BTreeMap<ActorKey, Option<ActorKey>> = if restarted {
         BTreeMap::new()
@@ -764,6 +772,10 @@ pub fn capture_actors(
         labor_sold: 0.0,
         activity: String::new(),
         subsistence_rate: 0.0,
+        sol: None,
+        roi: None,
+        followers: None,
+        balance: None,
     };
 
     // Governments.
@@ -774,6 +786,7 @@ pub fn capture_actors(
         let mut node = blank(ActorKey::Government(*id), if n.name.is_empty() { format!("Government {id}") } else { n.name.clone() });
         node.wealth = n.property.iter().map(|(&g, &q)| q * price(g)).sum::<f64>() - n.debt.max(0.0) - n.foreign_debt.max(0.0);
         node.cash = coin.and_then(|c| n.property.get(&c).copied()).unwrap_or(0.0);
+        node.balance = Some(n.last_day.income() - n.last_day.expenses());
         node.activity = match n.bureaucracy_firm.filter(|f| live_firms.contains(f)) {
             Some(f) => format!("Chancellery: {}", state.actors.firms[&f].name),
             None => "Government".into(),
@@ -792,6 +805,7 @@ pub fn capture_actors(
         let holdings = inst.holdings();
         node.wealth = holdings.iter().map(|&(g, q)| q * price(g)).sum();
         node.cash = coin.and_then(|c| holdings.iter().find(|(g, _)| *g == c).map(|(_, q)| *q)).unwrap_or(0.0);
+        node.followers = Some(inst.last_day.believer_households.max(0.0));
         node.activity = data.map(|d| format!("{:?}", d.kind)).unwrap_or_else(|| "Institution".into());
         node.parent = inst.nation_id.filter(|n| state.actors.nations.contains_key(n)).map(ActorKey::Government);
         nodes.push(node);
@@ -811,6 +825,16 @@ pub fn capture_actors(
         let mut node = blank(ActorKey::Firm(*id), if f.name.is_empty() { format!("Firm {id}") } else { f.name.clone() });
         node.wealth = f.property.iter().map(|(&g, row)| row.quantity * price(g)).sum();
         node.cash = coin.and_then(|c| f.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
+        let b = &f.budget;
+        let costs = b.input_cost + b.rot_cost + b.depreciation + b.wage + b.research;
+        let profit = b.sold_value - costs;
+        node.roi = Some(if costs > 1e-9 {
+            profit / costs
+        } else if node.wealth > 1e-9 {
+            profit / node.wealth
+        } else {
+            0.0
+        });
         let mut lines: Vec<(f64, usize)> = f
             .production_lines()
             .filter(|l| l.process != 0)
@@ -896,6 +920,7 @@ pub fn capture_actors(
         let mut node = blank(ActorKey::Pop(*id), format!("Pop {id}"));
         node.households = p.demographics.household.count;
         node.subsistence_rate = p.subsistence_rate;
+        node.sol = p.recorded_living().filter(|s| s.is_finite());
         node.wealth = p.property.iter().map(|(&g, row)| row.quantity * price(g)).sum::<f64>()
             + p.savings().iter().map(|(&g, &q)| q * price(g)).sum::<f64>()
             + p.bank_deposits().max(0.0);
@@ -1026,7 +1051,7 @@ pub struct SimSnapshot {
     pub commands_applied: u64,
     /// Daily market records per good, oldest first, up to
     /// [DETAIL_HISTORY_DAYS] days, carried from snapshot to snapshot.
-    pub detail_history: std::collections::BTreeMap<usize, Vec<GoodDaySample>>,
+    pub detail_history: std::sync::Arc<std::collections::BTreeMap<usize, Vec<GoodDaySample>>>,
     /// The good the Expanded Good Details screen is inspecting, if any.
     pub inspected_good: Option<usize>,
     /// Detail for [SimSnapshot::inspected_good], built only for that good.
@@ -1038,7 +1063,7 @@ pub struct SimSnapshot {
     pub actors: Vec<ActorNodeSnapshot>,
     /// Per-actor daily wealth and raw parent, oldest first, up to
     /// [ROLLING_WINDOW_DAYS] days, carried from snapshot to snapshot.
-    pub actor_history: std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>>,
+    pub actor_history: std::sync::Arc<std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>>>,
     /// Aggregate metrics of every actor category, for the overview.
     pub actor_overview: ActorOverviewSnapshot,
     /// Last simulation or load error reported by the worker, if any.
@@ -1421,12 +1446,12 @@ impl SimSnapshot {
             speed: 1.0,
             example: 0,
             commands_applied: 0,
-            detail_history,
+            detail_history: std::sync::Arc::new(detail_history),
             inspected_good: None,
             good_detail: None,
             techs: capture_techs(state),
             actors,
-            actor_history,
+            actor_history: std::sync::Arc::new(actor_history),
             actor_overview,
             last_error: None,
         }
@@ -1724,7 +1749,7 @@ impl GoodDetailSnapshot {
 /// history used by the Expanded Good Details charts. A capture repeated
 /// on the same day replaces that day's sample instead of adding one.
 fn record_detail_history(state: &PlayState, previous: Option<&SimSnapshot>) -> std::collections::BTreeMap<usize, Vec<GoodDaySample>> {
-    let mut history = previous.map(|p| p.detail_history.clone()).unwrap_or_default();
+    let mut history = previous.map(|p| (*p.detail_history).clone()).unwrap_or_default();
     for (&id, row) in state.market.goods.iter() {
         let series = history.entry(id).or_default();
         if series.last().is_some_and(|s| s.day == state.turn) {

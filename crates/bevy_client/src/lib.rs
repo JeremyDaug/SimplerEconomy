@@ -265,6 +265,8 @@ pub enum UiAction {
     ToggleMarketLegend,
     /// Expand or collapse the Actor Summary legend.
     ToggleActorLegend,
+    /// Show or hide all Market Lens good labels (selected good is always shown).
+    ToggleLensLabels,
 }
 
 /// Text fields the UI refreshes.
@@ -318,6 +320,7 @@ pub fn build_app() -> App {
     .init_resource::<MoodState>()
     .init_resource::<LensState>()
     .init_resource::<lens::LensGoodsView>()
+    .init_resource::<lens::LensLabelsOn>()
     .init_resource::<lens::HiddenGoods>()
     .init_resource::<HiddenPopoutOpen>()
     .init_resource::<HelpOpen>()
@@ -376,9 +379,13 @@ pub fn build_app() -> App {
 }
 
 fn setup_camera(mut commands: Commands) {
+    // Every 3D stage (Home Hex, Market Lens, Actor Summary) uses flat unlit
+    // cartographic materials, so disabling 4x MSAA and skipping an unused
+    // directional light keeps frame times well under 33 ms (>= 30 FPS).
     commands.spawn((
         MainCamera,
         Camera3d::default(),
+        Msaa::Off,
         Projection::Orthographic(OrthographicProjection {
             scaling_mode: ScalingMode::FixedVertical { viewport_height: 34.0 },
             ..OrthographicProjection::default_3d()
@@ -387,10 +394,6 @@ fn setup_camera(mut commands: Commands) {
         AmbientLight { brightness: 650.0, ..default() },
         // No tonemapping, so the flat print colors stay as authored.
         bevy::core_pipeline::tonemapping::Tonemapping::None,
-    ));
-    commands.spawn((
-        DirectionalLight { illuminance: 4000.0, shadow_maps_enabled: false, ..default() },
-        Transform::from_xyz(-10.0, 20.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 }
 
@@ -589,7 +592,8 @@ fn setup_ui(mut commands: Commands) {
         .with_children(|p| {
             spawn_button(p, "Goods", UiAction::LensGoods(false), true, 84.0);
             spawn_button(p, "Stock Market", UiAction::LensGoods(true), true, 124.0);
-            spawn_button(p, "Reset View", UiAction::ResetView, true, 120.0);
+            spawn_button(p, "Labels: Off", UiAction::ToggleLensLabels, true, 112.0);
+            spawn_button(p, "Reset View", UiAction::ResetView, true, 112.0);
         });
 
     // Playing: collapsible Market Lens legend, bottom-left above the ticker
@@ -1058,7 +1062,8 @@ fn on_button(
         | UiAction::MarketTableSort(_)
         | UiAction::MarketTableToggleMode
         | UiAction::ToggleMarketLegend
-        | UiAction::ToggleActorLegend => {}
+        | UiAction::ToggleActorLegend
+        | UiAction::ToggleLensLabels => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -1254,13 +1259,14 @@ fn on_popup_button(
     }
 }
 
-/// Handles Market Lens goods table controls and collapsible legend toggles.
+/// Handles Market Lens goods table controls, label toggle, and collapsible legend toggles.
 fn on_extra_ui_button(
     activate: On<bevy::picking::events::PointerClick>,
     actions: Query<&UiAction>,
     parents: Query<&ChildOf>,
     mut market_table: ResMut<frame::MarketGoodsTableState>,
     mut legends: ResMut<frame::LegendState>,
+    mut lens_labels: ResMut<lens::LensLabelsOn>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -1281,6 +1287,7 @@ fn on_extra_ui_button(
         UiAction::MarketTableToggleMode => market_table.toggle_mode(),
         UiAction::ToggleMarketLegend => legends.market_open = !legends.market_open,
         UiAction::ToggleActorLegend => legends.actors_open = !legends.actors_open,
+        UiAction::ToggleLensLabels => lens_labels.0 = !lens_labels.0,
         _ => {}
     }
 }
@@ -2003,6 +2010,7 @@ struct UiRefreshKey {
     mood: Mood,
     flows: bool,
     auctions: bool,
+    lens_labels: bool,
 }
 
 #[allow(clippy::type_complexity)]
@@ -2019,6 +2027,7 @@ fn refresh_ui(
     mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
     mut speed_buttons: Query<(&UiAction, &mut BackgroundColor)>,
     goods_view: Res<lens::LensGoodsView>,
+    lens_labels: Res<lens::LensLabelsOn>,
     mut last: Local<Option<UiRefreshKey>>,
 ) {
     // poll_sim borrows the bridge mutably every frame, so compare the
@@ -2037,6 +2046,7 @@ fn refresh_ui(
         mood: mood.0,
         flows: flows.0,
         auctions: *goods_view == lens::LensGoodsView::Auctions,
+        lens_labels: lens_labels.0,
     };
     if last.as_ref() == Some(&key) {
         return;
@@ -2063,6 +2073,7 @@ fn refresh_ui(
             UiAction::PlayPause | UiAction::BgPlayPause => Some(if bridge.paused { "Play" } else { "Pause" }.to_string()),
             UiAction::CycleMood => Some(format!("Mood: {}", mood.0.name())),
             UiAction::ToggleFlows => Some(format!("Flows: {}", if flows.0 { "On" } else { "Off" })),
+            UiAction::ToggleLensLabels => Some(if lens_labels.0 { "Labels: On" } else { "Labels: Off" }.to_string()),
             _ => None,
         };
         if let Some(label) = label {
@@ -2092,14 +2103,23 @@ fn refresh_ui(
             }
         }
     }
-    // Highlight the active Goods / Auctions choice.
+    // Highlight the active Goods / Auctions choice and Lens Labels toggle.
     for (action, mut bg) in speed_buttons.iter_mut() {
-        if let UiAction::LensGoods(auctions) = *action {
-            let active = auctions == (*goods_view == lens::LensGoodsView::Auctions);
-            let want = hex(if active { 0xF1DFA8 } else { CREAM });
-            if bg.0 != want {
-                bg.0 = want;
+        match *action {
+            UiAction::LensGoods(auctions) => {
+                let active = auctions == (*goods_view == lens::LensGoodsView::Auctions);
+                let want = hex(if active { 0xF1DFA8 } else { CREAM });
+                if bg.0 != want {
+                    bg.0 = want;
+                }
             }
+            UiAction::ToggleLensLabels => {
+                let want = hex(if lens_labels.0 { 0xF1DFA8 } else { CREAM });
+                if bg.0 != want {
+                    bg.0 = want;
+                }
+            }
+            _ => {}
         }
     }
     let _ = UiAction::Speed(100);
