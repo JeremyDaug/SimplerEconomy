@@ -117,6 +117,10 @@ pub struct GoodQuote {
     pub recent_price: f64,
     /// Mean units made a day over the rolling window.
     pub rolling_production: f64,
+    /// Mean units offered a day over the rolling window.
+    pub rolling_offered: f64,
+    /// Mean units sought a day over the rolling window.
+    pub rolling_sought: f64,
     /// [rolling_trend] as a percent of the earlier rolling price, so goods
     /// at different price levels compare. The multi-day move the tickers show.
     pub trend_pct: f64,
@@ -172,6 +176,10 @@ pub struct GoodHistory {
     pub volumes: Vec<f64>,
     /// Units made on each recorded day, oldest first.
     pub productions: Vec<f64>,
+    /// Units offered on each recorded day, oldest first.
+    pub offereds: Vec<f64>,
+    /// Units sought on each recorded day, oldest first.
+    pub soughts: Vec<f64>,
     /// Rolling prices recorded on earlier captures, oldest first, at most
     /// [ROLLING_WINDOW_DAYS] + 1 long.
     pub rolling_prices: Vec<f64>,
@@ -1033,6 +1041,8 @@ pub struct SimSnapshot {
     pub actor_history: std::collections::BTreeMap<ActorKey, Vec<ActorDaySample>>,
     /// Aggregate metrics of every actor category, for the overview.
     pub actor_overview: ActorOverviewSnapshot,
+    /// Last simulation or load error reported by the worker, if any.
+    pub last_error: Option<String>,
 }
 
 
@@ -1182,10 +1192,14 @@ impl SimSnapshot {
             h.prices.push(market.price(id));
             h.volumes.push(row.volume.max(0.0));
             h.productions.push(row.production.max(0.0));
+            h.offereds.push(row.offered.max(0.0));
+            h.soughts.push(row.sought.max(0.0));
             if h.prices.len() > ROLLING_WINDOW_DAYS {
                 h.prices.remove(0);
                 h.volumes.remove(0);
                 h.productions.remove(0);
+                h.offereds.remove(0);
+                h.soughts.remove(0);
             }
         }
         let mut ranked: Vec<(usize, f64, f64)> = history
@@ -1250,6 +1264,8 @@ impl SimSnapshot {
                 price_trend: row.price_trend,
                 recent_price: row.recent_price,
                 rolling_production: mean(&history[&good].productions),
+                rolling_offered: mean(&history[&good].offereds),
+                rolling_sought: mean(&history[&good].soughts),
                 trend_pct: if earlier_rolling.abs() > 1e-12 { (rolling_price - earlier_rolling) / earlier_rolling * 100.0 } else { 0.0 },
                 pops: parts.pops,
                 firms: parts.firms,
@@ -1412,6 +1428,7 @@ impl SimSnapshot {
             actors,
             actor_history,
             actor_overview,
+            last_error: None,
         }
     }
 
@@ -1877,8 +1894,7 @@ impl SimBridge {
                 SimCommand::SetPaused(paused) => self.paused = paused,
                 SimCommand::TogglePause => self.paused = !self.paused,
                 SimCommand::StepOnce => {
-                    self.state.advance_turn();
-                    self.days_run += 1;
+                    self.advance_day_checked();
                 }
                 SimCommand::SetSpeed(speed) => self.speed = speed.clamp(0.25, 10.0),
                 SimCommand::Reset => {
@@ -1915,8 +1931,9 @@ impl SimBridge {
         // Cap days per frame so a slow frame does not spiral.
         while self.accumulator >= 1.0 && days < 8 {
             self.accumulator -= 1.0;
-            self.state.advance_turn();
-            self.days_run += 1;
+            if !self.advance_day_checked() {
+                break;
+            }
             days += 1;
         }
         if self.accumulator > 8.0 {
@@ -1945,11 +1962,42 @@ impl SimBridge {
     ///
     /// Writes the clock state and the carried-out command count into a
     /// snapshot, so the UI can read pause, speed, and example from it.
+    /// # Advance Day Checked
+    ///
+    /// Runs one simulation day inside `catch_unwind` so a panic in the
+    /// simulation pauses cleanly and surfaces `last_error` instead of
+    /// killing the background worker thread silently.
+    pub fn advance_day_checked(&mut self) -> bool {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.state.advance_turn();
+        }));
+        match res {
+            Ok(()) => {
+                self.days_run += 1;
+                true
+            }
+            Err(payload) => {
+                let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                    (*s).to_string()
+                } else if let Some(s) = payload.downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "simulation panicked".to_string()
+                };
+                self.paused = true;
+                self.accumulator = 0.0;
+                self.last_error = Some(format!("Day {} error: {msg}", self.state.turn));
+                false
+            }
+        }
+    }
+
     pub fn stamp(&self, snapshot: &mut SimSnapshot, commands_applied: u64) {
         snapshot.paused = self.paused;
         snapshot.speed = self.speed;
         snapshot.example = self.example;
         snapshot.commands_applied = commands_applied;
+        snapshot.last_error = self.last_error.clone();
     }
 
     /// # Seconds Until Next Day
@@ -2059,6 +2107,10 @@ impl ThreadedSim {
                 self.speed = s.speed;
                 self.example = s.example;
             }
+            self.last_error = s.last_error.clone();
+        } else if !self.is_running() && self.last_error.is_none() {
+            self.paused = true;
+            self.last_error = Some("Simulation worker stopped unexpectedly".into());
         }
         newest
     }
@@ -2163,8 +2215,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             let mut days = 0;
             while bridge.accumulator >= 1.0 && days < 8 {
                 bridge.accumulator -= 1.0;
-                bridge.state.advance_turn();
-                bridge.days_run += 1;
+                let ok = bridge.advance_day_checked();
                 days += 1;
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
                 snapshot.attach_detail(&bridge.state, inspected);
@@ -2173,6 +2224,9 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                     return;
                 }
                 changed = false;
+                if !ok {
+                    break;
+                }
             }
             if bridge.accumulator > 8.0 {
                 bridge.accumulator = 0.0;

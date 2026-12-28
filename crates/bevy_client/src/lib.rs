@@ -225,6 +225,14 @@ pub enum UiAction {
     CloseTechTree,
     /// Select a tech on the Tech Tree screen.
     SelectTech(usize),
+    /// Reset pan and zoom on the Tech Tree screen.
+    TechResetView,
+    /// Show or hide a Tech Tree industry category by index.
+    TechCategoryToggle(usize),
+    /// Move a Tech Tree industry category left (-1) or right (+1).
+    TechCategoryMove(usize, i8),
+    /// Show all hidden Tech Tree industry categories.
+    TechCategoriesShowAll,
     /// Open or close the Actor Summary screen.
     ToggleActors,
     /// Leave the Actor Summary screen.
@@ -233,6 +241,8 @@ pub enum UiAction {
     SelectActor(sim_bridge::ActorKey),
     /// Open the Actor Summary screen (from the firms overview).
     OpenActorSummary,
+    /// Open the Actor Summary screen pre-filtered to specific actor categories.
+    OpenActorSummaryFiltered(actor_summary::ActorFilter),
     /// Show or hide the all-actor-categories overview in the left box.
     ToggleActorOverview,
     /// Leave the selected actor's details (back to the overview, or close).
@@ -241,8 +251,20 @@ pub enum UiAction {
     ToggleActorLabels,
     /// Reset the Actor Summary pan and zoom.
     ResetActorView,
+    /// Drop category filter on Actor Summary (show All).
+    ActorFilterAll,
+    /// Toggle one category filter on Actor Summary.
+    ActorFilterToggle(sim_bridge::ActorSummaryKind),
     /// Pin or unpin an actor in the Favorites bar.
     ToggleActorPin(sim_bridge::ActorKey),
+    /// Sort the Market Lens right-panel collective goods table by column.
+    MarketTableSort(frame::MarketSortCol),
+    /// Toggle Market Lens collective goods table between 10-day Averages and Daily values.
+    MarketTableToggleMode,
+    /// Expand or collapse the Market Lens legend.
+    ToggleMarketLegend,
+    /// Expand or collapse the Actor Summary legend.
+    ToggleActorLegend,
 }
 
 /// Text fields the UI refreshes.
@@ -308,6 +330,8 @@ pub fn build_app() -> App {
     .init_resource::<actor_summary::PackedActors>()
     .init_resource::<actor_summary::ActorCamera>()
     .init_resource::<frame::ActorPrefs>()
+    .init_resource::<frame::MarketGoodsTableState>()
+    .init_resource::<frame::LegendState>()
     .init_resource::<frame::TickerRightClicks>()
     .init_resource::<frame::GoodLeftClicks>()
     .init_resource::<frame::TickerScroll>()
@@ -320,6 +344,7 @@ pub fn build_app() -> App {
     .add_observer(on_ticker_right_click)
     .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
+    .add_observer(on_extra_ui_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
     .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
@@ -345,7 +370,7 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends).chain())
     .add_systems(Update, update_fps);
     app
 }
@@ -472,6 +497,10 @@ fn setup_ui(mut commands: Commands) {
                 right: px(0),
                 top: px(0),
                 height: px(52),
+                min_height: px(52),
+                max_height: px(52),
+                flex_wrap: FlexWrap::NoWrap,
+                overflow: Overflow::clip(),
                 align_items: AlignItems::Center,
                 column_gap: px(8),
                 padding: UiRect::horizontal(px(12)),
@@ -482,9 +511,9 @@ fn setup_ui(mut commands: Commands) {
             BorderColor::all(hex(INK)),
         ))
         .with_children(|p| {
-            p.spawn((text("Day 0", 18.0, INK), UiText::TopDay));
-            p.spawn((text("", 15.0, INK), UiText::TopSummary));
-            p.spawn((text("", 12.0, MUTED_INK), UiText::Fps, bevy::picking::Pickable::IGNORE));
+            p.spawn((text("Day 0", 18.0, INK), TextLayout::no_wrap(), UiText::TopDay));
+            p.spawn((text("", 14.0, INK), TextLayout::no_wrap(), UiText::TopSummary));
+            p.spawn((text("", 12.0, MUTED_INK), TextLayout::no_wrap(), UiText::Fps, bevy::picking::Pickable::IGNORE));
             p.spawn(Node { flex_grow: 1.0, ..default() });
             spawn_button(p, "Pause", UiAction::PlayPause, true, 76.0);
             spawn_button(p, "Step", UiAction::Step, true, 62.0);
@@ -527,6 +556,7 @@ fn setup_ui(mut commands: Commands) {
         .spawn((
             ModeRoot(AppMode::Playing),
             DetailBar,
+            ScrollPosition::default(),
             GlobalZIndex(20),
             Node {
                 position_type: PositionType::Absolute,
@@ -562,34 +592,70 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Reset View", UiAction::ResetView, true, 120.0);
         });
 
-    // Playing: lens key, bottom right above the ticker.
+    // Playing: collapsible Market Lens legend, bottom-left above the ticker
+    // and dynamically shifted right when the left detail sidebar is open.
     commands
         .spawn((
             ModeRoot(AppMode::Playing),
             LensOnly,
-            GlobalZIndex(20),
+            frame::MarketLegendBox,
+            GlobalZIndex(22),
             bevy::picking::Pickable::IGNORE,
             Node {
                 position_type: PositionType::Absolute,
-                right: px(FAVORITES_WIDTH + 12.0),
-                bottom: px(56),
-                max_width: px(760),
-                padding: UiRect::axes(px(8), px(3)),
-                border: UiRect::all(px(1)),
+                left: px(12),
+                bottom: px(frame::BOTTOM_BAR_HEIGHT + 8.0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::FlexStart,
+                row_gap: px(4),
                 ..default()
             },
-            BackgroundColor(hex(CREAM).with_alpha(0.9)),
-            BorderColor::all(hex(INK)),
         ))
-        .with_children(|p| {
-            p.spawn((
-                text(
-                    "Market chart: one streamer per good  |  points pops, bricks firms, stars gov, cylinders institutions, diamonds foreign  |  buyers lead, sellers trail  |  right-click a flock: hide",
-                    11.0,
-                    INK,
-                ),
-                bevy::picking::Pickable::IGNORE,
-            ));
+        .with_children(|box_node| {
+            box_node
+                .spawn((
+                    frame::MarketLegendBody,
+                    bevy::picking::Pickable::IGNORE,
+                    Node {
+                        display: Display::None,
+                        max_width: px(520),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2),
+                        padding: UiRect::all(px(8)),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BackgroundColor(hex(CREAM).with_alpha(0.94)),
+                    BorderColor::all(hex(INK)),
+                ))
+                .with_children(|p| {
+                    p.spawn((text("Market chart: one streamer per good (buyers lead, sellers trail)", 11.0, INK), bevy::picking::Pickable::IGNORE));
+                    p.spawn((text("Shapes: points = pops, bricks = firms, stars = gov, cylinders = institutions, diamonds = foreign", 11.0, INK), bevy::picking::Pickable::IGNORE));
+                    p.spawn((text("Click: select good  |  Double-click: expanded details  |  Right-click: hide", 11.0, MUTED_INK), bevy::picking::Pickable::IGNORE));
+                });
+            box_node
+                .spawn((
+                    Button,
+                    UiAction::ToggleMarketLegend,
+                    Node {
+                        height: px(26),
+                        border: UiRect::all(px(1)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::horizontal(px(10)),
+                        ..default()
+                    },
+                    BorderColor::all(hex(INK)),
+                    BackgroundColor(hex(CREAM).with_alpha(0.94)),
+                ))
+                .with_child((
+                    Text::new("Legend ^"),
+                    TextLayout::no_wrap(),
+                    TextFont { font_size: FontSize::Px(12.0), ..default() },
+                    TextColor(hex(INK)),
+                    frame::MarketLegendToggleLabel,
+                    bevy::picking::Pickable::IGNORE,
+                ));
         });
 
     // Playing: bottom bar: full-width scrolling market ticker.
@@ -970,16 +1036,29 @@ fn on_button(
         // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
-        UiAction::ToggleTechTree | UiAction::CloseTechTree | UiAction::SelectTech(_) => {}
+        UiAction::ToggleTechTree
+        | UiAction::CloseTechTree
+        | UiAction::SelectTech(_)
+        | UiAction::TechResetView
+        | UiAction::TechCategoryToggle(_)
+        | UiAction::TechCategoryMove(_, _)
+        | UiAction::TechCategoriesShowAll => {}
         UiAction::ToggleActors
         | UiAction::CloseActors
         | UiAction::SelectActor(_)
         | UiAction::OpenActorSummary
+        | UiAction::OpenActorSummaryFiltered(_)
         | UiAction::ToggleActorOverview
         | UiAction::CloseActorDetail
         | UiAction::ToggleActorLabels
         | UiAction::ResetActorView
-        | UiAction::ToggleActorPin(_) => {}
+        | UiAction::ActorFilterAll
+        | UiAction::ActorFilterToggle(_)
+        | UiAction::ToggleActorPin(_)
+        | UiAction::MarketTableSort(_)
+        | UiAction::MarketTableToggleMode
+        | UiAction::ToggleMarketLegend
+        | UiAction::ToggleActorLegend => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -1113,7 +1192,7 @@ fn on_popup_button(
         UiAction::OpenActorSummary => {
             actors_screen.open = true;
             actors_screen.selected = None;
-            // Keep the overview the player came from in the left box.
+            actors_screen.filter = actor_summary::ActorFilter::all();
             actors_screen.overview = true;
             tech_tree.open = false;
             if expanded.is_open() {
@@ -1121,6 +1200,30 @@ fn on_popup_button(
                 bridge.send(SimCommand::InspectGood(None));
             }
         }
+        UiAction::OpenActorSummaryFiltered(filter) => {
+            actors_screen.open = true;
+            actors_screen.selected = None;
+            actors_screen.filter = filter;
+            actors_screen.overview = false;
+            tech_tree.open = false;
+            if expanded.is_open() {
+                expanded.good = None;
+                bridge.send(SimCommand::InspectGood(None));
+            }
+        }
+        UiAction::ActorFilterAll => {
+            actors_screen.filter = actor_summary::ActorFilter::all();
+        }
+        UiAction::ActorFilterToggle(kind) => {
+            actors_screen.filter.toggle(kind);
+            if actors_screen.selected.is_some_and(|k| !actors_screen.filter.matches_key(k)) {
+                actors_screen.selected = None;
+            }
+        }
+        UiAction::TechResetView => tech_tree.reset_view(),
+        UiAction::TechCategoryToggle(idx) => tech_tree.toggle_category(idx),
+        UiAction::TechCategoryMove(idx, delta) => tech_tree.move_category(idx, delta),
+        UiAction::TechCategoriesShowAll => tech_tree.show_all_categories(),
         UiAction::ToggleActorOverview => {
             actors_screen.overview = !actors_screen.overview;
             if actors_screen.overview {
@@ -1147,6 +1250,37 @@ fn on_popup_button(
             }
         }
         UiAction::SetTimeframe(tf) => expanded.timeframe = tf,
+        _ => {}
+    }
+}
+
+/// Handles Market Lens goods table controls and collapsible legend toggles.
+fn on_extra_ui_button(
+    activate: On<bevy::picking::events::PointerClick>,
+    actions: Query<&UiAction>,
+    parents: Query<&ChildOf>,
+    mut market_table: ResMut<frame::MarketGoodsTableState>,
+    mut legends: ResMut<frame::LegendState>,
+) {
+    if activate.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    if activate.original_event_target() != activate.entity {
+        return;
+    }
+    let mut entity = activate.entity;
+    while actions.get(entity).is_err() {
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => return,
+        }
+    }
+    let Ok(action) = actions.get(entity) else { return };
+    match *action {
+        UiAction::MarketTableSort(col) => market_table.toggle_sort(col),
+        UiAction::MarketTableToggleMode => market_table.toggle_mode(),
+        UiAction::ToggleMarketLegend => legends.market_open = !legends.market_open,
+        UiAction::ToggleActorLegend => legends.actors_open = !legends.actors_open,
         _ => {}
     }
 }
@@ -1330,7 +1464,12 @@ fn pick_sector(
     mode: Res<State<AppMode>>,
     mut selection: ResMut<Selection>,
     mut next_view: ResMut<View>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    tech_tree: Res<tech_tree::TechTreeState>,
 ) {
+    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open {
+        return;
+    }
     if !buttons.just_pressed(MouseButton::Left) || pointer_over_ui(&hover, &nodes) {
         return;
     }
@@ -1347,8 +1486,29 @@ fn pick_sector(
     }
     let hit = ray.origin + dir * t;
     if let Some(sector) = hex::sector_at(Vec2::new(hit.x, hit.z)) {
-        if sector == Sector::Market && selection.sector == Some(Sector::Market) && *mode.get() == AppMode::Playing {
-            *next_view = View::MarketLens;
+        if selection.sector == Some(sector) && *mode.get() == AppMode::Playing {
+            match sector {
+                Sector::Market => *next_view = View::MarketLens,
+                Sector::Firms => {
+                    actors_screen.filter = actor_summary::ActorFilter::firms_only();
+                    actors_screen.selected = None;
+                    actors_screen.overview = false;
+                    actors_screen.open = true;
+                }
+                Sector::Pops => {
+                    actors_screen.filter = actor_summary::ActorFilter::pops_only();
+                    actors_screen.selected = None;
+                    actors_screen.overview = false;
+                    actors_screen.open = true;
+                }
+                Sector::Government => {
+                    actors_screen.filter = actor_summary::ActorFilter::gov_and_institutions();
+                    actors_screen.selected = None;
+                    actors_screen.overview = false;
+                    actors_screen.open = true;
+                }
+                _ => {}
+            }
         }
         selection.sector = Some(sector);
     } else {

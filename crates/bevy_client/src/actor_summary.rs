@@ -58,6 +58,91 @@ pub const SUBSISTENCE_COLOR: u32 = 0x8A8A45;
 pub const CRAFT_COLOR: u32 = 0xB89A6A;
 pub const INDEPENDENT_POP_COLOR: u32 = 0x6E8B74;
 
+/// Which actor categories are shown in the Actor Summary and overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ActorFilter {
+    pub firms: bool,
+    pub pops: bool,
+    pub institutions: bool,
+    pub government: bool,
+}
+
+impl Default for ActorFilter {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+impl ActorFilter {
+    pub const fn all() -> Self {
+        Self { firms: true, pops: true, institutions: true, government: true }
+    }
+
+    pub const fn firms_only() -> Self {
+        Self { firms: true, pops: false, institutions: false, government: false }
+    }
+
+    pub const fn pops_only() -> Self {
+        Self { firms: false, pops: true, institutions: false, government: false }
+    }
+
+    pub const fn gov_and_institutions() -> Self {
+        Self { firms: false, pops: false, institutions: true, government: true }
+    }
+
+    pub const fn is_all(&self) -> bool {
+        self.firms && self.pops && self.institutions && self.government
+    }
+
+    pub const fn matches(&self, kind: ActorSummaryKind) -> bool {
+        match kind {
+            ActorSummaryKind::Firm => self.firms,
+            ActorSummaryKind::Pop => self.pops,
+            ActorSummaryKind::Institution => self.institutions,
+            ActorSummaryKind::Government => self.government,
+        }
+    }
+
+    pub fn matches_key(&self, key: ActorKey) -> bool {
+        self.matches(key.kind())
+    }
+
+    /// Toggles one category; from All, focuses on that category; if every
+    /// category would become false, resets to All.
+    pub fn toggle(&mut self, kind: ActorSummaryKind) {
+        if self.is_all() {
+            *self = match kind {
+                ActorSummaryKind::Firm => Self::firms_only(),
+                ActorSummaryKind::Pop => Self::pops_only(),
+                ActorSummaryKind::Institution => Self { firms: false, pops: false, institutions: true, government: false },
+                ActorSummaryKind::Government => Self { firms: false, pops: false, institutions: false, government: true },
+            };
+            return;
+        }
+        match kind {
+            ActorSummaryKind::Firm => self.firms = !self.firms,
+            ActorSummaryKind::Pop => self.pops = !self.pops,
+            ActorSummaryKind::Institution => self.institutions = !self.institutions,
+            ActorSummaryKind::Government => self.government = !self.government,
+        }
+        if !self.firms && !self.pops && !self.institutions && !self.government {
+            *self = Self::all();
+        }
+    }
+
+    pub fn label(&self) -> String {
+        if self.is_all() {
+            return "All actors".into();
+        }
+        let mut parts = Vec::new();
+        if self.firms { parts.push("Firms"); }
+        if self.pops { parts.push("Pops"); }
+        if self.institutions { parts.push("Institutions"); }
+        if self.government { parts.push("Government"); }
+        parts.join(" & ")
+    }
+}
+
 /// Whether the Actor Summary screen is open, and what is selected or hovered.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ActorSummaryState {
@@ -66,8 +151,10 @@ pub struct ActorSummaryState {
     pub hovered: Option<ActorKey>,
     /// Show stable labels for the top independent actors.
     pub labels_on: bool,
-    /// Show the all-actor-categories overview in the left detail box.
+    /// Show the actor overview in the left detail box.
     pub overview: bool,
+    /// Active category filter (defaults to All).
+    pub filter: ActorFilter,
 }
 
 /// Marks every entity that belongs to the Actor Summary stage.
@@ -415,12 +502,26 @@ fn linear(c: u32) -> [f32; 4] {
 
 /// Packs one instance per flier, plus ink outline instances for highlights.
 pub fn pack_actors(fliers: &[Flier], selected: Option<ActorKey>, hovered: Option<ActorKey>, out: &mut PackedActors) {
+    pack_actors_filtered(fliers, selected, hovered, ActorFilter::all(), out);
+}
+
+/// Packs only fliers matching `filter`.
+pub fn pack_actors_filtered(
+    fliers: &[Flier],
+    selected: Option<ActorKey>,
+    hovered: Option<ActorKey>,
+    filter: ActorFilter,
+    out: &mut PackedActors,
+) {
     for list in out.bodies.iter_mut().chain(out.outlines.iter_mut()) {
         list.clear();
     }
     let hi = highlighted(fliers, selected);
     let ink = linear(INK);
     for f in fliers {
+        if !filter.matches_key(f.key) {
+            continue;
+        }
         let k = f.kind.index();
         let is_hi = hi.contains(&f.key);
         let dim = selected.is_some() && !is_hi;
@@ -494,7 +595,7 @@ pub fn step_actor_summary(
         return;
     }
     step_fliers(&mut sim, time.delta_secs());
-    pack_actors(&sim.fliers, state.selected, state.hovered, &mut packed);
+    pack_actors_filtered(&sim.fliers, state.selected, state.hovered, state.filter, &mut packed);
     for (batch, mut data) in batches.iter_mut() {
         let want = if batch.outline { &packed.outlines[batch.kind.index()] } else { &packed.bodies[batch.kind.index()] };
         if data.0 != *want {
@@ -548,7 +649,16 @@ const IGNORE: bevy::picking::Pickable = bevy::picking::Pickable::IGNORE;
 pub enum ActorNavLabel {
     Labels,
     Overview,
+    LegendToggle,
 }
+
+/// Marks the collapsible Actor Summary legend container (bottom-left).
+#[derive(Component)]
+pub struct ActorLegendBox;
+
+/// Marks the collapsible Actor Summary legend body (hidden when collapsed).
+#[derive(Component)]
+pub struct ActorLegendBody;
 
 /// Spawns the Actor Summary UI: header with toggles and the legend.
 ///
@@ -576,40 +686,101 @@ pub fn spawn_actor_ui(commands: &mut Commands) {
         ))
         .with_children(|root| {
             root.spawn((
-                Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(10), padding: UiRect::axes(px(8), px(4)), border: UiRect::all(px(2)), ..default() },
+                Node {
+                    width: percent(100),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(4),
+                    padding: UiRect::axes(px(8), px(5)),
+                    border: UiRect::all(px(2)),
+                    ..default()
+                },
                 BackgroundColor(hex(CREAM).with_alpha(0.92)),
                 BorderColor::all(hex(INK)),
                 IGNORE,
             ))
-            .with_children(|h| {
-                button(h, "< Back", UiAction::CloseActors, 76.0);
-                h.spawn((label("Actor Summary", 22.0, INK), TextLayout::no_wrap()));
-                h.spawn((label("", 13.0, 0x5E5952), ActorSummaryLine));
-                h.spawn((Node { flex_grow: 1.0, ..default() }, IGNORE));
-                nav_toggle(h, "Overview", UiAction::ToggleActorOverview, ActorNavLabel::Overview, 96.0);
-                nav_toggle(h, "Labels: Off", UiAction::ToggleActorLabels, ActorNavLabel::Labels, 112.0);
-                button(h, "Reset View", UiAction::ResetActorView, 96.0);
-            });
-            root.spawn((Node { width: percent(100), flex_grow: 1.0, min_height: px(0), column_gap: px(10), ..default() }, IGNORE)).with_children(|body| {
-                // Legend at the lower left of the field.
-                body.spawn((Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, ..default() }, IGNORE)).with_children(|mid| {
-                    mid.spawn((
-                        Node { align_self: AlignSelf::FlexStart, flex_direction: FlexDirection::Column, row_gap: px(3), padding: UiRect::all(px(8)), border: UiRect::all(px(1)), ..default() },
-                        BackgroundColor(hex(CREAM).with_alpha(0.9)),
-                        BorderColor::all(hex(INK)),
-                        IGNORE,
-                    ))
-                    .with_children(|l| {
-                        swatch(l, GOVERNMENT_COLOR, "Government (star) | lazy drift");
-                        swatch(l, INSTITUTION_COLOR, "Institution (cylinder) | lazy drift");
-                        swatch(l, FIRM_COLOR, "Firm (brick) | lazy drift");
-                        swatch(l, EMPLOYED_COLOR, "Employed pop (point) | orbits its labor buyer");
-                        swatch(l, SUBSISTENCE_COLOR, "Subsistence pop | lazy drift");
-                        swatch(l, CRAFT_COLOR, "Craft pop | lazy drift");
-                        l.spawn(label("Height = relative wealth (10-day average, log scale). Click a flier for its details.", 11.0, 0x5E5952));
-                        l.spawn(label("Right-drag, middle-drag, or left-drag: pan | wheel: zoom", 11.0, 0x5E5952));
+            .with_children(|header| {
+                header.spawn((Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(10), ..default() }, IGNORE)).with_children(|h| {
+                    button(h, "< Back", UiAction::CloseActors, 76.0);
+                    h.spawn((Node { flex_direction: FlexDirection::Column, row_gap: px(1), min_width: px(0), ..default() }, IGNORE)).with_children(|title_col| {
+                        title_col.spawn((label("Actor Summary", 20.0, INK), TextLayout::no_wrap()));
+                        title_col.spawn((label("", 12.0, 0x5E5952), ActorSummaryLine, TextLayout::no_wrap()));
                     });
+                    h.spawn((Node { flex_grow: 1.0, ..default() }, IGNORE));
+                    nav_toggle(h, "Overview", UiAction::ToggleActorOverview, ActorNavLabel::Overview, 92.0);
+                    nav_toggle(h, "Labels: Off", UiAction::ToggleActorLabels, ActorNavLabel::Labels, 108.0);
+                    button(h, "Reset View", UiAction::ResetActorView, 92.0);
                 });
+                // Category filter pills (changeable / droppable).
+                header.spawn((Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(6), flex_wrap: FlexWrap::Wrap, ..default() }, IGNORE)).with_children(|f| {
+                    f.spawn(label("Filter:", 12.0, 0x5E5952));
+                    filter_pill(f, "All", UiAction::ActorFilterAll);
+                    filter_pill(f, "Firms", UiAction::ActorFilterToggle(ActorSummaryKind::Firm));
+                    filter_pill(f, "Pops", UiAction::ActorFilterToggle(ActorSummaryKind::Pop));
+                    filter_pill(f, "Institutions", UiAction::ActorFilterToggle(ActorSummaryKind::Institution));
+                    filter_pill(f, "Government", UiAction::ActorFilterToggle(ActorSummaryKind::Government));
+                });
+            });
+            // Collapsible legend, bottom-left above the ticker and to the right of the left sidebar.
+            root.spawn((
+                ActorLegendBox,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(12),
+                    bottom: px(8),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::FlexStart,
+                    row_gap: px(4),
+                    ..default()
+                },
+                IGNORE,
+            ))
+            .with_children(|box_node| {
+                box_node.spawn((
+                    ActorLegendBody,
+                    Node {
+                        display: Display::None,
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(3),
+                        padding: UiRect::all(px(8)),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BackgroundColor(hex(CREAM).with_alpha(0.94)),
+                    BorderColor::all(hex(INK)),
+                    IGNORE,
+                ))
+                .with_children(|l| {
+                    swatch(l, GOVERNMENT_COLOR, "Government (star) | lazy drift");
+                    swatch(l, INSTITUTION_COLOR, "Institution (cylinder) | lazy drift");
+                    swatch(l, FIRM_COLOR, "Firm (brick) | lazy drift");
+                    swatch(l, EMPLOYED_COLOR, "Employed pop (point) | orbits its labor buyer");
+                    swatch(l, SUBSISTENCE_COLOR, "Subsistence pop | lazy drift");
+                    swatch(l, CRAFT_COLOR, "Craft pop | lazy drift");
+                    l.spawn(label("Height = relative wealth (10-day average, log scale). Click a flier for its details.", 11.0, 0x5E5952));
+                    l.spawn(label("Drag: pan | wheel: zoom", 11.0, 0x5E5952));
+                });
+                box_node.spawn((
+                    Button,
+                    UiAction::ToggleActorLegend,
+                    Node {
+                        height: px(26),
+                        border: UiRect::all(px(1)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::horizontal(px(10)),
+                        ..default()
+                    },
+                    BorderColor::all(hex(INK)),
+                    BackgroundColor(hex(CREAM).with_alpha(0.94)),
+                ))
+                .with_child((
+                    Text::new("Legend ^"),
+                    TextLayout::no_wrap(),
+                    TextFont { font_size: FontSize::Px(12.0), ..default() },
+                    TextColor(hex(INK)),
+                    ActorNavLabel::LegendToggle,
+                    IGNORE,
+                ));
             });
         });
     // Tooltip.
@@ -655,6 +826,31 @@ fn nav_toggle(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, mark: 
     ));
 }
 
+fn filter_pill(p: &mut ChildSpawnerCommands, text: &str, action: UiAction) {
+    p.spawn((
+        Button,
+        action,
+        Node {
+            height: px(24),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(8)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(CREAM)),
+    ))
+    .with_child((
+        Text::new(text.to_string()),
+        TextLayout::no_wrap(),
+        TextFont { font_size: FontSize::Px(12.0), ..default() },
+        TextColor(hex(INK)),
+        IGNORE,
+    ));
+}
+
 fn spawn_label(commands: &mut Commands, key: ActorKey) {
     commands.spawn((
         ActorPiece,
@@ -680,17 +876,23 @@ pub const STABLE_LABELS: usize = 24;
 /// by rolling wealth (ties by key) are labeled, a set that only changes
 /// when the ranking does, so labels never pop in and out frame to frame.
 pub fn wanted_labels(fliers: &[Flier], selected: Option<ActorKey>, labels_on: bool) -> Vec<ActorKey> {
+    wanted_labels_filtered(fliers, selected, labels_on, ActorFilter::all())
+}
+
+/// Same as [wanted_labels], scoped to fliers matching `filter`.
+pub fn wanted_labels_filtered(fliers: &[Flier], selected: Option<ActorKey>, labels_on: bool, filter: ActorFilter) -> Vec<ActorKey> {
     let mut out: Vec<ActorKey> = Vec::new();
     if labels_on {
-        let mut own: Vec<&Flier> = fliers.iter().filter(|f| f.parent.is_none()).collect();
+        let mut own: Vec<&Flier> = fliers.iter().filter(|f| f.parent.is_none() && filter.matches_key(f.key)).collect();
         own.sort_by(|a, b| b.relative_wealth.partial_cmp(&a.relative_wealth).unwrap_or(std::cmp::Ordering::Equal).then(a.key.cmp(&b.key)));
         out.extend(own.iter().take(STABLE_LABELS).map(|f| f.key));
     }
-    if let Some(sel) = selected {
+    if let Some(sel) = selected.filter(|k| filter.matches_key(*k)) {
         if !out.contains(&sel) {
             out.push(sel);
         }
         if let Some(p) = fliers.iter().find(|f| f.key == sel).and_then(|f| f.parent)
+            && filter.matches_key(p)
             && !out.contains(&p)
         {
             out.push(p);
@@ -774,20 +976,14 @@ pub fn refresh_actor_summary(
         return;
     }
 
-    // Summary line.
-    let count = |k: ActorSummaryKind| snapshot.actors.iter().filter(|n| n.kind == k).count();
-    let pops = |m: WorkMode| snapshot.actors.iter().filter(|n| n.kind == ActorSummaryKind::Pop && n.work_mode == m).count();
+    // Summary line (on second line beneath title).
+    let shown = snapshot.actors.iter().filter(|n| state.filter.matches(n.kind)).count();
     let summary = format!(
-        "Day {} | {} governments | {} institutions | {} firms | {} pops ({} employed, {} subsistence, {} craft, {} independent)",
+        "Day {}  |  {} shown ({})  |  {} total",
         snapshot.day,
-        count(ActorSummaryKind::Government),
-        count(ActorSummaryKind::Institution),
-        count(ActorSummaryKind::Firm),
-        count(ActorSummaryKind::Pop),
-        pops(WorkMode::Employed),
-        pops(WorkMode::Subsistence),
-        pops(WorkMode::Craft),
-        pops(WorkMode::Independent),
+        shown,
+        state.filter.label(),
+        snapshot.actors.len(),
     );
     for mut t in ui.summary.iter_mut() {
         set_text(&mut t, &summary);
@@ -798,6 +994,7 @@ pub fn refresh_actor_summary(
                 if state.labels_on { "Labels: On" } else { "Labels: Off" }
             }
             ActorNavLabel::Overview => "Overview",
+            ActorNavLabel::LegendToggle => continue,
         };
         set_text(&mut t, s);
     }
@@ -805,6 +1002,8 @@ pub fn refresh_actor_summary(
         let on = match action {
             UiAction::ToggleActorLabels => Some(state.labels_on),
             UiAction::ToggleActorOverview => Some(state.overview && state.selected.is_none()),
+            UiAction::ActorFilterAll => Some(state.filter.is_all()),
+            UiAction::ActorFilterToggle(k) => Some(!state.filter.is_all() && state.filter.matches(*k)),
             _ => None,
         };
         if let Some(on) = on {
@@ -817,7 +1016,7 @@ pub fn refresh_actor_summary(
 
     // Labels.
     let selected = state.selected.filter(|k| node_of(&snapshot, *k).is_some());
-    let want_labels: HashSet<ActorKey> = wanted_labels(&sim.fliers, selected, state.labels_on).into_iter().collect();
+    let want_labels: HashSet<ActorKey> = wanted_labels_filtered(&sim.fliers, selected, state.labels_on, state.filter).into_iter().collect();
     let mut have: HashSet<ActorKey> = HashSet::new();
     for (e, l, _, _, _) in ui.labels.iter() {
         if want_labels.contains(&l.0) {
@@ -899,8 +1098,16 @@ pub fn refresh_actor_summary(
 /// Nearest flier to a chart point, within `radius` (chart units), preferring
 /// the closest in screen x/y.
 pub fn flier_at(sim: &ActorSummarySim, point: Vec2, radius: f32) -> Option<ActorKey> {
+    flier_at_filtered(sim, point, radius, ActorFilter::all())
+}
+
+/// Closest visible flier matching `filter` within `radius`.
+pub fn flier_at_filtered(sim: &ActorSummarySim, point: Vec2, radius: f32, filter: ActorFilter) -> Option<ActorKey> {
     let mut best: Option<(f32, ActorKey)> = None;
     for f in &sim.fliers {
+        if !filter.matches_key(f.key) {
+            continue;
+        }
         let d = Vec2::new(f.pos.x, f.pos.y).distance(point) / f.scale.max(0.3);
         if d <= radius && best.is_none_or(|(bd, _)| d < bd) {
             best = Some((d, f.key));
@@ -986,7 +1193,7 @@ pub fn actor_pointer(
     let hit = if over_ui {
         None
     } else {
-        cursor.and_then(|c| crate::lens_ui::cursor_on_chart(camera, cam_tf, c)).and_then(|p| flier_at(&sim, p, radius))
+        cursor.and_then(|c| crate::lens_ui::cursor_on_chart(camera, cam_tf, c)).and_then(|p| flier_at_filtered(&sim, p, radius, state.filter))
     };
     if state.hovered != hit {
         state.hovered = hit;
@@ -1429,4 +1636,49 @@ mod tests {
         assert!(after.y > before.y && after.y < target.y, "anchor glides, it does not jump");
     }
 
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn actor_filter_focuses_toggles_and_drops_cleanly() {
+        let mut f = ActorFilter::default();
+        assert!(f.is_all());
+        f.toggle(ActorSummaryKind::Firm);
+        assert_eq!(f, ActorFilter::firms_only());
+        assert!(f.matches(ActorSummaryKind::Firm));
+        assert!(!f.matches(ActorSummaryKind::Pop));
+        // Add Pops to Firms.
+        f.toggle(ActorSummaryKind::Pop);
+        assert!(f.matches(ActorSummaryKind::Firm) && f.matches(ActorSummaryKind::Pop));
+        assert!(!f.matches(ActorSummaryKind::Government));
+        // Removing all active categories resets to All.
+        f.toggle(ActorSummaryKind::Firm);
+        f.toggle(ActorSummaryKind::Pop);
+        assert!(f.is_all());
+    }
+
+    #[test]
+    fn filtered_packing_and_picking_hide_non_matching_actors() {
+        let mut state = crate::scenario::load_example(0).expect("load firm_tester");
+        for _ in 0..10 {
+            state.advance_turn();
+        }
+        let snap = SimSnapshot::capture(&state, "Market Town", None);
+        let mut sim = ActorSummarySim::default();
+        sync_fliers(&mut sim, &snap.actors);
+
+        let mut packed = PackedActors::default();
+        pack_actors_filtered(&sim.fliers, None, None, ActorFilter::firms_only(), &mut packed);
+        assert!(packed.bodies[ActorKind::Firm.index()].len() > 0);
+        assert_eq!(packed.bodies[ActorKind::Pop.index()].len(), 0);
+        assert_eq!(packed.bodies[ActorKind::Government.index()].len(), 0);
+        assert_eq!(packed.bodies[ActorKind::Institution.index()].len(), 0);
+
+        let pop = sim.fliers.iter().find(|f| f.key.kind() == ActorSummaryKind::Pop).unwrap();
+        assert!(flier_at_filtered(&sim, Vec2::new(pop.pos.x, pop.pos.y), 2.0, ActorFilter::firms_only()).is_none_or(|k| k.kind() == ActorSummaryKind::Firm));
+        assert_eq!(flier_at_filtered(&sim, Vec2::new(pop.pos.x, pop.pos.y), 2.0, ActorFilter::pops_only()), Some(pop.key));
+    }
 }

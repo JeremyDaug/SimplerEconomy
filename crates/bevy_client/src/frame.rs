@@ -215,14 +215,115 @@ fn small_button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, bg: 
     .with_child(label(text, 14.0, INK));
 }
 
+/// Column of the Market Lens right-panel collective goods table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MarketSortCol {
+    #[default]
+    Name,
+    Price,
+    Supply,
+    Demand,
+}
+
+/// Sort and Avg/Daily mode state for the Market Lens right-panel goods table.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarketGoodsTableState {
+    pub sort_col: MarketSortCol,
+    pub sort_asc: bool,
+    /// False = 10-day rolling averages; True = daily spot values.
+    pub use_daily: bool,
+}
+
+impl Default for MarketGoodsTableState {
+    fn default() -> Self {
+        Self {
+            sort_col: MarketSortCol::Name,
+            sort_asc: true,
+            use_daily: false,
+        }
+    }
+}
+
+impl MarketGoodsTableState {
+    /// Click on a column header: toggles direction if already sorted by
+    /// `col`, otherwise sorts ascending for Name and descending for numbers.
+    pub fn toggle_sort(&mut self, col: MarketSortCol) {
+        if self.sort_col == col {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_col = col;
+            self.sort_asc = matches!(col, MarketSortCol::Name);
+        }
+    }
+
+    pub fn toggle_mode(&mut self) {
+        self.use_daily = !self.use_daily;
+    }
+
+    pub fn price_of(&self, q: &GoodQuote) -> f64 {
+        if self.use_daily { q.price } else { q.rolling_price }
+    }
+
+    pub fn supply_of(&self, q: &GoodQuote) -> f64 {
+        if self.use_daily { q.offered } else { q.rolling_offered }
+    }
+
+    pub fn demand_of(&self, q: &GoodQuote) -> f64 {
+        if self.use_daily { q.sought } else { q.rolling_sought }
+    }
+
+    /// Returns `quotes` sorted by the active column and direction,
+    /// breaking ties alphabetically by good name.
+    pub fn sorted_quotes<'a>(&self, quotes: &'a [GoodQuote]) -> Vec<&'a GoodQuote> {
+        let mut out: Vec<&'a GoodQuote> = quotes.iter().collect();
+        out.sort_by(|a, b| {
+            let ord = match self.sort_col {
+                MarketSortCol::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                MarketSortCol::Price => self.price_of(a).total_cmp(&self.price_of(b)),
+                MarketSortCol::Supply => self.supply_of(a).total_cmp(&self.supply_of(b)),
+                MarketSortCol::Demand => self.demand_of(a).total_cmp(&self.demand_of(b)),
+            };
+            let directed = if self.sort_asc { ord } else { ord.reverse() };
+            directed.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.good.cmp(&b.good))
+        });
+        out
+    }
+}
+
+/// Collapse state of all view legends (all start collapsed by default).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LegendState {
+    pub market_open: bool,
+    pub actors_open: bool,
+}
+
+/// Left edge (logical px) for the bottom-left collapsible legend box:
+/// sits to the right of the left detail sidebar when open, or at the
+/// bottom-left corner when hidden, always above the ticker.
+pub fn legend_left(detail_open: bool) -> f32 {
+    if detail_open { 12.0 + 380.0 + 10.0 } else { 12.0 }
+}
+
+/// Marks the collapsible Market Lens legend container.
+#[derive(Component)]
+pub struct MarketLegendBox;
+
+/// Marks the collapsible Market Lens legend body.
+#[derive(Component)]
+pub struct MarketLegendBody;
+
+/// Marks the Market Lens legend toggle label.
+#[derive(Component)]
+pub struct MarketLegendToggleLabel;
+
 /// What the detail bar shows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DetailKey {
     None,
     Good(usize),
     Sector(Sector),
-    /// All-actor-categories overview (firms sector, or Overview toggle).
-    ActorOverview,
+    /// Actor overview scoped to one or more categories.
+    ActorOverview(crate::actor_summary::ActorFilter),
     /// One actor's details.
     Actor(crate::sim_bridge::ActorKey),
 }
@@ -487,6 +588,8 @@ pub struct FrameMemory {
     favs: Option<Vec<usize>>,
     /// Pinned actors (by kind) and their names, as last built.
     pinned_actors: Option<Vec<(crate::sim_bridge::ActorKey, String)>>,
+    /// Market Lens collective table signature (on_lens, table_state, ordered good ids, day).
+    market_table_sig: Option<(bool, MarketGoodsTableState, Vec<usize>, u64)>,
     favs_built: bool,
     ticker: Option<Vec<(usize, String)>>,
     /// Persistent per-world ticker order.
@@ -511,6 +614,8 @@ pub struct ActorFrameInputs<'w, 's> {
     cells: Query<'w, 's, (&'static ActorCell, &'static mut Text), Without<DetailCell>>,
     mode: Res<'w, State<AppMode>>,
     expanded: Res<'w, crate::good_details::ExpandedDetails>,
+    market_table: Res<'w, MarketGoodsTableState>,
+    goods_view: Res<'w, crate::lens::LensGoodsView>,
 }
 
 pub fn refresh_frame(
@@ -542,7 +647,9 @@ pub fn refresh_frame(
         || actors.mode.is_changed()
         || actors.expanded.is_changed()
         || actors.screen.is_changed()
-        || actors.prefs.is_changed();
+        || actors.prefs.is_changed()
+        || actors.market_table.is_changed()
+        || actors.goods_view.is_changed();
     if inputs_changed {
         last.settle = 2;
     } else if last.settle > 0 {
@@ -558,16 +665,17 @@ pub fn refresh_frame(
         // overview if asked for, else nothing.
         match actors.screen.selected.filter(|k| actor_node(&snapshot, *k).is_some()) {
             Some(k) => DetailKey::Actor(k),
-            None if actors.screen.overview => DetailKey::ActorOverview,
+            None if actors.screen.overview => DetailKey::ActorOverview(actors.screen.filter),
             None => DetailKey::None,
         }
     } else if let Some(g) = selected_good.0.filter(|g| quote_of(&snapshot, *g).is_some()) {
         DetailKey::Good(g)
     } else if *view == View::HomeHex {
         match selection.sector {
-            // The Industrial & Commercial Firms sector is the overview of
-            // every actor category.
-            Some(Sector::Firms) => DetailKey::ActorOverview,
+            // Hub quadrants show category-scoped overviews of only those actors.
+            Some(Sector::Firms) => DetailKey::ActorOverview(crate::actor_summary::ActorFilter::firms_only()),
+            Some(Sector::Pops) => DetailKey::ActorOverview(crate::actor_summary::ActorFilter::pops_only()),
+            Some(Sector::Government) => DetailKey::ActorOverview(crate::actor_summary::ActorFilter::gov_and_institutions()),
             other => other.map(DetailKey::Sector).unwrap_or(DetailKey::None),
         }
     } else {
@@ -585,16 +693,20 @@ pub fn refresh_frame(
             commands.entity(body).with_children(|p| match &key {
                 DetailKey::Good(g) => build_good_detail(p, *g, &prefs),
                 DetailKey::Sector(sector) => build_sector_detail(p, *sector, &snapshot),
-                DetailKey::ActorOverview => build_actor_overview(p, actors.screen.open),
+                DetailKey::ActorOverview(filter) => build_actor_overview(p, actors.screen.open, *filter),
                 DetailKey::Actor(k) => build_actor_detail(p, *k, &snapshot, &actors.prefs, actors.screen.overview),
                 DetailKey::None => {}
             });
         }
     }
+    let want_top = px(if actors.screen.open { 148 } else { 112 });
     for mut node in bars.iter_mut() {
         let want = if key == DetailKey::None || actors.expanded.is_open() { Display::None } else { Display::Flex };
         if node.display != want {
             node.display = want;
+        }
+        if node.top != want_top {
+            node.top = want_top;
         }
     }
     for (kind, mut t) in titles.iter_mut() {
@@ -602,7 +714,19 @@ pub fn refresh_frame(
             let s = match &key {
                 DetailKey::Good(g) => quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_default(),
                 DetailKey::Sector(s) => s.name().to_string(),
-                DetailKey::ActorOverview => "Actor Overview".to_string(),
+                DetailKey::ActorOverview(filter) => {
+                    if filter.is_all() {
+                        "Actor Overview".to_string()
+                    } else if *filter == crate::actor_summary::ActorFilter::firms_only() {
+                        "Industrial & Commercial Firms".to_string()
+                    } else if *filter == crate::actor_summary::ActorFilter::pops_only() {
+                        "Residential Pops".to_string()
+                    } else if *filter == crate::actor_summary::ActorFilter::gov_and_institutions() {
+                        "Government & Institutions".to_string()
+                    } else {
+                        format!("{} Overview", filter.label())
+                    }
+                }
                 DetailKey::Actor(k) => actor_node(&snapshot, *k).map(|n| n.name.clone()).unwrap_or_default(),
                 DetailKey::None => String::new(),
             };
@@ -615,7 +739,7 @@ pub fn refresh_frame(
     let (good_q, sector) = match &key {
         DetailKey::Good(g) => (quote_of(&snapshot, *g), None),
         DetailKey::Sector(s) => (None, Some(*s)),
-        DetailKey::None | DetailKey::ActorOverview | DetailKey::Actor(_) => (None, None),
+        DetailKey::None | DetailKey::ActorOverview(_) | DetailKey::Actor(_) => (None, None),
     };
     for (cell, mut t, color) in cells.iter_mut() {
         let (s, c) = cell_value(*cell, good_q, &snapshot, sector, &prefs);
@@ -712,15 +836,38 @@ pub fn refresh_frame(
     let favs: Vec<usize> = ticker_order(&pinned);
     let groups = pinned_actor_groups(&snapshot, &actors.prefs);
     let pinned_actors: Vec<(crate::sim_bridge::ActorKey, String)> = groups.iter().flat_map(|(_, ks)| ks.iter().map(|k| (*k, actor_node(&snapshot, *k).map(|n| n.name.clone()).unwrap_or_default()))).collect();
-    if last.favs.as_ref() != Some(&favs) || last.pinned_actors.as_ref() != Some(&pinned_actors) || !last.favs_built {
+    let on_market_lens = *view == View::MarketLens && !actors.screen.open;
+    let market_quotes = if on_market_lens {
+        actors.market_table.sorted_quotes(actors.goods_view.quotes(&snapshot))
+    } else {
+        Vec::new()
+    };
+    let market_sig = (
+        on_market_lens,
+        *actors.market_table,
+        market_quotes.iter().map(|q| q.good).collect::<Vec<_>>(),
+        if on_market_lens { snapshot.day } else { 0 },
+    );
+    if last.favs.as_ref() != Some(&favs)
+        || last.pinned_actors.as_ref() != Some(&pinned_actors)
+        || last.market_table_sig.as_ref() != Some(&market_sig)
+        || !last.favs_built
+    {
         last.favs = Some(favs.clone());
         last.pinned_actors = Some(pinned_actors.clone());
+        last.market_table_sig = Some(market_sig);
         last.favs_built = true;
         let fav_zones: Vec<Entity> = zones.iter().filter(|(_, _, _, _, f, _)| *f).map(|(e, ..)| e).collect();
         for zone in fav_zones {
             commands.entity(zone).despawn_related::<Children>();
             commands.entity(zone).with_children(|p| {
-                p.spawn(label("Favorites", 15.0, INK));
+                if on_market_lens {
+                    build_market_goods_table(p, &market_quotes, &prefs, *actors.market_table, selected_good.0);
+                    p.spawn((Node { margin: UiRect::top(px(10)), ..default() }, bevy::picking::Pickable::IGNORE))
+                        .with_child(label("Favorites", 15.0, INK));
+                } else {
+                    p.spawn(label("Favorites", 15.0, INK));
+                }
                 favorites_header(p);
                 if favs.is_empty() {
                     p.spawn(label("pin any good", 12.0, MUTED));
@@ -1106,6 +1253,228 @@ pub fn scroll_ticker(
 #[allow(dead_code)]
 fn _viewport_marker(_: &TickerViewport) {}
 
+fn fmt_compact(v: f64) -> String {
+    let a = v.abs();
+    if a >= 1_000_000.0 {
+        format!("{:.1}M", v / 1_000_000.0)
+    } else if a >= 10_000.0 {
+        format!("{:.1}k", v / 1_000.0)
+    } else if a >= 100.0 {
+        format!("{v:.0}")
+    } else if a >= 10.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+fn sort_indicator(active: bool, asc: bool) -> &'static str {
+    if !active { "" } else if asc { " ^" } else { " v" }
+}
+
+const MKT_PRICE_W: f32 = 54.0;
+const MKT_SUP_W: f32 = 54.0;
+const MKT_DEM_W: f32 = 54.0;
+const MKT_GOOD_W: f32 = crate::FAVORITES_WIDTH - 16.0 - 2.0 - MKT_PRICE_W - MKT_SUP_W - MKT_DEM_W;
+
+fn build_market_goods_table(
+    p: &mut ChildSpawnerCommands,
+    quotes: &[&GoodQuote],
+    prefs: &GoodPrefs,
+    table: MarketGoodsTableState,
+    selected: Option<usize>,
+) {
+    p.spawn(Node { width: percent(100), align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: px(6), flex_shrink: 0.0, ..default() })
+        .with_children(|row| {
+            row.spawn(label("Market Goods", 15.0, INK));
+            let mode_text = if table.use_daily { "Mode: Daily" } else { "Mode: Avg (10d)" };
+            small_button(row, mode_text, UiAction::MarketTableToggleMode, if table.use_daily { 0xF1DFA8 } else { CREAM }, 112.0);
+        });
+    // Sortable column header row.
+    p.spawn((
+        Node {
+            width: percent(100),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            padding: UiRect::vertical(px(2)),
+            border: UiRect::bottom(px(1)),
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+    ))
+    .with_children(|hdr| {
+        let cols = [
+            ("Good", MarketSortCol::Name, MKT_GOOD_W, JustifyContent::FlexStart),
+            ("Price", MarketSortCol::Price, MKT_PRICE_W, JustifyContent::FlexEnd),
+            ("Sup", MarketSortCol::Supply, MKT_SUP_W, JustifyContent::FlexEnd),
+            ("Dem", MarketSortCol::Demand, MKT_DEM_W, JustifyContent::FlexEnd),
+        ];
+        for (title, col, w, justify) in cols {
+            let active = table.sort_col == col;
+            let txt = format!("{title}{}", sort_indicator(active, table.sort_asc));
+            hdr.spawn((
+                Button,
+                UiAction::MarketTableSort(col),
+                Node {
+                    width: px(w),
+                    min_width: px(0),
+                    max_width: px(w),
+                    height: px(22),
+                    flex_shrink: 0.0,
+                    justify_content: justify,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::horizontal(px(2)),
+                    ..default()
+                },
+                BackgroundColor(hex(if active { 0xF1DFA8 } else { CREAM })),
+            ))
+            .with_child(label(txt, 12.0, if active { INK } else { MUTED }));
+        }
+    });
+    if quotes.is_empty() {
+        p.spawn(label("No goods traded yet", 12.0, MUTED));
+        return;
+    }
+    for (i, q) in quotes.iter().enumerate() {
+        let is_sel = selected == Some(q.good);
+        let bg = if is_sel { 0xF1DFA8 } else if i % 2 == 0 { CREAM } else { 0xEFE8D8 };
+        p.spawn((
+            Button,
+            UiAction::SelectGood(q.good),
+            Node {
+                width: percent(100),
+                flex_shrink: 0.0,
+                align_items: AlignItems::Center,
+                padding: UiRect::vertical(px(2)),
+                border: UiRect::bottom(px(1)),
+                ..default()
+            },
+            BorderColor::all(hex(PAPER_SHADE)),
+            BackgroundColor(hex(bg)),
+        ))
+        .with_children(|row| {
+            row.spawn((
+                fixed_slot(MKT_GOOD_W, JustifyContent::FlexStart),
+                bevy::picking::Pickable::IGNORE,
+            ))
+            .with_children(|g| {
+                g.spawn((
+                    Node { width: px(8), height: px(8), margin: UiRect::right(px(4)), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
+                    BorderColor::all(hex(INK)),
+                    BackgroundColor(hex(badge_color(prefs, q.good))),
+                    bevy::picking::Pickable::IGNORE,
+                ));
+                g.spawn(label(q.name.clone(), 12.0, prefs.colors.get(&q.good).copied().unwrap_or(INK)));
+            });
+            row.spawn((fixed_slot(MKT_PRICE_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                .with_child(label(format!("{:.2}", table.price_of(q)), 12.0, INK));
+            row.spawn((fixed_slot(MKT_SUP_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                .with_child(label(fmt_compact(table.supply_of(q)), 12.0, INK));
+            row.spawn((fixed_slot(MKT_DEM_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                .with_child(label(fmt_compact(table.demand_of(q)), 12.0, INK));
+        });
+    }
+}
+
+/// # Scroll Detail Bar
+///
+/// Scrolls the left detail/overview sidebar with the mouse wheel while
+/// the pointer is over it.
+#[allow(clippy::type_complexity)]
+pub fn scroll_detail_bar(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    hover: Res<bevy::picking::hover::HoverMap>,
+    parents: Query<&ChildOf>,
+    bars: Query<(), With<DetailBar>>,
+    mut scrolls: Query<(&mut ScrollPosition, &ComputedNode), With<DetailBar>>,
+) {
+    let mut dy = 0.0;
+    for w in wheel.read() {
+        dy += match w.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => w.y * 28.0,
+            bevy::input::mouse::MouseScrollUnit::Pixel => w.y,
+        };
+    }
+    if dy == 0.0 {
+        return;
+    }
+    let over = hover.values().any(|hits| {
+        hits.keys().any(|&e| {
+            let mut cur = e;
+            loop {
+                if bars.get(cur).is_ok() {
+                    return true;
+                }
+                match parents.get(cur) {
+                    Ok(p) => cur = p.parent(),
+                    Err(_) => return false,
+                }
+            }
+        })
+    });
+    if !over {
+        return;
+    }
+    for (mut pos, computed) in scrolls.iter_mut() {
+        let max_y = ((computed.content_size.y - computed.size.y) * computed.inverse_scale_factor).max(0.0);
+        pos.0.y = (pos.0.y - dy).clamp(0.0, max_y);
+    }
+}
+
+/// # Sync Legends
+///
+/// Keeps all collapsible legends positioned in the bottom-left corner,
+/// above the ticker and to the right of the left detail sidebar, and
+/// shows or hides each legend's body from [LegendState].
+#[allow(clippy::type_complexity)]
+pub fn sync_legends(
+    legends: Res<LegendState>,
+    bars: Query<&Node, (With<DetailBar>, Without<MarketLegendBox>, Without<MarketLegendBody>, Without<crate::actor_summary::ActorLegendBox>, Without<crate::actor_summary::ActorLegendBody>)>,
+    mut mkt_box: Query<&mut Node, (With<MarketLegendBox>, Without<MarketLegendBody>, Without<crate::actor_summary::ActorLegendBox>, Without<crate::actor_summary::ActorLegendBody>)>,
+    mut mkt_body: Query<&mut Node, (With<MarketLegendBody>, Without<MarketLegendBox>, Without<crate::actor_summary::ActorLegendBox>, Without<crate::actor_summary::ActorLegendBody>)>,
+    mut mkt_lbl: Query<&mut Text, (With<MarketLegendToggleLabel>, Without<crate::actor_summary::ActorNavLabel>)>,
+    mut act_box: Query<&mut Node, (With<crate::actor_summary::ActorLegendBox>, Without<crate::actor_summary::ActorLegendBody>, Without<MarketLegendBox>, Without<MarketLegendBody>)>,
+    mut act_body: Query<&mut Node, (With<crate::actor_summary::ActorLegendBody>, Without<crate::actor_summary::ActorLegendBox>, Without<MarketLegendBox>, Without<MarketLegendBody>)>,
+    mut act_lbl: Query<(&mut Text, &crate::actor_summary::ActorNavLabel), Without<MarketLegendToggleLabel>>,
+) {
+    let detail_open = bars.iter().any(|n| n.display != Display::None);
+    let left_px = px(legend_left(detail_open));
+    for mut n in mkt_box.iter_mut() {
+        if n.left != left_px {
+            n.left = left_px;
+        }
+    }
+    let mkt_disp = if legends.market_open { Display::Flex } else { Display::None };
+    for mut n in mkt_body.iter_mut() {
+        if n.display != mkt_disp {
+            n.display = mkt_disp;
+        }
+    }
+    let mkt_txt = if legends.market_open { "Legend v" } else { "Legend ^" };
+    for mut t in mkt_lbl.iter_mut() {
+        if t.0 != mkt_txt {
+            t.0 = mkt_txt.into();
+        }
+    }
+    for mut n in act_box.iter_mut() {
+        if n.left != left_px {
+            n.left = left_px;
+        }
+    }
+    let act_disp = if legends.actors_open { Display::Flex } else { Display::None };
+    for mut n in act_body.iter_mut() {
+        if n.display != act_disp {
+            n.display = act_disp;
+        }
+    }
+    let act_txt = if legends.actors_open { "Legend v" } else { "Legend ^" };
+    for (mut t, kind) in act_lbl.iter_mut() {
+        if *kind == crate::actor_summary::ActorNavLabel::LegendToggle && t.0 != act_txt {
+            t.0 = act_txt.into();
+        }
+    }
+}
+
 /// # Scroll Favorites
 ///
 /// Scrolls the right-side favorites bar with the mouse wheel while the
@@ -1176,6 +1545,8 @@ mod tests {
             price_trend: 0.0,
             recent_price: 1.0,
             rolling_production: 0.0,
+            rolling_offered: 0.0,
+            rolling_sought: 0.0,
             trend_pct: 0.0,
             pops: ActorCounts::default(),
             firms: ActorCounts::default(),
@@ -1778,16 +2149,39 @@ fn overview_heading(i: u8) -> Option<&'static str> {
     }
 }
 
+fn overview_row_visible(i: u8, filter: crate::actor_summary::ActorFilter) -> bool {
+    match i {
+        0..=5 => filter.firms,
+        6..=12 => filter.pops,
+        13..=16 => filter.institutions,
+        _ => filter.government,
+    }
+}
+
 /// # Build Actor Overview
 ///
-/// The all-actor-categories overview in the left detail box.
-fn build_actor_overview(p: &mut ChildSpawnerCommands, actors_open: bool) {
+/// The actor overview in the left detail box, scoped to `filter`.
+fn build_actor_overview(p: &mut ChildSpawnerCommands, actors_open: bool, filter: crate::actor_summary::ActorFilter) {
     if !actors_open {
+        let btn_label = if filter.is_all() {
+            "Open Actor Summary".to_string()
+        } else if filter == crate::actor_summary::ActorFilter::firms_only() {
+            "Open Firms View".to_string()
+        } else if filter == crate::actor_summary::ActorFilter::pops_only() {
+            "Open Pops View".to_string()
+        } else if filter == crate::actor_summary::ActorFilter::gov_and_institutions() {
+            "Open Gov & Inst View".to_string()
+        } else {
+            format!("Open {} View", filter.label())
+        };
         p.spawn(Node { column_gap: px(6), ..default() }).with_children(|row| {
-            actor_button(row, "Open Actor Summary", UiAction::OpenActorSummary, CREAM);
+            actor_button(row, &btn_label, UiAction::OpenActorSummaryFiltered(filter), CREAM);
         });
     }
     for (name, i) in OVERVIEW_ROWS {
+        if !overview_row_visible(i, filter) {
+            continue;
+        }
         if let Some(h) = overview_heading(i) {
             p.spawn((Node { margin: UiRect::top(px(2)), border: UiRect::bottom(px(1)), ..default() }, BorderColor::all(hex(INK)), bevy::picking::Pickable::IGNORE)).with_child(label(h, 14.0, INK));
         }
@@ -1916,5 +2310,87 @@ mod actor_prefs_tests {
             ActorSummaryKind::Pop => 3,
         });
         assert_eq!(order, sorted, "governments, institutions, firms, pops");
+    }
+}
+
+#[cfg(test)]
+mod pass2_polish_tests {
+    use super::*;
+
+    fn mk_quote(good: usize, name: &str, price: f64, rolling_price: f64, offered: f64, rolling_offered: f64, sought: f64, rolling_sought: f64) -> GoodQuote {
+        GoodQuote {
+            good,
+            name: name.into(),
+            price,
+            rolling_price,
+            offered,
+            rolling_offered,
+            sought,
+            rolling_sought,
+            ..default()
+        }
+    }
+
+    #[test]
+    fn market_goods_table_defaults_alphabetical_and_sorts_avg_vs_daily() {
+        let quotes = vec![
+            mk_quote(1, "Wheat", 5.0, 4.0, 100.0, 80.0, 60.0, 90.0),
+            mk_quote(2, "Bread", 3.0, 6.0, 50.0, 120.0, 110.0, 70.0),
+            mk_quote(3, "Iron", 10.0, 2.0, 20.0, 40.0, 30.0, 50.0),
+        ];
+        let mut t = MarketGoodsTableState::default();
+        assert_eq!(t.sort_col, MarketSortCol::Name);
+        assert!(t.sort_asc);
+        assert!(!t.use_daily);
+
+        // Default: alphabetical ascending.
+        let names: Vec<&str> = t.sorted_quotes(&quotes).iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(names, vec!["Bread", "Iron", "Wheat"]);
+
+        // Sort by Price (Avg mode: Bread 6.0, Wheat 4.0, Iron 2.0).
+        t.toggle_sort(MarketSortCol::Price);
+        assert!(!t.sort_asc, "numeric columns start descending");
+        let by_avg_price: Vec<&str> = t.sorted_quotes(&quotes).iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(by_avg_price, vec!["Bread", "Wheat", "Iron"]);
+
+        // Toggle to Daily mode (Daily price: Iron 10.0, Wheat 5.0, Bread 3.0).
+        t.toggle_mode();
+        assert!(t.use_daily);
+        let by_daily_price: Vec<&str> = t.sorted_quotes(&quotes).iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(by_daily_price, vec!["Iron", "Wheat", "Bread"]);
+
+        // Sort by Supply (Daily: Wheat 100, Bread 50, Iron 20), then flip asc.
+        t.toggle_sort(MarketSortCol::Supply);
+        let by_sup_desc: Vec<&str> = t.sorted_quotes(&quotes).iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(by_sup_desc, vec!["Wheat", "Bread", "Iron"]);
+        t.toggle_sort(MarketSortCol::Supply);
+        let by_sup_asc: Vec<&str> = t.sorted_quotes(&quotes).iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(by_sup_asc, vec!["Iron", "Bread", "Wheat"]);
+
+        // Sort by Demand (Avg mode: Wheat 90, Bread 70, Iron 50).
+        t.toggle_mode();
+        t.toggle_sort(MarketSortCol::Demand);
+        let by_dem: Vec<&str> = t.sorted_quotes(&quotes).iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(by_dem, vec!["Wheat", "Bread", "Iron"]);
+    }
+
+    #[test]
+    fn legends_start_collapsed_and_shift_right_of_left_sidebar() {
+        let state = LegendState::default();
+        assert!(!state.market_open);
+        assert!(!state.actors_open);
+        assert_eq!(legend_left(false), 12.0);
+        assert!(legend_left(true) >= 392.0, "must clear the 380px left detail sidebar");
+    }
+
+    #[test]
+    fn overview_rows_scope_cleanly_to_hub_quadrant_filters() {
+        use crate::actor_summary::ActorFilter;
+        let firms_rows: Vec<u8> = OVERVIEW_ROWS.iter().map(|&(_, i)| i).filter(|&i| overview_row_visible(i, ActorFilter::firms_only())).collect();
+        let pops_rows: Vec<u8> = OVERVIEW_ROWS.iter().map(|&(_, i)| i).filter(|&i| overview_row_visible(i, ActorFilter::pops_only())).collect();
+        let gov_rows: Vec<u8> = OVERVIEW_ROWS.iter().map(|&(_, i)| i).filter(|&i| overview_row_visible(i, ActorFilter::gov_and_institutions())).collect();
+        assert_eq!(firms_rows, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(pops_rows, vec![6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(gov_rows, (13..=25).collect::<Vec<_>>());
     }
 }

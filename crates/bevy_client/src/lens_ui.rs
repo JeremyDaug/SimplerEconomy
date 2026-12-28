@@ -43,6 +43,9 @@ pub fn cursor_on_chart(camera: &Camera, cam_tf: &GlobalTransform, cursor: Vec2) 
     Some(Vec2::new(hit.x - LENS_ORIGIN.x, hit.y - LENS_ORIGIN.y))
 }
 
+/// Hit radius (chart world units) when checking directly over live boids.
+pub const BOID_HIT_RADIUS: f32 = 0.95;
+
 fn flock_points(lens_state: &LensState) -> Vec<(usize, Vec2)> {
     (0..lens_state.flocks.len())
         .filter(|&s| lens_state.flocks[s].listed)
@@ -51,6 +54,30 @@ fn flock_points(lens_state: &LensState) -> Vec<(usize, Vec2)> {
             (lens_state.flocks[s].good, Vec2::new(t.x, t.y))
         })
         .collect()
+}
+
+/// # Good At Cursor
+///
+/// Picks the good under chart point `point`, prioritizing the good whose
+/// live boids the cursor is directly over before falling back to the
+/// nearest flock streamer center.
+pub fn good_at_cursor(point: Vec2, lens_state: &LensState) -> Option<usize> {
+    let mut best_boid: Option<(usize, f32)> = None;
+    let r2 = BOID_HIT_RADIUS * BOID_HIT_RADIUS;
+    for b in &lens_state.boids {
+        let Some(flock) = lens_state.flocks.get(b.flock) else { continue };
+        if !flock.listed {
+            continue;
+        }
+        let d2 = (Vec2::new(b.pos.x, b.pos.y) - point).length_squared();
+        if d2 <= r2 && best_boid.is_none_or(|(_, best)| d2 < best) {
+            best_boid = Some((flock.good, d2));
+        }
+    }
+    if let Some((good, _)) = best_boid {
+        return Some(good);
+    }
+    lens::flock_at(point, &flock_points(lens_state), lens::HIT_RADIUS)
 }
 
 /// Pointer travel (logical px) under which a right press and release
@@ -105,7 +132,7 @@ pub fn lens_pointer(
         window
             .cursor_position()
             .and_then(|c| cursor_on_chart(camera, cam_tf, c))
-            .and_then(|p| lens::flock_at(p, &flock_points(&lens_state), lens::HIT_RADIUS))
+            .and_then(|p| good_at_cursor(p, &lens_state))
     };
     if hovered_good.0 != hit_good {
         hovered_good.0 = hit_good;
@@ -282,5 +309,59 @@ mod right_click_tests {
     fn right_click_is_distinguished_from_a_right_drag_pan() {
         assert!(is_right_click(Vec2::new(100.0, 100.0), Vec2::new(102.0, 101.0)));
         assert!(!is_right_click(Vec2::new(100.0, 100.0), Vec2::new(140.0, 100.0)), "a drag pans, it does not hide");
+    }
+}
+
+#[cfg(test)]
+mod cursor_priority_tests {
+    use super::*;
+    use crate::boids::{ActorKind, MarketRole};
+    use crate::lens::{Boid, Flock, LensState};
+
+    #[test]
+    fn good_at_cursor_prioritizes_live_boid_under_mouse_over_closer_anchor() {
+        let mut state = LensState::default();
+        // Flock 0 (good 10) has its streamer target near (0, 0).
+        // Flock 1 (good 20) has its streamer target far away at (8, 0),
+        // but has a live boid right at (0.3, 0.0).
+        state.flocks.push(Flock {
+            good: 10,
+            name: "Grain".into(),
+            anchor: Vec3::new(1.0, 0.0, 0.0), // local_target + STREAMER_CENTER = (0, 0)
+            target_anchor: Vec3::new(1.0, 0.0, 0.0),
+            size: 1.0,
+            target_size: 1.0,
+            targets: [[0; 2]; 5],
+            color: 0,
+            listed: true,
+            quote: None,
+        });
+        state.flocks.push(Flock {
+            good: 20,
+            name: "Iron".into(),
+            anchor: Vec3::new(9.0, 0.0, 0.0),
+            target_anchor: Vec3::new(9.0, 0.0, 0.0),
+            size: 1.0,
+            target_size: 1.0,
+            targets: [[0; 2]; 5],
+            color: 0,
+            listed: true,
+            quote: None,
+        });
+        state.boids.push(Boid {
+            pos: Vec3::new(0.3, 0.0, 0.0),
+            vel: Vec3::X,
+            flock: 1,
+            id: 1,
+            scale: 1.0,
+            retiring: false,
+            kind: ActorKind::Firm,
+            role: MarketRole::Seller,
+        });
+        // Cursor at (0.35, 0.0) is right on top of good 20's live boid,
+        // even though good 10's streamer center is at (0, 0).
+        assert_eq!(good_at_cursor(Vec2::new(0.35, 0.0), &state), Some(20));
+        // Cursor near good 10's streamer center but far from good 20's boid falls back to good 10.
+        assert_eq!(good_at_cursor(Vec2::new(-0.8, 0.0), &state), Some(10));
     }
 }

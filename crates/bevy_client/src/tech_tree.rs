@@ -68,11 +68,100 @@ const RIGHT_PAD: f32 = 18.0;
 
 /// # Tech Tree State
 ///
-/// Whether the Tech Tree screen is open and which tech is selected.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// Whether the Tech Tree screen is open, which tech is selected, the
+/// canvas pan/zoom, and the user's industry category ordering and
+/// visibility toggles.
+#[derive(Resource, Debug, Clone, PartialEq)]
 pub struct TechTreeState {
     pub open: bool,
     pub selected: Option<usize>,
+    /// Canvas offset in logical pixels inside the chart viewport.
+    pub pan: Vec2,
+    /// Canvas scale factor (0.5..=2.0).
+    pub zoom: f32,
+    /// User-ordered industry names.
+    pub category_order: Vec<String>,
+    /// Industries currently hidden from the chart.
+    pub hidden_categories: BTreeSet<String>,
+    /// Request a fresh default pan (bottom-aligned) on next layout pass.
+    pub reset_pending: bool,
+}
+
+impl Default for TechTreeState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected: None,
+            pan: Vec2::ZERO,
+            zoom: 1.0,
+            category_order: Vec::new(),
+            hidden_categories: BTreeSet::new(),
+            reset_pending: false,
+        }
+    }
+}
+
+impl TechTreeState {
+    /// Ensures `category_order` contains every industry in `techs`,
+    /// preserving any existing user order and dropping industries no
+    /// longer in the world.
+    pub fn sync_categories(&mut self, techs: &[TechSnapshot]) {
+        let default_order = industry_order(techs);
+        let present: BTreeSet<&str> = default_order.iter().map(String::as_str).collect();
+        self.category_order.retain(|c| present.contains(c.as_str()));
+        for name in &default_order {
+            if !self.category_order.contains(name) {
+                self.category_order.push(name.clone());
+            }
+        }
+        self.hidden_categories.retain(|c| present.contains(c.as_str()));
+    }
+
+    /// Visible industries in the user's current order.
+    pub fn visible_industries(&self, techs: &[TechSnapshot]) -> Vec<String> {
+        let default_order = industry_order(techs);
+        let source = if self.category_order.is_empty() { &default_order } else { &self.category_order };
+        source
+            .iter()
+            .filter(|name| !self.hidden_categories.contains(*name))
+            .cloned()
+            .collect()
+    }
+
+    /// Moves category at `idx` left (`-1`) or right (`+1`).
+    pub fn move_category(&mut self, idx: usize, delta: i8) {
+        if idx >= self.category_order.len() || delta == 0 {
+            return;
+        }
+        let target = if delta < 0 {
+            idx.saturating_sub(1)
+        } else {
+            (idx + 1).min(self.category_order.len().saturating_sub(1))
+        };
+        if target != idx {
+            self.category_order.swap(idx, target);
+        }
+    }
+
+    /// Hides or shows the category at `idx`.
+    pub fn toggle_category(&mut self, idx: usize) {
+        let Some(name) = self.category_order.get(idx).cloned() else { return };
+        if !self.hidden_categories.remove(&name) {
+            self.hidden_categories.insert(name);
+        }
+    }
+
+    /// Shows every category.
+    pub fn show_all_categories(&mut self) {
+        self.hidden_categories.clear();
+    }
+
+    /// Resets pan and zoom to the default view.
+    pub fn reset_view(&mut self) {
+        self.pan = Vec2::ZERO;
+        self.zoom = 1.0;
+        self.reset_pending = true;
+    }
 }
 
 /// Reusable canvas image handle, kept while the screen is unloaded.
@@ -144,6 +233,10 @@ pub struct InspectorChips(pub InspectorSection);
 /// Header summary line.
 #[derive(Component)]
 pub struct TechTreeSummary;
+
+/// Host for the industry category reorder & visibility controls.
+#[derive(Component)]
+pub struct TechTreeCategoriesBar;
 
 // ---------- layout ----------
 
@@ -234,16 +327,28 @@ pub fn industry_order(techs: &[TechSnapshot]) -> Vec<String> {
 /// Techs sharing an industry and tier sit side by side, centered in their
 /// band; a band is wide enough for its busiest tier and its header label.
 pub fn compute_layout(techs: &[TechSnapshot]) -> TechLayout {
-    let max_tier = techs.iter().map(|t| t.tier).max().unwrap_or(0);
+    compute_layout_with(techs, &industry_order(techs))
+}
+
+/// # Compute Layout With
+///
+/// Places only techs whose industry is in `industries`, laying out
+/// columns in the exact order given by `industries`.
+pub fn compute_layout_with(techs: &[TechSnapshot], industries: &[String]) -> TechLayout {
+    let visible_set: BTreeSet<&str> = industries.iter().map(String::as_str).collect();
+    let visible_techs: Vec<&TechSnapshot> = techs
+        .iter()
+        .filter(|t| visible_set.contains(industry_of(t).as_str()))
+        .collect();
+    let max_tier = visible_techs.iter().map(|t| t.tier).max().unwrap_or(0);
     let tiers = max_tier + 1;
-    let industries = industry_order(techs);
 
     // Group ids by (industry index, tier), ordered by id.
     let mut groups: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
-    let mut sorted: Vec<&TechSnapshot> = techs.iter().collect();
+    let mut sorted = visible_techs;
     sorted.sort_by_key(|t| t.id);
     for t in sorted {
-        let ind = industries.iter().position(|n| *n == industry_of(t)).unwrap_or(0);
+        let Some(ind) = industries.iter().position(|n| *n == industry_of(t)) else { continue };
         groups.entry((ind, t.tier)).or_default().push(t.id);
     }
 
@@ -822,8 +927,76 @@ fn build_inspector(p: &mut ChildSpawnerCommands) {
     });
 }
 
+fn small_cat_button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, bg: u32, fg: u32) {
+    p.spawn((
+        Button,
+        action,
+        Node {
+            height: px(24),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(6)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(bg)),
+    ))
+    .with_child((Text::new(text.to_string()), TextLayout::no_wrap(), TextFont { font_size: FontSize::Px(12.0), ..default() }, TextColor(hex(fg)), bevy::picking::Pickable::IGNORE));
+}
+
+fn build_categories_bar(p: &mut ChildSpawnerCommands, order: &[String], hidden: &BTreeSet<String>) {
+    p.spawn(label("Categories:", 12.0, MUTED));
+    for (idx, name) in order.iter().enumerate() {
+        let is_hidden = hidden.contains(name);
+        p.spawn((
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: px(2),
+                padding: UiRect::axes(px(3), px(2)),
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            BorderColor::all(hex(if is_hidden { FAINT_INK } else { RULE_INK })),
+            BackgroundColor(hex(if is_hidden { PAPER_SHADE } else { CREAM })),
+        ))
+        .with_children(|g| {
+            small_cat_button(g, "<", UiAction::TechCategoryMove(idx, -1), CREAM, INK);
+            let title = if is_hidden {
+                format!("{} (off)", pretty_industry(name))
+            } else {
+                pretty_industry(name)
+            };
+            small_cat_button(
+                g,
+                &title,
+                UiAction::TechCategoryToggle(idx),
+                if is_hidden { PAPER_SHADE } else { BAND_WASHES[idx % BAND_WASHES.len()] },
+                if is_hidden { MUTED } else { INK },
+            );
+            small_cat_button(g, ">", UiAction::TechCategoryMove(idx, 1), CREAM, INK);
+        });
+    }
+    if !hidden.is_empty() {
+        small_cat_button(p, "Show All", UiAction::TechCategoriesShowAll, CREAM, INK);
+    }
+    p.spawn(Node { flex_grow: 1.0, ..default() });
+    p.spawn(label("Drag canvas to pan  |  Wheel: scroll / Ctrl+Wheel: zoom", 11.0, MUTED));
+}
+
 /// Spawns the whole Tech Tree screen.
-pub fn spawn_tech_tree_screen(commands: &mut Commands, layout: &TechLayout, techs: &[TechSnapshot], image: Handle<Image>, selected: Option<usize>, scroll: Vec2) {
+pub fn spawn_tech_tree_screen(
+    commands: &mut Commands,
+    layout: &TechLayout,
+    techs: &[TechSnapshot],
+    image: Handle<Image>,
+    selected: Option<usize>,
+    pan: Vec2,
+    zoom: f32,
+    order: &[String],
+    hidden: &BTreeSet<String>,
+) {
     commands.spawn(tech_tree_root_bundle()).with_children(|root| {
         // Header.
         root.spawn((
@@ -835,19 +1008,37 @@ pub fn spawn_tech_tree_screen(commands: &mut Commands, layout: &TechLayout, tech
             h.spawn(label("Tech Tree", 26.0, INK));
             h.spawn((label("", 13.0, MUTED), TechTreeSummary));
             h.spawn(Node { flex_grow: 1.0, ..default() });
+            button(h, "Reset View", UiAction::TechResetView, 98.0);
             legend_item(h, TechStatus::Discovered);
             legend_item(h, TechStatus::Available);
             legend_item(h, TechStatus::Locked);
         });
+        // Category reorder + hide/show bar.
+        root.spawn((
+            TechTreeCategoriesBar,
+            Node {
+                width: percent(100),
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
+                column_gap: px(6),
+                row_gap: px(4),
+                padding: UiRect::axes(px(4), px(4)),
+                border: UiRect::bottom(px(1)),
+                ..default()
+            },
+            BorderColor::all(hex(RULE_INK)),
+            BackgroundColor(hex(CREAM)),
+        ))
+        .with_children(|bar| build_categories_bar(bar, order, hidden));
         root.spawn(Node { width: percent(100), flex_grow: 1.0, min_height: px(0), column_gap: px(10), ..default() }).with_children(|body| {
             body.spawn((
                 TechTreeScroll,
-                ScrollPosition(scroll),
+                ScrollPosition::default(),
                 Node {
                     flex_grow: 1.0,
                     min_width: px(0),
                     height: percent(100),
-                    overflow: Overflow::scroll(),
+                    overflow: Overflow::clip(),
                     border: UiRect::all(px(1)),
                     ..default()
                 },
@@ -857,7 +1048,16 @@ pub fn spawn_tech_tree_screen(commands: &mut Commands, layout: &TechLayout, tech
             .with_children(|s| {
                 s.spawn((
                     TechTreeContent,
-                    Node { position_type: PositionType::Relative, width: px(layout.width), height: px(layout.height), flex_shrink: 0.0, ..default() },
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(pan.x),
+                        top: px(pan.y),
+                        width: px(layout.width),
+                        height: px(layout.height),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    UiTransform { scale: Vec2::splat(zoom), ..default() },
                 ))
                 .with_children(|c| build_chart(c, layout, techs, image, selected));
             });
@@ -877,15 +1077,17 @@ pub struct TechTreeMemory {
     spawned: bool,
     /// Tech ids and tiers the chart was laid out for.
     structure: Vec<(usize, usize)>,
+    /// Visible industries in order, as last laid out.
+    visible_industries: Vec<String>,
+    /// Full category order + hidden set last rendered in the category bar.
+    categories_bar_sig: (Vec<String>, BTreeSet<String>),
     layout: TechLayout,
     /// Per-tech status signature last drawn.
     statuses: Vec<(usize, TechStatus, String)>,
     selected: Option<usize>,
     inspector_for: Option<(Option<usize>, Vec<(usize, TechStatus)>)>,
-    /// Scroll to the bottom (lowest tiers) once layout is measured.
+    /// Position at the bottom (lowest tiers) once layout is measured.
     bottom_pending: bool,
-    /// Last scroll position, restored when the screen respawns.
-    scroll: Vec2,
     was_open: bool,
 }
 
@@ -905,8 +1107,9 @@ pub struct TechTreeUi<'w, 's> {
     canvas: Option<Res<'w, TechTreeCanvas>>,
     images: ResMut<'w, Assets<Image>>,
     roots: Query<'w, 's, Entity, With<TechTreeRoot>>,
-    contents: Query<'w, 's, Entity, With<TechTreeContent>>,
-    scrolls: Query<'w, 's, (&'static mut ScrollPosition, &'static ComputedNode), With<TechTreeScroll>>,
+    contents: Query<'w, 's, (Entity, &'static mut Node, &'static mut UiTransform), (With<TechTreeContent>, Without<TechCard>, Without<InspectorText>, Without<InspectorStatusBadge>)>,
+    cat_bars: Query<'w, 's, Entity, With<TechTreeCategoriesBar>>,
+    scrolls: Query<'w, 's, &'static ComputedNode, With<TechTreeScroll>>,
     cards: Query<'w, 's, (&'static TechCard, &'static mut BackgroundColor, &'static mut BorderColor, &'static mut Node), (Without<InspectorStatusBadge>, Without<InspectorText>)>,
     badges: Query<'w, 's, (&'static TechBadge, &'static mut BackgroundColor), (Without<TechCard>, Without<InspectorStatusBadge>)>,
     card_texts: Query<'w, 's, (&'static TechCardText, &'static mut Text, &'static mut TextColor), (Without<InspectorText>, Without<TechTreeSummary>)>,
@@ -963,14 +1166,6 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
     }
     let open = ui.state.open && playing;
     if !open {
-        if mem.spawned {
-            // Remember the scroll position for the next opening.
-            if let Ok((scroll, _)) = ui.scrolls.single() {
-                if !mem.bottom_pending {
-                    mem.scroll = scroll.0;
-                }
-            }
-        }
         for root in ui.roots.iter() {
             commands.entity(root).despawn();
         }
@@ -979,45 +1174,83 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
         return;
     }
     let techs = &ui.snapshot.techs;
+    ui.state.sync_categories(techs);
+    let visible_industries = ui.state.visible_industries(techs);
     let selected = ui.state.selected.filter(|s| techs.iter().any(|t| t.id == *s));
     let opening = !mem.was_open;
     mem.was_open = true;
 
     let structure = structure_of(techs);
     let statuses = statuses_of(techs);
+    let bar_sig = (ui.state.category_order.clone(), ui.state.hidden_categories.clone());
 
     if ui.roots.is_empty() {
-        let layout = compute_layout(techs);
+        let layout = compute_layout_with(techs, &visible_industries);
         let chart = draw_chart(&layout, techs, selected);
         if let Some(mut img) = ui.images.get_mut(&canvas) {
             *img = chart.image();
         }
-        let scroll = if opening && !mem.spawned && mem.structure.is_empty() { Vec2::ZERO } else { mem.scroll };
-        spawn_tech_tree_screen(&mut commands, &layout, techs, canvas.clone(), selected, scroll);
+        spawn_tech_tree_screen(
+            &mut commands,
+            &layout,
+            techs,
+            canvas.clone(),
+            selected,
+            ui.state.pan,
+            ui.state.zoom,
+            &ui.state.category_order,
+            &ui.state.hidden_categories,
+        );
         mem.spawned = true;
         mem.structure = structure;
+        mem.visible_industries = visible_industries;
+        mem.categories_bar_sig = bar_sig;
         mem.layout = layout;
         mem.statuses = statuses;
         mem.selected = selected;
         mem.inspector_for = None;
-        // Start at the bottom (lowest tiers) on every opening.
-        mem.bottom_pending = opening;
+        mem.bottom_pending = opening || ui.state.reset_pending;
+        ui.state.reset_pending = false;
         return;
     }
 
+    if bar_sig != mem.categories_bar_sig {
+        mem.categories_bar_sig = bar_sig;
+        for bar in ui.cat_bars.iter() {
+            commands.entity(bar).despawn_related::<Children>();
+            let order = ui.state.category_order.clone();
+            let hidden = ui.state.hidden_categories.clone();
+            commands.entity(bar).with_children(|p| build_categories_bar(p, &order, &hidden));
+        }
+    }
+
     let mut redraw = false;
-    if structure != mem.structure {
-        // The set of techs changed (new game or another world): lay out again.
-        let layout = compute_layout(techs);
-        for content in ui.contents.iter() {
+    if structure != mem.structure || visible_industries != mem.visible_industries {
+        // Tech set or visible industry order changed: lay out again.
+        let layout = compute_layout_with(techs, &visible_industries);
+        let pan = ui.state.pan;
+        let zoom = ui.state.zoom;
+        for (content, _, _) in ui.contents.iter() {
             commands.entity(content).despawn_related::<Children>();
-            commands.entity(content).insert(Node { position_type: PositionType::Relative, width: px(layout.width), height: px(layout.height), flex_shrink: 0.0, ..default() });
+            commands.entity(content).insert((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(pan.x),
+                    top: px(pan.y),
+                    width: px(layout.width),
+                    height: px(layout.height),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                UiTransform { scale: Vec2::splat(zoom), ..default() },
+            ));
             let image = canvas.clone();
             let sel = selected;
             commands.entity(content).with_children(|c| build_chart(c, &layout, techs, image, sel));
         }
         mem.layout = layout;
         mem.structure = structure;
+        mem.visible_industries = visible_industries;
         mem.bottom_pending = true;
         redraw = true;
     } else if statuses != mem.statuses || selected != mem.selected {
@@ -1080,19 +1313,33 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
         mem.selected = selected;
     }
 
-    // Start at the bottom once the viewport has been measured.
+    if ui.state.reset_pending {
+        mem.bottom_pending = true;
+        ui.state.reset_pending = false;
+    }
+
+    // Start at the bottom (and centered horizontally if smaller than viewport) once measured.
     if mem.bottom_pending {
-        for (mut scroll, computed) in ui.scrolls.iter_mut() {
+        for computed in ui.scrolls.iter() {
+            let view_w = computed.size.x * computed.inverse_scale_factor;
             let view_h = computed.size.y * computed.inverse_scale_factor;
             if view_h > 1.0 {
-                let content_h = computed.content_size.y * computed.inverse_scale_factor;
-                let max = (content_h - view_h).max(0.0);
-                scroll.0.y = max;
+                let pan_x = ((view_w - mem.layout.width) * 0.5).max(12.0);
+                let pan_y = if mem.layout.height <= view_h - 16.0 {
+                    ((view_h - mem.layout.height) * 0.5).max(8.0)
+                } else {
+                    (view_h - mem.layout.height - 8.0).min(8.0)
+                };
+                ui.state.pan = Vec2::new(pan_x, pan_y);
                 mem.bottom_pending = false;
             }
         }
-    } else if let Ok((scroll, _)) = ui.scrolls.single() {
-        mem.scroll = scroll.0;
+    }
+
+    for (_, mut node, mut tf) in ui.contents.iter_mut() {
+        node.left = px(ui.state.pan.x);
+        node.top = px(ui.state.pan.y);
+        tf.scale = Vec2::splat(ui.state.zoom);
     }
 
     // Summary.
@@ -1225,14 +1472,57 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
     }
 }
 
-/// Scrolls the chart with the mouse wheel: vertical by default,
-/// horizontal with Shift or a horizontal wheel.
+/// Pans and zooms the Tech Tree chart with mouse drag and mouse wheel.
+///
+/// Dragging inside the chart viewport with left, middle, or right mouse
+/// button pans freely; mouse wheel scrolls vertically (Shift+wheel
+/// horizontally, Ctrl+wheel zooms 0.5x..2.0x).
+#[allow(clippy::too_many_arguments)]
 pub fn scroll_tech_tree(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    state: Res<TechTreeState>,
-    mut scrolls: Query<(&mut ScrollPosition, &ComputedNode), With<TechTreeScroll>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut state: ResMut<TechTreeState>,
+    scrolls: Query<(&ComputedNode, &UiGlobalTransform), With<TechTreeScroll>>,
+    mut drag_last: Local<Option<Vec2>>,
 ) {
+    if !state.open {
+        *drag_last = None;
+        for _ in wheel.read() {}
+        return;
+    }
+
+    let cursor = windows.single().ok().and_then(|w| w.cursor_position());
+    let in_viewport = cursor.is_some_and(|c| {
+        scrolls.iter().any(|(computed, tf)| {
+            let half = computed.size * computed.inverse_scale_factor * 0.5;
+            let center = tf.translation * computed.inverse_scale_factor;
+            (c.x - center.x).abs() <= half.x && (c.y - center.y).abs() <= half.y
+        })
+    });
+
+    // Mouse-drag panning.
+    let dragging = buttons.pressed(MouseButton::Left)
+        || buttons.pressed(MouseButton::Middle)
+        || buttons.pressed(MouseButton::Right);
+    if dragging {
+        if let Some(c) = cursor {
+            if let Some(prev) = *drag_last {
+                let delta = c - prev;
+                if delta.length_squared() > 0.0 {
+                    state.pan += delta;
+                }
+                *drag_last = Some(c);
+            } else if in_viewport {
+                *drag_last = Some(c);
+            }
+        }
+    } else {
+        *drag_last = None;
+    }
+
+    // Wheel pan / Ctrl+wheel zoom.
     let (mut dx, mut dy) = (0.0, 0.0);
     for w in wheel.read() {
         let scale = match w.unit {
@@ -1242,7 +1532,13 @@ pub fn scroll_tech_tree(
         dx += w.x * scale;
         dy += w.y * scale;
     }
-    if (dx == 0.0 && dy == 0.0) || !state.open {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    if ctrl {
+        let factor = if dy > 0.0 { 1.1 } else { 1.0 / 1.1 };
+        state.zoom = (state.zoom * factor).clamp(0.5, 2.0);
         return;
     }
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -1250,12 +1546,8 @@ pub fn scroll_tech_tree(
         dx = dy;
         dy = 0.0;
     }
-    for (mut scroll, computed) in scrolls.iter_mut() {
-        let max_x = ((computed.content_size.x - computed.size.x) * computed.inverse_scale_factor).max(0.0);
-        let max_y = ((computed.content_size.y - computed.size.y) * computed.inverse_scale_factor).max(0.0);
-        scroll.0.x = (scroll.0.x - dx).clamp(0.0, max_x);
-        scroll.0.y = (scroll.0.y - dy).clamp(0.0, max_y);
-    }
+    state.pan.x += dx;
+    state.pan.y += dy;
 }
 
 #[cfg(test)]
@@ -1503,3 +1795,56 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod pass2_polish_tests {
+    use super::*;
+
+    fn mk(id: usize, tier: usize, ind: &str) -> TechSnapshot {
+        TechSnapshot {
+            id,
+            name: format!("tech_{id}"),
+            categories: vec![ind.to_string()],
+            tier,
+            cost: 50.0,
+            status: TechStatus::Available,
+            ..default()
+        }
+    }
+
+    #[test]
+    fn tech_tree_reorders_hides_shows_and_resets_view() {
+        let techs = vec![mk(1, 0, "metallurgy"), mk(2, 0, "smithing"), mk(3, 0, "tools")];
+        let mut st = TechTreeState::default();
+        st.sync_categories(&techs);
+        assert_eq!(st.category_order, vec!["metallurgy", "smithing", "tools"]);
+
+        // Reorder: move tools left to index 1.
+        st.move_category(2, -1);
+        assert_eq!(st.category_order, vec!["metallurgy", "tools", "smithing"]);
+        let vis = st.visible_industries(&techs);
+        let layout = compute_layout_with(&techs, &vis);
+        let band_names: Vec<&str> = layout.bands.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(band_names, vec!["metallurgy", "tools", "smithing"]);
+
+        // Hide middle category ("tools").
+        st.toggle_category(1);
+        let vis2 = st.visible_industries(&techs);
+        assert_eq!(vis2, vec!["metallurgy", "smithing"]);
+        let layout2 = compute_layout_with(&techs, &vis2);
+        assert_eq!(layout2.bands.len(), 2);
+        assert_eq!(layout2.cards.len(), 2);
+
+        // Show all restores everything.
+        st.show_all_categories();
+        assert_eq!(st.visible_industries(&techs).len(), 3);
+
+        // Pan / zoom and reset.
+        st.pan = Vec2::new(120.0, -45.0);
+        st.zoom = 1.5;
+        st.reset_view();
+        assert_eq!(st.pan, Vec2::ZERO);
+        assert_eq!(st.zoom, 1.0);
+        assert!(st.reset_pending);
+    }
+}

@@ -829,6 +829,8 @@ mod living_chart_tests {
             price_trend: 0.0,
             recent_price: price,
             rolling_production: volume,
+            rolling_offered: 0.0,
+            rolling_sought: 0.0,
             trend_pct: 0.0,
             pops: ActorCounts { buyers: 20, sellers: 3 },
             firms: ActorCounts { buyers: 2, sellers: 4 },
