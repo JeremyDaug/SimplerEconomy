@@ -547,7 +547,7 @@ description = "Systematic use of fertilizers."
 categories = ["agriculture", "chemicals"]
 cost = 1100
 parents = [10, 36]
-
+processes = [203]
 [[techs]]
 id = 51
 name = "crop specialization"
@@ -555,7 +555,8 @@ description = "Focus on higher-value crops."
 categories = ["agriculture"]
 cost = 1200
 parents = [41]
-
+goods = [10000]
+processes = [204]
 [[techs]]
 id = 52
 name = "mechanized farming"
@@ -573,7 +574,7 @@ description = "Better livestock and seed stock."
 categories = ["agriculture"]
 cost = 1500
 parents = [42]
-
+processes = [205]
 [[techs]]
 id = 54
 name = "agricultural science"
@@ -582,7 +583,8 @@ categories = ["agriculture"]
 cost = 1800
 parents = [51, 53]
 # bonus: yield +10%
-
+goods = [10001]
+processes = [206]
 [[techs]]
 id = 55
 name = "industrial agriculture"
@@ -590,7 +592,7 @@ description = "Large-scale mechanized production."
 categories = ["agriculture"]
 cost = 2500
 parents = [52, 54]
-
+processes = [207]
 [[techs]]
 id = 56
 name = "ore concentration"
@@ -598,7 +600,7 @@ description = "Better sorting and concentration."
 categories = ["mining"]
 cost = 1000
 parents = [11]
-
+processes = [208]
 [[techs]]
 id = 57
 name = "blasting"
@@ -606,7 +608,8 @@ description = "Explosives for harder rock."
 categories = ["mining"]
 cost = 1400
 parents = [40]
-
+goods = [10002]
+processes = [209]
 [[techs]]
 id = 58
 name = "mine drainage"
@@ -614,7 +617,7 @@ description = "Pumps and drainage for deeper work."
 categories = ["mining", "energy"]
 cost = 1600
 parents = [40, 14]
-
+processes = [210]
 [[techs]]
 id = 59
 name = "mechanized mining"
@@ -622,7 +625,7 @@ description = "Machine tools underground."
 categories = ["mining", "machinery"]
 cost = 2200
 parents = [57, 17]
-
+processes = [211]
 [[techs]]
 id = 60
 name = "mineral processing"
@@ -630,7 +633,8 @@ description = "Crushing and refining on site."
 categories = ["mining", "metallurgy"]
 cost = 1800
 parents = [56, 12]
-
+goods = [10003]
+processes = [212]
 [[techs]]
 id = 61
 name = "deep shaft techniques"
@@ -638,7 +642,7 @@ description = "Advanced support and ventilation."
 categories = ["mining"]
 cost = 2000
 parents = [58]
-
+processes = [213]
 [[techs]]
 id = 62
 name = "mining efficiency"
@@ -647,7 +651,7 @@ categories = ["mining"]
 cost = 1200
 parents = [59]
 # bonus: ore yield +15%
-
+processes = [214]
 [[techs]]
 id = 63
 name = "coke smelting"
@@ -655,7 +659,8 @@ description = "Coke for hotter, cleaner iron."
 categories = ["metallurgy"]
 cost = 1300
 parents = [12]
-
+goods = [10004]
+processes = [215]
 [[techs]]
 id = 64
 name = "blast furnace"
@@ -663,7 +668,7 @@ description = "Larger continuous iron production."
 categories = ["metallurgy"]
 cost = 1800
 parents = [63]
-
+processes = [216]
 [[techs]]
 id = 65
 name = "steel refining"
@@ -671,7 +676,8 @@ description = "Better control of carbon in steel."
 categories = ["metallurgy"]
 cost = 1600
 parents = [32]
-
+goods = [10005]
+processes = [217]
 [[techs]]
 id = 66
 name = "tool steel"
@@ -679,7 +685,8 @@ description = "Harder steels for tools."
 categories = ["metallurgy", "machinery"]
 cost = 1900
 parents = [65, 17]
-
+goods = [10006]
+processes = [218]
 [[techs]]
 id = 67
 name = "structural steel"
@@ -687,7 +694,8 @@ description = "Steel for buildings and rails."
 categories = ["metallurgy", "construction"]
 cost = 1700
 parents = [65]
-
+goods = [10007]
+processes = [219]
 [[techs]]
 id = 68
 name = "alloy specialization"
@@ -695,7 +703,7 @@ description = "Niche alloys for different uses."
 categories = ["metallurgy"]
 cost = 2100
 parents = [33]
-
+processes = [220]
 [[techs]]
 id = 69
 name = "electric furnace"
@@ -703,7 +711,8 @@ description = "Electric melting for quality."
 categories = ["metallurgy", "energy"]
 cost = 2500
 parents = [66, 31]
-
+goods = [10008]
+processes = [221]
 [[techs]]
 id = 70
 name = "metallurgy science"
@@ -712,7 +721,7 @@ categories = ["metallurgy"]
 cost = 2000
 parents = [68]
 # bonus: tool quality +10%
-
+processes = [222]
 [[techs]]
 id = 71
 name = "improved water wheels"
@@ -720,7 +729,7 @@ description = "Better mechanical power from water."
 categories = ["energy"]
 cost = 800
 parents = [13]
-
+processes = [223]
 [[techs]]
 id = 72
 name = "windmill improvements"
@@ -728,7 +737,8 @@ description = "More reliable wind power."
 categories = ["energy"]
 cost = 800
 parents = [13]
-
+goods = [10009]
+processes = [224]
 [[techs]]
 id = 73
 name = "high-pressure steam"
@@ -736,7 +746,7 @@ description = "Stronger steam engines."
 categories = ["energy"]
 cost = 1600
 parents = [14]
-
+processes = [225]
 [[techs]]
 id = 74
 name = "steam turbines"
@@ -744,7 +754,7 @@ description = "Turbines for power generation."
 categories = ["energy"]
 cost = 2200
 parents = [73]
-
+processes = [226]
 [[techs]]
 id = 75
 name = "coal handling"
@@ -752,7 +762,8 @@ description = "Better coal logistics for power."
 categories = ["energy", "mining"]
 cost = 1400
 parents = [30]
-
+goods = [10010]
+processes = [227]
 [[techs]]
 id = 76
 name = "electric motors"
@@ -760,7 +771,7 @@ description = "Motors for machinery and transport."
 categories = ["energy", "machinery"]
 cost = 2000
 parents = [31]
-
+processes = [228]
 [[techs]]
 id = 77
 name = "power distribution"
@@ -768,7 +779,7 @@ description = "Lines and grids."
 categories = ["energy"]
 cost = 2400
 parents = [31]
-
+processes = [229]
 [[techs]]
 id = 78
 name = "petroleum extraction"
@@ -786,7 +797,8 @@ description = "Gasoline and diesel."
 categories = ["energy"]
 cost = 1800
 parents = [78]
-
+goods = [10011]
+processes = [230]
 [[techs]]
 id = 80
 name = "energy efficiency"
@@ -795,7 +807,7 @@ categories = ["energy"]
 cost = 1500
 parents = [76]
 # bonus: power cost -10%
-
+processes = [231]
 [[techs]]
 id = 81
 name = "milling improvements"
@@ -803,7 +815,8 @@ description = "Better flour and meal."
 categories = ["food"]
 cost = 700
 parents = [15]
-
+goods = [10012]
+processes = [232]
 [[techs]]
 id = 82
 name = "preservation"
@@ -811,7 +824,7 @@ description = "Salting, drying, early canning."
 categories = ["food"]
 cost = 900
 parents = [15]
-
+processes = [233]
 [[techs]]
 id = 83
 name = "industrial baking"
@@ -819,7 +832,7 @@ description = "Larger scale bread and baked goods."
 categories = ["food"]
 cost = 1200
 parents = [81]
-
+processes = [234]
 [[techs]]
 id = 84
 name = "refrigeration basics"
@@ -827,7 +840,8 @@ description = "Cold storage for food."
 categories = ["food", "energy"]
 cost = 1600
 parents = [82, 31]
-
+goods = [10013]
+processes = [235]
 [[techs]]
 id = 85
 name = "food quality"
@@ -836,7 +850,7 @@ categories = ["food"]
 cost = 1000
 parents = [83]
 # bonus: food satisfaction +5%
-
+processes = [236]
 [[techs]]
 id = 86
 name = "alkali production"
@@ -844,7 +858,7 @@ description = "Soda and basic alkalis."
 categories = ["chemicals"]
 cost = 1100
 parents = [16]
-
+processes = [237]
 [[techs]]
 id = 87
 name = "dyes and pigments"
@@ -852,7 +866,8 @@ description = "Chemical colors for textiles and crafts."
 categories = ["chemicals", "textiles"]
 cost = 1300
 parents = [86]
-
+goods = [10014]
+processes = [238]
 [[techs]]
 id = 88
 name = "explosives"
@@ -860,7 +875,7 @@ description = "Industrial and mining explosives."
 categories = ["chemicals", "mining"]
 cost = 1500
 parents = [16]
-
+processes = [239]
 [[techs]]
 id = 89
 name = "synthetic materials"
@@ -868,7 +883,7 @@ description = "Early plastics and synthetics."
 categories = ["chemicals"]
 cost = 2000
 parents = [86]
-
+processes = [240]
 [[techs]]
 id = 90
 name = "chemical engineering"
@@ -876,7 +891,8 @@ description = "Continuous processes and scale."
 categories = ["chemicals"]
 cost = 1800
 parents = [89]
-
+goods = [10015]
+processes = [241]
 [[techs]]
 id = 91
 name = "pharma improvements"
@@ -884,7 +900,7 @@ description = "Better medicines."
 categories = ["chemicals", "healthcare"]
 cost = 1700
 parents = [37]
-
+processes = [242]
 [[techs]]
 id = 92
 name = "chemical efficiency"
@@ -893,7 +909,7 @@ categories = ["chemicals"]
 cost = 1200
 parents = [90]
 # bonus: chemical cost -8%
-
+processes = [243]
 [[techs]]
 id = 93
 name = "precision tools"
@@ -901,7 +917,8 @@ description = "Tighter tolerances."
 categories = ["machinery"]
 cost = 1400
 parents = [17]
-
+goods = [10016]
+processes = [244]
 [[techs]]
 id = 94
 name = "interchangeable parts"
@@ -909,7 +926,7 @@ description = "Standardized components."
 categories = ["machinery"]
 cost = 1600
 parents = [93]
-
+processes = [245]
 [[techs]]
 id = 95
 name = "assembly methods"
@@ -917,7 +934,7 @@ description = "Faster production lines."
 categories = ["machinery"]
 cost = 1900
 parents = [94]
-
+processes = [246]
 [[techs]]
 id = 96
 name = "automated machinery"
@@ -925,7 +942,8 @@ description = "Self-feeding and control."
 categories = ["machinery"]
 cost = 2300
 parents = [95, 31]
-
+goods = [10017]
+processes = [247]
 [[techs]]
 id = 97
 name = "machine efficiency"
@@ -934,7 +952,7 @@ categories = ["machinery"]
 cost = 1300
 parents = [95]
 # bonus: throughput +10%
-
+processes = [248]
 [[techs]]
 id = 98
 name = "better roads"
@@ -942,7 +960,7 @@ description = "Improved surfaces and maintenance."
 categories = ["transport"]
 cost = 900
 parents = [18]
-
+processes = [249]
 [[techs]]
 id = 99
 name = "canal transport"
@@ -950,7 +968,8 @@ description = "Water routes for bulk goods."
 categories = ["transport"]
 cost = 1100
 parents = [18]
-
+goods = [10018]
+processes = [250]
 [[techs]]
 id = 100
 name = "locomotive improvements"
@@ -974,7 +993,8 @@ description = "Engines for road vehicles."
 categories = ["transport", "energy"]
 cost = 2100
 parents = [35, 79]
-
+goods = [10019]
+processes = [251]
 [[techs]]
 id = 103
 name = "trucking"
@@ -982,7 +1002,7 @@ description = "Motor freight."
 categories = ["transport"]
 cost = 1700
 parents = [102]
-
+processes = [252]
 [[techs]]
 id = 104
 name = "aviation basics"
@@ -1001,7 +1021,8 @@ categories = ["transport"]
 cost = 1400
 parents = [101]
 # bonus: haul cost -10%
-
+goods = [10020]
+processes = [253]
 [[techs]]
 id = 106
 name = "standardized forms"
@@ -1009,7 +1030,7 @@ description = "Uniform records."
 categories = ["bureaucracy"]
 cost = 700
 parents = [19]
-
+processes = [254]
 [[techs]]
 id = 107
 name = "civil service"
@@ -1017,7 +1038,7 @@ description = "Professional administrators."
 categories = ["bureaucracy"]
 cost = 1000
 parents = [106]
-
+processes = [255]
 [[techs]]
 id = 108
 name = "statistical methods"
@@ -1025,7 +1046,8 @@ description = "Better data for planning."
 categories = ["bureaucracy", "information"]
 cost = 1200
 parents = [107, 21]
-
+goods = [10021]
+processes = [256]
 [[techs]]
 id = 109
 name = "administrative efficiency"
@@ -1034,7 +1056,7 @@ categories = ["bureaucracy"]
 cost = 900
 parents = [107]
 # bonus: admin cost -10%
-
+processes = [257]
 [[techs]]
 id = 110
 name = "organized infantry"
@@ -1042,7 +1064,7 @@ description = "Standard arms and drill."
 categories = ["military"]
 cost = 1000
 parents = [20]
-
+processes = [258]
 [[techs]]
 id = 111
 name = "artillery"
@@ -1050,7 +1072,8 @@ description = "Guns and support."
 categories = ["military"]
 cost = 1400
 parents = [110, 12]
-
+goods = [10022]
+processes = [259]
 [[techs]]
 id = 112
 name = "logistics"
@@ -1058,7 +1081,7 @@ description = "Supply chains for forces."
 categories = ["military", "transport"]
 cost = 1300
 parents = [110, 18]
-
+processes = [260]
 [[techs]]
 id = 113
 name = "fortification"
@@ -1066,7 +1089,7 @@ description = "Better defensive works."
 categories = ["military", "construction"]
 cost = 1200
 parents = [110, 43]
-
+processes = [261]
 [[techs]]
 id = 114
 name = "military science"
@@ -1075,7 +1098,8 @@ categories = ["military"]
 cost = 1600
 parents = [111]
 # bonus: military effectiveness +10%
-
+goods = [10023]
+processes = [262]
 [[techs]]
 id = 115
 name = "movable type"
@@ -1083,7 +1107,7 @@ description = "Faster printing."
 categories = ["information"]
 cost = 900
 parents = [38]
-
+processes = [263]
 [[techs]]
 id = 116
 name = "mass printing"
@@ -1091,7 +1115,7 @@ description = "Newspapers and books at scale."
 categories = ["information"]
 cost = 1200
 parents = [115]
-
+processes = [264]
 [[techs]]
 id = 117
 name = "libraries and archives"
@@ -1099,7 +1123,8 @@ description = "Better knowledge storage."
 categories = ["information"]
 cost = 800
 parents = [21]
-
+goods = [10024]
+processes = [265]
 [[techs]]
 id = 118
 name = "information efficiency"
@@ -1108,7 +1133,7 @@ categories = ["information"]
 cost = 1000
 parents = [116]
 # bonus: research rate +5%
-
+processes = [266]
 [[techs]]
 id = 119
 name = "anatomy basics"
@@ -1116,7 +1141,7 @@ description = "Better understanding of the body."
 categories = ["healthcare"]
 cost = 900
 parents = [22]
-
+processes = [267]
 [[techs]]
 id = 120
 name = "antiseptics"
@@ -1124,7 +1149,8 @@ description = "Cleaner procedures."
 categories = ["healthcare", "chemicals"]
 cost = 1200
 parents = [119, 16]
-
+goods = [10025]
+processes = [268]
 [[techs]]
 id = 121
 name = "vaccination"
@@ -1132,7 +1158,7 @@ description = "Prevention methods."
 categories = ["healthcare"]
 cost = 1500
 parents = [119]
-
+processes = [269]
 [[techs]]
 id = 122
 name = "hospital organization"
@@ -1140,7 +1166,7 @@ description = "Larger care facilities."
 categories = ["healthcare", "construction"]
 cost = 1300
 parents = [120, 43]
-
+processes = [270]
 [[techs]]
 id = 123
 name = "medical science"
@@ -1149,7 +1175,8 @@ categories = ["healthcare"]
 cost = 1700
 parents = [121]
 # bonus: health outcomes +10%
-
+goods = [10026]
+processes = [271]
 [[techs]]
 id = 124
 name = "optical telegraph"
@@ -1157,7 +1184,7 @@ description = "Visual long-distance signals."
 categories = ["communications"]
 cost = 800
 parents = [23]
-
+processes = [272]
 [[techs]]
 id = 125
 name = "telephone"
@@ -1165,7 +1192,7 @@ description = "Voice over wire."
 categories = ["communications", "energy"]
 cost = 1800
 parents = [39, 31]
-
+processes = [273]
 [[techs]]
 id = 126
 name = "radio"
@@ -1173,7 +1200,8 @@ description = "Wireless transmission."
 categories = ["communications"]
 cost = 2000
 parents = [125]
-
+goods = [10027]
+processes = [274]
 [[techs]]
 id = 127
 name = "communications networks"
@@ -1181,7 +1209,7 @@ description = "Connected systems."
 categories = ["communications"]
 cost = 1600
 parents = [126]
-
+processes = [275]
 [[techs]]
 id = 128
 name = "signal efficiency"
@@ -1190,7 +1218,7 @@ categories = ["communications"]
 cost = 1100
 parents = [127]
 # bonus: comms cost -8%
-
+processes = [276]
 [[techs]]
 id = 129
 name = "better looms"
@@ -1198,7 +1226,8 @@ description = "Faster weaving."
 categories = ["textiles"]
 cost = 800
 parents = [24]
-
+goods = [10028]
+processes = [277]
 [[techs]]
 id = 130
 name = "pattern weaving"
@@ -1206,7 +1235,7 @@ description = "More complex designs."
 categories = ["textiles"]
 cost = 1000
 parents = [25]
-
+processes = [278]
 [[techs]]
 id = 131
 name = "synthetic fibers"
@@ -1214,7 +1243,7 @@ description = "Chemical fibers."
 categories = ["textiles", "chemicals"]
 cost = 1600
 parents = [26, 89]
-
+processes = [279]
 [[techs]]
 id = 132
 name = "textile finishing"
@@ -1222,7 +1251,8 @@ description = "Dyes and treatments."
 categories = ["textiles"]
 cost = 1100
 parents = [130, 87]
-
+goods = [10029]
+processes = [280]
 [[techs]]
 id = 133
 name = "textile efficiency"
@@ -1231,7 +1261,7 @@ categories = ["textiles"]
 cost = 900
 parents = [26]
 # bonus: textile throughput +10%
-
+processes = [281]
 [[techs]]
 id = 134
 name = "woodworking advances"
@@ -1239,7 +1269,7 @@ description = "Better furniture techniques."
 categories = ["crafts"]
 cost = 800
 parents = [27]
-
+processes = [282]
 [[techs]]
 id = 135
 name = "metal utensils"
@@ -1247,7 +1277,8 @@ description = "Improved cookware."
 categories = ["crafts", "metallurgy"]
 cost = 1000
 parents = [28]
-
+goods = [10030]
+processes = [283]
 [[techs]]
 id = 136
 name = "household appliances"
@@ -1255,7 +1286,7 @@ description = "More useful devices."
 categories = ["crafts", "energy"]
 cost = 1400
 parents = [29]
-
+processes = [284]
 [[techs]]
 id = 137
 name = "mass-produced goods"
@@ -1263,7 +1294,7 @@ description = "Cheaper consumer items."
 categories = ["crafts", "machinery"]
 cost = 1600
 parents = [136, 94]
-
+processes = [285]
 [[techs]]
 id = 138
 name = "crafts quality"
@@ -1272,7 +1303,8 @@ categories = ["crafts"]
 cost = 900
 parents = [135]
 # bonus: luxury satisfaction +5%
-
+goods = [10031]
+processes = [286]
 [[techs]]
 id = 139
 name = "masonry"
@@ -1280,7 +1312,7 @@ description = "Stone and brick work."
 categories = ["construction"]
 cost = 800
 parents = [43]
-
+processes = [287]
 [[techs]]
 id = 140
 name = "reinforced structures"
@@ -1288,7 +1320,7 @@ description = "Stronger buildings."
 categories = ["construction", "metallurgy"]
 cost = 1400
 parents = [44, 32]
-
+processes = [288]
 [[techs]]
 id = 141
 name = "modular building"
@@ -1296,7 +1328,8 @@ description = "Faster assembly."
 categories = ["construction"]
 cost = 1600
 parents = [45]
-
+goods = [10032]
+processes = [289]
 [[techs]]
 id = 142
 name = "utilities integration"
@@ -1304,7 +1337,7 @@ description = "Power and water in buildings."
 categories = ["construction", "energy"]
 cost = 1800
 parents = [47, 31]
-
+processes = [290]
 [[techs]]
 id = 143
 name = "urban planning"
@@ -1312,7 +1345,7 @@ description = "Denser, better-organized cities."
 categories = ["construction"]
 cost = 2000
 parents = [46]
-
+processes = [291]
 [[techs]]
 id = 144
 name = "construction efficiency"
@@ -1321,3 +1354,5 @@ categories = ["construction"]
 cost = 1200
 parents = [141]
 # bonus: build cost -10%
+goods = [10033]
+processes = [292]

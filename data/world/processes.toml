@@ -1805,3 +1805,634 @@ name = "make early_aircraft"
 categories = ['transport']
 inputs = [{ good = 0, amount = 5.0 }]
 outputs = [{ good = 151, amount = 1.0 }]
+
+# Auto-added for process coverage
+[[processes]]
+id = 203
+name = "fertilizer application process"
+categories = ["agriculture", "chemicals"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 204
+name = "make crop_specialization"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10000, amount = 1.0 }]
+
+[[processes]]
+id = 205
+name = "selective breeding process"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 206
+name = "make agricultural_science"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10001, amount = 1.0 }]
+
+[[processes]]
+id = 207
+name = "industrial agriculture process"
+categories = ["agriculture"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 208
+name = "ore concentration process"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 209
+name = "make blasting"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10002, amount = 1.0 }]
+
+[[processes]]
+id = 210
+name = "mine drainage process"
+categories = ["mining", "energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 211
+name = "mechanized mining process"
+categories = ["mining", "machinery"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 212
+name = "make mineral_processing"
+categories = ["mining", "metallurgy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10003, amount = 1.0 }]
+
+[[processes]]
+id = 213
+name = "deep shaft techniques process"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 214
+name = "mining efficiency process"
+categories = ["mining"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 215
+name = "make coke_smelting"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10004, amount = 1.0 }]
+
+[[processes]]
+id = 216
+name = "blast furnace process"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 217
+name = "make steel_refining"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10005, amount = 1.0 }]
+
+[[processes]]
+id = 218
+name = "make tool_steel"
+categories = ["metallurgy", "machinery"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10006, amount = 1.0 }]
+
+[[processes]]
+id = 219
+name = "make structural_steel"
+categories = ["metallurgy", "construction"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10007, amount = 1.0 }]
+
+[[processes]]
+id = 220
+name = "alloy specialization process"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 221
+name = "make electric_furnace"
+categories = ["metallurgy", "energy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10008, amount = 1.0 }]
+
+[[processes]]
+id = 222
+name = "metallurgy science process"
+categories = ["metallurgy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 223
+name = "improved water wheels process"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 224
+name = "make windmill_improvements"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10009, amount = 1.0 }]
+
+[[processes]]
+id = 225
+name = "high-pressure steam process"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 226
+name = "steam turbines process"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 227
+name = "make coal_handling"
+categories = ["energy", "mining"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10010, amount = 1.0 }]
+
+[[processes]]
+id = 228
+name = "electric motors process"
+categories = ["energy", "machinery"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 229
+name = "power distribution process"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 230
+name = "make refined_fuels"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10011, amount = 1.0 }]
+
+[[processes]]
+id = 231
+name = "energy efficiency process"
+categories = ["energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 232
+name = "make milling_improvements"
+categories = ["food"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10012, amount = 1.0 }]
+
+[[processes]]
+id = 233
+name = "preservation process"
+categories = ["food"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 234
+name = "industrial baking process"
+categories = ["food"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 235
+name = "make refrigeration_basics"
+categories = ["food", "energy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10013, amount = 1.0 }]
+
+[[processes]]
+id = 236
+name = "food quality process"
+categories = ["food"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 237
+name = "alkali production process"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 238
+name = "make dyes_and_pigments"
+categories = ["chemicals", "textiles"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10014, amount = 1.0 }]
+
+[[processes]]
+id = 239
+name = "explosives process"
+categories = ["chemicals", "mining"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 240
+name = "synthetic materials process"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 241
+name = "make chemical_engineering"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10015, amount = 1.0 }]
+
+[[processes]]
+id = 242
+name = "pharma improvements process"
+categories = ["chemicals", "healthcare"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 243
+name = "chemical efficiency process"
+categories = ["chemicals"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 244
+name = "make precision_tools"
+categories = ["machinery"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10016, amount = 1.0 }]
+
+[[processes]]
+id = 245
+name = "interchangeable parts process"
+categories = ["machinery"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 246
+name = "assembly methods process"
+categories = ["machinery"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 247
+name = "make automated_machinery"
+categories = ["machinery"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10017, amount = 1.0 }]
+
+[[processes]]
+id = 248
+name = "machine efficiency process"
+categories = ["machinery"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 249
+name = "better roads process"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 250
+name = "make canal_transport"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10018, amount = 1.0 }]
+
+[[processes]]
+id = 251
+name = "make internal_combustion"
+categories = ["transport", "energy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10019, amount = 1.0 }]
+
+[[processes]]
+id = 252
+name = "trucking process"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 253
+name = "make transport_efficiency"
+categories = ["transport"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10020, amount = 1.0 }]
+
+[[processes]]
+id = 254
+name = "standardized forms process"
+categories = ["bureaucracy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 255
+name = "civil service process"
+categories = ["bureaucracy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 256
+name = "make statistical_methods"
+categories = ["bureaucracy", "information"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10021, amount = 1.0 }]
+
+[[processes]]
+id = 257
+name = "administrative efficiency process"
+categories = ["bureaucracy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 258
+name = "organized infantry process"
+categories = ["military"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 259
+name = "make artillery"
+categories = ["military"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10022, amount = 1.0 }]
+
+[[processes]]
+id = 260
+name = "logistics process"
+categories = ["military", "transport"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 261
+name = "fortification process"
+categories = ["military", "construction"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 262
+name = "make military_science"
+categories = ["military"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10023, amount = 1.0 }]
+
+[[processes]]
+id = 263
+name = "movable type process"
+categories = ["information"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 264
+name = "mass printing process"
+categories = ["information"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 265
+name = "make libraries_and_archives"
+categories = ["information"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10024, amount = 1.0 }]
+
+[[processes]]
+id = 266
+name = "information efficiency process"
+categories = ["information"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 267
+name = "anatomy basics process"
+categories = ["healthcare"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 268
+name = "make antiseptics"
+categories = ["healthcare", "chemicals"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10025, amount = 1.0 }]
+
+[[processes]]
+id = 269
+name = "vaccination process"
+categories = ["healthcare"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 270
+name = "hospital organization process"
+categories = ["healthcare", "construction"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 271
+name = "make medical_science"
+categories = ["healthcare"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10026, amount = 1.0 }]
+
+[[processes]]
+id = 272
+name = "optical telegraph process"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 273
+name = "telephone process"
+categories = ["communications", "energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 274
+name = "make radio"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10027, amount = 1.0 }]
+
+[[processes]]
+id = 275
+name = "communications networks process"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 276
+name = "signal efficiency process"
+categories = ["communications"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 277
+name = "make better_looms"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10028, amount = 1.0 }]
+
+[[processes]]
+id = 278
+name = "pattern weaving process"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 279
+name = "synthetic fibers process"
+categories = ["textiles", "chemicals"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 280
+name = "make textile_finishing"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10029, amount = 1.0 }]
+
+[[processes]]
+id = 281
+name = "textile efficiency process"
+categories = ["textiles"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 282
+name = "woodworking advances process"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 283
+name = "make metal_utensils"
+categories = ["crafts", "metallurgy"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10030, amount = 1.0 }]
+
+[[processes]]
+id = 284
+name = "household appliances process"
+categories = ["crafts", "energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 285
+name = "mass-produced goods process"
+categories = ["crafts", "machinery"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 286
+name = "make crafts_quality"
+categories = ["crafts"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10031, amount = 1.0 }]
+
+[[processes]]
+id = 287
+name = "masonry process"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 288
+name = "reinforced structures process"
+categories = ["construction", "metallurgy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 289
+name = "make modular_building"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10032, amount = 1.0 }]
+
+[[processes]]
+id = 290
+name = "utilities integration process"
+categories = ["construction", "energy"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 291
+name = "urban planning process"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 4.0 }]
+outputs = [{ good = 0, amount = 0.1, fixed = true }]
+
+[[processes]]
+id = 292
+name = "make construction_efficiency"
+categories = ["construction"]
+inputs = [{ good = 0, amount = 6.0 }]
+outputs = [{ good = 10033, amount = 1.0 }]

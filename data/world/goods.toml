@@ -1197,3 +1197,242 @@ name = "early_aircraft"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
+
+# Auto-added for process coverage
+[[goods]]
+id = 10000
+name = "crop_specialization"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10001
+name = "agricultural_science"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10002
+name = "blasting"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10003
+name = "mineral_processing"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10004
+name = "coke_smelting"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10005
+name = "steel_refining"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10006
+name = "tool_steel"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10007
+name = "structural_steel"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10008
+name = "electric_furnace"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10009
+name = "windmill_improvements"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10010
+name = "coal_handling"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10011
+name = "refined_fuels"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10012
+name = "milling_improvements"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10013
+name = "refrigeration_basics"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10014
+name = "dyes_and_pigments"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10015
+name = "chemical_engineering"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10016
+name = "precision_tools"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10017
+name = "automated_machinery"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10018
+name = "canal_transport"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10019
+name = "internal_combustion"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10020
+name = "transport_efficiency"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10021
+name = "statistical_methods"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10022
+name = "artillery"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10023
+name = "military_science"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10024
+name = "libraries_and_archives"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10025
+name = "antiseptics"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10026
+name = "medical_science"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10027
+name = "radio"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10028
+name = "better_looms"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10029
+name = "textile_finishing"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10030
+name = "metal_utensils"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10031
+name = "crafts_quality"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10032
+name = "modular_building"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10033
+name = "construction_efficiency"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
