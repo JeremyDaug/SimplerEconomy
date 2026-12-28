@@ -1309,6 +1309,10 @@ mod tests {
             labor_sold: 0.0,
             activity: String::new(),
             subsistence_rate: 0.0,
+            sol: None,
+            roi: None,
+            followers: None,
+            balance: None,
         }
     }
 

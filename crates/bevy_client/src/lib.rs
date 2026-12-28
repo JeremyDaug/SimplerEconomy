@@ -2454,7 +2454,6 @@ mod view_lifecycle_tests {
     }
 
     #[test]
-    #[test]
     fn tech_tree_unloads_home_and_lens_and_restores_them() {
         let mut w = world();
         let board_pieces = count::<BoardPiece>(&mut w);

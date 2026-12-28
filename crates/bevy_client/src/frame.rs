@@ -1889,7 +1889,7 @@ mod spawn_tests {
     #[test]
     fn detail_bar_spawns() {
         let prefs = GoodPrefs::default();
-        let mut world = spawn_in_world(|p| build_good_detail(p, 0, &prefs));
+        let mut world = spawn_in_world(|p| build_good_detail(p, 0, &prefs, true));
         assert!(count::<Text>(&mut world) > 0);
     }
 
