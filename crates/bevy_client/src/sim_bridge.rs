@@ -334,6 +334,146 @@ pub struct SectorSummary {
     pub lines: Vec<String>,
 }
 
+/// # Tech Status
+///
+/// Where one tech stands for the market, see [TechSnapshot::status].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TechStatus {
+    /// Known by the market (shared by everyone) or by at least one firm.
+    Discovered,
+    /// Not known yet, but it has no parents or at least one known parent,
+    /// so experience and research can go toward it.
+    Available,
+    /// Not known, and none of its parents is known yet.
+    #[default]
+    Locked,
+}
+
+impl TechStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            TechStatus::Discovered => "Discovered",
+            TechStatus::Available => "Available",
+            TechStatus::Locked => "Locked",
+        }
+    }
+}
+
+/// # Tech Snapshot
+///
+/// One technology of the world's tech tree with its current standing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TechSnapshot {
+    pub id: usize,
+    pub name: String,
+    pub description: String,
+    /// Industry tags; the first is the industry column the Tech Tree uses.
+    pub categories: Vec<String>,
+    /// 0 with no parents, else one more than the highest parent's tier.
+    pub tier: usize,
+    /// Experience needed to unlock.
+    pub cost: f64,
+    /// Known everywhere from day 1.
+    pub start: bool,
+    pub parents: Vec<usize>,
+    /// Techs that list this one as a parent.
+    pub children: Vec<usize>,
+    /// Processes this tech unlocks, by name.
+    pub processes: Vec<String>,
+    /// Goods this tech unlocks, by name.
+    pub goods: Vec<String>,
+    /// Desire changes this tech makes, as readable lines.
+    pub effects: Vec<String>,
+    pub status: TechStatus,
+    /// The market itself knows it (shared by everyone).
+    pub market_known: bool,
+    /// Firms that know it on their own.
+    pub firms_knowing: usize,
+    /// Day it was first unlocked here, if the market recorded it.
+    pub unlocked_day: Option<u64>,
+    /// Experience the market has gathered toward it.
+    pub market_experience: f64,
+    /// Best experience any one firm has gathered toward it.
+    pub best_firm_experience: f64,
+    /// Spread progress (0..1) of a firm-known tech toward the market.
+    pub spread: f64,
+}
+
+impl TechSnapshot {
+    /// Industry column: the first category tag, or "General".
+    pub fn industry(&self) -> &str {
+        self.categories.first().map(String::as_str).unwrap_or("General")
+    }
+}
+
+/// Reads every tech of the world's tree with its standing in this market.
+pub fn capture_techs(state: &PlayState) -> Vec<TechSnapshot> {
+    use simpler_economy::game::tech::DesireChange;
+    let tree = &state.factuals.tech_tree;
+    let market = &state.market.tech;
+    let firms: Vec<&simpler_economy::game::techtree::TechState> = state.actors.firms.values().map(|f| &f.tech).collect();
+    let good = |id: usize| state.factuals.get_good(id).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {id}"));
+    let process = |id: usize| state.factuals.get_process(id).map(|p| p.name.clone()).unwrap_or_else(|| format!("process {id}"));
+    tree.techs
+        .values()
+        .map(|t| {
+            let market_known = t.start || market.knows(t.id);
+            let firms_knowing = firms.iter().filter(|f| f.knows(t.id)).count();
+            let known = market_known || firms_knowing > 0;
+            let parent_known = |p: &usize| {
+                tree.get_tech(*p).is_none_or(|row| row.start || market.knows(*p) || firms.iter().any(|f| f.knows(*p)))
+            };
+            let status = if known {
+                TechStatus::Discovered
+            } else if t.parents.is_empty() || t.parents.iter().any(parent_known) {
+                TechStatus::Available
+            } else {
+                TechStatus::Locked
+            };
+            let effects = t
+                .desire_changes
+                .iter()
+                .map(|c| match c {
+                    DesireChange::AddDesire { goods, tier, .. } => {
+                        let names: Vec<String> = goods.iter().map(|g| good(g.good)).collect();
+                        let kind = match tier {
+                            0 => "basic",
+                            1 => "common",
+                            _ => "luxury",
+                        };
+                        format!("Adds a {kind} desire for {}", names.join(", "))
+                    }
+                    DesireChange::AddGood { to, good: g } => format!("Adds {} to desires that hold {}", good(g.good), good(*to)),
+                    DesireChange::RemoveGood { good: g } => format!("Removes {} from desires", good(*g)),
+                    DesireChange::RemoveDesire { with } => format!("Removes desires that hold {}", good(*with)),
+                    DesireChange::LowerDesire { with } => format!("Makes luxury desires for {} common", good(*with)),
+                })
+                .collect();
+            TechSnapshot {
+                id: t.id,
+                name: t.name.clone(),
+                description: t.description.clone(),
+                categories: t.categories.clone(),
+                tier: t.tier,
+                cost: t.cost,
+                start: t.start,
+                parents: t.parents.clone(),
+                children: t.children.clone(),
+                processes: t.processes.iter().map(|&p| process(p)).collect(),
+                goods: t.goods.iter().map(|&g| good(g)).collect(),
+                effects,
+                status,
+                market_known,
+                firms_knowing,
+                unlocked_day: state.market.tech_unlocks.iter().filter(|u| u.tech == t.id).map(|u| u.turn).min(),
+                market_experience: market.experience_toward(t.id),
+                best_firm_experience: firms.iter().map(|f| f.experience_toward(t.id)).fold(0.0, f64::max),
+                spread: state.market.tech_spread.get(&t.id).copied().unwrap_or(0.0),
+            }
+        })
+        .collect()
+}
+
 /// # Sim Snapshot
 ///
 /// A read-only copy of what the UI shows from the live sim.
@@ -380,6 +520,8 @@ pub struct SimSnapshot {
     pub inspected_good: Option<usize>,
     /// Detail for [SimSnapshot::inspected_good], built only for that good.
     pub good_detail: Option<GoodDetailSnapshot>,
+    /// Every tech of the world's tech tree with its standing, for the Tech Tree screen.
+    pub techs: Vec<TechSnapshot>,
 }
 
 
@@ -752,6 +894,7 @@ impl SimSnapshot {
             detail_history,
             inspected_good: None,
             good_detail: None,
+            techs: capture_techs(state),
         }
     }
 
