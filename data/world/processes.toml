@@ -871,7 +871,7 @@ id = 61
 name = "make craftsmanship"
 categories = ["admin"]
 inputs = [
-    { good = 200, amount = 0.8 },
+    { good = 0, amount = 0.8 },
 ]
     { good = 113, amount = 0.15000000000000002, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
@@ -987,7 +987,7 @@ id = 59
 name = "make clerical_work"
 categories = ["admin"]
 inputs = [
-    { good = 200, amount = 0.8 },
+    { good = 0, amount = 0.8 },
 ]
     { good = 113, amount = 0.30000000000000004, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
@@ -1002,7 +1002,7 @@ id = 60
 name = "make managerial_work"
 categories = ["admin"]
 inputs = [
-    { good = 200, amount = 0.8 },
+    { good = 0, amount = 0.8 },
 ]
     { good = 113, amount = 0.1, type = "capital", optional = true, optional_effects = [{ output = 0.3 }] },
 outputs = [
