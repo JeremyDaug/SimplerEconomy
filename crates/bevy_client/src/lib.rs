@@ -4,6 +4,7 @@
 //! simulation, an offset title menu whose background is that live sim, an
 //! in-game HUD shell, and a 3D boid Market Lens, all on one 3D camera.
 
+pub mod boid_instances;
 pub mod boids;
 pub mod frame;
 pub mod framing;
@@ -276,9 +277,11 @@ pub fn build_app() -> App {
     .init_resource::<frame::TickerRightClicks>()
     .init_resource::<frame::GoodLeftClicks>()
     .init_resource::<frame::TickerScroll>()
+    .init_resource::<boid_instances::PackedBoids>()
+    .add_plugins(boid_instances::BoidInstancePlugin)
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui, good_details::setup_expanded).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, spawn_initial_lens).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
     .add_observer(on_good_left_click)
@@ -293,6 +296,7 @@ pub fn build_app() -> App {
             update_home_framing,
             update_camera,
             apply_mood,
+            sync_view_lifecycle,
             update_visibility,
             lens::sync_flocks,
             lens::step_lens,
@@ -745,19 +749,11 @@ fn setup_ui(mut commands: Commands) {
         children![(text("", 14.0, INK), UiText::GoodTooltip, bevy::picking::Pickable::IGNORE)],
     ));
 
-    // Flock labels projected beside each chart flock.
-    for slot in 0..lens::MAX_FLOCKS {
-        commands.spawn((
-            UiText::FlockLabel(slot),
-            LensOnly,
-            bevy::picking::Pickable::IGNORE,
-            text("", 13.0, INK),
-            Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
-            BackgroundColor(hex(CREAM).with_alpha(0.8)),
-        ));
-    }
+}
 
-    // Sector labels projected from the board, in both modes.
+
+/// Spawns the sector name labels projected over the Home Hex board.
+pub fn spawn_sector_labels(commands: &mut Commands, hidden: bool) {
     for sector in Sector::ALL {
         commands.spawn((
             UiText::SectorLabel(sector),
@@ -766,8 +762,30 @@ fn setup_ui(mut commands: Commands) {
             text(sector.name(), 13.0, INK),
             Node { position_type: PositionType::Absolute, ..default() },
             BackgroundColor(hex(CREAM).with_alpha(0.75)),
+            if hidden { Visibility::Hidden } else { Visibility::Inherited },
         ));
     }
+}
+
+/// Spawns the flock name labels projected beside each chart flock.
+pub fn spawn_flock_labels(commands: &mut Commands, hidden: bool) {
+    for slot in 0..lens::MAX_FLOCKS {
+        commands.spawn((
+            UiText::FlockLabel(slot),
+            LensOnly,
+            bevy::picking::Pickable::IGNORE,
+            text("", 13.0, INK),
+            Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
+            BackgroundColor(hex(CREAM).with_alpha(0.8)),
+            if hidden { Visibility::Hidden } else { Visibility::Inherited },
+        ));
+    }
+}
+
+/// Startup: the title menu shows the Home Hex, so only its sector labels
+/// and the (hidden) lens stage need deciding; the lens starts unloaded.
+fn spawn_initial_lens(mut commands: Commands) {
+    spawn_sector_labels(&mut commands, false);
 }
 
 /// Controls listed in the help pop-out: only bindings that actually work.
@@ -790,6 +808,7 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("Right-drag or middle-drag", "Pan the Market Lens"),
     ("Scroll wheel", "Zoom the Market Lens; scroll favorites or the hidden list"),
 ];
+
 
 
 /// # On Button
@@ -1486,6 +1505,77 @@ fn lens_navigation(
     lens_cam.pan = lens_cam.pan.clamp(Vec2::splat(-40.0), Vec2::splat(40.0));
 }
 
+
+/// Whether the Home Hex board (and its sector labels) should be loaded:
+/// on the title menu or Home Hex, through the blend into the Market Lens,
+/// and never while Expanded Good Details covers the screen.
+pub fn board_wanted(view: View, blend: f32, expanded: bool) -> bool {
+    !expanded && (view == View::HomeHex || blend < 1.0)
+}
+
+/// Whether the Market Lens stage (boid batches, anchor marker, flock
+/// labels) should be loaded: while the lens is the view, and through the
+/// blend back to the Home Hex until the lens is hidden.
+pub fn lens_wanted(view: View, blend: f32, expanded: bool) -> bool {
+    !expanded && (view == View::MarketLens || blend > 0.5)
+}
+
+/// # Sync View Lifecycle
+///
+/// Despawns unfocused views so their entities stop costing hierarchy,
+/// transform, and picking traversal, and respawns them from cached asset
+/// handles when they are focused again. LensState (flock and boid
+/// positions) lives in a resource, so the lens resumes where it left off.
+#[allow(clippy::too_many_arguments)]
+fn sync_view_lifecycle(
+    mut commands: Commands,
+    view: Res<View>,
+    blend: Res<CameraBlend>,
+    expanded: Res<good_details::ExpandedDetails>,
+    board_cache: Option<Res<scene::BoardCache>>,
+    lens_cache: Option<Res<lens::LensCache>>,
+    actors: Option<Res<lens::ActorMeshes>>,
+    board: Query<Entity, With<scene::BoardRoot>>,
+    sector_labels: Query<(Entity, &UiText)>,
+    lens_pieces: Query<Entity, (With<LensPiece>, Without<ChildOf>)>,
+) {
+    let want_board = board_wanted(*view, blend.0, expanded.is_open());
+    let board_live = !board.is_empty();
+    if want_board && !board_live {
+        if let Some(cache) = board_cache.as_deref() {
+            scene::spawn_board_entities(&mut commands, cache, blend.0 > 0.5);
+            spawn_sector_labels(&mut commands, blend.0 > 0.5);
+        }
+    } else if !want_board && board_live {
+        for e in board.iter() {
+            commands.entity(e).despawn();
+        }
+        for (e, kind) in sector_labels.iter() {
+            if matches!(kind, UiText::SectorLabel(_)) {
+                commands.entity(e).despawn();
+            }
+        }
+    }
+
+    let want_lens = lens_wanted(*view, blend.0, expanded.is_open());
+    let lens_live = !lens_pieces.is_empty();
+    if want_lens && !lens_live {
+        if let (Some(cache), Some(actors)) = (lens_cache.as_deref(), actors.as_deref()) {
+            lens::spawn_lens_entities(&mut commands, cache, actors);
+            spawn_flock_labels(&mut commands, blend.0 <= 0.5);
+        }
+    } else if !want_lens && lens_live {
+        for e in lens_pieces.iter() {
+            commands.entity(e).despawn();
+        }
+        for (e, kind) in sector_labels.iter() {
+            if matches!(kind, UiText::FlockLabel(_)) {
+                commands.entity(e).despawn();
+            }
+        }
+    }
+}
+
 /// Shows the board or the lens depending on the blend, and hides UI roots
 /// of the other mode.
 #[allow(clippy::type_complexity)]
@@ -1493,10 +1583,11 @@ fn update_visibility(
     blend: Res<CameraBlend>,
     mode: Res<State<AppMode>>,
     mut board: Query<&mut Visibility, (With<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
+    mut board_root: Query<&mut Visibility, (With<scene::BoardRoot>, Without<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
     mut lens_q: Query<&mut Visibility, (With<LensPiece>, Without<lens::AnchorMarker>, Without<BoardPiece>, Without<ModeRoot>)>,
-    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<DetailBar>)>,
-    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<GoodTooltip>, Without<BoardPiece>, Without<LensPiece>, Without<DetailBar>)>,
-    mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>)>,
+    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<DetailBar>, Without<scene::BoardRoot>)>,
+    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<GoodTooltip>, Without<BoardPiece>, Without<LensPiece>, Without<DetailBar>, Without<scene::BoardRoot>)>,
+    mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<scene::BoardRoot>)>,
     mut hovered_good: ResMut<lens::HoveredGood>,
 ) {
     let lens_on = blend.0 > 0.5;
@@ -1518,6 +1609,9 @@ fn update_visibility(
     for mut v in board.iter_mut() {
         set_vis(&mut v, if lens_on { Visibility::Hidden } else { Visibility::Inherited });
     }
+    for mut v in board_root.iter_mut() {
+        set_vis(&mut v, if lens_on { Visibility::Hidden } else { Visibility::Inherited });
+    }
     for mut v in lens_q.iter_mut() {
         set_vis(&mut v, if lens_on { Visibility::Inherited } else { Visibility::Hidden });
     }
@@ -1536,6 +1630,7 @@ fn apply_mood(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ambient: Query<&mut AmbientLight, With<MainCamera>>,
     smoke: Query<&MeshMaterial3d<StandardMaterial>, With<SmokePuff>>,
+    cache: Option<Res<scene::BoardCache>>,
     mut last: Local<Option<Mood>>,
 ) {
     if *last == Some(mood.0) {
@@ -1556,6 +1651,17 @@ fn apply_mood(
     for mut a in ambient.iter_mut() {
         a.brightness = mood.0.ambient();
         a.color = mood.0.fog();
+    }
+    // Cached board materials follow the mood even while the board is unloaded.
+    if let Some(cache) = cache.as_deref() {
+        if let Some(mut m) = materials.get_mut(&cache.ground_mat) {
+            m.base_color = mood.0.tint(hex(PAPER_SHADE));
+        }
+        for mat in cache.plate_mats.iter().chain([&cache.base_mat, &cache.sail_mat, &cache.ship_mat, &cache.smoke_mat]) {
+            if let Some(mut m) = materials.get_mut(mat) {
+                m.base_color = mood.0.tint(Color::WHITE);
+            }
+        }
     }
     let (smoke_color, _) = mood.0.smoke();
     for mat in smoke.iter() {
@@ -1895,5 +2001,130 @@ mod tests {
         help.close();
         assert!(!help.0, "Close or Esc closes help");
         assert!(HELP_CONTROLS.iter().any(|(c, _)| c.contains("Double right-click")));
+    }
+}
+
+#[cfg(test)]
+mod view_lifecycle_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    fn world() -> World {
+        let mut world = World::new();
+        world.insert_resource(View::HomeHex);
+        world.insert_resource(CameraBlend(0.0));
+        world.insert_resource(good_details::ExpandedDetails::default());
+        world.insert_resource(scene::BoardCache {
+            quad: default(),
+            ground_mesh: default(),
+            ground_mat: default(),
+            base_mat: default(),
+            plate_mats: vec![default(); 8],
+            sail_mat: default(),
+            ship_mat: default(),
+            smoke_mat: default(),
+            flow_mesh: default(),
+            flow_mat: default(),
+            ring_mesh: default(),
+            ring_mat: default(),
+            images: Vec::new(),
+        });
+        world.insert_resource(lens::LensCache {
+            backdrop_mesh: default(),
+            backdrop_mat: default(),
+            anchor_ring: default(),
+            anchor_dot: default(),
+            anchor_ink: default(),
+            anchor_paper: default(),
+        });
+        world.insert_resource(lens::ActorMeshes { meshes: default() });
+        world.run_system_once(|mut commands: Commands, cache: Res<scene::BoardCache>| {
+            scene::spawn_board_entities(&mut commands, &cache, false);
+            spawn_sector_labels(&mut commands, false);
+        }).unwrap();
+        world
+    }
+
+    fn count<C: Component>(world: &mut World) -> usize {
+        world.query_filtered::<Entity, With<C>>().iter(world).count()
+    }
+
+    fn labels(world: &mut World, flock: bool) -> usize {
+        world
+            .query::<&UiText>()
+            .iter(world)
+            .filter(|t| if flock { matches!(t, UiText::FlockLabel(_)) } else { matches!(t, UiText::SectorLabel(_)) })
+            .count()
+    }
+
+    fn sync(world: &mut World) {
+        world.run_system_once(sync_view_lifecycle).unwrap();
+    }
+
+    #[test]
+    fn unfocused_views_unload_and_respawn_on_focus() {
+        let mut w = world();
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
+        let board_pieces = count::<BoardPiece>(&mut w);
+        assert!(board_pieces > 10, "board pieces spawned: {board_pieces}");
+        assert_eq!(labels(&mut w, false), Sector::ALL.len());
+        assert_eq!(count::<LensPiece>(&mut w), 0, "lens starts unloaded on the Home Hex");
+
+        // Into the Market Lens: during the blend both are loaded.
+        *w.resource_mut::<View>() = View::MarketLens;
+        w.resource_mut::<CameraBlend>().0 = 0.3;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1, "board stays through the blend");
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10, "five shape batches + five outline batches");
+        assert_eq!(count::<lens::AnchorMarker>(&mut w), 1);
+        assert_eq!(labels(&mut w, true), lens::MAX_FLOCKS);
+
+        // Blend finished: the board and its labels unload.
+        w.resource_mut::<CameraBlend>().0 = 1.0;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+        assert_eq!(count::<BoardPiece>(&mut w), 0, "board children despawn with the root");
+        assert_eq!(labels(&mut w, false), 0);
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10);
+        sync(&mut w);
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10, "no duplicate respawn");
+
+        // Expanded Good Details from the lens: the lens unloads too.
+        w.resource_mut::<good_details::ExpandedDetails>().good = Some(1);
+        sync(&mut w);
+        assert_eq!(count::<LensPiece>(&mut w), 0);
+        assert_eq!(labels(&mut w, true), 0);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+
+        // Back to the lens.
+        w.resource_mut::<good_details::ExpandedDetails>().good = None;
+        sync(&mut w);
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+
+        // Back to the Home Hex: board respawns at once, lens stays through the blend.
+        *w.resource_mut::<View>() = View::HomeHex;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
+        assert_eq!(count::<BoardPiece>(&mut w), board_pieces, "same board respawned from cached handles");
+        assert_eq!(labels(&mut w, false), Sector::ALL.len());
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10, "lens stays until the blend hides it");
+        w.resource_mut::<CameraBlend>().0 = 0.4;
+        sync(&mut w);
+        assert_eq!(count::<LensPiece>(&mut w), 0);
+        assert_eq!(labels(&mut w, true), 0);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
+    }
+
+    #[test]
+    fn expanded_details_from_home_unloads_the_board() {
+        let mut w = world();
+        w.resource_mut::<good_details::ExpandedDetails>().good = Some(2);
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+        assert_eq!(count::<LensPiece>(&mut w), 0);
+        w.resource_mut::<good_details::ExpandedDetails>().good = None;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
     }
 }

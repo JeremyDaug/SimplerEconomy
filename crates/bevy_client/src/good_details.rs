@@ -520,33 +520,39 @@ pub struct ChartImages {
 pub fn setup_expanded(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let price = images.add(Canvas::new(PLOT_W, PRICE_PLOT_H, CREAM).image());
     let volume = images.add(Canvas::new(PLOT_W, VOLUME_PLOT_H, CREAM).image());
-    spawn_expanded_screen(&mut commands, price.clone(), volume.clone());
+    // The screen itself is spawned only while it is open (refresh_expanded).
     commands.insert_resource(ChartImages { price, volume });
 }
 
-/// Spawns the Expanded Good Details screen root (hidden until opened).
+/// The Expanded Good Details screen root bundle.
+pub fn expanded_root_bundle() -> impl Bundle {
+    (
+        crate::ModeRoot(crate::AppMode::Playing),
+        ExpandedRoot,
+        GlobalZIndex(15),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(0),
+            right: px(crate::FAVORITES_WIDTH),
+            top: px(52),
+            bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::axes(px(16), px(10)),
+            row_gap: px(8),
+            border: UiRect::right(px(2)),
+            ..default()
+        },
+        BackgroundColor(hex(CREAM)),
+        BorderColor::all(hex(INK)),
+    )
+}
+
+/// Spawns the Expanded Good Details screen root (shown; it only exists
+/// while the screen is open).
 pub fn spawn_expanded_screen(commands: &mut Commands, price: Handle<Image>, volume: Handle<Image>) {
     commands
-        .spawn((
-            crate::ModeRoot(crate::AppMode::Playing),
-            ExpandedRoot,
-            GlobalZIndex(15),
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(0),
-                right: px(crate::FAVORITES_WIDTH),
-                top: px(52),
-                bottom: px(crate::frame::BOTTOM_BAR_HEIGHT),
-                display: Display::None,
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::axes(px(16), px(10)),
-                row_gap: px(8),
-                border: UiRect::right(px(2)),
-                ..default()
-            },
-            BackgroundColor(hex(CREAM)),
-            BorderColor::all(hex(INK)),
-        ))
+        .spawn(expanded_root_bundle())
         .with_children(|p| {
             p.spawn((
                 ExpandedBody,
@@ -1175,6 +1181,7 @@ pub struct ExpandedUi<'w, 's> {
     mode: Res<'w, State<crate::AppMode>>,
     charts: Option<Res<'w, ChartImages>>,
     images: ResMut<'w, Assets<Image>>,
+    root_entities: Query<'w, 's, Entity, With<ExpandedRoot>>,
     roots: Query<'w, 's, &'static mut Node, (With<ExpandedRoot>, Without<ExpandedScroll>, Without<ExpandedMark>, Without<ChartLabel>, Without<TableRow>, Without<TableEmpty>)>,
     bodies: Query<'w, 's, Entity, With<ExpandedBody>>,
     texts: Query<'w, 's, (&'static ExpandedText, &'static mut Text, &'static mut TextColor)>,
@@ -1199,15 +1206,40 @@ pub fn refresh_expanded(
     let Some(charts) = ui.charts.as_ref() else { return };
     let playing = *ui.mode.get() == crate::AppMode::Playing;
     let open = ui.expanded.is_open() && playing;
+    // Unload the screen's UI subtree while it is closed; the chart image
+    // handles stay in ChartImages so reopening reuses them.
+    if !open {
+        for root in ui.root_entities.iter() {
+            commands.entity(root).despawn();
+        }
+        last.built = None;
+        return;
+    }
+    if ui.root_entities.is_empty() {
+        // Spawn the root with its skeleton already built, so opening takes
+        // the same frames as before.
+        let good = ui.expanded.good.unwrap_or(0);
+        let prefs = ui.prefs.as_ref();
+        let (price, volume) = (charts.price.clone(), charts.volume.clone());
+        commands
+            .spawn(expanded_root_bundle())
+            .with_children(|p| {
+                p.spawn((
+                    ExpandedBody,
+                    Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, min_height: px(0), row_gap: px(8), ..default() },
+                ))
+                .with_children(|b| build_expanded(b, good, prefs, price, volume));
+            });
+        last.built = Some(good);
+        last.processes = None;
+        last.drawn = None;
+        last.settle = 2;
+    }
     for mut node in ui.roots.iter_mut() {
         let want = if open { Display::Flex } else { Display::None };
         if node.display != want {
             node.display = want;
         }
-    }
-    if !open {
-        last.built = None;
-        return;
     }
     // While open, the screen only changes with its inputs. Rebuilds spawn
     // children through commands (skeleton, process rows), so keep running
@@ -1271,14 +1303,18 @@ pub fn refresh_expanded(
         && !opening
         && last.processes != Some(good)
     {
+        let mut filled = false;
         for (host, kind) in ui.hosts.iter() {
             let list = match kind.0 {
                 TableKind::Consumed => &d.consumed_by,
                 _ => &d.produced_by,
             };
             fill_processes(&mut commands, host, kind.0, list);
+            filled = true;
         }
-        last.processes = Some(good);
+        if filled {
+            last.processes = Some(good);
+        }
     }
 
     let color = badge_color(&ui.prefs, good);
