@@ -2183,6 +2183,7 @@ mod view_lifecycle_tests {
         assert_eq!(labels(&mut w, true), lens::MAX_FLOCKS);
     }
 
+    #[test]
     fn expanded_details_from_home_unloads_the_board() {
         let mut w = world();
         w.resource_mut::<good_details::ExpandedDetails>().good = Some(2);
