@@ -223,7 +223,15 @@ pub enum MarketSortCol {
     Price,
     Supply,
     Demand,
+    Volume,
 }
+
+/// Width (logical px) of the left detail sidebar on most views.
+pub const DETAIL_BAR_W: f32 = 380.0;
+/// Width (logical px) of the left detail sidebar while it shows the
+/// five-column Market Goods table, so the full Supply / Demand / Volume
+/// headers (with sort arrow) and the longest good names fit unclipped.
+pub const MARKET_GOODS_BAR_W: f32 = 440.0;
 
 /// Sort and Avg/Daily mode state for the Market Lens right-panel goods table.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +280,10 @@ impl MarketGoodsTableState {
         if self.use_daily { q.sought } else { q.rolling_sought }
     }
 
+    pub fn volume_of(&self, q: &GoodQuote) -> f64 {
+        if self.use_daily { q.volume } else { q.rolling_volume }
+    }
+
     /// Returns `quotes` sorted by the active column and direction,
     /// breaking ties alphabetically by good name.
     pub fn sorted_quotes<'a>(&self, quotes: &'a [GoodQuote]) -> Vec<&'a GoodQuote> {
@@ -282,6 +294,7 @@ impl MarketGoodsTableState {
                 MarketSortCol::Price => self.price_of(a).total_cmp(&self.price_of(b)),
                 MarketSortCol::Supply => self.supply_of(a).total_cmp(&self.supply_of(b)),
                 MarketSortCol::Demand => self.demand_of(a).total_cmp(&self.demand_of(b)),
+                MarketSortCol::Volume => self.volume_of(a).total_cmp(&self.volume_of(b)),
             };
             let directed = if self.sort_asc { ord } else { ord.reverse() };
             directed.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.good.cmp(&b.good))
@@ -301,7 +314,12 @@ pub struct LegendState {
 /// sits to the right of the left detail sidebar when open, or at the
 /// bottom-left corner when hidden, always above the ticker.
 pub fn legend_left(detail_open: bool) -> f32 {
-    if detail_open { 12.0 + 380.0 + 10.0 } else { 12.0 }
+    legend_left_for(detail_open, DETAIL_BAR_W)
+}
+
+/// Like legend_left, for a left detail sidebar of the given width in px.
+pub fn legend_left_for(detail_open: bool, bar_width: f32) -> f32 {
+    if detail_open { 12.0 + bar_width + 10.0 } else { 12.0 }
 }
 
 /// Marks the collapsible Market Lens legend container.
@@ -352,6 +370,7 @@ pub enum DetailCell {
     MarketPrice(usize),
     MarketSupply(usize),
     MarketDemand(usize),
+    MarketVolume(usize),
     SectorLine(usize),
     PinLabel,
     PinButton,
@@ -414,7 +433,7 @@ fn cell_value(cell: DetailCell, q: Option<&GoodQuote>, snapshot: &SimSnapshot, s
             ((if sellers { c.sellers } else { c.buyers }).to_string(), INK)
         }
         DetailCell::PinLabel => (if prefs.favorites.contains(&q.good) { "Unpin favorite" } else { "Pin favorite" }.into(), INK),
-        DetailCell::SectorLine(_) | DetailCell::PinButton | DetailCell::Swatch(_) | DetailCell::HideLabel | DetailCell::HideButton | DetailCell::MarketPrice(_) | DetailCell::MarketSupply(_) | DetailCell::MarketDemand(_) => (String::new(), INK),
+        DetailCell::SectorLine(_) | DetailCell::PinButton | DetailCell::Swatch(_) | DetailCell::HideLabel | DetailCell::HideButton | DetailCell::MarketPrice(_) | DetailCell::MarketSupply(_) | DetailCell::MarketDemand(_) | DetailCell::MarketVolume(_) => (String::new(), INK),
     }
 }
 
@@ -724,6 +743,11 @@ pub fn refresh_frame(
         if node.top != want_top {
             node.top = want_top;
         }
+        // The five-column Market Goods table needs a wider sidebar.
+        let want_w = px(if matches!(key, DetailKey::MarketGoods(_, _)) { MARKET_GOODS_BAR_W } else { DETAIL_BAR_W });
+        if node.width != want_w {
+            node.width = want_w;
+        }
     }
     for (kind, mut t) in titles.iter_mut() {
         if *kind == crate::UiText::DetailTitle {
@@ -771,6 +795,10 @@ pub fn refresh_frame(
             ),
             DetailCell::MarketDemand(g) => (
                 quote_of(&snapshot, g).map(|q| fmt_compact(table_state.demand_of(q))).unwrap_or_default(),
+                INK,
+            ),
+            DetailCell::MarketVolume(g) => (
+                quote_of(&snapshot, g).map(|q| fmt_compact(table_state.volume_of(q))).unwrap_or_default(),
                 INK,
             ),
             other => cell_value(other, good_q, &snapshot, sector, &prefs),
@@ -1284,11 +1312,21 @@ fn sort_indicator(active: bool, asc: bool) -> &'static str {
     if !active { "" } else if asc { " ^" } else { " v" }
 }
 
-const MKT_PRICE_W: f32 = 60.0;
-const MKT_SUP_W: f32 = 60.0;
-const MKT_DEM_W: f32 = 60.0;
-/// Width of the Good column inside the 380px left DetailBar (minus 28px padding + 4px border).
-const MKT_GOOD_W: f32 = 380.0 - 32.0 - MKT_PRICE_W - MKT_SUP_W - MKT_DEM_W;
+const MKT_PRICE_W: f32 = 62.0;
+const MKT_SUP_W: f32 = 66.0;
+const MKT_DEM_W: f32 = 66.0;
+const MKT_VOL_W: f32 = 64.0;
+/// Width of the Good column inside the Market Goods DetailBar (minus 28px padding + 4px border).
+const MKT_GOOD_W: f32 = MARKET_GOODS_BAR_W - 32.0 - MKT_PRICE_W - MKT_SUP_W - MKT_DEM_W - MKT_VOL_W;
+
+/// Sortable Market Goods column headers, left to right.
+const MARKET_TABLE_COLUMNS: [(&str, MarketSortCol, f32, JustifyContent); 5] = [
+    ("Good", MarketSortCol::Name, MKT_GOOD_W, JustifyContent::FlexStart),
+    ("Price", MarketSortCol::Price, MKT_PRICE_W, JustifyContent::FlexEnd),
+    ("Supply", MarketSortCol::Supply, MKT_SUP_W, JustifyContent::FlexEnd),
+    ("Demand", MarketSortCol::Demand, MKT_DEM_W, JustifyContent::FlexEnd),
+    ("Volume", MarketSortCol::Volume, MKT_VOL_W, JustifyContent::FlexEnd),
+];
 
 fn build_market_goods_table(
     p: &mut ChildSpawnerCommands,
@@ -1315,13 +1353,7 @@ fn build_market_goods_table(
         BorderColor::all(hex(INK)),
     ))
     .with_children(|hdr| {
-        let cols = [
-            ("Good", MarketSortCol::Name, MKT_GOOD_W, JustifyContent::FlexStart),
-            ("Price", MarketSortCol::Price, MKT_PRICE_W, JustifyContent::FlexEnd),
-            ("Sup", MarketSortCol::Supply, MKT_SUP_W, JustifyContent::FlexEnd),
-            ("Dem", MarketSortCol::Demand, MKT_DEM_W, JustifyContent::FlexEnd),
-        ];
-        for (title, col, w, justify) in cols {
+        for (title, col, w, justify) in MARKET_TABLE_COLUMNS {
             let active = table.sort_col == col;
             let txt = format!("{title}{}", sort_indicator(active, table.sort_asc));
             hdr.spawn((
@@ -1383,6 +1415,8 @@ fn build_market_goods_table(
                 .with_child((label(fmt_compact(table.supply_of(q)), 12.0, INK), DetailCell::MarketSupply(q.good)));
             row.spawn((fixed_slot(MKT_DEM_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
                 .with_child((label(fmt_compact(table.demand_of(q)), 12.0, INK), DetailCell::MarketDemand(q.good)));
+            row.spawn((fixed_slot(MKT_VOL_W, JustifyContent::FlexEnd), bevy::picking::Pickable::IGNORE))
+                .with_child((label(fmt_compact(table.volume_of(q)), 12.0, INK), DetailCell::MarketVolume(q.good)));
         });
     }
 }
@@ -1448,8 +1482,9 @@ pub fn sync_legends(
     mut act_body: Query<&mut Node, (With<crate::actor_summary::ActorLegendBody>, Without<crate::actor_summary::ActorLegendBox>, Without<MarketLegendBox>, Without<MarketLegendBody>)>,
     mut act_lbl: Query<(&mut Text, &crate::actor_summary::ActorNavLabel), Without<MarketLegendToggleLabel>>,
 ) {
-    let detail_open = bars.iter().any(|n| n.display != Display::None);
-    let left_px = px(legend_left(detail_open));
+    let open_bar = bars.iter().find(|n| n.display != Display::None);
+    let bar_w = open_bar.and_then(|n| match n.width { Val::Px(w) => Some(w), _ => None }).unwrap_or(DETAIL_BAR_W);
+    let left_px = px(legend_left_for(open_bar.is_some(), bar_w));
     for mut n in mkt_box.iter_mut() {
         if n.left != left_px {
             n.left = left_px;
@@ -2437,6 +2472,63 @@ mod pass2_polish_tests {
         t.toggle_sort(MarketSortCol::Demand);
         let by_dem: Vec<&str> = t.sorted_quotes(&quotes).iter().map(|q| q.name.as_str()).collect();
         assert_eq!(by_dem, vec!["Wheat", "Bread", "Iron"]);
+    }
+
+    #[test]
+    fn market_goods_table_sorts_by_volume_in_avg_and_daily_modes() {
+        let mut quotes = vec![
+            mk_quote(1, "Wheat", 5.0, 4.0, 100.0, 80.0, 60.0, 90.0),
+            mk_quote(2, "Bread", 3.0, 6.0, 50.0, 120.0, 110.0, 70.0),
+            mk_quote(3, "Iron", 10.0, 2.0, 20.0, 40.0, 30.0, 50.0),
+        ];
+        // Daily volume: Iron 30, Wheat 20, Bread 10.
+        // Rolling (Avg) volume: Bread 25, Wheat 15, Iron 5.
+        for (q, (daily, rolling)) in quotes.iter_mut().zip([(20.0, 15.0), (10.0, 25.0), (30.0, 5.0)]) {
+            q.volume = daily;
+            q.rolling_volume = rolling;
+        }
+        let mut t = MarketGoodsTableState::default();
+        assert!(!t.use_daily);
+        assert_eq!(t.volume_of(&quotes[0]), 15.0);
+        t.toggle_sort(MarketSortCol::Volume);
+        assert_eq!(t.sort_col, MarketSortCol::Volume);
+        assert!(!t.sort_asc, "numeric columns start descending");
+        let names = |t: &MarketGoodsTableState| t.sorted_quotes(&quotes).iter().map(|q| q.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&t), vec!["Bread", "Wheat", "Iron"]);
+        t.toggle_sort(MarketSortCol::Volume);
+        assert!(t.sort_asc);
+        assert_eq!(names(&t), vec!["Iron", "Wheat", "Bread"]);
+
+        // Daily mode uses the spot volume.
+        t.toggle_mode();
+        assert_eq!(t.volume_of(&quotes[0]), 20.0);
+        assert_eq!(names(&t), vec!["Bread", "Wheat", "Iron"]);
+        t.toggle_sort(MarketSortCol::Volume);
+        assert!(!t.sort_asc);
+        assert_eq!(names(&t), vec!["Iron", "Wheat", "Bread"]);
+    }
+
+    #[test]
+    fn market_goods_headers_spell_out_supply_demand_and_volume_and_fit() {
+        let titles: Vec<&str> = MARKET_TABLE_COLUMNS.iter().map(|c| c.0).collect();
+        assert_eq!(titles, vec!["Good", "Price", "Supply", "Demand", "Volume"]);
+        let cols: Vec<MarketSortCol> = MARKET_TABLE_COLUMNS.iter().map(|c| c.1).collect();
+        assert_eq!(cols, vec![MarketSortCol::Name, MarketSortCol::Price, MarketSortCol::Supply, MarketSortCol::Demand, MarketSortCol::Volume]);
+        // Columns exactly fill the widened sidebar's content box.
+        let total: f32 = MARKET_TABLE_COLUMNS.iter().map(|c| c.2).sum();
+        assert_eq!(total, MARKET_GOODS_BAR_W - 32.0);
+        // Fira Mono at 12px is 7.2px per glyph; "Supply ^" / "Demand ^" /
+        // "Volume ^" are 8 glyphs, plus 2px padding on each side.
+        let widest_header = 8.0 * 7.2 + 4.0;
+        for (title, _, w, _) in MARKET_TABLE_COLUMNS.iter().skip(1) {
+            assert!(*w >= widest_header, "{title} column {w}px clips its sorted header");
+        }
+        // Longest good names (religious_services, longshoreman_labor) are
+        // ~130px at 12px, plus the 8px swatch and 4px gap.
+        assert!(MKT_GOOD_W >= 130.0 + 12.0, "Good column {MKT_GOOD_W}px clips long good names");
+        // The legend clears the widened sidebar.
+        assert_eq!(legend_left_for(true, MARKET_GOODS_BAR_W), 12.0 + MARKET_GOODS_BAR_W + 10.0);
+        assert_eq!(legend_left_for(true, DETAIL_BAR_W), legend_left(true));
     }
 
     #[test]
