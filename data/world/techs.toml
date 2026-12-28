@@ -114,7 +114,7 @@ description = "Foundational hand crafts: simple farming, pick-and-shovel mining,
 start = true
 categories = ["agriculture", "mining", "metallurgy", "energy", "food"]
 goods = [100, 101, 102, 103, 104]
-processes = [100, 101, 102, 103, 104]
+processes = [100, 101, 102, 103, 104, 200]
 
 # --- Primary ---
 [[techs]]
