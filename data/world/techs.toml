@@ -276,6 +276,13 @@ parents = [1]
 goods = [120, 121]
 processes = [120, 121]
 
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 121 }]
+amount = 1.0
+tier = 2
+scalar = "household"
 [[techs]]
 id = 25
 name = "improved textiles"
@@ -286,6 +293,11 @@ parents = [24]
 goods = [122]
 processes = [122]
 
+
+[[techs.desire_changes]]
+change = "add_good"
+to = 121
+good = { good = 122, efficiency = 1.2 }
 [[techs]]
 id = 26
 name = "industrial textiles"
@@ -297,6 +309,10 @@ goods = [123]
 processes = [123]
 
 # Crafts (consumer goods)
+
+[[techs.desire_changes]]
+change = "lower_desire"
+with = 121
 [[techs]]
 id = 27
 name = "basic crafts goods"
@@ -307,6 +323,20 @@ parents = [1, 12]
 goods = [124, 125]
 processes = [124, 125]
 
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 124 }]
+amount = 0.5
+tier = 2
+scalar = "household"
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 125 }]
+amount = 0.5
+tier = 2
+scalar = "household"
 [[techs]]
 id = 28
 name = "improved household goods"
@@ -317,6 +347,11 @@ parents = [27]
 goods = [126]
 processes = [126]
 
+
+[[techs.desire_changes]]
+change = "add_good"
+to = 125
+good = { good = 126, efficiency = 1.15 }
 [[techs]]
 id = 29
 name = "early appliances"
@@ -328,6 +363,13 @@ goods = [127]
 processes = [127]
 
 # More energy forks
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 127 }]
+amount = 0.3
+tier = 3
+scalar = "household"
 [[techs]]
 id = 30
 name = "coal power"
@@ -349,6 +391,13 @@ goods = [129]
 processes = [129]
 
 # Metallurgy depth
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 129, type = "use" }]
+amount = 2.0
+tier = 2
+scalar = "household"
 [[techs]]
 id = 32
 name = "steelmaking"
@@ -401,6 +450,13 @@ parents = [16, 10]
 goods = [134]
 processes = [134]
 
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 134, type = "consume" }]
+amount = 0.4
+tier = 1
+scalar = "household"
 [[techs]]
 id = 37
 name = "basic pharmaceuticals"
@@ -412,6 +468,13 @@ goods = [135]
 processes = [135]
 
 # Information / communications depth
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 135, type = "consume" }]
+amount = 0.2
+tier = 2
+scalar = "person"
 [[techs]]
 id = 38
 name = "printing"
@@ -422,6 +485,13 @@ parents = [21]
 goods = [136]
 processes = [136]
 
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 136 }]
+amount = 0.3
+tier = 2
+scalar = "household"
 [[techs]]
 id = 39
 name = "telegraph"
@@ -433,6 +503,13 @@ goods = [137]
 processes = [137]
 
 # Mining depth
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 137, type = "use" }]
+amount = 0.2
+tier = 3
+scalar = "household"
 [[techs]]
 id = 40
 name = "deep mining"
@@ -490,6 +567,13 @@ parents = [43, 12]
 goods = [143]
 processes = [143]
 
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 143, type = "use" }]
+amount = 0.5
+tier = 2
+scalar = "household"
 [[techs]]
 id = 45
 name = "industrial construction"
@@ -1193,6 +1277,13 @@ categories = ["communications", "energy"]
 cost = 1800
 parents = [39, 31]
 processes = [273]
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 119, type = "use" }]
+amount = 0.2
+tier = 3
+scalar = "household"
 [[techs]]
 id = 126
 name = "radio"
@@ -1202,6 +1293,13 @@ cost = 2000
 parents = [125]
 goods = [10027]
 processes = [274]
+
+[[techs.desire_changes]]
+change = "add_desire"
+goods = [{ good = 120, type = "use" }]
+amount = 0.3
+tier = 3
+scalar = "household"
 [[techs]]
 id = 127
 name = "communications networks"
