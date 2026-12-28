@@ -24,6 +24,9 @@ use bevy::ui_widgets::Button;
 
 use lens::{GoodPrefs, GoodTooltip, LensCamera, LensOnly, LensPiece, LensState, LENS_ORIGIN};
 use palette::{hex, Mood, MoodState, CREAM, INK, PAPER_SHADE, TERRACOTTA};
+
+/// Muted ink for the small FPS readout.
+const MUTED_INK: u32 = 0x7A746A;
 use scene::*;
 use sim_bridge::{poll_sim, Sector, SimCommand, SimSnapshot, ThreadedSim};
 
@@ -227,6 +230,7 @@ pub enum UiText {
     BgPlayPause,
     BgStatus,
     Breadcrumb,
+    Fps,
     GoodTooltip,
     FlockLabel(usize),
     DetailTitle,
@@ -271,6 +275,7 @@ pub fn build_app() -> App {
     .init_resource::<good_details::ExpandedDetails>()
     .init_resource::<frame::TickerRightClicks>()
     .init_resource::<frame::GoodLeftClicks>()
+    .init_resource::<frame::TickerScroll>()
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
     .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui, good_details::setup_expanded).chain())
@@ -295,13 +300,14 @@ pub fn build_app() -> App {
             lens_ui::refresh_lens_ui,
             frame::refresh_frame,
             good_details::refresh_expanded,
-            frame::refresh_pills,
+            frame::refresh_pills.run_if(frame::pills_dirty),
             frame::scroll_ticker,
             frame::scroll_favorites,
             lens::update_anchor_marker,
             place_labels,
         ),
-    );
+    )
+    .add_systems(Update, update_fps);
     app
 }
 
@@ -439,6 +445,7 @@ fn setup_ui(mut commands: Commands) {
         .with_children(|p| {
             p.spawn((text("Day 0", 18.0, INK), UiText::TopDay));
             p.spawn((text("", 15.0, INK), UiText::TopSummary));
+            p.spawn((text("", 12.0, MUTED_INK), UiText::Fps, bevy::picking::Pickable::IGNORE));
             p.spawn(Node { flex_grow: 1.0, ..default() });
             spawn_button(p, "Pause", UiAction::PlayPause, true, 76.0);
             spawn_button(p, "Step", UiAction::Step, true, 62.0);
@@ -1212,12 +1219,19 @@ fn animate_board(
     snapshot: Res<SimSnapshot>,
     mood: Res<MoodState>,
     flows: Res<FlowVisible>,
+    blend: Res<CameraBlend>,
+    expanded: Res<good_details::ExpandedDetails>,
     mut smoke: Query<(&mut SmokePuff, &mut Transform, &mut Visibility), (Without<Ship>, Without<TownMotion>, Without<FlowBead>)>,
     mut ships: Query<(&Ship, &mut Transform), (Without<TownMotion>, Without<FlowBead>)>,
     mut towns: Query<(&TownMotion, &mut Transform), Without<FlowBead>>,
     mut beads: Query<(&mut FlowBead, &mut Transform, &mut Visibility)>,
     mut sails: Query<(&WindmillSail, &mut Transform), (Without<Ship>, Without<TownMotion>, Without<FlowBead>, Without<SmokePuff>)>,
 ) {
+    // The board is hidden behind the Market Lens or covered by Expanded
+    // Good Details, so its animations can rest there.
+    if blend.0 > 0.5 || expanded.is_open() {
+        return;
+    }
     let t = time.elapsed_secs();
     let dt = time.delta_secs();
     let firm_activity = snapshot.sector(Sector::Firms).activity.max(0.25);
@@ -1265,18 +1279,26 @@ fn animate_board(
     }
 }
 
-fn update_selection_ring(selection: Res<Selection>, view: Res<View>, time: Res<Time>, mut rings: Query<(&mut Transform, &mut Visibility), With<SelectionRing>>) {
+fn update_selection_ring(
+    selection: Res<Selection>,
+    view: Res<View>,
+    time: Res<Time>,
+    blend: Res<CameraBlend>,
+    expanded: Res<good_details::ExpandedDetails>,
+    mut rings: Query<(&mut Transform, &mut Visibility), With<SelectionRing>>,
+) {
+    let board_shown = blend.0 <= 0.5 && !expanded.is_open();
     for (mut tf, mut vis) in rings.iter_mut() {
         match selection.sector {
-            Some(sector) if *view == View::HomeHex => {
+            Some(sector) if *view == View::HomeHex && board_shown => {
                 let c = hex::sector_center(sector);
                 let pulse = 1.0 + (time.elapsed_secs() * 2.0).sin() * 0.05;
                 let size = if sector == Sector::Market { 2.0 } else { 2.6 } * pulse;
                 tf.translation = Vec3::new(c.x, 0.0, c.y) + scene::toward_camera() * 2.2;
                 tf.scale = Vec3::splat(size);
-                *vis = Visibility::Inherited;
+                set_vis(&mut vis, Visibility::Inherited);
             }
-            _ => *vis = Visibility::Hidden,
+            _ => set_vis(&mut vis, Visibility::Hidden),
         }
     }
 }
@@ -1327,9 +1349,20 @@ fn update_home_framing(
         framing.primed = true;
         return;
     }
+    // Settled: stop writing the resource so the camera (and everything
+    // that follows it) is not re-dirtied every frame.
+    if (height - framing.height).abs() < 1e-3 && framing.look.distance(look) < 1e-3 {
+        if framing.height != height || framing.look != look {
+            framing.height = height;
+            framing.look = look;
+        }
+        return;
+    }
     let k = 1.0 - (-time.delta_secs() * 7.0).exp();
-    framing.height += (height - framing.height) * k;
-    framing.look = framing.look.lerp(look, k);
+    let next_height = framing.height + (height - framing.height) * k;
+    let next_look = framing.look.lerp(look, k);
+    framing.height = next_height;
+    framing.look = next_look;
 }
 
 /// # Update Camera
@@ -1346,12 +1379,16 @@ fn update_camera(
 ) {
     let target = if *view == View::MarketLens { 1.0 } else { 0.0 };
     let step = time.delta_secs() * 1.4;
-    if blend.0 < target {
-        blend.0 = (blend.0 + step).min(target);
-    } else if blend.0 > target {
-        blend.0 = (blend.0 - step).max(target);
+    let mut next_blend = blend.0;
+    if next_blend < target {
+        next_blend = (next_blend + step).min(target);
+    } else if next_blend > target {
+        next_blend = (next_blend - step).max(target);
     }
-    let s = blend.0;
+    if blend.0 != next_blend {
+        blend.0 = next_blend;
+    }
+    let s = next_blend;
     let e = s * s * (3.0 - 2.0 * s);
     let hex_look = home.look;
     let hex_pos = hex_look + framing::HEX_EYE_OFFSET;
@@ -1362,13 +1399,21 @@ fn update_camera(
     for (mut tf, mut proj) in cams.iter_mut() {
         let pos = hex_pos.lerp(lens_pos, e);
         let look = hex_look.lerp(lens_look, e);
-        *tf = Transform::from_translation(pos).looking_at(look, Vec3::Y);
+        let want_tf = Transform::from_translation(pos).looking_at(look, Vec3::Y);
+        // Only write when something moved, so a still camera does not
+        // re-propagate transforms or re-project labels every frame.
+        if tf.translation != want_tf.translation || tf.rotation != want_tf.rotation || tf.scale != want_tf.scale {
+            *tf = want_tf;
+        }
         let lens_height = LENS_VIEW_HEIGHT / lens_cam.zoom;
         let height = home.height + (lens_height - home.height) * e;
-        *proj = Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::FixedVertical { viewport_height: height },
-            ..OrthographicProjection::default_3d()
-        });
+        let same = matches!(&*proj, Projection::Orthographic(o) if matches!(o.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height));
+        if !same {
+            *proj = Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::FixedVertical { viewport_height: height },
+                ..OrthographicProjection::default_3d()
+            });
+        }
     }
 }
 
@@ -1463,20 +1508,21 @@ fn update_visibility(
         // hover tooltip (GoodTooltip) and the anchor marker (AnchorMarker) are
         // owned solely by refresh_lens_ui / update_anchor_marker.
         if root.is_some() {
-            *v = if lens_on && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
+            let want = if lens_on && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
+            set_vis(&mut v, want);
         }
     }
     for mut v in sector_card.iter_mut() {
-        *v = if *mode.get() == AppMode::Playing { Visibility::Inherited } else { Visibility::Hidden };
+        set_vis(&mut v, if *mode.get() == AppMode::Playing { Visibility::Inherited } else { Visibility::Hidden });
     }
     for mut v in board.iter_mut() {
-        *v = if lens_on { Visibility::Hidden } else { Visibility::Inherited };
+        set_vis(&mut v, if lens_on { Visibility::Hidden } else { Visibility::Inherited });
     }
     for mut v in lens_q.iter_mut() {
-        *v = if lens_on { Visibility::Inherited } else { Visibility::Hidden };
+        set_vis(&mut v, if lens_on { Visibility::Inherited } else { Visibility::Hidden });
     }
     for (root, mut v) in roots.iter_mut() {
-        *v = if root.0 == *mode.get() { Visibility::Inherited } else { Visibility::Hidden };
+        set_vis(&mut v, if root.0 == *mode.get() { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 
@@ -1521,6 +1567,24 @@ fn apply_mood(
 
 // ---------- UI refresh ----------
 
+/// Everything refresh_ui displays, so it can skip frames where none of it changed.
+#[derive(PartialEq)]
+struct UiRefreshKey {
+    day: u64,
+    treasury: u64,
+    pops: usize,
+    firms: usize,
+    example: String,
+    currency: String,
+    paused: bool,
+    speed: u32,
+    sector: Option<Sector>,
+    view: View,
+    mood: Mood,
+    flows: bool,
+    auctions: bool,
+}
+
 #[allow(clippy::type_complexity)]
 fn refresh_ui(
     snapshot: Res<SimSnapshot>,
@@ -1535,7 +1599,29 @@ fn refresh_ui(
     mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
     mut speed_buttons: Query<(&UiAction, &mut BackgroundColor)>,
     goods_view: Res<lens::LensGoodsView>,
+    mut last: Local<Option<UiRefreshKey>>,
 ) {
+    // poll_sim borrows the bridge mutably every frame, so compare the
+    // values themselves instead of change ticks.
+    let key = UiRefreshKey {
+        day: snapshot.day,
+        treasury: snapshot.treasury.to_bits(),
+        pops: snapshot.pops,
+        firms: snapshot.firms,
+        example: snapshot.example_name.clone(),
+        currency: snapshot.currency_name.clone(),
+        paused: bridge.paused,
+        speed: bridge.speed.to_bits(),
+        sector: selection.sector,
+        view: *view,
+        mood: mood.0,
+        flows: flows.0,
+        auctions: *goods_view == lens::LensGoodsView::Auctions,
+    };
+    if last.as_ref() == Some(&key) {
+        return;
+    }
+    *last = Some(key);
     let run_word = if bridge.paused { "paused" } else { "running" };
     for (kind, mut t) in texts.iter_mut() {
         let s = match kind {
@@ -1580,7 +1666,10 @@ fn refresh_ui(
     }
     for (action, mut node) in inspect.iter_mut() {
         if *action == UiAction::InspectLens {
-            node.display = if selection.sector == Some(Sector::Market) && *view == View::HomeHex { Display::Flex } else { Display::None };
+            let want = if selection.sector == Some(Sector::Market) && *view == View::HomeHex { Display::Flex } else { Display::None };
+            if node.display != want {
+                node.display = want;
+            }
         }
     }
     // Highlight the active Goods / Auctions choice.
@@ -1601,6 +1690,33 @@ fn refresh_ui(
     let _ = TERRACOTTA;
 }
 
+/// Rolling frame-time accumulator for the FPS readout.
+#[derive(Default)]
+struct FpsWindow {
+    secs: f32,
+    frames: u32,
+}
+
+/// # Update FPS
+///
+/// Shows a subtle rolling-average frame rate in the top bar, rewritten at
+/// most every half second so it never churns text or layout per frame.
+fn update_fps(time: Res<Time>, mut window: Local<FpsWindow>, mut texts: Query<(&UiText, &mut Text)>) {
+    window.secs += time.delta_secs();
+    window.frames += 1;
+    if window.secs < 0.5 {
+        return;
+    }
+    let fps = window.frames as f32 / window.secs.max(1e-6);
+    *window = FpsWindow::default();
+    let label = format!("{fps:.0} fps");
+    for (kind, mut t) in texts.iter_mut() {
+        if *kind == UiText::Fps && t.0 != label {
+            t.0 = label.clone();
+        }
+    }
+}
+
 /// # Label Half Width
 ///
 /// Rough half width of a sector label in pixels, to center it.
@@ -1608,17 +1724,39 @@ fn label_half_width(sector: Sector) -> f32 {
     sector.name().len() as f32 * 3.6
 }
 
-/// Places sector name labels over their sectors on screen.
+/// Moves an absolutely positioned label with UiTransform (post-layout),
+/// only when it moved more than a quarter pixel, so steady frames never
+/// dirty the UI.
+pub(crate) fn move_label(tf: &mut UiTransform, x: f32, y: f32) {
+    let (cx, cy) = match (tf.translation.x, tf.translation.y) {
+        (Val::Px(cx), Val::Px(cy)) => (cx, cy),
+        _ => (f32::NAN, f32::NAN),
+    };
+    if !((cx - x).abs() <= 0.25 && (cy - y).abs() <= 0.25) {
+        tf.translation = Val2::px(x, y);
+    }
+}
+
+fn set_vis(vis: &mut Visibility, want: Visibility) {
+    if *vis != want {
+        *vis = want;
+    }
+}
+
+/// Places sector name labels over their sectors on screen. Skipped while
+/// the Market Lens is shown (the labels are hidden then), and positions
+/// move through UiTransform so label motion never re-runs UI layout.
 fn place_labels(
     cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     blend: Res<CameraBlend>,
-    mut labels: Query<(&UiText, &mut Node, &mut Visibility)>,
+    mut labels: Query<(&UiText, &mut UiTransform, &mut Visibility), With<UiText>>,
 ) {
     let Ok((camera, cam_tf)) = cameras.single() else { return };
-    for (kind, mut node, mut vis) in labels.iter_mut() {
+    let lens_on = blend.0 > 0.5;
+    for (kind, mut tf, mut vis) in labels.iter_mut() {
         let UiText::SectorLabel(sector) = kind else { continue };
-        if blend.0 > 0.5 {
-            *vis = Visibility::Hidden;
+        if lens_on {
+            set_vis(&mut vis, Visibility::Hidden);
             continue;
         }
         // Label anchor per sector, placed clear of the buildings.
@@ -1635,11 +1773,10 @@ fn place_labels(
         let world = Vec3::new(c.x, 0.3, c.y);
         match camera.world_to_viewport(cam_tf, world) {
             Ok(p) => {
-                node.left = px(p.x - label_half_width(*sector));
-                node.top = px(p.y);
-                *vis = Visibility::Inherited;
+                move_label(&mut tf, p.x - label_half_width(*sector), p.y);
+                set_vis(&mut vis, Visibility::Inherited);
             }
-            Err(_) => *vis = Visibility::Hidden,
+            Err(_) => set_vis(&mut vis, Visibility::Hidden),
         }
     }
 }

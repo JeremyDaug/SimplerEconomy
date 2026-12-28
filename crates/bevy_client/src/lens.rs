@@ -641,7 +641,12 @@ pub fn sync_flocks(
     hidden: Res<HiddenGoods>,
     mut lens: ResMut<LensState>,
     time: Res<Time>,
+    blend: Res<crate::CameraBlend>,
 ) {
+    // Boids are hidden with the lens; catch up on the first frame it shows.
+    if blend.0 <= 0.5 {
+        return;
+    }
     let key = (snapshot.day, snapshot.example_name.clone());
     // A Goods/Auctions switch or a hide/show re-syncs even while paused.
     let fresh = lens.synced.as_ref() != Some(&key) || lens.synced_view != Some(*goods_view) || lens.synced_hidden != hidden.goods;
@@ -711,7 +716,13 @@ pub fn step_lens(
     mut cache: Local<BoidMaterials>,
     mut entities: Query<(Entity, &BoidEntity, &mut Transform, &mut MeshMaterial3d<StandardMaterial>, &Children), Without<BoidOutline>>,
     mut outlines: Query<&mut Visibility, With<BoidOutline>>,
+    blend: Res<crate::CameraBlend>,
 ) {
+    // Every lens piece is hidden while the Home Hex is shown, so the
+    // boids can rest until the lens is on screen again.
+    if blend.0 <= 0.5 {
+        return;
+    }
     let dt = time.delta_secs().min(0.05);
     lens.advance(dt);
     lens.step(dt);
@@ -753,9 +764,12 @@ pub fn step_lens(
         if mat.0 != handle {
             mat.0 = handle;
         }
+        let want = if sel { Visibility::Inherited } else { Visibility::Hidden };
         for child in children.iter() {
-            if let Ok(mut v) = outlines.get_mut(child) {
-                *v = if sel { Visibility::Inherited } else { Visibility::Hidden };
+            if let Ok(mut v) = outlines.get_mut(child)
+                && *v != want
+            {
+                *v = want;
             }
         }
     }
@@ -864,8 +878,13 @@ pub fn update_anchor_marker(
     for (mut tf, mut vis) in markers.iter_mut() {
         match anchor {
             Some(a) if lens_shown => {
-                tf.translation = LENS_ORIGIN + a + Vec3::new(0.0, 0.0, 1.6);
-                *vis = Visibility::Inherited;
+                let want = LENS_ORIGIN + a + Vec3::new(0.0, 0.0, 1.6);
+                if tf.translation != want {
+                    tf.translation = want;
+                }
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
             }
             _ => {
                 if *vis != Visibility::Hidden {

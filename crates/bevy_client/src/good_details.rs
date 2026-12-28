@@ -1143,6 +1143,8 @@ pub struct ExpandedMemory {
     /// Good whose process rows have been spawned.
     processes: Option<usize>,
     drawn: Option<(usize, Timeframe, u64, usize, u32)>,
+    /// Frames still to run after an input changed.
+    settle: u8,
 }
 
 /// Writes `s` into a text component only when it changed.
@@ -1205,6 +1207,22 @@ pub fn refresh_expanded(
     }
     if !open {
         last.built = None;
+        return;
+    }
+    // While open, the screen only changes with its inputs. Rebuilds spawn
+    // children through commands (skeleton, process rows), so keep running
+    // for two more frames after any change.
+    let inputs_changed = ui.snapshot.is_changed()
+        || ui.expanded.is_changed()
+        || ui.prefs.is_changed()
+        || ui.hidden.is_changed()
+        || ui.mode.is_changed()
+        || last.built.is_none();
+    if inputs_changed {
+        last.settle = 2;
+    } else if last.settle > 0 {
+        last.settle -= 1;
+    } else {
         return;
     }
     let good = ui.expanded.good.unwrap_or(0);
