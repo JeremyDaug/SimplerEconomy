@@ -21,28 +21,33 @@ use bevy::ui_widgets::Button;
 use crate::boid_instances::{BoidBatch, InstanceData, InstanceMaterialData};
 use crate::boids::{forward_facing, id_phase, ActorKind};
 use crate::lens::{ActorMeshes, LENS_ORIGIN};
-use crate::palette::{hex, CREAM, INK, OCHRE, PAPER_SHADE, SAGE, SLATE, TERRACOTTA};
+use crate::palette::{hex, CREAM, INK, OCHRE, SAGE, SLATE, TERRACOTTA};
 use crate::sim_bridge::{ActorKey, ActorNodeSnapshot, ActorSummaryKind, SimSnapshot, WorkMode};
 use crate::UiAction;
 
 /// Half height of the wealth axis, in world units.
-pub const WEALTH_HALF_H: f32 = 5.6;
+pub const WEALTH_HALF_H: f32 = 7.0;
 /// Left and right edges of the anchor field.
-pub const FIELD_LEFT: f32 = -8.5;
-pub const FIELD_RIGHT: f32 = 2.2;
+/// The full open viewport between the left edge and the Favorites bar
+/// (1600x900 window, 22 world units tall: x spans about -19.5..19.5,
+/// and the Favorites bar starts near x = 11.2).
+pub const FIELD_LEFT: f32 = -17.5;
+pub const FIELD_RIGHT: f32 = 9.8;
 /// Depth spread of anchors.
 pub const ACTOR_OUTLINE_SCALE: f32 = 1.28;
-pub const FIELD_DEPTH: f32 = 2.4;
+pub const FIELD_DEPTH: f32 = 3.6;
 
 /// Lazy drift of independent actors and subsistence / craft pops.
-pub const LAZY_RATE: f32 = 0.24;
-pub const LAZY_RADIUS: f32 = 0.95;
+pub const LAZY_RATE: f32 = 0.07;
+pub const LAZY_RADIUS: f32 = 0.8;
 /// Tight orbit of employed pops around their labor buyer.
-pub const TIGHT_RATE: f32 = 1.05;
+pub const TIGHT_RATE: f32 = 0.26;
 pub const TIGHT_RADIUS: f32 = 0.62;
 /// Orbit of a sub-firm or joined institution around its parent.
-pub const CHILD_RATE: f32 = 0.38;
+pub const CHILD_RATE: f32 = 0.11;
 pub const CHILD_RADIUS: f32 = 1.35;
+/// Time constant (seconds) of the anchor glide toward new wealth positions.
+pub const ANCHOR_GLIDE_SECS: f32 = 2.5;
 
 // Matte cartographic colors by role.
 pub const GOVERNMENT_COLOR: u32 = OCHRE;
@@ -59,6 +64,10 @@ pub struct ActorSummaryState {
     pub open: bool,
     pub selected: Option<ActorKey>,
     pub hovered: Option<ActorKey>,
+    /// Show stable labels for the top independent actors.
+    pub labels_on: bool,
+    /// Show the all-actor-categories overview in the left detail box.
+    pub overview: bool,
 }
 
 /// Marks every entity that belongs to the Actor Summary stage.
@@ -80,31 +89,6 @@ pub struct ActorLabel(pub ActorKey);
 /// Hover tooltip.
 #[derive(Component)]
 pub struct ActorTooltip;
-
-/// Text fields of the detail panel.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActorDetailText {
-    Title,
-    Kind,
-    Role,
-    Wealth,
-    Cash,
-    Relative,
-    Activity,
-    Households,
-    ParentTitle,
-    WorkersTitle,
-    Empty,
-    Counts,
-}
-
-/// Hosts the clickable employer / parent chip.
-#[derive(Component)]
-pub struct ActorParentChips;
-
-/// Hosts the clickable worker chips.
-#[derive(Component)]
-pub struct ActorWorkerChips;
 
 /// Header summary line.
 #[derive(Component)]
@@ -129,8 +113,11 @@ pub struct Flier {
     pub mode: WorkMode,
     pub parent: Option<ActorKey>,
     pub style: OrbitStyle,
-    /// Wealth anchor in chart space (relative to [LENS_ORIGIN]).
+    /// Wealth anchor in chart space (relative to [LENS_ORIGIN]), gliding
+    /// toward [Flier::anchor_target].
     pub anchor: Vec3,
+    /// Where the wealth anchor is heading (from rolling-average wealth).
+    pub anchor_target: Vec3,
     pub pos: Vec3,
     pub vel: Vec3,
     pub phase: f32,
@@ -287,6 +274,13 @@ pub fn flier_targets(fliers: &[Flier], index: &HashMap<ActorKey, usize>, clock: 
 pub fn step_fliers(sim: &mut ActorSummarySim, dt: f32) {
     let dt = dt.clamp(0.0, 0.05);
     sim.clock += dt;
+    // Wealth anchors glide gently toward their new place.
+    let glide = 1.0 - (-dt / ANCHOR_GLIDE_SECS).exp();
+    for f in sim.fliers.iter_mut() {
+        if f.placed {
+            f.anchor = f.anchor.lerp(f.anchor_target, glide);
+        }
+    }
     let targets = flier_targets(&sim.fliers, &sim.index, sim.clock);
     for (f, target) in sim.fliers.iter_mut().zip(targets) {
         if !f.placed {
@@ -296,13 +290,13 @@ pub fn step_fliers(sim: &mut ActorSummarySim, dt: f32) {
             continue;
         }
         let stiffness = match f.style {
-            OrbitStyle::Tight => 14.0,
-            OrbitStyle::Child => 6.0,
-            OrbitStyle::Lazy => 4.0,
+            OrbitStyle::Tight => 5.0,
+            OrbitStyle::Child => 2.5,
+            OrbitStyle::Lazy => 1.6,
         };
         let accel = (target - f.pos) * stiffness - f.vel * (2.0 * stiffness.sqrt());
         f.vel += accel * dt;
-        let max_speed = 4.0;
+        let max_speed = 2.0;
         if f.vel.length() > max_speed {
             f.vel = f.vel.normalize() * max_speed;
         }
@@ -358,6 +352,7 @@ pub fn sync_fliers(sim: &mut ActorSummarySim, nodes: &[ActorNodeSnapshot]) {
                 parent,
                 style,
                 anchor,
+                anchor_target: anchor,
                 pos: anchor,
                 vel: Vec3::ZERO,
                 phase,
@@ -371,7 +366,10 @@ pub fn sync_fliers(sim: &mut ActorSummarySim, nodes: &[ActorNodeSnapshot]) {
         flier.mode = node.work_mode;
         flier.parent = parent;
         flier.style = style;
-        flier.anchor = anchor;
+        flier.anchor_target = anchor;
+        if !flier.placed {
+            flier.anchor = anchor;
+        }
         flier.scale = scale.clamp(0.6, 1.8);
         flier.color = actor_color(node);
         flier.relative_wealth = node.relative_wealth;
@@ -537,17 +535,26 @@ fn button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, width: f32
 }
 
 fn swatch(p: &mut ChildSpawnerCommands, color: u32, text: &str) {
-    p.spawn(Node { align_items: AlignItems::Center, column_gap: px(5), ..default() }).with_children(|s| {
-        s.spawn((Node { width: px(12), height: px(12), border: UiRect::all(px(1)), ..default() }, BackgroundColor(hex(color)), BorderColor::all(hex(INK))));
+    p.spawn((Node { align_items: AlignItems::Center, column_gap: px(5), ..default() }, bevy::picking::Pickable::IGNORE)).with_children(|s| {
+        s.spawn((Node { width: px(12), height: px(12), border: UiRect::all(px(1)), ..default() }, BackgroundColor(hex(color)), BorderColor::all(hex(INK)), bevy::picking::Pickable::IGNORE));
         s.spawn(label(text, 12.0, INK));
     });
 }
 
-fn detail_line(p: &mut ChildSpawnerCommands, field: ActorDetailText, size: f32, color: u32) {
-    p.spawn((label("", size, color), field));
+const IGNORE: bevy::picking::Pickable = bevy::picking::Pickable::IGNORE;
+
+/// Marks the label of a nav toggle whose text changes (Labels, Overview).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorNavLabel {
+    Labels,
+    Overview,
 }
 
-/// Spawns the Actor Summary UI: header, legend, and the detail panel.
+/// Spawns the Actor Summary UI: header with toggles and the legend.
+///
+/// Every layout node here is `Pickable::IGNORE` so the transparent
+/// full-screen containers never enter the hover map and block clicks on
+/// the 3D fliers; only the buttons themselves stay pickable.
 pub fn spawn_actor_ui(commands: &mut Commands) {
     commands
         .spawn((
@@ -565,26 +572,32 @@ pub fn spawn_actor_ui(commands: &mut Commands) {
                 row_gap: px(6),
                 ..default()
             },
-            bevy::picking::Pickable::IGNORE,
+            IGNORE,
         ))
         .with_children(|root| {
             root.spawn((
                 Node { width: percent(100), align_items: AlignItems::Center, column_gap: px(10), padding: UiRect::axes(px(8), px(4)), border: UiRect::all(px(2)), ..default() },
                 BackgroundColor(hex(CREAM).with_alpha(0.92)),
                 BorderColor::all(hex(INK)),
+                IGNORE,
             ))
             .with_children(|h| {
                 button(h, "< Back", UiAction::CloseActors, 76.0);
-                h.spawn(label("Actor Summary", 24.0, INK));
+                h.spawn((label("Actor Summary", 22.0, INK), TextLayout::no_wrap()));
                 h.spawn((label("", 13.0, 0x5E5952), ActorSummaryLine));
+                h.spawn((Node { flex_grow: 1.0, ..default() }, IGNORE));
+                nav_toggle(h, "Overview", UiAction::ToggleActorOverview, ActorNavLabel::Overview, 96.0);
+                nav_toggle(h, "Labels: Off", UiAction::ToggleActorLabels, ActorNavLabel::Labels, 112.0);
+                button(h, "Reset View", UiAction::ResetActorView, 96.0);
             });
-            root.spawn(Node { width: percent(100), flex_grow: 1.0, min_height: px(0), column_gap: px(10), ..default() }).with_children(|body| {
+            root.spawn((Node { width: percent(100), flex_grow: 1.0, min_height: px(0), column_gap: px(10), ..default() }, IGNORE)).with_children(|body| {
                 // Legend at the lower left of the field.
-                body.spawn(Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, ..default() }).with_children(|mid| {
+                body.spawn((Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, ..default() }, IGNORE)).with_children(|mid| {
                     mid.spawn((
                         Node { align_self: AlignSelf::FlexStart, flex_direction: FlexDirection::Column, row_gap: px(3), padding: UiRect::all(px(8)), border: UiRect::all(px(1)), ..default() },
                         BackgroundColor(hex(CREAM).with_alpha(0.9)),
                         BorderColor::all(hex(INK)),
+                        IGNORE,
                     ))
                     .with_children(|l| {
                         swatch(l, GOVERNMENT_COLOR, "Government (star) | lazy drift");
@@ -593,45 +606,13 @@ pub fn spawn_actor_ui(commands: &mut Commands) {
                         swatch(l, EMPLOYED_COLOR, "Employed pop (point) | orbits its labor buyer");
                         swatch(l, SUBSISTENCE_COLOR, "Subsistence pop | lazy drift");
                         swatch(l, CRAFT_COLOR, "Craft pop | lazy drift");
-                        l.spawn(label("Height = relative wealth (log scale). All fliers stream left to right.", 11.0, 0x5E5952));
+                        l.spawn(label("Height = relative wealth (10-day average, log scale). Click a flier for its details.", 11.0, 0x5E5952));
+                        l.spawn(label("Right-drag, middle-drag, or left-drag: pan | wheel: zoom", 11.0, 0x5E5952));
                     });
-                });
-                body.spawn((
-                    Node {
-                        width: px(300),
-                        flex_shrink: 0.0,
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(4),
-                        padding: UiRect::all(px(12)),
-                        border: UiRect::all(px(2)),
-                        overflow: Overflow::scroll_y(),
-                        ..default()
-                    },
-                    BackgroundColor(hex(CREAM).with_alpha(0.95)),
-                    BorderColor::all(hex(INK)),
-                ))
-                .with_children(|d| {
-                    d.spawn((label("Actor details", 20.0, INK), ActorDetailText::Title));
-                    detail_line(d, ActorDetailText::Kind, 13.0, INK);
-                    detail_line(d, ActorDetailText::Role, 13.0, INK);
-                    detail_line(d, ActorDetailText::Wealth, 13.0, INK);
-                    detail_line(d, ActorDetailText::Cash, 13.0, INK);
-                    detail_line(d, ActorDetailText::Relative, 13.0, INK);
-                    detail_line(d, ActorDetailText::Households, 13.0, INK);
-                    detail_line(d, ActorDetailText::Activity, 13.0, INK);
-                    d.spawn((label("", 13.0, 0x5E5952), ActorDetailText::ParentTitle));
-                    d.spawn((ActorParentChips, Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6), ..default() }));
-                    d.spawn((label("", 13.0, 0x5E5952), ActorDetailText::WorkersTitle));
-                    d.spawn((ActorWorkerChips, Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6), ..default() }));
-                    d.spawn((label("Click a flier to inspect it. Click an employer or worker to jump to it.", 12.0, 0x5E5952), ActorDetailText::Empty));
-                    d.spawn(Node { margin: UiRect::top(px(8)), flex_direction: FlexDirection::Column, row_gap: px(2), ..default() })
-                        .with_children(|c| {
-                            detail_line(c, ActorDetailText::Counts, 12.0, 0x5E5952);
-                        });
                 });
             });
         });
-    // Labels and tooltip.
+    // Tooltip.
     commands.spawn((
         ActorPiece,
         ActorTooltip,
@@ -643,7 +624,34 @@ pub fn spawn_actor_ui(commands: &mut Commands) {
         BorderColor::all(hex(INK)),
         GlobalZIndex(30),
         Visibility::Hidden,
-        bevy::picking::Pickable::IGNORE,
+        IGNORE,
+    ));
+}
+
+fn nav_toggle(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, mark: ActorNavLabel, width: f32) {
+    p.spawn((
+        Button,
+        action,
+        Node {
+            width: px(width),
+            height: px(34),
+            border: UiRect::all(px(2)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(8)),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(CREAM)),
+    ))
+    .with_child((
+        Text::new(text.to_string()),
+        TextLayout::no_wrap(),
+        TextFont { font_size: FontSize::Px(15.0), ..default() },
+        TextColor(hex(INK)),
+        mark,
+        IGNORE,
     ));
 }
 
@@ -656,8 +664,39 @@ fn spawn_label(commands: &mut Commands, key: ActorKey) {
         TextColor(hex(INK)),
         Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
         BackgroundColor(hex(CREAM).with_alpha(0.78)),
-        bevy::picking::Pickable::IGNORE,
+        GlobalZIndex(24),
+        IGNORE,
     ));
+}
+
+/// How many independent actors get a stable label when labels are on.
+pub const STABLE_LABELS: usize = 24;
+
+/// # Wanted Labels
+///
+/// Labels are off by default: with nothing selected no floating label
+/// shows, and a selected actor shows only its own label and its direct
+/// employer's. With labels on, the top [STABLE_LABELS] independent actors
+/// by rolling wealth (ties by key) are labeled, a set that only changes
+/// when the ranking does, so labels never pop in and out frame to frame.
+pub fn wanted_labels(fliers: &[Flier], selected: Option<ActorKey>, labels_on: bool) -> Vec<ActorKey> {
+    let mut out: Vec<ActorKey> = Vec::new();
+    if labels_on {
+        let mut own: Vec<&Flier> = fliers.iter().filter(|f| f.parent.is_none()).collect();
+        own.sort_by(|a, b| b.relative_wealth.partial_cmp(&a.relative_wealth).unwrap_or(std::cmp::Ordering::Equal).then(a.key.cmp(&b.key)));
+        out.extend(own.iter().take(STABLE_LABELS).map(|f| f.key));
+    }
+    if let Some(sel) = selected {
+        if !out.contains(&sel) {
+            out.push(sel);
+        }
+        if let Some(p) = fliers.iter().find(|f| f.key == sel).and_then(|f| f.parent)
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+    }
+    out
 }
 
 pub fn fmt_num(v: f64) -> String {
@@ -681,37 +720,26 @@ fn name_of(snapshot: &SimSnapshot, key: ActorKey) -> String {
     node_of(snapshot, key).map(|n| n.name.clone()).unwrap_or_else(|| format!("{} {}", key.kind().name(), key.id()))
 }
 
-fn chip(p: &mut ChildSpawnerCommands, text: String, key: ActorKey, color: u32) {
-    p.spawn((
-        Button,
-        UiAction::SelectActor(key),
-        Node { padding: UiRect::axes(px(6), px(2)), border: UiRect::all(px(1)), ..default() },
-        BorderColor::all(hex(INK)),
-        BackgroundColor(hex(color)),
-    ))
-    .with_child((Text::new(text), TextFont { font_size: FontSize::Px(12.0), ..default() }, TextColor(hex(INK)), bevy::picking::Pickable::IGNORE));
-}
-
 fn set_text(t: &mut Text, s: &str) {
     if t.0 != s {
         t.0 = s.to_string();
     }
 }
 
-/// Memory of what the detail panel shows, so chips rebuild only on change.
+
+/// Memory of what the Actor Summary UI last showed.
 #[derive(Resource, Default)]
 pub struct ActorSummaryMemory {
-    chips_for: Option<(Option<ActorKey>, Vec<ActorKey>, Option<ActorKey>)>,
+    _unused: (),
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ActorUi<'w, 's> {
     roots: Query<'w, 's, Entity, With<ActorSummaryRoot>>,
-    texts: Query<'w, 's, (&'static mut Text, &'static ActorDetailText), Without<ActorTooltip>>,
-    summary: Query<'w, 's, &'static mut Text, (With<ActorSummaryLine>, Without<ActorDetailText>, Without<ActorTooltip>)>,
-    parents: Query<'w, 's, (Entity, Option<&'static Children>), With<ActorParentChips>>,
-    workers: Query<'w, 's, (Entity, Option<&'static Children>), (With<ActorWorkerChips>, Without<ActorParentChips>)>,
-    labels: Query<'w, 's, (Entity, &'static mut ActorLabel, &'static mut Node, &'static mut Visibility, &'static mut Text), (Without<ActorTooltip>, Without<ActorDetailText>, Without<ActorSummaryLine>)>,
+    summary: Query<'w, 's, &'static mut Text, (With<ActorSummaryLine>, Without<ActorTooltip>, Without<ActorLabel>)>,
+    toggles: Query<'w, 's, (&'static mut Text, &'static ActorNavLabel), (Without<ActorTooltip>, Without<ActorLabel>, Without<ActorSummaryLine>)>,
+    toggle_bg: Query<'w, 's, (&'static UiAction, &'static mut BackgroundColor), With<Button>>,
+    labels: Query<'w, 's, (Entity, &'static mut ActorLabel, &'static mut Node, &'static mut Visibility, &'static mut Text), (Without<ActorTooltip>, Without<ActorSummaryLine>)>,
     tooltip: Query<'w, 's, (&'static mut Node, &'static mut Visibility, &'static mut Text), (With<ActorTooltip>, Without<ActorLabel>)>,
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform), With<crate::MainCamera>>,
     windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
@@ -720,7 +748,8 @@ pub struct ActorUi<'w, 's> {
 /// # Refresh Actor Summary
 ///
 /// Spawns or despawns the screen UI with the open state, and refreshes the
-/// detail panel, labels, and hover tooltip.
+/// header, labels, and hover tooltip. Actor details live in the shared
+/// left detail box, drawn by `frame::refresh_frame`.
 #[allow(clippy::too_many_arguments)]
 pub fn refresh_actor_summary(
     mut commands: Commands,
@@ -728,14 +757,12 @@ pub fn refresh_actor_summary(
     snapshot: Res<SimSnapshot>,
     sim: Res<ActorSummarySim>,
     mode: Res<State<crate::AppMode>>,
-    mut mem: ResMut<ActorSummaryMemory>,
     mut ui: ActorUi,
 ) {
     let want = state.open && *mode.get() == crate::AppMode::Playing;
     let live = !ui.roots.is_empty();
     if want && !live {
         spawn_actor_ui(&mut commands);
-        mem.chips_for = None;
         return;
     }
     if !want {
@@ -765,87 +792,32 @@ pub fn refresh_actor_summary(
     for mut t in ui.summary.iter_mut() {
         set_text(&mut t, &summary);
     }
-
-    // Detail panel.
-    let selected = state.selected.filter(|k| node_of(&snapshot, *k).is_some());
-    let sel_node = selected.and_then(|k| node_of(&snapshot, k));
-    let children: Vec<ActorKey> = selected
-        .map(|k| snapshot.actors.iter().filter(|n| n.parent == Some(k)).map(|n| n.key).collect())
-        .unwrap_or_default();
-    for (mut t, field) in ui.texts.iter_mut() {
-        let s = match (field, sel_node) {
-            (ActorDetailText::Title, Some(n)) => n.name.clone(),
-            (ActorDetailText::Title, None) => "Actor details".into(),
-            (ActorDetailText::Kind, Some(n)) => format!("Type: {} {}", n.kind.name(), n.key.id()),
-            (ActorDetailText::Role, Some(n)) => format!("Role: {}", n.work_mode.label()),
-            (ActorDetailText::Wealth, Some(n)) => format!("Wealth: {}", fmt_num(n.wealth)),
-            (ActorDetailText::Cash, Some(n)) => format!("Purse: {}", fmt_num(n.cash)),
-            (ActorDetailText::Relative, Some(n)) => format!("Relative wealth: {:.0}%", n.relative_wealth * 100.0),
-            (ActorDetailText::Households, Some(n)) if n.kind == ActorSummaryKind::Pop => format!("Households: {:.1} | Labor sold today: {}", n.households, fmt_num(n.labor_sold)),
-            (ActorDetailText::Activity, Some(n)) => format!("Activity: {}", n.activity),
-            (ActorDetailText::ParentTitle, Some(n)) => match n.parent {
-                Some(_) if n.kind == ActorSummaryKind::Pop => "Employer (buys its labor)".into(),
-                Some(_) => "Parent".into(),
-                None => "Employer: none (follows its own point)".into(),
-            },
-            (ActorDetailText::WorkersTitle, Some(_)) => {
-                let workers = children.iter().filter(|c| matches!(c, ActorKey::Pop(_))).count();
-                let subs = children.len() - workers;
-                if subs > 0 {
-                    format!("Orbiting: {workers} workers, {subs} sub-actors")
-                } else {
-                    format!("Orbiting workers: {workers}")
-                }
+    for (mut t, mark) in ui.toggles.iter_mut() {
+        let s = match mark {
+            ActorNavLabel::Labels => {
+                if state.labels_on { "Labels: On" } else { "Labels: Off" }
             }
-            (ActorDetailText::Empty, None) => "Click a flier to inspect it. Click an employer or worker to jump to it.".into(),
-            (ActorDetailText::Empty, Some(_)) => String::new(),
-            (ActorDetailText::Counts, _) => format!("{} actors in this world", snapshot.actors.len()),
-            _ => String::new(),
+            ActorNavLabel::Overview => "Overview",
         };
-        set_text(&mut t, &s);
+        set_text(&mut t, s);
     }
-
-    let chips_key = (selected, children.clone(), sel_node.and_then(|n| n.parent));
-    if mem.chips_for.as_ref() != Some(&chips_key) {
-        mem.chips_for = Some(chips_key);
-        for (e, kids) in ui.parents.iter() {
-            if let Some(kids) = kids {
-                for k in kids.iter() {
-                    commands.entity(k).despawn();
-                }
+    for (action, mut bg) in ui.toggle_bg.iter_mut() {
+        let on = match action {
+            UiAction::ToggleActorLabels => Some(state.labels_on),
+            UiAction::ToggleActorOverview => Some(state.overview && state.selected.is_none()),
+            _ => None,
+        };
+        if let Some(on) = on {
+            let want = hex(if on { 0xF1DFA8 } else { CREAM });
+            if bg.0 != want {
+                bg.0 = want;
             }
-            if let Some(p) = sel_node.and_then(|n| n.parent) {
-                let text = name_of(&snapshot, p);
-                let color = node_of(&snapshot, p).map(actor_color).unwrap_or(PAPER_SHADE);
-                commands.entity(e).with_children(|c| chip(c, text, p, mix(color, CREAM, 0.5)));
-            }
-        }
-        for (e, kids) in ui.workers.iter() {
-            if let Some(kids) = kids {
-                for k in kids.iter() {
-                    commands.entity(k).despawn();
-                }
-            }
-            commands.entity(e).with_children(|c| {
-                for k in children.iter().take(24) {
-                    let color = node_of(&snapshot, *k).map(actor_color).unwrap_or(PAPER_SHADE);
-                    chip(c, name_of(&snapshot, *k), *k, mix(color, CREAM, 0.5));
-                }
-                if children.len() > 24 {
-                    c.spawn(label(format!("+{} more", children.len() - 24), 12.0, 0x5E5952));
-                }
-            });
         }
     }
 
-    // Labels: governments, institutions, firms, plus the selection group and hover.
-    let hi = highlighted(&sim.fliers, selected);
-    let want_labels: HashSet<ActorKey> = sim
-        .fliers
-        .iter()
-        .filter(|f| f.kind != ActorKind::Pop || hi.contains(&f.key) || state.hovered == Some(f.key))
-        .map(|f| f.key)
-        .collect();
+    // Labels.
+    let selected = state.selected.filter(|k| node_of(&snapshot, *k).is_some());
+    let want_labels: HashSet<ActorKey> = wanted_labels(&sim.fliers, selected, state.labels_on).into_iter().collect();
     let mut have: HashSet<ActorKey> = HashSet::new();
     for (e, l, _, _, _) in ui.labels.iter() {
         if want_labels.contains(&l.0) {
@@ -861,80 +833,59 @@ pub fn refresh_actor_summary(
     }
 
     let Ok((camera, cam_tf)) = ui.cameras.single() else { return };
-    let mut placed: Vec<(f32, f32, f32, f32)> = Vec::new();
-    // Flier bodies are obstacles too, so a label never covers a flier.
-    let mut bodies: Vec<(f32, f32, f32, f32)> = Vec::new();
-    for f in &sim.fliers {
-        if let Ok(p) = camera.world_to_viewport(cam_tf, LENS_ORIGIN + f.pos) {
-            let r = 7.0 + 6.0 * f.scale;
-            bodies.push((p.x - r, p.y - r * 0.7, r * 2.0, r * 1.4));
-        }
-    }
-    let overlaps = |x: f32, y: f32, w: f32, h: f32, list: &[(f32, f32, f32, f32)]| list.iter().any(|&(bx, by, bw, bh)| x < bx + bw && x + w > bx && y < by + bh && y + h > by);
-    // Place bigger actors first so their labels win.
-    let mut items: Vec<(Entity, ActorKey)> = ui.labels.iter().map(|(e, l, _, _, _)| (e, l.0)).collect();
-    items.sort_by_key(|(_, k)| (k.kind() == ActorSummaryKind::Pop, k.kind() as u8, k.id()));
     let view_w = ui.windows.single().map(|w| w.width()).unwrap_or(1600.0);
-    let panel_left = view_w - crate::FAVORITES_WIDTH - 16.0 - 300.0;
-    for (e, key) in items {
-        let Ok((_, _, mut node, mut vis, mut text)) = ui.labels.get_mut(e) else { continue };
+    let view_h = ui.windows.single().map(|w| w.height()).unwrap_or(900.0);
+    let right_limit = view_w - crate::FAVORITES_WIDTH - 4.0;
+    for (_, l, mut node, mut vis, mut text) in ui.labels.iter_mut() {
+        let key = l.0;
         let Some(f) = sim.flier(key) else {
-            *vis = Visibility::Hidden;
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
             continue;
         };
         let name = name_of(&snapshot, key);
         set_text(&mut text, &name);
         let Ok(p) = camera.world_to_viewport(cam_tf, LENS_ORIGIN + f.pos) else {
-            *vis = Visibility::Hidden;
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
             continue;
         };
         let w = name.len() as f32 * 6.4 + 8.0;
         let h = 15.0;
         let gap = 8.0 + 5.0 * f.scale;
-        // Candidate slots: above, below, right, left, then stacked further above/below.
-        let mut candidates: Vec<(f32, f32)> = vec![
-            (p.x - w / 2.0, p.y - gap - h),
-            (p.x - w / 2.0, p.y + gap),
-            (p.x + gap + 4.0, p.y - h / 2.0),
-            (p.x - gap - 4.0 - w, p.y - h / 2.0),
-        ];
-        for k in 1..4 {
-            candidates.push((p.x - w / 2.0, p.y - gap - h - k as f32 * (h + 1.0)));
-            candidates.push((p.x - w / 2.0, p.y + gap + k as f32 * (h + 1.0)));
+        // Fixed slot above the flier (below if it would leave the field), so a
+        // label keeps its place relative to its actor instead of jumping.
+        let mut y = p.y - gap - h;
+        if y < 104.0 {
+            y = p.y + gap;
         }
-        let mut chosen = None;
-        for (x, y) in candidates {
-            if x < 4.0 || x + w > panel_left || y < 104.0 || y + h > 690.0 {
-                continue;
-            }
-            if !overlaps(x, y, w, h, &placed) && !overlaps(x, y, w, h, &bodies) {
-                chosen = Some((x, y));
-                break;
-            }
-        }
-        match chosen {
-            Some((x, y)) => {
-                placed.push((x, y, w, h));
-                node.left = px(x);
-                node.top = px(y);
-                *vis = Visibility::Inherited;
-            }
-            None => {
-                *vis = Visibility::Hidden;
-            }
+        let x = (p.x - w / 2.0).clamp(4.0, (right_limit - w).max(4.0));
+        let off = p.x < -40.0 || p.x > view_w + 40.0 || y + h > view_h - crate::frame::BOTTOM_BAR_HEIGHT || y < 56.0;
+        node.left = px(x);
+        node.top = px(y);
+        let want = if off { Visibility::Hidden } else { Visibility::Inherited };
+        if *vis != want {
+            *vis = want;
         }
     }
 
     // Tooltip.
     let cursor = ui.windows.single().ok().and_then(|w| w.cursor_position());
     for (mut node, mut vis, mut text) in ui.tooltip.iter_mut() {
-        match (state.hovered.and_then(|k| node_of(&snapshot, k)), cursor) {
-            (Some(n), Some(c)) if state.hovered != selected => {
-                let parent = n.parent.map(|p| format!(" | employer {}", name_of(&snapshot, p))).unwrap_or_default();
-                set_text(&mut text, &format!("{} | {} | {} | wealth {}{}", n.name, n.kind.name(), n.work_mode.label(), fmt_num(n.wealth), parent));
+        match (state.hovered.filter(|h| Some(*h) != selected), cursor) {
+            (Some(k), Some(c)) => {
+                let s = match node_of(&snapshot, k) {
+                    Some(n) => format!("{} | {} | wealth {}", n.name, n.kind.name(), fmt_num(n.rolling_wealth)),
+                    None => name_of(&snapshot, k),
+                };
+                set_text(&mut text, &s);
                 node.left = px(c.x + 14.0);
                 node.top = px(c.y + 18.0);
-                *vis = Visibility::Inherited;
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
             }
             _ => {
                 if *vis != Visibility::Hidden {
@@ -946,7 +897,7 @@ pub fn refresh_actor_summary(
 }
 
 /// Nearest flier to a chart point, within `radius` (chart units), preferring
-/// the closest in screen x/y and then depth.
+/// the closest in screen x/y.
 pub fn flier_at(sim: &ActorSummarySim, point: Vec2, radius: f32) -> Option<ActorKey> {
     let mut best: Option<(f32, ActorKey)> = None;
     for f in &sim.fliers {
@@ -958,43 +909,169 @@ pub fn flier_at(sim: &ActorSummarySim, point: Vec2, radius: f32) -> Option<Actor
     best.map(|(_, k)| k)
 }
 
-pub const PICK_RADIUS: f32 = 0.55;
+/// Smallest pick radius in chart units.
+pub const PICK_RADIUS: f32 = 0.6;
+/// Pick tolerance in logical screen pixels, so fliers stay easy to click
+/// at any zoom.
+pub const PICK_PIXELS: f32 = 16.0;
+/// Pointer travel (logical px) under which a left press and release counts
+/// as a click rather than a left-drag pan.
+pub const DRAG_SLOP: f32 = 5.0;
 
-/// Hover and click picking on the Actor Summary.
+/// Pan and zoom of the Actor Summary camera.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct ActorCamera {
+    pub pan: Vec2,
+    pub zoom: f32,
+}
+
+impl Default for ActorCamera {
+    fn default() -> Self {
+        ActorCamera { pan: Vec2::ZERO, zoom: 1.0 }
+    }
+}
+
+/// Whether the pointer is over a UI node that takes picking. Nodes marked
+/// `Pickable::IGNORE` never enter the hover map, so the transparent Actor
+/// Summary containers do not count.
+pub fn pointer_over_ui(hover: &bevy::picking::hover::HoverMap, nodes: &Query<(), With<Node>>) -> bool {
+    hover.values().any(|hits| hits.keys().any(|e| nodes.get(*e).is_ok()))
+}
+
+/// Chart units per logical pixel at the current projection.
+fn world_per_px(projection: &Projection, window: &Window) -> f32 {
+    match projection {
+        Projection::Orthographic(o) => o.area.height() / window.height().max(1.0),
+        _ => crate::LENS_VIEW_HEIGHT / window.height().max(1.0),
+    }
+}
+
+/// Drag state of the Actor Summary pointer.
+#[derive(Default)]
+pub struct ActorDrag {
+    left_press: Option<Vec2>,
+    last: Option<Vec2>,
+    dragged: bool,
+}
+
+/// # Actor Pointer
+///
+/// Hovers and selects the flier under the cursor. A left click selects
+/// (clicking empty space clears the selection); a left drag past
+/// [DRAG_SLOP] pans instead. Right- and middle-drag pan too.
 #[allow(clippy::too_many_arguments)]
 pub fn actor_pointer(
     buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    cameras: Query<(&Camera, &GlobalTransform), With<crate::MainCamera>>,
+    cameras: Query<(&Camera, &GlobalTransform, &Projection), With<crate::MainCamera>>,
     hover: Res<bevy::picking::hover::HoverMap>,
     nodes: Query<(), With<Node>>,
     mut state: ResMut<ActorSummaryState>,
     sim: Res<ActorSummarySim>,
+    mut cam: ResMut<ActorCamera>,
+    mut drag: Local<ActorDrag>,
 ) {
     if !state.open {
         if state.hovered.is_some() {
             state.hovered = None;
         }
+        *drag = ActorDrag::default();
         return;
     }
-    let over_ui = hover.values().any(|hits| hits.keys().any(|e| nodes.get(*e).is_ok()));
+    let over_ui = pointer_over_ui(&hover, &nodes);
+    let (Ok(window), Ok((camera, cam_tf, projection))) = (windows.single(), cameras.single()) else { return };
+    let cursor = window.cursor_position();
+    let wpp = world_per_px(projection, window);
+    let radius = (PICK_PIXELS * wpp).max(PICK_RADIUS);
     let hit = if over_ui {
         None
     } else {
-        let (Ok(window), Ok((camera, cam_tf))) = (windows.single(), cameras.single()) else { return };
-        window
-            .cursor_position()
-            .and_then(|c| crate::lens_ui::cursor_on_chart(camera, cam_tf, c))
-            .and_then(|p| flier_at(&sim, p, PICK_RADIUS))
+        cursor.and_then(|c| crate::lens_ui::cursor_on_chart(camera, cam_tf, c)).and_then(|p| flier_at(&sim, p, radius))
     };
     if state.hovered != hit {
         state.hovered = hit;
     }
-    if buttons.just_pressed(MouseButton::Left) && !over_ui && state.selected != hit {
-        state.selected = hit;
+
+    // Panning.
+    let pan_buttons = buttons.pressed(MouseButton::Right) || buttons.pressed(MouseButton::Middle);
+    if buttons.just_pressed(MouseButton::Left) {
+        drag.left_press = if over_ui { None } else { cursor };
+        drag.dragged = false;
+    }
+    let left_drag = drag.left_press.is_some() && buttons.pressed(MouseButton::Left);
+    if left_drag
+        && let (Some(c), Some(start)) = (cursor, drag.left_press)
+        && (c - start).length() > DRAG_SLOP
+    {
+        drag.dragged = true;
+    }
+    if (pan_buttons || (left_drag && drag.dragged))
+        && let (Some(c), Some(prev)) = (cursor, drag.last)
+    {
+        let d = c - prev;
+        cam.pan += Vec2::new(-d.x, d.y) * wpp;
+        cam.pan = cam.pan.clamp(Vec2::splat(-40.0), Vec2::splat(40.0));
+    }
+    drag.last = cursor;
+
+    if buttons.just_released(MouseButton::Left) {
+        if drag.left_press.take().is_some() && !drag.dragged && !over_ui && state.selected != hit {
+            state.selected = hit;
+        }
+        drag.dragged = false;
     }
 }
 
+/// # Actor Navigation
+///
+/// Zooms the Actor Summary with the mouse wheel or +/- and pans with
+/// WASD or arrow keys.
+#[allow(clippy::too_many_arguments)]
+pub fn actor_navigation(
+    time: Res<Time>,
+    state: Res<ActorSummaryState>,
+    mode: Res<State<crate::AppMode>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    hover: Res<bevy::picking::hover::HoverMap>,
+    nodes: Query<(), With<Node>>,
+    mut cam: ResMut<ActorCamera>,
+) {
+    let wheel_delta: f32 = wheel.read().map(|w| w.y).sum();
+    if !state.open || *mode.get() != crate::AppMode::Playing {
+        return;
+    }
+    let over_ui = pointer_over_ui(&hover, &nodes);
+    let mut zoom_steps = 0.0;
+    if !over_ui {
+        zoom_steps += wheel_delta;
+    }
+    if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+        zoom_steps += 1.0;
+    }
+    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+        zoom_steps -= 1.0;
+    }
+    if zoom_steps != 0.0 {
+        cam.zoom = (cam.zoom * 1.12f32.powf(zoom_steps)).clamp(0.3, 6.0);
+    }
+    let speed = 14.0 / cam.zoom * time.delta_secs();
+    let mut dir = Vec2::ZERO;
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+        dir.x -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+        dir.x += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+        dir.y += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+        dir.y -= 1.0;
+    }
+    cam.pan += dir * speed;
+    cam.pan = cam.pan.clamp(Vec2::splat(-40.0), Vec2::splat(40.0));
+}
 
 #[cfg(test)]
 mod tests {
@@ -1006,7 +1083,7 @@ mod tests {
         for _ in 0..days {
             state.advance_turn();
         }
-        crate::sim_bridge::capture_actors(&state)
+        crate::sim_bridge::capture_actors(&state, None).0
     }
 
     fn node(key: ActorKey, wealth: f64, rel: f64, parent: Option<ActorKey>, mode: WorkMode) -> ActorNodeSnapshot {
@@ -1015,6 +1092,7 @@ mod tests {
             name: format!("{key:?}"),
             kind: key.kind(),
             wealth,
+            rolling_wealth: wealth,
             cash: wealth,
             relative_wealth: rel,
             parent,
@@ -1268,4 +1346,87 @@ mod tests {
         assert_eq!(actor_batches(&mut w), 0);
         assert_eq!(lens_batches(&mut w), 10, "Market Lens returns");
     }
+
+    #[test]
+    fn actor_summary_ui_root_does_not_block_3d_picking() {
+        let mut world = World::new();
+        world.run_system_once(|mut commands: Commands| spawn_actor_ui(&mut commands)).unwrap();
+        let root = world.query_filtered::<Entity, With<ActorSummaryRoot>>().single(&world).unwrap();
+        let buttons: std::collections::HashSet<Entity> = world.query_filtered::<Entity, With<Button>>().iter(&world).collect();
+        assert!(buttons.len() >= 4, "back, overview, labels, reset");
+        let parents: std::collections::HashMap<Entity, Entity> = world.query::<(Entity, &ChildOf)>().iter(&world).map(|(e, c)| (e, c.parent())).collect();
+        let inside_button = |mut e: Entity| {
+            loop {
+                if buttons.contains(&e) {
+                    return true;
+                }
+                match parents.get(&e) {
+                    Some(&p) => e = p,
+                    None => return false,
+                }
+            }
+        };
+        let mut checked = 0;
+        let mut nodes: Vec<Entity> = world.query_filtered::<Entity, With<Node>>().iter(&world).collect();
+        nodes.retain(|e| {
+            let mut cur = *e;
+            if cur == root {
+                return true;
+            }
+            while let Some(&p) = parents.get(&cur) {
+                if p == root {
+                    return true;
+                }
+                cur = p;
+            }
+            false
+        });
+        for e in nodes {
+            if inside_button(e) {
+                continue;
+            }
+            let pick = world.get::<bevy::picking::Pickable>(e);
+            assert!(pick.is_some_and(|p| !p.should_block_lower), "non-button node {e:?} under the Actor Summary root must be Pickable::IGNORE");
+            checked += 1;
+        }
+        assert!(checked > 5, "checked the overlay containers");
+    }
+
+    #[test]
+    fn labels_hidden_by_default_and_only_selection_when_off() {
+        let nodes = vec![
+            node(ActorKey::Firm(1), 500.0, 0.8, None, WorkMode::Independent),
+            node(ActorKey::Government(1), 800.0, 0.9, None, WorkMode::Independent),
+            node(ActorKey::Pop(1), 10.0, 0.2, Some(ActorKey::Firm(1)), WorkMode::Employed),
+        ];
+        let mut sim = ActorSummarySim::default();
+        sync_fliers(&mut sim, &nodes);
+        assert!(!ActorSummaryState::default().labels_on, "labels default off");
+        assert!(wanted_labels(&sim.fliers, None, false).is_empty(), "no labels when nothing is selected");
+        let sel = wanted_labels(&sim.fliers, Some(ActorKey::Pop(1)), false);
+        assert_eq!(sel.len(), 2);
+        assert!(sel.contains(&ActorKey::Pop(1)) && sel.contains(&ActorKey::Firm(1)));
+        let on = wanted_labels(&sim.fliers, None, true);
+        assert!(on.contains(&ActorKey::Firm(1)) && on.contains(&ActorKey::Government(1)));
+        assert!(!on.contains(&ActorKey::Pop(1)), "orbiting workers are not in the stable label set");
+        // Stable across calls.
+        assert_eq!(on, wanted_labels(&sim.fliers, None, true));
+    }
+
+    #[test]
+    fn anchors_glide_toward_new_wealth_positions() {
+        let nodes = vec![node(ActorKey::Firm(1), 500.0, 0.2, None, WorkMode::Independent)];
+        let mut sim = ActorSummarySim::default();
+        sync_fliers(&mut sim, &nodes);
+        step_fliers(&mut sim, 0.016);
+        let richer = vec![node(ActorKey::Firm(1), 5000.0, 0.9, None, WorkMode::Independent)];
+        sync_fliers(&mut sim, &richer);
+        let before = sim.flier(ActorKey::Firm(1)).unwrap().anchor;
+        let target = sim.flier(ActorKey::Firm(1)).unwrap().anchor_target;
+        assert!((before - target).length() > 1.0);
+        step_fliers(&mut sim, 0.016);
+        let after = sim.flier(ActorKey::Firm(1)).unwrap().anchor;
+        assert!(after.y > before.y && after.y < target.y, "anchor glides, it does not jump");
+    }
+
 }

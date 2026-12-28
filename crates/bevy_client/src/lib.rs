@@ -231,6 +231,18 @@ pub enum UiAction {
     CloseActors,
     /// Select an actor on the Actor Summary screen.
     SelectActor(sim_bridge::ActorKey),
+    /// Open the Actor Summary screen (from the firms overview).
+    OpenActorSummary,
+    /// Show or hide the all-actor-categories overview in the left box.
+    ToggleActorOverview,
+    /// Leave the selected actor's details (back to the overview, or close).
+    CloseActorDetail,
+    /// Show or hide stable labels on the Actor Summary.
+    ToggleActorLabels,
+    /// Reset the Actor Summary pan and zoom.
+    ResetActorView,
+    /// Pin or unpin an actor in the Favorites bar.
+    ToggleActorPin(sim_bridge::ActorKey),
 }
 
 /// Text fields the UI refreshes.
@@ -294,6 +306,8 @@ pub fn build_app() -> App {
     .init_resource::<actor_summary::ActorSummarySim>()
     .init_resource::<actor_summary::ActorSummaryMemory>()
     .init_resource::<actor_summary::PackedActors>()
+    .init_resource::<actor_summary::ActorCamera>()
+    .init_resource::<frame::ActorPrefs>()
     .init_resource::<frame::TickerRightClicks>()
     .init_resource::<frame::GoodLeftClicks>()
     .init_resource::<frame::TickerScroll>()
@@ -327,12 +341,11 @@ pub fn build_app() -> App {
             tech_tree::refresh_tech_tree,
             frame::refresh_pills.run_if(frame::pills_dirty),
             frame::scroll_ticker,
-            frame::scroll_favorites,
             lens::update_anchor_marker,
             place_labels,
         ),
     )
-    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary).chain())
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites).chain())
     .add_systems(Update, update_fps);
     app
 }
@@ -958,7 +971,15 @@ fn on_button(
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
         UiAction::ToggleTechTree | UiAction::CloseTechTree | UiAction::SelectTech(_) => {}
-        UiAction::ToggleActors | UiAction::CloseActors | UiAction::SelectActor(_) => {}
+        UiAction::ToggleActors
+        | UiAction::CloseActors
+        | UiAction::SelectActor(_)
+        | UiAction::OpenActorSummary
+        | UiAction::ToggleActorOverview
+        | UiAction::CloseActorDetail
+        | UiAction::ToggleActorLabels
+        | UiAction::ResetActorView
+        | UiAction::ToggleActorPin(_) => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -1031,6 +1052,8 @@ fn on_popup_button(
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
+    mut actor_prefs: ResMut<frame::ActorPrefs>,
+    mut actor_cam: ResMut<actor_summary::ActorCamera>,
     selected_good: Res<lens::SelectedGood>,
     view: Res<View>,
     mut bridge: ResMut<ThreadedSim>,
@@ -1075,7 +1098,39 @@ fn on_popup_button(
             }
         }
         UiAction::CloseActors => actors_screen.open = false,
-        UiAction::SelectActor(key) => actors_screen.selected = Some(key),
+        UiAction::SelectActor(key) => {
+            actors_screen.selected = Some(key);
+            // Pinned actors in the Favorites bar open the Actor Summary.
+            if !actors_screen.open {
+                actors_screen.open = true;
+                tech_tree.open = false;
+                if expanded.is_open() {
+                    expanded.good = None;
+                    bridge.send(SimCommand::InspectGood(None));
+                }
+            }
+        }
+        UiAction::OpenActorSummary => {
+            actors_screen.open = true;
+            actors_screen.selected = None;
+            // Keep the overview the player came from in the left box.
+            actors_screen.overview = true;
+            tech_tree.open = false;
+            if expanded.is_open() {
+                expanded.good = None;
+                bridge.send(SimCommand::InspectGood(None));
+            }
+        }
+        UiAction::ToggleActorOverview => {
+            actors_screen.overview = !actors_screen.overview;
+            if actors_screen.overview {
+                actors_screen.selected = None;
+            }
+        }
+        UiAction::CloseActorDetail => actors_screen.selected = None,
+        UiAction::ToggleActorLabels => actors_screen.labels_on = !actors_screen.labels_on,
+        UiAction::ToggleActorPin(key) => actor_prefs.toggle(key),
+        UiAction::ResetActorView => *actor_cam = actor_summary::ActorCamera::default(),
         UiAction::SelectTech(tech) => tech_tree.selected = Some(tech),
         UiAction::ExpandGood => {
             if let Some(good) = selected_good.0 {
@@ -1466,6 +1521,7 @@ fn update_camera(
     mut blend: ResMut<CameraBlend>,
     mut cams: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
     actors_screen: Res<actor_summary::ActorSummaryState>,
+    actor_cam: Res<actor_summary::ActorCamera>,
 ) {
     // The Actor Summary shares the lens framing: face-on to the chart plane.
     let target = if *view == View::MarketLens || actors_screen.open { 1.0 } else { 0.0 };
@@ -1483,7 +1539,9 @@ fn update_camera(
     let e = s * s * (3.0 - 2.0 * s);
     let hex_look = home.look;
     let hex_pos = hex_look + framing::HEX_EYE_OFFSET;
-    let pan = Vec3::new(lens_cam.pan.x, lens_cam.pan.y, 0.0);
+    // The Actor Summary has its own pan and zoom.
+    let (cam_pan, cam_zoom) = if actors_screen.open { (actor_cam.pan, actor_cam.zoom) } else { (lens_cam.pan, lens_cam.zoom) };
+    let pan = Vec3::new(cam_pan.x, cam_pan.y, 0.0);
     // Face-on to the chart plane so X is screen right and Y is screen up.
     let lens_pos = LENS_ORIGIN + pan + Vec3::new(0.0, 0.0, 30.0);
     let lens_look = LENS_ORIGIN + pan;
@@ -1496,7 +1554,7 @@ fn update_camera(
         if tf.translation != want_tf.translation || tf.rotation != want_tf.rotation || tf.scale != want_tf.scale {
             *tf = want_tf;
         }
-        let lens_height = LENS_VIEW_HEIGHT / lens_cam.zoom;
+        let lens_height = LENS_VIEW_HEIGHT / cam_zoom;
         let height = home.height + (lens_height - home.height) * e;
         let same = matches!(&*proj, Projection::Orthographic(o) if matches!(o.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height));
         if !same {

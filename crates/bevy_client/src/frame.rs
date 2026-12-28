@@ -221,6 +221,10 @@ pub(crate) enum DetailKey {
     None,
     Good(usize),
     Sector(Sector),
+    /// All-actor-categories overview (firms sector, or Overview toggle).
+    ActorOverview,
+    /// One actor's details.
+    Actor(crate::sim_bridge::ActorKey),
 }
 
 /// Marks a text (or swatch) that shows one live value, updated in place.
@@ -481,6 +485,9 @@ pub struct FrameZones {
 pub struct FrameMemory {
     detail: Option<(DetailKey, bool)>,
     favs: Option<Vec<usize>>,
+    /// Pinned actors (by kind) and their names, as last built.
+    pinned_actors: Option<Vec<(crate::sim_bridge::ActorKey, String)>>,
+    favs_built: bool,
     ticker: Option<Vec<(usize, String)>>,
     /// Persistent per-world ticker order.
     order: TickerOrder,
@@ -497,6 +504,15 @@ pub struct FrameMemory {
 /// color buttons are never despawned under the pointer. Favorites and
 /// ticker pills are likewise rebuilt only when the set of goods changes.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ActorFrameInputs<'w, 's> {
+    screen: Res<'w, crate::actor_summary::ActorSummaryState>,
+    prefs: Res<'w, ActorPrefs>,
+    cells: Query<'w, 's, (&'static ActorCell, &'static mut Text), Without<DetailCell>>,
+    mode: Res<'w, State<AppMode>>,
+    expanded: Res<'w, crate::good_details::ExpandedDetails>,
+}
+
 pub fn refresh_frame(
     mut commands: Commands,
     snapshot: Res<SimSnapshot>,
@@ -505,13 +521,12 @@ pub fn refresh_frame(
     prefs: Res<GoodPrefs>,
     hidden: Res<HiddenGoods>,
     view: Res<View>,
-    mode: Res<State<AppMode>>,
-    expanded: Res<crate::good_details::ExpandedDetails>,
+    mut actors: ActorFrameInputs,
     bodies: Query<Entity, With<DetailBody>>,
     mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPopout>)>,
-    mut titles: Query<(&crate::UiText, &mut Text), Without<DetailCell>>,
+    mut titles: Query<(&crate::UiText, &mut Text), (Without<DetailCell>, Without<ActorCell>)>,
     zones: Query<(Entity, Option<&Children>, &mut Node, Has<HiddenGoodsPopout>, Has<FavoritesZone>, Has<TickerTrack>), FrameZones>,
-    mut cells: Query<(&DetailCell, &mut Text, Option<&mut TextColor>), Without<crate::UiText>>,
+    mut cells: Query<(&DetailCell, &mut Text, Option<&mut TextColor>), (Without<crate::UiText>, Without<ActorCell>)>,
     mut cell_nodes: Query<(&DetailCell, &mut BackgroundColor, &mut Node), (Without<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPopout>, Without<TickerTrack>)>,
     mut last: Local<FrameMemory>,
 ) {
@@ -524,8 +539,10 @@ pub fn refresh_frame(
         || prefs.is_changed()
         || hidden.is_changed()
         || view.is_changed()
-        || mode.is_changed()
-        || expanded.is_changed();
+        || actors.mode.is_changed()
+        || actors.expanded.is_changed()
+        || actors.screen.is_changed()
+        || actors.prefs.is_changed();
     if inputs_changed {
         last.settle = 2;
     } else if last.settle > 0 {
@@ -533,13 +550,26 @@ pub fn refresh_frame(
     } else {
         return;
     }
-    let playing = *mode.get() == AppMode::Playing;
+    let playing = *actors.mode.get() == AppMode::Playing;
     let key = if !playing {
         DetailKey::None
+    } else if actors.screen.open {
+        // Actor Summary: the left box holds the selected actor, else the
+        // overview if asked for, else nothing.
+        match actors.screen.selected.filter(|k| actor_node(&snapshot, *k).is_some()) {
+            Some(k) => DetailKey::Actor(k),
+            None if actors.screen.overview => DetailKey::ActorOverview,
+            None => DetailKey::None,
+        }
     } else if let Some(g) = selected_good.0.filter(|g| quote_of(&snapshot, *g).is_some()) {
         DetailKey::Good(g)
     } else if *view == View::HomeHex {
-        selection.sector.map(DetailKey::Sector).unwrap_or(DetailKey::None)
+        match selection.sector {
+            // The Industrial & Commercial Firms sector is the overview of
+            // every actor category.
+            Some(Sector::Firms) => DetailKey::ActorOverview,
+            other => other.map(DetailKey::Sector).unwrap_or(DetailKey::None),
+        }
     } else {
         DetailKey::None
     };
@@ -548,19 +578,21 @@ pub fn refresh_frame(
         last.detail = Some((key.clone(), show_lens_button));
         for mut node in bars.iter_mut() {
             // Tucked away while Expanded Good Details has the canvas.
-            node.display = if key == DetailKey::None || expanded.is_open() { Display::None } else { Display::Flex };
+            node.display = if key == DetailKey::None || actors.expanded.is_open() { Display::None } else { Display::Flex };
         }
         for body in bodies.iter() {
             commands.entity(body).despawn_related::<Children>();
             commands.entity(body).with_children(|p| match &key {
                 DetailKey::Good(g) => build_good_detail(p, *g, &prefs),
                 DetailKey::Sector(sector) => build_sector_detail(p, *sector, &snapshot),
+                DetailKey::ActorOverview => build_actor_overview(p, actors.screen.open),
+                DetailKey::Actor(k) => build_actor_detail(p, *k, &snapshot, &actors.prefs, actors.screen.overview),
                 DetailKey::None => {}
             });
         }
     }
     for mut node in bars.iter_mut() {
-        let want = if key == DetailKey::None || expanded.is_open() { Display::None } else { Display::Flex };
+        let want = if key == DetailKey::None || actors.expanded.is_open() { Display::None } else { Display::Flex };
         if node.display != want {
             node.display = want;
         }
@@ -570,6 +602,8 @@ pub fn refresh_frame(
             let s = match &key {
                 DetailKey::Good(g) => quote_of(&snapshot, *g).map(|q| q.name.clone()).unwrap_or_default(),
                 DetailKey::Sector(s) => s.name().to_string(),
+                DetailKey::ActorOverview => "Actor Overview".to_string(),
+                DetailKey::Actor(k) => actor_node(&snapshot, *k).map(|n| n.name.clone()).unwrap_or_default(),
                 DetailKey::None => String::new(),
             };
             if t.0 != s {
@@ -581,7 +615,7 @@ pub fn refresh_frame(
     let (good_q, sector) = match &key {
         DetailKey::Good(g) => (quote_of(&snapshot, *g), None),
         DetailKey::Sector(s) => (None, Some(*s)),
-        DetailKey::None => (None, None),
+        DetailKey::None | DetailKey::ActorOverview | DetailKey::Actor(_) => (None, None),
     };
     for (cell, mut t, color) in cells.iter_mut() {
         let (s, c) = cell_value(*cell, good_q, &snapshot, sector, &prefs);
@@ -614,6 +648,17 @@ pub fn refresh_frame(
                     node.border = want;
                 }
             }
+        }
+    }
+
+    let selected_actor = match &key {
+        DetailKey::Actor(k) => Some(*k),
+        _ => None,
+    };
+    for (cell, mut t) in actors.cells.iter_mut() {
+        let s = actor_cell_value(*cell, &snapshot, selected_actor, &actors.prefs);
+        if t.0 != s {
+            t.0 = s;
         }
     }
 
@@ -665,8 +710,12 @@ pub fn refresh_frame(
         .cloned()
         .collect();
     let favs: Vec<usize> = ticker_order(&pinned);
-    if last.favs.as_ref() != Some(&favs) {
+    let groups = pinned_actor_groups(&snapshot, &actors.prefs);
+    let pinned_actors: Vec<(crate::sim_bridge::ActorKey, String)> = groups.iter().flat_map(|(_, ks)| ks.iter().map(|k| (*k, actor_node(&snapshot, *k).map(|n| n.name.clone()).unwrap_or_default()))).collect();
+    if last.favs.as_ref() != Some(&favs) || last.pinned_actors.as_ref() != Some(&pinned_actors) || !last.favs_built {
         last.favs = Some(favs.clone());
+        last.pinned_actors = Some(pinned_actors.clone());
+        last.favs_built = true;
         let fav_zones: Vec<Entity> = zones.iter().filter(|(_, _, _, _, f, _)| *f).map(|(e, ..)| e).collect();
         for zone in fav_zones {
             commands.entity(zone).despawn_related::<Children>();
@@ -681,6 +730,7 @@ pub fn refresh_frame(
                         favorite_row(p, q, &prefs, i);
                     }
                 }
+                pinned_actor_rows(p, &snapshot, &groups);
             });
         }
     }
@@ -1533,5 +1583,338 @@ mod perf_tests {
         assert!(next > -(width - 1.0) - TICKER_SPEED + width - 1e-3);
         assert!(-next < width);
         assert_eq!(advance_ticker(0.0, 0.0, 4), 0.0);
+    }
+}
+/// # Actor Prefs
+///
+/// Actors pinned by the player, shown in the Favorites bar by kind.
+#[derive(Resource, Default, Debug, Clone, PartialEq)]
+pub struct ActorPrefs {
+    pub pinned: std::collections::BTreeSet<crate::sim_bridge::ActorKey>,
+}
+
+impl ActorPrefs {
+    pub fn toggle(&mut self, key: crate::sim_bridge::ActorKey) {
+        if !self.pinned.remove(&key) {
+            self.pinned.insert(key);
+        }
+    }
+
+    pub fn is_pinned(&self, key: crate::sim_bridge::ActorKey) -> bool {
+        self.pinned.contains(&key)
+    }
+}
+
+fn actor_button(p: &mut ChildSpawnerCommands, text: &str, action: UiAction, bg: u32) {
+    p.spawn((
+        Button,
+        action,
+        Node {
+            min_width: px(90),
+            height: px(26),
+            border: UiRect::all(px(1)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(px(8)),
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(bg)),
+    ))
+    .with_child(label(text, 14.0, INK));
+}
+
+fn actor_node<'a>(snapshot: &'a SimSnapshot, key: crate::sim_bridge::ActorKey) -> Option<&'a crate::sim_bridge::ActorNodeSnapshot> {
+    snapshot.actors.iter().find(|n| n.key == key)
+}
+
+fn actor_chip(p: &mut ChildSpawnerCommands, snapshot: &SimSnapshot, key: crate::sim_bridge::ActorKey) {
+    let n = actor_node(snapshot, key);
+    let name = n.map(|n| n.name.clone()).unwrap_or_else(|| format!("{} {}", key.kind().name(), key.id()));
+    let color = n.map(crate::actor_summary::actor_color).unwrap_or(PAPER_SHADE);
+    p.spawn((
+        Button,
+        UiAction::SelectActor(key),
+        Node { padding: UiRect::axes(px(6), px(2)), border: UiRect::all(px(1)), ..default() },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(color).with_alpha(0.55)),
+    ))
+    .with_child(label(name, 12.0, INK));
+}
+
+/// Live value cells of the actor detail and overview in the left box.
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorCell {
+    Kind,
+    Role,
+    Wealth,
+    Rolling,
+    Cash,
+    Relative,
+    Households,
+    Activity,
+    Workers,
+    PinLabel,
+    Overview(u8),
+    PinnedWealth(crate::sim_bridge::ActorKey),
+}
+
+/// # Build Actor Detail
+///
+/// One actor's details in the left detail box.
+fn build_actor_detail(p: &mut ChildSpawnerCommands, key: crate::sim_bridge::ActorKey, snapshot: &SimSnapshot, prefs: &ActorPrefs, overview_on: bool) {
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, flex_wrap: FlexWrap::Wrap, row_gap: px(4), ..default() }).with_children(|row| {
+        actor_button(row, if overview_on { "< Overview" } else { "Close" }, UiAction::CloseActorDetail, CREAM);
+        let pinned = prefs.is_pinned(key);
+        row.spawn((
+            Button,
+            UiAction::ToggleActorPin(key),
+            Node { min_width: px(110), height: px(26), border: UiRect::all(px(1)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::horizontal(px(8)), ..default() },
+            BorderColor::all(hex(INK)),
+            BackgroundColor(hex(if pinned { 0xF1DFA8 } else { CREAM })),
+        ))
+        .with_child((label(if pinned { "Unpin" } else { "Pin favorite" }, 14.0, INK), ActorCell::PinLabel));
+    });
+    let Some(n) = actor_node(snapshot, key) else {
+        p.spawn(label("This actor is no longer in the world.", 13.0, MUTED));
+        return;
+    };
+    for cell in [ActorCell::Kind, ActorCell::Role, ActorCell::Wealth, ActorCell::Rolling, ActorCell::Cash, ActorCell::Relative, ActorCell::Households, ActorCell::Activity] {
+        p.spawn((label("", 13.0, INK), cell));
+    }
+    match n.parent {
+        Some(parent) => {
+            let title = if n.kind == crate::sim_bridge::ActorSummaryKind::Pop { "Employer (buys its labor)" } else { "Parent" };
+            p.spawn(label(title, 13.0, MUTED));
+            p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6), ..default() }).with_children(|c| actor_chip(c, snapshot, parent));
+        }
+        None => {
+            p.spawn(label("Employer: none (follows its own point)", 13.0, MUTED));
+        }
+    }
+    let children: Vec<crate::sim_bridge::ActorKey> = snapshot.actors.iter().filter(|m| m.parent == Some(key)).map(|m| m.key).collect();
+    if !children.is_empty() {
+        p.spawn((label("", 13.0, MUTED), ActorCell::Workers));
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6), ..default() }).with_children(|c| {
+            for k in children.iter().take(30) {
+                actor_chip(c, snapshot, *k);
+            }
+            if children.len() > 30 {
+                c.spawn(label(format!("+{} more", children.len() - 30), 12.0, MUTED));
+            }
+        });
+    }
+}
+
+/// Overview rows: (label, cell index).
+const OVERVIEW_ROWS: [(&str, u8); 26] = [
+    ("Firms", 0),
+    ("Total wealth", 1),
+    ("Average wealth", 2),
+    ("Profit today", 3),
+    ("Average ROI today", 4),
+    ("Profitable firms", 5),
+    ("Pops", 6),
+    ("Households", 7),
+    ("Total wealth", 8),
+    ("Average wealth", 9),
+    ("Average standard of living", 10),
+    ("Employed | subsistence", 11),
+    ("Craft | independent", 12),
+    ("Institutions", 13),
+    ("Total wealth", 14),
+    ("Followers (believer households)", 15),
+    ("Tithe today", 16),
+    ("Governments", 17),
+    ("Wealth (after debt)", 18),
+    ("Treasury", 19),
+    ("Revenue today", 20),
+    ("Expenses today", 21),
+    ("Tax collected today", 22),
+    ("Wages paid today", 23),
+    ("Debt", 24),
+    ("Balance today", 25),
+];
+
+fn overview_value(i: u8, o: &crate::sim_bridge::ActorOverviewSnapshot) -> String {
+    use crate::actor_summary::fmt_num;
+    match i {
+        0 => format!("{}", o.firms),
+        1 => fmt_num(o.firm_wealth),
+        2 => fmt_num(o.firm_avg_wealth),
+        3 => fmt_num(o.firm_profit),
+        4 => format!("{:.2}%", o.firm_avg_roi * 100.0),
+        5 => format!("{} of {}", o.profitable_firms, o.firms),
+        6 => format!("{}", o.pops),
+        7 => format!("{:.0}", o.households),
+        8 => fmt_num(o.pop_wealth),
+        9 => fmt_num(o.pop_avg_wealth),
+        10 => format!("{:.2}", o.pop_sol),
+        11 => format!("{} | {}", o.employed, o.subsistence),
+        12 => format!("{} | {}", o.craft, o.independent_pops),
+        13 => format!("{}", o.institutions),
+        14 => fmt_num(o.institution_wealth),
+        15 => format!("{:.1}", o.institution_followers),
+        16 => fmt_num(o.institution_tithe),
+        17 => format!("{}", o.governments),
+        18 => fmt_num(o.government_wealth),
+        19 => fmt_num(o.government_treasury),
+        20 => fmt_num(o.government_revenue),
+        21 => fmt_num(o.government_expenses),
+        22 => fmt_num(o.government_tax),
+        23 => fmt_num(o.government_wages),
+        24 => fmt_num(o.government_debt),
+        _ => fmt_num(o.government_revenue - o.government_expenses),
+    }
+}
+
+fn overview_heading(i: u8) -> Option<&'static str> {
+    match i {
+        0 => Some("Firms"),
+        6 => Some("Pops"),
+        13 => Some("Institutions"),
+        17 => Some("Governments"),
+        _ => None,
+    }
+}
+
+/// # Build Actor Overview
+///
+/// The all-actor-categories overview in the left detail box.
+fn build_actor_overview(p: &mut ChildSpawnerCommands, actors_open: bool) {
+    if !actors_open {
+        p.spawn(Node { column_gap: px(6), ..default() }).with_children(|row| {
+            actor_button(row, "Open Actor Summary", UiAction::OpenActorSummary, CREAM);
+        });
+    }
+    for (name, i) in OVERVIEW_ROWS {
+        if let Some(h) = overview_heading(i) {
+            p.spawn((Node { margin: UiRect::top(px(2)), border: UiRect::bottom(px(1)), ..default() }, BorderColor::all(hex(INK)), bevy::picking::Pickable::IGNORE)).with_child(label(h, 14.0, INK));
+        }
+        p.spawn(Node { width: percent(100), justify_content: JustifyContent::SpaceBetween, column_gap: px(8), ..default() }).with_children(|row| {
+            row.spawn(label(name, 13.0, MUTED));
+            row.spawn((label("", 13.0, INK), ActorCell::Overview(i)));
+        });
+    }
+}
+
+fn actor_cell_value(cell: ActorCell, snapshot: &SimSnapshot, selected: Option<crate::sim_bridge::ActorKey>, prefs: &ActorPrefs) -> String {
+    use crate::actor_summary::fmt_num;
+    match cell {
+        ActorCell::Overview(i) => overview_value(i, &snapshot.actor_overview),
+        ActorCell::PinnedWealth(k) => actor_node(snapshot, k).map(|n| fmt_num(n.rolling_wealth)).unwrap_or_default(),
+        ActorCell::PinLabel => selected.map(|k| if prefs.is_pinned(k) { "Unpin" } else { "Pin favorite" }).unwrap_or("").to_string(),
+        other => {
+            let Some(n) = selected.and_then(|k| actor_node(snapshot, k)) else { return String::new() };
+            match other {
+                ActorCell::Kind => format!("Type: {} {}", n.kind.name(), n.key.id()),
+                ActorCell::Role => format!("Role: {}", n.work_mode.label()),
+                ActorCell::Wealth => format!("Wealth: {}", fmt_num(n.wealth)),
+                ActorCell::Rolling => format!("Wealth ({}-day avg): {}", ROLLING_WINDOW_DAYS, fmt_num(n.rolling_wealth)),
+                ActorCell::Cash => format!("Purse: {}", fmt_num(n.cash)),
+                ActorCell::Relative => format!("Relative wealth: {:.0}%", n.relative_wealth * 100.0),
+                ActorCell::Households if n.kind == crate::sim_bridge::ActorSummaryKind::Pop => {
+                    format!("Households: {:.1} | Labor sold today: {}", n.households, fmt_num(n.labor_sold))
+                }
+                ActorCell::Activity => format!("Activity: {}", n.activity),
+                ActorCell::Workers => {
+                    let children = snapshot.actors.iter().filter(|m| m.parent == Some(n.key)).count();
+                    format!("Orbiting workers and sub-actors: {children}")
+                }
+                _ => String::new(),
+            }
+        }
+    }
+}
+
+/// Pinned actors grouped by kind, in Favorites order.
+fn pinned_actor_groups(snapshot: &SimSnapshot, prefs: &ActorPrefs) -> Vec<(crate::sim_bridge::ActorSummaryKind, Vec<crate::sim_bridge::ActorKey>)> {
+    use crate::sim_bridge::ActorSummaryKind::{Firm, Government, Institution, Pop};
+    [Government, Institution, Firm, Pop]
+        .into_iter()
+        .map(|kind| {
+            let keys: Vec<_> = snapshot.actors.iter().filter(|n| n.kind == kind && prefs.is_pinned(n.key)).map(|n| n.key).collect();
+            (kind, keys)
+        })
+        .filter(|(_, keys)| !keys.is_empty())
+        .collect()
+}
+
+fn pinned_actor_rows(p: &mut ChildSpawnerCommands, snapshot: &SimSnapshot, groups: &[(crate::sim_bridge::ActorSummaryKind, Vec<crate::sim_bridge::ActorKey>)]) {
+    use crate::sim_bridge::ActorSummaryKind::{Firm, Government, Institution, Pop};
+    p.spawn((Node { margin: UiRect::top(px(10)), ..default() }, bevy::picking::Pickable::IGNORE)).with_child(label("Pinned Actors", 15.0, INK));
+    if groups.is_empty() {
+        p.spawn(label("pin any actor from its details", 12.0, MUTED));
+    }
+    for (kind, keys) in groups {
+        let title = match kind {
+            Government => "Governments",
+            Institution => "Institutions",
+            Firm => "Firms",
+            Pop => "Pops",
+        };
+        p.spawn(label(title, 13.0, MUTED));
+        for key in keys {
+            let Some(n) = actor_node(snapshot, *key) else { continue };
+            p.spawn((
+                Button,
+                UiAction::SelectActor(*key),
+                Node { width: percent(100), flex_shrink: 0.0, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, column_gap: px(5), border: UiRect::bottom(px(1)), padding: UiRect::vertical(px(2)), ..default() },
+                BorderColor::all(hex(INK)),
+                BackgroundColor(hex(CREAM)),
+            ))
+            .with_children(|row| {
+                row.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(5), ..default() }, bevy::picking::Pickable::IGNORE)).with_children(|c| {
+                    c.spawn((
+                        Node { width: px(10), height: px(10), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
+                        BorderColor::all(hex(INK)),
+                        BackgroundColor(hex(crate::actor_summary::actor_color(n))),
+                        bevy::picking::Pickable::IGNORE,
+                    ));
+                    c.spawn(label(n.name.clone(), 13.0, INK));
+                });
+                row.spawn((label(crate::actor_summary::fmt_num(n.rolling_wealth), 13.0, INK), ActorCell::PinnedWealth(*key)));
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod actor_prefs_tests {
+    use super::*;
+    use crate::sim_bridge::{ActorKey, ActorSummaryKind};
+
+    #[test]
+    fn pinning_actors_toggles_and_groups_by_kind() {
+        let mut prefs = ActorPrefs::default();
+        prefs.toggle(ActorKey::Firm(2));
+        prefs.toggle(ActorKey::Pop(3));
+        prefs.toggle(ActorKey::Government(1));
+        assert!(prefs.is_pinned(ActorKey::Firm(2)));
+        prefs.toggle(ActorKey::Firm(2));
+        assert!(!prefs.is_pinned(ActorKey::Firm(2)), "second toggle unpins");
+        prefs.toggle(ActorKey::Firm(4));
+        let mut state = crate::scenario::load_example(0).expect("load firm_tester");
+        for _ in 0..30 {
+            state.advance_turn();
+        }
+        let snap = SimSnapshot::capture(&state, "firm_tester", None);
+        let mut prefs = ActorPrefs::default();
+        for kind_pick in [ActorSummaryKind::Government, ActorSummaryKind::Institution, ActorSummaryKind::Firm, ActorSummaryKind::Pop] {
+            if let Some(n) = snap.actors.iter().find(|n| n.kind == kind_pick) {
+                prefs.toggle(n.key);
+            }
+        }
+        let groups = pinned_actor_groups(&snap, &prefs);
+        assert_eq!(groups.len(), prefs.pinned.len());
+        let order: Vec<_> = groups.iter().map(|(k, _)| *k).collect();
+        let mut sorted = order.clone();
+        sorted.sort_by_key(|k| match k {
+            ActorSummaryKind::Government => 0,
+            ActorSummaryKind::Institution => 1,
+            ActorSummaryKind::Firm => 2,
+            ActorSummaryKind::Pop => 3,
+        });
+        assert_eq!(order, sorted, "governments, institutions, firms, pops");
     }
 }
