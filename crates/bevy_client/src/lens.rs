@@ -697,9 +697,13 @@ pub fn step_lens(
     hovered: Res<HoveredGood>,
     prefs: Res<GoodPrefs>,
     mut packed: ResMut<crate::boid_instances::PackedBoids>,
-    mut batches: Query<(&crate::boid_instances::BoidBatch, &mut crate::boid_instances::InstanceMaterialData)>,
+    mut batches: Query<(&crate::boid_instances::BoidBatch, &mut crate::boid_instances::InstanceMaterialData), Without<crate::actor_summary::ActorBatch>>,
     blend: Res<crate::CameraBlend>,
+    actors_screen: Res<crate::actor_summary::ActorSummaryState>,
 ) {
+    if actors_screen.open {
+        return;
+    }
     // Every lens piece is hidden while the Home Hex is shown, so the
     // boids can rest until the lens is on screen again.
     if blend.0 <= 0.5 {

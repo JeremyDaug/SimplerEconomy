@@ -4,6 +4,7 @@
 //! simulation, an offset title menu whose background is that live sim, an
 //! in-game HUD shell, and a 3D boid Market Lens, all on one 3D camera.
 
+pub mod actor_summary;
 pub mod boid_instances;
 pub mod boids;
 pub mod frame;
@@ -224,6 +225,12 @@ pub enum UiAction {
     CloseTechTree,
     /// Select a tech on the Tech Tree screen.
     SelectTech(usize),
+    /// Open or close the Actor Summary screen.
+    ToggleActors,
+    /// Leave the Actor Summary screen.
+    CloseActors,
+    /// Select an actor on the Actor Summary screen.
+    SelectActor(sim_bridge::ActorKey),
 }
 
 /// Text fields the UI refreshes.
@@ -283,6 +290,10 @@ pub fn build_app() -> App {
     .init_resource::<good_details::ExpandedDetails>()
     .init_resource::<tech_tree::TechTreeState>()
     .init_resource::<tech_tree::TechTreeMemory>()
+    .init_resource::<actor_summary::ActorSummaryState>()
+    .init_resource::<actor_summary::ActorSummarySim>()
+    .init_resource::<actor_summary::ActorSummaryMemory>()
+    .init_resource::<actor_summary::PackedActors>()
     .init_resource::<frame::TickerRightClicks>()
     .init_resource::<frame::GoodLeftClicks>()
     .init_resource::<frame::TickerScroll>()
@@ -296,7 +307,7 @@ pub fn build_app() -> App {
     .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -321,6 +332,7 @@ pub fn build_app() -> App {
             place_labels,
         ),
     )
+    .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary).chain())
     .add_systems(Update, update_fps);
     app
 }
@@ -494,6 +506,7 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Market Lens", UiAction::CrumbLens, true, 120.0);
             p.spawn(Node { width: px(10), ..default() });
             spawn_button(p, "Tech Tree", UiAction::ToggleTechTree, true, 110.0);
+            spawn_button(p, "Actors", UiAction::ToggleActors, true, 90.0);
         });
 
     // Playing: shared left detail bar, hidden while nothing is selected.
@@ -765,7 +778,7 @@ fn setup_ui(mut commands: Commands) {
 
 
 /// Spawns the sector name labels projected over the Home Hex board.
-pub fn spawn_sector_labels(commands: &mut Commands, hidden: bool) {
+pub(crate) fn spawn_sector_labels(commands: &mut Commands, hidden: bool) {
     for sector in Sector::ALL {
         commands.spawn((
             UiText::SectorLabel(sector),
@@ -844,6 +857,7 @@ fn on_button(
     mut mood: ResMut<MoodState>,
     mut flows: ResMut<FlowVisible>,
     mut exit: MessageWriter<AppExit>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
 ) {
     // PointerClick bubbles from the clicked label up through its button, and a
     // global observer runs once per step of that bubble. Act only on the
@@ -900,8 +914,12 @@ fn on_button(
             *view = View::HomeHex;
             next_mode.set(AppMode::MainMenu);
         }
-        UiAction::CrumbHex => *view = View::HomeHex,
+        UiAction::CrumbHex => {
+            actors_screen.open = false;
+            *view = View::HomeHex;
+        }
         UiAction::CrumbLens => {
+            actors_screen.open = false;
             selection.sector = Some(Sector::Market);
             *view = View::MarketLens;
         }
@@ -940,6 +958,7 @@ fn on_button(
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
         UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
         UiAction::ToggleTechTree | UiAction::CloseTechTree | UiAction::SelectTech(_) => {}
+        UiAction::ToggleActors | UiAction::CloseActors | UiAction::SelectActor(_) => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -954,6 +973,7 @@ fn handle_keys(
     mut popout: ResMut<HiddenPopoutOpen>,
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
     if playing && keys.just_pressed(KeyCode::Slash) {
@@ -972,6 +992,11 @@ fn handle_keys(
     if keys.just_pressed(KeyCode::Escape) && playing && tech_tree.open {
         // Then the Tech Tree returns to the screen under it.
         tech_tree.open = false;
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && actors_screen.open {
+        // Then the Actor Summary returns to the screen under it.
+        actors_screen.open = false;
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && expanded.is_open() {
@@ -1005,6 +1030,7 @@ fn on_popup_button(
     mut help: ResMut<HelpOpen>,
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
+    mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     selected_good: Res<lens::SelectedGood>,
     view: Res<View>,
     mut bridge: ResMut<ThreadedSim>,
@@ -1029,12 +1055,27 @@ fn on_popup_button(
         UiAction::CloseHelp => help.close(),
         UiAction::ToggleTechTree => {
             tech_tree.open = !tech_tree.open;
+            if tech_tree.open {
+                actors_screen.open = false;
+            }
             if tech_tree.open && expanded.is_open() {
                 expanded.good = None;
                 bridge.send(SimCommand::InspectGood(None));
             }
         }
         UiAction::CloseTechTree => tech_tree.open = false,
+        UiAction::ToggleActors => {
+            actors_screen.open = !actors_screen.open;
+            if actors_screen.open {
+                tech_tree.open = false;
+                if expanded.is_open() {
+                    expanded.good = None;
+                    bridge.send(SimCommand::InspectGood(None));
+                }
+            }
+        }
+        UiAction::CloseActors => actors_screen.open = false,
+        UiAction::SelectActor(key) => actors_screen.selected = Some(key),
         UiAction::SelectTech(tech) => tech_tree.selected = Some(tech),
         UiAction::ExpandGood => {
             if let Some(good) = selected_good.0 {
@@ -1424,8 +1465,10 @@ fn update_camera(
     home: Res<HomeFraming>,
     mut blend: ResMut<CameraBlend>,
     mut cams: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
+    actors_screen: Res<actor_summary::ActorSummaryState>,
 ) {
-    let target = if *view == View::MarketLens { 1.0 } else { 0.0 };
+    // The Actor Summary shares the lens framing: face-on to the chart plane.
+    let target = if *view == View::MarketLens || actors_screen.open { 1.0 } else { 0.0 };
     let step = time.delta_secs() * 1.4;
     let mut next_blend = blend.0;
     if next_blend < target {
@@ -1556,12 +1599,13 @@ pub fn lens_wanted(view: View, blend: f32, expanded: bool) -> bool {
 /// handles when they are focused again. LensState (flock and boid
 /// positions) lives in a resource, so the lens resumes where it left off.
 #[allow(clippy::too_many_arguments)]
-fn sync_view_lifecycle(
+pub(crate) fn sync_view_lifecycle(
     mut commands: Commands,
     view: Res<View>,
     blend: Res<CameraBlend>,
     expanded: Res<good_details::ExpandedDetails>,
     tech_tree: Res<tech_tree::TechTreeState>,
+    actors_screen: Res<actor_summary::ActorSummaryState>,
     mode: Res<State<AppMode>>,
     board_cache: Option<Res<scene::BoardCache>>,
     lens_cache: Option<Res<lens::LensCache>>,
@@ -1569,8 +1613,13 @@ fn sync_view_lifecycle(
     board: Query<Entity, With<scene::BoardRoot>>,
     sector_labels: Query<(Entity, &UiText)>,
     lens_pieces: Query<Entity, (With<LensPiece>, Without<ChildOf>)>,
+    actor_pieces: Query<Entity, (With<actor_summary::ActorPiece>, Without<ChildOf>)>,
+    actor_batches: Query<(), With<actor_summary::ActorBatch>>,
+    lens_cache2: Option<Res<lens::LensCache>>,
 ) {
-    let covered = expanded.is_open() || (tech_tree.open && *mode.get() == AppMode::Playing);
+    let playing = *mode.get() == AppMode::Playing;
+    let actors_open = actors_screen.open && playing;
+    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open;
     let want_board = board_wanted(*view, blend.0, covered);
     let board_live = !board.is_empty();
     if want_board && !board_live {
@@ -1606,6 +1655,18 @@ fn sync_view_lifecycle(
             }
         }
     }
+
+    // The Actor Summary stage: backdrop, instanced batches, labels, tooltip.
+    let stage_live = !actor_batches.is_empty();
+    if actors_open && !stage_live {
+        if let (Some(cache), Some(actors)) = (lens_cache2.as_deref(), actors.as_deref()) {
+            actor_summary::spawn_actor_stage(&mut commands, cache, actors);
+        }
+    } else if !actors_open && !actor_pieces.is_empty() {
+        for e in actor_pieces.iter() {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 /// Shows the board or the lens depending on the blend, and hides UI roots
@@ -1622,9 +1683,10 @@ fn update_visibility(
     mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<scene::BoardRoot>)>,
     mut hovered_good: ResMut<lens::HoveredGood>,
     tech_tree: Res<tech_tree::TechTreeState>,
+    actors_screen: Res<actor_summary::ActorSummaryState>,
 ) {
     // The Tech Tree covers the screen, so the lens controls hide under it.
-    let lens_on = blend.0 > 0.5 && !tech_tree.open;
+    let lens_on = blend.0 > 0.5 && !tech_tree.open && !actors_screen.open;
     if !lens_on && hovered_good.0.is_some() {
         hovered_good.0 = None;
     }
@@ -2049,6 +2111,7 @@ mod view_lifecycle_tests {
         world.insert_resource(CameraBlend(0.0));
         world.insert_resource(good_details::ExpandedDetails::default());
         world.insert_resource(tech_tree::TechTreeState::default());
+        world.insert_resource(actor_summary::ActorSummaryState::default());
         world.insert_resource(State::new(AppMode::Playing));
         world.insert_resource(scene::BoardCache {
             quad: default(),
@@ -2194,5 +2257,3 @@ mod view_lifecycle_tests {
         assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
     }
 }
-
-

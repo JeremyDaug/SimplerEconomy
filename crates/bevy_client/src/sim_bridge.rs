@@ -474,6 +474,400 @@ pub fn capture_techs(state: &PlayState) -> Vec<TechSnapshot> {
         .collect()
 }
 
+/// # Actor Key
+///
+/// Identifies one actor across the four actor kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ActorKey {
+    Pop(usize),
+    Firm(usize),
+    Government(usize),
+    Institution(usize),
+}
+
+impl ActorKey {
+    pub fn id(self) -> usize {
+        match self {
+            ActorKey::Pop(id) | ActorKey::Firm(id) | ActorKey::Government(id) | ActorKey::Institution(id) => id,
+        }
+    }
+
+    pub fn kind(self) -> ActorSummaryKind {
+        match self {
+            ActorKey::Pop(_) => ActorSummaryKind::Pop,
+            ActorKey::Firm(_) => ActorSummaryKind::Firm,
+            ActorKey::Government(_) => ActorSummaryKind::Government,
+            ActorKey::Institution(_) => ActorSummaryKind::Institution,
+        }
+    }
+
+    fn from_actor(actor: simpler_economy::game::actor::Actor) -> Option<ActorKey> {
+        use simpler_economy::game::actor::Actor;
+        match actor {
+            Actor::Pop(id) => Some(ActorKey::Pop(id)),
+            Actor::Firm(id) => Some(ActorKey::Firm(id)),
+            Actor::Institution(id) => Some(ActorKey::Institution(id)),
+            Actor::Nation(id) => Some(ActorKey::Government(id)),
+        }
+    }
+}
+
+/// # Actor Summary Kind
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActorSummaryKind {
+    Pop,
+    Firm,
+    Government,
+    Institution,
+}
+
+impl ActorSummaryKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ActorSummaryKind::Pop => "Pop",
+            ActorSummaryKind::Firm => "Firm",
+            ActorSummaryKind::Government => "Government",
+            ActorSummaryKind::Institution => "Institution",
+        }
+    }
+}
+
+/// # Work Mode
+///
+/// How an actor makes its living, which decides how it flies on the Actor
+/// Summary screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WorkMode {
+    /// Governments, institutions, firms, and pops that neither sell labor
+    /// nor live off subsistence or a cottage craft (for example owners).
+    Independent,
+    /// A pop whose labor someone bought today, or that works for an
+    /// institution or the government.
+    Employed,
+    /// A pop living mostly off subsistence.
+    Subsistence,
+    /// A pop running its own cottage craft.
+    Craft,
+}
+
+impl WorkMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            WorkMode::Independent => "Independent",
+            WorkMode::Employed => "Employed",
+            WorkMode::Subsistence => "Subsistence",
+            WorkMode::Craft => "Craft",
+        }
+    }
+}
+
+/// # Actor Node Snapshot
+///
+/// One actor on the Actor Summary screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActorNodeSnapshot {
+    pub key: ActorKey,
+    pub name: String,
+    pub kind: ActorSummaryKind,
+    /// Market value of everything the actor holds (coin, savings, bank
+    /// deposits, goods, capital), time and untradeable goods left out.
+    /// Governments subtract their debt.
+    pub wealth: f64,
+    /// Coin in the actor's purse (the principal currency on hand).
+    pub cash: f64,
+    /// Log-scaled wealth across all actors, 0 for the poorest and 1 for
+    /// the richest.
+    pub relative_wealth: f64,
+    /// Who this actor orbits: for an employed pop, the actor that bought
+    /// most of its labor today (or the institution or government it works
+    /// for); for a sub-firm, its controlling parent firm, or the
+    /// government whose chancellery it is; for an institution joined to a
+    /// government, that government. `None` for independent actors and for
+    /// subsistence and craft pops.
+    pub parent: Option<ActorKey>,
+    pub work_mode: WorkMode,
+    /// Households in a pop.
+    pub households: f64,
+    /// Pops that orbit this actor because it buys their labor.
+    pub workers: u32,
+    /// Units of labor this pop sold today.
+    pub labor_sold: f64,
+    /// Primary activity: a pop's main job line, a firm's main production
+    /// line, an institution's kind, or a government's chancellery.
+    pub activity: String,
+    /// Share of the day a pop spends on subsistence.
+    pub subsistence_rate: f64,
+}
+
+fn process_name(state: &PlayState, process: usize) -> Option<String> {
+    if process == 0 {
+        return None;
+    }
+    state.factuals.get_process(process).map(|p| p.name.clone())
+}
+
+/// # Capture Actors
+///
+/// Copies every live actor into an [ActorNodeSnapshot], with wealth from
+/// real holdings and parents from real labor purchases, hiring, roles,
+/// and ownership.
+pub fn capture_actors(state: &PlayState) -> Vec<ActorNodeSnapshot> {
+    use simpler_economy::game::actor::Actor;
+    use simpler_economy::game::good::TIME;
+    use simpler_economy::game::pop::PopRole;
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    let factuals = &state.factuals;
+    let market = &state.market;
+    let coin = market.principal();
+    let price = |good: usize| -> f64 {
+        if good == TIME || factuals.get_good(good).is_some_and(|g| g.is_untradeable()) {
+            return 0.0;
+        }
+        let p = market.price(good);
+        if p.is_finite() && p > 0.0 { p } else { 0.0 }
+    };
+    let labor_goods: BTreeSet<usize> = factuals
+        .processes
+        .values()
+        .filter(|p| p.is_labor())
+        .flat_map(|p| p.outputs.iter().map(|o| o.good))
+        .collect();
+
+    let live_firms: BTreeSet<usize> = state.actors.firms.values().filter(|f| !f.dead).map(|f| f.id).collect();
+    let mut nodes: Vec<ActorNodeSnapshot> = Vec::new();
+    let blank = |key: ActorKey, name: String| ActorNodeSnapshot {
+        key,
+        name,
+        kind: key.kind(),
+        wealth: 0.0,
+        cash: 0.0,
+        relative_wealth: 0.5,
+        parent: None,
+        work_mode: WorkMode::Independent,
+        households: 0.0,
+        workers: 0,
+        labor_sold: 0.0,
+        activity: String::new(),
+        subsistence_rate: 0.0,
+    };
+
+    // Governments.
+    let mut nation_ids: Vec<usize> = state.actors.nations.keys().copied().collect();
+    nation_ids.sort_unstable();
+    for id in &nation_ids {
+        let n = &state.actors.nations[id];
+        let mut node = blank(ActorKey::Government(*id), if n.name.is_empty() { format!("Government {id}") } else { n.name.clone() });
+        node.wealth = n.property.iter().map(|(&g, &q)| q * price(g)).sum::<f64>() - n.debt.max(0.0) - n.foreign_debt.max(0.0);
+        node.cash = coin.and_then(|c| n.property.get(&c).copied()).unwrap_or(0.0);
+        node.activity = match n.bureaucracy_firm.filter(|f| live_firms.contains(f)) {
+            Some(f) => format!("Chancellery: {}", state.actors.firms[&f].name),
+            None => "Government".into(),
+        };
+        nodes.push(node);
+    }
+
+    // Institutions.
+    let mut inst_ids: Vec<usize> = state.actors.institutions.keys().copied().collect();
+    inst_ids.sort_unstable();
+    for id in &inst_ids {
+        let inst = &state.actors.institutions[id];
+        let data = factuals.institutions.get(id);
+        let name = data.map(|d| d.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Institution {id}"));
+        let mut node = blank(ActorKey::Institution(*id), name);
+        let holdings = inst.holdings();
+        node.wealth = holdings.iter().map(|&(g, q)| q * price(g)).sum();
+        node.cash = coin.and_then(|c| holdings.iter().find(|(g, _)| *g == c).map(|(_, q)| *q)).unwrap_or(0.0);
+        node.activity = data.map(|d| format!("{:?}", d.kind)).unwrap_or_else(|| "Institution".into());
+        node.parent = inst.nation_id.filter(|n| state.actors.nations.contains_key(n)).map(ActorKey::Government);
+        nodes.push(node);
+    }
+
+    // Firms.
+    let mut firm_ids: Vec<usize> = live_firms.iter().copied().collect();
+    firm_ids.sort_unstable();
+    let bureau_owner: HashMap<usize, usize> = state
+        .actors
+        .nations
+        .values()
+        .filter_map(|n| n.bureaucracy_firm.map(|f| (f, n.id)))
+        .collect();
+    for id in &firm_ids {
+        let f = &state.actors.firms[id];
+        let mut node = blank(ActorKey::Firm(*id), if f.name.is_empty() { format!("Firm {id}") } else { f.name.clone() });
+        node.wealth = f.property.iter().map(|(&g, row)| row.quantity * price(g)).sum();
+        node.cash = coin.and_then(|c| f.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0);
+        let mut lines: Vec<(f64, usize)> = f
+            .production_lines()
+            .filter(|l| l.process != 0)
+            .map(|l| (l.completed.max(l.target.unwrap_or(0.0)), l.process))
+            .collect();
+        lines.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        node.activity = lines.first().and_then(|(_, p)| process_name(state, *p)).unwrap_or_else(|| "No production line".into());
+        node.parent = market
+            .ownership_graph
+            .controlling_parent_of(*id)
+            .filter(|p| live_firms.contains(p) && p != id)
+            .map(ActorKey::Firm)
+            .or_else(|| bureau_owner.get(id).map(|n| ActorKey::Government(*n)));
+        nodes.push(node);
+    }
+
+    // Break parent cycles between firms (mutual holdings) by dropping the
+    // link of the higher id.
+    {
+        let parents: HashMap<ActorKey, ActorKey> = nodes.iter().filter_map(|n| n.parent.map(|p| (n.key, p))).collect();
+        let mut drop: Vec<ActorKey> = Vec::new();
+        for start in parents.keys() {
+            let mut seen = vec![*start];
+            let mut cur = *start;
+            while let Some(&next) = parents.get(&cur) {
+                if let Some(at) = seen.iter().position(|k| *k == next) {
+                    let cycle = &seen[at..];
+                    if let Some(&top) = cycle.iter().max() {
+                        drop.push(top);
+                    }
+                    break;
+                }
+                seen.push(next);
+                cur = next;
+            }
+        }
+        for n in nodes.iter_mut() {
+            if drop.contains(&n.key) {
+                n.parent = None;
+            }
+        }
+    }
+
+    // Labor buyers per pop: units of labor goods each buyer took from it today.
+    let mut labor_buyers: HashMap<usize, BTreeMap<ActorKey, f64>> = HashMap::new();
+    for (&(seller, buyer, good), &units) in &market.deal_pairs {
+        if let Actor::Pop(pop) = seller
+            && labor_goods.contains(&good)
+            && units > 0.0
+            && let Some(b) = ActorKey::from_actor(buyer)
+        {
+            if b == ActorKey::Pop(pop) {
+                continue;
+            }
+            *labor_buyers.entry(pop).or_default().entry(b).or_insert(0.0) += units;
+        }
+    }
+    // Priest time hired by institutions.
+    let mut priest_of: HashMap<usize, (usize, f64)> = HashMap::new();
+    for inst in state.actors.institutions.values() {
+        for (&pop, &time) in &inst.last_day.priests {
+            // Token priest time (tiny slivers of spare time) does not make a
+            // pop an institution's worker.
+            if time >= 0.25 {
+                let slot = priest_of.entry(pop).or_insert((inst.id, 0.0));
+                if time > slot.1 {
+                    *slot = (inst.id, time);
+                }
+            }
+        }
+    }
+    let exists = |k: ActorKey| match k {
+        ActorKey::Pop(id) => state.actors.pops.contains_key(&id),
+        ActorKey::Firm(id) => live_firms.contains(&id),
+        ActorKey::Government(id) => state.actors.nations.contains_key(&id),
+        ActorKey::Institution(id) => state.actors.institutions.contains_key(&id),
+    };
+
+    let mut pop_ids: Vec<usize> = state.actors.pops.keys().copied().collect();
+    pop_ids.sort_unstable();
+    for id in &pop_ids {
+        let p = &state.actors.pops[id];
+        let mut node = blank(ActorKey::Pop(*id), format!("Pop {id}"));
+        node.households = p.demographics.household.count;
+        node.subsistence_rate = p.subsistence_rate;
+        node.wealth = p.property.iter().map(|(&g, row)| row.quantity * price(g)).sum::<f64>()
+            + p.savings().iter().map(|(&g, &q)| q * price(g)).sum::<f64>()
+            + p.bank_deposits().max(0.0);
+        node.cash = coin.and_then(|c| p.property.get(&c).map(|r| r.quantity)).unwrap_or(0.0)
+            + coin.and_then(|c| p.savings().get(&c).copied()).unwrap_or(0.0);
+
+        // Main job line: the one that finished the most runs.
+        let mut best_labor: Option<(f64, usize)> = None;
+        let mut best_craft: Option<(f64, usize)> = None;
+        for line in p.job.lines.iter().filter(|l| l.process != 0) {
+            let Some(proc) = factuals.get_process(line.process) else { continue };
+            let work = line.completed.max(0.0);
+            let slot = if proc.is_labor() { &mut best_labor } else { &mut best_craft };
+            if slot.is_none_or(|(w, _)| work > w) {
+                *slot = Some((work, line.process));
+            }
+        }
+
+        let sold: f64 = labor_goods.iter().map(|g| market.sold.get(&(Actor::Pop(*id), *g)).map(|v| v.0).unwrap_or(0.0)).sum();
+        node.labor_sold = sold;
+        let buyer = labor_buyers
+            .get(id)
+            .and_then(|m| {
+                m.iter()
+                    .filter(|(k, _)| exists(**k))
+                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal).then(b.0.cmp(a.0)))
+                    .map(|(k, _)| *k)
+            });
+        let gov_role = matches!(p.role, PopRole::Soldier | PopRole::Conscript | PopRole::GovernmentAgent | PopRole::Politico);
+        let government = nation_ids.first().map(|n| ActorKey::Government(*n));
+        if gov_role && government.is_some() {
+            node.parent = government;
+            node.work_mode = WorkMode::Employed;
+        } else if let Some(b) = buyer {
+            node.parent = Some(b);
+            node.work_mode = WorkMode::Employed;
+        } else if let Some(&(inst, _)) = priest_of.get(id) {
+            node.parent = Some(ActorKey::Institution(inst));
+            node.work_mode = WorkMode::Employed;
+        } else {
+            let craft_work = best_craft.map(|(w, _)| w).unwrap_or(0.0);
+            let labor_work = best_labor.map(|(w, _)| w).unwrap_or(0.0);
+            node.work_mode = if craft_work > 1e-9 && craft_work >= labor_work {
+                WorkMode::Craft
+            } else if p.subsistence_rate >= 0.5 {
+                WorkMode::Subsistence
+            } else {
+                WorkMode::Independent
+            };
+        }
+        let labor_name = best_labor.and_then(|(_, pr)| process_name(state, pr));
+        let craft_name = best_craft.and_then(|(_, pr)| process_name(state, pr));
+        node.activity = match node.work_mode {
+            WorkMode::Employed => labor_name.or(craft_name).unwrap_or_else(|| format!("{:?}", p.role)),
+            WorkMode::Craft => craft_name.or(labor_name).unwrap_or_else(|| "Cottage craft".into()),
+            _ => craft_name.or(labor_name).unwrap_or_else(|| "Subsistence".into()),
+        };
+        if gov_role {
+            node.activity = format!("{:?}", p.role);
+        }
+        nodes.push(node);
+    }
+
+    // Worker counts.
+    let mut workers: HashMap<ActorKey, u32> = HashMap::new();
+    for n in &nodes {
+        if n.kind == ActorSummaryKind::Pop
+            && let Some(p) = n.parent
+        {
+            *workers.entry(p).or_insert(0) += 1;
+        }
+    }
+    for n in nodes.iter_mut() {
+        n.workers = workers.get(&n.key).copied().unwrap_or(0);
+    }
+
+    // Relative wealth: log-scaled across all actors.
+    let logs: Vec<f64> = nodes.iter().map(|n| (1.0 + n.wealth.max(0.0)).ln()).collect();
+    let lo = logs.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = logs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    for (n, l) in nodes.iter_mut().zip(logs) {
+        n.relative_wealth = if hi - lo > 1e-9 { ((l - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.5 };
+    }
+    nodes
+}
+
 /// # Sim Snapshot
 ///
 /// A read-only copy of what the UI shows from the live sim.
@@ -522,6 +916,9 @@ pub struct SimSnapshot {
     pub good_detail: Option<GoodDetailSnapshot>,
     /// Every tech of the world's tech tree with its standing, for the Tech Tree screen.
     pub techs: Vec<TechSnapshot>,
+    /// Every live actor with its wealth, work mode, and parent, for the
+    /// Actor Summary screen.
+    pub actors: Vec<ActorNodeSnapshot>,
 }
 
 
@@ -895,6 +1292,7 @@ impl SimSnapshot {
             inspected_good: None,
             good_detail: None,
             techs: capture_techs(state),
+            actors: capture_actors(state),
         }
     }
 
