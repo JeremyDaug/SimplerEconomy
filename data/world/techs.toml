@@ -313,6 +313,9 @@ processes = [123]
 [[techs.desire_changes]]
 change = "lower_desire"
 with = 121
+[[techs.desire_changes]]
+change = "remove_good"
+good = 121
 [[techs]]
 id = 27
 name = "basic crafts goods"
@@ -407,7 +410,9 @@ cost = 1500.0
 parents = [12]
 goods = [130]
 processes = [130]
-
+[[techs.desire_changes]]
+change = "remove_good"
+good = 102
 [[techs]]
 id = 33
 name = "alloy work"
@@ -583,7 +588,9 @@ cost = 1800.0
 parents = [44, 17]
 goods = [144]
 processes = [144]
-
+[[techs.desire_changes]]
+change = "lower_desire"
+with = 141
 [[techs]]
 id = 46
 name = "dense and tall buildings"
@@ -669,6 +676,7 @@ parents = [51, 53]
 # bonus: yield +10%
 goods = [10001]
 processes = [206]
+features = ["bonus:agriculture_yield:+10"]
 [[techs]]
 id = 55
 name = "industrial agriculture"
@@ -736,6 +744,7 @@ cost = 1200
 parents = [59]
 # bonus: ore yield +15%
 processes = [214]
+features = ["bonus:mining_yield:+15"]
 [[techs]]
 id = 63
 name = "coke smelting"
@@ -806,6 +815,7 @@ cost = 2000
 parents = [68]
 # bonus: tool quality +10%
 processes = [222]
+features = ["bonus:metallurgy_quality:+10"]
 [[techs]]
 id = 71
 name = "improved water wheels"
@@ -892,6 +902,7 @@ cost = 1500
 parents = [76]
 # bonus: power cost -10%
 processes = [231]
+features = ["bonus:energy_cost:-10"]
 [[techs]]
 id = 81
 name = "milling improvements"
@@ -935,6 +946,7 @@ cost = 1000
 parents = [83]
 # bonus: food satisfaction +5%
 processes = [236]
+features = ["bonus:food_satisfaction:+5"]
 [[techs]]
 id = 86
 name = "alkali production"
@@ -994,6 +1006,7 @@ cost = 1200
 parents = [90]
 # bonus: chemical cost -8%
 processes = [243]
+features = ["bonus:chemical_cost:-8"]
 [[techs]]
 id = 93
 name = "precision tools"
@@ -1037,6 +1050,7 @@ cost = 1300
 parents = [95]
 # bonus: throughput +10%
 processes = [248]
+features = ["bonus:machinery_throughput:+10"]
 [[techs]]
 id = 98
 name = "better roads"
@@ -1055,7 +1069,7 @@ parents = [18]
 goods = [10018]
 processes = [250]
 [[techs]]
-id = 100
+id = 200
 name = "locomotive improvements"
 description = "Stronger and more reliable engines."
 categories = ["transport"]
@@ -1063,7 +1077,7 @@ cost = 1800
 parents = [34]
 
 [[techs]]
-id = 101
+id = 201
 name = "rail networks"
 description = "Connected lines and stations."
 categories = ["transport"]
@@ -1103,10 +1117,11 @@ name = "transport efficiency"
 description = "Lower friction and better loads."
 categories = ["transport"]
 cost = 1400
-parents = [101]
+parents = [201]
 # bonus: haul cost -10%
 goods = [10020]
 processes = [253]
+features = ["bonus:transport_cost:-10"]
 [[techs]]
 id = 106
 name = "standardized forms"
@@ -1141,6 +1156,7 @@ cost = 900
 parents = [107]
 # bonus: admin cost -10%
 processes = [257]
+features = ["bonus:admin_cost:-10"]
 [[techs]]
 id = 110
 name = "organized infantry"
@@ -1184,6 +1200,7 @@ parents = [111]
 # bonus: military effectiveness +10%
 goods = [10023]
 processes = [262]
+features = ["bonus:military:+10"]
 [[techs]]
 id = 115
 name = "movable type"
@@ -1218,6 +1235,7 @@ cost = 1000
 parents = [116]
 # bonus: research rate +5%
 processes = [266]
+features = ["bonus:research_rate:+5"]
 [[techs]]
 id = 119
 name = "anatomy basics"
@@ -1261,6 +1279,7 @@ parents = [121]
 # bonus: health outcomes +10%
 goods = [10026]
 processes = [271]
+features = ["bonus:health:+10"]
 [[techs]]
 id = 124
 name = "optical telegraph"
@@ -1317,6 +1336,7 @@ cost = 1100
 parents = [127]
 # bonus: comms cost -8%
 processes = [276]
+features = ["bonus:comms_cost:-8"]
 [[techs]]
 id = 129
 name = "better looms"
@@ -1360,6 +1380,7 @@ cost = 900
 parents = [26]
 # bonus: textile throughput +10%
 processes = [281]
+features = ["bonus:textile_throughput:+10"]
 [[techs]]
 id = 134
 name = "woodworking advances"
@@ -1403,6 +1424,7 @@ parents = [135]
 # bonus: luxury satisfaction +5%
 goods = [10031]
 processes = [286]
+features = ["bonus:crafts_satisfaction:+5"]
 [[techs]]
 id = 139
 name = "masonry"
@@ -1454,3 +1476,4 @@ parents = [141]
 # bonus: build cost -10%
 goods = [10033]
 processes = [292]
+features = ["bonus:build_cost:-10"]
