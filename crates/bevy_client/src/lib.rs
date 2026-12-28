@@ -4,9 +4,11 @@
 //! simulation, an offset title menu whose background is that live sim, an
 //! in-game HUD shell, and a 3D boid Market Lens, all on one 3D camera.
 
+pub mod boid_instances;
 pub mod boids;
 pub mod frame;
 pub mod framing;
+pub mod good_details;
 pub mod hex;
 pub mod lens;
 pub mod lens_ui;
@@ -23,6 +25,9 @@ use bevy::ui_widgets::Button;
 
 use lens::{GoodPrefs, GoodTooltip, LensCamera, LensOnly, LensPiece, LensState, LENS_ORIGIN};
 use palette::{hex, Mood, MoodState, CREAM, INK, PAPER_SHADE, TERRACOTTA};
+
+/// Muted ink for the small FPS readout.
+const MUTED_INK: u32 = 0x7A746A;
 use scene::*;
 use sim_bridge::{poll_sim, Sector, SimCommand, SimSnapshot, ThreadedSim};
 
@@ -206,6 +211,12 @@ pub enum UiAction {
     ToggleHelp,
     /// Close the help pop-out.
     CloseHelp,
+    /// Open Expanded Good Details for the selected good.
+    ExpandGood,
+    /// Leave Expanded Good Details and return to the previous screen.
+    CloseExpanded,
+    /// Chart timeframe on Expanded Good Details.
+    SetTimeframe(good_details::Timeframe),
 }
 
 /// Text fields the UI refreshes.
@@ -220,6 +231,7 @@ pub enum UiText {
     BgPlayPause,
     BgStatus,
     Breadcrumb,
+    Fps,
     GoodTooltip,
     FlockLabel(usize),
     DetailTitle,
@@ -261,15 +273,21 @@ pub fn build_app() -> App {
     .init_resource::<lens::HiddenGoods>()
     .init_resource::<HiddenPopoutOpen>()
     .init_resource::<HelpOpen>()
+    .init_resource::<good_details::ExpandedDetails>()
     .init_resource::<frame::TickerRightClicks>()
+    .init_resource::<frame::GoodLeftClicks>()
+    .init_resource::<frame::TickerScroll>()
+    .init_resource::<boid_instances::PackedBoids>()
+    .add_plugins(boid_instances::BoidInstancePlugin)
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, lens::spawn_anchor_marker, setup_ui).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, spawn_initial_lens).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
+    .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, sync_popouts).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -278,19 +296,22 @@ pub fn build_app() -> App {
             update_home_framing,
             update_camera,
             apply_mood,
+            sync_view_lifecycle,
             update_visibility,
             lens::sync_flocks,
             lens::step_lens,
             refresh_ui,
             lens_ui::refresh_lens_ui,
             frame::refresh_frame,
-            frame::refresh_pills,
+            good_details::refresh_expanded,
+            frame::refresh_pills.run_if(frame::pills_dirty),
             frame::scroll_ticker,
             frame::scroll_favorites,
             lens::update_anchor_marker,
             place_labels,
         ),
-    );
+    )
+    .add_systems(Update, update_fps);
     app
 }
 
@@ -428,6 +449,7 @@ fn setup_ui(mut commands: Commands) {
         .with_children(|p| {
             p.spawn((text("Day 0", 18.0, INK), UiText::TopDay));
             p.spawn((text("", 15.0, INK), UiText::TopSummary));
+            p.spawn((text("", 12.0, MUTED_INK), UiText::Fps, bevy::picking::Pickable::IGNORE));
             p.spawn(Node { flex_grow: 1.0, ..default() });
             spawn_button(p, "Pause", UiAction::PlayPause, true, 76.0);
             spawn_button(p, "Step", UiAction::Step, true, 62.0);
@@ -727,19 +749,11 @@ fn setup_ui(mut commands: Commands) {
         children![(text("", 14.0, INK), UiText::GoodTooltip, bevy::picking::Pickable::IGNORE)],
     ));
 
-    // Flock labels projected beside each chart flock.
-    for slot in 0..lens::MAX_FLOCKS {
-        commands.spawn((
-            UiText::FlockLabel(slot),
-            LensOnly,
-            bevy::picking::Pickable::IGNORE,
-            text("", 13.0, INK),
-            Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
-            BackgroundColor(hex(CREAM).with_alpha(0.8)),
-        ));
-    }
+}
 
-    // Sector labels projected from the board, in both modes.
+
+/// Spawns the sector name labels projected over the Home Hex board.
+pub fn spawn_sector_labels(commands: &mut Commands, hidden: bool) {
     for sector in Sector::ALL {
         commands.spawn((
             UiText::SectorLabel(sector),
@@ -748,14 +762,36 @@ fn setup_ui(mut commands: Commands) {
             text(sector.name(), 13.0, INK),
             Node { position_type: PositionType::Absolute, ..default() },
             BackgroundColor(hex(CREAM).with_alpha(0.75)),
+            if hidden { Visibility::Hidden } else { Visibility::Inherited },
         ));
     }
+}
+
+/// Spawns the flock name labels projected beside each chart flock.
+pub fn spawn_flock_labels(commands: &mut Commands, hidden: bool) {
+    for slot in 0..lens::MAX_FLOCKS {
+        commands.spawn((
+            UiText::FlockLabel(slot),
+            LensOnly,
+            bevy::picking::Pickable::IGNORE,
+            text("", 13.0, INK),
+            Node { position_type: PositionType::Absolute, padding: UiRect::horizontal(px(3)), ..default() },
+            BackgroundColor(hex(CREAM).with_alpha(0.8)),
+            if hidden { Visibility::Hidden } else { Visibility::Inherited },
+        ));
+    }
+}
+
+/// Startup: the title menu shows the Home Hex, so only its sector labels
+/// and the (hidden) lens stage need deciding; the lens starts unloaded.
+fn spawn_initial_lens(mut commands: Commands) {
+    spawn_sector_labels(&mut commands, false);
 }
 
 /// Controls listed in the help pop-out: only bindings that actually work.
 pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("Space", "Pause or resume the simulation"),
-    ("Esc", "Market Lens: clear the selected good, then return to the Home Hex"),
+    ("Esc", "Close help, then Hidden Goods, then Expanded Details; in the Market Lens clear the good, then return to the Home Hex"),
     ("W A S D / Arrow keys", "Pan the Market Lens"),
     ("+ or =", "Zoom the Market Lens in"),
     ("-", "Zoom the Market Lens out"),
@@ -764,12 +800,16 @@ pub const HELP_CONTROLS: &[(&str, &str)] = &[
     ("Left-click Market again", "Open the Market Lens"),
     ("Left-click a flock", "Select that good (empty chart clears it)"),
     ("Left-click a ticker pill", "Open that good's detail bar"),
+    ("Expand Details (good detail bar)", "Open Expanded Good Details: charts and tables for that good"),
     ("Left-click a favorite", "Open that good's detail bar"),
     ("Right-click a flock", "Hide that good (right-drag pans instead)"),
     ("Double right-click a ticker pill", "Hide that good"),
+    ("Double left-click a good (ticker, favorites, or flock)", "Open Expanded Good Details"),
     ("Right-drag or middle-drag", "Pan the Market Lens"),
     ("Scroll wheel", "Zoom the Market Lens; scroll favorites or the hidden list"),
 ];
+
+
 
 /// # On Button
 ///
@@ -886,6 +926,7 @@ fn on_button(
         UiAction::ShowAllGoods => hidden.show_all(),
         // Handled by `on_popup_button` (this observer is at Bevy's parameter limit).
         UiAction::ToggleHiddenPopout | UiAction::ToggleHelp | UiAction::CloseHelp => {}
+        UiAction::ExpandGood | UiAction::CloseExpanded | UiAction::SetTimeframe(_) => {}
         UiAction::LoadGame | UiAction::Editor | UiAction::Mods | UiAction::Settings => {}
     }
 }
@@ -898,6 +939,8 @@ fn handle_keys(
     mut bridge: ResMut<ThreadedSim>,
     mut help: ResMut<HelpOpen>,
     mut popout: ResMut<HiddenPopoutOpen>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    
 ) {
     let playing = *mode.get() == AppMode::Playing;
     if playing && keys.just_pressed(KeyCode::Slash) {
@@ -911,6 +954,12 @@ fn handle_keys(
     if keys.just_pressed(KeyCode::Escape) && playing && popout.0 {
         // Then the Hidden Goods pop-out.
         popout.0 = false;
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && playing && expanded.is_open() {
+        // Then Expanded Good Details returns to the screen it was opened from.
+        expanded.good = None;
+        bridge.send(SimCommand::InspectGood(None));
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
@@ -936,6 +985,10 @@ fn on_popup_button(
     parents: Query<&ChildOf>,
     mut popout: ResMut<HiddenPopoutOpen>,
     mut help: ResMut<HelpOpen>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    selected_good: Res<lens::SelectedGood>,
+    view: Res<View>,
+    mut bridge: ResMut<ThreadedSim>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -955,7 +1008,100 @@ fn on_popup_button(
         UiAction::ToggleHiddenPopout => popout.toggle(),
         UiAction::ToggleHelp => help.toggle(),
         UiAction::CloseHelp => help.close(),
+        UiAction::ExpandGood => {
+            if let Some(good) = selected_good.0 {
+                expanded.from_lens = *view == View::MarketLens;
+                expanded.good = Some(good);
+                bridge.send(SimCommand::InspectGood(Some(good)));
+            }
+        }
+        UiAction::CloseExpanded => {
+            if expanded.is_open() {
+                expanded.good = None;
+                bridge.send(SimCommand::InspectGood(None));
+            }
+        }
+        UiAction::SetTimeframe(tf) => expanded.timeframe = tf,
         _ => {}
+    }
+}
+
+/// # Sync Inspection
+///
+/// While Expanded Good Details is open, follows the selected good: a
+/// ticker pill or favorite clicked meanwhile switches the screen to that
+/// good and asks the sim thread for its detail (even while paused).
+/// Leaving play closes the screen.
+fn sync_inspection(
+    mode: Res<State<AppMode>>,
+    selected_good: Res<lens::SelectedGood>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    mut bridge: ResMut<ThreadedSim>,
+    mut last_selected: Local<Option<usize>>,
+) {
+    if *mode.get() != AppMode::Playing && expanded.is_open() {
+        expanded.good = None;
+        bridge.send(SimCommand::InspectGood(None));
+    }
+    if expanded.is_open() && selected_good.0 != *last_selected {
+        if let Some(good) = selected_good.0 {
+            if expanded.good != Some(good) {
+                expanded.good = Some(good);
+                bridge.send(SimCommand::InspectGood(Some(good)));
+            }
+        }
+    }
+    *last_selected = selected_good.0;
+}
+
+/// # On Good Left Click
+///
+/// A left-click on a bottom ticker pill or a favorites row selects that
+/// good as before. A second left-click on the same good within
+/// [frame::DOUBLE_LEFT_CLICK_SECS] also opens Expanded Good Details for
+/// it, remembering whether it was opened from the Market Lens so Back
+/// and Esc return there.
+#[allow(clippy::too_many_arguments)]
+fn on_good_left_click(
+    click: On<bevy::picking::events::PointerClick>,
+    pills: Query<&frame::PillGood>,
+    parents: Query<&ChildOf>,
+    time: Res<Time>,
+    view: Res<View>,
+    mode: Res<State<AppMode>>,
+    mut clicks: ResMut<frame::GoodLeftClicks>,
+    mut selected_good: ResMut<lens::SelectedGood>,
+    mut expanded: ResMut<good_details::ExpandedDetails>,
+    mut bridge: ResMut<ThreadedSim>,
+) {
+    if click.button != bevy::picking::pointer::PointerButton::Primary {
+        return;
+    }
+    if click.original_event_target() != click.entity {
+        return;
+    }
+    if *mode.get() != AppMode::Playing {
+        return;
+    }
+    let mut entity = click.entity;
+    let good = loop {
+        if let Ok(pill) = pills.get(entity) {
+            break pill.0;
+        }
+        match parents.get(entity) {
+            Ok(p) => entity = p.parent(),
+            Err(_) => {
+                // A left-click on anything else breaks a pending pair.
+                clicks.reset();
+                return;
+            }
+        }
+    };
+    if clicks.click(good, time.elapsed_secs_f64()) {
+        selected_good.0 = Some(good);
+        expanded.from_lens = *view == View::MarketLens;
+        expanded.good = Some(good);
+        bridge.send(SimCommand::InspectGood(Some(good)));
     }
 }
 
@@ -1092,12 +1238,19 @@ fn animate_board(
     snapshot: Res<SimSnapshot>,
     mood: Res<MoodState>,
     flows: Res<FlowVisible>,
+    blend: Res<CameraBlend>,
+    expanded: Res<good_details::ExpandedDetails>,
     mut smoke: Query<(&mut SmokePuff, &mut Transform, &mut Visibility), (Without<Ship>, Without<TownMotion>, Without<FlowBead>)>,
     mut ships: Query<(&Ship, &mut Transform), (Without<TownMotion>, Without<FlowBead>)>,
     mut towns: Query<(&TownMotion, &mut Transform), Without<FlowBead>>,
     mut beads: Query<(&mut FlowBead, &mut Transform, &mut Visibility)>,
     mut sails: Query<(&WindmillSail, &mut Transform), (Without<Ship>, Without<TownMotion>, Without<FlowBead>, Without<SmokePuff>)>,
 ) {
+    // The board is hidden behind the Market Lens or covered by Expanded
+    // Good Details, so its animations can rest there.
+    if blend.0 > 0.5 || expanded.is_open() {
+        return;
+    }
     let t = time.elapsed_secs();
     let dt = time.delta_secs();
     let firm_activity = snapshot.sector(Sector::Firms).activity.max(0.25);
@@ -1145,18 +1298,26 @@ fn animate_board(
     }
 }
 
-fn update_selection_ring(selection: Res<Selection>, view: Res<View>, time: Res<Time>, mut rings: Query<(&mut Transform, &mut Visibility), With<SelectionRing>>) {
+fn update_selection_ring(
+    selection: Res<Selection>,
+    view: Res<View>,
+    time: Res<Time>,
+    blend: Res<CameraBlend>,
+    expanded: Res<good_details::ExpandedDetails>,
+    mut rings: Query<(&mut Transform, &mut Visibility), With<SelectionRing>>,
+) {
+    let board_shown = blend.0 <= 0.5 && !expanded.is_open();
     for (mut tf, mut vis) in rings.iter_mut() {
         match selection.sector {
-            Some(sector) if *view == View::HomeHex => {
+            Some(sector) if *view == View::HomeHex && board_shown => {
                 let c = hex::sector_center(sector);
                 let pulse = 1.0 + (time.elapsed_secs() * 2.0).sin() * 0.05;
                 let size = if sector == Sector::Market { 2.0 } else { 2.6 } * pulse;
                 tf.translation = Vec3::new(c.x, 0.0, c.y) + scene::toward_camera() * 2.2;
                 tf.scale = Vec3::splat(size);
-                *vis = Visibility::Inherited;
+                set_vis(&mut vis, Visibility::Inherited);
             }
-            _ => *vis = Visibility::Hidden,
+            _ => set_vis(&mut vis, Visibility::Hidden),
         }
     }
 }
@@ -1207,9 +1368,20 @@ fn update_home_framing(
         framing.primed = true;
         return;
     }
+    // Settled: stop writing the resource so the camera (and everything
+    // that follows it) is not re-dirtied every frame.
+    if (height - framing.height).abs() < 1e-3 && framing.look.distance(look) < 1e-3 {
+        if framing.height != height || framing.look != look {
+            framing.height = height;
+            framing.look = look;
+        }
+        return;
+    }
     let k = 1.0 - (-time.delta_secs() * 7.0).exp();
-    framing.height += (height - framing.height) * k;
-    framing.look = framing.look.lerp(look, k);
+    let next_height = framing.height + (height - framing.height) * k;
+    let next_look = framing.look.lerp(look, k);
+    framing.height = next_height;
+    framing.look = next_look;
 }
 
 /// # Update Camera
@@ -1226,12 +1398,16 @@ fn update_camera(
 ) {
     let target = if *view == View::MarketLens { 1.0 } else { 0.0 };
     let step = time.delta_secs() * 1.4;
-    if blend.0 < target {
-        blend.0 = (blend.0 + step).min(target);
-    } else if blend.0 > target {
-        blend.0 = (blend.0 - step).max(target);
+    let mut next_blend = blend.0;
+    if next_blend < target {
+        next_blend = (next_blend + step).min(target);
+    } else if next_blend > target {
+        next_blend = (next_blend - step).max(target);
     }
-    let s = blend.0;
+    if blend.0 != next_blend {
+        blend.0 = next_blend;
+    }
+    let s = next_blend;
     let e = s * s * (3.0 - 2.0 * s);
     let hex_look = home.look;
     let hex_pos = hex_look + framing::HEX_EYE_OFFSET;
@@ -1242,13 +1418,21 @@ fn update_camera(
     for (mut tf, mut proj) in cams.iter_mut() {
         let pos = hex_pos.lerp(lens_pos, e);
         let look = hex_look.lerp(lens_look, e);
-        *tf = Transform::from_translation(pos).looking_at(look, Vec3::Y);
+        let want_tf = Transform::from_translation(pos).looking_at(look, Vec3::Y);
+        // Only write when something moved, so a still camera does not
+        // re-propagate transforms or re-project labels every frame.
+        if tf.translation != want_tf.translation || tf.rotation != want_tf.rotation || tf.scale != want_tf.scale {
+            *tf = want_tf;
+        }
         let lens_height = LENS_VIEW_HEIGHT / lens_cam.zoom;
         let height = home.height + (lens_height - home.height) * e;
-        *proj = Projection::Orthographic(OrthographicProjection {
-            scaling_mode: ScalingMode::FixedVertical { viewport_height: height },
-            ..OrthographicProjection::default_3d()
-        });
+        let same = matches!(&*proj, Projection::Orthographic(o) if matches!(o.scaling_mode, ScalingMode::FixedVertical { viewport_height } if viewport_height == height));
+        if !same {
+            *proj = Projection::Orthographic(OrthographicProjection {
+                scaling_mode: ScalingMode::FixedVertical { viewport_height: height },
+                ..OrthographicProjection::default_3d()
+            });
+        }
     }
 }
 
@@ -1321,6 +1505,77 @@ fn lens_navigation(
     lens_cam.pan = lens_cam.pan.clamp(Vec2::splat(-40.0), Vec2::splat(40.0));
 }
 
+
+/// Whether the Home Hex board (and its sector labels) should be loaded:
+/// on the title menu or Home Hex, through the blend into the Market Lens,
+/// and never while Expanded Good Details covers the screen.
+pub fn board_wanted(view: View, blend: f32, expanded: bool) -> bool {
+    !expanded && (view == View::HomeHex || blend < 1.0)
+}
+
+/// Whether the Market Lens stage (boid batches, anchor marker, flock
+/// labels) should be loaded: while the lens is the view, and through the
+/// blend back to the Home Hex until the lens is hidden.
+pub fn lens_wanted(view: View, blend: f32, expanded: bool) -> bool {
+    !expanded && (view == View::MarketLens || blend > 0.5)
+}
+
+/// # Sync View Lifecycle
+///
+/// Despawns unfocused views so their entities stop costing hierarchy,
+/// transform, and picking traversal, and respawns them from cached asset
+/// handles when they are focused again. LensState (flock and boid
+/// positions) lives in a resource, so the lens resumes where it left off.
+#[allow(clippy::too_many_arguments)]
+fn sync_view_lifecycle(
+    mut commands: Commands,
+    view: Res<View>,
+    blend: Res<CameraBlend>,
+    expanded: Res<good_details::ExpandedDetails>,
+    board_cache: Option<Res<scene::BoardCache>>,
+    lens_cache: Option<Res<lens::LensCache>>,
+    actors: Option<Res<lens::ActorMeshes>>,
+    board: Query<Entity, With<scene::BoardRoot>>,
+    sector_labels: Query<(Entity, &UiText)>,
+    lens_pieces: Query<Entity, (With<LensPiece>, Without<ChildOf>)>,
+) {
+    let want_board = board_wanted(*view, blend.0, expanded.is_open());
+    let board_live = !board.is_empty();
+    if want_board && !board_live {
+        if let Some(cache) = board_cache.as_deref() {
+            scene::spawn_board_entities(&mut commands, cache, blend.0 > 0.5);
+            spawn_sector_labels(&mut commands, blend.0 > 0.5);
+        }
+    } else if !want_board && board_live {
+        for e in board.iter() {
+            commands.entity(e).despawn();
+        }
+        for (e, kind) in sector_labels.iter() {
+            if matches!(kind, UiText::SectorLabel(_)) {
+                commands.entity(e).despawn();
+            }
+        }
+    }
+
+    let want_lens = lens_wanted(*view, blend.0, expanded.is_open());
+    let lens_live = !lens_pieces.is_empty();
+    if want_lens && !lens_live {
+        if let (Some(cache), Some(actors)) = (lens_cache.as_deref(), actors.as_deref()) {
+            lens::spawn_lens_entities(&mut commands, cache, actors);
+            spawn_flock_labels(&mut commands, blend.0 <= 0.5);
+        }
+    } else if !want_lens && lens_live {
+        for e in lens_pieces.iter() {
+            commands.entity(e).despawn();
+        }
+        for (e, kind) in sector_labels.iter() {
+            if matches!(kind, UiText::FlockLabel(_)) {
+                commands.entity(e).despawn();
+            }
+        }
+    }
+}
+
 /// Shows the board or the lens depending on the blend, and hides UI roots
 /// of the other mode.
 #[allow(clippy::type_complexity)]
@@ -1328,10 +1583,11 @@ fn update_visibility(
     blend: Res<CameraBlend>,
     mode: Res<State<AppMode>>,
     mut board: Query<&mut Visibility, (With<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
+    mut board_root: Query<&mut Visibility, (With<scene::BoardRoot>, Without<BoardPiece>, Without<LensPiece>, Without<ModeRoot>)>,
     mut lens_q: Query<&mut Visibility, (With<LensPiece>, Without<lens::AnchorMarker>, Without<BoardPiece>, Without<ModeRoot>)>,
-    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<DetailBar>)>,
-    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<GoodTooltip>, Without<BoardPiece>, Without<LensPiece>, Without<DetailBar>)>,
-    mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>)>,
+    mut roots: Query<(&ModeRoot, &mut Visibility), (Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<DetailBar>, Without<scene::BoardRoot>)>,
+    mut lens_only: Query<(&mut Visibility, Option<&ModeRoot>), (With<LensOnly>, Without<GoodTooltip>, Without<BoardPiece>, Without<LensPiece>, Without<DetailBar>, Without<scene::BoardRoot>)>,
+    mut sector_card: Query<&mut Visibility, (With<DetailBar>, Without<BoardPiece>, Without<LensPiece>, Without<LensOnly>, Without<scene::BoardRoot>)>,
     mut hovered_good: ResMut<lens::HoveredGood>,
 ) {
     let lens_on = blend.0 > 0.5;
@@ -1343,20 +1599,24 @@ fn update_visibility(
         // hover tooltip (GoodTooltip) and the anchor marker (AnchorMarker) are
         // owned solely by refresh_lens_ui / update_anchor_marker.
         if root.is_some() {
-            *v = if lens_on && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
+            let want = if lens_on && root.is_some_and(|r| r.0 == *mode.get()) { Visibility::Inherited } else { Visibility::Hidden };
+            set_vis(&mut v, want);
         }
     }
     for mut v in sector_card.iter_mut() {
-        *v = if *mode.get() == AppMode::Playing { Visibility::Inherited } else { Visibility::Hidden };
+        set_vis(&mut v, if *mode.get() == AppMode::Playing { Visibility::Inherited } else { Visibility::Hidden });
     }
     for mut v in board.iter_mut() {
-        *v = if lens_on { Visibility::Hidden } else { Visibility::Inherited };
+        set_vis(&mut v, if lens_on { Visibility::Hidden } else { Visibility::Inherited });
+    }
+    for mut v in board_root.iter_mut() {
+        set_vis(&mut v, if lens_on { Visibility::Hidden } else { Visibility::Inherited });
     }
     for mut v in lens_q.iter_mut() {
-        *v = if lens_on { Visibility::Inherited } else { Visibility::Hidden };
+        set_vis(&mut v, if lens_on { Visibility::Inherited } else { Visibility::Hidden });
     }
     for (root, mut v) in roots.iter_mut() {
-        *v = if root.0 == *mode.get() { Visibility::Inherited } else { Visibility::Hidden };
+        set_vis(&mut v, if root.0 == *mode.get() { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 
@@ -1370,6 +1630,7 @@ fn apply_mood(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ambient: Query<&mut AmbientLight, With<MainCamera>>,
     smoke: Query<&MeshMaterial3d<StandardMaterial>, With<SmokePuff>>,
+    cache: Option<Res<scene::BoardCache>>,
     mut last: Local<Option<Mood>>,
 ) {
     if *last == Some(mood.0) {
@@ -1391,6 +1652,17 @@ fn apply_mood(
         a.brightness = mood.0.ambient();
         a.color = mood.0.fog();
     }
+    // Cached board materials follow the mood even while the board is unloaded.
+    if let Some(cache) = cache.as_deref() {
+        if let Some(mut m) = materials.get_mut(&cache.ground_mat) {
+            m.base_color = mood.0.tint(hex(PAPER_SHADE));
+        }
+        for mat in cache.plate_mats.iter().chain([&cache.base_mat, &cache.sail_mat, &cache.ship_mat, &cache.smoke_mat]) {
+            if let Some(mut m) = materials.get_mut(mat) {
+                m.base_color = mood.0.tint(Color::WHITE);
+            }
+        }
+    }
     let (smoke_color, _) = mood.0.smoke();
     for mat in smoke.iter() {
         if let Some(mut m) = materials.get_mut(&mat.0) {
@@ -1400,6 +1672,24 @@ fn apply_mood(
 }
 
 // ---------- UI refresh ----------
+
+/// Everything refresh_ui displays, so it can skip frames where none of it changed.
+#[derive(PartialEq)]
+struct UiRefreshKey {
+    day: u64,
+    treasury: u64,
+    pops: usize,
+    firms: usize,
+    example: String,
+    currency: String,
+    paused: bool,
+    speed: u32,
+    sector: Option<Sector>,
+    view: View,
+    mood: Mood,
+    flows: bool,
+    auctions: bool,
+}
 
 #[allow(clippy::type_complexity)]
 fn refresh_ui(
@@ -1415,7 +1705,29 @@ fn refresh_ui(
     mut inspect: Query<(&UiAction, &mut Node), Without<UiText>>,
     mut speed_buttons: Query<(&UiAction, &mut BackgroundColor)>,
     goods_view: Res<lens::LensGoodsView>,
+    mut last: Local<Option<UiRefreshKey>>,
 ) {
+    // poll_sim borrows the bridge mutably every frame, so compare the
+    // values themselves instead of change ticks.
+    let key = UiRefreshKey {
+        day: snapshot.day,
+        treasury: snapshot.treasury.to_bits(),
+        pops: snapshot.pops,
+        firms: snapshot.firms,
+        example: snapshot.example_name.clone(),
+        currency: snapshot.currency_name.clone(),
+        paused: bridge.paused,
+        speed: bridge.speed.to_bits(),
+        sector: selection.sector,
+        view: *view,
+        mood: mood.0,
+        flows: flows.0,
+        auctions: *goods_view == lens::LensGoodsView::Auctions,
+    };
+    if last.as_ref() == Some(&key) {
+        return;
+    }
+    *last = Some(key);
     let run_word = if bridge.paused { "paused" } else { "running" };
     for (kind, mut t) in texts.iter_mut() {
         let s = match kind {
@@ -1460,7 +1772,10 @@ fn refresh_ui(
     }
     for (action, mut node) in inspect.iter_mut() {
         if *action == UiAction::InspectLens {
-            node.display = if selection.sector == Some(Sector::Market) && *view == View::HomeHex { Display::Flex } else { Display::None };
+            let want = if selection.sector == Some(Sector::Market) && *view == View::HomeHex { Display::Flex } else { Display::None };
+            if node.display != want {
+                node.display = want;
+            }
         }
     }
     // Highlight the active Goods / Auctions choice.
@@ -1481,6 +1796,33 @@ fn refresh_ui(
     let _ = TERRACOTTA;
 }
 
+/// Rolling frame-time accumulator for the FPS readout.
+#[derive(Default)]
+struct FpsWindow {
+    secs: f32,
+    frames: u32,
+}
+
+/// # Update FPS
+///
+/// Shows a subtle rolling-average frame rate in the top bar, rewritten at
+/// most every half second so it never churns text or layout per frame.
+fn update_fps(time: Res<Time>, mut window: Local<FpsWindow>, mut texts: Query<(&UiText, &mut Text)>) {
+    window.secs += time.delta_secs();
+    window.frames += 1;
+    if window.secs < 0.5 {
+        return;
+    }
+    let fps = window.frames as f32 / window.secs.max(1e-6);
+    *window = FpsWindow::default();
+    let label = format!("{fps:.0} fps");
+    for (kind, mut t) in texts.iter_mut() {
+        if *kind == UiText::Fps && t.0 != label {
+            t.0 = label.clone();
+        }
+    }
+}
+
 /// # Label Half Width
 ///
 /// Rough half width of a sector label in pixels, to center it.
@@ -1488,17 +1830,39 @@ fn label_half_width(sector: Sector) -> f32 {
     sector.name().len() as f32 * 3.6
 }
 
-/// Places sector name labels over their sectors on screen.
+/// Moves an absolutely positioned label with UiTransform (post-layout),
+/// only when it moved more than a quarter pixel, so steady frames never
+/// dirty the UI.
+pub(crate) fn move_label(tf: &mut UiTransform, x: f32, y: f32) {
+    let (cx, cy) = match (tf.translation.x, tf.translation.y) {
+        (Val::Px(cx), Val::Px(cy)) => (cx, cy),
+        _ => (f32::NAN, f32::NAN),
+    };
+    if !((cx - x).abs() <= 0.25 && (cy - y).abs() <= 0.25) {
+        tf.translation = Val2::px(x, y);
+    }
+}
+
+fn set_vis(vis: &mut Visibility, want: Visibility) {
+    if *vis != want {
+        *vis = want;
+    }
+}
+
+/// Places sector name labels over their sectors on screen. Skipped while
+/// the Market Lens is shown (the labels are hidden then), and positions
+/// move through UiTransform so label motion never re-runs UI layout.
 fn place_labels(
     cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     blend: Res<CameraBlend>,
-    mut labels: Query<(&UiText, &mut Node, &mut Visibility)>,
+    mut labels: Query<(&UiText, &mut UiTransform, &mut Visibility), With<UiText>>,
 ) {
     let Ok((camera, cam_tf)) = cameras.single() else { return };
-    for (kind, mut node, mut vis) in labels.iter_mut() {
+    let lens_on = blend.0 > 0.5;
+    for (kind, mut tf, mut vis) in labels.iter_mut() {
         let UiText::SectorLabel(sector) = kind else { continue };
-        if blend.0 > 0.5 {
-            *vis = Visibility::Hidden;
+        if lens_on {
+            set_vis(&mut vis, Visibility::Hidden);
             continue;
         }
         // Label anchor per sector, placed clear of the buildings.
@@ -1515,11 +1879,10 @@ fn place_labels(
         let world = Vec3::new(c.x, 0.3, c.y);
         match camera.world_to_viewport(cam_tf, world) {
             Ok(p) => {
-                node.left = px(p.x - label_half_width(*sector));
-                node.top = px(p.y);
-                *vis = Visibility::Inherited;
+                move_label(&mut tf, p.x - label_half_width(*sector), p.y);
+                set_vis(&mut vis, Visibility::Inherited);
             }
-            Err(_) => *vis = Visibility::Hidden,
+            Err(_) => set_vis(&mut vis, Visibility::Hidden),
         }
     }
 }
@@ -1638,5 +2001,130 @@ mod tests {
         help.close();
         assert!(!help.0, "Close or Esc closes help");
         assert!(HELP_CONTROLS.iter().any(|(c, _)| c.contains("Double right-click")));
+    }
+}
+
+#[cfg(test)]
+mod view_lifecycle_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    fn world() -> World {
+        let mut world = World::new();
+        world.insert_resource(View::HomeHex);
+        world.insert_resource(CameraBlend(0.0));
+        world.insert_resource(good_details::ExpandedDetails::default());
+        world.insert_resource(scene::BoardCache {
+            quad: default(),
+            ground_mesh: default(),
+            ground_mat: default(),
+            base_mat: default(),
+            plate_mats: vec![default(); 8],
+            sail_mat: default(),
+            ship_mat: default(),
+            smoke_mat: default(),
+            flow_mesh: default(),
+            flow_mat: default(),
+            ring_mesh: default(),
+            ring_mat: default(),
+            images: Vec::new(),
+        });
+        world.insert_resource(lens::LensCache {
+            backdrop_mesh: default(),
+            backdrop_mat: default(),
+            anchor_ring: default(),
+            anchor_dot: default(),
+            anchor_ink: default(),
+            anchor_paper: default(),
+        });
+        world.insert_resource(lens::ActorMeshes { meshes: default() });
+        world.run_system_once(|mut commands: Commands, cache: Res<scene::BoardCache>| {
+            scene::spawn_board_entities(&mut commands, &cache, false);
+            spawn_sector_labels(&mut commands, false);
+        }).unwrap();
+        world
+    }
+
+    fn count<C: Component>(world: &mut World) -> usize {
+        world.query_filtered::<Entity, With<C>>().iter(world).count()
+    }
+
+    fn labels(world: &mut World, flock: bool) -> usize {
+        world
+            .query::<&UiText>()
+            .iter(world)
+            .filter(|t| if flock { matches!(t, UiText::FlockLabel(_)) } else { matches!(t, UiText::SectorLabel(_)) })
+            .count()
+    }
+
+    fn sync(world: &mut World) {
+        world.run_system_once(sync_view_lifecycle).unwrap();
+    }
+
+    #[test]
+    fn unfocused_views_unload_and_respawn_on_focus() {
+        let mut w = world();
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
+        let board_pieces = count::<BoardPiece>(&mut w);
+        assert!(board_pieces > 10, "board pieces spawned: {board_pieces}");
+        assert_eq!(labels(&mut w, false), Sector::ALL.len());
+        assert_eq!(count::<LensPiece>(&mut w), 0, "lens starts unloaded on the Home Hex");
+
+        // Into the Market Lens: during the blend both are loaded.
+        *w.resource_mut::<View>() = View::MarketLens;
+        w.resource_mut::<CameraBlend>().0 = 0.3;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1, "board stays through the blend");
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10, "five shape batches + five outline batches");
+        assert_eq!(count::<lens::AnchorMarker>(&mut w), 1);
+        assert_eq!(labels(&mut w, true), lens::MAX_FLOCKS);
+
+        // Blend finished: the board and its labels unload.
+        w.resource_mut::<CameraBlend>().0 = 1.0;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+        assert_eq!(count::<BoardPiece>(&mut w), 0, "board children despawn with the root");
+        assert_eq!(labels(&mut w, false), 0);
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10);
+        sync(&mut w);
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10, "no duplicate respawn");
+
+        // Expanded Good Details from the lens: the lens unloads too.
+        w.resource_mut::<good_details::ExpandedDetails>().good = Some(1);
+        sync(&mut w);
+        assert_eq!(count::<LensPiece>(&mut w), 0);
+        assert_eq!(labels(&mut w, true), 0);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+
+        // Back to the lens.
+        w.resource_mut::<good_details::ExpandedDetails>().good = None;
+        sync(&mut w);
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+
+        // Back to the Home Hex: board respawns at once, lens stays through the blend.
+        *w.resource_mut::<View>() = View::HomeHex;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
+        assert_eq!(count::<BoardPiece>(&mut w), board_pieces, "same board respawned from cached handles");
+        assert_eq!(labels(&mut w, false), Sector::ALL.len());
+        assert_eq!(count::<boid_instances::BoidBatch>(&mut w), 10, "lens stays until the blend hides it");
+        w.resource_mut::<CameraBlend>().0 = 0.4;
+        sync(&mut w);
+        assert_eq!(count::<LensPiece>(&mut w), 0);
+        assert_eq!(labels(&mut w, true), 0);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
+    }
+
+    #[test]
+    fn expanded_details_from_home_unloads_the_board() {
+        let mut w = world();
+        w.resource_mut::<good_details::ExpandedDetails>().good = Some(2);
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 0);
+        assert_eq!(count::<LensPiece>(&mut w), 0);
+        w.resource_mut::<good_details::ExpandedDetails>().good = None;
+        sync(&mut w);
+        assert_eq!(count::<scene::BoardRoot>(&mut w), 1);
     }
 }

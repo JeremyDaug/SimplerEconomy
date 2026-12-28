@@ -85,6 +85,10 @@ pub fn lens_pointer(
     mut selected_good: ResMut<SelectedGood>,
     mut hidden: ResMut<HiddenGoods>,
     mut right_press: Local<Option<(Vec2, Option<usize>)>>,
+    time: Res<Time>,
+    mut clicks: ResMut<crate::frame::GoodLeftClicks>,
+    mut expanded: ResMut<crate::good_details::ExpandedDetails>,
+    mut bridge: ResMut<crate::sim_bridge::ThreadedSim>,
 ) {
     if *view != View::MarketLens || blend.0 < 0.99 {
         if hovered_good.0.is_some() {
@@ -106,8 +110,22 @@ pub fn lens_pointer(
     if hovered_good.0 != hit_good {
         hovered_good.0 = hit_good;
     }
-    if buttons.just_pressed(MouseButton::Left) && !over_ui && selected_good.0 != hit_good {
-        selected_good.0 = hit_good;
+    if buttons.just_pressed(MouseButton::Left) && !over_ui {
+        // First click selects the flock's good; a second click on the same
+        // good within the double-click window opens Expanded Good Details.
+        match hit_good {
+            Some(good) => {
+                if clicks.click(good, time.elapsed_secs_f64()) {
+                    expanded.from_lens = true;
+                    expanded.good = Some(good);
+                    bridge.send(crate::sim_bridge::SimCommand::InspectGood(Some(good)));
+                }
+            }
+            None => clicks.reset(),
+        }
+        if selected_good.0 != hit_good {
+            selected_good.0 = hit_good;
+        }
     }
     let cursor = windows.single().ok().and_then(|w| w.cursor_position());
     if buttons.just_pressed(MouseButton::Right) {
@@ -152,8 +170,8 @@ pub fn refresh_lens_ui(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     mut texts: Query<(&UiText, &mut Text)>,
-    mut tooltip: Query<(&mut Node, &mut Visibility), (With<GoodTooltip>, Without<UiText>)>,
-    mut labels: Query<(&UiText, &mut Node, &mut Visibility), Without<GoodTooltip>>,
+    mut tooltip: Query<(&mut Node, &mut UiTransform, &mut Visibility), (With<GoodTooltip>, Without<UiText>)>,
+    mut labels: Query<(&UiText, &mut UiTransform, &mut Visibility), Without<GoodTooltip>>,
 ) {
     let lens_on = blend.0 > 0.5;
     let tooltip_allowed = *mode.get() == crate::AppMode::Playing && *view == crate::View::MarketLens && lens_on;
@@ -188,7 +206,7 @@ pub fn refresh_lens_ui(
     }
 
     let cursor = windows.single().ok().and_then(|w| w.cursor_position());
-    for (mut node, mut vis) in tooltip.iter_mut() {
+    for (mut node, mut tf, mut vis) in tooltip.iter_mut() {
         // Sole owner of the tooltip's visibility: hide it completely (no
         // layout, no paint) unless a hovered good has a quote to show.
         let show = tooltip_allowed && hovered_good.0.and_then(|g| quote_of(&snapshot, g)).is_some();
@@ -201,8 +219,7 @@ pub fn refresh_lens_ui(
             *vis = want_vis;
         }
         if let (true, Some(c)) = (show, cursor) {
-            node.left = px(c.x + 18.0);
-            node.top = px(c.y + 18.0);
+            crate::move_label(&mut tf, c.x + 18.0, c.y + 18.0);
         }
     }
 
@@ -238,15 +255,20 @@ pub fn refresh_lens_ui(
             }
         }
     }
-    for (kind, mut node, mut vis) in labels.iter_mut() {
+    for (kind, mut tf, mut vis) in labels.iter_mut() {
         if let UiText::FlockLabel(slot) = kind {
             match flock_place.get(slot).copied().flatten() {
                 Some((x, y)) if lens_on => {
-                    node.left = px(x);
-                    node.top = px(y);
-                    *vis = Visibility::Inherited;
+                    crate::move_label(&mut tf, x, y);
+                    if *vis != Visibility::Inherited {
+                        *vis = Visibility::Inherited;
+                    }
                 }
-                _ => *vis = Visibility::Hidden,
+                _ => {
+                    if *vis != Visibility::Hidden {
+                        *vis = Visibility::Hidden;
+                    }
+                }
             }
         }
     }

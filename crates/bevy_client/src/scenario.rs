@@ -92,5 +92,7 @@ pub fn load_example(index: usize) -> Result<PlayState, String> {
         ledger: CoinLedger::default(),
         turn: 0,
         is_paused: false,
+        player_pop: None,
+        player_firm: None,
     })
 }

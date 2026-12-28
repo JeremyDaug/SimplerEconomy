@@ -63,6 +63,36 @@ impl TickerRightClicks {
     }
 }
 
+/// Longest gap between two left-clicks on the same good that still
+/// counts as a double left-click.
+pub const DOUBLE_LEFT_CLICK_SECS: f64 = 0.4;
+
+/// # Good Left Clicks
+///
+/// Remembers the last left-clicked good (ticker pill, favorite row, or
+/// lens flock) and when, so a second left-click on the same good within
+/// [DOUBLE_LEFT_CLICK_SECS] opens Expanded Good Details.
+#[derive(Resource, Default, Debug)]
+pub struct GoodLeftClicks {
+    last: Option<(usize, f64)>,
+}
+
+impl GoodLeftClicks {
+    /// Records a left-click on `good` at `now` seconds. Returns true when
+    /// it completes a double left-click (same good, within the window).
+    pub fn click(&mut self, good: usize, now: f64) -> bool {
+        let double = matches!(self.last, Some((g, t)) if g == good && now - t <= DOUBLE_LEFT_CLICK_SECS && now >= t);
+        // A completed double click starts over, so a third click is a new first.
+        self.last = if double { None } else { Some((good, now)) };
+        double
+    }
+
+    /// Forgets the last click, so the next click starts a new pair.
+    pub fn reset(&mut self) {
+        self.last = None;
+    }
+}
+
 /// Marks a bottom ticker pill (favorites rows are not ticker pills).
 #[derive(Component)]
 pub struct TickerPill;
@@ -344,6 +374,9 @@ fn build_good_detail(p: &mut ChildSpawnerCommands, good: usize, prefs: &GoodPref
         .with_child((label(if fav { "Unpin favorite" } else { "Pin favorite" }, 14.0, INK), DetailCell::PinLabel));
         small_button(row, "Close", UiAction::CloseGood, CREAM, 64.0);
     });
+    p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
+        small_button(row, "Expand Details", UiAction::ExpandGood, 0xF1DFA8, 130.0);
+    });
     // Hide / Show: turns this good off (chart and ticker) or back on.
     p.spawn(Node { column_gap: px(6), align_items: AlignItems::Center, ..default() }).with_children(|row| {
         row.spawn((
@@ -453,6 +486,8 @@ pub struct FrameMemory {
     order: TickerOrder,
     /// Hidden set the Hidden Goods pop-out was last built for, with names.
     hidden_box: Option<Vec<(usize, String)>>,
+    /// Frames still to run after an input changed.
+    settle: u8,
 }
 
 /// # Refresh Frame
@@ -471,6 +506,7 @@ pub fn refresh_frame(
     hidden: Res<HiddenGoods>,
     view: Res<View>,
     mode: Res<State<AppMode>>,
+    expanded: Res<crate::good_details::ExpandedDetails>,
     bodies: Query<Entity, With<DetailBody>>,
     mut bars: Query<&mut Node, (With<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPopout>)>,
     mut titles: Query<(&crate::UiText, &mut Text), Without<DetailCell>>,
@@ -479,6 +515,24 @@ pub fn refresh_frame(
     mut cell_nodes: Query<(&DetailCell, &mut BackgroundColor, &mut Node), (Without<DetailBar>, Without<FavoritesZone>, Without<HiddenGoodsPopout>, Without<TickerTrack>)>,
     mut last: Local<FrameMemory>,
 ) {
+    // Nothing this system shows changes unless one of its inputs does.
+    // Rebuilds spawn children through commands, so run two more frames
+    // after any change to fill the freshly spawned cells.
+    let inputs_changed = snapshot.is_changed()
+        || selection.is_changed()
+        || selected_good.is_changed()
+        || prefs.is_changed()
+        || hidden.is_changed()
+        || view.is_changed()
+        || mode.is_changed()
+        || expanded.is_changed();
+    if inputs_changed {
+        last.settle = 2;
+    } else if last.settle > 0 {
+        last.settle -= 1;
+    } else {
+        return;
+    }
     let playing = *mode.get() == AppMode::Playing;
     let key = if !playing {
         DetailKey::None
@@ -493,7 +547,8 @@ pub fn refresh_frame(
     if last.detail.as_ref() != Some(&(key.clone(), show_lens_button)) {
         last.detail = Some((key.clone(), show_lens_button));
         for mut node in bars.iter_mut() {
-            node.display = if key == DetailKey::None { Display::None } else { Display::Flex };
+            // Tucked away while Expanded Good Details has the canvas.
+            node.display = if key == DetailKey::None || expanded.is_open() { Display::None } else { Display::Flex };
         }
         for body in bodies.iter() {
             commands.entity(body).despawn_related::<Children>();
@@ -502,6 +557,12 @@ pub fn refresh_frame(
                 DetailKey::Sector(sector) => build_sector_detail(p, *sector, &snapshot),
                 DetailKey::None => {}
             });
+        }
+    }
+    for mut node in bars.iter_mut() {
+        let want = if key == DetailKey::None || expanded.is_open() { Display::None } else { Display::Flex };
+        if node.display != want {
+            node.display = want;
         }
     }
     for (kind, mut t) in titles.iter_mut() {
@@ -659,10 +720,26 @@ pub fn refresh_frame(
     let _ = SAGE;
 }
 
+/// # Pills Dirty
+///
+/// Run condition for refresh_pills: pill contents only change when a new
+/// snapshot arrives, the player changes colors or favorites, or the hidden
+/// set changes (which rebuilds the tape). Pills spawned by a rebuild are
+/// created with current values, so skipping quiet frames loses nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn pills_dirty(
+    snapshot: Res<SimSnapshot>,
+    prefs: Res<GoodPrefs>,
+    hidden: Res<HiddenGoods>,
+) -> bool {
+    snapshot.is_changed() || prefs.is_changed() || hidden.is_changed()
+}
+
 /// # Refresh Pills
 ///
 /// Updates ticker and favorites pill contents (swatch, name, price,
 /// trend) in place, so pills are never despawned under the pointer.
+/// Runs only when [pills_dirty] says something changed.
 #[allow(clippy::type_complexity)]
 pub fn refresh_pills(
     snapshot: Res<SimSnapshot>,
@@ -925,35 +1002,53 @@ fn favorite_row(p: &mut ChildSpawnerCommands, q: &GoodQuote, prefs: &GoodPrefs, 
     });
 }
 
+/// Current scroll offset of the ticker track, in logical pixels (negative
+/// while scrolled left). Kept outside Node so scrolling never touches layout.
+#[derive(Resource, Default, Debug, Clone, Copy)]
+pub struct TickerScroll {
+    pub offset: f32,
+}
+
+/// Next ticker offset after dt seconds, wrapped into one copy of the tape.
+pub fn advance_ticker(offset: f32, dt: f32, copy_pills: usize) -> f32 {
+    let width = ticker_loop_width(copy_pills);
+    let mut next = offset - TICKER_SPEED * dt;
+    // A world reset can shrink the tape, so wrap as many copies as needed.
+    while width > 1.0 && -next >= width {
+        next += width;
+    }
+    next
+}
+
 /// # Scroll Ticker
 ///
 /// Advances the ticker track steadily and wraps it after one copy.
+///
+/// The track moves with UiTransform, which is applied after layout, so the
+/// scrolling tape never makes Taffy re-layout the UI tree. Node.left stays
+/// at 0. UiTransform feeds UiGlobalTransform, which both the UI renderer
+/// and the picking backend use, so clipping by the viewport's
+/// Overflow::clip() and clicks on scrolled pills follow the moved pills.
 pub fn scroll_ticker(
     time: Res<Time>,
-    mut tracks: Query<(&mut Node, &ComputedNode, &Children), With<TickerTrack>>,
-    items: Query<(&PillGood, &ComputedNode)>,
+    mut scroll: ResMut<TickerScroll>,
+    mut tracks: Query<(&mut UiTransform, &Children), With<TickerTrack>>,
+    items: Query<(), With<PillGood>>,
 ) {
-    for (mut node, computed, children) in tracks.iter_mut() {
+    for (mut tf, children) in tracks.iter_mut() {
         // Count the pills actually on the track, not the snapshot's goods.
-        let n = children.iter().filter(|c| items.get(*c).is_ok()).count();
-        let n = track_copy_len(n);
+        let n = track_copy_len(children.iter().filter(|c| items.contains(*c)).count());
         if n == 0 {
             continue;
         }
-        // Width of one copy: every pill has the same fixed width, so the
-        // loop seam lands exactly where the second copy begins.
-        let _ = (computed, items);
-        let width = ticker_loop_width(n);
-        let left = match node.left {
-            Val::Px(x) => x,
-            _ => 0.0,
-        };
-        let mut next = left - TICKER_SPEED * time.delta_secs();
-        // A world reset can shrink the tape, so wrap as many copies as needed.
-        while width > 1.0 && -next >= width {
-            next += width;
+        let next = advance_ticker(scroll.offset, time.delta_secs(), n);
+        if next != scroll.offset {
+            scroll.offset = next;
         }
-        node.left = px(next);
+        let want = Val2::px(next, 0.0);
+        if tf.translation != want {
+            tf.translation = want;
+        }
     }
 }
 
@@ -1235,6 +1330,41 @@ mod double_click_tests {
     }
 
     #[test]
+    fn single_left_click_does_not_open_expanded_details() {
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 1.0));
+    }
+
+    #[test]
+    fn second_left_click_on_same_good_within_window_opens_expanded_details() {
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 1.0));
+        assert!(clicks.click(4, 1.3));
+        // After opening, the next click starts a new pair.
+        assert!(!clicks.click(4, 1.35));
+        assert!(clicks.click(4, 1.35 + DOUBLE_LEFT_CLICK_SECS));
+    }
+
+    #[test]
+    fn slow_different_or_reset_second_left_click_does_not_open() {
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 1.0));
+        assert!(!clicks.click(4, 1.0 + DOUBLE_LEFT_CLICK_SECS + 0.05), "too slow");
+        // The slow click becomes the new first click.
+        assert!(clicks.click(4, 1.6));
+
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 2.0));
+        assert!(!clicks.click(7, 2.1), "different good");
+        assert!(clicks.click(7, 2.3), "second click on the new good");
+
+        let mut clicks = GoodLeftClicks::default();
+        assert!(!clicks.click(4, 3.0));
+        clicks.reset();
+        assert!(!clicks.click(4, 3.1), "a click elsewhere broke the pair");
+    }
+
+    #[test]
     fn slow_or_different_second_right_click_does_not_hide() {
         let mut clicks = TickerRightClicks::default();
         assert!(!clicks.click(4, 1.0));
@@ -1344,5 +1474,64 @@ mod spawn_tests {
         assert_eq!(count::<HiddenGoodsPopout>(&mut world), 1);
         let texts: Vec<String> = world.query::<&Text>().iter(&world).map(|t| t.0.clone()).collect();
         assert!(texts.iter().any(|t| t == "Controls & Shortcuts"), "{texts:?}");
+    }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+
+    #[derive(Resource)]
+    struct ScrollSchedule(Schedule);
+
+    fn run_scroll(world: &mut World) {
+        if world.get_resource::<ScrollSchedule>().is_none() {
+            let mut schedule = Schedule::default();
+            schedule.add_systems(scroll_ticker);
+            world.insert_resource(ScrollSchedule(schedule));
+        }
+        world.resource_scope(|world, mut s: Mut<ScrollSchedule>| s.0.run(world));
+    }
+
+    #[test]
+    fn scroll_ticker_translates_via_ui_transform_without_mutating_node_left() {
+        let mut world = World::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(100));
+        world.insert_resource(time);
+        world.insert_resource(TickerScroll::default());
+        let track = world
+            .spawn((TickerTrack, Node { position_type: PositionType::Absolute, left: px(0), ..default() }))
+            .with_children(|p| {
+                for _ in 0..2 {
+                    for g in 0..3 {
+                        p.spawn(PillGood(g));
+                    }
+                }
+            })
+            .id();
+        run_scroll(&mut world);
+        let tf = world.get::<UiTransform>(track).unwrap().translation;
+        let Val2 { x: Val::Px(x), .. } = tf else { panic!("expected px translation, got {tf:?}") };
+        assert!((x + TICKER_SPEED * 0.1).abs() < 1e-3, "track moved left by speed * dt, got {x}");
+        assert_eq!(world.get::<Node>(track).unwrap().left, px(0), "Node.left stays fixed so layout is untouched");
+        assert!((world.resource::<TickerScroll>().offset - x).abs() < 1e-6);
+
+        // Scrolling far enough wraps back within one copy of the tape.
+        let width = ticker_loop_width(3);
+        world.resource_mut::<TickerScroll>().offset = -(width - 1.0);
+        run_scroll(&mut world);
+        let off = world.resource::<TickerScroll>().offset;
+        assert!(off <= 0.0 && -off < width, "wrapped offset {off} within {width}");
+        assert_eq!(world.get::<Node>(track).unwrap().left, px(0));
+    }
+
+    #[test]
+    fn ticker_advance_wraps_after_one_copy() {
+        let width = ticker_loop_width(4);
+        let next = advance_ticker(-(width - 1.0), 1.0, 4);
+        assert!(next > -(width - 1.0) - TICKER_SPEED + width - 1e-3);
+        assert!(-next < width);
+        assert_eq!(advance_ticker(0.0, 0.0, 4), 0.0);
     }
 }

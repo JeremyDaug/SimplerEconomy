@@ -27,6 +27,11 @@ const ART: &str = "hub_placeholders/";
 #[derive(Component)]
 pub struct BoardPiece;
 
+/// Parent of every board piece, so the whole board can be hidden or
+/// despawned (with its children) at once.
+#[derive(Component)]
+pub struct BoardRoot;
+
 /// A print-colored piece whose material follows the mood.
 #[derive(Component, Clone, Copy)]
 pub struct PrintColor(pub u32);
@@ -191,9 +196,30 @@ fn plate_pixel(plate: &SectorPlate, px: f32, py: f32, img: (f32, f32), lift: f32
     foot + Vec3::X * lx + screen_up() * ly + toward_camera() * lift
 }
 
+/// Cached mesh, material, and image handles for the Home Hex board, made
+/// once at startup so the board can be despawned while unfocused and
+/// respawned instantly (no asset reload) when it is focused again.
+#[derive(Resource, Clone)]
+pub struct BoardCache {
+    pub quad: Handle<Mesh>,
+    pub ground_mesh: Handle<Mesh>,
+    pub ground_mat: Handle<StandardMaterial>,
+    pub base_mat: Handle<StandardMaterial>,
+    pub plate_mats: Vec<Handle<StandardMaterial>>,
+    pub sail_mat: Handle<StandardMaterial>,
+    pub ship_mat: Handle<StandardMaterial>,
+    pub smoke_mat: Handle<StandardMaterial>,
+    pub flow_mesh: Handle<Mesh>,
+    pub flow_mat: Handle<StandardMaterial>,
+    pub ring_mesh: Handle<Mesh>,
+    pub ring_mat: Handle<StandardMaterial>,
+    /// Every image the plates use, kept alive while the board is unloaded.
+    pub images: Vec<Handle<Image>>,
+}
+
 /// # Spawn Board
 ///
-/// Builds the whole Home Hex board from the placeholder plates.
+/// Loads the placeholder plates once and builds the Home Hex board.
 pub fn spawn_board(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -209,36 +235,85 @@ pub fn spawn_board(
         ink,
         prints: Vec::new(),
     };
+    let mut images = Vec::new();
+    let mut image = |file: String| {
+        let h: Handle<Image> = server.load(file);
+        images.push(h.clone());
+        h
+    };
     let quad = meshes.add(Rectangle::new(1.0, 1.0));
-
-    // Paper ground behind the board.
-    let ground = assets.print(&mut materials, PAPER_SHADE);
-    commands.spawn((
-        BoardPiece,
-        PrintColor(PAPER_SHADE),
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(90.0, 70.0))),
-        MeshMaterial3d(ground),
-        Transform::from_xyz(0.0, -0.35, 0.0),
-    ));
-
-    // Base board plate, flat on the ground.
+    let ground_mat = assets.print(&mut materials, PAPER_SHADE);
+    let ground_mesh = meshes.add(Plane3d::default().mesh().size(90.0, 70.0));
     // Masked, so the base writes depth: blended plates drawn later cannot
     // paint the base over them just because the big base quad sorts by its
     // center.
     let base_mat = materials.add(StandardMaterial {
         base_color: Color::WHITE,
-        base_color_texture: Some(server.load(format!("{ART}hex_board_base.png"))),
+        base_color_texture: Some(image(format!("{ART}hex_board_base.png"))),
         unlit: true,
         alpha_mode: AlphaMode::Mask(0.5),
         cull_mode: None,
         perceptual_roughness: 1.0,
         ..default()
     });
+    let plate_mats: Vec<Handle<StandardMaterial>> = sector_plates()
+        .iter()
+        .map(|plate| {
+            let img = image(format!("{ART}{}", plate.file));
+            plate_material(&mut materials, img)
+        })
+        .collect();
+    let sail_mat = plate_material(&mut materials, image(format!("{ART}anim_windmill_sails.png")));
+    let ship_mat = plate_material(&mut materials, image(format!("{ART}anim_harbor_vessel.png")));
+    let smoke_mat = plate_material(&mut materials, image(format!("{ART}anim_smoke_puff.png")));
+    let flow_mat = assets.print(&mut materials, TERRACOTTA);
+    let flow_mesh = meshes.add(Cylinder::new(0.5, 0.02));
+    let ring_mat = assets.print(&mut materials, TERRACOTTA);
+    let ring = meshes.add(ring_mesh(0.9, 1.0, 64));
+    let cache = BoardCache {
+        quad,
+        ground_mesh,
+        ground_mat,
+        base_mat,
+        plate_mats,
+        sail_mat,
+        ship_mat,
+        smoke_mat,
+        flow_mesh,
+        flow_mat,
+        ring_mesh: ring,
+        ring_mat,
+        images,
+    };
+    spawn_board_entities(&mut commands, &cache, false);
+    commands.insert_resource(cache);
+    commands.insert_resource(assets);
+}
+
+/// Spawns every Home Hex board entity from the cached handles.
+pub fn spawn_board_entities(commands: &mut Commands, cache: &BoardCache, hidden: bool) {
+    commands
+        .spawn((BoardRoot, Transform::default(), if hidden { Visibility::Hidden } else { Visibility::Inherited }))
+        .with_children(|commands| spawn_board_children(commands, cache));
+}
+
+fn spawn_board_children(commands: &mut ChildSpawnerCommands, cache: &BoardCache) {
+    let quad = cache.quad.clone();
+    // Paper ground behind the board.
+    commands.spawn((
+        BoardPiece,
+        PrintColor(PAPER_SHADE),
+        Mesh3d(cache.ground_mesh.clone()),
+        MeshMaterial3d(cache.ground_mat.clone()),
+        Transform::from_xyz(0.0, -0.35, 0.0),
+    ));
+
+    // Base board plate, flat on the ground.
     commands.spawn((
         BoardPiece,
         PlateArt,
         Mesh3d(quad.clone()),
-        MeshMaterial3d(base_mat),
+        MeshMaterial3d(cache.base_mat.clone()),
         Transform::from_xyz(0.0, 0.0, BASE_CENTER_Z)
             .with_rotation(flat_rotation())
             .with_scale(Vec3::new(BASE_SPAN, BASE_SPAN, 1.0)),
@@ -252,35 +327,31 @@ pub fn spawn_board(
         let h = plate.width * plate.aspect;
         let lift = 0.04 + i as f32 * 0.012;
         let center = Vec3::new(plate.foot.x, 0.0, plate.foot.y) + screen_up() * (h * 0.5) + toward_camera() * lift;
-        let mat = plate_material(&mut materials, server.load(format!("{ART}{}", plate.file)));
         commands.spawn((
             BoardPiece,
             PlateArt,
             Mesh3d(quad.clone()),
-            MeshMaterial3d(mat),
+            MeshMaterial3d(cache.plate_mats[i].clone()),
             Transform::from_translation(center)
                 .with_rotation(billboard)
                 .with_scale(Vec3::new(plate.width, h, 1.0)),
         ));
     }
 
-    spawn_windmill_sails(&mut commands, &quad, &mut materials, &server, &plates[7]);
-    spawn_ships(&mut commands, &quad, &mut materials, &server, &plates[0]);
-    spawn_smoke(&mut commands, &quad, &mut materials, &server, &plates[2]);
-    spawn_flows(&mut commands, &mut meshes, &mut assets, &mut materials);
+    spawn_windmill_sails(commands, &quad, cache.sail_mat.clone(), &plates[7]);
+    spawn_ships(commands, &quad, cache.ship_mat.clone(), &plates[0]);
+    spawn_smoke(commands, &quad, cache.smoke_mat.clone(), &plates[2]);
+    spawn_flows(commands, cache);
 
     // Ink selection ring, hidden until a sector is picked.
-    let ring = assets.print(&mut materials, TERRACOTTA);
     commands.spawn((
         SelectionRing,
         BoardPiece,
-        Mesh3d(meshes.add(ring_mesh(0.9, 1.0, 64))),
-        MeshMaterial3d(ring),
+        Mesh3d(cache.ring_mesh.clone()),
+        MeshMaterial3d(cache.ring_mat.clone()),
         Transform::from_translation(toward_camera() * 2.2),
         Visibility::Hidden,
     ));
-
-    commands.insert_resource(assets);
 }
 
 /// Flat annulus on the ground plane, for the ink selection ring.
@@ -306,17 +377,10 @@ fn ring_mesh(inner: f32, outer: f32, segments: u32) -> Mesh {
         .with_inserted_indices(Indices::U32(indices))
 }
 
-fn spawn_windmill_sails(
-    commands: &mut Commands,
-    quad: &Handle<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    server: &AssetServer,
-    agri: &SectorPlate,
-) {
+fn spawn_windmill_sails(commands: &mut ChildSpawnerCommands, quad: &Handle<Mesh>, mat: Handle<StandardMaterial>, agri: &SectorPlate) {
     // Hub pixel in sector_agriculture.png.
     let hub = plate_pixel(agri, 112.0, 118.0, (512.0, 512.0), 0.16);
     let size = agri.width * (190.0 / 512.0);
-    let mat = plate_material(materials, server.load(format!("{ART}anim_windmill_sails.png")));
     commands.spawn((
         BoardPiece,
         PlateArt,
@@ -329,14 +393,7 @@ fn spawn_windmill_sails(
     ));
 }
 
-fn spawn_ships(
-    commands: &mut Commands,
-    quad: &Handle<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    server: &AssetServer,
-    harbor: &SectorPlate,
-) {
-    let mat = plate_material(materials, server.load(format!("{ART}anim_harbor_vessel.png")));
+fn spawn_ships(commands: &mut ChildSpawnerCommands, quad: &Handle<Mesh>, mat: Handle<StandardMaterial>, harbor: &SectorPlate) {
     let w = 2.3;
     let h = w * 160.0 / 256.0;
     // Two lanes in the harbor water, placed by pixel in sector_harbor.png.
@@ -355,14 +412,7 @@ fn spawn_ships(
     }
 }
 
-fn spawn_smoke(
-    commands: &mut Commands,
-    quad: &Handle<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    server: &AssetServer,
-    firms: &SectorPlate,
-) {
-    let mat = plate_material(materials, server.load(format!("{ART}anim_smoke_puff.png")));
+fn spawn_smoke(commands: &mut ChildSpawnerCommands, quad: &Handle<Mesh>, mat: Handle<StandardMaterial>, firms: &SectorPlate) {
     // Chimney tops in sector_firms.png.
     for (k, (px, py)) in [(118.0f32, 128.0f32), (392.0, 138.0)].iter().enumerate() {
         let top = plate_pixel(firms, *px, *py, (512.0, 512.0), 0.18);
@@ -382,10 +432,10 @@ fn spawn_smoke(
     }
 }
 
-fn spawn_flows(commands: &mut Commands, meshes: &mut Assets<Mesh>, a: &mut BoardAssets, m: &mut Assets<StandardMaterial>) {
+fn spawn_flows(commands: &mut ChildSpawnerCommands, cache: &BoardCache) {
     use crate::hex::FLOW_PATHS;
-    let mat = a.print(m, TERRACOTTA);
-    let dot = meshes.add(Cylinder::new(0.5, 0.02));
+    let mat = cache.flow_mat.clone();
+    let dot = cache.flow_mesh.clone();
     for (from, to) in FLOW_PATHS.iter() {
         for k in 0..3 {
             commands.spawn((

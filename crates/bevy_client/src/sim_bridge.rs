@@ -189,6 +189,141 @@ fn mean(values: &[f64]) -> f64 {
     }
 }
 
+/// Days of per-good daily history kept for the Expanded Good Details charts.
+pub const DETAIL_HISTORY_DAYS: usize = 200;
+
+/// # Good Day Sample
+///
+/// One simulated day's market record for one good, kept for the Expanded
+/// Good Details charts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GoodDaySample {
+    pub day: u64,
+    /// Spot price that day.
+    pub price: f64,
+    /// Mean spot price over the last [ROLLING_WINDOW_DAYS] recorded days.
+    pub rolling_avg: f64,
+    /// Units exchanged that day.
+    pub volume: f64,
+    /// Units offered by sellers that day.
+    pub offered: f64,
+    /// Units sought by buyers that day.
+    pub sought: f64,
+    /// Units made that day.
+    pub production: f64,
+    /// Units consumed that day.
+    pub consumption: f64,
+}
+
+/// # Actor Breakdown Row
+///
+/// One actor type's part in a good: participant counts, units held, and
+/// the market's own per-type records where it keeps them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActorBreakdownRow {
+    pub kind: String,
+    pub buyers: u32,
+    pub sellers: u32,
+    /// Units of the good held by actors of this type.
+    pub inventory: f64,
+    /// Units of `offered` posted by this type (pops and firms only).
+    pub offered: Option<f64>,
+    /// Units of `sought` bid by this type (pops and firms only).
+    pub sought: Option<f64>,
+    /// Units bought today by this type (pops and firms only).
+    pub bought: Option<f64>,
+    /// Units sold today by this type (pops and firms only).
+    pub sold: Option<f64>,
+    /// Units made today by this type (pops and firms only).
+    pub produced: Option<f64>,
+    /// Units consumed today by this type (pops and firms only).
+    pub consumed: Option<f64>,
+    /// Units imported across the border today (foreign market only).
+    pub imported: Option<f64>,
+    /// Units exported across the border today (foreign market only).
+    pub exported: Option<f64>,
+}
+
+/// # Actor Good Row
+///
+/// One individual actor's involvement with a good.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ActorGoodRow {
+    /// "Firm", "Pop", "Government", or "Institution".
+    pub actor: String,
+    pub id: usize,
+    pub name: String,
+    pub amount: f64,
+}
+
+/// # Process Link
+///
+/// A process that makes or draws a good.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProcessLink {
+    pub process: usize,
+    pub name: String,
+    /// Units of this good made (produced by) or drawn (consumed by) per run.
+    pub amount: f64,
+    /// The recipe as text, e.g. "2 wood + 1 time -> 1 plank".
+    pub recipe: String,
+    /// Live firms with a line running this process.
+    pub active_firms: u32,
+    /// Pops whose job runs this process.
+    pub active_pops: u32,
+    /// Technology that unlocks the process, by name, when it has one.
+    pub tech: Option<String>,
+}
+
+/// # Good Detail Snapshot
+///
+/// Everything the Expanded Good Details screen shows for one good, read
+/// from the play state. Built only for the good being inspected.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GoodDetailSnapshot {
+    pub good: usize,
+    pub name: String,
+    pub is_auctioned: bool,
+    /// Day this detail was read on.
+    pub day: u64,
+    pub price: f64,
+    /// Mean spot price over the rolling window.
+    pub rolling_price: f64,
+    /// Rolling price drift over the window, in percent.
+    pub trend_pct: f64,
+    pub volume: f64,
+    pub rolling_volume: f64,
+    pub offered: f64,
+    pub sought: f64,
+    pub wanted: f64,
+    /// Percent share of offered units that sold.
+    pub salability: f64,
+    /// Percent share of sought units that were bought.
+    pub availability: f64,
+    pub production: f64,
+    pub consumption: f64,
+    /// Units carried over from the day before (market record).
+    pub stock: f64,
+    pub makers: u32,
+    pub short_days: u32,
+    pub unmet: f64,
+    /// Units held across pops, firms, government, and institutions.
+    pub total_inventory: f64,
+    /// Daily history, oldest first, at most [DETAIL_HISTORY_DAYS] long.
+    pub history: Vec<GoodDaySample>,
+    pub actors: Vec<ActorBreakdownRow>,
+    /// Largest holders of the good, biggest first.
+    pub top_holders: Vec<ActorGoodRow>,
+    /// Actors that made the most of the good today, most first.
+    pub top_producers: Vec<ActorGoodRow>,
+    /// Actors that consumed the most of the good (pops: yesterday's record), most first.
+    pub top_consumers: Vec<ActorGoodRow>,
+    /// Sellers that sold the most of the good in today's deals (only when deals are on).
+    pub top_sellers: Vec<ActorGoodRow>,
+    pub produced_by: Vec<ProcessLink>,
+    pub consumed_by: Vec<ProcessLink>,
+}
+
 /// # Sector Summary
 ///
 /// The headline numbers for one sector, shown in the sector card.
@@ -238,6 +373,13 @@ pub struct SimSnapshot {
     pub example: usize,
     /// Commands the worker had carried out when this snapshot was taken.
     pub commands_applied: u64,
+    /// Daily market records per good, oldest first, up to
+    /// [DETAIL_HISTORY_DAYS] days, carried from snapshot to snapshot.
+    pub detail_history: std::collections::BTreeMap<usize, Vec<GoodDaySample>>,
+    /// The good the Expanded Good Details screen is inspecting, if any.
+    pub inspected_good: Option<usize>,
+    /// Detail for [SimSnapshot::inspected_good], built only for that good.
+    pub good_detail: Option<GoodDetailSnapshot>,
 }
 
 
@@ -370,6 +512,7 @@ impl SimSnapshot {
         // while its rolling volume is above zero, so a quiet day does not
         // drop it from the lens.
         let mut history = previous.map(|p| p.history.clone()).unwrap_or_default();
+        let detail_history = record_detail_history(state, previous);
         // Time is the labor/utility unit, not a market good.
         let time_good = 0usize;
         let currency_or_money = |id: usize| {
@@ -606,8 +749,331 @@ impl SimSnapshot {
             speed: 1.0,
             example: 0,
             commands_applied: 0,
+            detail_history,
+            inspected_good: None,
+            good_detail: None,
         }
     }
+
+    /// # Attach Detail
+    ///
+    /// Fills [SimSnapshot::good_detail] for the inspected good, or clears
+    /// it when nothing is inspected. Cheap when nothing is inspected.
+    pub fn attach_detail(&mut self, state: &PlayState, inspected: Option<usize>) {
+        self.inspected_good = inspected;
+        self.good_detail = inspected.map(|good| {
+            let quote = self.top_goods.iter().chain(self.auction_goods.iter()).find(|q| q.good == good);
+            GoodDetailSnapshot::capture(state, good, &self.detail_history, quote)
+        });
+    }
+}
+
+fn good_name(state: &PlayState, good: usize) -> String {
+    state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good {good}"))
+}
+
+fn fmt_amount(x: f64) -> String {
+    if (x - x.round()).abs() < 1e-9 {
+        format!("{}", x.round() as i64)
+    } else {
+        format!("{x:.2}")
+    }
+}
+
+/// Recipe text of a process: inputs -> outputs, bucket slots list members.
+fn recipe_text(state: &PlayState, process: &simpler_economy::game::process::Process) -> String {
+    let inputs: Vec<String> = process
+        .inputs
+        .iter()
+        .map(|i| {
+            if i.bucket.is_empty() {
+                format!("{} {}", fmt_amount(i.amount), good_name(state, i.good))
+            } else {
+                let members: Vec<String> = i.bucket.iter().map(|g| good_name(state, *g)).collect();
+                format!("{} ({})", fmt_amount(i.amount), members.join(" / "))
+            }
+        })
+        .collect();
+    let outputs: Vec<String> = process.outputs.iter().map(|o| format!("{} {}", fmt_amount(o.amount), good_name(state, o.good))).collect();
+    let lhs = if inputs.is_empty() { "nothing".to_string() } else { inputs.join(" + ") };
+    let rhs = if outputs.is_empty() { "nothing".to_string() } else { outputs.join(" + ") };
+    format!("{lhs} -> {rhs}")
+}
+
+/// Units of `good` a firm made today on lines whose process outputs it.
+fn firm_made(state: &PlayState, firm: &simpler_economy::game::firm::Firm, good: usize) -> f64 {
+    firm.production_lines()
+        .map(|l| {
+            state
+                .factuals
+                .get_process(l.process)
+                .map(|p| p.outputs.iter().filter(|o| o.good == good).map(|o| o.amount * l.completed.max(0.0)).sum::<f64>())
+                .unwrap_or(0.0)
+        })
+        .sum()
+}
+
+/// Units of `good` a pop made today on job lines whose process outputs it.
+fn pop_made(state: &PlayState, pop: &simpler_economy::game::pop::Pop, good: usize) -> f64 {
+    pop.job
+        .lines
+        .iter()
+        .filter(|l| l.process != 0)
+        .map(|l| {
+            state
+                .factuals
+                .get_process(l.process)
+                .map(|p| p.outputs.iter().filter(|o| o.good == good).map(|o| o.amount * l.completed.max(0.0)).sum::<f64>())
+                .unwrap_or(0.0)
+        })
+        .sum()
+}
+
+fn top_rows(mut rows: Vec<ActorGoodRow>, limit: usize) -> Vec<ActorGoodRow> {
+    rows.retain(|r| r.amount > 0.0);
+    rows.sort_by(|a, b| b.amount.partial_cmp(&a.amount).unwrap_or(std::cmp::Ordering::Equal).then(a.id.cmp(&b.id)));
+    rows.truncate(limit);
+    rows
+}
+
+/// Most rows in each top-actors list.
+pub const TOP_ACTOR_ROWS: usize = 8;
+
+impl GoodDetailSnapshot {
+    /// # Capture
+    ///
+    /// Reads one good's detail out of the play state. `history` is the
+    /// per-good daily history carried by the snapshot.
+    pub fn capture(state: &PlayState, good: usize, history: &std::collections::BTreeMap<usize, Vec<GoodDaySample>>, quote: Option<&GoodQuote>) -> GoodDetailSnapshot {
+        let row = state.market.goods.get(&good);
+        let parts = participants(state, good);
+        let series = history.get(&good).cloned().unwrap_or_default();
+
+        // Rolling price and trend: from the quote when the good is listed,
+        // otherwise from the detail history itself.
+        let (rolling_price, trend_pct) = match quote {
+            Some(q) => (q.rolling_price, q.trend_pct),
+            None => {
+                let tail: Vec<f64> = series.iter().rev().take(ROLLING_WINDOW_DAYS).map(|s| s.price).collect();
+                let now = mean(&tail);
+                let earlier = if series.len() > ROLLING_WINDOW_DAYS {
+                    let end = series.len() - ROLLING_WINDOW_DAYS;
+                    let start = end.saturating_sub(ROLLING_WINDOW_DAYS);
+                    mean(&series[start..end].iter().map(|s| s.price).collect::<Vec<_>>())
+                } else {
+                    series.first().map(|s| s.rolling_avg).unwrap_or(now)
+                };
+                (now, if earlier.abs() > 1e-12 { (now - earlier) / earlier * 100.0 } else { 0.0 })
+            }
+        };
+        let rolling_volume = match quote {
+            Some(q) => q.rolling_volume,
+            None => mean(&series.iter().rev().take(ROLLING_WINDOW_DAYS).map(|s| s.volume).collect::<Vec<_>>()),
+        };
+
+        // Inventory by actor type.
+        let pop_inv: f64 = state.actors.pops.values().map(|p| p.property.get(&good).map(|r| r.quantity).unwrap_or(0.0)).sum();
+        let firm_inv: f64 = state.actors.firms.values().filter(|f| !f.dead).map(|f| f.property.get(&good).map(|r| r.quantity).unwrap_or(0.0)).sum();
+        let gov_inv: f64 = state.actors.nations.values().map(|n| n.property.get(&good).copied().unwrap_or(0.0)).sum();
+        let inst_inv: f64 = state.actors.institutions.values().map(|i| i.holding(good)).sum();
+        let flow = state.market.external.as_ref().and_then(|e| e.total.by_good.get(&good).cloned());
+
+        let actors = vec![
+            ActorBreakdownRow {
+                kind: "Pops".into(),
+                buyers: parts.pops.buyers,
+                sellers: parts.pops.sellers,
+                inventory: pop_inv,
+                offered: row.map(|r| r.pop_offered),
+                sought: row.map(|r| r.pop_sought),
+                bought: row.map(|r| r.pop_bought),
+                sold: row.map(|r| r.pop_sold),
+                produced: row.map(|r| r.pop_production),
+                consumed: row.map(|r| r.pop_consumption),
+                ..default()
+            },
+            ActorBreakdownRow {
+                kind: "Firms".into(),
+                buyers: parts.firms.buyers,
+                sellers: parts.firms.sellers,
+                inventory: firm_inv,
+                offered: row.map(|r| r.firm_offered),
+                sought: row.map(|r| r.firm_sought),
+                bought: row.map(|r| r.firm_bought),
+                sold: row.map(|r| r.firm_sold),
+                produced: row.map(|r| r.firm_production),
+                consumed: row.map(|r| r.firm_consumption),
+                ..default()
+            },
+            ActorBreakdownRow {
+                kind: "Government".into(),
+                buyers: parts.government.buyers,
+                sellers: parts.government.sellers,
+                inventory: gov_inv,
+                ..default()
+            },
+            ActorBreakdownRow {
+                kind: "Institutions".into(),
+                buyers: parts.institutions.buyers,
+                sellers: parts.institutions.sellers,
+                inventory: inst_inv,
+                ..default()
+            },
+            ActorBreakdownRow {
+                kind: "Foreign Market".into(),
+                buyers: parts.foreign.buyers,
+                sellers: parts.foreign.sellers,
+                inventory: 0.0,
+                imported: state.market.external.as_ref().map(|_| flow.as_ref().map(|f| f.import_units).unwrap_or(0.0)),
+                exported: state.market.external.as_ref().map(|_| flow.as_ref().map(|f| f.export_units).unwrap_or(0.0)),
+                ..default()
+            },
+        ];
+
+        // Individual actors.
+        let mut holders = Vec::new();
+        let mut producers = Vec::new();
+        let mut consumers = Vec::new();
+        for f in state.actors.firms.values().filter(|f| !f.dead) {
+            let name = if f.name.is_empty() { format!("Firm {}", f.id) } else { f.name.clone() };
+            holders.push(ActorGoodRow { actor: "Firm".into(), id: f.id, name: name.clone(), amount: f.property.get(&good).map(|r| r.quantity).unwrap_or(0.0) });
+            producers.push(ActorGoodRow { actor: "Firm".into(), id: f.id, name, amount: firm_made(state, f, good) });
+        }
+        for p in state.actors.pops.values() {
+            let name = format!("Pop {}", p.id);
+            holders.push(ActorGoodRow { actor: "Pop".into(), id: p.id, name: name.clone(), amount: p.property.get(&good).map(|r| r.quantity).unwrap_or(0.0) });
+            producers.push(ActorGoodRow { actor: "Pop".into(), id: p.id, name: name.clone(), amount: pop_made(state, p, good) });
+            consumers.push(ActorGoodRow { actor: "Pop".into(), id: p.id, name, amount: p.last_consumed.get(&good).copied().unwrap_or(0.0) });
+        }
+        for n in state.actors.nations.values() {
+            holders.push(ActorGoodRow { actor: "Government".into(), id: n.id, name: n.name.clone(), amount: n.property.get(&good).copied().unwrap_or(0.0) });
+        }
+        for i in state.actors.institutions.values() {
+            let name = state.factuals.institutions.get(&i.id).map(|d| d.name.clone()).unwrap_or_else(|| format!("Institution {}", i.id));
+            holders.push(ActorGoodRow { actor: "Institution".into(), id: i.id, name, amount: i.holding(good) });
+        }
+        let mut sellers = Vec::new();
+        for (&(actor, g), &(units, _)) in state.market.sold.iter() {
+            if g != good {
+                continue;
+            }
+            use simpler_economy::game::actor::Actor;
+            let (kind, id, name) = match actor {
+                Actor::Pop(id) => ("Pop", id, format!("Pop {id}")),
+                Actor::Firm(id) => ("Firm", id, state.actors.firms.get(&id).map(|f| f.name.clone()).unwrap_or_default()),
+                Actor::Nation(id) => ("Government", id, state.actors.nations.get(&id).map(|n| n.name.clone()).unwrap_or_default()),
+                Actor::Institution(id) => ("Institution", id, state.factuals.institutions.get(&id).map(|d| d.name.clone()).unwrap_or_default()),
+            };
+            let name = if name.is_empty() { format!("{kind} {id}") } else { name };
+            sellers.push(ActorGoodRow { actor: kind.into(), id, name, amount: units });
+        }
+
+        // Processes.
+        let mut produced_by = Vec::new();
+        let mut consumed_by = Vec::new();
+        let mut processes: Vec<&simpler_economy::game::process::Process> = state.factuals.processes.values().collect();
+        processes.sort_by_key(|p| p.id);
+        for p in processes {
+            if p.id == 0 {
+                continue;
+            }
+            let makes: f64 = p.outputs.iter().filter(|o| o.good == good).map(|o| o.amount).sum();
+            let draws: f64 = p.inputs.iter().filter(|i| i.good == good || i.bucket.contains(&good)).map(|i| i.amount).sum();
+            if makes <= 0.0 && draws <= 0.0 {
+                continue;
+            }
+            let active_firms = state
+                .actors
+                .firms
+                .values()
+                .filter(|f| !f.dead && f.production_lines().any(|l| l.process == p.id))
+                .count() as u32;
+            let active_pops = state.actors.pops.values().filter(|pop| pop.job.lines.iter().any(|l| l.process == p.id)).count() as u32;
+            let tech = if p.tech_source == 0 { None } else { state.factuals.tech_tree.get_tech(p.tech_source).map(|t| t.name.clone()) };
+            let link = |amount: f64| ProcessLink {
+                process: p.id,
+                name: p.name.clone(),
+                amount,
+                recipe: recipe_text(state, p),
+                active_firms,
+                active_pops,
+                tech: tech.clone(),
+            };
+            if makes > 0.0 {
+                produced_by.push(link(makes));
+            }
+            if draws > 0.0 {
+                consumed_by.push(link(draws));
+            }
+        }
+
+        GoodDetailSnapshot {
+            good,
+            name: good_name(state, good),
+            is_auctioned: state.factuals.is_auctioned(good),
+            day: state.turn,
+            price: state.market.price(good),
+            rolling_price,
+            trend_pct,
+            volume: row.map(|r| r.volume).unwrap_or(0.0),
+            rolling_volume,
+            offered: row.map(|r| r.offered).unwrap_or(0.0),
+            sought: row.map(|r| r.sought).unwrap_or(0.0),
+            wanted: row.map(|r| r.wanted).unwrap_or(0.0),
+            salability: row.map(|r| r.salability).unwrap_or(0.0),
+            availability: row.map(|r| r.availability).unwrap_or(0.0),
+            production: row.map(|r| r.production).unwrap_or(0.0),
+            consumption: row.map(|r| r.consumption).unwrap_or(0.0),
+            stock: row.map(|r| r.stock).unwrap_or(0.0),
+            makers: row.map(|r| r.makers).unwrap_or(0),
+            short_days: row.map(|r| r.short_days).unwrap_or(0),
+            unmet: row.map(|r| r.unmet).unwrap_or(0.0),
+            total_inventory: pop_inv + firm_inv + gov_inv + inst_inv,
+            history: series,
+            actors,
+            top_holders: top_rows(holders, TOP_ACTOR_ROWS),
+            top_producers: top_rows(producers, TOP_ACTOR_ROWS),
+            top_consumers: top_rows(consumers, TOP_ACTOR_ROWS),
+            top_sellers: top_rows(sellers, TOP_ACTOR_ROWS),
+            produced_by,
+            consumed_by,
+        }
+    }
+}
+
+/// # Record Detail History
+///
+/// Appends today's market record of every market good to the long daily
+/// history used by the Expanded Good Details charts. A capture repeated
+/// on the same day replaces that day's sample instead of adding one.
+fn record_detail_history(state: &PlayState, previous: Option<&SimSnapshot>) -> std::collections::BTreeMap<usize, Vec<GoodDaySample>> {
+    let mut history = previous.map(|p| p.detail_history.clone()).unwrap_or_default();
+    for (&id, row) in state.market.goods.iter() {
+        let series = history.entry(id).or_default();
+        if series.last().is_some_and(|s| s.day == state.turn) {
+            series.pop();
+        }
+        series.push(GoodDaySample {
+            day: state.turn,
+            price: state.market.price(id),
+            rolling_avg: 0.0,
+            volume: row.volume.max(0.0),
+            offered: row.offered.max(0.0),
+            sought: row.sought.max(0.0),
+            production: row.production.max(0.0),
+            consumption: row.consumption.max(0.0),
+        });
+        if series.len() > DETAIL_HISTORY_DAYS {
+            let drop = series.len() - DETAIL_HISTORY_DAYS;
+            series.drain(0..drop);
+        }
+        let start = series.len().saturating_sub(ROLLING_WINDOW_DAYS);
+        let avg = mean(&series[start..].iter().map(|s| s.price).collect::<Vec<_>>());
+        if let Some(last) = series.last_mut() {
+            last.rolling_avg = avg;
+        }
+    }
+    history
 }
 
 /// # Debug Command
@@ -653,6 +1119,10 @@ pub enum SimCommand {
     Player(PlayerAction),
     /// A dev console command. Stub: recorded, not yet applied.
     Debug(DebugCommand),
+    /// Inspect one good in Expanded Good Details (None stops inspecting).
+    /// The next published snapshot carries that good's detail, even while
+    /// the clock is paused.
+    InspectGood(Option<usize>),
 }
 
 /// # Sim Bridge
@@ -765,6 +1235,8 @@ impl SimBridge {
                     replaced = true;
                 }
                 stub @ (SimCommand::Player(_) | SimCommand::Debug(_)) => self.deferred.push(stub),
+                // Inspection is tracked by the worker thread.
+                SimCommand::InspectGood(_) => {}
             }
         }
         replaced
@@ -905,7 +1377,7 @@ impl ThreadedSim {
                 self.example = i % EXAMPLES.len();
                 self.paused = false;
             }
-            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) => {}
+            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) | SimCommand::InspectGood(_) => {}
         }
         self.commands_sent += 1;
         let _ = self.tx.send(WorkerMsg::Command(command));
@@ -956,8 +1428,10 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
     use std::time::{Duration, Instant};
 
     let mut applied = 0u64;
+    let mut inspected: Option<usize> = None;
     let mut snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
-    bridge.stamp(&mut snapshot, applied);
+    snapshot.attach_detail(&bridge.state, inspected);
+                bridge.stamp(&mut snapshot, applied);
     if tx.send(snapshot.clone()).is_err() {
         return;
     }
@@ -994,6 +1468,11 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
         let mut changed = false;
         // Commands first, then the clock, matching the old synchronous order.
         for command in commands {
+            if let SimCommand::InspectGood(good) = command {
+                inspected = good;
+                // Refresh the detail right away, even while paused.
+                snapshot.attach_detail(&bridge.state, inspected);
+            }
             bridge.send(command);
             let was_replaced = bridge.apply();
             applied += 1;
@@ -1001,6 +1480,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             if was_replaced {
                 // Publish the fresh world before later commands act on it.
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
+                snapshot.attach_detail(&bridge.state, inspected);
                 bridge.stamp(&mut snapshot, applied);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
@@ -1008,6 +1488,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 changed = false;
             } else if bridge.days_run > 0 && snapshot.day != bridge.state.turn {
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
+                snapshot.attach_detail(&bridge.state, inspected);
                 bridge.stamp(&mut snapshot, applied);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
@@ -1026,6 +1507,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 bridge.days_run += 1;
                 days += 1;
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
+                snapshot.attach_detail(&bridge.state, inspected);
                 bridge.stamp(&mut snapshot, applied);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
@@ -1037,7 +1519,8 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             }
         }
         if changed {
-            bridge.stamp(&mut snapshot, applied);
+            snapshot.attach_detail(&bridge.state, inspected);
+                bridge.stamp(&mut snapshot, applied);
             if tx.send(snapshot.clone()).is_err() {
                 return;
             }
@@ -1311,5 +1794,116 @@ mod auction_split_tests {
         assert!(saw_auction, "expected at least one auction good to be ranked over 30 days");
         let names: Vec<&str> = snap.auction_goods.iter().map(|q| q.name.as_str()).collect();
         println!("auction goods at day 30: {names:?}; market goods: {}", snap.top_goods.len());
+    }
+}
+
+#[cfg(test)]
+mod good_detail_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_for(sim: &mut ThreadedSim, mut done: impl FnMut(&SimSnapshot) -> bool) -> SimSnapshot {
+        let start = Instant::now();
+        let mut last = None;
+        while start.elapsed() < Duration::from_secs(60) {
+            if let Some(s) = sim.poll() {
+                if done(&s) {
+                    return s;
+                }
+                last = Some(s);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for the simulation thread; last {last:?}");
+    }
+
+    #[test]
+    fn good_detail_populates_history_actors_and_processes_even_while_paused() {
+        let mut sim = ThreadedSim::new(0, true);
+        let mut s = wait_for(&mut sim, |s| s.commands_applied == 0);
+        assert!(s.good_detail.is_none(), "no detail until a good is inspected");
+        for _ in 0..30 {
+            sim.send(SimCommand::StepOnce);
+        }
+        s = wait_for(&mut sim, |s| s.day >= 30 && s.commands_applied >= 30);
+        assert!(s.paused);
+        let q = s.top_goods.first().expect("a traded market good by day 30").clone();
+        let applied = s.commands_applied;
+        sim.send(SimCommand::InspectGood(Some(q.good)));
+        s = wait_for(&mut sim, |s| s.commands_applied > applied && s.good_detail.as_ref().is_some_and(|d| d.good == q.good));
+        assert_eq!(s.day, 30, "inspecting does not advance the paused clock");
+        let d = s.good_detail.clone().unwrap();
+        assert_eq!(d.name, q.name);
+        assert!(!d.is_auctioned);
+        // The good enters the market's goods on the first day it is listed,
+        // so its history starts there and runs to today.
+        assert!(d.history.len() >= 25 && d.history.len() <= 31, "history len {}", d.history.len());
+        assert_eq!(d.history.last().unwrap().day, 30);
+        assert!(d.history.windows(2).all(|w| w[1].day == w[0].day + 1), "one sample per day");
+        assert!((d.history.last().unwrap().price - q.price).abs() < 1e-9);
+        assert!((d.price - q.price).abs() < 1e-9);
+        assert!((d.rolling_price - q.rolling_price).abs() < 1e-9);
+        assert_eq!(d.actors.len(), 5);
+        assert_eq!(d.actors[0].buyers, q.pops.buyers);
+        assert_eq!(d.actors[1].sellers, q.firms.sellers);
+        let held: f64 = d.actors.iter().map(|a| a.inventory).sum();
+        assert!((held - d.total_inventory).abs() < 1e-9);
+        assert!(!d.produced_by.is_empty() || !d.consumed_by.is_empty(), "a traded good appears in some recipe");
+        for link in d.produced_by.iter().chain(d.consumed_by.iter()) {
+            assert!(link.amount > 0.0);
+            assert!(link.recipe.contains("->"));
+        }
+        assert!(d.top_holders.len() <= TOP_ACTOR_ROWS);
+        assert!(d.top_holders.windows(2).all(|w| w[0].amount >= w[1].amount));
+        println!(
+            "{}: history {} days, price {:.3}, held {:.1}, holders {:?}, producers {:?}, produced_by {:?}, consumed_by {}",
+            d.name,
+            d.history.len(),
+            d.price,
+            d.total_inventory,
+            d.top_holders.iter().map(|a| (a.actor.clone(), a.name.clone(), a.amount)).collect::<Vec<_>>(),
+            d.top_producers.iter().map(|a| (a.name.clone(), a.amount)).collect::<Vec<_>>(),
+            d.produced_by.iter().map(|l| (l.name.clone(), l.recipe.clone(), l.active_firms, l.active_pops)).collect::<Vec<_>>(),
+            d.consumed_by.len(),
+        );
+        for a in &d.actors {
+            println!("  {} buyers {} sellers {} held {:.1} offered {:?} bought {:?} sold {:?} made {:?}", a.kind, a.buyers, a.sellers, a.inventory, a.offered, a.bought, a.sold, a.produced);
+        }
+
+        // Switching the inspected good while paused.
+        let other = s.top_goods.get(1).expect("second good").good;
+        let applied = s.commands_applied;
+        sim.send(SimCommand::InspectGood(Some(other)));
+        s = wait_for(&mut sim, |s| s.commands_applied > applied && s.good_detail.as_ref().is_some_and(|d| d.good == other));
+        assert_eq!(s.inspected_good, Some(other));
+
+        // Stepping on keeps history growing one day at a time.
+        sim.send(SimCommand::StepOnce);
+        s = wait_for(&mut sim, |s| s.day >= 31);
+        let d = s.good_detail.clone().unwrap();
+        assert_eq!(d.good, other);
+        assert_eq!(d.history.last().unwrap().day, 31);
+        assert!(d.history.windows(2).all(|w| w[1].day == w[0].day + 1));
+
+        let applied = s.commands_applied;
+        sim.send(SimCommand::InspectGood(None));
+        s = wait_for(&mut sim, |s| s.commands_applied > applied && s.good_detail.is_none());
+        assert!(s.good_detail.is_none());
+    }
+
+    #[test]
+    fn detail_history_is_capped_and_resets_with_the_world() {
+        let mut state = crate::scenario::load_example(0).unwrap();
+        let mut prev: Option<SimSnapshot> = None;
+        for _ in 0..(DETAIL_HISTORY_DAYS + 5) {
+            state.advance_turn();
+            prev = Some(SimSnapshot::capture(&state, "Market Town", prev.as_ref()));
+        }
+        let snap = prev.unwrap();
+        assert!(snap.detail_history.values().all(|h| h.len() <= DETAIL_HISTORY_DAYS));
+        let longest = snap.detail_history.values().map(|h| h.len()).max().unwrap_or(0);
+        assert_eq!(longest, DETAIL_HISTORY_DAYS);
+        let fresh = SimSnapshot::capture(&state, "Market Town", None);
+        assert!(fresh.detail_history.values().all(|h| h.len() == 1));
     }
 }

@@ -21,5 +21,6 @@ bevy = { version = "0.20", default-features = false, features = [
     "smaa_luts",
 ] }
 rand = "0.8"
+bytemuck = { version = "1", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

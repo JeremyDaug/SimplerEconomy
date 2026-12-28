@@ -391,14 +391,24 @@ pub fn step_chart_boids(boids: &mut [ChartBoid], leaders: &[Vec3], _headings: &[
     let before = boids.to_vec();
     let max_speed = 2.4;
     let dt = dt.clamp(0.0, 0.05);
+    // Neighbors are only looked for inside the boid's own flock, so the
+    // pair loop is per flock instead of across every boid on the chart.
+    let mut by_flock: Vec<Vec<usize>> = vec![Vec::new(); leaders.len()];
+    for (j, other) in before.iter().enumerate() {
+        if other.flock < by_flock.len() {
+            by_flock[other.flock].push(j);
+        }
+    }
     for (i, boid) in boids.iter_mut().enumerate() {
         let mut sep = Vec3::ZERO;
         let mut align = Vec3::ZERO;
         let mut n = 0.0;
-        for (j, other) in before.iter().enumerate() {
+        let neighbors: &[usize] = by_flock.get(boid.flock).map(|v| v.as_slice()).unwrap_or(&[]);
+        for &j in neighbors {
             if i == j {
                 continue;
             }
+            let other = &before[j];
             let offset = boid.pos - other.pos;
             let dist = offset.length();
             if dist < 0.34 && dist > 1e-5 {

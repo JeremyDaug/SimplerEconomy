@@ -19,7 +19,6 @@
 //! further back. Nothing wraps, teleports, or pops, and the streamer
 //! keeps swimming while the sim is paused.
 
-use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -599,13 +598,14 @@ impl ActorMeshes {
 /// selected good's anchor marker. No gridlines or axis lines are drawn.
 pub fn spawn_lens(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let paper = materials.add(StandardMaterial { base_color: hex(CREAM), unlit: true, ..default() });
-    commands.spawn((
-        LensPiece,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(160.0, 160.0))),
-        MeshMaterial3d(paper),
-        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, 0.0, -3.0)).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-        Visibility::Hidden,
-    ));
+    commands.insert_resource(LensCache {
+        backdrop_mesh: meshes.add(Plane3d::default().mesh().size(160.0, 160.0)),
+        backdrop_mat: paper,
+        anchor_ring: meshes.add(Torus { minor_radius: 0.035, major_radius: 0.34 }),
+        anchor_dot: meshes.add(Sphere::new(0.09)),
+        anchor_ink: materials.add(StandardMaterial { base_color: hex(INK), unlit: true, ..default() }),
+        anchor_paper: materials.add(StandardMaterial { base_color: hex(0xFFFDF6), unlit: true, ..default() }),
+    });
     commands.insert_resource(ActorMeshes {
         meshes: [
             meshes.add(Cone::new(0.17 * BOID_MESH_SCALE, 0.55 * BOID_MESH_SCALE)),
@@ -641,7 +641,12 @@ pub fn sync_flocks(
     hidden: Res<HiddenGoods>,
     mut lens: ResMut<LensState>,
     time: Res<Time>,
+    blend: Res<crate::CameraBlend>,
 ) {
+    // Boids are hidden with the lens; catch up on the first frame it shows.
+    if blend.0 <= 0.5 {
+        return;
+    }
     let key = (snapshot.day, snapshot.example_name.clone());
     // A Goods/Auctions switch or a hide/show re-syncs even while paused.
     let fresh = lens.synced.as_ref() != Some(&key) || lens.synced_view != Some(*goods_view) || lens.synced_hidden != hidden.goods;
@@ -679,166 +684,79 @@ pub fn sync_flocks(
     }
 }
 
-#[derive(Default)]
-pub struct BoidMaterials {
-    cache: HashMap<(u32, u8), Handle<StandardMaterial>>,
-    outline: Option<Handle<StandardMaterial>>,
-}
-
-fn mix(a: u32, b: u32, t: f32) -> Color {
-    hex(a).mix(&hex(b), t)
-}
-
-const LOOK_NORMAL: u8 = 0;
-const LOOK_DIM: u8 = 1;
-const LOOK_SELECTED: u8 = 2;
-
 /// # Step Lens
 ///
-/// Advances flocks and boids and keeps one rendered entity per boid with
-/// the mesh of its actor kind and the color of its good (or the player's
-/// override).
+/// Advances flocks and boids and packs one GPU instance per boid into the
+/// per-shape instanced batches (plus outline instances for the selected
+/// flock). No per-boid entities are spawned or despawned.
 #[allow(clippy::too_many_arguments)]
 pub fn step_lens(
     time: Res<Time>,
-    mut commands: Commands,
     mut lens: ResMut<LensState>,
     selected: Res<SelectedGood>,
     hovered: Res<HoveredGood>,
     prefs: Res<GoodPrefs>,
-    actor_meshes: Res<ActorMeshes>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut cache: Local<BoidMaterials>,
-    mut entities: Query<(Entity, &BoidEntity, &mut Transform, &mut MeshMaterial3d<StandardMaterial>, &Children), Without<BoidOutline>>,
-    mut outlines: Query<&mut Visibility, With<BoidOutline>>,
+    mut packed: ResMut<crate::boid_instances::PackedBoids>,
+    mut batches: Query<(&crate::boid_instances::BoidBatch, &mut crate::boid_instances::InstanceMaterialData)>,
+    blend: Res<crate::CameraBlend>,
 ) {
+    // Every lens piece is hidden while the Home Hex is shown, so the
+    // boids can rest until the lens is on screen again.
+    if blend.0 <= 0.5 {
+        return;
+    }
     let dt = time.delta_secs().min(0.05);
     lens.advance(dt);
     lens.step(dt);
 
     let selected_slot = selected.0.and_then(|g| lens.slot_of(g));
     let hovered_slot = hovered.0.and_then(|g| lens.slot_of(g));
+    let lens = lens.into_inner();
     let color_of = |slot: usize| {
         lens.flocks
             .get(slot)
             .map(|f| prefs.colors.get(&f.good).copied().unwrap_or(f.color))
             .unwrap_or(INK)
     };
-
-    let by_id: HashMap<u64, usize> = lens.boids.iter().enumerate().map(|(i, b)| (b.id, i)).collect();
-    let mut drawn: HashMap<u64, ()> = HashMap::new();
-    for (entity, tag, mut tf, mut mat, children) in entities.iter_mut() {
-        let Some(&i) = by_id.get(&tag.id) else {
-            commands.entity(entity).despawn();
-            continue;
-        };
-        drawn.insert(tag.id, ());
-        let b = lens.boids[i];
-        tf.translation = LENS_ORIGIN + b.pos;
-        // Meshes point along local +Y; face the velocity but never backward.
-        tf.rotation = Quat::from_rotation_arc(Vec3::Y, crate::boids::forward_facing(b.vel));
-        let sel = selected_slot == Some(b.flock);
-        let size = lens.flocks.get(b.flock).map(|f| f.size).unwrap_or(1.0);
-        tf.scale = Vec3::splat(b.scale.max(0.001) * size * if sel { 1.15 } else { 1.0 });
-        let look = if sel {
-            LOOK_SELECTED
-        } else if selected_slot.is_some() {
-            LOOK_DIM
-        } else if hovered_slot == Some(b.flock) {
-            LOOK_SELECTED
-        } else {
-            LOOK_NORMAL
-        };
-        let handle = boid_material(&mut materials, &mut cache, color_of(b.flock), look);
-        if mat.0 != handle {
-            mat.0 = handle;
-        }
-        for child in children.iter() {
-            if let Ok(mut v) = outlines.get_mut(child) {
-                *v = if sel { Visibility::Inherited } else { Visibility::Hidden };
-            }
-        }
-    }
-    let outline_mat = cache
-        .outline
-        .get_or_insert_with(|| {
-            materials.add(StandardMaterial {
-                base_color: hex(INK),
-                unlit: true,
-                cull_mode: Some(bevy::render::render_resource::Face::Front),
-                ..default()
-            })
-        })
-        .clone();
-    let missing: Vec<usize> = lens.boids.iter().enumerate().filter(|(_, b)| !drawn.contains_key(&b.id)).map(|(i, _)| i).collect();
-    for i in missing {
-        let b = lens.boids[i];
-        let mat = boid_material(&mut materials, &mut cache, color_of(b.flock), LOOK_NORMAL);
-        let mesh = actor_meshes.get(b.kind);
-        commands
-            .spawn((
-                LensPiece,
-                BoidEntity { id: b.id },
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(mat),
-                Transform::from_translation(LENS_ORIGIN + b.pos).with_scale(Vec3::splat(b.scale.max(0.001))),
-                Visibility::Hidden,
-            ))
-            .with_child((
-                BoidOutline,
-                Mesh3d(mesh),
-                MeshMaterial3d(outline_mat.clone()),
-                Transform::from_scale(Vec3::splat(OUTLINE_SCALE)),
-                Visibility::Hidden,
-            ));
-    }
-}
-
-fn boid_material(materials: &mut Assets<StandardMaterial>, cache: &mut BoidMaterials, color: u32, look: u8) -> Handle<StandardMaterial> {
-    if let Some(h) = cache.cache.get(&(color, look)) {
-        return h.clone();
-    }
-    // Clean matte cartographic shapes: lit softly so faces read with gentle
-    // shading, never muddy.
-    let matte = |base: Color, emissive: LinearRgba| StandardMaterial {
-        base_color: base,
-        unlit: false,
-        perceptual_roughness: 0.88,
-        reflectance: 0.08,
-        metallic: 0.0,
-        emissive,
-        ..default()
-    };
-    let m = match look {
-        LOOK_SELECTED => matte(mix(color, 0xFFFFFF, 0.18), LinearRgba::from(hex(color)) * 0.12),
-        LOOK_DIM => matte(mix(color, CREAM, 0.6), LinearRgba::BLACK),
-        _ => matte(hex(color), LinearRgba::BLACK),
-    };
-    let h = materials.add(m);
-    cache.cache.insert((color, look), h.clone());
-    h
+    crate::boid_instances::pack_instances(&lens.boids, &lens.flocks, selected_slot, hovered_slot, color_of, &mut packed);
+    crate::boid_instances::write_batches(&packed, &mut batches);
 }
 
 /// The marker drawn at the selected good's true chart anchor.
 #[derive(Component)]
 pub struct AnchorMarker;
 
-/// # Spawn Anchor Marker
-///
-/// A small ink ring around a paper-centered dot, hidden until a good is selected.
-pub fn spawn_anchor_marker(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let ink = materials.add(StandardMaterial { base_color: hex(INK), unlit: true, ..default() });
-    let paper = materials.add(StandardMaterial { base_color: hex(0xFFFDF6), unlit: true, ..default() });
-    let ring = meshes.add(Torus { minor_radius: 0.035, major_radius: 0.34 });
-    let dot = meshes.add(Sphere::new(0.09));
+/// Cached handles for the lens stage (backdrop and anchor marker), kept
+/// while the lens is unloaded so respawning it needs no asset reload.
+#[derive(Resource, Clone)]
+pub struct LensCache {
+    pub backdrop_mesh: Handle<Mesh>,
+    pub backdrop_mat: Handle<StandardMaterial>,
+    pub anchor_ring: Handle<Mesh>,
+    pub anchor_dot: Handle<Mesh>,
+    pub anchor_ink: Handle<StandardMaterial>,
+    pub anchor_paper: Handle<StandardMaterial>,
+}
+
+/// Spawns the lens stage from cached handles: paper backdrop, anchor
+/// marker, and the ten instanced boid batches.
+pub fn spawn_lens_entities(commands: &mut Commands, cache: &LensCache, actors: &ActorMeshes) {
+    commands.spawn((
+        LensPiece,
+        Mesh3d(cache.backdrop_mesh.clone()),
+        MeshMaterial3d(cache.backdrop_mat.clone()),
+        Transform::from_translation(LENS_ORIGIN + Vec3::new(0.0, 0.0, -3.0)).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+        Visibility::Hidden,
+    ));
     let face = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     commands
         .spawn((LensPiece, AnchorMarker, Transform::from_translation(LENS_ORIGIN), Visibility::Hidden))
         .with_children(|p| {
-            p.spawn((Mesh3d(ring.clone()), MeshMaterial3d(ink.clone()), Transform::from_rotation(face)));
-            p.spawn((Mesh3d(dot.clone()), MeshMaterial3d(ink.clone()), Transform::from_xyz(0.0, 0.0, 0.01).with_scale(Vec3::splat(1.0))));
-            p.spawn((Mesh3d(dot), MeshMaterial3d(paper.clone()), Transform::from_xyz(0.0, 0.0, 0.02).with_scale(Vec3::splat(0.55))));
+            p.spawn((Mesh3d(cache.anchor_ring.clone()), MeshMaterial3d(cache.anchor_ink.clone()), Transform::from_rotation(face)));
+            p.spawn((Mesh3d(cache.anchor_dot.clone()), MeshMaterial3d(cache.anchor_ink.clone()), Transform::from_xyz(0.0, 0.0, 0.01)));
+            p.spawn((Mesh3d(cache.anchor_dot.clone()), MeshMaterial3d(cache.anchor_paper.clone()), Transform::from_xyz(0.0, 0.0, 0.02).with_scale(Vec3::splat(0.55))));
         });
+    crate::boid_instances::spawn_batches(commands, actors);
 }
 
 /// # Update Anchor Marker
@@ -864,8 +782,13 @@ pub fn update_anchor_marker(
     for (mut tf, mut vis) in markers.iter_mut() {
         match anchor {
             Some(a) if lens_shown => {
-                tf.translation = LENS_ORIGIN + a + Vec3::new(0.0, 0.0, 1.6);
-                *vis = Visibility::Inherited;
+                let want = LENS_ORIGIN + a + Vec3::new(0.0, 0.0, 1.6);
+                if tf.translation != want {
+                    tf.translation = want;
+                }
+                if *vis != Visibility::Inherited {
+                    *vis = Visibility::Inherited;
+                }
             }
             _ => {
                 if *vis != Visibility::Hidden {
