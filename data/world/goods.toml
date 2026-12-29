@@ -550,3 +550,688 @@ tags = ["military_supply"]
 # plots a scenario hands out are the most docks the coast can hold.
 storage = { classes = ["dry_goods"] }
 
+
+# ---------------------------------------------------------------------------
+# Comprehensive tech tree expansion (v1/comprehensive-tech-tree)
+# Rough sketch: pre-industrial to modern (~250 years).
+# Goods start at id 100. Processes and techs follow in their files.
+# These are locked behind techs; buyers skip until the tech opens.
+# ---------------------------------------------------------------------------
+
+# Industry tech tree goods (start at 100; 0-99 reserved for core).
+# Provisional. Linked from techs in data/world/techs.toml.
+# ---------------------------------------------------------------------------
+
+[[goods]]
+id = 100
+name = "hand_tools"
+mass = 2.0
+volume = 0.01
+decay_rate = 0.005
+
+[[goods]]
+id = 101
+name = "pick_and_shovel"
+mass = 3.0
+volume = 0.015
+decay_rate = 0.005
+
+[[goods]]
+id = 102
+name = "basic_metal_goods"
+mass = 1.5
+volume = 0.005
+decay_rate = 0.001
+
+[[goods]]
+id = 103
+name = "wind_water_power"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 104
+name = "prepared_food"
+mass = 0.5
+volume = 0.001
+decay_rate = 0.08
+storage = { classes = ["foods"] }
+
+[[goods]]
+id = 105
+name = "improved_farm_tools"
+mass = 4.0
+volume = 0.02
+decay_rate = 0.003
+
+[[goods]]
+id = 106
+name = "mining_supports"
+mass = 10.0
+volume = 0.05
+decay_rate = 0.002
+
+[[goods]]
+id = 107
+name = "iron_goods"
+mass = 2.0
+volume = 0.008
+decay_rate = 0.001
+
+[[goods]]
+id = 108
+name = "bronze_goods"
+mass = 2.0
+volume = 0.008
+decay_rate = 0.001
+
+[[goods]]
+id = 109
+name = "mill_power"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 110
+name = "steam_engine"
+mass = 400.0
+volume = 1.5
+decay_rate = 0.001
+tags = ["industrial"]
+
+[[goods]]
+id = 111
+name = "milled_grain"
+mass = 0.8
+volume = 0.0012
+decay_rate = 0.06
+storage = { classes = ["foods"] }
+
+[[goods]]
+id = 112
+name = "sulfuric_acid"
+mass = 1.8
+volume = 0.001
+decay_rate = 0.05
+storage = { classes = ["liquids"] }
+
+[[goods]]
+id = 113
+name = "machine_tools"
+mass = 50.0
+volume = 0.2
+decay_rate = 0.0005
+tags = ["industrial"]
+
+[[goods]]
+id = 114
+name = "improved_cart"
+mass = 80.0
+volume = 1.0
+decay_rate = 0.002
+
+[[goods]]
+id = 115
+name = "official_records"
+mass = 0.5
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 116
+name = "military_equipment"
+mass = 5.0
+volume = 0.02
+decay_rate = 0.002
+
+[[goods]]
+id = 117
+name = "written_records"
+mass = 0.3
+volume = 0.0005
+decay_rate = 0.005
+
+[[goods]]
+id = 118
+name = "basic_remedies"
+mass = 0.2
+volume = 0.0005
+decay_rate = 0.1
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 119
+name = "messenger_service"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+# Expansion goods 120+
+[[goods]]
+id = 120
+name = "cloth"
+mass = 0.4
+volume = 0.001
+decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 121
+name = "simple_clothes"
+mass = 0.6
+volume = 0.002
+decay_rate = 0.015
+
+[[goods]]
+id = 122
+name = "fine_clothes"
+mass = 0.7
+volume = 0.002
+decay_rate = 0.01
+
+[[goods]]
+id = 123
+name = "machine_spun_yarn"
+mass = 0.3
+volume = 0.001
+decay_rate = 0.02
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 124
+name = "furniture"
+mass = 15.0
+volume = 0.5
+decay_rate = 0.001
+
+[[goods]]
+id = 125
+name = "cooking_utensils"
+mass = 1.0
+volume = 0.005
+decay_rate = 0.003
+
+[[goods]]
+id = 126
+name = "metal_cookware"
+mass = 2.5
+volume = 0.01
+decay_rate = 0.002
+
+[[goods]]
+id = 127
+name = "simple_appliance"
+mass = 20.0
+volume = 0.3
+decay_rate = 0.002
+tags = ["industrial"]
+
+[[goods]]
+id = 128
+name = "coal_fuel"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.01
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 129
+name = "electricity"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 130
+name = "steel"
+mass = 2.0
+volume = 0.001
+decay_rate = 0.0005
+
+[[goods]]
+id = 131
+name = "alloy_goods"
+mass = 1.5
+volume = 0.005
+decay_rate = 0.001
+
+[[goods]]
+id = 132
+name = "rails"
+mass = 40.0
+volume = 0.08
+decay_rate = 0.0005
+
+[[goods]]
+id = 133
+name = "road_vehicle"
+mass = 200.0
+volume = 2.0
+decay_rate = 0.001
+
+[[goods]]
+id = 134
+name = "fertilizer"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.03
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 135
+name = "basic_medicine"
+mass = 0.2
+volume = 0.0005
+decay_rate = 0.08
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 136
+name = "printed_material"
+mass = 0.4
+volume = 0.001
+decay_rate = 0.005
+
+[[goods]]
+id = 137
+name = "telegraph"
+mass = 30.0
+volume = 0.1
+decay_rate = 0.001
+
+[[goods]]
+id = 138
+name = "mined_ore"
+mass = 5.0
+volume = 0.003
+decay_rate = 0.001
+
+[[goods]]
+id = 139
+name = "improved_seed"
+mass = 0.1
+volume = 0.0002
+decay_rate = 0.05
+storage = { classes = ["dry_goods"] }
+
+[[goods]]
+id = 140
+name = "livestock_product"
+mass = 1.0
+volume = 0.002
+decay_rate = 0.1
+storage = { classes = ["foods"] }
+
+# Construction and infrastructure goods
+[[goods]]
+id = 141
+name = "basic_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0005
+tags = ["immobile"]
+
+[[goods]]
+id = 142
+name = "simple_road"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.001
+tags = ["immobile"]
+
+[[goods]]
+id = 143
+name = "improved_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0004
+tags = ["immobile"]
+
+[[goods]]
+id = 144
+name = "factory_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0003
+tags = ["immobile", "industrial"]
+
+[[goods]]
+id = 145
+name = "tall_building"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0003
+tags = ["immobile"]
+
+[[goods]]
+id = 146
+name = "infrastructure"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0008
+tags = ["immobile"]
+
+[[goods]]
+id = 147
+name = "improved_land"
+mass = 0.0
+volume = 0.0
+decay_rate = 0.0
+tags = ["immobile"]
+
+[[goods]]
+id = 148
+name = "irrigation_works"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 149
+name = "farm_machinery"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 150
+name = "crude_oil"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 151
+name = "early_aircraft"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+# Auto-added for process coverage
+[[goods]]
+id = 10000
+name = "crop_specialization"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10001
+name = "agricultural_science"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10002
+name = "blasting"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10003
+name = "mineral_processing"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10004
+name = "coke_smelting"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10005
+name = "steel_refining"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10006
+name = "tool_steel"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10007
+name = "structural_steel"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10008
+name = "electric_furnace"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10009
+name = "windmill_improvements"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10010
+name = "coal_handling"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10011
+name = "refined_fuels"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10012
+name = "milling_improvements"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10013
+name = "refrigeration_basics"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10014
+name = "dyes_and_pigments"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10015
+name = "chemical_engineering"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10016
+name = "precision_tools"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10017
+name = "automated_machinery"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10018
+name = "canal_transport"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10019
+name = "internal_combustion"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10020
+name = "transport_efficiency"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10021
+name = "statistical_methods"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10022
+name = "artillery"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10023
+name = "military_science"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10024
+name = "libraries_and_archives"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10025
+name = "antiseptics"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10026
+name = "medical_science"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10027
+name = "radio"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10028
+name = "better_looms"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10029
+name = "textile_finishing"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10030
+name = "metal_utensils"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10031
+name = "crafts_quality"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10032
+name = "modular_building"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+[[goods]]
+id = 10033
+name = "construction_efficiency"
+mass = 1.0
+volume = 0.001
+decay_rate = 0.01
+
+
+# General labor. Produced from time; most processes consume this instead of raw time.
+[[goods]]
+id = 200
+name = "general_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+
+# Specialized labors. Produced from time; industry processes prefer these over general_labor.
+[[goods]]
+id = 201
+name = "agricultural_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 202
+name = "mining_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 203
+name = "skilled_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 204
+name = "industrial_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
