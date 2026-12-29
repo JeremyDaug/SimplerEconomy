@@ -924,7 +924,8 @@ mod plan_should {
             market.currencies.push(1);
             market.set_amv(INPUT, 1.0);
             market.set_amv(OUTPUT, 1.0);
-            for _ in 0..300 {
+            for day in 0..300u64 {
+                market.day_seed = day;
                 let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
                 factuals.config.firm.settle_save_days = 10.0;
                 firm.personality = Personality { aggression: 0.8, novelty: 0.8, ..Personality::default() };
@@ -953,7 +954,8 @@ mod plan_should {
             market.set_amv(OUTPUT, 1.0);
             let mut research = 0;
             let mut budget = 0.0;
-            for _ in 0..300 {
+            for day in 0..300u64 {
+                market.day_seed = day;
                 let (mut firm, mut factuals) = workshop(2.0, 1.0, Some(4.0));
                 factuals.config.firm.settle_save_days = 10.0;
                 if with_tech {

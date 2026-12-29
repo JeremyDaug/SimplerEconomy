@@ -103,12 +103,20 @@ pub(crate) fn run_market_phase(
                     continue;
                 }
                 let available = firms[at].property.get(&plan.good).map_or(0.0, |row| row.available());
-                let amount = plan.amount.min(available.floor());
-                if amount < MIN_LOT {
+                // One offer per seller and good: a second listing would let buyers take
+                // more than the seller holds, since a sale lowers only the first offer.
+                let existing = offers.iter().position(|o| o.seller == Actor::Firm(id) && o.good == plan.good);
+                let already = existing.map_or(0.0, |i| offers[i].amount);
+                let amount = (already + plan.amount).min(available.floor());
+                if amount - already < MIN_LOT {
                     continue;
                 }
-                firms[at].deal.ask_floor.insert(plan.good, plan.floor);
-                offers.push(SellOffer { seller: Actor::Firm(id), good: plan.good, amount });
+                let floor = firms[at].deal.ask_floor.get(&plan.good).copied().unwrap_or(0.0).max(plan.floor);
+                firms[at].deal.ask_floor.insert(plan.good, floor);
+                match existing {
+                    Some(i) => offers[i].amount = amount,
+                    None => offers.push(SellOffer { seller: Actor::Firm(id), good: plan.good, amount }),
+                }
             }
         }
         firms[at].econ_modules = modules;

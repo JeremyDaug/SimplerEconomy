@@ -105,10 +105,14 @@ fn execute_pair_good(
         .map(|o| o.amount)
         .sum();
 
+    let seller_avail = firms[seller_at]
+        .property
+        .get(&good)
+        .map_or(0.0, |row| row.available());
     let max_avail = if allow_unoffered_surplus && !seller_own_needs.contains(&good) {
-        firms[seller_at].holding(good).max(0.0)
+        seller_avail
     } else {
-        offered_avail.min(firms[seller_at].holding(good).max(0.0))
+        offered_avail.min(seller_avail)
     };
     let affordable = (firms[buyer_at].holding(coin) / price).floor();
     let units = want_units.min(max_avail.floor()).min(affordable);

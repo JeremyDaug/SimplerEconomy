@@ -10,7 +10,7 @@ use crate::game::config::FIRM_MIN_TARGET;
 use crate::game::pop::{firm_purse, line_value};
 use super::row::recipe_pays;
 use super::{run_step, LineEvent, LineEventKind, LineReason};
-use rand::RngCore;
+use rand::{RngCore, SeedableRng};
 
 impl Firm {
     /// # Execute Plan
@@ -779,7 +779,12 @@ impl Firm {
             let pick = if total <= 0.0 { 0 } else {
                 self.plan.picks = self.plan.picks.saturating_add(1);
                 let mut roll = if let Some(market) = market {
-                    let mut rng = market.day_rng.lock().unwrap();
+                    // Derive a per-firm, per-pick seed so parallel planning produces
+                    // identical rolls regardless of worker thread scheduling.
+                    let seed = market.day_seed
+                        ^ (self.id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        ^ (self.plan.picks as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
                     (rng.next_u64() as f64) / (u64::MAX as f64) * total
                 } else {
                     0.0
@@ -828,5 +833,53 @@ impl Firm {
             self.start_goal(factuals, market);
         }
         self.fund_goal(market);
+    }
+}
+
+#[cfg(test)]
+mod determinism_tests {
+    use super::*;
+    use crate::game::good::TIME;
+    use crate::game::market::Market;
+    use crate::game::process::{InputType, Process, ProcessInput, ProcessOutput};
+
+    fn sample_world() -> (Factuals, Market) {
+        let mut factuals = Factuals::new();
+        factuals.processes.insert(
+            1,
+            Process::new(1, "farm", 0)
+                .with_input(ProcessInput::new(TIME, 1.0, false, InputType::Destroyed, false))
+                .with_output(ProcessOutput::new(2, 5.0, false)),
+        );
+        let mut market = Market::new(1);
+        market.currencies.push(1);
+        market.day_seed = 42;
+        (factuals, market)
+    }
+
+    fn make_firm(id: usize) -> Firm {
+        let mut f = Firm::new(id, format!("firm-{id}"));
+        f.add_production_line(crate::game::firm::ProductionLine { process: 1, target: Some(1.0), attempted: 0.0, completed: 0.0, inputs: Vec::new() });
+        f
+    }
+
+    #[test]
+    fn goal_pick_is_order_independent_across_firms() {
+        let (factuals, market) = sample_world();
+
+        // Order A -> B
+        let mut a1 = make_firm(10);
+        let mut b1 = make_firm(20);
+        a1.review_plan(&factuals, Some(&market));
+        b1.review_plan(&factuals, Some(&market));
+
+        // Order B -> A (simulating different worker thread scheduling)
+        let mut a2 = make_firm(10);
+        let mut b2 = make_firm(20);
+        b2.review_plan(&factuals, Some(&market));
+        a2.review_plan(&factuals, Some(&market));
+
+        assert_eq!(a1.plan.steps, a2.plan.steps);
+        assert_eq!(b1.plan.steps, b2.plan.steps);
     }
 }

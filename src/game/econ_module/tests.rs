@@ -1190,3 +1190,46 @@ fn bid_storage_stretch_by_stretch_dearest_first_and_count_stock_once() {
     assert!(orders.iter().all(|o| o.good == WAREHOUSING));
     near(orders[0].units + orders[1].units, 2.0);
 }
+
+#[test]
+fn morning_sale_plan_merges_with_existing_firm_offer() {
+    // Regression: a firm that both produces and trades a good already has a
+    // SellOffer from post_sale_offers before run_market_phase runs. The
+    // merchant's morning sale plan must merge into that offer (capped at
+    // available stock) instead of pushing a duplicate SellOffer that would
+    // let buyers oversell the firm's stock.
+    let mut w = world(2.0).with_merchant(100.0);
+    {
+        let firm = w.firms.iter_mut().find(|f| f.id == MERCHANT).expect("merchant");
+        firm.property.insert(IRON, FirmPRow::new().with_quantity(10.0));
+        let EconomicModule::DomesticMerchant(m) = &mut firm.econ_modules[0] else {
+            unreachable!("expected domestic merchant");
+        };
+        m.lots.insert(IRON, Lot { held_qty: 10.0, cost_basis: 1.0, age_days: 3.0 });
+    }
+    // Simulate firm.post_sale_offers having already listed 6 of its 10 iron.
+    w.offers.push(SellOffer {
+        seller: Actor::Firm(MERCHANT),
+        good: IRON,
+        amount: 6.0,
+    });
+    w.market_phase_banning(&HashSet::new());
+    let iron_offers: Vec<&SellOffer> = w
+        .offers
+        .iter()
+        .filter(|o| o.seller == Actor::Firm(MERCHANT) && o.good == IRON)
+        .collect();
+    assert_eq!(iron_offers.len(), 1, "at most one offer per (seller, good)");
+    let avail = w
+        .firms
+        .iter()
+        .find(|f| f.id == MERCHANT)
+        .and_then(|f| f.property.get(&IRON))
+        .map_or(0.0, |r| r.available());
+    assert!(
+        iron_offers[0].amount <= avail + 1e-9,
+        "merged offer {} must not exceed available stock {}",
+        iron_offers[0].amount,
+        avail
+    );
+}

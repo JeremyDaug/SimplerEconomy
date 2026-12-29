@@ -92,7 +92,9 @@ pub fn load_example(index: usize) -> Result<PlayState, String> {
         actors.firms.insert(firm.id, firm);
     }
     let mut market = loaded.market;
-    // The day seed picks the market's rng, so examples sharing a folder diverge.
+    // PlayState::market_day derives each turn's day_seed from `turn ^ market.id`,
+    // so give each example its own market id as well as initial day_seed.
+    market.id = example.day_seed as usize;
     market.day_seed = example.day_seed;
     market.day_rng = std::sync::Arc::new(std::sync::Mutex::new(rand::rngs::StdRng::seed_from_u64(example.day_seed)));
     Ok(PlayState {
