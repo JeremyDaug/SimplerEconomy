@@ -55,6 +55,8 @@ pub struct FirmBudget {
     /// Research the firm turned into tech experience today, at the market
     /// price. A running cost like its inputs, see [`Firm::research_budget`].
     pub research: f64,
+    /// Taxes paid by this firm today.
+    pub tax_paid: f64,
 }
 
 /// What some capital cost, still to be spread over the days left of its life.
@@ -300,6 +302,8 @@ pub struct Firm {
     pub pending_tax: f64,
     /// Today's costs and receipts. [`Market::pay_owners`] starts it over.
     pub budget: FirmBudget,
+    /// Previous settled day's [`FirmBudget`], saved before [`Market::pay_owners`] resets it.
+    pub last_budget: FirmBudget,
     /// Set when this firm cannot fund one run of its first line.
     ///
     /// [`Self::planning`] writes it. A dead firm does not plan, shop,
@@ -454,8 +458,18 @@ pub struct Firm {
     pub deal: crate::game::deal::DealBook,
     /// Player price modes, by good. Applied before market day when controlled.
     pub price_modes: HashMap<usize, GoodPriceModes>,
-    /// Daily coin payment to the owner pop.
+    /// Daily coin payment to the owner pop (legacy flat payment; 0 when using [`Self::owner_pay_multiple`]).
     pub owner_pay: f64,
+    /// Optional owner pay as a multiple of the owner pop's daily basic needs cost.
+    pub owner_pay_multiple: Option<f64>,
+    /// Optional override for the share (0..=1) of daily profit paid out as standard dividend.
+    pub profit_payout_share: Option<f64>,
+    /// Optional override for the share (0..=1) of coin above reserve paid out as excess dividend.
+    pub excess_payout_share: Option<f64>,
+    /// Optional override for the reserve buffer threshold, in days of running cost.
+    pub reserve_days: Option<f64>,
+    /// Firm prestige (0..=100), built by paying the owner above basic needs.
+    pub prestige: f64,
     /// Days in a row the firm neither made nor sold each good its lines
     /// put out, by good id.
     ///
@@ -811,6 +825,7 @@ impl Firm {
             property: HashMap::new(),
             pending_tax: 0.0,
             budget: FirmBudget::default(),
+            last_budget: FirmBudget::default(),
             dead: false,
             starve_days: 0,
             reserve_target: 0.0,
@@ -840,6 +855,11 @@ impl Firm {
             deal: crate::game::deal::DealBook::default(),
             price_modes: HashMap::new(),
             owner_pay: 0.0,
+            owner_pay_multiple: None,
+            profit_payout_share: None,
+            excess_payout_share: None,
+            reserve_days: None,
+            prestige: 0.0,
             quiet_days: HashMap::new(),
             line_books: HashMap::new(),
             age: 0,

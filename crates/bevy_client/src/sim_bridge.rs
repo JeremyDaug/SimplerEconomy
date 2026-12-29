@@ -17,6 +17,11 @@ use bevy::prelude::*;
 use simpler_economy::game::process::ProcessTag;
 use simpler_economy::playstate::PlayState;
 
+use crate::player_firm_data::{
+    apply_player_action, capture_firm_screen, FirmBudgetHistory, FirmScreenSnapshot,
+    WarmupProgress, NEW_GAME_WARMUP_DAYS, STARTER_COIN_DAYS,
+};
+pub use crate::player_firm_data::PlayerAction;
 use crate::scenario::{load_example, EXAMPLES};
 
 /// # Sector
@@ -1131,6 +1136,14 @@ pub struct SimSnapshot {
     pub foreign_history: std::sync::Arc<crate::foreign_data::ForeignHistory>,
     /// The Foreign Exchange screen's data, built only while it is open.
     pub foreign: Option<crate::foreign_data::ForeignScreenSnapshot>,
+    /// Active player firm id, if a player firm has been seeded.
+    pub player_firm_id: Option<usize>,
+    /// Progress of a New Game market warmup before the player firm is seeded.
+    pub warmup: Option<WarmupProgress>,
+    /// Rolling daily cash-flow history for controlled firms.
+    pub firm_history: std::sync::Arc<FirmBudgetHistory>,
+    /// The Player Firm screen's data, built only while it is open.
+    pub firm_screen: Option<FirmScreenSnapshot>,
     /// Last simulation or load error reported by the worker, if any.
     pub last_error: Option<String>,
 }
@@ -1495,6 +1508,8 @@ impl SimSnapshot {
 
         let (actors, actor_history) = capture_actors(state, previous);
         let actor_overview = capture_actor_overview(state, &actors);
+        let mut firm_history = previous.map(|p| (*p.firm_history).clone()).unwrap_or_default();
+        firm_history.record(state);
 
         SimSnapshot {
             day: state.turn,
@@ -1526,8 +1541,21 @@ impl SimSnapshot {
             actor_overview,
             foreign_history: std::sync::Arc::new(foreign_history),
             foreign: None,
+            player_firm_id: state.player_firm,
+            warmup: None,
+            firm_history: std::sync::Arc::new(firm_history),
+            firm_screen: None,
             last_error: None,
         }
+    }
+
+    /// # Attach Firm
+    ///
+    /// Fills [SimSnapshot::firm_screen] for `watched_firm` while the Player
+    /// Firm screen is open, or clears it otherwise.
+    pub fn attach_firm(&mut self, state: &PlayState, watched_firm: Option<usize>) {
+        self.player_firm_id = state.player_firm;
+        self.firm_screen = watched_firm.and_then(|id| capture_firm_screen(state, id, &self.firm_history));
     }
 
     /// # Attach Tech Details
@@ -1878,15 +1906,6 @@ pub enum DebugCommand {
     SetSeed(u64),
 }
 
-/// # Player Action
-///
-/// Choices the player makes in a running game. Stubs for a later pass.
-#[derive(Clone, Debug, PartialEq)]
-pub enum PlayerAction {
-    /// Placeholder until player controls are designed.
-    Placeholder,
-}
-
 /// # Sim Command
 ///
 /// The narrow write surface from the UI to the sim.
@@ -1904,9 +1923,11 @@ pub enum SimCommand {
     Reset,
     /// Load an example from day 0.
     SwitchExample(usize),
-    /// Start a fresh game from an example.
+    /// Start a fresh game from an example (warms up the market, then seeds the player).
     NewGame(usize),
-    /// A player choice. Stub: recorded, not yet applied.
+    /// Jump into the current live world, seeding a starter player firm if absent.
+    JumpIn,
+    /// A player choice for a controlled firm or owner pop.
     Player(PlayerAction),
     /// A dev console command. Stub: recorded, not yet applied.
     Debug(DebugCommand),
@@ -1920,6 +1941,8 @@ pub enum SimCommand {
     /// Watch one selected tech (None stops). The next snapshot carries its
     /// research and holders, even while paused.
     WatchTech(Option<usize>),
+    /// Watch one firm in the Player Firm screen (None stops).
+    WatchFirm(Option<usize>),
 }
 
 /// # Sim Bridge
@@ -1942,6 +1965,10 @@ pub struct SimBridge {
     pub last_error: Option<String>,
     /// Counts simulated days so the snapshot knows when to refresh.
     pub days_run: u64,
+    /// Remaining warmup days before seeding the starter player firm.
+    pub warmup_remaining: u32,
+    /// Total warmup days requested for the current New Game.
+    pub warmup_total: u32,
 }
 
 impl SimBridge {
@@ -1968,6 +1995,8 @@ impl SimBridge {
             deferred: Vec::new(),
             last_error,
             days_run: 0,
+            warmup_remaining: 0,
+            warmup_total: 0,
         }
     }
 
@@ -2019,20 +2048,36 @@ impl SimBridge {
                 SimCommand::SetSpeed(speed) => self.speed = speed.clamp(0.25, 10.0),
                 SimCommand::Reset => {
                     self.load(self.example);
+                    self.warmup_remaining = 0;
+                    self.warmup_total = 0;
                     replaced = true;
                 }
                 SimCommand::SwitchExample(index) => {
                     self.load(index);
+                    self.warmup_remaining = 0;
+                    self.warmup_total = 0;
                     replaced = true;
                 }
                 SimCommand::NewGame(index) => {
                     self.load(index);
                     self.paused = false;
+                    self.warmup_remaining = NEW_GAME_WARMUP_DAYS;
+                    self.warmup_total = NEW_GAME_WARMUP_DAYS;
                     replaced = true;
                 }
-                stub @ (SimCommand::Player(_) | SimCommand::Debug(_)) => self.deferred.push(stub),
-                // Inspection and foreign watching are tracked by the worker thread.
-                SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) | SimCommand::WatchTech(_) => {}
+                SimCommand::JumpIn => {
+                    self.warmup_remaining = 0;
+                    self.warmup_total = 0;
+                    if self.state.player_firm.is_none() {
+                        self.state.seed_player_starter(STARTER_COIN_DAYS);
+                    }
+                }
+                SimCommand::Player(action) => {
+                    let _ = apply_player_action(&mut self.state, &action);
+                }
+                stub @ SimCommand::Debug(_) => self.deferred.push(stub),
+                // Inspection and view watching are tracked by the worker thread.
+                SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) | SimCommand::WatchTech(_) | SimCommand::WatchFirm(_) => {}
             }
         }
         replaced
@@ -2089,7 +2134,7 @@ impl SimBridge {
     /// killing the background worker thread silently.
     pub fn advance_day_checked(&mut self) -> bool {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.state.advance_turn();
+            self.state.advance_turn_with_player_seed(false);
         }));
         match res {
             Ok(()) => {
@@ -2112,11 +2157,23 @@ impl SimBridge {
         }
     }
 
+    /// # Warmup Progress
+    ///
+    /// Current New Game warmup progress, or `None` when not warming up.
+    pub fn warmup_progress(&self) -> Option<WarmupProgress> {
+        (self.warmup_remaining > 0 && self.warmup_total > 0).then(|| WarmupProgress {
+            done: self.warmup_total.saturating_sub(self.warmup_remaining),
+            total: self.warmup_total,
+        })
+    }
+
     pub fn stamp(&self, snapshot: &mut SimSnapshot, commands_applied: u64) {
         snapshot.paused = self.paused;
         snapshot.speed = self.speed;
         snapshot.example = self.example;
         snapshot.commands_applied = commands_applied;
+        snapshot.player_firm_id = self.state.player_firm;
+        snapshot.warmup = self.warmup_progress();
         snapshot.last_error = self.last_error.clone();
     }
 
@@ -2262,7 +2319,14 @@ impl ThreadedSim {
                 self.example = i % EXAMPLES.len();
                 self.paused = false;
             }
-            SimCommand::StepOnce | SimCommand::Player(_) | SimCommand::Debug(_) | SimCommand::InspectGood(_) | SimCommand::WatchForeign(_) | SimCommand::WatchTech(_) => {}
+            SimCommand::StepOnce
+            | SimCommand::JumpIn
+            | SimCommand::Player(_)
+            | SimCommand::Debug(_)
+            | SimCommand::InspectGood(_)
+            | SimCommand::WatchForeign(_)
+            | SimCommand::WatchTech(_)
+            | SimCommand::WatchFirm(_) => {}
         }
         self.commands_sent += 1;
         match command {
@@ -2369,10 +2433,12 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
     let mut inspected: Option<usize> = None;
     let mut watching_foreign = false;
     let mut watched_tech: Option<usize> = None;
+    let mut watched_firm: Option<usize> = None;
     let mut snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), None);
     snapshot.attach_detail(&bridge.state, inspected);
     snapshot.attach_foreign(&bridge.state, watching_foreign);
     snapshot.attach_tech_details(&bridge.state, watched_tech);
+    snapshot.attach_firm(&bridge.state, watched_firm);
     bridge.stamp(&mut snapshot, applied);
     save_completed_read(&completed, &bridge.state, &snapshot);
     if tx.send(snapshot.clone()).is_err() {
@@ -2380,10 +2446,14 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
     }
     let mut last = Instant::now();
     loop {
-        let wait = match bridge.seconds_until_next_day() {
-            // Wake a little after the day is due; cap so a clock change is never missed for long.
-            Some(secs) => Duration::from_secs_f32(secs.clamp(0.0, 0.25)) + Duration::from_micros(200),
-            None => Duration::from_millis(250),
+        let wait = if bridge.warmup_remaining > 0 {
+            Duration::from_millis(1)
+        } else {
+            match bridge.seconds_until_next_day() {
+                // Wake a little after the day is due; cap so a clock change is never missed for long.
+                Some(secs) => Duration::from_secs_f32(secs.clamp(0.0, 0.25)) + Duration::from_micros(200),
+                None => Duration::from_millis(250),
+            }
         };
         let mut commands = Vec::new();
         let mut stop = false;
@@ -2422,6 +2492,11 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 watched_tech = tech;
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
             }
+            if let SimCommand::WatchFirm(firm) = command {
+                watched_firm = firm;
+                snapshot.attach_firm(&bridge.state, watched_firm);
+            }
+            let is_jump_in = matches!(command, SimCommand::JumpIn);
             if let SimCommand::WatchForeign(watch) = command {
                 watching_foreign = watch;
                 // Refresh the foreign data right away, even while paused.
@@ -2438,17 +2513,19 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 snapshot.attach_detail(&bridge.state, inspected);
                 snapshot.attach_foreign(&bridge.state, watching_foreign);
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
+                snapshot.attach_firm(&bridge.state, watched_firm);
                 bridge.stamp(&mut snapshot, applied);
                 save_completed_read(&completed, &bridge.state, &snapshot);
                 if tx.send(snapshot.clone()).is_err() {
                     return;
                 }
                 changed = false;
-            } else if bridge.days_run > 0 && snapshot.day != bridge.state.turn {
+            } else if is_jump_in || (bridge.days_run > 0 && snapshot.day != bridge.state.turn) {
                 snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
                 snapshot.attach_detail(&bridge.state, inspected);
                 snapshot.attach_foreign(&bridge.state, watching_foreign);
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
+                snapshot.attach_firm(&bridge.state, watched_firm);
                 bridge.stamp(&mut snapshot, applied);
                 save_completed_read(&completed, &bridge.state, &snapshot);
                 if tx.send(snapshot.clone()).is_err() {
@@ -2460,10 +2537,11 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
 
         // Publish command results, including inspection requests, before
         // starting any due days, so the UI does not wait for those days.
-        if changed && !bridge.paused && bridge.accumulator + dt * bridge.base_days_per_second * bridge.speed >= 1.0 {
+        if changed && (bridge.warmup_remaining > 0 || (!bridge.paused && bridge.accumulator + dt * bridge.base_days_per_second * bridge.speed >= 1.0)) {
             snapshot.attach_detail(&bridge.state, inspected);
             snapshot.attach_foreign(&bridge.state, watching_foreign);
             snapshot.attach_tech_details(&bridge.state, watched_tech);
+            snapshot.attach_firm(&bridge.state, watched_firm);
             bridge.stamp(&mut snapshot, applied);
             if tx.send(snapshot.clone()).is_err() {
                 return;
@@ -2471,8 +2549,34 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             changed = false;
         }
 
-        // Run due days one at a time so every day enters the rolling window.
-        if !bridge.paused {
+        // Warm up a New Game market in small chunks so the UI stays responsive.
+        if bridge.warmup_remaining > 0 {
+            let mut chunk = 0;
+            while bridge.warmup_remaining > 0 && chunk < 5 {
+                let ok = bridge.advance_day_checked();
+                bridge.warmup_remaining -= 1;
+                chunk += 1;
+                if !ok {
+                    bridge.warmup_remaining = 0;
+                    break;
+                }
+            }
+            if bridge.warmup_remaining == 0 && bridge.state.player_firm.is_none() {
+                bridge.state.seed_player_starter(STARTER_COIN_DAYS);
+            }
+            snapshot = SimSnapshot::capture(&bridge.state, bridge.example_name(), Some(&snapshot));
+            snapshot.attach_detail(&bridge.state, inspected);
+            snapshot.attach_foreign(&bridge.state, watching_foreign);
+            snapshot.attach_tech_details(&bridge.state, watched_tech);
+            snapshot.attach_firm(&bridge.state, watched_firm);
+            bridge.stamp(&mut snapshot, applied);
+            save_completed_read(&completed, &bridge.state, &snapshot);
+            if tx.send(snapshot.clone()).is_err() {
+                return;
+            }
+            changed = false;
+            bridge.accumulator = 0.0;
+        } else if !bridge.paused {
             bridge.accumulator += dt * bridge.base_days_per_second * bridge.speed;
             let mut days = 0;
             while bridge.accumulator >= 1.0 && days < 8 {
@@ -2483,6 +2587,7 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
                 snapshot.attach_detail(&bridge.state, inspected);
                 snapshot.attach_foreign(&bridge.state, watching_foreign);
                 snapshot.attach_tech_details(&bridge.state, watched_tech);
+                snapshot.attach_firm(&bridge.state, watched_firm);
                 bridge.stamp(&mut snapshot, applied);
                 save_completed_read(&completed, &bridge.state, &snapshot);
                 if tx.send(snapshot.clone()).is_err() {
@@ -2501,7 +2606,9 @@ fn run_worker(mut bridge: SimBridge, rx: std::sync::mpsc::Receiver<WorkerMsg>, t
             snapshot.attach_detail(&bridge.state, inspected);
             snapshot.attach_foreign(&bridge.state, watching_foreign);
             snapshot.attach_tech_details(&bridge.state, watched_tech);
-                bridge.stamp(&mut snapshot, applied);
+            snapshot.attach_firm(&bridge.state, watched_firm);
+            bridge.stamp(&mut snapshot, applied);
+            save_completed_read(&completed, &bridge.state, &snapshot);
             if tx.send(snapshot.clone()).is_err() {
                 return;
             }

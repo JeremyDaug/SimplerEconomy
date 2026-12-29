@@ -216,8 +216,18 @@ pub(crate) fn run_trade_phase(
         *book.wanted.entry(PORT_HANDLING).or_insert(0.0) += wanted_handling;
     }
     // Local merchants first, lowest id first, then the foreign trader.
+    for firm in firms.iter_mut() {
+        if let Some(m) = firm.border_merchant_mut() {
+            m.day_imported = 0.0;
+            m.day_exported = 0.0;
+        }
+    }
     let mut locals: Vec<usize> = (0..firms.len())
-        .filter(|&at| !firms[at].is_dead() && firms[at].is_local_border_merchant())
+        .filter(|&at| {
+            !firms[at].is_dead()
+                && firms[at].is_local_border_merchant()
+                && firms[at].border_merchant().is_some_and(|m| m.enabled)
+        })
         .collect();
     locals.sort_by_key(|&at| firms[at].id);
     let foreign_at = firms.iter().position(|f| f.id == FOREIGN_TRADER_ID);

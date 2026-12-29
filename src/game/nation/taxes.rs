@@ -348,6 +348,7 @@ impl Nation {
             }
             let owed = firm.pending_tax * compliance;
             let paid = firm.release_good(coin, owed);
+            firm.budget.tax_paid += paid;
             collected += self.bank_payment(coin, paid, pending_map.get(&Actor::Firm(firm_id)));
             firm.pending_tax = 0.0;
         }

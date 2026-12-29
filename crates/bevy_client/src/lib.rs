@@ -9,6 +9,8 @@ pub mod boid_instances;
 pub mod boids;
 pub mod foreign_data;
 pub mod foreign_exchange;
+pub mod player_firm;
+pub mod player_firm_data;
 pub mod frame;
 pub mod framing;
 pub mod good_details;
@@ -277,6 +279,7 @@ pub enum UiAction {
     ToggleLensLabels,
     /// Open or close the Foreign Exchange screen.
     ToggleForeign,
+    TogglePlayerFirm,
     /// Leave the Foreign Exchange screen.
     CloseForeign,
     /// Sort the Foreign Exchange table by column.
@@ -382,17 +385,18 @@ pub fn build_app() -> App {
     .add_plugins(boid_instances::BoidInstancePlugin)
     .insert_resource(ThreadedSim::new(0, false))
     .insert_resource(SimSnapshot::default())
-    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, foreign_exchange::setup_foreign_exchange, spawn_initial_lens).chain())
+    .add_systems(Startup, (setup_camera, spawn_board, lens::spawn_lens, setup_ui, good_details::setup_expanded, tech_tree::setup_tech_tree, foreign_exchange::setup_foreign_exchange, player_firm::setup_player_firm, spawn_initial_lens).chain())
     .add_observer(on_button)
     .add_observer(on_ticker_right_click)
     .add_observer(on_good_left_click)
     .add_observer(on_popup_button)
     .add_observer(on_extra_ui_button)
     .add_observer(on_foreign_button)
+    .add_observer(player_firm::on_firm_button)
     .add_observer(tech_tree::on_zoom_button)
     .add_observer(tech_tree::on_tech_link)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -418,6 +422,7 @@ pub fn build_app() -> App {
     )
     .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
+    .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm).chain())
     .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
     .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
     .add_systems(Update, update_fps);
@@ -612,6 +617,7 @@ fn setup_ui(mut commands: Commands) {
             spawn_button(p, "Tech Tree", UiAction::ToggleTechTree, true, 110.0);
             spawn_button(p, "Actors", UiAction::ToggleActors, true, 90.0);
             spawn_button(p, "Foreign Exchange", UiAction::ToggleForeign, true, 180.0);
+            spawn_button(p, "My Firm", UiAction::TogglePlayerFirm, true, 110.0);
         });
 
     // Playing: shared left detail bar, hidden while nothing is selected.
@@ -1046,7 +1052,8 @@ fn on_button(
             bridge.send(SimCommand::SwitchExample(next));
         }
         UiAction::BgJumpIn => {
-            // Continue the exact live background simulation.
+            // Continue the exact live background simulation and seed a player firm.
+            bridge.send(SimCommand::JumpIn);
             selection.sector = None;
             *view = View::HomeHex;
             next_mode.set(AppMode::Playing);
@@ -1100,6 +1107,7 @@ fn on_button(
         UiAction::ShowGood(good) => hidden.show(good),
         UiAction::ShowAllGoods => hidden.show_all(),
         UiAction::ToggleForeign
+        | UiAction::TogglePlayerFirm
         | UiAction::CloseForeign
         | UiAction::ForeignSort(_)
         | UiAction::ForeignToggleMode
@@ -1149,6 +1157,7 @@ fn handle_keys(
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut player_firm: ResMut<player_firm::PlayerFirmState>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
     // View shortcuts apply only while a game is running.
@@ -1189,6 +1198,11 @@ fn handle_keys(
         foreign.close();
         return;
     }
+    if keys.just_pressed(KeyCode::Escape) && playing && player_firm.open {
+        // Then the Player Firm screen returns to the view under it.
+        player_firm.close();
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) && *view == View::MarketLens {
         // Esc clears a selected good first, then leaves the lens.
         if selected_good.0.is_some() {
@@ -1221,6 +1235,7 @@ fn on_popup_button(
     view: Res<View>,
     mut bridge: ResMut<ThreadedSim>,
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut player_firm: ResMut<player_firm::PlayerFirmState>,
 ) {
     if activate.button != bevy::picking::pointer::PointerButton::Primary {
         return;
@@ -1247,6 +1262,7 @@ fn on_popup_button(
                 tech_tree.begin_open();
             }
             foreign.close();
+            player_firm.close();
             if tech_tree.open {
                 actors_screen.open = false;
             }
@@ -1259,6 +1275,7 @@ fn on_popup_button(
         UiAction::ToggleActors => {
             actors_screen.open = !actors_screen.open;
             foreign.close();
+            player_firm.close();
             if actors_screen.open {
                 tech_tree.open = false;
                 if expanded.is_open() {
@@ -1357,10 +1374,12 @@ fn on_foreign_button(
     time: Res<Time>,
     mode: Res<State<AppMode>>,
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut player_firm: ResMut<player_firm::PlayerFirmState>,
     mut tech_tree: ResMut<tech_tree::TechTreeState>,
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     mut expanded: ResMut<good_details::ExpandedDetails>,
     mut selected_good: ResMut<lens::SelectedGood>,
+    snapshot: Res<SimSnapshot>,
     view: Res<View>,
     mut bridge: ResMut<ThreadedSim>,
 ) {
@@ -1379,12 +1398,30 @@ fn on_foreign_button(
     }
     let Ok(action) = actions.get(entity) else { return };
     match *action {
-        UiAction::CrumbHex | UiAction::CrumbLens | UiAction::MainMenu => foreign.close(),
+        UiAction::CrumbHex | UiAction::CrumbLens | UiAction::MainMenu => {
+            foreign.close();
+            player_firm.close();
+        }
         UiAction::ToggleForeign => {
             if foreign.open {
                 foreign.close();
             } else if *mode.get() == AppMode::Playing {
                 foreign.open_screen();
+                player_firm.close();
+                tech_tree.open = false;
+                actors_screen.open = false;
+                if expanded.is_open() {
+                    expanded.good = None;
+                    bridge.send(SimCommand::InspectGood(None));
+                }
+            }
+        }
+        UiAction::TogglePlayerFirm => {
+            if player_firm.open {
+                player_firm.close();
+            } else if *mode.get() == AppMode::Playing {
+                player_firm.open_for(snapshot.player_firm_id);
+                foreign.close();
                 tech_tree.open = false;
                 actors_screen.open = false;
                 if expanded.is_open() {
@@ -1624,8 +1661,10 @@ fn pick_sector(
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     tech_tree: Res<tech_tree::TechTreeState>,
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
+    mut player_firm: ResMut<player_firm::PlayerFirmState>,
+    snapshot: Res<SimSnapshot>,
 ) {
-    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open || foreign.open {
+    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open || foreign.open || player_firm.open {
         return;
     }
     if !buttons.just_pressed(MouseButton::Left) || pointer_over_ui(&hover, &nodes) {
@@ -1666,6 +1705,7 @@ fn pick_sector(
                     actors_screen.open = true;
                 }
                 Sector::Harbor => foreign.open_screen(),
+                Sector::Player => player_firm.open_for(snapshot.player_firm_id),
                 _ => {}
             }
         }
@@ -1980,10 +2020,13 @@ pub(crate) fn sync_view_lifecycle(
     mut commands: Commands,
     view: Res<View>,
     blend: Res<CameraBlend>,
-    expanded: Res<good_details::ExpandedDetails>,
-    tech_tree: Res<tech_tree::TechTreeState>,
-    actors_screen: Res<actor_summary::ActorSummaryState>,
-    foreign: Option<Res<foreign_exchange::ForeignExchangeState>>,
+    screens: (
+        Res<good_details::ExpandedDetails>,
+        Res<tech_tree::TechTreeState>,
+        Res<actor_summary::ActorSummaryState>,
+        Option<Res<foreign_exchange::ForeignExchangeState>>,
+        Option<Res<player_firm::PlayerFirmState>>,
+    ),
     mode: Res<State<AppMode>>,
     board_cache: Option<Res<scene::BoardCache>>,
     lens_cache: Option<Res<lens::LensCache>>,
@@ -1994,9 +2037,10 @@ pub(crate) fn sync_view_lifecycle(
     actor_pieces: Query<Entity, (With<actor_summary::ActorPiece>, Without<ChildOf>)>,
     actor_batches: Query<(), With<actor_summary::ActorBatch>>,
 ) {
+    let (expanded, tech_tree, actors_screen, foreign, player_firm) = screens;
     let playing = *mode.get() == AppMode::Playing;
     let actors_open = actors_screen.open && playing;
-    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open || foreign.as_deref().is_some_and(|f| f.open && playing);
+    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open || foreign.as_deref().is_some_and(|f| f.open && playing) || player_firm.as_deref().is_some_and(|p| p.open && playing);
     let want_board = board_wanted(*view, blend.0, covered);
     let board_live = !board.is_empty();
     if want_board && !board_live {
@@ -2063,9 +2107,10 @@ fn update_visibility(
     actors_screen: Res<actor_summary::ActorSummaryState>,
     expanded: Option<Res<good_details::ExpandedDetails>>,
     foreign: Option<Res<foreign_exchange::ForeignExchangeState>>,
+    player_firm: Option<Res<player_firm::PlayerFirmState>>,
 ) {
     // Full-screen views cover the lens, so its controls hide under them.
-    let lens_covered = expanded.as_deref().is_some_and(|e| e.is_open()) || foreign.as_deref().is_some_and(|f| f.open);
+    let lens_covered = expanded.as_deref().is_some_and(|e| e.is_open()) || foreign.as_deref().is_some_and(|f| f.open) || player_firm.as_deref().is_some_and(|p| p.open);
     let lens_on = blend.0 > 0.5 && !tech_tree.open && !actors_screen.open;
     if !lens_on && hovered_good.0.is_some() {
         hovered_good.0 = None;
@@ -2451,10 +2496,29 @@ mod tests {
     fn stub_commands_are_recorded_not_applied() {
         let mut bridge = SimBridge::new(0, true);
         bridge.send(SimCommand::Debug(sim_bridge::DebugCommand::RunDays(5)));
-        bridge.send(SimCommand::Player(sim_bridge::PlayerAction::Placeholder));
         bridge.apply();
-        assert_eq!(bridge.deferred.len(), 2);
+        assert_eq!(bridge.deferred.len(), 1);
         assert_eq!(bridge.state.turn, 0);
+    }
+
+    #[test]
+    fn jump_in_and_player_commands_apply_while_paused() {
+        let mut bridge = SimBridge::new(0, true);
+        bridge.send(SimCommand::StepOnce);
+        bridge.apply();
+        assert!(bridge.state.player_firm.is_none(), "client ticks should not auto-seed on day 1");
+        bridge.send(SimCommand::JumpIn);
+        bridge.apply();
+        let firm_id = bridge.state.player_firm.expect("JumpIn should seed a player firm");
+        let before = bridge.state.actors.firms[&firm_id].econ_modules.len();
+        bridge.send(SimCommand::Player(sim_bridge::PlayerAction::AddModule {
+            firm_id,
+            kind: simpler_economy::game::econ_module::EconomicModuleKind::DomesticMerchant,
+            process: None,
+        }));
+        bridge.apply();
+        assert_eq!(bridge.state.actors.firms[&firm_id].econ_modules.len(), before + 1);
+        assert!(bridge.paused, "command applied while paused without unpausing");
     }
 
     #[test]

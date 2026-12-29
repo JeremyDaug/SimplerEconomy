@@ -1,0 +1,1190 @@
+//! # Player Firm Data
+//!
+//! Read-only snapshot types and narrow [`PlayerAction`] command executor for
+//! the Bevy Player Firm screen. Everything is indexed by `firm_id` so
+//! controlled sub-firms can reuse the same snapshots and commands later.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use simpler_economy::game::actor::Actor;
+use simpler_economy::game::econ_module::{
+    is_storable, Bank, BorderMerchant, DomesticMerchant, EconomicModule, EconomicModuleKind,
+    ProductionLine, BANK_DEFAULT_RESERVE_RATIO, BANK_INITIAL_DEPOSIT_RATE, BANK_INITIAL_LOAN_RATE,
+    BANK_MIN_SPREAD,
+};
+use simpler_economy::game::firm::{GoodPriceModes, PriceMode};
+use simpler_economy::game::good::{SHARES_PER_FIRM, TIME};
+
+use simpler_economy::game::share::{blended, share_id, value_share};
+use simpler_economy::game::trade::is_tradeable;
+use simpler_economy::playstate::PlayState;
+
+/// Maximum days of firm cash-flow history kept for the Budget screen.
+pub const FIRM_HISTORY_DAYS: usize = 90;
+
+/// Days of market warmup run on New Game before seeding the starter player firm.
+pub const NEW_GAME_WARMUP_DAYS: u32 = 100;
+
+/// Days of running cost + owner basic needs used to size starter coin.
+pub const STARTER_COIN_DAYS: f64 = 15.0;
+
+/// # Warmup Progress
+///
+/// Progress of a New Game market warmup before the player firm is seeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WarmupProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
+/// # Player Action
+///
+/// Narrow command surface for player-controlled firms and the owner pop.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayerAction {
+    /// Add a new economic module of `kind` to `firm_id`.
+    AddModule { firm_id: usize, kind: EconomicModuleKind, process: Option<usize> },
+    /// Remove the module at `module_index` from `firm_id`.
+    RemoveModule { firm_id: usize, module_index: usize },
+    /// Configure a Production module's process, daily target, and optional inputs.
+    SetProduction {
+        firm_id: usize,
+        module_index: usize,
+        process: usize,
+        target: Option<f64>,
+        optional_inputs: Vec<usize>,
+    },
+    /// Configure a Domestic Merchant module's enabled flag, capital budget, and allowed goods.
+    SetDomesticMerchant {
+        firm_id: usize,
+        module_index: usize,
+        enabled: bool,
+        capital_budget: Option<f64>,
+        allowed_goods: Vec<usize>,
+    },
+    /// Configure a Border Merchant module's enabled flag, capital budget, and allowed goods.
+    SetBorderMerchant {
+        firm_id: usize,
+        module_index: usize,
+        enabled: bool,
+        capital_budget: Option<f64>,
+        allowed_goods: Vec<usize>,
+    },
+    /// Configure a Bank module's enabled flag, deposit rate, loan rate, and reserve ratio.
+    SetBank {
+        firm_id: usize,
+        module_index: usize,
+        enabled: bool,
+        deposit_rate: f64,
+        loan_rate: f64,
+        reserve_ratio: f64,
+    },
+    /// Set or clear the firm-wide bid/ask price mode for `good`.
+    SetGoodPrice { firm_id: usize, good: usize, bid: Option<PriceMode>, ask: Option<PriceMode> },
+    /// Set owner pay multiple, profit payout share, excess payout share, and reserve days.
+    SetBudgetPolicy {
+        firm_id: usize,
+        owner_pay_multiple: f64,
+        profit_payout_share: f64,
+        excess_payout_share: f64,
+        reserve_days: f64,
+    },
+    /// Transfer principal coin from the owner pop to `firm_id`.
+    TransferOwnerToFirm { firm_id: usize, amount: f64 },
+    /// Issue whole shares from treasury to the owner pop.
+    IssueShares { firm_id: usize, count: f64 },
+    /// Buy back whole shares from the owner pop into treasury.
+    BuybackShares { firm_id: usize, count: f64 },
+    /// Assign owner pop labor at `slot` to `process` with time `share` (0..=1).
+    SetOwnerLabor { slot: usize, process: usize, share: f64 },
+}
+
+/// # Firm Cash Flow Day
+///
+/// One day's money inflows and outflows for a firm.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FirmCashFlowDay {
+    pub day: u64,
+    pub sales: f64,
+    pub dividend_income: f64,
+    pub inputs: f64,
+    pub labor: f64,
+    pub taxes: f64,
+    pub owner_wage: f64,
+    pub dividends: f64,
+    pub research: f64,
+    pub rot_and_dep: f64,
+    pub merchant_net: f64,
+    pub bank_net: f64,
+    pub net: f64,
+}
+
+/// # Firm Budget History
+///
+/// Rolling daily cash-flow history per firm id, carried across snapshots.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FirmBudgetHistory {
+    pub by_firm: BTreeMap<usize, Vec<FirmCashFlowDay>>,
+}
+
+impl FirmBudgetHistory {
+    /// # Record
+    ///
+    /// Appends today's cash-flow breakdown for the player firm (and any
+    /// controlled firm) if not already recorded for `state.turn`.
+    pub fn record(&mut self, state: &PlayState) {
+        if state.turn == 0 {
+            return;
+        }
+        for firm in state.actors.firms.values() {
+            if !firm.controlled && Some(firm.id) != state.player_firm {
+                continue;
+            }
+            let entry = self.by_firm.entry(firm.id).or_default();
+            if entry.last().is_some_and(|d| d.day == state.turn) {
+                continue;
+            }
+            let sample = capture_cash_flow_day(state, firm.id);
+            entry.push(sample);
+            if entry.len() > FIRM_HISTORY_DAYS {
+                let extra = entry.len() - FIRM_HISTORY_DAYS;
+                entry.drain(0..extra);
+            }
+        }
+    }
+}
+
+/// # Is Labor Good
+///
+/// Whether `good` is a labor/work/craftsmanship good in `state.factuals`.
+fn is_labor_good(state: &PlayState, good: usize) -> bool {
+    state.factuals.get_good(good).is_some_and(|g| {
+        g.name.contains("labor") || g.name.contains("work") || g.name == "craftsmanship"
+    })
+}
+
+/// # Capture Cash Flow Day
+///
+/// Summarizes `firm_id`'s settled cash inflows and outflows for the current day.
+pub fn capture_cash_flow_day(state: &PlayState, firm_id: usize) -> FirmCashFlowDay {
+    let Some(firm) = state.actors.firms.get(&firm_id) else {
+        return FirmCashFlowDay { day: state.turn, ..Default::default() };
+    };
+    // Combine today's settled budget with the previous morning's wage/dividend
+    // if the current budget has not accumulated sales yet.
+    let b = firm.budget;
+    let mut labor = 0.0;
+    for (&good, &bought) in &firm.day_bought {
+        if bought > 0.0 && is_labor_good(state, good) {
+            labor += bought * state.market.price(good).max(0.0);
+        }
+    }
+    let inputs = (b.input_cost - labor).max(0.0);
+    let mut merchant_net = 0.0;
+    let mut bank_net = 0.0;
+    for m in &firm.econ_modules {
+        match m {
+            EconomicModule::DomesticMerchant(dm) => merchant_net += dm.day_net,
+            EconomicModule::Bank(bk) => bank_net += bk.day_net,
+            _ => {}
+        }
+    }
+    let inflow = b.sold_value + b.dividend_income + merchant_net.max(0.0) + bank_net.max(0.0);
+    let outflow = inputs
+        + labor
+        + b.tax_paid
+        + b.wage
+        + b.dividend
+        + b.research
+        + (-merchant_net).max(0.0)
+        + (-bank_net).max(0.0);
+    FirmCashFlowDay {
+        day: state.turn,
+        sales: b.sold_value,
+        dividend_income: b.dividend_income,
+        inputs,
+        labor,
+        taxes: b.tax_paid,
+        owner_wage: b.wage,
+        dividends: b.dividend,
+        research: b.research,
+        rot_and_dep: b.rot_cost + b.depreciation,
+        merchant_net,
+        bank_net,
+        net: inflow - outflow,
+    }
+}
+
+/// # Module Catalog Entry
+///
+/// One module kind available (or tech-locked) to add to a firm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleCatalogEntry {
+    pub kind: EconomicModuleKind,
+    pub name: String,
+    pub open: bool,
+    pub unlock_tech: Option<String>,
+}
+
+/// # Process Option
+///
+/// One unlocked production process the player can assign to a Production module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProcessOption {
+    pub id: usize,
+    pub name: String,
+    pub output_summary: String,
+    pub est_cost: f64,
+    pub est_revenue: f64,
+    pub est_margin: f64,
+}
+
+/// # Production Module Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProdModuleSnapshot {
+    pub process_id: usize,
+    pub process_name: String,
+    pub target: Option<f64>,
+    pub attempted: f64,
+    pub completed: f64,
+    pub output_summary: String,
+    pub est_cost: f64,
+    pub est_revenue: f64,
+    pub est_margin: f64,
+    pub optional_inputs: Vec<(usize, String, bool)>,
+    pub available_processes: Vec<ProcessOption>,
+}
+
+/// # Domestic Merchant Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub struct DomMerchantSnapshot {
+    pub enabled: bool,
+    pub capital_budget: Option<f64>,
+    pub allowed_goods: Vec<usize>,
+    pub stock_units: f64,
+    pub stock_cost: f64,
+    pub lots_count: usize,
+    pub day_net: f64,
+    pub ema_profit: f64,
+    pub lifetime_net: f64,
+    pub bought_units: f64,
+    pub sold_units: f64,
+    pub storage_spend: f64,
+    pub storable_goods: Vec<(usize, String, bool)>,
+}
+
+/// # Border Merchant Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderMerchantSnapshot {
+    pub enabled: bool,
+    pub capital_budget: Option<f64>,
+    pub allowed_goods: Vec<usize>,
+    pub day_imported: f64,
+    pub day_exported: f64,
+    pub lifetime_imported: f64,
+    pub lifetime_exported: f64,
+    pub trade_open: bool,
+    pub tradeable_goods: Vec<(usize, String, bool)>,
+}
+
+/// # Bank Module Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub struct BankModuleSnapshot {
+    pub enabled: bool,
+    pub deposit_rate: f64,
+    pub loan_rate: f64,
+    pub reserve_ratio: f64,
+    pub bond_rate: f64,
+    pub total_deposits: f64,
+    pub depositor_count: usize,
+    pub total_loans: f64,
+    pub loan_count: usize,
+    pub arrears_share: f64,
+    pub pending_withdrawals: f64,
+    pub day_net: f64,
+    pub ema_profit: f64,
+    pub fulfillment: f64,
+    pub deposits_list: Vec<(String, f64)>,
+    pub loans_list: Vec<(String, f64, f64, u32)>,
+}
+
+/// # Module Detail Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModuleDetailSnapshot {
+    Production(ProdModuleSnapshot),
+    DomesticMerchant(DomMerchantSnapshot),
+    BorderMerchant(BorderMerchantSnapshot),
+    Bank(BankModuleSnapshot),
+}
+
+/// # Module Row Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModuleRowSnapshot {
+    pub module_index: usize,
+    pub kind: EconomicModuleKind,
+    pub title: String,
+    pub summary: String,
+    pub detail: ModuleDetailSnapshot,
+}
+
+/// # Firm Good Row
+///
+/// One row on the Shared Goods & Pricing screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirmGoodRow {
+    pub good_id: usize,
+    pub name: String,
+    pub inventory: f64,
+    pub market_price: f64,
+    pub day_bought: f64,
+    pub day_sold: f64,
+    pub day_offered: f64,
+    pub day_sought: f64,
+    pub day_made: f64,
+    pub bid_mode: Option<PriceMode>,
+    pub ask_mode: Option<PriceMode>,
+    pub effective_bid: Option<f64>,
+    pub effective_ask: Option<f64>,
+}
+
+/// # Sub-firm Line
+///
+/// One summarized line for a subsidiary firm owned by this firm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubfirmLine {
+    pub firm_id: usize,
+    pub name: String,
+    pub ownership_pct: f64,
+    pub cash: f64,
+    pub daily_net: f64,
+}
+
+/// # Owner Labor Slot
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerLaborSlot {
+    pub slot: usize,
+    pub process_id: usize,
+    pub process_name: String,
+    pub share: f64,
+}
+
+/// # Owner Snapshot
+///
+/// Wellbeing, coin, and labor assignment of the player owner pop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerSnapshot {
+    pub pop_id: usize,
+    pub coin: f64,
+    pub basic_needs_cost: f64,
+    pub owner_pay_multiple: f64,
+    pub today_pay: f64,
+    pub sol: f64,
+    pub mood: f64,
+    pub days_below_basic: u32,
+    pub labor_slots: Vec<OwnerLaborSlot>,
+    pub available_labor: Vec<(usize, String)>,
+}
+
+/// # Firm Budget Snapshot
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirmBudgetSnapshot {
+    pub owner_pay_multiple: f64,
+    pub profit_payout_share: f64,
+    pub excess_payout_share: f64,
+    pub reserve_days: f64,
+    pub reserve_target_coin: f64,
+    pub owner_basic_needs: f64,
+    pub total_shares: f64,
+    pub outstanding_shares: f64,
+    pub treasury_shares: f64,
+    pub share_value: f64,
+    pub holders: Vec<(String, f64, f64)>,
+    pub subfirms: Vec<SubfirmLine>,
+    pub today: FirmCashFlowDay,
+    pub avg_10d: FirmCashFlowDay,
+    pub history: Vec<FirmCashFlowDay>,
+}
+
+/// # Firm Screen Snapshot
+///
+/// Complete read-only view for one controlled firm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FirmScreenSnapshot {
+    pub firm_id: usize,
+    pub name: String,
+    pub day: u64,
+    pub coin: f64,
+    pub currency_name: String,
+    pub prestige: f64,
+    pub dead: bool,
+    pub owner: Option<OwnerSnapshot>,
+    pub catalog: Vec<ModuleCatalogEntry>,
+    pub modules: Vec<ModuleRowSnapshot>,
+    pub goods: Vec<FirmGoodRow>,
+    pub budget: FirmBudgetSnapshot,
+}
+
+fn good_name(state: &PlayState, good: usize) -> String {
+    state.factuals.get_good(good).map(|g| g.name.clone()).unwrap_or_else(|| format!("good #{good}"))
+}
+
+fn actor_label(state: &PlayState, actor: Actor) -> String {
+    match actor {
+        Actor::Pop(id) => {
+            if Some(id) == state.player_pop {
+                format!("Owner (Pop {id})")
+            } else {
+                format!("Pop {id}")
+            }
+        }
+        Actor::Firm(id) => state
+            .actors
+            .firms
+            .get(&id)
+            .map(|f| if f.name.is_empty() { format!("Firm {id}") } else { f.name.clone() })
+            .unwrap_or_else(|| format!("Firm {id}")),
+        Actor::Nation(id) => state
+            .actors
+            .nations
+            .get(&id)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| format!("Gov {id}")),
+        Actor::Institution(id) => state
+            .factuals
+            .institutions
+            .get(&id)
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| format!("Inst {id}")),
+    }
+}
+
+fn estimate_process(state: &PlayState, pid: usize, runs: f64) -> (String, f64, f64, f64) {
+    let Some(proc) = state.factuals.get_process(pid) else {
+        return (String::new(), 0.0, 0.0, 0.0);
+    };
+    let r = runs.max(0.0);
+    let cost: f64 = proc
+        .inputs
+        .iter()
+        .filter(|i| i.good != TIME && !i.is_optional())
+        .map(|i| i.amount * r * state.market.price(i.good).max(0.0))
+        .sum();
+    let rev: f64 = proc
+        .outputs
+        .iter()
+        .map(|o| o.amount * r * state.market.price(o.good).max(0.0))
+        .sum();
+    let out_summary = proc
+        .outputs
+        .iter()
+        .map(|o| format!("{:.1} {}", o.amount * r.max(1.0), good_name(state, o.good)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    (out_summary, cost, rev, rev - cost)
+}
+
+/// # Capture Firm Screen
+///
+/// Builds a [`FirmScreenSnapshot`] for `firm_id` from `state` and `history`.
+/// Returns `None` if `firm_id` is not present in `state.actors.firms`.
+pub fn capture_firm_screen(
+    state: &PlayState,
+    firm_id: usize,
+    history: &FirmBudgetHistory,
+) -> Option<FirmScreenSnapshot> {
+    let firm = state.actors.firms.get(&firm_id)?;
+    let coin_id = state.market.principal();
+    let currency_name = coin_id
+        .and_then(|c| state.factuals.get_good(c))
+        .map(|g| g.name.clone())
+        .unwrap_or_else(|| "coin".into());
+    let coin = coin_id.map(|c| firm.holding(c)).unwrap_or(0.0);
+    let holders = [&state.market.tech, &firm.tech];
+
+    // Module catalog with tech feature lock checks.
+    let catalog: Vec<ModuleCatalogEntry> = EconomicModuleKind::ALL
+        .iter()
+        .map(|&kind| {
+            let key = kind.feature_key();
+            let open = state.factuals.tech_tree.is_feature_open(key, &holders);
+            let unlock_tech = (!open)
+                .then(|| state.factuals.tech_tree.feature_unlock_tech(key).map(|t| t.name.clone()))
+                .flatten();
+            ModuleCatalogEntry { kind, name: kind.name().into(), open, unlock_tech }
+        })
+        .collect();
+
+    // Unlocked production processes for the Production editor.
+    let mut proc_ids: Vec<usize> = state.factuals.processes.keys().copied().filter(|&id| id != 0).collect();
+    proc_ids.sort_unstable();
+    let mut available_processes: Vec<ProcessOption> = Vec::new();
+    for pid in proc_ids {
+        let Some(proc) = state.factuals.get_process(pid) else { continue };
+        if proc.outputs.is_empty() || !state.factuals.tech_tree.is_process_open(proc, &holders) {
+            continue;
+        }
+        let out_g = proc.outputs[0].good;
+        if state.factuals.is_untradeable(out_g) || state.factuals.is_auctioned(out_g) {
+            continue;
+        }
+        let (output_summary, est_cost, est_revenue, est_margin) = estimate_process(state, pid, 1.0);
+        available_processes.push(ProcessOption {
+            id: pid,
+            name: proc.name.clone(),
+            output_summary,
+            est_cost,
+            est_revenue,
+            est_margin,
+        });
+    }
+    available_processes.sort_by(|a, b| a.name.cmp(&b.name));
+
+    // Storable and tradeable goods lists for merchant editors.
+    let mut all_goods: Vec<usize> = state.factuals.goods.keys().copied().collect();
+    all_goods.sort_unstable();
+    let storable_ids: Vec<(usize, String)> = all_goods
+        .iter()
+        .copied()
+        .filter(|&g| is_storable(&state.factuals, &state.market, g))
+        .map(|g| (g, good_name(state, g)))
+        .collect();
+    let tradeable_ids: Vec<(usize, String)> = all_goods
+        .iter()
+        .copied()
+        .filter(|&g| is_tradeable(&state.factuals, &state.market, g))
+        .map(|g| (g, good_name(state, g)))
+        .collect();
+
+    // Active modules.
+    let mut modules = Vec::new();
+    for (idx, m) in firm.econ_modules.iter().enumerate() {
+        match m {
+            EconomicModule::Production(line) => {
+                let proc = state.factuals.get_process(line.process);
+                let proc_name = proc.map(|p| p.name.clone()).unwrap_or_else(|| format!("Process #{}", line.process));
+                let runs = line.target.unwrap_or(1.0);
+                let (output_summary, est_cost, est_revenue, est_margin) = estimate_process(state, line.process, runs);
+                let optional_inputs = proc
+                    .map(|p| {
+                        p.inputs
+                            .iter()
+                            .filter(|i| i.good != TIME && i.is_optional())
+                            .map(|i| (i.good, good_name(state, i.good), line.inputs.contains(&i.good)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let target_str = line.target.map(|t| format!("{t:.1}/d")).unwrap_or_else(|| "open".into());
+                let summary = format!(
+                    "target {}  |  ran {:.1}/{:.1}  |  est margin {:+.2}",
+                    target_str, line.completed, line.attempted, est_margin
+                );
+                modules.push(ModuleRowSnapshot {
+                    module_index: idx,
+                    kind: EconomicModuleKind::Production,
+                    title: format!("Production: {proc_name}"),
+                    summary,
+                    detail: ModuleDetailSnapshot::Production(ProdModuleSnapshot {
+                        process_id: line.process,
+                        process_name: proc_name,
+                        target: line.target,
+                        attempted: line.attempted,
+                        completed: line.completed,
+                        output_summary,
+                        est_cost,
+                        est_revenue,
+                        est_margin,
+                        optional_inputs,
+                        available_processes: available_processes.clone(),
+                    }),
+                });
+            }
+            EconomicModule::DomesticMerchant(dm) => {
+                let status = if dm.enabled { "Active" } else { "Paused" };
+                let budget_str = dm.capital_budget.map(|c| format!("cap {c:.0}")).unwrap_or_else(|| "full cash".into());
+                let summary = format!(
+                    "{status} ({budget_str})  |  stock {:.0} ({:.1} {currency_name})  |  net {:+.2}/d",
+                    dm.stock_units(),
+                    dm.stock_cost(),
+                    dm.day_net
+                );
+                let storable_goods = storable_ids
+                    .iter()
+                    .map(|(g, n)| (*g, n.clone(), dm.allowed_goods.contains(g)))
+                    .collect();
+                modules.push(ModuleRowSnapshot {
+                    module_index: idx,
+                    kind: EconomicModuleKind::DomesticMerchant,
+                    title: "Domestic Merchant".into(),
+                    summary,
+                    detail: ModuleDetailSnapshot::DomesticMerchant(DomMerchantSnapshot {
+                        enabled: dm.enabled,
+                        capital_budget: dm.capital_budget,
+                        allowed_goods: dm.allowed_goods.clone(),
+                        stock_units: dm.stock_units(),
+                        stock_cost: dm.stock_cost(),
+                        lots_count: dm.lots.values().filter(|l| l.held_qty >= 1.0).count(),
+                        day_net: dm.day_net,
+                        ema_profit: dm.ema_profit,
+                        lifetime_net: dm.lifetime_net,
+                        bought_units: dm.bought_units,
+                        sold_units: dm.sold_units,
+                        storage_spend: dm.stats.storage_spend,
+                        storable_goods,
+                    }),
+                });
+            }
+            EconomicModule::BorderMerchant(bm) => {
+                let status = if bm.enabled { "Active" } else { "Paused" };
+                let budget_str = bm.capital_budget.map(|c| format!("cap {c:.0}")).unwrap_or_else(|| "full cash".into());
+                let summary = format!(
+                    "{status} ({budget_str})  |  today in {:.0} / out {:.0}  |  life {:.0}",
+                    bm.day_imported,
+                    bm.day_exported,
+                    bm.traded()
+                );
+                let tradeable_goods = tradeable_ids
+                    .iter()
+                    .map(|(g, n)| (*g, n.clone(), bm.allowed_goods.contains(g)))
+                    .collect();
+                modules.push(ModuleRowSnapshot {
+                    module_index: idx,
+                    kind: EconomicModuleKind::BorderMerchant,
+                    title: "Border Merchant".into(),
+                    summary,
+                    detail: ModuleDetailSnapshot::BorderMerchant(BorderMerchantSnapshot {
+                        enabled: bm.enabled,
+                        capital_budget: bm.capital_budget,
+                        allowed_goods: bm.allowed_goods.clone(),
+                        day_imported: bm.day_imported,
+                        day_exported: bm.day_exported,
+                        lifetime_imported: bm.imported,
+                        lifetime_exported: bm.exported,
+                        trade_open: state.market.external.is_some(),
+                        tradeable_goods,
+                    }),
+                });
+            }
+            EconomicModule::Bank(bk) => {
+                let status = if bk.enabled { "Open" } else { "Paused" };
+                let summary = format!(
+                    "{status}  |  dep {:.1} ({:.2}%)  |  loans {:.1} ({:.2}%)  |  res {:.0}%  |  net {:+.2}/d",
+                    bk.total_deposits(),
+                    bk.deposit_rate * 100.0,
+                    bk.total_loans(),
+                    bk.loan_rate * 100.0,
+                    bk.reserve_ratio * 100.0,
+                    bk.day_net
+                );
+                let deposits_list = bk
+                    .deposits
+                    .iter()
+                    .filter(|(_, v)| **v > 1e-6)
+                    .map(|(&a, &v)| (actor_label(state, a), v))
+                    .collect();
+                let loans_list = bk
+                    .loans
+                    .iter()
+                    .map(|l| (actor_label(state, l.borrower), l.principal, l.rate, l.term_days.saturating_sub(l.age)))
+                    .collect();
+                modules.push(ModuleRowSnapshot {
+                    module_index: idx,
+                    kind: EconomicModuleKind::Bank,
+                    title: "Bank".into(),
+                    summary,
+                    detail: ModuleDetailSnapshot::Bank(BankModuleSnapshot {
+                        enabled: bk.enabled,
+                        deposit_rate: bk.deposit_rate,
+                        loan_rate: bk.loan_rate,
+                        reserve_ratio: bk.reserve_ratio,
+                        bond_rate: bk.bond_rate(),
+                        total_deposits: bk.total_deposits(),
+                        depositor_count: bk.deposits.len(),
+                        total_loans: bk.total_loans(),
+                        loan_count: bk.loans.len(),
+                        arrears_share: bk.arrears_share(),
+                        pending_withdrawals: bk.total_pending_withdrawals(),
+                        day_net: bk.day_net,
+                        ema_profit: bk.ema_profit,
+                        fulfillment: bk.fulfillment,
+                        deposits_list,
+                        loans_list,
+                    }),
+                });
+            }
+        }
+    }
+
+    // Shared goods handled by this firm.
+    let mut handled: BTreeSet<usize> = BTreeSet::new();
+    for (&g, row) in &firm.property {
+        if row.quantity > 1e-9 || row.made > 1e-9 || row.sold > 1e-9 {
+            handled.insert(g);
+        }
+    }
+    for &g in firm.price_modes.keys() {
+        handled.insert(g);
+    }
+    for line in firm.production_lines() {
+        if let Some(proc) = state.factuals.get_process(line.process) {
+            for i in &proc.inputs {
+                if i.good != TIME && (!i.is_optional() || line.inputs.contains(&i.good)) {
+                    handled.insert(i.good);
+                }
+            }
+            for o in &proc.outputs {
+                handled.insert(o.good);
+            }
+        }
+    }
+    for m in &firm.econ_modules {
+        if let EconomicModule::DomesticMerchant(dm) = m {
+            for (&g, lot) in &dm.lots {
+                if lot.held_qty > 1e-9 {
+                    handled.insert(g);
+                }
+            }
+        }
+    }
+    // Exclude currencies, time, and share goods from the shared goods pricing table.
+    let mut goods: Vec<FirmGoodRow> = handled
+        .into_iter()
+        .filter(|&g| {
+            g != TIME
+                && !state.market.currencies.contains(&g)
+                && !state.factuals.is_auctioned(g)
+                && !state.factuals.is_untradeable(g)
+        })
+        .map(|g| {
+            let row = firm.property.get(&g);
+            let modes = firm.price_modes.get(&g).copied().unwrap_or_default();
+            FirmGoodRow {
+                good_id: g,
+                name: good_name(state, g),
+                inventory: row.map(|r| r.quantity).unwrap_or(0.0),
+                market_price: state.market.price(g),
+                day_bought: firm.day_bought.get(&g).copied().unwrap_or(0.0),
+                day_sold: row.map(|r| r.sold).unwrap_or(0.0),
+                day_offered: firm.day_offered.get(&g).copied().unwrap_or(0.0),
+                day_sought: firm.day_sought.get(&g).copied().unwrap_or(0.0),
+                day_made: row.map(|r| r.made).unwrap_or(0.0),
+                bid_mode: modes.bid,
+                ask_mode: modes.ask,
+                effective_bid: firm.deal.bid_abs.get(&g).copied(),
+                effective_ask: firm.deal.ask_abs.get(&g).copied(),
+            }
+        })
+        .collect();
+    goods.sort_by(|a, b| a.name.cmp(&b.name));
+
+    // Owner snapshot.
+    let owner = state.player_pop.and_then(|pid| state.actors.pops.get(&pid)).map(|pop| {
+        let basic_needs_cost = pop.day_savings(&state.market);
+        let owner_coin = coin_id.map(|c| pop.holding(c)).unwrap_or(0.0);
+        // Labor processes that make labor goods relevant to the firm (plus managerial work).
+        let mut labor_procs: Vec<(usize, String)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (&pid, proc) in &state.factuals.processes {
+            if pid == 0 || proc.outputs.is_empty() {
+                continue;
+            }
+            if proc.outputs.iter().any(|o| is_labor_good(state, o.good))
+                && state.factuals.tech_tree.is_process_open(proc, &holders)
+                && seen.insert(pid)
+            {
+                labor_procs.push((pid, proc.name.clone()));
+            }
+        }
+        labor_procs.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut labor_slots = Vec::new();
+        for slot in 0..2 {
+            let line = pop.job.lines.get(slot);
+            let pid = line.map(|l| l.process).unwrap_or(0);
+            let share = line.and_then(|l| l.target).unwrap_or(0.0);
+            let pname = if pid == 0 {
+                "None".into()
+            } else {
+                state.factuals.get_process(pid).map(|p| p.name.clone()).unwrap_or_else(|| format!("Process #{pid}"))
+            };
+            labor_slots.push(OwnerLaborSlot { slot, process_id: pid, process_name: pname, share });
+        }
+        OwnerSnapshot {
+            pop_id: pop.id,
+            coin: owner_coin,
+            basic_needs_cost,
+            owner_pay_multiple: firm.owner_pay_multiple.unwrap_or(state.factuals.config.firm.owner_wage_basic_days),
+            today_pay: pop.records.owner_pay,
+            sol: pop.sol_samples.back().copied().unwrap_or(0.0),
+            mood: pop.sentiment.happiness(),
+            days_below_basic: pop.days_below_basic.max(0) as u32,
+            labor_slots,
+            available_labor: labor_procs,
+        }
+    });
+
+    // Shares & ownership table.
+    let s_good = share_id(firm.id);
+    let treasury_shares = firm.holding(s_good);
+    let sv = value_share(firm, &state.market, s_good);
+    let share_value = blended(&sv);
+    let mut raw_holders: Vec<(String, f64)> = Vec::new();
+    for pop in state.actors.pops.values() {
+        let held = pop.holding(s_good);
+        if held > 1e-9 {
+            raw_holders.push((actor_label(state, Actor::Pop(pop.id)), held));
+        }
+    }
+    for other in state.actors.firms.values() {
+        if other.id != firm.id && !other.is_dead() {
+            let held = other.holding(s_good);
+            if held > 1e-9 {
+                raw_holders.push((actor_label(state, Actor::Firm(other.id)), held));
+            }
+        }
+    }
+    let total_held: f64 = raw_holders.iter().map(|(_, n)| *n).sum();
+    let holders_list = raw_holders
+        .into_iter()
+        .map(|(name, n)| (name, n, if total_held > 1e-9 { n / total_held * 100.0 } else { 0.0 }))
+        .collect();
+
+    // Owned sub-firms (each shown as one summarized line in Budget).
+    let mut subfirms = Vec::new();
+    for other in state.actors.firms.values() {
+        if other.id == firm.id || other.is_dead() {
+            continue;
+        }
+        let sg = share_id(other.id);
+        let held = firm.holding(sg);
+        if held > 1e-9 {
+            let denom = other.shares_outstanding.max(held).max(1.0);
+            let other_cash = coin_id.map(|c| other.holding(c)).unwrap_or(0.0);
+            let other_day = capture_cash_flow_day(state, other.id);
+            subfirms.push(SubfirmLine {
+                firm_id: other.id,
+                name: if other.name.is_empty() { format!("Firm {}", other.id) } else { other.name.clone() },
+                ownership_pct: (held / denom * 100.0).min(100.0),
+                cash: other_cash,
+                daily_net: other_day.net,
+            });
+        }
+    }
+    subfirms.sort_by_key(|s| s.firm_id);
+
+    // Budget history & 10-day average.
+    let hist = history.by_firm.get(&firm.id).cloned().unwrap_or_default();
+    let today = capture_cash_flow_day(state, firm.id);
+    let tail: Vec<&FirmCashFlowDay> = hist.iter().rev().take(10).collect();
+    let avg_10d = if tail.is_empty() {
+        today
+    } else {
+        let n = tail.len() as f64;
+        FirmCashFlowDay {
+            day: state.turn,
+            sales: tail.iter().map(|d| d.sales).sum::<f64>() / n,
+            dividend_income: tail.iter().map(|d| d.dividend_income).sum::<f64>() / n,
+            inputs: tail.iter().map(|d| d.inputs).sum::<f64>() / n,
+            labor: tail.iter().map(|d| d.labor).sum::<f64>() / n,
+            taxes: tail.iter().map(|d| d.taxes).sum::<f64>() / n,
+            owner_wage: tail.iter().map(|d| d.owner_wage).sum::<f64>() / n,
+            dividends: tail.iter().map(|d| d.dividends).sum::<f64>() / n,
+            research: tail.iter().map(|d| d.research).sum::<f64>() / n,
+            rot_and_dep: tail.iter().map(|d| d.rot_and_dep).sum::<f64>() / n,
+            merchant_net: tail.iter().map(|d| d.merchant_net).sum::<f64>() / n,
+            bank_net: tail.iter().map(|d| d.bank_net).sum::<f64>() / n,
+            net: tail.iter().map(|d| d.net).sum::<f64>() / n,
+        }
+    };
+
+    let budget = FirmBudgetSnapshot {
+        owner_pay_multiple: firm.owner_pay_multiple.unwrap_or(state.factuals.config.firm.owner_wage_basic_days),
+        profit_payout_share: firm.profit_payout_share.unwrap_or(state.factuals.config.firm.owner_profit_share),
+        excess_payout_share: firm.excess_payout_share.unwrap_or(0.0),
+        reserve_days: firm.reserve_days.unwrap_or(state.factuals.config.firm.dividend_buffer_days),
+        reserve_target_coin: firm.reserve_target,
+        owner_basic_needs: owner.as_ref().map(|o| o.basic_needs_cost).unwrap_or(0.0),
+        total_shares: SHARES_PER_FIRM,
+        outstanding_shares: firm.shares_outstanding,
+        treasury_shares,
+        share_value,
+        holders: holders_list,
+        subfirms,
+        today,
+        avg_10d,
+        history: hist,
+    };
+
+    Some(FirmScreenSnapshot {
+        firm_id: firm.id,
+        name: if firm.name.is_empty() { format!("Firm {}", firm.id) } else { firm.name.clone() },
+        day: state.turn,
+        coin,
+        currency_name,
+        prestige: firm.prestige,
+        dead: firm.dead,
+        owner,
+        catalog,
+        modules,
+        goods,
+        budget,
+    })
+}
+
+/// # Apply Player Action
+///
+/// Applies one [`PlayerAction`] to `state`, respecting tech feature locks
+/// and valid parameter bounds. Returns `true` if the state changed.
+pub fn apply_player_action(state: &mut PlayState, action: &PlayerAction) -> bool {
+    match action {
+        PlayerAction::AddModule { firm_id, kind, process } => {
+            let Some(firm) = state.actors.firms.get(firm_id) else { return false };
+            let holders = [&state.market.tech, &firm.tech];
+            if !state.factuals.tech_tree.is_feature_open(kind.feature_key(), &holders) {
+                return false;
+            }
+            let new_mod = match kind {
+                EconomicModuleKind::Production => {
+                    let pid = process
+                        .or_else(|| state.pick_starter_process().map(|(p, _)| p))
+                        .unwrap_or(1);
+                    let Some(proc) = state.factuals.get_process(pid) else { return false };
+                    if !state.factuals.tech_tree.is_process_open(proc, &holders) {
+                        return false;
+                    }
+                    EconomicModule::new_production(ProductionLine {
+                        process: pid,
+                        target: Some(1.0),
+                        inputs: Vec::new(),
+                        attempted: 0.0,
+                        completed: 0.0,
+                    })
+                }
+                EconomicModuleKind::DomesticMerchant => EconomicModule::DomesticMerchant(DomesticMerchant::new()),
+                EconomicModuleKind::BorderMerchant => EconomicModule::BorderMerchant(BorderMerchant::new(0)),
+                EconomicModuleKind::Bank => {
+                    let mut bk = Bank::new();
+                    bk.deposit_rate = BANK_INITIAL_DEPOSIT_RATE;
+                    bk.loan_rate = BANK_INITIAL_LOAN_RATE;
+                    bk.reserve_ratio = BANK_DEFAULT_RESERVE_RATIO;
+                    EconomicModule::Bank(bk)
+                }
+            };
+            if let Some(firm) = state.actors.firms.get_mut(firm_id) {
+                firm.econ_modules.push(new_mod);
+                true
+            } else {
+                false
+            }
+        }
+        PlayerAction::RemoveModule { firm_id, module_index } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            if *module_index >= firm.econ_modules.len() {
+                return false;
+            }
+            // Refuse to remove a bank with unsettled deposits/loans.
+            if firm.econ_modules[*module_index].has_unsettled_obligations() {
+                return false;
+            }
+            firm.econ_modules.remove(*module_index);
+            true
+        }
+        PlayerAction::SetProduction { firm_id, module_index, process, target, optional_inputs } => {
+            let Some(firm) = state.actors.firms.get(firm_id) else { return false };
+            let holders = [&state.market.tech, &firm.tech];
+            let Some(proc) = state.factuals.get_process(*process) else { return false };
+            if !state.factuals.tech_tree.is_process_open(proc, &holders) {
+                return false;
+            }
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::Production(line)) = firm.econ_modules.get_mut(*module_index) else {
+                return false;
+            };
+            line.process = *process;
+            line.target = target.map(|t| t.clamp(0.0, 10_000.0));
+            line.inputs = optional_inputs.clone();
+            true
+        }
+        PlayerAction::SetDomesticMerchant { firm_id, module_index, enabled, capital_budget, allowed_goods } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::DomesticMerchant(dm)) = firm.econ_modules.get_mut(*module_index) else {
+                return false;
+            };
+            dm.enabled = *enabled;
+            dm.capital_budget = capital_budget.map(|c| c.max(0.0));
+            dm.allowed_goods = allowed_goods.clone();
+            true
+        }
+        PlayerAction::SetBorderMerchant { firm_id, module_index, enabled, capital_budget, allowed_goods } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::BorderMerchant(bm)) = firm.econ_modules.get_mut(*module_index) else {
+                return false;
+            };
+            bm.enabled = *enabled;
+            bm.capital_budget = capital_budget.map(|c| c.max(0.0));
+            bm.allowed_goods = allowed_goods.clone();
+            true
+        }
+        PlayerAction::SetBank { firm_id, module_index, enabled, deposit_rate, loan_rate, reserve_ratio } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            let Some(EconomicModule::Bank(bk)) = firm.econ_modules.get_mut(*module_index) else {
+                return false;
+            };
+            bk.enabled = *enabled;
+            let dep = deposit_rate.clamp(0.0, 0.05);
+            let loan = loan_rate.clamp(dep + BANK_MIN_SPREAD, 0.10);
+            bk.deposit_rate = dep;
+            bk.loan_rate = loan;
+            bk.reserve_ratio = reserve_ratio.clamp(0.05, 0.95);
+            true
+        }
+        PlayerAction::SetGoodPrice { firm_id, good, bid, ask } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            if bid.is_none() && ask.is_none() {
+                firm.price_modes.remove(good);
+                firm.deal.bid_abs.remove(good);
+                firm.deal.ask_abs.remove(good);
+            } else {
+                firm.price_modes.insert(*good, GoodPriceModes { bid: *bid, ask: *ask });
+                if bid.is_none() {
+                    firm.deal.bid_abs.remove(good);
+                }
+                if ask.is_none() {
+                    firm.deal.ask_abs.remove(good);
+                }
+                firm.apply_price_modes(&state.market, &state.factuals);
+            }
+            true
+        }
+        PlayerAction::SetBudgetPolicy {
+            firm_id,
+            owner_pay_multiple,
+            profit_payout_share,
+            excess_payout_share,
+            reserve_days,
+        } => {
+            let Some(firm) = state.actors.firms.get_mut(firm_id) else { return false };
+            firm.owner_pay_multiple = Some(owner_pay_multiple.clamp(0.0, 10.0));
+            firm.profit_payout_share = Some(profit_payout_share.clamp(0.0, 1.0));
+            firm.excess_payout_share = Some(excess_payout_share.clamp(0.0, 1.0));
+            firm.reserve_days = Some(reserve_days.clamp(0.0, 120.0));
+            true
+        }
+        PlayerAction::TransferOwnerToFirm { firm_id, amount } => {
+            state.transfer_owner_to_firm(*firm_id, *amount) > 0.0
+        }
+        PlayerAction::IssueShares { firm_id, count } => {
+            state.issue_firm_shares(*firm_id, *count) > 0.0
+        }
+        PlayerAction::BuybackShares { firm_id, count } => {
+            state.buyback_firm_shares(*firm_id, *count).0 > 0.0
+        }
+        PlayerAction::SetOwnerLabor { slot, process, share } => {
+            let Some(pop_id) = state.player_pop else { return false };
+            let Some(pop) = state.actors.pops.get_mut(&pop_id) else { return false };
+            let clamped = share.clamp(0.0, 1.0);
+            let idx = (*slot).min(pop.job.lines.len().saturating_sub(1));
+            pop.job.lines[idx].process = *process;
+            pop.job.lines[idx].target = Some(clamped);
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::load_example;
+
+    #[test]
+    fn add_configure_and_remove_all_module_types_and_respect_tech_lock() {
+        let mut state = load_example(0).expect("load example");
+        for _ in 0..5 {
+            state.advance_turn_with_player_seed(false);
+        }
+        state.seed_player_starter(15.0);
+        let fid = state.player_firm.expect("player firm");
+
+        // Add Domestic Merchant, Border Merchant, Bank.
+        assert!(apply_player_action(&mut state, &PlayerAction::AddModule { firm_id: fid, kind: EconomicModuleKind::DomesticMerchant, process: None }));
+        assert!(apply_player_action(&mut state, &PlayerAction::AddModule { firm_id: fid, kind: EconomicModuleKind::BorderMerchant, process: None }));
+        assert!(apply_player_action(&mut state, &PlayerAction::AddModule { firm_id: fid, kind: EconomicModuleKind::Bank, process: None }));
+        assert_eq!(state.actors.firms[&fid].econ_modules.len(), 4);
+
+        // Configure each module.
+        assert!(apply_player_action(&mut state, &PlayerAction::SetDomesticMerchant {
+            firm_id: fid,
+            module_index: 1,
+            enabled: false,
+            capital_budget: Some(40.0),
+            allowed_goods: vec![],
+        }));
+        assert!(apply_player_action(&mut state, &PlayerAction::SetBorderMerchant {
+            firm_id: fid,
+            module_index: 2,
+            enabled: true,
+            capital_budget: Some(30.0),
+            allowed_goods: vec![],
+        }));
+        assert!(apply_player_action(&mut state, &PlayerAction::SetBank {
+            firm_id: fid,
+            module_index: 3,
+            enabled: true,
+            deposit_rate: 0.002,
+            loan_rate: 0.006,
+            reserve_ratio: 0.30,
+        }));
+
+        let mut hist = FirmBudgetHistory::default();
+        hist.record(&state);
+        let snap = capture_firm_screen(&state, fid, &hist).expect("firm snapshot");
+        assert_eq!(snap.modules.len(), 4);
+        assert!(snap.owner.is_some());
+
+        // Lock bank on a non-start tech and verify catalog + command reject it.
+        for tech in state.factuals.tech_tree.techs.values_mut() {
+            tech.features.retain(|f| f != "econ_module:bank");
+        }
+        let non_start_id = *state.factuals.tech_tree.techs.values().find(|t| !t.start).map(|t| &t.id).unwrap();
+        state.factuals.tech_tree.techs.get_mut(&non_start_id).unwrap().features.push("econ_module:bank".into());
+        assert!(!apply_player_action(&mut state, &PlayerAction::AddModule { firm_id: fid, kind: EconomicModuleKind::Bank, process: None }));
+        let snap_locked = capture_firm_screen(&state, fid, &hist).expect("firm snapshot");
+        let bank_cat = snap_locked.catalog.iter().find(|c| c.kind == EconomicModuleKind::Bank).unwrap();
+        assert!(!bank_cat.open);
+        assert!(bank_cat.unlock_tech.is_some());
+
+        // Remove the bank module (no deposits/loans yet).
+        assert!(apply_player_action(&mut state, &PlayerAction::RemoveModule { firm_id: fid, module_index: 3 }));
+        assert_eq!(state.actors.firms[&fid].econ_modules.len(), 3);
+    }
+
+    #[test]
+    fn price_modes_and_budget_policy_commands_apply_cleanly() {
+        let mut state = load_example(0).expect("load example");
+        for _ in 0..3 {
+            state.advance_turn_with_player_seed(false);
+        }
+        state.seed_player_starter(15.0);
+        let fid = state.player_firm.expect("player firm");
+        let good = state.market.goods.keys().copied().find(|&g| g != TIME && !state.market.currencies.contains(&g)).unwrap();
+
+        assert!(apply_player_action(&mut state, &PlayerAction::SetGoodPrice {
+            firm_id: fid,
+            good,
+            bid: Some(PriceMode::Relative(-5.0)),
+            ask: Some(PriceMode::Cost(15.0)),
+        }));
+        assert!(apply_player_action(&mut state, &PlayerAction::SetBudgetPolicy {
+            firm_id: fid,
+            owner_pay_multiple: 2.0,
+            profit_payout_share: 0.25,
+            excess_payout_share: 0.5,
+            reserve_days: 10.0,
+        }));
+        let firm = &state.actors.firms[&fid];
+        assert_eq!(firm.owner_pay_multiple, Some(2.0));
+        assert_eq!(firm.profit_payout_share, Some(0.25));
+        assert_eq!(firm.excess_payout_share, Some(0.5));
+        assert_eq!(firm.reserve_days, Some(10.0));
+        assert_eq!(firm.price_modes[&good].bid, Some(PriceMode::Relative(-5.0)));
+        assert_eq!(firm.price_modes[&good].ask, Some(PriceMode::Cost(15.0)));
+    }
+}

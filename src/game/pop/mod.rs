@@ -135,13 +135,13 @@ pub struct Pop {
     ///
     /// [`Self::update_sentiments`] appends today's reading and keeps
     /// [`SOL_AVERAGE_DAYS`] of them.
-    sol_samples: VecDeque<f64>,
+    pub sol_samples: VecDeque<f64>,
 
     /// Consecutive days the recorded living was under full basic needs.
     ///
     /// [`Self::record_sol`] adds one while today is under that line and
     /// clears the count when it is not.
-    days_below_basic: i32,
+    pub days_below_basic: i32,
 
     /// Satisfaction, and the households that arrived and left.
     pub records: PopRecords,

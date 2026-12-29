@@ -4592,3 +4592,79 @@ mod econ_module_should {
         assert!(state.actors.firms.get(&funded).is_some_and(|firm| !firm.is_dead()), "the funded merchant stays");
     }
 }
+
+mod player_firm_should {
+    use super::coin_ledger_should::closed_market;
+
+    #[test]
+    fn delayed_player_starter_seeds_viable_firm_and_balances_ledger() {
+        let mut state = closed_market();
+        for _ in 0..5 {
+            state.advance_turn_with_player_seed(false);
+        }
+        assert!(state.player_pop.is_none());
+        assert!(state.player_firm.is_none());
+        let minted = state.seed_player_starter(15.0);
+        assert!(minted > 0.0);
+        let last = state.ledger.days.last().expect("ledger day");
+        for flows in last.coins.values() {
+            assert!(flows.balances(), "ledger must balance after starter seed: {flows:?}");
+        }
+        let pop_id = state.player_pop.expect("player pop");
+        let firm_id = state.player_firm.expect("player firm");
+        assert!(state.actors.pops[&pop_id].controlled);
+        assert_eq!(state.actors.pops[&pop_id].subsistence_rate, 0.0);
+        assert!(state.actors.firms[&firm_id].controlled);
+        assert!(state.actors.firms[&firm_id].has_production_lines());
+
+        for _ in 0..5 {
+            state.advance_turn_with_player_seed(false);
+        }
+        for day in &state.ledger.days {
+            for flows in day.coins.values() {
+                assert!(flows.balances(), "turn {} imbalanced: {flows:?}", day.turn);
+            }
+        }
+    }
+
+    #[test]
+    fn owner_pay_multiple_builds_prestige_and_skips_subsistence() {
+        let mut state = closed_market();
+        state.advance_turn_with_player_seed(false);
+        state.seed_player_starter(15.0);
+        let pop_id = state.player_pop.unwrap();
+        let firm_id = state.player_firm.unwrap();
+        assert!(!state.actors.pops[&pop_id].desires[0].is_empty(), "owner pop should inherit basic desires");
+        state.actors.firms.get_mut(&firm_id).unwrap().owner_pay_multiple = Some(3.0);
+        state.actors.pops.get_mut(&pop_id).unwrap().subsistence_rate = 1.0;
+        for _ in 0..4 {
+            state.advance_turn_with_player_seed(false);
+        }
+        assert!(state.actors.firms[&firm_id].prestige > 0.0, "high owner pay should build prestige");
+        assert!(state.actors.pops[&pop_id].last_subsisted.is_empty(), "controlled owner pop must not subsist");
+    }
+
+    #[test]
+    fn owner_transfer_and_share_issue_buyback_conserve_coin() {
+        let mut state = closed_market();
+        state.advance_turn_with_player_seed(false);
+        state.seed_player_starter(15.0);
+        let pop_id = state.player_pop.unwrap();
+        let firm_id = state.player_firm.unwrap();
+        let coin = state.market.principal().unwrap();
+        let before = state.actors.pops[&pop_id].holding(coin) + state.actors.firms[&firm_id].holding(coin);
+        let moved = state.transfer_owner_to_firm(firm_id, 5.0);
+        assert!(moved > 0.0);
+        let after_move = state.actors.pops[&pop_id].holding(coin) + state.actors.firms[&firm_id].holding(coin);
+        assert!((before - after_move).abs() < 1e-6);
+
+        let issued = state.issue_firm_shares(firm_id, 3.0);
+        assert_eq!(issued, 3.0);
+        assert_eq!(state.actors.firms[&firm_id].shares_outstanding, 4.0);
+        let (bought, paid) = state.buyback_firm_shares(firm_id, 2.0);
+        assert!(bought >= 1.0 && paid > 0.0);
+        assert!(state.actors.firms[&firm_id].shares_outstanding >= 1.0);
+        let after_buyback = state.actors.pops[&pop_id].holding(coin) + state.actors.firms[&firm_id].holding(coin);
+        assert!((before - after_buyback).abs() < 1e-6);
+    }
+}

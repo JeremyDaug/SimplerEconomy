@@ -93,6 +93,16 @@ impl PlayState {
     /// each currency's day balances, and that every live firm has a holder,
     /// see [`Self::check_holders`].
     pub fn advance_turn(&mut self) {
+        self.advance_turn_with_player_seed(true);
+    }
+
+    /// # Advance Turn With Player Seed
+    ///
+    /// Runs one simulation day. When `seed_player_on_day_1` is false, day 1
+    /// does not automatically call [`Self::seed_player`], allowing a client
+    /// to warm up the market first and call [`Self::seed_player_starter`]
+    /// once the market is established.
+    pub fn advance_turn_with_player_seed(&mut self, seed_player_on_day_1: bool) {
         self.turn += 1;
         self.market.relations.sync_tuning(&self.factuals.config.relations);
         self.market.subfirm_stats = crate::game::subfirm::SubfirmDayStats::default();
@@ -108,7 +118,7 @@ impl PlayState {
             self.seed_external_market();
         }
         let mut day = self.open_ledger_day();
-        if self.turn == 1 {
+        if self.turn == 1 && seed_player_on_day_1 {
             let seeded = self.seed_player();
             if seeded > 0.0 {
                 if let Some(coin) = self.market.principal() {
@@ -405,6 +415,275 @@ impl PlayState {
         }
         self.player_firm = Some(firm_id);
         20.0
+    }
+
+    /// # Pick Starter Process
+    ///
+    /// Chooses an available, viable production process on the current market
+    /// for a newly seeded player firm. Prefers unlocked goods processes whose
+    /// inputs are obtainable and whose output value exceeds input cost.
+    /// Returns `Some((process_id, daily_running_cost))`, or `None` if no
+    /// unlocked process exists.
+    pub fn pick_starter_process(&self) -> Option<(usize, f64)> {
+        let holders = [&self.market.tech];
+        let mut best: Option<(i32, f64, usize, f64)> = None;
+        let mut ids: Vec<usize> = self.factuals.processes.keys().copied().collect();
+        ids.sort_unstable();
+        for pid in ids {
+            if pid == 0 {
+                continue;
+            }
+            let Some(process) = self.factuals.get_process(pid) else { continue };
+            if !self.factuals.tech_tree.is_process_open(process, &holders) {
+                continue;
+            }
+            if process.outputs.is_empty() {
+                continue;
+            }
+            let out_good = process.outputs[0].good;
+            if self.factuals.is_untradeable(out_good) || self.factuals.is_auctioned(out_good) {
+                continue;
+            }
+            let is_labor_or_service = self
+                .factuals
+                .get_good(out_good)
+                .is_some_and(|g| g.name.contains("labor") || g.name.contains("work") || g.name == "craftsmanship");
+            let obtainable = crate::game::firm::inputs_obtainable(process, 1.0, None, &self.market, None, &self.factuals);
+            let input_cost: f64 = process
+                .inputs
+                .iter()
+                .filter(|i| i.good != TIME && !i.is_optional())
+                .map(|i| i.amount * self.market.price(i.good).max(0.0))
+                .sum();
+            let output_val: f64 = process
+                .outputs
+                .iter()
+                .map(|o| o.amount * self.market.price(o.good).max(0.0))
+                .sum();
+            let margin = output_val - input_cost;
+            let tier = if !is_labor_or_service && obtainable && margin > 0.0 {
+                3
+            } else if !is_labor_or_service && obtainable {
+                2
+            } else if obtainable {
+                1
+            } else {
+                0
+            };
+            let score = margin;
+            let better = match best {
+                None => true,
+                Some((bt, bs, _, _)) => tier > bt || (tier == bt && score > bs),
+            };
+            if better {
+                best = Some((tier, score, pid, input_cost));
+            }
+        }
+        best.map(|(_, _, pid, cost)| (pid, cost))
+    }
+
+    /// # Seed Player Starter
+    ///
+    /// Creates the player's 1-household owner pop (with desires copied from an
+    /// existing pop or species, and no subsistence work) and player firm with
+    /// one working production line and starting coin sized to `buffer_days`
+    /// of daily running costs and owner basic needs. Books the minted coin
+    /// in the latest ledger day so the coin ledger stays balanced.
+    ///
+    /// Does nothing and returns 0 when a player already exists.
+    pub fn seed_player_starter(&mut self, buffer_days: f64) -> f64 {
+        if self.player_pop.is_some() {
+            return 0.0;
+        }
+        let days = buffer_days.clamp(5.0, 60.0);
+        let pop_id = self.actors.pops.keys().max().copied().unwrap_or(0) + 1;
+        let mut pop = crate::game::pop::Pop::new(pop_id);
+        pop.controlled = true;
+        pop.subsistence_rate = 0.0;
+        pop.demographics.household.count = 1.0;
+
+        // Copy species, culture, and desires from an existing live pop so the
+        // owner pop has real basic/common/luxury needs to shop for.
+        if let Some(template) = self
+            .actors
+            .pops
+            .values()
+            .filter(|p| !p.desires.iter().all(|t| t.is_empty()))
+            .min_by_key(|p| p.id)
+        {
+            pop.demographics.species = template.demographics.species;
+            pop.demographics.culture = template.demographics.culture;
+            pop.desires = template.desires.clone();
+        }
+
+        let owner_basic = pop.day_savings(&self.market).max(0.5);
+        let starter = self.pick_starter_process();
+        let line_cost = starter.map(|(_, c)| c).unwrap_or(1.0).max(0.5);
+
+        let pop_coin = crate::game::share::round_coin((owner_basic * 5.0).max(10.0));
+        let firm_coin = crate::game::share::round_coin(((line_cost + owner_basic) * days).max(50.0));
+        let total_minted = pop_coin + firm_coin;
+
+        if let Some(coin) = self.market.principal() {
+            let row = pop.property.entry(coin).or_default();
+            row.quantity = pop_coin;
+        }
+        self.actors.pops.insert(pop_id, pop);
+        self.market.pops.insert(pop_id);
+        self.player_pop = Some(pop_id);
+
+        let firm_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
+        let mut firm = crate::game::firm::Firm::new(firm_id, "Player Firm".to_string());
+        firm.controlled = true;
+        firm.owner_pay_multiple = Some(1.0);
+        firm.profit_payout_share = Some(0.0);
+        firm.excess_payout_share = Some(0.0);
+        firm.reserve_days = Some(self.factuals.config.firm.dividend_buffer_days);
+        if let Some(coin) = self.market.principal() {
+            firm.property.insert(coin, crate::game::firm::FirmPRow::new().with_quantity(firm_coin));
+        }
+        if let Some((pid, _)) = starter {
+            firm.add_production_line(crate::game::econ_module::ProductionLine {
+                process: pid,
+                target: Some(1.0),
+                inputs: Vec::new(),
+                attempted: 0.0,
+                completed: 0.0,
+            });
+        }
+        self.actors.firms.insert(firm_id, firm);
+        self.market.firms.insert(firm_id);
+        self.market.issue_ownership(
+            crate::game::market::OwnershipSubject::Firm(firm_id),
+            pop_id,
+            1.0,
+        );
+        if let (Some(firm), Some(owner)) = (self.actors.firms.get_mut(&firm_id), self.actors.pops.get_mut(&pop_id)) {
+            crate::game::share::mint_for_firm(&mut self.factuals, firm, owner);
+        }
+        self.player_firm = Some(firm_id);
+
+        // Book the starting coin in the ledger so sources match closing holdings.
+        if let Some(coin) = self.market.principal() {
+            if let Some(last_day) = self.ledger.days.last_mut() {
+                let flows = last_day.coins.entry(coin).or_default();
+                flows.minted += total_minted;
+                flows.closing += total_minted;
+            }
+        }
+        total_minted
+    }
+
+    /// # Transfer Owner To Firm
+    ///
+    /// Moves up to `amount` of principal coin from the player owner pop to
+    /// `firm_id`. Conserves total coin. Returns the coin moved.
+    pub fn transfer_owner_to_firm(&mut self, firm_id: usize, amount: f64) -> f64 {
+        if !(amount.is_finite() && amount > 0.0) {
+            return 0.0;
+        }
+        let Some(pop_id) = self.player_pop else { return 0.0 };
+        let Some(coin) = self.market.principal() else { return 0.0 };
+        if !self.actors.firms.contains_key(&firm_id) {
+            return 0.0;
+        }
+        let taken = match self.actors.pops.get_mut(&pop_id) {
+            Some(pop) => pop.pay_up_to(coin, crate::game::share::round_coin(amount)),
+            None => 0.0,
+        };
+        if taken > 0.0 {
+            if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+                firm.receive_good(coin, taken);
+            }
+        }
+        taken
+    }
+
+    /// # Issue Firm Shares
+    ///
+    /// Issues up to `count` whole shares from `firm_id`'s treasury (or mints
+    /// up to the share cap) to the player owner pop in exchange for share value
+    /// from the owner's purse, or transfers from treasury when `paid` is false.
+    /// Returns the number of shares issued.
+    pub fn issue_firm_shares(&mut self, firm_id: usize, count: f64) -> f64 {
+        let want = count.floor().max(0.0);
+        if want < 1.0 {
+            return 0.0;
+        }
+        let Some(pop_id) = self.player_pop else { return 0.0 };
+        let share_good = crate::game::share::share_id(firm_id);
+        let Some(firm) = self.actors.firms.get(&firm_id) else { return 0.0 };
+        let cap = crate::game::good::SHARES_PER_FIRM.floor();
+        let room = (cap - firm.shares_outstanding).max(0.0).floor();
+        let issued = want.min(room);
+        if issued < 1.0 {
+            return 0.0;
+        }
+        if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+            let treasury = firm.property.get(&share_good).map(|r| r.quantity).unwrap_or(0.0);
+            let from_treasury = issued.min(treasury).floor();
+            if from_treasury > 0.0 {
+                if let Some(row) = firm.property.get_mut(&share_good) {
+                    row.quantity = (row.quantity - from_treasury).max(0.0);
+                }
+            }
+            firm.shares_outstanding += issued;
+        }
+        if let Some(owner) = self.actors.pops.get_mut(&pop_id) {
+            let row = owner.property.entry(share_good).or_default();
+            row.quantity += issued;
+            row.fresh += issued;
+        }
+        issued
+    }
+
+    /// # Buyback Firm Shares
+    ///
+    /// Buys back up to `count` whole shares of `firm_id` from the player
+    /// owner pop into the firm's treasury at the firm's blended share value,
+    /// always keeping at least 1 share outstanding. Conserves total coin.
+    /// Returns `(shares_bought, coin_paid)`.
+    pub fn buyback_firm_shares(&mut self, firm_id: usize, count: f64) -> (f64, f64) {
+        let want = count.floor().max(0.0);
+        if want < 1.0 {
+            return (0.0, 0.0);
+        }
+        let Some(pop_id) = self.player_pop else { return (0.0, 0.0) };
+        let Some(coin) = self.market.principal() else { return (0.0, 0.0) };
+        let share_good = crate::game::share::share_id(firm_id);
+        let Some(firm) = self.actors.firms.get(&firm_id) else { return (0.0, 0.0) };
+        let Some(owner) = self.actors.pops.get(&pop_id) else { return (0.0, 0.0) };
+        let owner_held = owner.holding(share_good).floor();
+        // Keep at least 1 share outstanding so the firm never becomes ownerless.
+        let max_by_out = (firm.shares_outstanding - 1.0).max(0.0).floor();
+        let max_shares = want.min(owner_held).min(max_by_out);
+        if max_shares < 1.0 {
+            return (0.0, 0.0);
+        }
+        let sv = crate::game::share::value_share(firm, &self.market, share_good);
+        let price = crate::game::share::blended(&sv).max(0.01);
+        let firm_cash = firm.holding(coin);
+        let affordable = (firm_cash / price).floor();
+        let bought = max_shares.min(affordable);
+        if bought < 1.0 {
+            return (0.0, 0.0);
+        }
+        let cost = crate::game::share::round_coin(bought * price);
+        let paid = match self.actors.firms.get_mut(&firm_id) {
+            Some(firm) => firm.release_good(coin, cost),
+            None => 0.0,
+        };
+        if let Some(owner) = self.actors.pops.get_mut(&pop_id) {
+            owner.property.entry(coin).or_default().quantity += paid;
+            if let Some(row) = owner.property.get_mut(&share_good) {
+                row.quantity = (row.quantity - bought).max(0.0);
+            }
+        }
+        if let Some(firm) = self.actors.firms.get_mut(&firm_id) {
+            firm.property.entry(share_good).or_insert_with(crate::game::firm::FirmPRow::new).quantity += bought;
+            firm.shares_outstanding = (firm.shares_outstanding - bought).max(1.0);
+        }
+        (bought, paid)
     }
 
     fn seed_starting_shares(&mut self) {

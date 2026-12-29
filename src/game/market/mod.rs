@@ -608,8 +608,16 @@ impl Market {
             } else {
                 0.0
             };
+            firms[firm_at].last_budget = firms[firm_at].budget;
             firms[firm_at].budget = FirmBudget::default();
+            let firm_wage_days = firms[firm_at].owner_pay_multiple.map(|m| m.max(0.0)).unwrap_or(wage_days);
+            let skip_wage_cap = firms[firm_at].owner_pay_multiple.is_some();
+            let firm_profit_share = firms[firm_at].profit_payout_share.map(|s| s.clamp(0.0, 1.0)).unwrap_or(profit_share);
+            let firm_buffer_days = firms[firm_at].reserve_days.map(|d| d.max(0.0)).unwrap_or(buffer_days);
+            let firm_excess_override = firms[firm_at].excess_payout_share.map(|s| s.clamp(0.0, 1.0));
             let mut full_wage = 0.0;
+            let mut owner_basic_needs = 0.0;
+            let mut owner_wage_paid = 0.0;
             for &(holder, share_frac) in &holders {
                 match holder {
                     Actor::Pop(pop) => {
@@ -617,10 +625,14 @@ impl Market {
                             continue;
                         };
                         // The wage is paid before any share of profit.
-                        let mut wage_bill = share_frac * wage_days * pops[pop_at].day_savings(self);
+                        let basic_share = share_frac * pops[pop_at].day_savings(self);
+                        owner_basic_needs += basic_share;
+                        let mut wage_bill = firm_wage_days * basic_share;
                         full_wage += wage_bill;
-                        if let Some(cap) = cap {
-                            wage_bill = wage_bill.min(share_frac * cap);
+                        if !skip_wage_cap {
+                            if let Some(cap) = cap {
+                                wage_bill = wage_bill.min(share_frac * cap);
+                            }
                         }
                         let wage = pay_tender(
                             &mut firms[firm_at],
@@ -629,6 +641,7 @@ impl Market {
                             wage_bill,
                             &mut paid,
                         );
+                        owner_wage_paid += wage;
                         firms[firm_at].budget.wage += wage;
                         pops[pop_at].records.owner_pay += wage;
                         if wage > 0.0 {
@@ -638,7 +651,7 @@ impl Market {
                             &mut firms[firm_at],
                             &mut pops[pop_at],
                             &tender,
-                            crate::game::share::round_coin(share_frac * profit * profit_share),
+                            crate::game::share::round_coin(share_frac * profit * firm_profit_share),
                             &mut paid,
                         );
                         firms[firm_at].budget.dividend += dividend;
@@ -651,7 +664,7 @@ impl Market {
                         if owner_at == firm_at || !firms[owner_at].draw_subfirm_dividends {
                             continue;
                         }
-                        let bill = crate::game::share::round_coin(share_frac * profit * profit_share);
+                        let bill = crate::game::share::round_coin(share_frac * profit * firm_profit_share);
                         let dividend = if firm_at < owner_at {
                             let (left, right) = firms.split_at_mut(owner_at);
                             pay_tender_to_firm(&mut left[firm_at], &mut right[0], &tender, bill, &mut paid)
@@ -689,8 +702,13 @@ impl Market {
             // Any starting capital still held today.
             let holding = firms[firm_at].held_days > 0 && hold_days > 0;
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
+            // High owner pay above basic needs builds firm prestige.
+            if owner_basic_needs > 1e-9 {
+                let excess_mult = (owner_wage_paid / owner_basic_needs - 1.0).max(0.0);
+                firms[firm_at].prestige = (firms[firm_at].prestige * 0.98 + excess_mult * 0.5).clamp(0.0, 100.0);
+            }
             let realized = firms[firm_at].day_cost().unwrap_or(0.0);
-            let reserve = buffer_reserve(buffer_days * buffer_cost + capital, reserve_cap, floor_days * realized);
+            let reserve = buffer_reserve(firm_buffer_days * buffer_cost + capital, reserve_cap, floor_days * realized);
             firms[firm_at].reserve_target = reserve + held;
             // Coin an owner paid in for new lines stays for them, and so does
             // coin the firm set aside for its goal, see
@@ -717,7 +735,10 @@ impl Market {
                 share *= firm_config.found_hold_excess_share.clamp(0.0, 1.0);
             }
             let smooth = firms[firm_at].average_dividend();
-            let excess = excess_payout(purse, keep, margin, profit_multiple, share, smooth);
+            let excess = match firm_excess_override {
+                Some(s) => ((purse - keep).max(0.0) * s).max(0.0),
+                None => excess_payout(purse, keep, margin, profit_multiple, share, smooth),
+            };
             for &(holder, share_frac) in holders.iter().filter(|_| excess > 0.0) {
                 match holder {
                     Actor::Pop(pop) => {
