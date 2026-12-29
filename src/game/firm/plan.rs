@@ -883,6 +883,50 @@ impl Firm {
     /// A daily line with nothing carried and cover has no entry in
     /// [`Self::batch_runs`] and runs its target.
     /// Writes [`Self::batch_runs`].
+    /// # Write Controlled Auction Intent
+    ///
+    /// Writes auction bids only for auctioned goods required as inputs by this
+    /// controlled firm's active production lines (never autonomous share buys).
+    pub(crate) fn write_controlled_auction_intent(&mut self, factuals: &Factuals, market: Option<&Market>) {
+        self.auction_intent.clear();
+        let Some(market) = market else { return; };
+        let Some(principal) = market.principal() else { return; };
+        let mut needed: Vec<usize> = Vec::new();
+        for line in self.production_lines() {
+            let Some(proc) = factuals.get_process(line.process) else { continue; };
+            for inp in &proc.inputs {
+                if !inp.is_optional()
+                    && factuals.is_auctioned(inp.good)
+                    && !needed.contains(&inp.good)
+                {
+                    needed.push(inp.good);
+                }
+            }
+        }
+        if needed.is_empty() {
+            return;
+        }
+        let tick = factuals.config.market.price_tick;
+        let horizon = factuals.config.market.auction_horizon * self.time_preference;
+        let coin = self.holding(principal);
+        for good in needed {
+            let price = market.price(good).max(tick);
+            let note = self.auction_notes.get(&good);
+            let daily = crate::game::auction::daily_for(market, factuals, good, note.map(|n| n.daily).unwrap_or(0.0), horizon);
+            let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
+            let last_ask = note.map(|n| n.ask).unwrap_or(0.0);
+            let held = self.holding(good);
+            let can_pay = coin + 1e-9 >= price;
+            if let Some(intent) = crate::game::auction::intent_for(
+                crate::game::actor::Actor::Firm(self.id), good, price, daily, horizon, held, coin, can_pay, last_bid, last_ask, tick, false,
+            ) {
+                if let Some(b) = intent.bid { self.auction_notes.entry(good).or_default().bid = b; }
+                if let Some(a) = intent.reasonable_ask { self.auction_notes.entry(good).or_default().ask = a; }
+                self.auction_intent.push(intent);
+            }
+        }
+    }
+
     fn write_auction_intent(&mut self, factuals: &Factuals, market: Option<&Market>) {
         let Some(market) = market else { self.auction_intent.clear(); return; };
         let principal = market.principal();

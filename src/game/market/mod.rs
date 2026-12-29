@@ -702,10 +702,11 @@ impl Market {
             // Any starting capital still held today.
             let holding = firms[firm_at].held_days > 0 && hold_days > 0;
             firms[firm_at].held_days = firms[firm_at].held_days.saturating_sub(1);
-            // High owner pay above basic needs builds firm prestige.
-            if owner_basic_needs > 1e-9 {
+            // High owner pay above basic needs builds prestige for controlled firms (0..=100).
+            if firms[firm_at].controlled && owner_basic_needs > 1e-9 {
                 let excess_mult = (owner_wage_paid / owner_basic_needs - 1.0).max(0.0);
-                firms[firm_at].prestige = (firms[firm_at].prestige * 0.98 + excess_mult * 0.5).clamp(0.0, 100.0);
+                let target = (100.0 * (1.0 - (-excess_mult / 2.0).exp())).clamp(0.0, 100.0);
+                firms[firm_at].prestige = (firms[firm_at].prestige * 0.95 + target * 0.05).clamp(0.0, 100.0);
             }
             let realized = firms[firm_at].day_cost().unwrap_or(0.0);
             let reserve = buffer_reserve(firm_buffer_days * buffer_cost + capital, reserve_cap, floor_days * realized);

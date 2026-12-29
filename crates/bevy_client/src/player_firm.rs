@@ -67,6 +67,7 @@ pub struct PlayerFirmState {
     pub open: bool,
     pub firm_id: Option<usize>,
     pub tab: FirmTab,
+    pub proc_industry: Option<usize>,
 }
 
 impl PlayerFirmState {
@@ -129,6 +130,7 @@ enum BodySig {
         firm_id: usize,
         module_index: usize,
         process_id: usize,
+        industry: Option<usize>,
         avail_processes: Vec<usize>,
         optional_goods: Vec<usize>,
     },
@@ -194,6 +196,7 @@ pub struct FirmTabButton(pub FirmTab);
 /// Marks toggle chips whose background color reflects active/inactive state.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirmChip {
+    ProdIndustry(Option<usize>),
     ProdProcess(usize, usize),
     ProdOptional(usize, usize),
     DomesticGood(usize, Option<usize>),
@@ -288,14 +291,17 @@ pub enum FirmUiAction {
     RemoveModule(usize),
     EditModule(usize),
     SetOwnerLabor(usize, f64),
+    SetProcIndustry(Option<usize>),
     SetProdProcess(usize, usize),
     AdjustProdTarget(usize, f64),
     ToggleProdOptional(usize, usize),
     ToggleDomesticEnabled(usize),
-    AdjustDomesticBudget(usize, f64),
+    AdjustDomesticBudgetDays(usize, f64),
+    SetDomesticBudgetShare(usize, f64),
     ToggleDomesticGood(usize, Option<usize>),
     ToggleBorderEnabled(usize),
-    AdjustBorderBudget(usize, f64),
+    AdjustBorderBudgetDays(usize, f64),
+    SetBorderBudgetShare(usize, f64),
     ToggleBorderGood(usize, Option<usize>),
     ToggleBankEnabled(usize),
     AdjustBankDepositRate(usize, f64),
@@ -309,7 +315,7 @@ pub enum FirmUiAction {
     AdjustProfitPayout(f64),
     AdjustExcessPayout(f64),
     AdjustReserveDays(f64),
-    TransferOwnerToFirm(f64),
+    TransferOwnerShare(f64),
     IssueShares(f64),
     BuybackShares(f64),
 }
@@ -378,21 +384,22 @@ pub fn price_mode_value(mode: Option<PriceMode>) -> String {
     match mode {
         None => "market".into(),
         Some(PriceMode::Absolute(v)) => fmt_coin(v),
-        Some(PriceMode::Relative(v)) => format!("{:+.0}%", (v - 1.0) * 100.0),
-        Some(PriceMode::Cost(v)) => format!("{:+.0}%", (v - 1.0) * 100.0),
+        Some(PriceMode::Relative(pct)) => format!("{pct:+.0}%"),
+        Some(PriceMode::Cost(pct)) => format!("{pct:+.0}%"),
     }
 }
 
 /// # Cycle Price Mode
 ///
 /// Cycles `None -> Absolute -> Relative -> Cost -> None`, seeding sensible
-/// initial values from `market_price`.
+/// initial values from `market_price`. Relative and Cost use percentage points
+/// (e.g. `+5.0` means `+5%`, matching `Firm::mode_price`).
 pub fn cycle_price_mode(current: Option<PriceMode>, market_price: f64, is_ask: bool) -> Option<PriceMode> {
     let base = market_price.max(0.05);
     match current {
         None => Some(PriceMode::Absolute((base * if is_ask { 1.05 } else { 0.95 }).max(0.01))),
-        Some(PriceMode::Absolute(_)) => Some(PriceMode::Relative(if is_ask { 1.05 } else { 0.95 })),
-        Some(PriceMode::Relative(_)) => Some(PriceMode::Cost(if is_ask { 1.15 } else { 0.95 })),
+        Some(PriceMode::Absolute(_)) => Some(PriceMode::Relative(if is_ask { 5.0 } else { -5.0 })),
+        Some(PriceMode::Relative(_)) => Some(PriceMode::Cost(if is_ask { 15.0 } else { -5.0 })),
         Some(PriceMode::Cost(_)) => None,
     }
 }
@@ -403,13 +410,13 @@ pub fn cycle_price_mode(current: Option<PriceMode>, market_price: f64, is_ask: b
 /// `None` (Auto), switches to `Relative` first.
 pub fn step_price_mode(current: Option<PriceMode>, dir: f64, market_price: f64) -> Option<PriceMode> {
     match current {
-        None => Some(PriceMode::Relative((1.0 + dir * 0.05).clamp(0.1, 5.0))),
+        None => Some(PriceMode::Relative((dir * 5.0).clamp(-90.0, 400.0))),
         Some(PriceMode::Absolute(v)) => {
             let step = (market_price.max(0.1) * 0.05).max(0.01);
             Some(PriceMode::Absolute((v + dir * step).max(0.01)))
         }
-        Some(PriceMode::Relative(v)) => Some(PriceMode::Relative((v + dir * 0.05).clamp(0.1, 5.0))),
-        Some(PriceMode::Cost(v)) => Some(PriceMode::Cost((v + dir * 0.05).clamp(0.1, 5.0))),
+        Some(PriceMode::Relative(pct)) => Some(PriceMode::Relative((pct + dir * 5.0).clamp(-90.0, 400.0))),
+        Some(PriceMode::Cost(pct)) => Some(PriceMode::Cost((pct + dir * 5.0).clamp(-90.0, 400.0))),
     }
 }
 
@@ -514,6 +521,8 @@ fn card(p: &mut ChildSpawnerCommands, title: &str, body: impl FnOnce(&mut ChildS
             padding: UiRect::all(px(10)),
             border: UiRect::all(px(1)),
             flex_grow: 1.0,
+            flex_shrink: 0.0,
+            min_width: px(0.0),
             ..default()
         },
         BorderColor::all(hex(INK)),
@@ -584,6 +593,7 @@ pub fn on_firm_button(
         FirmUiAction::SetOwnerLabor(process, share) => {
             sim.send(SimCommand::Player(PlayerAction::SetOwnerLabor { slot: 0, process, share }));
         }
+        FirmUiAction::SetProcIndustry(ind) => state.proc_industry = ind,
         FirmUiAction::SetProdProcess(module_index, process) => {
             if let Some(ModuleDetailSnapshot::Production(p)) =
                 screen.and_then(|s| find_module(s, module_index)).map(|m| &m.detail)
@@ -644,22 +654,38 @@ pub fn on_firm_button(
                 }));
             }
         }
-        FirmUiAction::AdjustDomesticBudget(module_index, delta) => {
-            if let Some(ModuleDetailSnapshot::DomesticMerchant(m)) =
-                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
-            {
-                let capital_budget = if delta.is_nan() {
-                    None
-                } else {
-                    Some((m.capital_budget.unwrap_or(20.0) + delta).max(0.0))
-                };
-                sim.send(SimCommand::Player(PlayerAction::SetDomesticMerchant {
-                    firm_id,
-                    module_index,
-                    enabled: m.enabled,
-                    capital_budget,
-                    allowed_goods: m.allowed_goods.clone(),
-                }));
+        FirmUiAction::AdjustDomesticBudgetDays(module_index, days_delta) => {
+            if let Some(s) = screen {
+                if let Some(ModuleDetailSnapshot::DomesticMerchant(m)) = find_module(s, module_index).map(|r| &r.detail) {
+                    let day_scale = s.day_running_cost.max(s.coin * 0.02).max(1.0);
+                    let capital_budget = if days_delta.is_nan() {
+                        None
+                    } else {
+                        let base = m.capital_budget.unwrap_or((s.coin * 0.25).max(day_scale * 5.0));
+                        Some((base + days_delta * day_scale).max(0.0))
+                    };
+                    sim.send(SimCommand::Player(PlayerAction::SetDomesticMerchant {
+                        firm_id,
+                        module_index,
+                        enabled: m.enabled,
+                        capital_budget,
+                        allowed_goods: m.allowed_goods.clone(),
+                    }));
+                }
+            }
+        }
+        FirmUiAction::SetDomesticBudgetShare(module_index, share) => {
+            if let Some(s) = screen {
+                if let Some(ModuleDetailSnapshot::DomesticMerchant(m)) = find_module(s, module_index).map(|r| &r.detail) {
+                    let capital_budget = Some((s.coin * share).max(1.0));
+                    sim.send(SimCommand::Player(PlayerAction::SetDomesticMerchant {
+                        firm_id,
+                        module_index,
+                        enabled: m.enabled,
+                        capital_budget,
+                        allowed_goods: m.allowed_goods.clone(),
+                    }));
+                }
             }
         }
         FirmUiAction::ToggleDomesticGood(module_index, good) => {
@@ -700,22 +726,38 @@ pub fn on_firm_button(
                 }));
             }
         }
-        FirmUiAction::AdjustBorderBudget(module_index, delta) => {
-            if let Some(ModuleDetailSnapshot::BorderMerchant(m)) =
-                screen.and_then(|s| find_module(s, module_index)).map(|r| &r.detail)
-            {
-                let capital_budget = if delta.is_nan() {
-                    None
-                } else {
-                    Some((m.capital_budget.unwrap_or(20.0) + delta).max(0.0))
-                };
-                sim.send(SimCommand::Player(PlayerAction::SetBorderMerchant {
-                    firm_id,
-                    module_index,
-                    enabled: m.enabled,
-                    capital_budget,
-                    allowed_goods: m.allowed_goods.clone(),
-                }));
+        FirmUiAction::AdjustBorderBudgetDays(module_index, days_delta) => {
+            if let Some(s) = screen {
+                if let Some(ModuleDetailSnapshot::BorderMerchant(m)) = find_module(s, module_index).map(|r| &r.detail) {
+                    let day_scale = s.day_running_cost.max(s.coin * 0.02).max(1.0);
+                    let capital_budget = if days_delta.is_nan() {
+                        None
+                    } else {
+                        let base = m.capital_budget.unwrap_or((s.coin * 0.25).max(day_scale * 5.0));
+                        Some((base + days_delta * day_scale).max(0.0))
+                    };
+                    sim.send(SimCommand::Player(PlayerAction::SetBorderMerchant {
+                        firm_id,
+                        module_index,
+                        enabled: m.enabled,
+                        capital_budget,
+                        allowed_goods: m.allowed_goods.clone(),
+                    }));
+                }
+            }
+        }
+        FirmUiAction::SetBorderBudgetShare(module_index, share) => {
+            if let Some(s) = screen {
+                if let Some(ModuleDetailSnapshot::BorderMerchant(m)) = find_module(s, module_index).map(|r| &r.detail) {
+                    let capital_budget = Some((s.coin * share).max(1.0));
+                    sim.send(SimCommand::Player(PlayerAction::SetBorderMerchant {
+                        firm_id,
+                        module_index,
+                        enabled: m.enabled,
+                        capital_budget,
+                        allowed_goods: m.allowed_goods.clone(),
+                    }));
+                }
             }
         }
         FirmUiAction::ToggleBorderGood(module_index, good) => {
@@ -895,8 +937,12 @@ pub fn on_firm_button(
                 }));
             }
         }
-        FirmUiAction::TransferOwnerToFirm(amount) => {
-            sim.send(SimCommand::Player(PlayerAction::TransferOwnerToFirm { firm_id, amount }));
+        FirmUiAction::TransferOwnerShare(share) => {
+            let owner_coin = screen.and_then(|s| s.owner.as_ref()).map(|o| o.coin).unwrap_or(0.0);
+            let amount = (owner_coin * share).max(0.0);
+            if amount > 1e-6 {
+                sim.send(SimCommand::Player(PlayerAction::TransferOwnerToFirm { firm_id, amount }));
+            }
         }
         FirmUiAction::IssueShares(count) => {
             sim.send(SimCommand::Player(PlayerAction::IssueShares { firm_id, count }));
@@ -1008,7 +1054,7 @@ pub fn sync_warmup_banner(
     }
 }
 
-fn compute_body_sig(tab: FirmTab, screen: Option<&FirmScreenSnapshot>) -> BodySig {
+fn compute_body_sig(tab: FirmTab, industry: Option<usize>, screen: Option<&FirmScreenSnapshot>) -> BodySig {
     let Some(s) = screen else {
         return BodySig::NoFirm;
     };
@@ -1024,6 +1070,7 @@ fn compute_body_sig(tab: FirmTab, screen: Option<&FirmScreenSnapshot>) -> BodySi
                 firm_id: s.firm_id,
                 module_index: idx,
                 process_id: p.process_id,
+                industry,
                 avail_processes: p.available_processes.iter().map(|pr| pr.id).collect(),
                 optional_goods: p.optional_inputs.iter().map(|o| o.0).collect(),
             },
@@ -1148,6 +1195,7 @@ fn spawn_shell(commands: &mut Commands) {
 fn build_body(
     p: &mut ChildSpawnerCommands,
     tab: FirmTab,
+    industry: Option<usize>,
     screen: Option<&FirmScreenSnapshot>,
     charts: &FirmCharts,
 ) {
@@ -1162,7 +1210,7 @@ fn build_body(
 
     match tab {
         FirmTab::Home => build_home_body(p, s),
-        FirmTab::ModuleEditor(idx) => build_module_editor_body(p, s, idx),
+        FirmTab::ModuleEditor(idx) => build_module_editor_body(p, s, idx, industry),
         FirmTab::Goods => build_goods_body(p, s),
         FirmTab::Budget => build_budget_body(p, s, charts),
     }
@@ -1323,7 +1371,7 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
     });
 }
 
-fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, module_index: usize) {
+fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, module_index: usize, industry: Option<usize>) {
     p.spawn(Node {
         width: percent(100.0),
         justify_content: JustifyContent::SpaceBetween,
@@ -1357,8 +1405,10 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                     });
             });
 
-            if !prod.optional_inputs.is_empty() {
-                card(p, "Optional Inputs", |c| {
+            card(p, "Optional Inputs", |c| {
+                if prod.optional_inputs.is_empty() {
+                    c.spawn(label("No optional inputs for this process.", 12.0, MUTED));
+                } else {
                     c.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6), ..default() })
                         .with_children(|r| {
                             for (gid, gname, _) in &prod.optional_inputs {
@@ -1370,21 +1420,44 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                                 );
                             }
                         });
-                });
-            }
+                }
+            });
 
-            card(p, "Process Selection (Unlocked)", |c| {
-                c.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(6), ..default() })
+            card(p, "Process Selection (Commercial Unlocked, Filter by Industry)", |c| {
+                c.spawn(Node { flex_wrap: FlexWrap::Wrap, column_gap: px(6), row_gap: px(4), ..default() })
                     .with_children(|r| {
-                        for pr in &prod.available_processes {
+                        chip_btn(r, "All Industries", FirmUiAction::SetProcIndustry(None), FirmChip::ProdIndustry(None));
+                        for (i, ind_name) in prod.industries.iter().enumerate() {
                             chip_btn(
                                 r,
-                                &pr.name,
-                                FirmUiAction::SetProdProcess(module_index, pr.id),
-                                FirmChip::ProdProcess(module_index, pr.id),
+                                ind_name,
+                                FirmUiAction::SetProcIndustry(Some(i)),
+                                FirmChip::ProdIndustry(Some(i)),
                             );
                         }
                     });
+                let selected_ind = industry.and_then(|i| prod.industries.get(i)).map(|s| s.as_str());
+                c.spawn(Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: px(6),
+                    row_gap: px(6),
+                    margin: UiRect::top(px(6)),
+                    ..default()
+                })
+                .with_children(|r| {
+                    for pr in prod
+                        .available_processes
+                        .iter()
+                        .filter(|pr| selected_ind.is_none_or(|ind| pr.industry == ind))
+                    {
+                        chip_btn(
+                            r,
+                            &pr.name,
+                            FirmUiAction::SetProdProcess(module_index, pr.id),
+                            FirmChip::ProdProcess(module_index, pr.id),
+                        );
+                    }
+                });
             });
         }
         Some(ModuleDetailSnapshot::DomesticMerchant(m)) => {
@@ -1413,12 +1486,14 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
                     .with_children(|r| {
                         r.spawn(label("Capital Budget:", 13.0, INK));
-                        btn(r, "-10", FirmUiAction::AdjustDomesticBudget(module_index, -10.0), 42.0, PAPER_SHADE);
-                        btn(r, "-1", FirmUiAction::AdjustDomesticBudget(module_index, -1.0), 38.0, PAPER_SHADE);
+                        btn(r, "-5d", FirmUiAction::AdjustDomesticBudgetDays(module_index, -5.0), 42.0, PAPER_SHADE);
+                        btn(r, "-1d", FirmUiAction::AdjustDomesticBudgetDays(module_index, -1.0), 42.0, PAPER_SHADE);
                         r.spawn((label("", 13.0, INK), FirmText::DomBudgetValue));
-                        btn(r, "+1", FirmUiAction::AdjustDomesticBudget(module_index, 1.0), 38.0, PAPER_SHADE);
-                        btn(r, "+10", FirmUiAction::AdjustDomesticBudget(module_index, 10.0), 42.0, PAPER_SHADE);
-                        btn(r, "Unlimited", FirmUiAction::AdjustDomesticBudget(module_index, f64::NAN), 82.0, CREAM);
+                        btn(r, "+1d", FirmUiAction::AdjustDomesticBudgetDays(module_index, 1.0), 42.0, PAPER_SHADE);
+                        btn(r, "+5d", FirmUiAction::AdjustDomesticBudgetDays(module_index, 5.0), 42.0, PAPER_SHADE);
+                        btn(r, "25% Cash", FirmUiAction::SetDomesticBudgetShare(module_index, 0.25), 74.0, CREAM);
+                        btn(r, "50% Cash", FirmUiAction::SetDomesticBudgetShare(module_index, 0.50), 74.0, CREAM);
+                        btn(r, "Unlimited", FirmUiAction::AdjustDomesticBudgetDays(module_index, f64::NAN), 82.0, CREAM);
                     });
                 c.spawn((label("", 13.0, INK), FirmText::DomActivity));
                 c.spawn(label(
@@ -1474,12 +1549,14 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
                     .with_children(|r| {
                         r.spawn(label("Capital Budget:", 13.0, INK));
-                        btn(r, "-10", FirmUiAction::AdjustBorderBudget(module_index, -10.0), 42.0, PAPER_SHADE);
-                        btn(r, "-1", FirmUiAction::AdjustBorderBudget(module_index, -1.0), 38.0, PAPER_SHADE);
+                        btn(r, "-5d", FirmUiAction::AdjustBorderBudgetDays(module_index, -5.0), 42.0, PAPER_SHADE);
+                        btn(r, "-1d", FirmUiAction::AdjustBorderBudgetDays(module_index, -1.0), 42.0, PAPER_SHADE);
                         r.spawn((label("", 13.0, INK), FirmText::BorderBudgetValue));
-                        btn(r, "+1", FirmUiAction::AdjustBorderBudget(module_index, 1.0), 38.0, PAPER_SHADE);
-                        btn(r, "+10", FirmUiAction::AdjustBorderBudget(module_index, 10.0), 42.0, PAPER_SHADE);
-                        btn(r, "Unlimited", FirmUiAction::AdjustBorderBudget(module_index, f64::NAN), 82.0, CREAM);
+                        btn(r, "+1d", FirmUiAction::AdjustBorderBudgetDays(module_index, 1.0), 42.0, PAPER_SHADE);
+                        btn(r, "+5d", FirmUiAction::AdjustBorderBudgetDays(module_index, 5.0), 42.0, PAPER_SHADE);
+                        btn(r, "25% Cash", FirmUiAction::SetBorderBudgetShare(module_index, 0.25), 74.0, CREAM);
+                        btn(r, "50% Cash", FirmUiAction::SetBorderBudgetShare(module_index, 0.50), 74.0, CREAM);
+                        btn(r, "Unlimited", FirmUiAction::AdjustBorderBudgetDays(module_index, f64::NAN), 82.0, CREAM);
                     });
                 c.spawn((label("", 13.0, INK), FirmText::BorderActivity));
                 c.spawn(label(
@@ -1719,16 +1796,21 @@ fn build_budget_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, chart
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
                     .with_children(|r| {
                         r.spawn(label("Owner -> Firm:", 12.0, MUTED));
-                        btn(r, "+5", FirmUiAction::TransferOwnerToFirm(5.0), 42.0, ACTIVE_BG);
-                        btn(r, "+25", FirmUiAction::TransferOwnerToFirm(25.0), 46.0, ACTIVE_BG);
-                        btn(r, "+100", FirmUiAction::TransferOwnerToFirm(100.0), 54.0, ACTIVE_BG);
+                        btn(r, "10% Purse", FirmUiAction::TransferOwnerShare(0.10), 78.0, ACTIVE_BG);
+                        btn(r, "25% Purse", FirmUiAction::TransferOwnerShare(0.25), 78.0, ACTIVE_BG);
+                        btn(r, "50% Purse", FirmUiAction::TransferOwnerShare(0.50), 78.0, ACTIVE_BG);
                     });
                 c.spawn((label("", 13.0, INK), FirmText::SharesSummary));
                 c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
                     .with_children(|r| {
-                        btn(r, "Issue +1 Share", FirmUiAction::IssueShares(1.0), 108.0, PAPER_SHADE);
-                        btn(r, "Buyback -1 Share", FirmUiAction::BuybackShares(1.0), 118.0, PAPER_SHADE);
+                        btn(r, "Treasury -> Owner (+1)", FirmUiAction::IssueShares(1.0), 156.0, PAPER_SHADE);
+                        btn(r, "Buyback -> Treasury (-1)", FirmUiAction::BuybackShares(1.0), 166.0, PAPER_SHADE);
                     });
+                c.spawn(label(
+                    "Note: Issue/buyback moves shares between firm treasury and owner (buyback returns firm coin to owner). Public offerings are not yet supported.",
+                    11.0,
+                    MUTED,
+                ));
                 for i in 0..s.budget.holders.len().min(8) {
                     c.spawn((label("", 12.0, MUTED), FirmText::ShareholderRow(i)));
                 }
@@ -1928,7 +2010,7 @@ pub fn sync_player_firm(
     }
 
     let screen = snapshot.firm_screen.as_ref().filter(|s| Some(s.firm_id) == target);
-    let desired_sig = compute_body_sig(state.tab, screen);
+    let desired_sig = compute_body_sig(state.tab, state.proc_industry, screen);
 
     if mem.body_sig.as_ref() != Some(&desired_sig) {
         if let Ok(body_entity) = body_roots.single() {
@@ -1938,7 +2020,7 @@ pub fn sync_player_firm(
                 }
             }
             commands.entity(body_entity).with_children(|p| {
-                build_body(p, state.tab, screen, &charts);
+                build_body(p, state.tab, state.proc_industry, screen, &charts);
             });
             mem.body_sig = Some(desired_sig);
             mem.drawn_key = None;
@@ -1997,6 +2079,7 @@ pub fn sync_player_firm(
                 }
                 None => tag.0 == 0,
             },
+            FirmChip::ProdIndustry(ind) => state.proc_industry == ind,
             FirmChip::ProdProcess(idx, pid) => matches!(
                 find_module(s, idx).map(|m| &m.detail),
                 Some(ModuleDetailSnapshot::Production(p)) if p.process_id == pid
@@ -2067,8 +2150,9 @@ pub fn sync_player_firm(
             },
             FirmText::OwnerPayToday => match &s.owner {
                 Some(o) => format!(
-                    "Owner Pay Target: {:.2}x basic  |  Today's Pay: {}",
+                    "Owner Pay Target: {:.2}x ({}/d)  |  Paid Today: {}",
                     o.owner_pay_multiple,
+                    fmt_coin(o.owner_pay_multiple * o.basic_needs_cost),
                     fmt_coin(o.today_pay)
                 ),
                 None => String::new(),
@@ -2128,8 +2212,8 @@ pub fn sync_player_firm(
             },
             FirmText::ProdActual => match active_idx.and_then(|i| find_module(s, i)).map(|m| &m.detail) {
                 Some(ModuleDetailSnapshot::Production(p)) => format!(
-                    "Actual Output Today: attempted {:.2}, completed {:.2}",
-                    p.attempted, p.completed
+                    "Actual Output Today: completed {:.2} / {:.2} runs  ({:.2} {} made)",
+                    p.completed, p.attempted, p.actual_output_units, p.output_good_name
                 ),
                 _ => String::new(),
             },
@@ -2379,8 +2463,8 @@ mod player_firm_ui_should {
         assert!(matches!(m3, Some(PriceMode::Cost(_))));
         assert_eq!(cycle_price_mode(m3, 10.0, true), None);
 
-        let stepped = step_price_mode(Some(PriceMode::Relative(1.0)), 1.0, 10.0);
-        assert_eq!(stepped, Some(PriceMode::Relative(1.05)));
+        let stepped = step_price_mode(Some(PriceMode::Relative(5.0)), 1.0, 10.0);
+        assert_eq!(stepped, Some(PriceMode::Relative(10.0)));
         assert_eq!(next_target_value(Some(2.0), 0.5), Some(2.5));
         assert_eq!(next_target_value(Some(2.0), f64::NAN), None);
     }

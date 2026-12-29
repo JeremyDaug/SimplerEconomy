@@ -15,6 +15,7 @@ use simpler_economy::game::econ_module::{
 use simpler_economy::game::firm::{GoodPriceModes, PriceMode};
 use simpler_economy::game::good::{SHARES_PER_FIRM, TIME};
 
+use simpler_economy::game::process::ProcessTag;
 use simpler_economy::game::share::{blended, share_id, value_share};
 use simpler_economy::game::trade::is_tradeable;
 use simpler_economy::playstate::PlayState;
@@ -233,6 +234,7 @@ pub struct ModuleCatalogEntry {
 pub struct ProcessOption {
     pub id: usize,
     pub name: String,
+    pub industry: String,
     pub output_summary: String,
     pub est_cost: f64,
     pub est_revenue: f64,
@@ -247,12 +249,15 @@ pub struct ProdModuleSnapshot {
     pub target: Option<f64>,
     pub attempted: f64,
     pub completed: f64,
+    pub actual_output_units: f64,
+    pub output_good_name: String,
     pub output_summary: String,
     pub est_cost: f64,
     pub est_revenue: f64,
     pub est_margin: f64,
     pub optional_inputs: Vec<(usize, String, bool)>,
     pub available_processes: Vec<ProcessOption>,
+    pub industries: Vec<String>,
 }
 
 /// # Domestic Merchant Snapshot
@@ -414,6 +419,7 @@ pub struct FirmScreenSnapshot {
     pub name: String,
     pub day: u64,
     pub coin: f64,
+    pub day_running_cost: f64,
     pub currency_name: String,
     pub prestige: f64,
     pub dead: bool,
@@ -523,14 +529,33 @@ pub fn capture_firm_screen(
         if proc.outputs.is_empty() || !state.factuals.tech_tree.is_process_open(proc, &holders) {
             continue;
         }
+        if proc.process_tags.iter().any(|t| {
+            matches!(
+                t,
+                ProcessTag::Subsistence | ProcessTag::Labor | ProcessTag::Institution | ProcessTag::Internal
+            )
+        }) {
+            continue;
+        }
         let out_g = proc.outputs[0].good;
         if state.factuals.is_untradeable(out_g) || state.factuals.is_auctioned(out_g) {
             continue;
         }
+        let is_non_commercial = is_labor_good(state, out_g)
+            || state.factuals.get_good(out_g).is_some_and(|g| g.name == "research");
+        if is_non_commercial {
+            continue;
+        }
+        let industry = proc
+            .categories
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "general".into());
         let (output_summary, est_cost, est_revenue, est_margin) = estimate_process(state, pid, 1.0);
         available_processes.push(ProcessOption {
             id: pid,
             name: proc.name.clone(),
+            industry,
             output_summary,
             est_cost,
             est_revenue,
@@ -538,6 +563,11 @@ pub fn capture_firm_screen(
         });
     }
     available_processes.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut industry_set: BTreeSet<String> = BTreeSet::new();
+    for p in &available_processes {
+        industry_set.insert(p.industry.clone());
+    }
+    let industries: Vec<String> = industry_set.into_iter().collect();
 
     // Storable and tradeable goods lists for merchant editors.
     let mut all_goods: Vec<usize> = state.factuals.goods.keys().copied().collect();
@@ -578,6 +608,15 @@ pub fn capture_firm_screen(
                     "target {}  |  ran {:.1}/{:.1}  |  est margin {:+.2}",
                     target_str, line.completed, line.attempted, est_margin
                 );
+                let (output_good_name, actual_output_units) = state
+                    .factuals
+                    .get_process(line.process)
+                    .and_then(|p| p.outputs.first())
+                    .map(|o| {
+                        let units = firm.property.get(&o.good).map(|r| r.made).unwrap_or(0.0);
+                        (good_name(state, o.good), units)
+                    })
+                    .unwrap_or_else(|| ("-".into(), 0.0));
                 modules.push(ModuleRowSnapshot {
                     module_index: idx,
                     kind: EconomicModuleKind::Production,
@@ -589,12 +628,15 @@ pub fn capture_firm_screen(
                         target: line.target,
                         attempted: line.attempted,
                         completed: line.completed,
+                        actual_output_units,
+                        output_good_name,
                         output_summary,
                         est_cost,
                         est_revenue,
                         est_margin,
                         optional_inputs,
                         available_processes: available_processes.clone(),
+                        industries: industries.clone(),
                     }),
                 });
             }
@@ -812,7 +854,7 @@ pub fn capture_firm_screen(
             coin: owner_coin,
             basic_needs_cost,
             owner_pay_multiple: firm.owner_pay_multiple.unwrap_or(state.factuals.config.firm.owner_wage_basic_days),
-            today_pay: pop.records.owner_pay,
+            today_pay: firm.budget.wage,
             sol: pop.sol_samples.back().copied().unwrap_or(0.0),
             mood: pop.sentiment.happiness(),
             days_below_basic: pop.days_below_basic.max(0) as u32,
@@ -918,6 +960,7 @@ pub fn capture_firm_screen(
         name: if firm.name.is_empty() { format!("Firm {}", firm.id) } else { firm.name.clone() },
         day: state.turn,
         coin,
+        day_running_cost: firm.day_cost().unwrap_or(0.0).max(1.0),
         currency_name,
         prestige: firm.prestige,
         dead: firm.dead,
@@ -1154,6 +1197,52 @@ mod tests {
         // Remove the bank module (no deposits/loans yet).
         assert!(apply_player_action(&mut state, &PlayerAction::RemoveModule { firm_id: fid, module_index: 3 }));
         assert_eq!(state.actors.firms[&fid].econ_modules.len(), 3);
+    }
+
+    #[test]
+    fn starter_firm_completes_production_and_sells_output_after_warmup() {
+        let mut state = load_example(0).expect("load market_town");
+        for _ in 0..NEW_GAME_WARMUP_DAYS {
+            state.advance_turn_with_player_seed(false);
+        }
+        let minted = state.seed_player_starter(STARTER_COIN_DAYS);
+        assert!(minted > 0.0 && minted < 5000.0, "starting coin should be modest, got {minted}");
+        let fid = state.player_firm.expect("player firm seeded");
+        let pid = state.player_pop.expect("player pop seeded");
+
+        // Verify process picker excludes subsistence, labor, and research processes.
+        let hist = FirmBudgetHistory::default();
+        let snap0 = capture_firm_screen(&state, fid, &hist).expect("snapshot");
+        if let Some(ModuleDetailSnapshot::Production(p)) = snap0.modules.first().map(|m| &m.detail) {
+            for opt in &p.available_processes {
+                let proc = state.factuals.get_process(opt.id).unwrap();
+                assert!(!proc.process_tags.iter().any(|t| matches!(t, ProcessTag::Subsistence | ProcessTag::Labor)));
+                assert!(!opt.name.contains("subsist"), "subsistence leaked: {}", opt.name);
+                assert!(opt.name != "do research", "research leaked");
+            }
+        }
+
+        let mut total_completed = 0.0;
+        let mut total_sold = 0.0;
+        for _ in 0..20 {
+            state.advance_turn_with_player_seed(false);
+            let firm = &state.actors.firms[&fid];
+            for line in firm.production_lines() {
+                total_completed += line.completed;
+            }
+            total_sold += firm.budget.sold_value;
+        }
+        assert!(total_completed > 0.0, "controlled starter firm should complete production over 20 days");
+        assert!(total_sold > 0.0, "controlled starter firm should sell produced output over 20 days");
+
+        // Verify owner pay basis consistency: firm.budget.wage matches owner_pay_multiple * pop.day_savings.
+        let snap = capture_firm_screen(&state, fid, &hist).expect("snapshot");
+        let owner = snap.owner.as_ref().expect("owner snapshot");
+        let pop = &state.actors.pops[&pid];
+        let basic = pop.day_savings(&state.market);
+        assert!((owner.basic_needs_cost - basic).abs() < 1e-9);
+        assert!((snap.budget.owner_basic_needs - basic).abs() < 1e-9);
+        assert!((owner.today_pay - state.actors.firms[&fid].budget.wage).abs() < 1e-9);
     }
 
     #[test]

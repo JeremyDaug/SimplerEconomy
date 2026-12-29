@@ -425,6 +425,7 @@ impl PlayState {
     /// Returns `Some((process_id, daily_running_cost))`, or `None` if no
     /// unlocked process exists.
     pub fn pick_starter_process(&self) -> Option<(usize, f64)> {
+        use crate::game::process::{InputType, ProcessTag};
         let holders = [&self.market.tech];
         let mut best: Option<(i32, f64, usize, f64)> = None;
         let mut ids: Vec<usize> = self.factuals.processes.keys().copied().collect();
@@ -440,14 +441,39 @@ impl PlayState {
             if process.outputs.is_empty() {
                 continue;
             }
+            if process.process_tags.iter().any(|t| {
+                matches!(
+                    t,
+                    ProcessTag::Subsistence | ProcessTag::Labor | ProcessTag::Institution | ProcessTag::Internal
+                )
+            }) {
+                continue;
+            }
             let out_good = process.outputs[0].good;
             if self.factuals.is_untradeable(out_good) || self.factuals.is_auctioned(out_good) {
                 continue;
             }
-            let is_labor_or_service = self
-                .factuals
-                .get_good(out_good)
-                .is_some_and(|g| g.name.contains("labor") || g.name.contains("work") || g.name == "craftsmanship");
+            let is_non_commercial = self.factuals.get_good(out_good).is_some_and(|g| {
+                g.name.contains("labor")
+                    || g.name.contains("work")
+                    || g.name == "craftsmanship"
+                    || g.name == "research"
+                    || g.name == "bureaucracy"
+                    || g.name == "enforcement"
+                    || g.name == "military_supplies"
+            });
+            if is_non_commercial {
+                continue;
+            }
+            let active_sales = self.market.goods.get(&out_good).is_some_and(|mg| mg.salability > 0.3 && mg.offered > 0.0);
+            let needs_auctioned = process
+                .inputs
+                .iter()
+                .any(|i| !i.is_optional() && self.factuals.is_auctioned(i.good));
+            let needs_capital = process
+                .inputs
+                .iter()
+                .any(|i| !i.is_optional() && matches!(i.input_type, InputType::Capital | InputType::Factor));
             let obtainable = crate::game::firm::inputs_obtainable(process, 1.0, None, &self.market, None, &self.factuals);
             let input_cost: f64 = process
                 .inputs
@@ -461,16 +487,24 @@ impl PlayState {
                 .map(|o| o.amount * self.market.price(o.good).max(0.0))
                 .sum();
             let margin = output_val - input_cost;
-            let tier = if !is_labor_or_service && obtainable && margin > 0.0 {
+            let roi = if input_cost > 1e-6 { margin / input_cost } else { margin };
+            // Prefer modest, simple, non-auctioned processes that produce and sell reliably from day 1.
+            let tier = if !needs_auctioned && !needs_capital && obtainable && active_sales && margin > 0.0 {
+                5
+            } else if !needs_auctioned && obtainable && active_sales && margin > 0.0 {
+                4
+            } else if !needs_auctioned && !needs_capital && obtainable && margin > 0.0 {
                 3
-            } else if !is_labor_or_service && obtainable {
+            } else if !needs_auctioned && obtainable {
                 2
             } else if obtainable {
                 1
             } else {
                 0
             };
-            let score = margin;
+            // Among viable modest processes, prefer healthy ROI without huge capital requirements.
+            let modest_penalty = if input_cost > 25.0 { 25.0 / input_cost } else { 1.0 };
+            let score = roi.clamp(-5.0, 5.0) * modest_penalty;
             let better = match best {
                 None => true,
                 Some((bt, bs, _, _)) => tier > bt || (tier == bt && score > bs),
@@ -513,15 +547,28 @@ impl PlayState {
         {
             pop.demographics.species = template.demographics.species;
             pop.demographics.culture = template.demographics.culture;
-            pop.desires = template.desires.clone();
+            let hh = template.demographics.household.count.max(1.0);
+            pop.desires = template
+                .desires
+                .iter()
+                .map(|tier| {
+                    tier.iter()
+                        .map(|d| {
+                            let mut c = d.clone();
+                            c.amount /= hh;
+                            c
+                        })
+                        .collect()
+                })
+                .collect();
         }
 
         let owner_basic = pop.day_savings(&self.market).max(0.5);
         let starter = self.pick_starter_process();
         let line_cost = starter.map(|(_, c)| c).unwrap_or(1.0).max(0.5);
 
-        let pop_coin = crate::game::share::round_coin((owner_basic * 5.0).max(10.0));
-        let firm_coin = crate::game::share::round_coin(((line_cost + owner_basic) * days).max(50.0));
+        let pop_coin = crate::game::share::round_coin((owner_basic * 5.0).clamp(10.0, 50.0));
+        let firm_coin = crate::game::share::round_coin(((line_cost + owner_basic) * days).clamp(40.0, 300.0));
         let total_minted = pop_coin + firm_coin;
 
         if let Some(coin) = self.market.principal() {
@@ -532,7 +579,24 @@ impl PlayState {
         self.market.pops.insert(pop_id);
         self.player_pop = Some(pop_id);
 
-        let firm_id = self.actors.firms.keys().max().copied().unwrap_or(0) + 1;
+        // Never reuse a dead firm's ID whose share good still exists on pops/firms.
+        let max_share_fid = self
+            .factuals
+            .goods
+            .keys()
+            .filter_map(|&g| g.checked_sub(crate::game::good::SHARE_BASE))
+            .max()
+            .unwrap_or(0);
+        let firm_id = self
+            .actors
+            .firms
+            .keys()
+            .copied()
+            .chain(self.market.firms.iter().copied())
+            .chain(std::iter::once(max_share_fid))
+            .max()
+            .unwrap_or(0)
+            + 1;
         let mut firm = crate::game::firm::Firm::new(firm_id, "Player Firm".to_string());
         firm.controlled = true;
         firm.owner_pay_multiple = Some(1.0);
