@@ -68,6 +68,10 @@ pub struct PlayerFirmState {
     pub firm_id: Option<usize>,
     pub tab: FirmTab,
     pub proc_industry: Option<usize>,
+    /// Process picker text search (case-insensitive substring of the process name).
+    pub proc_search: String,
+    /// Whether the process search box receives typed characters.
+    pub proc_search_focus: bool,
 }
 
 impl PlayerFirmState {
@@ -87,6 +91,12 @@ impl PlayerFirmState {
     /// Closes the firm screen.
     pub fn close(&mut self) {
         self.open = false;
+        self.proc_search_focus = false;
+    }
+
+    /// Whether the process search box is taking keyboard input.
+    pub fn search_typing(&self) -> bool {
+        self.open && self.proc_search_focus
     }
 
     /// # Toggle
@@ -131,6 +141,8 @@ enum BodySig {
         module_index: usize,
         process_id: usize,
         industry: Option<usize>,
+        search: String,
+        search_focus: bool,
         avail_processes: Vec<usize>,
         optional_goods: Vec<usize>,
     },
@@ -292,6 +304,8 @@ pub enum FirmUiAction {
     EditModule(usize),
     SetOwnerLabor(usize, f64),
     SetProcIndustry(Option<usize>),
+    FocusProcSearch,
+    ClearProcSearch,
     SetProdProcess(usize, usize),
     AdjustProdTarget(usize, f64),
     ToggleProdOptional(usize, usize),
@@ -513,6 +527,31 @@ fn chip_btn(p: &mut ChildSpawnerCommands, text: &str, action: FirmUiAction, chip
     .with_child(label(text, 12.0, INK));
 }
 
+/// Like [card], but allowed to shrink below its content width so long text wraps
+/// inside the card instead of pushing the card past the content area.
+fn card_constrained(p: &mut ChildSpawnerCommands, title: &str, body: impl FnOnce(&mut ChildSpawnerCommands)) {
+    p.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(6),
+            padding: UiRect::all(px(10)),
+            border: UiRect::all(px(1)),
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            flex_basis: px(0),
+            min_width: px(0.0),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+        BackgroundColor(hex(CARD_BG)),
+    ))
+    .with_children(|c| {
+        c.spawn(label(title, 15.0, INK));
+        body(c);
+    });
+}
+
 fn card(p: &mut ChildSpawnerCommands, title: &str, body: impl FnOnce(&mut ChildSpawnerCommands)) {
     p.spawn((
         Node {
@@ -577,6 +616,12 @@ pub fn on_firm_button(
     };
     let screen = snapshot.firm_screen.as_ref().filter(|s| s.firm_id == firm_id);
 
+    // Clicking any firm control other than the search box leaves the search box,
+    // so later typing does not keep editing the filter.
+    if !matches!(action, FirmUiAction::FocusProcSearch) {
+        state.proc_search_focus = false;
+    }
+
     match action {
         FirmUiAction::Close => state.close(),
         FirmUiAction::SetTab(tab) => state.tab = tab,
@@ -594,6 +639,11 @@ pub fn on_firm_button(
             sim.send(SimCommand::Player(PlayerAction::SetOwnerLabor { slot: 0, process, share }));
         }
         FirmUiAction::SetProcIndustry(ind) => state.proc_industry = ind,
+        FirmUiAction::FocusProcSearch => state.proc_search_focus = true,
+        FirmUiAction::ClearProcSearch => {
+            state.proc_search.clear();
+            state.proc_search_focus = false;
+        }
         FirmUiAction::SetProdProcess(module_index, process) => {
             if let Some(ModuleDetailSnapshot::Production(p)) =
                 screen.and_then(|s| find_module(s, module_index)).map(|m| &m.detail)
@@ -980,6 +1030,111 @@ pub fn scroll_player_firm(
     }
 }
 
+
+fn key_code_char(code: KeyCode) -> Option<char> {
+    Some(match code {
+        KeyCode::KeyA => 'a',
+        KeyCode::KeyB => 'b',
+        KeyCode::KeyC => 'c',
+        KeyCode::KeyD => 'd',
+        KeyCode::KeyE => 'e',
+        KeyCode::KeyF => 'f',
+        KeyCode::KeyG => 'g',
+        KeyCode::KeyH => 'h',
+        KeyCode::KeyI => 'i',
+        KeyCode::KeyJ => 'j',
+        KeyCode::KeyK => 'k',
+        KeyCode::KeyL => 'l',
+        KeyCode::KeyM => 'm',
+        KeyCode::KeyN => 'n',
+        KeyCode::KeyO => 'o',
+        KeyCode::KeyP => 'p',
+        KeyCode::KeyQ => 'q',
+        KeyCode::KeyR => 'r',
+        KeyCode::KeyS => 's',
+        KeyCode::KeyT => 't',
+        KeyCode::KeyU => 'u',
+        KeyCode::KeyV => 'v',
+        KeyCode::KeyW => 'w',
+        KeyCode::KeyX => 'x',
+        KeyCode::KeyY => 'y',
+        KeyCode::KeyZ => 'z',
+        KeyCode::Space => ' ',
+        KeyCode::Minus => '-',
+        KeyCode::Digit0 => '0',
+        KeyCode::Digit1 => '1',
+        KeyCode::Digit2 => '2',
+        KeyCode::Digit3 => '3',
+        KeyCode::Digit4 => '4',
+        KeyCode::Digit5 => '5',
+        KeyCode::Digit6 => '6',
+        KeyCode::Digit7 => '7',
+        KeyCode::Digit8 => '8',
+        KeyCode::Digit9 => '9',
+        _ => return None,
+    })
+}
+
+/// # Type Process Search
+///
+/// While the process search box is focused, typed characters edit the
+/// process-name filter. Backspace deletes, Enter or Escape leaves the box.
+pub fn type_process_search(
+    mut state: ResMut<PlayerFirmState>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
+) {
+    if !state.search_typing() {
+        typed.clear();
+        return;
+    }
+    let mut saw_text = false;
+    for ev in typed.read() {
+        if ev.state != bevy::input::ButtonState::Pressed {
+            continue;
+        }
+        if matches!(ev.key_code, KeyCode::Backspace | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Escape) {
+            continue;
+        }
+        if let Some(text) = ev.text.as_ref() {
+            for ch in text.chars() {
+                if !ch.is_control() && state.proc_search.len() < 40 {
+                    state.proc_search.push(ch);
+                    saw_text = true;
+                }
+            }
+        }
+    }
+    if keys.just_pressed(KeyCode::Backspace) {
+        state.proc_search.pop();
+    }
+    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+        state.proc_search_focus = false;
+    }
+    if saw_text {
+        return;
+    }
+    let codes = [
+        KeyCode::KeyA, KeyCode::KeyB, KeyCode::KeyC, KeyCode::KeyD, KeyCode::KeyE, KeyCode::KeyF,
+        KeyCode::KeyG, KeyCode::KeyH, KeyCode::KeyI, KeyCode::KeyJ, KeyCode::KeyK, KeyCode::KeyL,
+        KeyCode::KeyM, KeyCode::KeyN, KeyCode::KeyO, KeyCode::KeyP, KeyCode::KeyQ, KeyCode::KeyR,
+        KeyCode::KeyS, KeyCode::KeyT, KeyCode::KeyU, KeyCode::KeyV, KeyCode::KeyW, KeyCode::KeyX,
+        KeyCode::KeyY, KeyCode::KeyZ, KeyCode::Space, KeyCode::Minus,
+        KeyCode::Digit0, KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4,
+        KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9,
+    ];
+    for code in codes {
+        if keys.just_pressed(code) {
+            if let Some(ch) = key_code_char(code) {
+                if state.proc_search.len() < 40 {
+                    state.proc_search.push(ch);
+                }
+            }
+        }
+    }
+    let _ = ();
+}
+
 /// # Sync Warmup Banner
 ///
 /// Displays a non-blocking progress banner while New Game warms up the market
@@ -1054,7 +1209,7 @@ pub fn sync_warmup_banner(
     }
 }
 
-fn compute_body_sig(tab: FirmTab, industry: Option<usize>, screen: Option<&FirmScreenSnapshot>) -> BodySig {
+fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: bool, screen: Option<&FirmScreenSnapshot>) -> BodySig {
     let Some(s) = screen else {
         return BodySig::NoFirm;
     };
@@ -1071,6 +1226,8 @@ fn compute_body_sig(tab: FirmTab, industry: Option<usize>, screen: Option<&FirmS
                 module_index: idx,
                 process_id: p.process_id,
                 industry,
+                search: search.to_string(),
+                search_focus: focus,
                 avail_processes: p.available_processes.iter().map(|pr| pr.id).collect(),
                 optional_goods: p.optional_inputs.iter().map(|o| o.0).collect(),
             },
@@ -1196,6 +1353,7 @@ fn build_body(
     p: &mut ChildSpawnerCommands,
     tab: FirmTab,
     industry: Option<usize>,
+    search: (&str, bool),
     screen: Option<&FirmScreenSnapshot>,
     charts: &FirmCharts,
 ) {
@@ -1210,7 +1368,7 @@ fn build_body(
 
     match tab {
         FirmTab::Home => build_home_body(p, s),
-        FirmTab::ModuleEditor(idx) => build_module_editor_body(p, s, idx, industry),
+        FirmTab::ModuleEditor(idx) => build_module_editor_body(p, s, idx, industry, search),
         FirmTab::Goods => build_goods_body(p, s),
         FirmTab::Budget => build_budget_body(p, s, charts),
     }
@@ -1371,7 +1529,7 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
     });
 }
 
-fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, module_index: usize, industry: Option<usize>) {
+fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, module_index: usize, industry: Option<usize>, search: (&str, bool)) {
     p.spawn(Node {
         width: percent(100.0),
         justify_content: JustifyContent::SpaceBetween,
@@ -1437,6 +1595,40 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                         }
                     });
                 let selected_ind = industry.and_then(|i| prod.industries.get(i)).map(|s| s.as_str());
+                let (query, focused) = search;
+                let query_lc = query.trim().to_lowercase();
+                c.spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
+                    margin: UiRect::top(px(6)),
+                    ..default()
+                })
+                .with_children(|r| {
+                    r.spawn(label("Search:", 12.0, MUTED));
+                    let shown = if query.is_empty() {
+                        if focused { "|".to_string() } else { "click to type a process name".to_string() }
+                    } else if focused {
+                        format!("{query}|")
+                    } else {
+                        query.to_string()
+                    };
+                    r.spawn((
+                        Button,
+                        FirmUiAction::FocusProcSearch,
+                        Node {
+                            min_width: px(260),
+                            height: px(26),
+                            border: UiRect::all(px(1)),
+                            align_items: AlignItems::Center,
+                            padding: UiRect::horizontal(px(8)),
+                            ..default()
+                        },
+                        BorderColor::all(hex(if focused { OCHRE } else { INK })),
+                        BackgroundColor(hex(CREAM)),
+                    ))
+                    .with_child(label(&shown, 12.0, if query.is_empty() && !focused { MUTED } else { INK }));
+                    btn(r, "Clear", FirmUiAction::ClearProcSearch, 56.0, PAPER_SHADE);
+                });
                 c.spawn(Node {
                     flex_wrap: FlexWrap::Wrap,
                     column_gap: px(6),
@@ -1445,17 +1637,23 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                     ..default()
                 })
                 .with_children(|r| {
+                    let mut shown_count = 0;
                     for pr in prod
                         .available_processes
                         .iter()
                         .filter(|pr| selected_ind.is_none_or(|ind| pr.industry == ind))
+                        .filter(|pr| query_lc.is_empty() || pr.name.to_lowercase().contains(&query_lc))
                     {
+                        shown_count += 1;
                         chip_btn(
                             r,
                             &pr.name,
                             FirmUiAction::SetProdProcess(module_index, pr.id),
                             FirmChip::ProdProcess(module_index, pr.id),
                         );
+                    }
+                    if shown_count == 0 {
+                        r.spawn(label("No processes match this search and industry.", 12.0, MUTED));
                     }
                 });
             });
@@ -1791,9 +1989,9 @@ fn build_budget_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, chart
                     });
             });
 
-            card(row, "Capital Transfer & Shares", |c| {
+            card_constrained(row, "Capital Transfer & Shares", |c| {
                 c.spawn((label("", 13.0, INK), FirmText::BudgetCashLine));
-                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
+                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), row_gap: px(4), flex_wrap: FlexWrap::Wrap, ..default() })
                     .with_children(|r| {
                         r.spawn(label("Owner -> Firm:", 12.0, MUTED));
                         btn(r, "10% Purse", FirmUiAction::TransferOwnerShare(0.10), 78.0, ACTIVE_BG);
@@ -1801,15 +1999,19 @@ fn build_budget_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, chart
                         btn(r, "50% Purse", FirmUiAction::TransferOwnerShare(0.50), 78.0, ACTIVE_BG);
                     });
                 c.spawn((label("", 13.0, INK), FirmText::SharesSummary));
-                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), ..default() })
+                c.spawn(Node { align_items: AlignItems::Center, column_gap: px(6), row_gap: px(4), flex_wrap: FlexWrap::Wrap, ..default() })
                     .with_children(|r| {
                         btn(r, "Treasury -> Owner (+1)", FirmUiAction::IssueShares(1.0), 156.0, PAPER_SHADE);
                         btn(r, "Buyback -> Treasury (-1)", FirmUiAction::BuybackShares(1.0), 166.0, PAPER_SHADE);
                     });
-                c.spawn(label(
-                    "Note: Issue/buyback moves shares between firm treasury and owner (buyback returns firm coin to owner). Public offerings are not yet supported.",
-                    11.0,
-                    MUTED,
+                c.spawn((
+                    label(
+                        "Note: Treasury/buyback only moves shares between the firm treasury and the owner (buyback returns firm coin to the owner). Public offerings are not yet supported.",
+                        11.0,
+                        MUTED,
+                    ),
+                    TextLayout::new(Justify::Left, LineBreak::WordBoundary),
+                    Node { width: percent(100.0), max_width: percent(100.0), ..default() },
                 ));
                 for i in 0..s.budget.holders.len().min(8) {
                     c.spawn((label("", 12.0, MUTED), FirmText::ShareholderRow(i)));
@@ -2010,7 +2212,7 @@ pub fn sync_player_firm(
     }
 
     let screen = snapshot.firm_screen.as_ref().filter(|s| Some(s.firm_id) == target);
-    let desired_sig = compute_body_sig(state.tab, state.proc_industry, screen);
+    let desired_sig = compute_body_sig(state.tab, state.proc_industry, &state.proc_search, state.proc_search_focus, screen);
 
     if mem.body_sig.as_ref() != Some(&desired_sig) {
         if let Ok(body_entity) = body_roots.single() {
@@ -2020,7 +2222,7 @@ pub fn sync_player_firm(
                 }
             }
             commands.entity(body_entity).with_children(|p| {
-                build_body(p, state.tab, state.proc_industry, screen, &charts);
+                build_body(p, state.tab, state.proc_industry, (&state.proc_search, state.proc_search_focus), screen, &charts);
             });
             mem.body_sig = Some(desired_sig);
             mem.drawn_key = None;

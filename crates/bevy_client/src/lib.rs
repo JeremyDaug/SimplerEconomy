@@ -396,7 +396,7 @@ pub fn build_app() -> App {
     .add_observer(tech_tree::on_zoom_button)
     .add_observer(tech_tree::on_tech_link)
     .add_systems(Update, lens::track_hidden_world.before(lens::sync_flocks))
-    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
+    .add_systems(Update, (poll_sim, handle_keys, pick_sector, lens_ui::lens_pointer, lens_navigation, frame::scroll_hidden_goods, good_details::scroll_expanded, tech_tree::scroll_tech_tree, foreign_exchange::scroll_foreign_exchange, player_firm::scroll_player_firm, player_firm::type_process_search, actor_summary::actor_pointer, sync_popouts, sync_inspection).chain())
     .add_systems(
         Update,
         (
@@ -1164,7 +1164,7 @@ fn handle_keys(
     if !playing {
         return;
     }
-    if playing && keys.just_pressed(KeyCode::Slash) {
+    if playing && keys.just_pressed(KeyCode::Slash) && !player_firm.search_typing() {
         help.toggle();
     }
     if keys.just_pressed(KeyCode::Escape) && playing && help.0 {
@@ -1199,6 +1199,11 @@ fn handle_keys(
         return;
     }
     if keys.just_pressed(KeyCode::Escape) && playing && player_firm.open {
+        // Escape first leaves the process search box, then the screen.
+        if player_firm.proc_search_focus {
+            player_firm.proc_search_focus = false;
+            return;
+        }
         // Then the Player Firm screen returns to the view under it.
         player_firm.close();
         return;
@@ -1211,7 +1216,7 @@ fn handle_keys(
             *view = View::HomeHex;
         }
     }
-    if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) {
+    if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) && !player_firm.search_typing() {
         bridge.send(SimCommand::TogglePause);
     }
 }
@@ -1945,6 +1950,7 @@ fn lens_navigation(
     nodes: Query<(), With<Node>>,
     mut lens_cam: ResMut<LensCamera>,
     mut last_cursor: Local<Option<Vec2>>,
+    player_firm: Res<player_firm::PlayerFirmState>,
 ) {
     let wheel_delta: f32 = wheel.read().map(|w| w.y).sum();
     if *view != View::MarketLens || *mode.get() != AppMode::Playing {
@@ -1965,6 +1971,8 @@ fn lens_navigation(
     let dt = time.delta_secs();
     let speed = 14.0 / lens_cam.zoom * dt;
     let mut dir = Vec2::ZERO;
+    // Typing in the process search box must not pan or zoom the lens.
+    let typing = player_firm.search_typing();
     if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
         dir.x -= 1.0;
     }
@@ -1977,15 +1985,17 @@ fn lens_navigation(
     if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
         dir.y -= 1.0;
     }
-    lens_cam.pan += dir * speed;
+    if !typing {
+        lens_cam.pan += dir * speed;
+    }
     let mut zoom_steps = 0.0;
     if !over_ui {
         zoom_steps += wheel_delta;
     }
-    if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+    if !typing && (keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd)) {
         zoom_steps += 1.0;
     }
-    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+    if !typing && (keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract)) {
         zoom_steps -= 1.0;
     }
     if zoom_steps != 0.0 {

@@ -1806,7 +1806,20 @@ impl PlayState {
         // Transfer player pop's produced labor to the player firm.
         if let (Some(pop_id), Some(firm_id)) = (self.player_pop, self.player_firm) {
             let produced: Vec<(usize, f64)> = pops.get(&pop_id)
-                .map(|p| p.property.iter().filter(|(_, r)| r.produced > 0.0).map(|(&g, r)| (g, r.produced)).collect())
+                .map(|p| {
+                    p.property
+                        .iter()
+                        .filter(|(g, r)| {
+                            r.produced > 0.0
+                                && factuals.get_good(**g).is_some_and(|good| {
+                                    good.name == "labor"
+                                        || good.name.ends_with("_labor")
+                                        || good.name == "craftsmanship"
+                                })
+                        })
+                        .map(|(&g, r)| (g, r.produced))
+                        .collect()
+                })
                 .unwrap_or_default();
             if !produced.is_empty() {
                 if let Some(pop) = pops.get_mut(&pop_id) {

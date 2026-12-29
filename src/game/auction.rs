@@ -361,6 +361,10 @@ pub fn default_intents(
         // is read once per good.
         let land_daily = daily_land_stream(market, factuals, good);
         for (pop, &coin) in pops.iter().zip(&pop_coin) {
+            // The player owner pop does not trade auction goods on its own.
+            if pop.controlled {
+                continue;
+            }
             let note = pop.auction_notes.get(&good);
             let daily = note.map(|n| n.daily).unwrap_or(land_daily);
             let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
@@ -374,6 +378,33 @@ pub fn default_intents(
         for (firm, &coin) in firms.iter().zip(&firm_coin) {
             // The foreign trader never joins a domestic property auction.
             if firm.is_foreign_trader() {
+                continue;
+            }
+            // A controlled firm only bids for auctioned inputs its active
+            // production lines require. It never buys shares or other
+            // auctioned property on its own, and never auto-sells holdings.
+            if firm.controlled {
+                let needed = !factuals.goods.get(&good).is_some_and(|g| g.is_share())
+                    && firm.production_lines().any(|line| {
+                        factuals.get_process(line.process).is_some_and(|proc| {
+                            proc.inputs.iter().any(|inp| inp.good == good && !inp.is_optional())
+                        })
+                    });
+                if needed {
+                    let note = firm.auction_notes.get(&good);
+                    let daily = daily_for(market, factuals, good, note.map(|n| n.daily).unwrap_or(0.0), horizon);
+                    let last_bid = note.map(|n| n.bid).unwrap_or(0.0);
+                    let can_pay = principal.is_some() && coin + 1e-9 >= price;
+                    if can_pay {
+                        if let Some(mut intent) = intent_for(Actor::Firm(firm.id), good, price, daily, horizon, firm.holding(good), coin, can_pay, last_bid, last_bid, tick, false) {
+                            intent.reasonable_ask = None;
+                            intent.unreasonable_ask = None;
+                            if intent.bid.is_some() {
+                                intents.push(intent);
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             // Upgraded FirmGoal::Acquire: bid for target firm's shares based on

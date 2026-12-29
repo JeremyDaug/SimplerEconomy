@@ -546,6 +546,24 @@ pub fn capture_firm_screen(
         if is_non_commercial {
             continue;
         }
+        // Currency minting and institution/government administration are not
+        // ordinary commercial production lines.
+        if proc.categories.iter().any(|c| c == "minting" || c == "admin") {
+            continue;
+        }
+        // Rent lines sell land/shoreline use, and restricted service outputs
+        // (power, warehousing, messenger service) are infrastructure, not goods
+        // an ordinary firm sells. Restricted immobile housing stays commercial.
+        let service_or_rent = proc.outputs.iter().any(|o| {
+            state.factuals.get_good(o.good).is_some_and(|g| {
+                let restricted = g.tags.contains(&simpler_economy::game::good::GoodTag::Restricted);
+                let immobile = g.tags.contains(&simpler_economy::game::good::GoodTag::Immobile);
+                g.tags.contains(&simpler_economy::game::good::GoodTag::LandUse) || (restricted && !immobile)
+            })
+        });
+        if service_or_rent {
+            continue;
+        }
         let industry = proc
             .categories
             .first()
@@ -1275,5 +1293,88 @@ mod tests {
         assert_eq!(firm.reserve_days, Some(10.0));
         assert_eq!(firm.price_modes[&good].bid, Some(PriceMode::Relative(-5.0)));
         assert_eq!(firm.price_modes[&good].ask, Some(PriceMode::Cost(15.0)));
+    }
+
+    #[test]
+    fn starter_firm_owns_no_uncreated_subfirms_after_thirty_days() {
+        let mut state = load_example(0).expect("load market_town");
+        for _ in 0..NEW_GAME_WARMUP_DAYS {
+            state.advance_turn_with_player_seed(false);
+        }
+        state.seed_player_starter(STARTER_COIN_DAYS);
+        let fid = state.player_firm.expect("player firm");
+        let pid = state.player_pop.expect("player pop");
+        let coin = state.market.principal().unwrap();
+        let start_cash = state.actors.firms[&fid].holding(coin);
+        let mut completed = 0.0;
+        let mut sold = 0.0;
+        let mut div_income = 0.0;
+        let mut share_buys = 0usize;
+        for _ in 0..30 {
+            state.market.events.lock().unwrap().clear();
+            state.advance_turn_with_player_seed(false);
+            let firm = &state.actors.firms[&fid];
+            completed += firm.production_lines().map(|l| l.completed).sum::<f64>();
+            sold += firm.budget.sold_value;
+            div_income += firm.budget.dividend_income;
+            for e in state.market.events.lock().unwrap().iter() {
+                if let simpler_economy::game::market::SimEvent::Trade { buyer, buyer_firm, good, .. } = e {
+                    if *buyer_firm && *buyer == fid && *good > simpler_economy::game::good::SHARE_BASE {
+                        share_buys += 1;
+                    }
+                }
+            }
+            let held_other: Vec<usize> = firm
+                .property
+                .iter()
+                .filter(|(g, r)| **g > simpler_economy::game::good::SHARE_BASE && **g != share_id(fid) && r.quantity > 1e-9)
+                .map(|(g, _)| *g - simpler_economy::game::good::SHARE_BASE)
+                .collect();
+            assert!(held_other.is_empty(), "day {} player firm holds shares of {held_other:?}", state.turn);
+            assert!(
+                state.actors.pops[&pid].holding(share_id(fid)) >= 1.0 - 1e-9,
+                "day {} owner pop should keep its share of the player firm",
+                state.turn
+            );
+            let snap = capture_firm_screen(&state, fid, &FirmBudgetHistory::default()).expect("snapshot");
+            let ui: Vec<usize> = snap.budget.subfirms.iter().map(|s| s.firm_id).collect();
+            assert_eq!(ui, held_other, "UI sub-firm list must match actual share holdings");
+        }
+        let firm = &state.actors.firms[&fid];
+        println!(
+            "cash start {start_cash:.2} end {:.2} completed {completed:.2} sold {sold:.2} div_income {div_income:.2} share_buys {share_buys}",
+            firm.holding(coin)
+        );
+        assert!(completed > 0.0, "starter production should complete");
+        assert!(sold > 0.0, "starter output should sell");
+        assert_eq!(share_buys, 0, "controlled firm should not buy shares at auction");
+        assert!(div_income.abs() < 1e-6, "no dividend income from unowned firms, got {div_income}");
+
+        let snap = capture_firm_screen(&state, fid, &FirmBudgetHistory::default()).unwrap();
+        let ModuleDetailSnapshot::Production(p) = &snap.modules[0].detail else { panic!("production module") };
+        let names: Vec<&str> = p.available_processes.iter().map(|o| o.name.as_str()).collect();
+        println!("picker {names:?}");
+        for banned in [
+            "make bureaucracy",
+            "make duckats",
+            "make duckats industrial",
+            "make gold_token",
+            "make bronze_token",
+            "make copper_token",
+            "make iron_token",
+            "make tin_token",
+            "token works",
+            "rent land",
+            "rent shoreline",
+            "provide wind_water_power",
+            "make enforcement",
+            "make military_supplies",
+            "warehouse",
+        ] {
+            assert!(!names.contains(&banned), "{banned} should not be offered");
+        }
+        for kept in ["brewery", "bakery", "hut builder", "make bread"] {
+            assert!(names.contains(&kept), "{kept} should stay available");
+        }
     }
 }
