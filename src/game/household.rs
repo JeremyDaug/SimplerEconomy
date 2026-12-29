@@ -821,8 +821,8 @@ bitflags! {
 }
 
 
-impl<'de> serde::Deserialize<'de> for HouseholdTarget {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+impl<'de> ::serde::Deserialize<'de> for HouseholdTarget {
+    fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let bits = u8::deserialize(deserializer)?;
         Ok(Self::from_bits_truncate(bits))
     }

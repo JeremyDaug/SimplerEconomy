@@ -30,3 +30,6 @@ Cargo.lock
 
 # Scenario exports written by the visualizer.
 /exports/
+
+# Portable Bevy client build output.
+/dist-bevy-client/

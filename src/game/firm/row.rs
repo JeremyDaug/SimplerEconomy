@@ -61,7 +61,13 @@ impl FirmPRow {
         self.keep_fresh_inside();
         debug_assert!(self.fresh >= 0.0);
         debug_assert!(self.fresh <= self.quantity);
-        debug_assert!(units <= self.quantity);
+        debug_assert!(
+            units <= self.quantity + 1e-9 * self.quantity.max(1.0),
+            "units {} quantity {}",
+            units,
+            self.quantity
+        );
+        let units = units.min(self.quantity);
         if units == 0.0 {
             return;
         }

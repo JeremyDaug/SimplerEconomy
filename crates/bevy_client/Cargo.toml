@@ -1,0 +1,26 @@
+[package]
+name = "bevy_client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Bevy client for SimplerEconomy: cartographic Home Hex, live-sim title menu, and 3D market lens."
+
+[dependencies]
+simpler_economy = { path = "../.." }
+# Default features minus audio: the client plays no sound yet, and dropping
+# audio keeps the ALSA system dependency and some compile time out.
+bevy = { version = "0.20", default-features = false, features = [
+    "3d",
+    "ui",
+    "default_app",
+    "default_platform",
+    "bevy_picking",
+    "ui_picking",
+    "bevy_ui_widgets",
+    "tonemapping_luts",
+    "smaa_luts",
+] }
+rand = "0.8"
+bytemuck = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"

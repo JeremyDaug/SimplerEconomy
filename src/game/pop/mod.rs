@@ -1772,14 +1772,14 @@ impl Pop {
                 let row = self.property.entry(good).or_default();
                 // Rounding can put the take a few ulps over the stack.
                 let (spent, used) = fit_removal(spent, used, row.quantity);
-                let removed = spent + used;
+                let removed = (spent + used).min(row.quantity);
                 row.spend_aged_first(removed);
                 if spent > 0.0 {
-                    row.quantity -= spent;
+                    row.quantity = (row.quantity - spent).max(0.0);
                     row.spent += spent;
                 }
                 if used > 0.0 {
-                    row.quantity -= used;
+                    row.quantity = (row.quantity - used).max(0.0);
                     row.used += used;
                 }
                 if removed > 0.0 {
