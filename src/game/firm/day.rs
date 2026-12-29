@@ -196,7 +196,16 @@ impl Firm {
                 None => None,
             };
             let inputs = self.line_inputs(process, &optional);
-            let result = process.do_process(&inputs, run_target, factuals);
+            let mut result = process.do_process(&inputs, run_target, factuals);
+            // Apply category yield bonuses from known tech features.
+            let bonus = factuals.tech_tree.category_yield_bonus(&process.categories, &holders);
+            if (bonus - 1.0).abs() > 1e-9 {
+                for change in result.changes.values_mut() {
+                    if *change > 0.0 {
+                        *change *= bonus;
+                    }
+                }
+            }
             self.apply_result(&result);
             let book = self.note_run(&result, market, &mut own_made, process_id, &mut makers);
             let entry = self.line_books.entry(process_id).or_default();

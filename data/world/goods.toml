@@ -1201,3 +1201,37 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["restricted"]
+
+
+# Specialized labors. Produced from time; industry processes prefer these over general_labor.
+[[goods]]
+id = 201
+name = "agricultural_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 202
+name = "mining_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 203
+name = "skilled_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]
+
+[[goods]]
+id = 204
+name = "industrial_labor"
+mass = 0.0
+volume = 0.0
+decay_rate = 1.0
+tags = ["restricted"]

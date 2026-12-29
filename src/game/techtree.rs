@@ -346,6 +346,34 @@ impl TechTree {
         locking.iter().any(|tech| tech.start || self.is_known(tech.id, holders))
     }
 
+
+    /// # Category Yield Bonus
+    ///
+    /// Multiplier for process output from known `bonus:<category>_yield:+N`
+    /// features. `N` is a percent. Returns 1.0 when nothing matches.
+    /// A process with several categories takes the highest matching bonus.
+    pub fn category_yield_bonus(&self, categories: &[String], holders: &[&TechState]) -> f64 {
+        let mut best = 0.0;
+        for tech in self.techs.values().filter(|tech| tech.start || self.is_known(tech.id, holders)) {
+            for feature in &tech.features {
+                if let Some(rest) = feature.strip_prefix("bonus:") {
+                    if let Some((cat_kind, n)) = rest.split_once(":+") {
+                        if let Some(cat) = cat_kind.strip_suffix("_yield") {
+                            if categories.iter().any(|c| c == cat) {
+                                if let Ok(v) = n.parse::<f64>() {
+                                    if v.is_finite() && v > best {
+                                        best = v;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        1.0 + best / 100.0
+    }
+
     /// # Share Cap
     ///
     /// The share count cap for `holders`.
@@ -378,7 +406,13 @@ impl TechTree {
         (crate::game::good::SHARES_PER_FIRM + add) * mult
     }
 
-    /// # Share Cap Boost
+
+    /// # Category Yield Bonus
+    ///
+    /// Multiplier for process output from known `bonus:<category>_yield:+N`
+    /// features. `N` is a percent. Returns 1.0 when nothing matches.
+    /// A process with several categories takes the highest matching bonus.
+        /// # Share Cap Boost
     ///
     /// Additive part of the share cap from known `share_cap:+N` features.
     ///
