@@ -52,6 +52,10 @@ pub const BAND_WASHES: [u32; 8] = [
 
 // ---------- layout constants (logical px) ----------
 
+/// Smallest Ctrl+wheel zoom. Low enough to fit the full comprehensive
+/// tree (about 8,500 px wide) into the chart viewport.
+pub const MIN_ZOOM: f32 = 0.1;
+
 pub const CARD_W: f32 = 168.0;
 pub const CARD_H: f32 = 78.0;
 const CARD_GAP: f32 = 16.0;
@@ -77,7 +81,7 @@ pub struct TechTreeState {
     pub selected: Option<usize>,
     /// Canvas offset in logical pixels inside the chart viewport.
     pub pan: Vec2,
-    /// Canvas scale factor (0.5..=2.0).
+    /// Canvas scale factor ([MIN_ZOOM]..=2.0).
     pub zoom: f32,
     /// User-ordered industry names.
     pub category_order: Vec<String>,
@@ -1005,7 +1009,11 @@ pub fn spawn_tech_tree_screen(
         ))
         .with_children(|h| {
             button(h, "< Back", UiAction::CloseTechTree, 76.0);
-            h.spawn(label("Tech Tree", 26.0, INK));
+            h.spawn((
+                label("Tech Tree", 26.0, INK),
+                // The full tree's summary is long; keep the title on one line.
+                TextLayout::no_wrap(),
+            ));
             h.spawn((label("", 13.0, MUTED), TechTreeSummary));
             h.spawn(Node { flex_grow: 1.0, ..default() });
             button(h, "Reset View", UiAction::TechResetView, 98.0);
@@ -1324,12 +1332,16 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
             let view_w = computed.size.x * computed.inverse_scale_factor;
             let view_h = computed.size.y * computed.inverse_scale_factor;
             if view_h > 1.0 {
-                let pan_x = ((view_w - mem.layout.width) * 0.5).max(12.0);
-                let pan_y = if mem.layout.height <= view_h - 16.0 {
-                    ((view_h - mem.layout.height) * 0.5).max(8.0)
+                // Pan places the unscaled top-left; the chart is scaled about
+                // its center, so offset by the half size the scale removes.
+                let zoom = ui.state.zoom;
+                let (w, h) = (mem.layout.width, mem.layout.height);
+                let pan_x = ((view_w - w * zoom) * 0.5).max(12.0) + w * (zoom - 1.0) * 0.5;
+                let pan_y = if h * zoom <= view_h - 16.0 {
+                    ((view_h - h * zoom) * 0.5).max(8.0)
                 } else {
-                    (view_h - mem.layout.height - 8.0).min(8.0)
-                };
+                    (view_h - h * zoom - 8.0).min(8.0)
+                } + h * (zoom - 1.0) * 0.5;
                 ui.state.pan = Vec2::new(pan_x, pan_y);
                 mem.bottom_pending = false;
             }
@@ -1476,7 +1488,7 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
 ///
 /// Dragging inside the chart viewport with left, middle, or right mouse
 /// button pans freely; mouse wheel scrolls vertically (Shift+wheel
-/// horizontally, Ctrl+wheel zooms 0.5x..2.0x).
+/// horizontally, Ctrl+wheel zooms 0.1x..2.0x).
 #[allow(clippy::too_many_arguments)]
 pub fn scroll_tech_tree(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
@@ -1538,7 +1550,7 @@ pub fn scroll_tech_tree(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     if ctrl {
         let factor = if dy > 0.0 { 1.1 } else { 1.0 / 1.1 };
-        state.zoom = (state.zoom * factor).clamp(0.5, 2.0);
+        state.zoom = (state.zoom * factor).clamp(MIN_ZOOM, 2.0);
         return;
     }
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -1568,7 +1580,7 @@ mod tests {
         }
     }
 
-    /// The default world's tree: ironworking -> steelmaking -> {steel toolmaking, fine steelwork} -> machining.
+    /// The default world's tree: the comprehensive tree on main, rooted at root and basic crafts.
     fn default_tree() -> Vec<TechSnapshot> {
         let state = crate::scenario::load_example(0).expect("load firm_tester");
         crate::sim_bridge::capture_techs(&state)
@@ -1577,26 +1589,28 @@ mod tests {
     #[test]
     fn default_world_techs_have_tiers_and_industries() {
         let techs = default_tree();
-        assert_eq!(techs.len(), 5, "{techs:#?}");
+        assert_eq!(techs.len(), 138, "{techs:#?}");
         let by_id: BTreeMap<usize, &TechSnapshot> = techs.iter().map(|t| (t.id, t)).collect();
         assert_eq!(by_id[&1].tier, 0);
-        assert_eq!(by_id[&2].tier, 1);
-        assert_eq!(by_id[&3].tier, 2);
-        assert_eq!(by_id[&4].tier, 2);
-        assert_eq!(by_id[&5].tier, 3);
-        assert_eq!(by_id[&1].status, TechStatus::Discovered, "ironworking is a start tech");
-        assert_eq!(by_id[&2].status, TechStatus::Available);
-        assert_eq!(by_id[&5].status, TechStatus::Locked);
-        assert_eq!(by_id[&5].parents, vec![3, 4]);
-        assert_eq!(industry_order(&techs), vec!["metallurgy", "smithing", "tools"]);
-        assert!(!by_id[&2].processes.is_empty() && !by_id[&2].goods.is_empty());
+        assert_eq!(by_id[&100].tier, 0);
+        assert_eq!(by_id[&1].status, TechStatus::Discovered, "basic crafts is a start tech");
+        assert_eq!(by_id[&100].status, TechStatus::Discovered, "root is a start tech");
+        // Every tech's tier is one more than its highest parent's tier.
+        for t in &techs {
+            let want = t.parents.iter().map(|p| by_id[p].tier + 1).max().unwrap_or(0);
+            assert_eq!(t.tier, want, "tech {} tier", t.id);
+        }
+        assert!(techs.iter().any(|t| t.status == TechStatus::Available));
+        assert!(techs.iter().any(|t| t.status == TechStatus::Locked));
+        assert_eq!(industry_order(&techs).len(), 18);
+        assert!(techs.iter().any(|t| !t.processes.is_empty()));
     }
 
     #[test]
     fn lower_tiers_sit_below_higher_tiers() {
         let techs = default_tree();
         let layout = compute_layout(&techs);
-        assert_eq!(layout.max_tier, 3);
+        assert_eq!(layout.max_tier, 8);
         for a in &layout.cards {
             for b in &layout.cards {
                 if a.tier < b.tier {
@@ -1612,7 +1626,7 @@ mod tests {
             assert!(layout.tier_centers[t] < layout.tier_centers[t - 1]);
         }
         // Tier rules sit between adjacent rows.
-        assert_eq!(layout.rules.len(), 3);
+        assert_eq!(layout.rules.len(), 8);
         for rule in &layout.rules {
             let below = layout.card(techs.iter().find(|t| t.tier == rule.lower_tier).unwrap().id).unwrap();
             let above = layout.card(techs.iter().find(|t| t.tier == rule.lower_tier + 1).unwrap().id).unwrap();
@@ -1626,15 +1640,17 @@ mod tests {
         // A wider synthetic tree: 6 industries, 7 tiers, several techs per cell.
         for i in 0..40 {
             let ind = ["farming", "cloth", "pottery"][i % 3];
-            techs.push(tech(100 + i, i % 7, ind, &[], TechStatus::Locked));
+            techs.push(tech(1000 + i, i % 7, ind, &[], TechStatus::Locked));
         }
         let layout = compute_layout(&techs);
-        assert_eq!(layout.bands.len(), 6);
+        assert_eq!(layout.bands.len(), 21);
         for w in layout.bands.windows(2) {
             assert!(w[0].x1 <= w[1].x0, "bands must not overlap: {:?} {:?}", w[0], w[1]);
         }
-        let washes: BTreeSet<u32> = layout.bands.iter().map(|b| b.wash).collect();
-        assert_eq!(washes.len(), layout.bands.len(), "each industry gets its own wash");
+        // The wash palette cycles, so neighbouring bands must differ.
+        for w in layout.bands.windows(2) {
+            assert_ne!(w[0].wash, w[1].wash, "neighbouring bands {:?} and {:?} share a wash", w[0].name, w[1].name);
+        }
         for card in &layout.cards {
             let t = techs.iter().find(|t| t.id == card.tech).unwrap();
             let band = layout.bands.iter().find(|b| b.name == industry_of(t)).unwrap();
@@ -1673,11 +1689,12 @@ mod tests {
             assert!(dark > 10, "rule at {y} has dots: {dark}");
             assert!(dark < row.len() / 2, "rule at {y} is dotted, not solid: {dark}/{}", row.len());
         }
-        // Curves: pixels between steelmaking (tier 1) and steel toolmaking (tier 2) are drawn.
+        // Curves: pixels between iron and bronze working (12) and steelmaking (32) are drawn.
         let edges = edges_of(&techs);
-        assert_eq!(edges.len(), 5);
-        let from = layout.card(2).unwrap();
-        let to = layout.card(3).unwrap();
+        assert_eq!(edges.len(), 180);
+        assert!(edges.contains(&Edge { from: 12, to: 32 }));
+        let from = layout.card(12).unwrap();
+        let to = layout.card(32).unwrap();
         let curve = edge_curve(from, to, 11.0);
         let mid = cubic(curve, 0.5);
         let mut found = false;
@@ -1693,10 +1710,10 @@ mod tests {
         // Arrowhead just under the child card: wider than the stroke.
         let y = (to.bottom() + 6.0) as usize;
         let wide = ((to.cx() - 8.0) as usize..(to.cx() + 8.0) as usize).filter(|&x| chart.pixel(x, y)[0] < 0xB0).count();
-        assert!(wide >= 4, "arrowhead under card 3: {wide}");
+        assert!(wide >= 4, "arrowhead under card 32: {wide}");
 
         // Selection highlights the selected tech's paths in terracotta.
-        let sel = draw_chart(&layout, &techs, Some(2));
+        let sel = draw_chart(&layout, &techs, Some(12));
         let terracotta = rgb(HIGHLIGHT);
         let count = |c: &Canvas| {
             let mut n = 0;
@@ -1717,11 +1734,12 @@ mod tests {
     fn edge_styles_follow_discovery_and_selection() {
         let techs = default_tree();
         let e = |from, to| Edge { from, to };
-        assert_eq!(edge_style(e(1, 2), &techs, None), EdgeStyle::Satisfied);
-        assert_eq!(edge_style(e(2, 3), &techs, None), EdgeStyle::Pending);
-        assert_eq!(edge_style(e(2, 3), &techs, Some(3)), EdgeStyle::Highlight);
-        assert_eq!(edge_style(e(3, 5), &techs, Some(3)), EdgeStyle::Highlight);
-        assert_eq!(edge_style(e(1, 2), &techs, Some(5)), EdgeStyle::Satisfied);
+        // basic crafts (1, discovered) -> iron and bronze working (12) -> steelmaking (32).
+        assert_eq!(edge_style(e(1, 12), &techs, None), EdgeStyle::Satisfied);
+        assert_eq!(edge_style(e(12, 32), &techs, None), EdgeStyle::Pending);
+        assert_eq!(edge_style(e(12, 32), &techs, Some(32)), EdgeStyle::Highlight);
+        assert_eq!(edge_style(e(1, 12), &techs, Some(12)), EdgeStyle::Highlight);
+        assert_eq!(edge_style(e(1, 12), &techs, Some(32)), EdgeStyle::Satisfied);
     }
 
     fn lifecycle_world() -> World {
@@ -1752,17 +1770,17 @@ mod tests {
         w.run_system_once(refresh_tech_tree).unwrap();
         w.run_system_once(refresh_tech_tree).unwrap();
         assert_eq!(count::<TechTreeRoot>(&mut w), 1);
-        assert_eq!(count::<TechCard>(&mut w), 5);
+        assert_eq!(count::<TechCard>(&mut w), 138);
         let cards: Vec<Entity> = w.query_filtered::<Entity, With<TechCard>>().iter(&w).collect();
 
         // A new day changes statuses: cards are updated in place, not respawned.
         {
             let mut snap = w.resource_mut::<SimSnapshot>();
             for t in snap.techs.iter_mut() {
-                if t.id == 2 {
+                if t.id == 12 {
                     t.status = TechStatus::Discovered;
                 }
-                if t.id == 3 || t.id == 4 {
+                if t.id == 32 {
                     t.status = TechStatus::Available;
                 }
             }
@@ -1773,7 +1791,7 @@ mod tests {
         let badge = w
             .query::<(&TechCardText, &Text)>()
             .iter(&w)
-            .find(|(k, _)| **k == TechCardText::Badge(2))
+            .find(|(k, _)| **k == TechCardText::Badge(12))
             .map(|(_, t)| t.0.clone());
         assert_eq!(badge.as_deref(), Some("Discovered"));
 
@@ -1789,7 +1807,7 @@ mod tests {
         w.resource_mut::<TechTreeState>().open = true;
         w.run_system_once(refresh_tech_tree).unwrap();
         assert_eq!(count::<TechTreeRoot>(&mut w), 1);
-        assert_eq!(count::<TechCard>(&mut w), 5);
+        assert_eq!(count::<TechCard>(&mut w), 138);
         let image = w.query_filtered::<&ImageNode, With<TechTreeImage>>().single(&w).unwrap().image.clone();
         assert_eq!(image, handle);
     }

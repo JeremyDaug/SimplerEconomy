@@ -15,6 +15,7 @@ pub mod lens;
 pub mod lens_ui;
 pub mod palette;
 pub mod scenario;
+pub mod scenario_adapt;
 pub mod scene;
 pub mod sim_bridge;
 pub mod tech_tree;

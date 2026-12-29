@@ -231,6 +231,31 @@ impl Factuals {
         }
     }
 
+    /// # Core Dir
+    ///
+    /// The `data/core` folder holding the core goods.
+    ///
+    /// Prefers `data/core` next to the executable, so a portable build finds
+    /// it on another machine, then `data/core` under the current folder.
+    /// Falls back to the crate root from the build. Returns that folder.
+    fn core_dir() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let next_to_exe = dir.join("data/core");
+                if next_to_exe.join("goods.toml").exists() {
+                    return next_to_exe;
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let here = cwd.join("data/core");
+            if here.join("goods.toml").exists() {
+                return here;
+            }
+        }
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/core")
+    }
+
     /// # Load From Dir
     ///
     /// `dir` is a world-data folder.
@@ -247,7 +272,7 @@ impl Factuals {
     fn load_from_dir(dir: &Path) -> Result<Self, FactualsLoadError> {
         let mut factuals = Self::new();
         // Load core first (goods 0-11 and their processes). Always present.
-        let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/core");
+        let core = Self::core_dir();
         if core.join("goods.toml").exists() {
             factuals.goods = Good::load_from_path(core.join("goods.toml"))?;
         }
