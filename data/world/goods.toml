@@ -660,14 +660,6 @@ decay_rate = 0.05
 storage = { classes = ["liquids"] }
 
 [[goods]]
-id = 113
-name = "machine_tools"
-mass = 50.0
-volume = 0.2
-decay_rate = 0.0005
-tags = ["industrial"]
-
-[[goods]]
 id = 114
 name = "improved_cart"
 mass = 80.0
@@ -786,13 +778,6 @@ mass = 0.0
 volume = 0.0
 decay_rate = 1.0
 tags = ["restricted"]
-
-[[goods]]
-id = 130
-name = "steel"
-mass = 2.0
-volume = 0.001
-decay_rate = 0.0005
 
 [[goods]]
 id = 131

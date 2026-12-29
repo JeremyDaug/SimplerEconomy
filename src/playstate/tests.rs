@@ -4352,7 +4352,7 @@ mod trade_should {
         for id in [42usize, 43, 44] {
             let mut pop = crate::game::pop::Pop::new(id);
             pop.demographics.household = crate::game::household::Household::with_count(if id == 44 { 50.0 } else { 5.0 });
-            let job = if id == 44 { longshore } else { 124 };
+            let job = if id == 44 { longshore } else { 61 };
             pop.job = crate::game::job::Job::new([JobLine::new(job, Some(if id == 44 { 20.0 } else { 4.0 }), Vec::new()), JobLine::new(0, None, Vec::new())]);
             pop.property.insert(DUCKATS, PopPRow::new(5000.0));
             market.pops.insert(id);

@@ -196,7 +196,6 @@ description = "Tools that make other tools. Foundation for machinery."
 categories = ["machinery"]
 cost = 1200.0
 parents = [12]
-goods = [113]
 processes = [113]
 
 # --- Distribution & infrastructure ---
@@ -323,7 +322,7 @@ description = "Furniture, cooking utensils, and simple household goods."
 categories = ["crafts"]
 cost = 600.0
 parents = [1, 12]
-goods = [124, 125]
+goods = [125]
 processes = [124, 125]
 
 
@@ -408,7 +407,6 @@ description = "Consistent steel from iron. Unlocks better tools and machines."
 categories = ["metallurgy"]
 cost = 1725
 parents = [12]
-goods = [130]
 processes = [130]
 [[techs.desire_changes]]
 change = "remove_good"
@@ -1051,7 +1049,7 @@ goods = [10017]
 processes = [247]
 [[techs.desire_changes]]
 change = "lower_desire"
-with = 113
+with = 59
 [[techs]]
 id = 97
 name = "machine efficiency"
@@ -1077,7 +1075,7 @@ description = "Water routes for bulk goods."
 categories = ["transport"]
 cost = 1540
 parents = [18]
-processes = [250]
+processes = [298]
 [[techs]]
 id = 200
 name = "locomotive improvements"

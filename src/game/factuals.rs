@@ -1254,19 +1254,36 @@ tags = [{ credit = { institution = 2 } }]
     #[test]
     fn make_each_subsistence_good_three_times_slower_than_its_craft() {
         // Per unit of time, at the world's household-day, each option's
-        // first output against the fastest craft that makes the same good,
-        // counting only time.
+        // first output against the fastest craft that makes the same good.
+        // Crafts now spend labor goods (200-204, each made from 1 time)
+        // instead of time, so a craft's effort counts that labor as time.
+        // `Process::is_craft` still requires time, so the craft check is
+        // repeated here with the labor counted.
         let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
         let day = factuals.household_day();
+        let effort = |process: &crate::game::process::Process| {
+            let labor: f64 = process
+                .inputs
+                .iter()
+                .filter(|input| (200..=204).contains(&input.good) && !input.is_optional())
+                .map(|input| input.amount)
+                .sum();
+            process.required_time() + labor
+        };
         for option in crate::game::pop::subsistence_options(&factuals) {
             let output = option.outputs[0].clone();
             let rate = output.amount / (option.required_time() * day);
             let craft = factuals
                 .each_process()
-                .filter(|process| process.is_craft())
+                .filter(|process| {
+                    !process.is_subsistence()
+                        && !process.is_labor()
+                        && !process.process_tags.iter().any(|tag| matches!(tag, crate::game::process::ProcessTag::Industrial))
+                        && effort(process) > 0.0
+                })
                 .filter_map(|process| {
                     let made: f64 = process.outputs.iter().filter(|row| row.good == output.good).map(|row| row.amount).sum();
-                    (made > 0.0).then(|| made / process.required_time())
+                    (made > 0.0).then(|| made / effort(process))
                 })
                 .fold(0.0, f64::max);
             assert!(craft >= 3.0 * rate, "{}: craft {craft} option {rate}", option.name);

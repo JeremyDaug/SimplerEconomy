@@ -57,7 +57,7 @@ pub const BAND_WASHES: [u32; 8] = [
 pub const MIN_ZOOM: f32 = 0.1;
 
 pub const CARD_W: f32 = 168.0;
-pub const CARD_H: f32 = 78.0;
+pub const CARD_H: f32 = 94.0;
 const CARD_GAP: f32 = 16.0;
 const BAND_PAD: f32 = 16.0;
 const MIN_BAND_W: f32 = 180.0;
@@ -665,6 +665,29 @@ pub fn pan_after_zoom(pan: Vec2, old_zoom: f32, new_zoom: f32, chart: Vec2, view
     view_center - center - (view_center - pan - center) * (new_zoom / old_zoom)
 }
 
+/// # Clamp Chart Pan
+///
+/// Pan kept so the scaled chart stays within the viewport: centered on an
+/// axis where the scaled chart is smaller than the viewport, and otherwise
+/// kept covering the viewport so no blank shows past a chart edge.
+///
+/// `pan` places the unscaled top-left; the chart is scaled about its
+/// center, so the clamp works on the scaled edges and converts back.
+pub fn clamp_chart_pan(pan: Vec2, zoom: f32, chart: Vec2, view: Vec2) -> Vec2 {
+    let axis = |pan: f32, size: f32, view: f32| {
+        let shift = size * (1.0 - zoom) * 0.5;
+        let scaled = size * zoom;
+        let edge = pan + shift;
+        let edge = if scaled <= view {
+            (view - scaled) * 0.5
+        } else {
+            edge.clamp(view - scaled, 0.0)
+        };
+        edge - shift
+    };
+    Vec2::new(axis(pan.x, chart.x, view.x), axis(pan.y, chart.y, view.y))
+}
+
 /// # Draw Chart
 ///
 /// Rasterizes industry bands, dotted tier rules, and prerequisite curves
@@ -885,7 +908,13 @@ fn spawn_card(p: &mut ChildSpawnerCommands, rect: &CardRect, t: &TechSnapshot, s
         BackgroundColor(hex(card_fill(t.status))),
     ))
     .with_children(|c| {
-        c.spawn((label(pretty_name(&t.name), 15.0, if t.status == TechStatus::Locked { MUTED } else { INK }), TechCardText::Name(t.id), TextLayout::no_wrap()));
+        // Wrap long names onto two lines inside the card instead of clipping them.
+        c.spawn((
+            label(pretty_name(&t.name), 15.0, if t.status == TechStatus::Locked { MUTED } else { INK }),
+            TechCardText::Name(t.id),
+            TextLayout::justify(Justify::Center),
+            Node { width: percent(100), ..default() },
+        ));
         c.spawn((
             TechBadge(t.id),
             Node { padding: UiRect::axes(px(6), px(1)), border: UiRect::all(px(1)), ..default() },
@@ -1410,6 +1439,14 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
                 ui.state.pan = default_chart_pan(chart, ui.state.zoom, Vec2::new(view_w, view_h));
                 mem.bottom_pending = false;
             }
+        }
+    }
+
+    for computed in ui.scrolls.iter() {
+        let view = Vec2::new(computed.size.x, computed.size.y) * computed.inverse_scale_factor;
+        if view.x > 1.0 && view.y > 1.0 {
+            let chart = Vec2::new(mem.layout.width, mem.layout.height);
+            ui.state.pan = clamp_chart_pan(ui.state.pan, ui.state.zoom, chart, view);
         }
     }
 

@@ -277,7 +277,16 @@ fn strip_share_goods(path: &Path) -> std::io::Result<()> {
     };
     let Some(rows) = value.get_mut("goods").and_then(|g| g.as_array_mut()) else { return Ok(()) };
     let before = rows.len();
-    rows.retain(|row| row.get("id").and_then(|i| i.as_integer()).is_none_or(|id| (id as usize) < SHARE_BASE));
+    // Industry goods of the comprehensive tree also sit at ids 10000 and up,
+    // so drop only rows tagged share, not every id from SHARE_BASE.
+    rows.retain(|row| {
+        let tagged_share = row
+            .get("tags")
+            .and_then(|t| t.as_array())
+            .is_some_and(|tags| tags.iter().any(|t| t.as_str() == Some("share")));
+        let template = row.get("id").and_then(|i| i.as_integer()) == Some((SHARE_BASE - 1) as i64);
+        !tagged_share || template
+    });
     if rows.len() != before {
         std::fs::write(path, toml::to_string(&value).unwrap_or(text))?;
     }
