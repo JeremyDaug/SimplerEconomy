@@ -257,10 +257,17 @@ pub(crate) fn export_scenario(
     std::fs::write(out_dir.join("nations.toml"), nations(state)).map_err(io)?;
     std::fs::write(out_dir.join("institutions.toml"), institutions(state)).map_err(io)?;
     write_external(state, &out_dir.join("external_market.toml")).map_err(io)?;
-    std::fs::write(
-        out_dir.join(EXPORT_MARKER),
-        format!("# Written by the visualizer's scenario export. This folder is a whole world.\nturn = {}\n", state.turn),
-    ).map_err(io)?;
+    let mut marker = format!(
+        "# Written by the visualizer's scenario export. This folder is a whole world.\nturn = {}\n",
+        state.turn
+    );
+    if let Some(id) = state.player_pop {
+        let _ = writeln!(marker, "player_pop = {id}");
+    }
+    if let Some(id) = state.player_firm {
+        let _ = writeln!(marker, "player_firm = {id}");
+    }
+    std::fs::write(out_dir.join(EXPORT_MARKER), marker).map_err(io)?;
     Ok(out_dir.to_path_buf())
 }
 
@@ -353,6 +360,10 @@ fn firms(state: &PlayState) -> String {
         let firm = &state.actors.firms[&id];
         let _ = write!(out, "\n[[firms]]\nid = {id}\nname = {}\n", q(&firm.name));
         let _ = writeln!(out, "shareholders_written = true");
+        let owners = state.market.owners_of(simpler_economy::game::market::OwnershipSubject::Firm(id));
+        if !owners.is_empty() {
+            let _ = writeln!(out, "owners = {}", ids(&owners));
+        }
         let _ = writeln!(out, "shares_outstanding = {}", f(firm.shares_outstanding));
         let _ = writeln!(out, "structure = {}", q(&format!("{:?}", firm.structure)));
         let _ = writeln!(out, "max_shares_per_member = {}", f(firm.max_shares_per_member));

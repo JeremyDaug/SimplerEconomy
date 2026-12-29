@@ -33,6 +33,10 @@ pub(crate) const EXPORT_MARKER: &str = "export.toml";
 pub(crate) struct Scenario {
     /// Turn the scenario starts on. 0 unless the export stored one.
     pub(crate) turn: u64,
+    /// Exported player pop id, when the export carried one.
+    pub(crate) player_pop: Option<usize>,
+    /// Exported player firm id, when the export carried one.
+    pub(crate) player_firm: Option<usize>,
     pub(crate) species: Vec<Species>,
     pub(crate) cultures: Vec<Culture>,
     pub(crate) pops: Vec<Pop>,
@@ -453,7 +457,30 @@ pub(crate) fn load_scenario(dir: &Path, factuals: &mut Factuals) -> Result<Scena
     let mut market = load_market(&dir.join("market.toml"), &goods, &pops)?;
     let firms = load_firms(&dir.join("firms.toml"), &processes, &goods, &mut market)?;
     let turn = market_turn(&dir.join("market.toml"))?;
-    Ok(Scenario { turn, species, cultures, pops, firms, market })
+    let (player_pop, player_firm) = load_export_player(&dir.join(EXPORT_MARKER))?;
+    Ok(Scenario { turn, player_pop, player_firm, species, cultures, pops, firms, market })
+}
+
+/// # Load Export Player
+///
+/// Reads player_pop and player_firm from an export marker file when
+/// present. Returns (None, None) when the file does not exist or omits
+/// those fields.
+fn load_export_player(path: &Path) -> Result<(Option<usize>, Option<usize>), ScenarioError> {
+    if !path.exists() {
+        return Ok((None, None));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| ScenarioError::new(format!("{}: {err}", path.display())))?;
+    let value: toml::Value = toml::from_str(&text)
+        .map_err(|err| ScenarioError::new(format!("{}: {err}", path.display())))?;
+    let id = |key: &str| {
+        value
+            .get(key)
+            .and_then(|v| v.as_integer())
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    Ok((id("player_pop"), id("player_firm")))
 }
 
 /// # Load Goods

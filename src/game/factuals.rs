@@ -840,6 +840,48 @@ impl Factuals {
         day
     }
 
+    /// # Labor Time Per Unit
+    ///
+    /// Time required to produce one unit of labor good `good`.
+    ///
+    /// Looks for a [`Process::is_labor`] process whose only required input is
+    /// [`TIME`] and whose non-fixed output includes `good`. When several exist,
+    /// the lowest process id wins. Returns `None` when `good` is not such a
+    /// labor good.
+    pub fn labor_time_per_unit(&self, good: usize) -> Option<f64> {
+        let mut best: Option<(usize, f64)> = None;
+        for (&id, process) in &self.processes {
+            if !process.is_labor() {
+                continue;
+            }
+            let time = process.required_time();
+            if time <= 0.0 {
+                continue;
+            }
+            let only_time = process
+                .inputs
+                .iter()
+                .all(|input| input.is_optional() || input.good == crate::game::good::TIME);
+            if !only_time {
+                continue;
+            }
+            let made: f64 = process
+                .outputs
+                .iter()
+                .filter(|row| !row.fixed && row.good == good)
+                .map(|row| row.amount)
+                .sum();
+            if made > 0.0 {
+                let per_unit = time / made;
+                debug_assert!(per_unit.is_finite() && per_unit > 0.0);
+                if best.is_none_or(|(best_id, _)| id < best_id) {
+                    best = Some((id, per_unit));
+                }
+            }
+        }
+        best.map(|(_, per_unit)| per_unit)
+    }
+
     /// # Land Use
     ///
     /// The good land is rented as.
@@ -1254,36 +1296,19 @@ tags = [{ credit = { institution = 2 } }]
     #[test]
     fn make_each_subsistence_good_three_times_slower_than_its_craft() {
         // Per unit of time, at the world's household-day, each option's
-        // first output against the fastest craft that makes the same good.
-        // Crafts now spend labor goods (200-204, each made from 1 time)
-        // instead of time, so a craft's effort counts that labor as time.
-        // `Process::is_craft` still requires time, so the craft check is
-        // repeated here with the labor counted.
+        // first output against the fastest craft that makes the same good,
+        // counting raw time and labor goods via the shared work-time helper.
         let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
         let day = factuals.household_day();
-        let effort = |process: &crate::game::process::Process| {
-            let labor: f64 = process
-                .inputs
-                .iter()
-                .filter(|input| (200..=204).contains(&input.good) && !input.is_optional())
-                .map(|input| input.amount)
-                .sum();
-            process.required_time() + labor
-        };
         for option in crate::game::pop::subsistence_options(&factuals) {
             let output = option.outputs[0].clone();
             let rate = output.amount / (option.required_time() * day);
             let craft = factuals
                 .each_process()
-                .filter(|process| {
-                    !process.is_subsistence()
-                        && !process.is_labor()
-                        && !process.process_tags.iter().any(|tag| matches!(tag, crate::game::process::ProcessTag::Industrial))
-                        && effort(process) > 0.0
-                })
+                .filter(|process| process.is_craft_in(&factuals))
                 .filter_map(|process| {
                     let made: f64 = process.outputs.iter().filter(|row| row.good == output.good).map(|row| row.amount).sum();
-                    (made > 0.0).then(|| made / effort(process))
+                    (made > 0.0).then(|| made / process.work_time(&factuals))
                 })
                 .fold(0.0, f64::max);
             assert!(craft >= 3.0 * rate, "{}: craft {craft} option {rate}", option.name);

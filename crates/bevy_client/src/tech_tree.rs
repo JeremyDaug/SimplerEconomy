@@ -2002,24 +2002,47 @@ mod tests {
         let to = layout.card(22).unwrap();
         assert!(is_long_edge(from, to));
         assert!(!is_long_edge(layout.card(12).unwrap(), layout.card(32).unwrap()));
-        let mid = cubic(edge_curve(from, to, 11.0), 0.5);
-        let inked = |c: &Canvas| {
+        let curve = edge_curve(from, to, 11.0);
+        let plain = draw_chart(&layout, &techs, None);
+        let selected = draw_chart(&layout, &techs, Some(22));
+        // Compare pixels along the middle of the curve: unselected must not
+        // draw the terracotta link, and selecting the tech must paint it.
+        let terracotta = |c: &Canvas, pt: Vec2| {
             let mut n = 0;
             for dy in -3..=3 {
                 for dx in -3..=3 {
-                    // Highlighted links are terracotta, so compare against the band wash instead of darkness.
-                    let px_ = c.pixel((mid.x as i64 + dx) as usize, (mid.y as i64 + dy) as usize);
-                    if px_[0] as i32 - px_[2] as i32 > 40 || px_[0] < 0xB0 {
+                    let px_ = c.pixel((pt.x as i64 + dx) as usize, (pt.y as i64 + dy) as usize);
+                    if px_[0] as i32 - px_[2] as i32 > 40 {
                         n += 1;
                     }
                 }
             }
             n
         };
-        assert_eq!(inked(&draw_chart(&layout, &techs, None)), 0, "long link is not drawn across the chart");
-        assert!(inked(&draw_chart(&layout, &techs, Some(22))) > 0, "selecting the tech draws its long link");
+        let dark = |c: &Canvas, pt: Vec2| {
+            let mut n = 0;
+            for dy in -3..=3 {
+                for dx in -3..=3 {
+                    let px_ = c.pixel((pt.x as i64 + dx) as usize, (pt.y as i64 + dy) as usize);
+                    if px_[0] < 0xB0 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let mid = cubic(curve, 0.5);
+        assert_eq!(terracotta(&plain, mid), 0, "unselected long link is not highlighted");
+        assert!(terracotta(&selected, mid) > 0, "selecting the tech draws its long link");
+        // At least one midpoint sample away from band/tier rules must be completely un-inked when unselected.
+        let clear_sample = [0.35, 0.42, 0.5, 0.58, 0.65]
+            .into_iter()
+            .any(|t| {
+                let pt = cubic(curve, t);
+                dark(&plain, pt) == 0 && terracotta(&selected, pt) > 0
+            });
+        assert!(clear_sample, "long link is not drawn across the chart when unselected");
         // The stub leaving basic crafts is drawn just above its card.
-        let plain = draw_chart(&layout, &techs, None);
         let stub_y = (from.top() - EDGE_STUB * 0.5) as usize;
         let stub = ((from.cx() - 2.0) as usize..=(from.cx() + 2.0) as usize).filter(|&x| plain.pixel(x, stub_y)[0] < 0xB0).count();
         assert!(stub > 0, "stub above basic crafts");

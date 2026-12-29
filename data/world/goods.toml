@@ -940,238 +940,238 @@ decay_rate = 0.01
 
 # Auto-added for process coverage
 [[goods]]
-id = 10000
+id = 500
 name = "crop_specialization"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10001
+id = 501
 name = "agricultural_science"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10002
+id = 502
 name = "blasting"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10003
+id = 503
 name = "mineral_processing"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10004
+id = 504
 name = "coke_smelting"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10005
+id = 505
 name = "steel_refining"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10006
+id = 506
 name = "tool_steel"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10007
+id = 507
 name = "structural_steel"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10008
+id = 508
 name = "electric_furnace"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10009
+id = 509
 name = "windmill_improvements"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10010
+id = 510
 name = "coal_handling"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10011
+id = 511
 name = "refined_fuels"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10012
+id = 512
 name = "milling_improvements"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10013
+id = 513
 name = "refrigeration_basics"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10014
+id = 514
 name = "dyes_and_pigments"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10015
+id = 515
 name = "chemical_engineering"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10016
+id = 516
 name = "precision_tools"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10017
+id = 517
 name = "automated_machinery"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10018
+id = 518
 name = "canal_transport"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10019
+id = 519
 name = "internal_combustion"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10020
+id = 520
 name = "transport_efficiency"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10021
+id = 521
 name = "statistical_methods"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10022
+id = 522
 name = "artillery"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10023
+id = 523
 name = "military_science"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10024
+id = 524
 name = "libraries_and_archives"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10025
+id = 525
 name = "antiseptics"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10026
+id = 526
 name = "medical_science"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10027
+id = 527
 name = "radio"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10028
+id = 528
 name = "better_looms"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10029
+id = 529
 name = "textile_finishing"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10030
+id = 530
 name = "metal_utensils"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10031
+id = 531
 name = "crafts_quality"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10032
+id = 532
 name = "modular_building"
 mass = 1.0
 volume = 0.001
 decay_rate = 0.01
 
 [[goods]]
-id = 10033
+id = 533
 name = "construction_efficiency"
 mass = 1.0
 volume = 0.001

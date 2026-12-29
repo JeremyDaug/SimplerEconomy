@@ -1607,7 +1607,7 @@ impl PlayState {
         for id in pop_ids {
             let Some(pop) = self.actors.pops.get(&id) else { continue };
             for line in &pop.job.lines {
-                let craft = self.factuals.get_process(line.process).is_some_and(|process| process.is_craft());
+                let craft = self.factuals.get_process(line.process).is_some_and(|process| process.is_craft_in(&self.factuals));
                 if craft && line.completed > 0.0 {
                     *pop_runs.entry(line.process).or_insert(0.0) += line.completed;
                 }

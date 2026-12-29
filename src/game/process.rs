@@ -150,6 +150,21 @@ impl Process {
             && self.required_time() > 0.0
     }
 
+    /// # Is Craft In
+    ///
+    /// Whether a pop can run this process as a cottage craft in `factuals`.
+    ///
+    /// Like [`Self::is_craft`], but also recognizes crafts that spend labor
+    /// goods convertible from [`TIME`], see [`Self::work_time`], and excludes
+    /// [`Self::is_institution`]. Returns that check.
+    pub fn is_craft_in(&self, factuals: &crate::game::factuals::Factuals) -> bool {
+        !self.is_subsistence()
+            && !self.is_labor()
+            && !self.is_institution()
+            && !self.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+            && self.work_time(factuals) > 0.0
+    }
+
     /// # Required Time
     ///
     /// Required good [`TIME`] one iteration consumes.
@@ -162,6 +177,44 @@ impl Process {
             .filter(|input| input.good == TIME && !input.is_optional())
             .map(|input| input.amount)
             .sum();
+        debug_assert!(time.is_finite() && time >= 0.0);
+        time
+    }
+
+    /// # Self Supplies Labor
+    ///
+    /// Time per unit for labor good `good` when a pop supplies it from its own
+    /// [`TIME`] instead of buying it.
+    ///
+    /// Processes that already take raw [`TIME`] keep their existing behavior
+    /// and return `None`. Otherwise returns [`Factuals::labor_time_per_unit`].
+    pub fn self_supplies_labor(&self, good: usize, factuals: &crate::game::factuals::Factuals) -> Option<f64> {
+        if self.required_time() > 0.0 {
+            return None;
+        }
+        factuals.labor_time_per_unit(good)
+    }
+
+    /// # Work Time
+    ///
+    /// Required [`TIME`] of one iteration, or—when the process takes no raw
+    /// time—the time equivalent of its required labor-good inputs in `factuals`.
+    ///
+    /// Optional inputs and bucket slots are left out. Returns the sum.
+    pub fn work_time(&self, factuals: &crate::game::factuals::Factuals) -> f64 {
+        let raw = self.required_time();
+        if raw > 0.0 {
+            return raw;
+        }
+        let mut time = 0.0;
+        for input in &self.inputs {
+            if input.is_optional() || input.is_bucket() {
+                continue;
+            }
+            if let Some(per_unit) = factuals.labor_time_per_unit(input.good) {
+                time += input.amount * per_unit;
+            }
+        }
         debug_assert!(time.is_finite() && time >= 0.0);
         time
     }

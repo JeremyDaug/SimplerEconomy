@@ -1351,6 +1351,84 @@ mod produce_should {
     }
 
     #[test]
+    fn a_craft_consuming_a_labor_good_runs_from_the_pops_time() {
+        const LABOR_GOOD: usize = 50;
+        const GRAIN: usize = 51;
+        const BREAD: usize = 52;
+        let mut make_labor = work(
+            10,
+            vec![input(TIME, 2.0, InputType::Destroyed, false)],
+            Some((LABOR_GOOD, 1.0)),
+        );
+        make_labor.process_tags.push(crate::game::process::ProcessTag::Labor);
+        let bake = work(
+            11,
+            vec![
+                input(LABOR_GOOD, 1.5, InputType::Destroyed, false),
+                input(GRAIN, 1.0, InputType::Destroyed, false),
+            ],
+            Some((BREAD, 4.0)),
+        );
+        let factuals = world(vec![make_labor, bake]);
+        let craft = factuals.get_process(11).unwrap();
+        assert!(craft.is_craft_in(&factuals));
+        near(craft.work_time(&factuals), 3.0);
+        let val = crate::game::pop::line_value(craft, None, &factuals);
+        near(val.output, 4.0);
+        near(val.cost, 1.0);
+        near(val.per_time, 1.0);
+
+        let mut pop = Pop::new(1);
+        pop.job = Job::new([line(11, Some(2.0), Vec::new()), line(0, Some(0.0), Vec::new())]);
+        pop.property.insert(TIME, PopPRow::new(10.0));
+        pop.property.insert(GRAIN, PopPRow::new(2.0));
+        pop.produce(&factuals);
+
+        near(pop.job.lines[0].completed, 2.0);
+        near(row(&pop, BREAD).produced, 8.0);
+        near(row(&pop, GRAIN).spent, 2.0);
+        near(row(&pop, TIME).spent, 6.0);
+        near(row(&pop, TIME).quantity, 4.0);
+        assert!(pop.property.get(&LABOR_GOOD).is_none());
+    }
+
+    #[test]
+    fn a_craft_consuming_a_labor_good_uses_held_labor_before_time() {
+        const LABOR_GOOD: usize = 50;
+        const GRAIN: usize = 51;
+        const BREAD: usize = 52;
+        let mut make_labor = work(
+            10,
+            vec![input(TIME, 2.0, InputType::Destroyed, false)],
+            Some((LABOR_GOOD, 1.0)),
+        );
+        make_labor.process_tags.push(crate::game::process::ProcessTag::Labor);
+        let bake = work(
+            11,
+            vec![
+                input(LABOR_GOOD, 1.5, InputType::Destroyed, false),
+                input(GRAIN, 1.0, InputType::Destroyed, false),
+            ],
+            Some((BREAD, 4.0)),
+        );
+        let factuals = world(vec![make_labor, bake]);
+
+        let mut pop = Pop::new(1);
+        pop.job = Job::new([line(11, None, Vec::new()), line(0, Some(0.0), Vec::new())]);
+        pop.property.insert(LABOR_GOOD, PopPRow::new(2.0));
+        pop.property.insert(TIME, PopPRow::new(2.0));
+        pop.property.insert(GRAIN, PopPRow::new(5.0));
+        pop.produce(&factuals);
+
+        near(pop.job.lines[0].completed, 2.0);
+        near(row(&pop, BREAD).produced, 8.0);
+        near(row(&pop, LABOR_GOOD).spent, 2.0);
+        near(row(&pop, LABOR_GOOD).quantity, 0.0);
+        near(row(&pop, TIME).spent, 2.0);
+        near(row(&pop, TIME).quantity, 0.0);
+    }
+
+    #[test]
     fn a_process_effect_is_stored() {
         let mut pop = Pop::new(1);
         pop.job = Job::new([line(1, Some(2.0), Vec::new()), line(0, Some(0.0), Vec::new())]);

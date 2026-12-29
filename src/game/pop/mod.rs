@@ -726,7 +726,7 @@ impl Pop {
             let Some(process) = factuals.get_process(*process_id) else {
                 continue;
             };
-            let iterations = self.planned_iterations(process, *target);
+            let iterations = self.planned_iterations(process, *target, factuals);
             if iterations <= 0.0 {
                 continue;
             }
@@ -739,6 +739,19 @@ impl Pop {
                 } else {
                     iterations * input.amount
                 };
+                if !input.is_bucket() {
+                    if let Some(per_unit) = process.self_supplies_labor(input.good, factuals) {
+                        let from_stock = self.available(input.good).min(need);
+                        if from_stock > 0.0 {
+                            self.reserve_up_to(input.good, from_stock);
+                        }
+                        let short = (need - from_stock).max(0.0);
+                        if short > 0.0 {
+                            self.reserve_up_to(TIME, short * per_unit);
+                        }
+                        continue;
+                    }
+                }
                 self.reserve_slot(input, need);
             }
         }
@@ -747,7 +760,7 @@ impl Pop {
             let Some(process) = factuals.get_process(*process_id) else {
                 continue;
             };
-            let iterations = self.planned_iterations(process, *target);
+            let iterations = self.planned_iterations(process, *target, factuals);
             if iterations <= 0.0 {
                 continue;
             }
@@ -774,13 +787,13 @@ impl Pop {
     /// `Some(n)` is that count. `Some(0)` runs nothing. `None` is the most
     /// iterations the required inputs on hand can cover, or 0 when nothing
     /// limits the run.
-    fn planned_iterations(&self, process: &Process, target: Option<f64>) -> f64 {
+    pub(crate) fn planned_iterations(&self, process: &Process, target: Option<f64>, factuals: &Factuals) -> f64 {
         match target {
             Some(n) => {
                 debug_assert!(n.is_finite() && n >= 0.0);
                 n
             }
-            None => self.iterations_from_stock(process),
+            None => self.iterations_from_stock(process, factuals),
         }
     }
 
@@ -789,15 +802,34 @@ impl Pop {
     /// The most iterations `process` can run from unreserved property.
     ///
     /// Only required inputs that are not factors limit the run. A bucket
-    /// slot counts every member. Returns 0 when no such input exists.
-    fn iterations_from_stock(&self, process: &Process) -> f64 {
+    /// slot counts every member. Required labor-good inputs may also draw
+    /// on unreserved [`TIME`] at their conversion rate. Returns 0 when no
+    /// such input exists.
+    fn iterations_from_stock(&self, process: &Process, factuals: &Factuals) -> f64 {
         let mut cap = None;
+        let mut time_pool_per_run = 0.0;
+        let mut labor_stock_time = 0.0;
         for input in &process.inputs {
             if input.is_optional() || matches!(input.input_type, InputType::Factor) {
                 continue;
             }
             debug_assert!(input.amount.is_finite() && input.amount > 0.0);
+            if input.good == TIME {
+                time_pool_per_run += input.amount;
+                continue;
+            }
+            if !input.is_bucket() {
+                if let Some(per_unit) = process.self_supplies_labor(input.good, factuals) {
+                    time_pool_per_run += input.amount * per_unit;
+                    labor_stock_time += self.available(input.good) * per_unit;
+                    continue;
+                }
+            }
             let runs = input.units_by(|good| self.available(good)) / input.amount;
+            cap = Some(cap.map(|held: f64| held.min(runs)).unwrap_or(runs));
+        }
+        if time_pool_per_run > 0.0 {
+            let runs = (self.available(TIME) + labor_stock_time) / time_pool_per_run;
             cap = Some(cap.map(|held: f64| held.min(runs)).unwrap_or(runs));
         }
         cap.unwrap_or(0.0)
@@ -1542,7 +1574,7 @@ impl Pop {
     pub fn labor_unit_cost(&self, index: usize, factuals: &Factuals, market: Option<&Market>) -> Option<f64> {
         let line = self.job.lines.get(index)?;
         let process = factuals.get_process(line.process).filter(|process| process.is_labor())?;
-        if process.required_time() <= 0.0 {
+        if process.work_time(factuals) <= 0.0 {
             return None;
         }
         let unit = self.ask_time_price(index, factuals, market) / self.labor_yield(index);
@@ -1594,7 +1626,7 @@ impl Pop {
             .job
             .lines
             .iter()
-            .filter_map(|line| factuals.get_process(line.process).map(|process| line_time(line.target, process.required_time())))
+            .filter_map(|line| factuals.get_process(line.process).map(|process| line_time(line.target, process.work_time(factuals))))
             .sum();
         let used = work + self.held_desire_time + self.held_transport_time + self.subsistence_rate * budget;
         let step = factuals.config.pop.plan_step_share * budget;
@@ -1662,7 +1694,7 @@ impl Pop {
                 continue;
             }
             // The ask is measured before the run spends inputs.
-            let attempted = self.planned_iterations(process, target);
+            let attempted = self.planned_iterations(process, target, factuals);
             let run_target = match target {
                 Some(n) => {
                     debug_assert!(n.is_finite() && n >= 0.0);
@@ -1674,8 +1706,10 @@ impl Pop {
                 }
                 None => None,
             };
-            let inputs = self.job_inputs(process, &optional);
-            let result = process.do_process(&inputs, run_target, factuals);
+            let mut inputs = self.job_inputs(process, &optional);
+            let synth = self.supply_labor_from_time(process, &mut inputs, factuals);
+            let mut result = process.do_process(&inputs, run_target, factuals);
+            settle_synthesized_labor(&mut result, &synth);
             self.apply_job_result(&result);
             let made = process.outputs.first().map_or(0.0, |output| {
                 let change = result.changes.get(&output.good).copied().unwrap_or(0.0);
@@ -1732,6 +1766,53 @@ impl Pop {
             }
         }
         inputs
+    }
+
+    /// # Supply Labor From Time
+    ///
+    /// Tops up required non-bucket labor-good inputs in `inputs` from this
+    /// pop's [`TIME`], returning `(good, held_before, time_per_unit)` for each
+    /// labor good that drew on time so [`settle_synthesized_labor`] can bill
+    /// [`TIME`] for the portion actually spent.
+    fn supply_labor_from_time(
+        &self, process: &Process, inputs: &mut HashMap<usize, f64>, factuals: &Factuals,
+    ) -> Vec<(usize, f64, f64)> {
+        let mut labor_inputs: Vec<(usize, f64, f64)> = Vec::new();
+        for input in &process.inputs {
+            if input.is_optional() || input.is_bucket() || input.good == TIME {
+                continue;
+            }
+            if let Some(per_unit) = process.self_supplies_labor(input.good, factuals) {
+                if let Some(existing) = labor_inputs.iter_mut().find(|(g, _, _)| *g == input.good) {
+                    existing.1 += input.amount;
+                } else {
+                    labor_inputs.push((input.good, input.amount, per_unit));
+                }
+            }
+        }
+        if labor_inputs.is_empty() {
+            return Vec::new();
+        }
+        let avail_time = self.property.get(&TIME).map_or(0.0, |row| row.quantity.max(0.0));
+        let total_time = process.work_time(factuals);
+        if avail_time <= 0.0 || total_time <= 0.0 {
+            return Vec::new();
+        }
+        let raw_time = process.required_time();
+        if raw_time > 0.0 {
+            inputs.insert(TIME, avail_time * (raw_time / total_time));
+        }
+        let mut synth = Vec::with_capacity(labor_inputs.len());
+        for (good, amount, per_unit) in labor_inputs {
+            let held = inputs.get(&good).copied().unwrap_or(0.0);
+            let share_time = avail_time * (amount * per_unit / total_time);
+            let extra = share_time / per_unit;
+            if extra > 0.0 {
+                inputs.insert(good, held + extra);
+                synth.push((good, held, per_unit));
+            }
+        }
+        synth
     }
 
     /// # Apply Job Result
@@ -2955,7 +3036,7 @@ impl Pop {
         step: f64, max_steps: i32, bar: f64, craft_floor: i32,
     ) -> Option<LinePlan> {
         let process = factuals.get_process(process)?;
-        let time_per = process.required_time();
+        let time_per = process.work_time(factuals);
         let steps = time_steps(line_time(target, time_per), step);
         let output = process.outputs.first();
         let made = self.line_made[index];
@@ -3211,7 +3292,7 @@ impl Pop {
             };
             sold * market_price(market, output.good)
         });
-        let cost = spent_input_value(process, market, line.completed);
+        let cost = spent_input_value(process, market, factuals, line.completed);
         (revenue, cost)
     }
 
@@ -3268,7 +3349,7 @@ impl Pop {
         let mut eligible: Vec<(crate::game::market::SelectTerms, usize)> = Vec::new();
         for id in ids {
             let process = &factuals.processes[&id];
-            if !(process.is_labor() || process.is_craft()) || full.contains(&id) || own.contains(&id) {
+            if !(process.is_labor() || process.is_craft_in(factuals)) || full.contains(&id) || own.contains(&id) {
                 continue;
             }
             // A pop holds no tech: only what its market has unlocked.
@@ -3277,8 +3358,8 @@ impl Pop {
             }
             let row = process.outputs.first().and_then(|output| market.goods.get(&output.good));
             let sold = row.map_or(1.0, |row| row.salability.clamp(0.0, 1.0));
-            let time = process.required_time();
-            if time == 0.0 || !materials_on_offer(process, market) {
+            let time = process.work_time(factuals);
+            if time == 0.0 || !materials_on_offer(process, market, factuals) {
                 continue;
             }
             let value = line_value(process, Some(market), factuals);
@@ -3296,9 +3377,11 @@ impl Pop {
                 row.trade_days >= needed || row.shortage_pressure + 1e-9 >= needed as f64 * day_share
             });
             let uses_input = process.inputs.iter().any(|input| {
-                input.good != crate::game::good::TIME && !input.is_optional()
+                input.good != crate::game::good::TIME
+                    && !input.is_optional()
+                    && (input.is_bucket() || process.self_supplies_labor(input.good, factuals).is_none())
             });
-            let clear_margin = process.is_craft() && uses_input && pay > rival * 1.5;
+            let clear_margin = process.is_craft_in(factuals) && uses_input && pay > rival * 1.5;
             if traded || clear_margin {
                 let output = process.outputs.first();
                 let amount = output.map_or(0.0, |output| output.amount);
@@ -3360,7 +3443,7 @@ impl Pop {
         if money {
             return value.per_time;
         }
-        let time = process.required_time();
+        let time = process.work_time(factuals);
         if time == 0.0 {
             return 0.0;
         }
@@ -3482,6 +3565,39 @@ use shop::{
 pub use plan::{LineValue, line_value, market_price};
 pub use shop::{PlanVotes, ShopStop};
 #[allow(unused_imports)]
+/// # Settle Synthesized Labor
+///
+/// Rewrites any labor-good spending in `result` above the pop's pre-run stock
+/// `held` into [`TIME`] spending at `time_per_unit`, so [`Pop::apply_job_result`]
+/// deducts the pop's own time instead of a labor good it did not hold.
+fn settle_synthesized_labor(result: &mut ProcessResult, synth: &[(usize, f64, f64)]) {
+    let mut time_used = 0.0;
+    for &(good, held, per_unit) in synth {
+        let spent = result.spent.get(&good).copied().unwrap_or(0.0);
+        let synth_used = (spent - held).max(0.0);
+        if synth_used <= 0.0 {
+            continue;
+        }
+        time_used += synth_used * per_unit;
+        let new_spent = (spent - synth_used).max(0.0);
+        if new_spent <= 1e-12 {
+            result.spent.remove(&good);
+        } else {
+            result.spent.insert(good, new_spent);
+        }
+        let change = result.changes.get(&good).copied().unwrap_or(0.0) + synth_used;
+        if change.abs() <= 1e-12 {
+            result.changes.remove(&good);
+        } else {
+            result.changes.insert(good, change);
+        }
+    }
+    if time_used > 0.0 {
+        *result.spent.entry(TIME).or_insert(0.0) += time_used;
+        *result.changes.entry(TIME).or_insert(0.0) -= time_used;
+    }
+}
+
 pub(crate) use plan::{optional_gain, optional_keeps_value, optional_keeps_value_by};
 pub(crate) use shop::{
     OfferIndex,

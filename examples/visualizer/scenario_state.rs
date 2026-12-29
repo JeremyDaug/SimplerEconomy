@@ -29,6 +29,8 @@ struct FirmShares {
     shareholders: Vec<ShareRow>,
     #[serde(default)]
     shareholders_written: bool,
+    #[serde(default)]
+    owners: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -89,6 +91,15 @@ pub(crate) fn apply_shareholders(dir: &Path, state: &mut PlayState) -> Result<()
                     simpler_economy::game::market::OwnershipSubject::Firm(row.id),
                     pop,
                     units / outside,
+                );
+            }
+        } else if !row.owners.is_empty() {
+            let share = 1.0 / row.owners.len() as f64;
+            for pop in row.owners {
+                state.market.issue_ownership(
+                    simpler_economy::game::market::OwnershipSubject::Firm(row.id),
+                    pop,
+                    share,
                 );
             }
         }
