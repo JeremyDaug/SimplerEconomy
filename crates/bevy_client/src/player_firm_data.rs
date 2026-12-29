@@ -119,12 +119,95 @@ pub struct FirmCashFlowDay {
     pub net: f64,
 }
 
+
+/// One required input's availability for a production line on one day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputAvailSample {
+    pub name: String,
+    pub held: f64,
+    pub need: f64,
+}
+
+/// One module's daily visual sample.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModuleDaySample {
+    Production {
+        index: usize,
+        completed: f64,
+        target: f64,
+        output_stock: f64,
+        inputs: Vec<InputAvailSample>,
+    },
+    DomesticMerchant {
+        index: usize,
+        holdings: f64,
+        profit: f64,
+    },
+    BorderMerchant {
+        index: usize,
+        imported: f64,
+        exported: f64,
+    },
+    Bank {
+        index: usize,
+        deposits: f64,
+        loans: f64,
+    },
+}
+
+impl ModuleDaySample {
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Production { index, .. }
+            | Self::DomesticMerchant { index, .. }
+            | Self::BorderMerchant { index, .. }
+            | Self::Bank { index, .. } => *index,
+        }
+    }
+
+    /// Utilization for a home-page bar. Production is completed/target.
+    /// A bank is loans over deposits. Merchants report stock or trade volume.
+    pub fn utilization(&self) -> f64 {
+        match self {
+            Self::Production { completed, target, .. } => {
+                if *target > 1e-9 {
+                    (completed / target).clamp(0.0, 1.0)
+                } else if *completed > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::DomesticMerchant { holdings, .. } => holdings.max(0.0),
+            Self::BorderMerchant { imported, exported, .. } => (imported + exported).max(0.0),
+            Self::Bank { loans, deposits, .. } => {
+                if *deposits > 1e-9 { (loans / deposits).clamp(0.0, 1.0) } else { 0.0 }
+            }
+        }
+    }
+}
+
+/// One day's visual history for charts on the player firm pages.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FirmVisualDay {
+    pub day: u64,
+    pub cash: f64,
+    pub sales: f64,
+    pub costs: f64,
+    pub owner_sol: f64,
+    pub owner_happiness: f64,
+    pub prestige: f64,
+    pub modules: Vec<ModuleDaySample>,
+    pub goods: Vec<(usize, f64, f64)>,
+}
+
 /// # Firm Budget History
 ///
 /// Rolling daily cash-flow history per firm id, carried across snapshots.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FirmBudgetHistory {
     pub by_firm: BTreeMap<usize, Vec<FirmCashFlowDay>>,
+    pub visual: BTreeMap<usize, Vec<FirmVisualDay>>,
 }
 
 impl FirmBudgetHistory {
@@ -150,9 +233,99 @@ impl FirmBudgetHistory {
                 let extra = entry.len() - FIRM_HISTORY_DAYS;
                 entry.drain(0..extra);
             }
+            let vis = self.visual.entry(firm.id).or_default();
+            if vis.last().is_none_or(|d| d.day != state.turn) {
+                vis.push(capture_visual_day(state, firm.id));
+                if vis.len() > FIRM_HISTORY_DAYS {
+                    let extra = vis.len() - FIRM_HISTORY_DAYS;
+                    vis.drain(0..extra);
+                }
+            }
         }
     }
 }
+
+fn capture_visual_day(state: &PlayState, firm_id: usize) -> FirmVisualDay {
+    let Some(firm) = state.actors.firms.get(&firm_id) else {
+        return FirmVisualDay { day: state.turn, ..Default::default() };
+    };
+    let flow = capture_cash_flow_day(state, firm_id);
+    let costs = flow.inputs + flow.labor + flow.taxes + flow.owner_wage + flow.dividends;
+    let coin = state.market.principal();
+    let cash = coin.map(|c| firm.holding(c)).unwrap_or(0.0);
+    let owner = state.player_pop.and_then(|pid| state.actors.pops.get(&pid));
+    let owner_sol = owner.map(|p| p.recorded_living().unwrap_or(0.0)).unwrap_or(0.0);
+    let owner_happiness = owner.map(|p| p.sentiment.happiness()).unwrap_or(0.0);
+    let mut modules = Vec::new();
+    for (index, m) in firm.econ_modules.iter().enumerate() {
+        match m {
+            EconomicModule::Production(line) => {
+                let proc = state.factuals.get_process(line.process);
+                let output_stock = proc
+                    .and_then(|p| p.outputs.first())
+                    .map(|o| firm.holding(o.good))
+                    .unwrap_or(0.0);
+                let runs = line.target.unwrap_or(line.attempted).max(0.0);
+                let mut inputs = Vec::new();
+                if let Some(proc) = proc {
+                    for input in &proc.inputs {
+                        if input.is_optional() || input.good == TIME {
+                            continue;
+                        }
+                        let members: Vec<usize> = if input.is_bucket() { input.bucket.clone() } else { vec![input.good] };
+                        let held: f64 = members.iter().map(|&g| firm.holding(g)).sum();
+                        let name = members.first().map(|&g| good_name(state, g)).unwrap_or_else(|| "input".into());
+                        inputs.push(InputAvailSample { name, held, need: input.amount * runs.max(1.0) });
+                    }
+                }
+                modules.push(ModuleDaySample::Production {
+                    index,
+                    completed: line.completed,
+                    target: line.target.unwrap_or(line.attempted),
+                    output_stock,
+                    inputs,
+                });
+            }
+            EconomicModule::DomesticMerchant(dm) => modules.push(ModuleDaySample::DomesticMerchant {
+                index,
+                holdings: dm.stock_cost(),
+                profit: dm.day_net,
+            }),
+            EconomicModule::BorderMerchant(bm) => modules.push(ModuleDaySample::BorderMerchant {
+                index,
+                imported: bm.day_imported,
+                exported: bm.day_exported,
+            }),
+            EconomicModule::Bank(bk) => modules.push(ModuleDaySample::Bank {
+                index,
+                deposits: bk.total_deposits(),
+                loans: bk.total_loans(),
+            }),
+        }
+    }
+    let mut goods = Vec::new();
+    for (&good, row) in &firm.property {
+        if coin == Some(good) || good >= simpler_economy::game::good::SHARE_BASE {
+            continue;
+        }
+        if row.quantity > 1e-9 || firm.day_bought.contains_key(&good) {
+            goods.push((good, row.quantity, state.market.price(good)));
+        }
+    }
+    goods.sort_by_key(|g| g.0);
+    FirmVisualDay {
+        day: state.turn,
+        cash,
+        sales: flow.sales,
+        costs,
+        owner_sol,
+        owner_happiness,
+        prestige: firm.prestige,
+        modules,
+        goods,
+    }
+}
+
 
 /// # Is Labor Good
 ///
@@ -427,6 +600,7 @@ pub struct FirmScreenSnapshot {
     pub modules: Vec<ModuleRowSnapshot>,
     pub goods: Vec<FirmGoodRow>,
     pub budget: FirmBudgetSnapshot,
+    pub visual: Vec<FirmVisualDay>,
 }
 
 fn good_name(state: &PlayState, good: usize) -> String {
@@ -954,6 +1128,7 @@ pub fn capture_firm_screen(
         modules,
         goods,
         budget,
+        visual: history.visual.get(&firm.id).cloned().unwrap_or_default(),
     })
 }
 
@@ -1347,5 +1522,30 @@ mod tests {
         }
         let _ = (start_cash, firm);
       }
+    }
+
+    #[test]
+    fn visual_history_records_once_per_day_and_stays_bounded() {
+        let mut state = load_example(0).expect("load market_town");
+        for _ in 0..NEW_GAME_WARMUP_DAYS {
+            state.advance_turn_with_player_seed(false);
+        }
+        state.seed_player_starter(STARTER_COIN_DAYS);
+        let fid = state.player_firm.expect("player firm");
+        let mut hist = FirmBudgetHistory::default();
+        hist.record(&state);
+        hist.record(&state);
+        assert_eq!(hist.visual.get(&fid).map(|v| v.len()).unwrap_or(0), 1, "same day is recorded once");
+        for _ in 0..(FIRM_HISTORY_DAYS + 5) {
+            state.advance_turn_with_player_seed(false);
+            hist.record(&state);
+        }
+        let vis = hist.visual.get(&fid).expect("visual history");
+        assert!(vis.len() <= FIRM_HISTORY_DAYS, "history is bounded, got {}", vis.len());
+        assert!(vis.len() >= 2);
+        assert!(vis.windows(2).all(|w| w[1].day > w[0].day));
+        let snap = capture_firm_screen(&state, fid, &hist).expect("snapshot");
+        assert_eq!(snap.visual.len(), vis.len());
+        assert!(snap.visual.last().is_some_and(|d| d.cash.is_finite()));
     }
 }

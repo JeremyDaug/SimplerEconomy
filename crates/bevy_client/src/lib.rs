@@ -422,7 +422,7 @@ pub fn build_app() -> App {
     )
     .add_systems(Update, (actor_summary::sync_actor_fliers, actor_summary::step_actor_summary, actor_summary::refresh_actor_summary, actor_summary::actor_navigation, frame::scroll_favorites, frame::scroll_detail_bar, frame::sync_legends, foreign_exchange::refresh_foreign_exchange).chain())
     .add_systems(Update, foreign_exchange::foreign_tooltip)
-    .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm).chain())
+    .add_systems(Update, (player_firm::sync_warmup_banner, player_firm::sync_player_firm, player_firm::sync_firm_window).chain())
     .add_systems(Update, sim_bridge::poll_requested_detail.after(poll_sim).after(sync_inspection).before(good_details::refresh_expanded))
     .add_systems(Update, (tech_tree::scroll_tech_details, (tech_tree::sync_tech_details, tech_tree::refresh_tech_knowledge).chain().after(tech_tree::refresh_tech_tree)))
     .add_systems(Update, update_fps);
@@ -1158,13 +1158,21 @@ fn handle_keys(
     mut actors_screen: ResMut<actor_summary::ActorSummaryState>,
     mut foreign: ResMut<foreign_exchange::ForeignExchangeState>,
     mut player_firm: ResMut<player_firm::PlayerFirmState>,
+    popout_windows: Query<&Window, With<player_firm::FirmPopoutWindow>>,
+    primary_windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
     let playing = *mode.get() == AppMode::Playing;
+    let firm_focused = if player_firm.detached {
+        popout_windows.iter().any(|w| w.focused)
+    } else {
+        primary_windows.iter().any(|w| w.focused)
+    };
+    let typing = player_firm.search_typing() && firm_focused;
     // View shortcuts apply only while a game is running.
     if !playing {
         return;
     }
-    if playing && keys.just_pressed(KeyCode::Slash) && !player_firm.search_typing() {
+    if playing && keys.just_pressed(KeyCode::Slash) && !typing {
         help.toggle();
     }
     if keys.just_pressed(KeyCode::Escape) && playing && help.0 {
@@ -1198,7 +1206,7 @@ fn handle_keys(
         foreign.close();
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) && playing && player_firm.open {
+    if keys.just_pressed(KeyCode::Escape) && playing && player_firm.open && firm_focused {
         // Escape first leaves the process search box, then the screen.
         if player_firm.proc_search_focus {
             player_firm.proc_search_focus = false;
@@ -1216,7 +1224,7 @@ fn handle_keys(
             *view = View::HomeHex;
         }
     }
-    if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) && !player_firm.search_typing() {
+    if *mode.get() == AppMode::Playing && keys.just_pressed(KeyCode::Space) && !typing {
         bridge.send(SimCommand::TogglePause);
     }
 }
@@ -1267,7 +1275,9 @@ fn on_popup_button(
                 tech_tree.begin_open();
             }
             foreign.close();
-            player_firm.close();
+            if !player_firm.detached {
+                player_firm.close();
+            }
             if tech_tree.open {
                 actors_screen.open = false;
             }
@@ -1280,7 +1290,9 @@ fn on_popup_button(
         UiAction::ToggleActors => {
             actors_screen.open = !actors_screen.open;
             foreign.close();
-            player_firm.close();
+            if !player_firm.detached {
+                player_firm.close();
+            }
             if actors_screen.open {
                 tech_tree.open = false;
                 if expanded.is_open() {
@@ -1405,14 +1417,19 @@ fn on_foreign_button(
     match *action {
         UiAction::CrumbHex | UiAction::CrumbLens | UiAction::MainMenu => {
             foreign.close();
-            player_firm.close();
+            // A popped-out firm stays in its own window while the main window changes view.
+            if *action == UiAction::MainMenu || !player_firm.detached {
+                player_firm.close();
+            }
         }
         UiAction::ToggleForeign => {
             if foreign.open {
                 foreign.close();
             } else if *mode.get() == AppMode::Playing {
                 foreign.open_screen();
-                player_firm.close();
+                if !player_firm.detached {
+                    player_firm.close();
+                }
                 tech_tree.open = false;
                 actors_screen.open = false;
                 if expanded.is_open() {
@@ -1422,7 +1439,10 @@ fn on_foreign_button(
             }
         }
         UiAction::TogglePlayerFirm => {
-            if player_firm.open {
+            if player_firm.open && player_firm.detached {
+                // My Firm while popped out brings the view back into the main window.
+                player_firm.detached = false;
+            } else if player_firm.open {
                 player_firm.close();
             } else if *mode.get() == AppMode::Playing {
                 player_firm.open_for(snapshot.player_firm_id);
@@ -1669,7 +1689,7 @@ fn pick_sector(
     mut player_firm: ResMut<player_firm::PlayerFirmState>,
     snapshot: Res<SimSnapshot>,
 ) {
-    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open || foreign.open || player_firm.open {
+    if *next_view != View::HomeHex || actors_screen.open || tech_tree.open || foreign.open || (player_firm.open && !player_firm.detached) {
         return;
     }
     if !buttons.just_pressed(MouseButton::Left) || pointer_over_ui(&hover, &nodes) {
@@ -1945,23 +1965,24 @@ fn lens_navigation(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    windows: Query<(Entity, &Window), With<bevy::window::PrimaryWindow>>,
     hover: Res<HoverMap>,
     nodes: Query<(), With<Node>>,
     mut lens_cam: ResMut<LensCamera>,
     mut last_cursor: Local<Option<Vec2>>,
     player_firm: Res<player_firm::PlayerFirmState>,
 ) {
-    let wheel_delta: f32 = wheel.read().map(|w| w.y).sum();
+    let primary_window = windows.iter().next().map(|(e, _)| e);
+    let wheel_delta: f32 = wheel.read().filter(|w| primary_window.is_none_or(|id| w.window == id)).map(|w| w.y).sum();
     if *view != View::MarketLens || *mode.get() != AppMode::Playing {
         *last_cursor = None;
         return;
     }
-    let cursor = windows.single().ok().and_then(|w| w.cursor_position());
+    let cursor = windows.single().ok().and_then(|(_, w)| w.cursor_position());
     let over_ui = hover.values().any(|hits| hits.keys().any(|e| nodes.get(*e).is_ok()));
     let dragging = buttons.pressed(MouseButton::Right) || buttons.pressed(MouseButton::Middle);
     if dragging {
-        if let (Some(c), Some(prev), Ok(window)) = (cursor, *last_cursor, windows.single()) {
+        if let (Some(c), Some(prev), Ok((_, window))) = (cursor, *last_cursor, windows.single()) {
             let world_per_px = (LENS_VIEW_HEIGHT / lens_cam.zoom) / window.height().max(1.0);
             let d = c - prev;
             lens_cam.pan += Vec2::new(-d.x, d.y) * world_per_px;
@@ -1972,7 +1993,8 @@ fn lens_navigation(
     let speed = 14.0 / lens_cam.zoom * dt;
     let mut dir = Vec2::ZERO;
     // Typing in the process search box must not pan or zoom the lens.
-    let typing = player_firm.search_typing();
+    let main_focused = windows.iter().any(|(_, w)| w.focused);
+    let typing = player_firm.search_typing() || (player_firm.detached && !main_focused);
     if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
         dir.x -= 1.0;
     }
@@ -2050,7 +2072,7 @@ pub(crate) fn sync_view_lifecycle(
     let (expanded, tech_tree, actors_screen, foreign, player_firm) = screens;
     let playing = *mode.get() == AppMode::Playing;
     let actors_open = actors_screen.open && playing;
-    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open || foreign.as_deref().is_some_and(|f| f.open && playing) || player_firm.as_deref().is_some_and(|p| p.open && playing);
+    let covered = expanded.is_open() || (tech_tree.open && playing) || actors_open || foreign.as_deref().is_some_and(|f| f.open && playing) || player_firm.as_deref().is_some_and(|p| p.open && playing && !p.detached);
     let want_board = board_wanted(*view, blend.0, covered);
     let board_live = !board.is_empty();
     if want_board && !board_live {
@@ -2120,7 +2142,7 @@ fn update_visibility(
     player_firm: Option<Res<player_firm::PlayerFirmState>>,
 ) {
     // Full-screen views cover the lens, so its controls hide under them.
-    let lens_covered = expanded.as_deref().is_some_and(|e| e.is_open()) || foreign.as_deref().is_some_and(|f| f.open) || player_firm.as_deref().is_some_and(|p| p.open);
+    let lens_covered = expanded.as_deref().is_some_and(|e| e.is_open()) || foreign.as_deref().is_some_and(|f| f.open) || player_firm.as_deref().is_some_and(|p| p.open && !p.detached);
     let lens_on = blend.0 > 0.5 && !tech_tree.open && !actors_screen.open;
     if !lens_on && hovered_good.0.is_some() {
         hovered_good.0 = None;

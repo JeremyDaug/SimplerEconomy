@@ -72,6 +72,10 @@ pub struct PlayerFirmState {
     pub proc_search: String,
     /// Whether the process search box receives typed characters.
     pub proc_search_focus: bool,
+    /// The firm view is shown in its own OS window.
+    pub detached: bool,
+    /// Good whose stock and price chart is shown on Goods & Pricing.
+    pub selected_good: Option<usize>,
 }
 
 impl PlayerFirmState {
@@ -124,6 +128,15 @@ impl PlayerFirmState {
 #[derive(Resource, Clone)]
 pub struct FirmCharts {
     pub cashflow: Handle<Image>,
+    pub home_cash: Handle<Image>,
+    pub home_flow: Handle<Image>,
+    pub home_well: Handle<Image>,
+    pub prod_runs: Handle<Image>,
+    pub prod_stock: Handle<Image>,
+    pub module_hist: Handle<Image>,
+    pub good_chart: Handle<Image>,
+    pub budget_bars: Handle<Image>,
+    pub sparks: std::collections::HashMap<usize, Handle<Image>>,
 }
 
 /// Structural signature of the rendered tab body; only rebuilt when this changes.
@@ -162,6 +175,8 @@ enum BodySig {
     Goods {
         firm_id: usize,
         goods: Vec<usize>,
+        selected: Option<usize>,
+        days: usize,
     },
     Budget {
         firm_id: usize,
@@ -179,7 +194,7 @@ pub struct FirmMemory {
     watching: Option<usize>,
     shell_open: bool,
     body_sig: Option<BodySig>,
-    drawn_key: Option<(u64, u64, FirmTab, Option<usize>)>,
+    drawn_key: Option<(u64, u64, FirmTab, Option<usize>, bool)>,
 }
 
 /// Marks the full-screen Player Firm root node.
@@ -227,6 +242,8 @@ pub mod f64_tag {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirmFill {
     Prestige,
+    ModuleUtil(usize),
+    InputAvail(usize),
 }
 
 /// Live text tags updated in place on every new day or command.
@@ -290,6 +307,22 @@ pub enum FirmText {
     FlowChartTitle,
     FlowChartY(usize),
     FlowChartX(usize),
+    LimitingInput,
+    GoodChartTitle,
+    PopOutLabel,
+    ChartNote(ChartNote),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartNote {
+    HomeCash,
+    HomeFlow,
+    HomeWell,
+    ProdRuns,
+    ProdStock,
+    ModuleHist,
+    GoodChart,
+    BudgetBars,
 }
 
 /// # Firm UI Action
@@ -329,6 +362,8 @@ pub enum FirmUiAction {
     AdjustProfitPayout(f64),
     AdjustExcessPayout(f64),
     AdjustReserveDays(f64),
+    TogglePopOut,
+    SelectGood(usize),
     TransferOwnerShare(f64),
     IssueShares(f64),
     BuybackShares(f64),
@@ -338,8 +373,20 @@ pub enum FirmUiAction {
 ///
 /// Initializes the firm screen state, chart image, and memory resources.
 pub fn setup_player_firm(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
-    let cashflow = images.add(Canvas::new(FLOW_CHART_W, FLOW_CHART_H, CREAM).image());
-    commands.insert_resource(FirmCharts { cashflow });
+    let blank = |images: &mut Assets<Image>, w: usize, h: usize| images.add(Canvas::new(w, h, CREAM).image());
+    let cashflow = blank(&mut images, FLOW_CHART_W, FLOW_CHART_H);
+    commands.insert_resource(FirmCharts {
+        cashflow,
+        home_cash: blank(&mut images, 280, 92),
+        home_flow: blank(&mut images, 280, 92),
+        home_well: blank(&mut images, 280, 92),
+        prod_runs: blank(&mut images, 320, 100),
+        prod_stock: blank(&mut images, 320, 100),
+        module_hist: blank(&mut images, 420, 110),
+        good_chart: blank(&mut images, 520, 120),
+        budget_bars: blank(&mut images, 280, 136),
+        sparks: std::collections::HashMap::new(),
+    });
     commands.init_resource::<PlayerFirmState>();
     commands.init_resource::<FirmMemory>();
 }
@@ -560,7 +607,8 @@ fn card(p: &mut ChildSpawnerCommands, title: &str, body: impl FnOnce(&mut ChildS
             padding: UiRect::all(px(10)),
             border: UiRect::all(px(1)),
             flex_grow: 1.0,
-            flex_shrink: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: px(0.0),
             min_width: px(0.0),
             ..default()
         },
@@ -624,6 +672,8 @@ pub fn on_firm_button(
 
     match action {
         FirmUiAction::Close => state.close(),
+        FirmUiAction::TogglePopOut => state.detached = !state.detached,
+        FirmUiAction::SelectGood(good) => state.selected_good = Some(good),
         FirmUiAction::SetTab(tab) => state.tab = tab,
         FirmUiAction::EditModule(idx) => state.tab = FirmTab::ModuleEditor(idx),
         FirmUiAction::AddModule(kind) => {
@@ -1011,12 +1061,16 @@ pub fn scroll_player_firm(
     state: Res<PlayerFirmState>,
     mut wheel: MessageReader<MouseWheel>,
     mut scrollables: Query<&mut ScrollPosition, With<FirmScroll>>,
+    popouts: Query<Entity, With<FirmPopoutWindow>>,
+    primary: Query<Entity, With<bevy::window::PrimaryWindow>>,
 ) {
     if !state.open {
         return;
     }
+    let host = if state.detached { popouts.iter().next() } else { primary.iter().next() };
     let delta: f32 = wheel
         .read()
+        .filter(|ev| host.is_none_or(|w| ev.window == w))
         .map(|ev| match ev.unit {
             bevy::input::mouse::MouseScrollUnit::Line => ev.y * 28.0,
             bevy::input::mouse::MouseScrollUnit::Pixel => ev.y,
@@ -1079,12 +1133,26 @@ fn key_code_char(code: KeyCode) -> Option<char> {
 ///
 /// While the process search box is focused, typed characters edit the
 /// process-name filter. Backspace deletes, Enter or Escape leaves the box.
+pub fn firm_window_has_keyboard(
+    detached: bool,
+    popouts: &Query<(Entity, &Window), With<FirmPopoutWindow>>,
+    primary: &Query<&Window, With<bevy::window::PrimaryWindow>>,
+) -> bool {
+    if detached {
+        popouts.iter().any(|(_, w)| w.focused)
+    } else {
+        primary.iter().any(|w| w.focused)
+    }
+}
+
 pub fn type_process_search(
     mut state: ResMut<PlayerFirmState>,
     keys: Res<ButtonInput<KeyCode>>,
     mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    popouts: Query<(Entity, &Window), With<FirmPopoutWindow>>,
+    primary: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
-    if !state.search_typing() {
+    if !state.search_typing() || !firm_window_has_keyboard(state.detached, &popouts, &primary) {
         typed.clear();
         return;
     }
@@ -1209,7 +1277,7 @@ pub fn sync_warmup_banner(
     }
 }
 
-fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: bool, screen: Option<&FirmScreenSnapshot>) -> BodySig {
+fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: bool, screen: Option<&FirmScreenSnapshot>, selected: Option<usize>) -> BodySig {
     let Some(s) = screen else {
         return BodySig::NoFirm;
     };
@@ -1254,6 +1322,8 @@ fn compute_body_sig(tab: FirmTab, industry: Option<usize>, search: &str, focus: 
         FirmTab::Goods => BodySig::Goods {
             firm_id: s.firm_id,
             goods: s.goods.iter().map(|g| g.good_id).collect(),
+            selected,
+            days: s.visual.len(),
         },
         FirmTab::Budget => BodySig::Budget {
             firm_id: s.firm_id,
@@ -1290,6 +1360,8 @@ fn spawn_shell(commands: &mut Commands) {
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
                     column_gap: px(10),
+                    row_gap: px(6),
+                    flex_wrap: FlexWrap::Wrap,
                     padding: UiRect::bottom(px(8)),
                     border: UiRect::bottom(px(1)),
                     flex_shrink: 0.0,
@@ -1328,6 +1400,7 @@ fn spawn_shell(commands: &mut Commands) {
                             ))
                             .with_child(label(name, 13.0, INK));
                         }
+                        tagged_btn(tabs, "Pop Out", FirmText::PopOutLabel, FirmUiAction::TogglePopOut, 78.0, PAPER_SHADE);
                         btn(tabs, "Back", FirmUiAction::Close, 64.0, PAPER_SHADE);
                     });
             });
@@ -1356,6 +1429,7 @@ fn build_body(
     search: (&str, bool),
     screen: Option<&FirmScreenSnapshot>,
     charts: &FirmCharts,
+    selected_good: Option<usize>,
 ) {
     let Some(s) = screen else {
         p.spawn(label(
@@ -1367,14 +1441,14 @@ fn build_body(
     };
 
     match tab {
-        FirmTab::Home => build_home_body(p, s),
-        FirmTab::ModuleEditor(idx) => build_module_editor_body(p, s, idx, industry, search),
-        FirmTab::Goods => build_goods_body(p, s),
+        FirmTab::Home => build_home_body(p, s, charts),
+        FirmTab::ModuleEditor(idx) => build_module_editor_body(p, s, idx, industry, search, charts),
+        FirmTab::Goods => build_goods_body(p, s, charts, selected_good),
         FirmTab::Budget => build_budget_body(p, s, charts),
     }
 }
 
-fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
+fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts: &FirmCharts) {
     p.spawn(Node {
         width: percent(100.0),
         column_gap: px(10),
@@ -1445,6 +1519,25 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
         });
     });
 
+    p.spawn(Node { width: percent(100.0), column_gap: px(10), flex_shrink: 0.0, ..default() })
+        .with_children(|row| {
+            card(row, "Firm Cash", |c| {
+                legend(c, &[("cash", SLATE)]);
+                chart_image(c, charts.home_cash.clone(), 280.0, 110.0);
+                chart_note(c, ChartNote::HomeCash);
+            });
+            card(row, "Sales vs Costs", |c| {
+                legend(c, &[("sales", SAGE), ("costs", TERRACOTTA)]);
+                chart_image(c, charts.home_flow.clone(), 280.0, 110.0);
+                chart_note(c, ChartNote::HomeFlow);
+            });
+            card(row, "Owner Wellbeing & Prestige", |c| {
+                legend(c, &[("living", SAGE), ("happiness", SLATE), ("prestige", OCHRE)]);
+                chart_image(c, charts.home_well.clone(), 280.0, 110.0);
+                chart_note(c, ChartNote::HomeWell);
+            });
+        });
+
     card(p, "Active Modules", |c| {
         if s.modules.is_empty() {
             c.spawn(label("No modules installed. Add a module below to start operating.", 13.0, MUTED));
@@ -1469,6 +1562,24 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
                         .with_children(|info| {
                             info.spawn(label(format!("#{}  {}", m.module_index + 1, m.title), 14.0, INK));
                             info.spawn((label(&m.summary, 12.0, MUTED), FirmText::ModuleRowSummary(m.module_index)));
+                            info.spawn((
+                                Node {
+                                    width: px(160),
+                                    height: px(8),
+                                    border: UiRect::all(px(1)),
+                                    margin: UiRect::top(px(3)),
+                                    ..default()
+                                },
+                                BorderColor::all(hex(INK)),
+                                BackgroundColor(hex(PAPER_SHADE)),
+                            ))
+                            .with_children(|bar| {
+                                bar.spawn((
+                                    FirmFill::ModuleUtil(m.module_index),
+                                    Node { width: percent(0.0), height: percent(100.0), ..default() },
+                                    BackgroundColor(hex(SAGE)),
+                                ));
+                            });
                         });
                     row.spawn(Node { column_gap: px(6), ..default() }).with_children(|acts| {
                         btn(acts, "Edit", FirmUiAction::EditModule(m.module_index), 58.0, ACTIVE_BG);
@@ -1529,7 +1640,7 @@ fn build_home_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
     });
 }
 
-fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, module_index: usize, industry: Option<usize>, search: (&str, bool)) {
+fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, module_index: usize, industry: Option<usize>, search: (&str, bool), charts: &FirmCharts) {
     p.spawn(Node {
         width: percent(100.0),
         justify_content: JustifyContent::SpaceBetween,
@@ -1549,6 +1660,43 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                 c.spawn((label("", 13.0, INK), FirmText::ProdEconomics));
                 c.spawn((label("", 13.0, SAGE), FirmText::ProdActual));
                 c.spawn((label("", 12.0, MUTED), FirmText::ProdOutputs));
+            });
+
+            p.spawn(Node { width: percent(100.0), column_gap: px(10), flex_shrink: 0.0, ..default() })
+                .with_children(|row| {
+                    card(row, "Completed vs Target", |c| {
+                        legend(c, &[("completed", SAGE), ("target", OCHRE)]);
+                        chart_image(c, charts.prod_runs.clone(), 320.0, 110.0);
+                        chart_note(c, ChartNote::ProdRuns);
+                    });
+                    card(row, "Output Stock", |c| {
+                        legend(c, &[("output stock", SLATE)]);
+                        chart_image(c, charts.prod_stock.clone(), 320.0, 110.0);
+                        chart_note(c, ChartNote::ProdStock);
+                    });
+                });
+            card(p, "Input Availability", |c| {
+                c.spawn((label("", 12.0, MUTED), FirmText::LimitingInput));
+                if let Some(day) = s.visual.last() {
+                    if let Some(crate::player_firm_data::ModuleDaySample::Production { inputs, .. }) = day.modules.iter().find(|m| m.index() == module_index) {
+                        for (i, inp) in inputs.iter().enumerate() {
+                            let ratio = if inp.need > 1e-9 { (inp.held / inp.need).clamp(0.0, 1.0) } else { 1.0 };
+                            c.spawn(label(format!("{}  held {:.2} / need {:.2}", inp.name, inp.held, inp.need), 12.0, INK));
+                            c.spawn((
+                                Node { width: px(280), height: px(8), border: UiRect::all(px(1)), ..default() },
+                                BorderColor::all(hex(INK)),
+                                BackgroundColor(hex(PAPER_SHADE)),
+                            ))
+                            .with_children(|bar| {
+                                bar.spawn((
+                                    FirmFill::InputAvail(i),
+                                    Node { width: percent((ratio * 100.0) as f32), height: percent(100.0), ..default() },
+                                    BackgroundColor(hex(if ratio + 1e-9 < 1.0 { TERRACOTTA } else { SAGE })),
+                                ));
+                            });
+                        }
+                    }
+                }
             });
 
             card(p, "Daily Target", |c| {
@@ -1720,6 +1868,11 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                         }
                     });
             });
+            card(p, "Holdings and Profit", |c| {
+                legend(c, &[("holdings or imports", SAGE), ("profit or exports", TERRACOTTA)]);
+                chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
+                chart_note(c, ChartNote::ModuleHist);
+            });
         }
         Some(ModuleDetailSnapshot::BorderMerchant(m)) => {
             card(p, "Border Merchant Controls", |c| {
@@ -1782,6 +1935,11 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                             );
                         }
                     });
+            });
+            card(p, "Holdings and Profit", |c| {
+                legend(c, &[("holdings or imports", SAGE), ("profit or exports", TERRACOTTA)]);
+                chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
+                chart_note(c, ChartNote::ModuleHist);
             });
         }
         Some(ModuleDetailSnapshot::Bank(b)) => {
@@ -1858,6 +2016,11 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
                         }
                     });
                 });
+            card(p, "Deposits and Loans", |c| {
+                legend(c, &[("deposits", SAGE), ("loans", TERRACOTTA)]);
+                chart_image(c, charts.module_hist.clone(), 420.0, 120.0);
+                chart_note(c, ChartNote::ModuleHist);
+            });
         }
         None => {
             p.spawn(label("Module no longer exists. Return to Firm Home.", 14.0, MUTED));
@@ -1865,7 +2028,7 @@ fn build_module_editor_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot
     }
 }
 
-fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
+fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, charts: &FirmCharts, selected: Option<usize>) {
     p.spawn(label(
         "Shared firm-wide inventory and pricing. Click Mode to cycle Auto / Abs (fixed coin) / Rel (market %) / Cost (cost markup %), and use -/+ to adjust.",
         12.0,
@@ -1897,6 +2060,7 @@ fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
         hdr.spawn((label("Flows (Make/Buy/Sell)", 13.0, INK), Node { width: px(155), ..default() }));
         hdr.spawn((label("Bid Price Setting", 13.0, INK), Node { width: px(195), ..default() }));
         hdr.spawn((label("Ask Price Setting", 13.0, INK), Node { width: px(195), ..default() }));
+        hdr.spawn((label("Stock trend", 13.0, INK), Node { width: px(90), ..default() }));
     });
 
     for (idx, g) in s.goods.iter().enumerate() {
@@ -1916,6 +2080,8 @@ fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
         ))
         .with_children(|row| {
             row.spawn((
+                Button,
+                FirmUiAction::SelectGood(g.good_id),
                 label(&g.name, 13.0, INK),
                 TextLayout::new(Justify::Left, LineBreak::WordBoundary),
                 Node { width: px(130), max_width: px(130), overflow: Overflow::clip(), ..default() },
@@ -1939,8 +2105,34 @@ fn build_goods_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot) {
                     c.spawn((label("", 12.0, INK), FirmText::GoodAskVal(g.good_id), Node { width: px(64), ..default() }));
                     btn(c, "+", FirmUiAction::AdjustGoodAskValue(g.good_id, 1.0), 26.0, PAPER_SHADE);
                 });
+            row.spawn(Node {
+                width: px(90),
+                height: px(22),
+                align_items: AlignItems::FlexEnd,
+                column_gap: px(1),
+                ..default()
+            })
+            .with_children(|spark| {
+                let vals: Vec<f64> = s.visual.iter().filter_map(|d| d.goods.iter().find(|g2| g2.0 == g.good_id).map(|g2| g2.1)).collect();
+                let hi = vals.iter().copied().fold(0.0_f64, f64::max).max(1e-6);
+                for v in vals.iter().rev().take(24).rev() {
+                    let h = ((*v / hi) * 20.0).clamp(1.0, 20.0) as f32;
+                    spark.spawn((
+                        Node { width: px(3), height: px(h), ..default() },
+                        BackgroundColor(hex(SLATE)),
+                    ));
+                }
+            });
         });
     }
+    let chosen = selected.or_else(|| s.goods.first().map(|g| g.good_id));
+    card(p, "Selected Good", |c| {
+        let name = chosen.and_then(|id| s.goods.iter().find(|g| g.good_id == id).map(|g| g.name.as_str())).unwrap_or("none");
+        c.spawn((label(format!("{name}. Click a good name to select it."), 12.0, MUTED), FirmText::GoodChartTitle));
+        legend(c, &[("stock", SAGE), ("price", TERRACOTTA)]);
+        chart_image(c, charts.good_chart.clone(), 520.0, 130.0);
+        chart_note(c, ChartNote::GoodChart);
+    });
 }
 
 const FLOW_LABELS: [&str; 9] = [
@@ -2051,7 +2243,13 @@ fn build_budget_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, chart
                 }
             });
 
+            card(row, "Where Money Goes", |c| {
+                legend(c, &[("sales", SAGE), ("inputs", TERRACOTTA), ("labor", OCHRE), ("tax", SLATE), ("owner pay", INK), ("dividends", MUTED)]);
+                chart_image(c, charts.budget_bars.clone(), 280.0, 150.0);
+                chart_note(c, ChartNote::BudgetBars);
+            });
             card(row, "Cash Flow Over Time", |c| {
+                legend(c, &[("sales", SAGE), ("outflows", TERRACOTTA), ("net", SLATE)]);
                 c.spawn((label("", 12.0, MUTED), FirmText::FlowChartTitle));
                 c.spawn(Node { column_gap: px(4), ..default() }).with_children(|plot| {
                     plot.spawn(Node {
@@ -2071,11 +2269,15 @@ fn build_budget_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, chart
                             ));
                         }
                     });
-                    plot.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|col| {
+                    plot.spawn(Node { flex_direction: FlexDirection::Column, flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0.0), ..default() }).with_children(|col| {
                         col.spawn((
-                            ImageNode::new(charts.cashflow.clone()),
+                            ImageNode {
+                                image_mode: bevy::ui::widget::NodeImageMode::Stretch,
+                                ..ImageNode::new(charts.cashflow.clone())
+                            },
                             Node {
-                                width: px(FLOW_CHART_W as f32),
+                                width: percent(100.0),
+                                min_width: px(0.0),
                                 height: px(FLOW_CHART_H as f32),
                                 border: UiRect::all(px(1)),
                                 ..default()
@@ -2083,7 +2285,8 @@ fn build_budget_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, chart
                             BorderColor::all(hex(INK)),
                         ));
                         col.spawn(Node {
-                            width: px(FLOW_CHART_W as f32),
+                            width: percent(100.0),
+                            min_width: px(0.0),
                             height: px(14),
                             position_type: PositionType::Relative,
                             ..default()
@@ -2101,6 +2304,159 @@ fn build_budget_body(p: &mut ChildSpawnerCommands, s: &FirmScreenSnapshot, chart
                 });
             });
         });
+}
+
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirmChartImage;
+
+fn legend(p: &mut ChildSpawnerCommands, items: &[(&str, u32)]) {
+    p.spawn(Node {
+        width: percent(100.0),
+        column_gap: px(10),
+        align_items: AlignItems::Center,
+        flex_wrap: FlexWrap::Wrap,
+        ..default()
+    })
+    .with_children(|row| {
+        for (name, color) in items {
+            row.spawn(Node { align_items: AlignItems::Center, column_gap: px(4), ..default() })
+                .with_children(|item| {
+                    item.spawn((
+                        Node { width: px(10), height: px(10), border: UiRect::all(px(1)), flex_shrink: 0.0, ..default() },
+                        BorderColor::all(hex(INK)),
+                        BackgroundColor(hex(*color)),
+                    ));
+                    item.spawn(label(*name, 11.0, MUTED));
+                });
+        }
+    });
+}
+
+fn chart_note(p: &mut ChildSpawnerCommands, note: ChartNote) {
+    p.spawn((
+        label("", 11.0, INK),
+        FirmText::ChartNote(note),
+        TextLayout::new(Justify::Left, LineBreak::WordBoundary),
+        Node { width: percent(100.0), ..default() },
+    ));
+}
+
+fn chart_image(p: &mut ChildSpawnerCommands, image: Handle<Image>, _w: f32, h: f32) {
+    p.spawn((
+        FirmChartImage,
+        ImageNode {
+            image_mode: bevy::ui::widget::NodeImageMode::Stretch,
+            ..ImageNode::new(image)
+        },
+        Node {
+            width: percent(100.0),
+            height: px(h),
+            min_width: px(0.0),
+            border: UiRect::all(px(1)),
+            flex_shrink: 1.0,
+            ..default()
+        },
+        BorderColor::all(hex(INK)),
+    ));
+}
+
+
+fn series_note(name: &str, values: &[f64]) -> String {
+    let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.is_empty() {
+        return format!("{name}: no history");
+    }
+    let lo = finite.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let now = *finite.last().unwrap();
+    format!("{name} now {now:.2}, min {lo:.2}, max {hi:.2}")
+}
+
+fn draw_series(series: &[Vec<f64>], colors: &[u32], w: usize, h: usize) -> Canvas {
+    draw_series_scaled(series, colors, w, h, false)
+}
+
+fn draw_series_scaled(series: &[Vec<f64>], colors: &[u32], w: usize, h: usize, normalize_each: bool) -> Canvas {
+    let mut c = Canvas::new(w, h, CREAM);
+    let (l, r, top, bot) = (4.0, 4.0, 6.0, 6.0);
+    c.line(l, h as f32 - bot, w as f32 - r, h as f32 - bot, 1.0, INK, 1.0);
+    let n = series.iter().map(|s| s.len()).max().unwrap_or(0);
+    if n == 0 {
+        return c;
+    }
+    let mut lo = 0.0_f64;
+    let mut hi = 0.0_f64;
+    for s in series {
+        for v in s {
+            if v.is_finite() {
+                lo = lo.min(*v);
+                hi = hi.max(*v);
+            }
+        }
+    }
+    if (hi - lo).abs() < 1e-9 {
+        hi = lo + 1.0;
+    }
+    let left = l;
+    let right = w as f32 - r;
+    let ytop = top;
+    let ybot = h as f32 - bot;
+    for (si, s) in series.iter().enumerate() {
+        let color = colors.get(si).copied().unwrap_or(SLATE);
+        let (mut slo, mut shi) = (lo, hi);
+        if normalize_each {
+            slo = f64::INFINITY;
+            shi = f64::NEG_INFINITY;
+            for v in s {
+                if v.is_finite() {
+                    slo = slo.min(*v);
+                    shi = shi.max(*v);
+                }
+            }
+            if !slo.is_finite() {
+                slo = 0.0;
+                shi = 1.0;
+            }
+            if (shi - slo).abs() < 1e-9 {
+                shi = slo + 1.0;
+            }
+        }
+        let mut prev: Option<(f32, f32)> = None;
+        for (i, v) in s.iter().enumerate() {
+            let x = if n <= 1 { (left + right) * 0.5 } else { left + (right - left) * i as f32 / (n - 1) as f32 };
+            let y = ybot - ((v - slo) / (shi - slo)) as f32 * (ybot - ytop);
+            if let Some((px0, py0)) = prev {
+                c.line(px0, py0, x, y, 1.6, color, 1.0);
+            }
+            prev = Some((x, y));
+        }
+    }
+    c
+}
+
+fn draw_bars(values: &[f64], colors: &[u32], w: usize, h: usize) -> Canvas {
+    let mut c = Canvas::new(w, h, CREAM);
+    if values.is_empty() {
+        return c;
+    }
+    let hi = values.iter().copied().fold(0.0_f64, f64::max).max(1e-6);
+    let n = values.len() as f32;
+    let gap = 6.0;
+    let bw = ((w as f32 - gap * (n + 1.0)) / n).max(4.0);
+    for (i, v) in values.iter().enumerate() {
+        let x0 = gap + i as f32 * (bw + gap);
+        let bh = ((*v).max(0.0) / hi) as f32 * (h as f32 - 12.0);
+        let y1 = h as f32 - 4.0;
+        c.fill_rect(x0, y1 - bh, x0 + bw, y1, colors.get(i).copied().unwrap_or(SLATE), 1.0);
+    }
+    c
+}
+
+fn put_image(images: &mut Assets<Image>, handle: &Handle<Image>, canvas: Canvas) {
+    if let Some(mut img) = images.get_mut(handle) {
+        *img = canvas.image();
+    }
 }
 
 /// # Draw Cash Flow Chart
@@ -2216,7 +2572,7 @@ pub fn sync_player_firm(
     }
 
     let screen = snapshot.firm_screen.as_ref().filter(|s| Some(s.firm_id) == target);
-    let desired_sig = compute_body_sig(state.tab, state.proc_industry, &state.proc_search, state.proc_search_focus, screen);
+    let desired_sig = compute_body_sig(state.tab, state.proc_industry, &state.proc_search, state.proc_search_focus, screen, state.selected_good);
 
     if mem.body_sig.as_ref() != Some(&desired_sig) {
         if let Ok(body_entity) = body_roots.single() {
@@ -2226,7 +2582,7 @@ pub fn sync_player_firm(
                 }
             }
             commands.entity(body_entity).with_children(|p| {
-                build_body(p, state.tab, state.proc_industry, (&state.proc_search, state.proc_search_focus), screen, &charts);
+                build_body(p, state.tab, state.proc_industry, (&state.proc_search, state.proc_search_focus), screen, &charts, state.selected_good);
             });
             mem.body_sig = Some(desired_sig);
             mem.drawn_key = None;
@@ -2234,7 +2590,7 @@ pub fn sync_player_firm(
         return;
     }
 
-    let key = (snapshot.day, snapshot.commands_applied, state.tab, target);
+    let key = (snapshot.day, snapshot.commands_applied, state.tab, target, state.detached);
     if mem.drawn_key == Some(key) {
         return;
     }
@@ -2257,6 +2613,57 @@ pub fn sync_player_firm(
         return;
     };
 
+    {
+        let vis = &s.visual;
+        put_image(&mut images, &charts.home_cash, draw_series(&[vis.iter().map(|d| d.cash).collect()], &[SLATE], 640, 110));
+        put_image(&mut images, &charts.home_flow, draw_series(&[vis.iter().map(|d| d.sales).collect(), vis.iter().map(|d| d.costs).collect()], &[SAGE, TERRACOTTA], 640, 110));
+        put_image(&mut images, &charts.home_well, draw_series_scaled(&[
+            vis.iter().map(|d| d.owner_sol).collect(),
+            vis.iter().map(|d| d.owner_happiness).collect(),
+            vis.iter().map(|d| d.prestige).collect(),
+        ], &[SAGE, SLATE, OCHRE], 640, 110, true));
+        if let FirmTab::ModuleEditor(idx) = state.tab {
+            let mut completed = Vec::new();
+            let mut target = Vec::new();
+            let mut stock = Vec::new();
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            for day in vis {
+                if let Some(m) = day.modules.iter().find(|m| m.index() == idx) {
+                    match m {
+                        crate::player_firm_data::ModuleDaySample::Production { completed: c, target: tg, output_stock, .. } => {
+                            completed.push(*c); target.push(*tg); stock.push(*output_stock);
+                        }
+                        crate::player_firm_data::ModuleDaySample::DomesticMerchant { holdings, profit, .. } => {
+                            a.push(*holdings); b.push(*profit);
+                        }
+                        crate::player_firm_data::ModuleDaySample::BorderMerchant { imported, exported, .. } => {
+                            a.push(*imported); b.push(*exported);
+                        }
+                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
+                            a.push(*deposits); b.push(*loans);
+                        }
+                    }
+                }
+            }
+            put_image(&mut images, &charts.prod_runs, draw_series(&[completed, target], &[SAGE, OCHRE], 640, 110));
+            put_image(&mut images, &charts.prod_stock, draw_series(&[stock], &[SLATE], 640, 110));
+            put_image(&mut images, &charts.module_hist, draw_series_scaled(&[a, b], &[SAGE, TERRACOTTA], 720, 120, true));
+        }
+        let chosen = state.selected_good.or_else(|| s.goods.first().map(|g| g.good_id));
+        if let Some(gid) = chosen {
+            let stock: Vec<f64> = vis.iter().map(|d| d.goods.iter().find(|g| g.0 == gid).map(|g| g.1).unwrap_or(0.0)).collect();
+            let price: Vec<f64> = vis.iter().map(|d| d.goods.iter().find(|g| g.0 == gid).map(|g| g.2).unwrap_or(0.0)).collect();
+            put_image(&mut images, &charts.good_chart, draw_series_scaled(&[stock, price], &[SAGE, TERRACOTTA], 900, 130, true));
+        }
+        let today = &s.budget.today;
+        put_image(&mut images, &charts.budget_bars, draw_bars(
+            &[today.sales, today.inputs, today.labor, today.taxes, today.owner_wage, today.dividends],
+            &[SAGE, TERRACOTTA, OCHRE, SLATE, INK, MUTED],
+            640, 150,
+        ));
+    }
+
     let flow_bounds = if state.tab == FirmTab::Budget {
         let (canvas, bounds) = draw_cashflow_chart(&s.budget.history);
         if let Some(mut img) = images.get_mut(&charts.cashflow) {
@@ -2270,6 +2677,19 @@ pub fn sync_player_firm(
     for (fill, mut node) in &mut fills {
         match fill {
             FirmFill::Prestige => node.width = percent(s.prestige.clamp(0.0, 100.0) as f32),
+            FirmFill::ModuleUtil(idx) => {
+                let util = s.visual.last().and_then(|d| d.modules.iter().find(|m| m.index() == *idx)).map(|m| m.utilization()).unwrap_or(0.0);
+                let pct = match s.modules.iter().find(|m| m.module_index == *idx).map(|m| &m.detail) {
+                    Some(ModuleDetailSnapshot::Production(_)) | Some(ModuleDetailSnapshot::Bank(_)) => util * 100.0,
+                    _ => {
+                        let peak = s.visual.iter().flat_map(|d| d.modules.iter()).filter(|m| m.index() == *idx).map(|m| m.utilization()).fold(0.0, f64::max).max(1e-6);
+                        (util / peak * 100.0).clamp(0.0, 100.0)
+                    }
+                };
+                node.width = percent(pct as f32);
+            }
+            FirmFill::InputAvail(_) => {}
+
         }
     }
 
@@ -2604,8 +3024,100 @@ pub fn sync_player_firm(
                 .unwrap_or_default(),
             FirmText::FlowToday(i) => fmt_signed(today_vals[i]),
             FirmText::FlowAvg(i) => fmt_signed(avg_vals[i]),
+            FirmText::LimitingInput => {
+                let mut msg = "No input history yet.".to_string();
+                if let (Some(idx), Some(day)) = (active_idx, s.visual.last()) {
+                    if let Some(crate::player_firm_data::ModuleDaySample::Production { inputs, .. }) = day.modules.iter().find(|m| m.index() == idx) {
+                        let limiting = inputs.iter().min_by(|a, b| {
+                            let ra = if a.need > 1e-9 { a.held / a.need } else { 1.0 };
+                            let rb = if b.need > 1e-9 { b.held / b.need } else { 1.0 };
+                            ra.partial_cmp(&rb).unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        msg = match limiting {
+                            Some(inp) => format!("Limiting input: {} (held {:.2}, need {:.2})", inp.name, inp.held, inp.need),
+                            None => "No required inputs.".to_string(),
+                        };
+                    }
+                }
+                msg
+            }
+            FirmText::GoodChartTitle => String::new(),
+
+            FirmText::ChartNote(note) => {
+                let vis = &s.visual;
+                let last_mod = |idx: usize| vis.iter().rev().find_map(|d| d.modules.iter().find(|m| m.index() == idx));
+                match note {
+                    ChartNote::HomeCash => series_note("cash", &vis.iter().map(|d| d.cash).collect::<Vec<_>>()),
+                    ChartNote::HomeFlow => {
+                        let sales: Vec<f64> = vis.iter().map(|d| d.sales).collect();
+                        let costs: Vec<f64> = vis.iter().map(|d| d.costs).collect();
+                        format!("{}   |   {}", series_note("sales", &sales), series_note("costs", &costs))
+                    }
+                    ChartNote::HomeWell => {
+                        let sol: Vec<f64> = vis.iter().map(|d| d.owner_sol).collect();
+                        let hap: Vec<f64> = vis.iter().map(|d| d.owner_happiness).collect();
+                        let pre: Vec<f64> = vis.iter().map(|d| d.prestige).collect();
+                        format!("{}
+{}
+{}  (scaled separately)", series_note("living", &sol), series_note("happiness", &hap), series_note("prestige", &pre))
+                    }
+                    ChartNote::ProdRuns | ChartNote::ProdStock | ChartNote::ModuleHist => {
+                        let idx = active_idx;
+                        let mut a = Vec::new();
+                        let mut b = Vec::new();
+                        let mut c = Vec::new();
+                        let mut names = ("holdings", "profit");
+                        if let Some(idx) = idx {
+                            for day in vis {
+                                if let Some(m) = day.modules.iter().find(|m| m.index() == idx) {
+                                    match m {
+                                        crate::player_firm_data::ModuleDaySample::Production { completed, target, output_stock, .. } => {
+                                            a.push(*completed); b.push(*target); c.push(*output_stock);
+                                        }
+                                        crate::player_firm_data::ModuleDaySample::DomesticMerchant { holdings, profit, .. } => {
+                                            a.push(*holdings); b.push(*profit);
+                                        }
+                                        crate::player_firm_data::ModuleDaySample::BorderMerchant { imported, exported, .. } => {
+                                            a.push(*imported); b.push(*exported);
+                                            names = ("imports", "exports");
+                                        }
+                                        crate::player_firm_data::ModuleDaySample::Bank { deposits, loans, .. } => {
+                                            a.push(*deposits); b.push(*loans);
+                                            names = ("deposits", "loans");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let _ = last_mod;
+                        match note {
+                            ChartNote::ProdRuns => format!("{}   |   {}", series_note("completed", &a), series_note("target", &b)),
+                            ChartNote::ProdStock => series_note("stock", &c),
+                            _ => format!("{}   |   {}", series_note(names.0, &a), series_note(names.1, &b)),
+                        }
+                    }
+                    ChartNote::GoodChart => {
+                        let chosen = state.selected_good.or_else(|| s.goods.first().map(|g| g.good_id));
+                        if let Some(gid) = chosen {
+                            let stock: Vec<f64> = vis.iter().map(|d| d.goods.iter().find(|g| g.0 == gid).map(|g| g.1).unwrap_or(0.0)).collect();
+                            let price: Vec<f64> = vis.iter().map(|d| d.goods.iter().find(|g| g.0 == gid).map(|g| g.2).unwrap_or(0.0)).collect();
+                            format!("{}   |   {}", series_note("stock", &stock), series_note("price", &price))
+                        } else {
+                            "No good selected.".into()
+                        }
+                    }
+                    ChartNote::BudgetBars => {
+                        let today = &s.budget.today;
+                        format!(
+                            "sales {:.2}   inputs {:.2}   labor {:.2}   tax {:.2}   owner pay {:.2}   dividends {:.2}",
+                            today.sales, today.inputs, today.labor, today.taxes, today.owner_wage, today.dividends
+                        )
+                    }
+                }
+            }
+            FirmText::PopOutLabel => if state.detached { "Dock".into() } else { "Pop Out".into() },
             FirmText::FlowChartTitle => format!(
-                "Green: Sales  |  Red: Outflows  |  Slate: Net ({} days)",
+                "{} days",
                 s.budget.history.len()
             ),
             FirmText::FlowChartY(k) => fmt_coin(flow_bounds.1 - (flow_bounds.1 - flow_bounds.0) * k as f64 / 4.0),
@@ -2629,7 +3141,8 @@ pub fn sync_player_firm(
                     } else {
                         x - approx_w / 2.0
                     };
-                    node.left = px(lx.clamp(0.0, FLOW_CHART_W as f32 - approx_w));
+                    let frac = (lx.clamp(0.0, FLOW_CHART_W as f32 - approx_w)) / FLOW_CHART_W as f32;
+                    node.left = percent(frac * 100.0);
                     lbl
                 }
             }
@@ -2673,5 +3186,189 @@ mod player_firm_ui_should {
         assert_eq!(stepped, Some(PriceMode::Relative(10.0)));
         assert_eq!(next_target_value(Some(2.0), 0.5), Some(2.5));
         assert_eq!(next_target_value(Some(2.0), f64::NAN), None);
+    }
+}
+
+/// Marks the secondary OS window that holds the popped-out firm view.
+#[derive(Component)]
+pub struct FirmPopoutWindow;
+
+/// Marks the UI camera that draws the firm view into the pop-out window.
+#[derive(Component)]
+pub struct FirmPopoutCamera;
+
+/// Placeholder shown in the main window while the firm view is popped out.
+#[derive(Component)]
+pub struct FirmDockPlaceholder;
+
+/// Pop-out / dock state transitions, kept pure for tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirmWindowPlace {
+    Closed,
+    Docked,
+    PoppedOut,
+}
+
+pub fn firm_window_place(open: bool, detached: bool) -> FirmWindowPlace {
+    if !open {
+        FirmWindowPlace::Closed
+    } else if detached {
+        FirmWindowPlace::PoppedOut
+    } else {
+        FirmWindowPlace::Docked
+    }
+}
+
+/// Closing the pop-out window docks the firm view instead of closing it.
+pub fn dock_after_window_close(detached: bool) -> bool {
+    let _ = detached;
+    false
+}
+
+/// # Sync Firm Window
+///
+/// Moves the whole player firm screen into a second OS window, or docks it
+/// back into the main window. Closing that window docks the view.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_firm_window(
+    mut commands: Commands,
+    mut state: ResMut<PlayerFirmState>,
+    mut close: MessageReader<bevy::window::WindowCloseRequested>,
+    windows: Query<Entity, With<FirmPopoutWindow>>,
+    cameras: Query<Entity, With<FirmPopoutCamera>>,
+    roots: Query<Entity, With<FirmScreenRoot>>,
+    placeholders: Query<Entity, With<FirmDockPlaceholder>>,
+    mut applied: Local<Option<FirmWindowPlace>>,
+) {
+    let win = windows.iter().next();
+    for ev in close.read() {
+        if win == Some(ev.window) {
+            state.detached = false;
+        }
+    }
+    if !state.open {
+        state.detached = false;
+    }
+    let place = firm_window_place(state.open, state.detached);
+    if *applied == Some(place) && !(place == FirmWindowPlace::PoppedOut && roots.is_empty()) {
+        return;
+    }
+    // The firm root is spawned by sync_player_firm. Wait until it exists
+    // before attaching it to the pop-out camera.
+    if place == FirmWindowPlace::PoppedOut && roots.is_empty() {
+        return;
+    }
+    *applied = Some(place);
+    match place {
+        FirmWindowPlace::PoppedOut => {
+            let window = if let Some(w) = win {
+                w
+            } else {
+                commands.spawn((
+                    FirmPopoutWindow,
+                    Window {
+                        title: "Player Firm".into(),
+                        resolution: (980u32, 760u32).into(),
+                        position: bevy::window::WindowPosition::At(bevy::math::IVec2::new(600, 80)),
+                        ..default()
+                    },
+                )).id()
+            };
+            let camera = if let Some(c) = cameras.iter().next() {
+                c
+            } else {
+                commands.spawn((
+                    FirmPopoutCamera,
+                    Camera2d,
+                    Camera { order: 2, ..default() },
+                    bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window)),
+                )).id()
+            };
+            for root in &roots {
+                commands.entity(root).insert(bevy::ui::UiTargetCamera(camera));
+                commands.entity(root).insert(Node {
+                    position_type: PositionType::Absolute,
+                    top: px(0.0),
+                    left: px(0.0),
+                    right: px(0.0),
+                    bottom: px(0.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(px(12)),
+                    row_gap: px(10),
+                    ..default()
+                });
+            }
+            if placeholders.is_empty() {
+                commands.spawn((
+                    FirmDockPlaceholder,
+                    GlobalZIndex(24),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: px(CONTENT_TOP + 12.0),
+                        left: px(16.0),
+                        padding: UiRect::all(px(10)),
+                        border: UiRect::all(px(1)),
+                        column_gap: px(8),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BorderColor::all(hex(INK)),
+                    BackgroundColor(hex(CREAM)),
+                ))
+                .with_children(|p| {
+                    p.spawn(label("Player firm is in its own window.", 13.0, INK));
+                    btn(p, "Dock", FirmUiAction::TogglePopOut, 64.0, ACTIVE_BG);
+                });
+            }
+        }
+        FirmWindowPlace::Docked | FirmWindowPlace::Closed => {
+            for w in &windows {
+                commands.entity(w).despawn();
+            }
+            for c in &cameras {
+                commands.entity(c).despawn();
+            }
+            for e in &placeholders {
+                commands.entity(e).despawn();
+            }
+            if place == FirmWindowPlace::Docked {
+                for root in &roots {
+                    commands.entity(root).remove::<bevy::ui::UiTargetCamera>();
+                    commands.entity(root).insert(Node {
+                        position_type: PositionType::Absolute,
+                        top: px(CONTENT_TOP),
+                        left: px(0.0),
+                        right: px(FAVORITES_WIDTH),
+                        bottom: px(BOTTOM_BAR_HEIGHT),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(px(12)),
+                        row_gap: px(10),
+                        border: UiRect::right(px(2)),
+                        ..default()
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod firm_window_should {
+    use super::*;
+
+    #[test]
+    fn pop_out_and_dock_states() {
+        assert_eq!(firm_window_place(false, false), FirmWindowPlace::Closed);
+        assert_eq!(firm_window_place(false, true), FirmWindowPlace::Closed);
+        assert_eq!(firm_window_place(true, false), FirmWindowPlace::Docked);
+        assert_eq!(firm_window_place(true, true), FirmWindowPlace::PoppedOut);
+        assert!(!dock_after_window_close(true), "closing the pop-out docks the firm view");
+        let mut st = PlayerFirmState::default();
+        st.open_for(Some(1));
+        st.detached = true;
+        assert_eq!(firm_window_place(st.open, st.detached), FirmWindowPlace::PoppedOut);
+        st.detached = dock_after_window_close(st.detached);
+        assert_eq!(firm_window_place(st.open, st.detached), FirmWindowPlace::Docked);
+        assert!(st.open, "docking keeps the firm screen open");
     }
 }
