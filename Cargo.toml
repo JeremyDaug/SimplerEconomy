@@ -1,6 +1,10 @@
+[workspace]
+members = [".", "crates/bevy_client"]
+default-members = ["."]
+
 [package]
 name = "simpler_economy"
-version = "0.8.5"
+version = "0.8.6"
 edition = "2024"
 
 [dependencies]

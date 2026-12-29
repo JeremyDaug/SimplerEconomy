@@ -202,6 +202,10 @@ pub struct DealDay {
     pub paid: HashMap<(Actor, usize), (f64, f64)>,
     /// Units and coin value each seller gave in deals, by seller and good.
     pub sold: HashMap<(Actor, usize), (f64, f64)>,
+    /// Units each buyer took from each seller in deals, by seller, buyer,
+    /// and good. Lets a reader see who bought a seller's goods, such as
+    /// which firm or government bought a pop's labor.
+    pub pairs: HashMap<(Actor, Actor, usize), f64>,
 }
 
 /// Keeps the smaller of two optional gaps.
@@ -260,6 +264,7 @@ impl DealDay {
             row.0 += units;
             row.1 += units * price;
         }
+        *self.pairs.entry((seller, buyer, good)).or_insert(0.0) += units;
     }
 
     /// # Note Try
@@ -296,6 +301,9 @@ impl DealDay {
             let row = self.sold.entry(key).or_insert((0.0, 0.0));
             row.0 += units;
             row.1 += value;
+        }
+        for (key, units) in other.pairs {
+            *self.pairs.entry(key).or_insert(0.0) += units;
         }
         for (good, value) in other.traded_value {
             *self.traded_value.entry(good).or_insert(0.0) += value;

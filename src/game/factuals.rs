@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::game::{
     config::{ConfigLoadError, GameConfig},
@@ -153,6 +154,10 @@ pub struct Factuals {
     /// scenario's own file, see [`Self::merge_external_market`]. `None` means
     /// no file was loaded, so the game does not trade across the border.
     pub external_market: Option<crate::game::trade::ExternalMarketData>,
+    /// Cached `good -> time per unit` for base labor processes, keyed by
+    /// `processes.len()` so unit tests that insert processes after a query
+    /// still see up-to-date results.
+    labor_time_cache: OnceLock<(usize, HashMap<usize, f64>)>,
 }
 
 
@@ -184,6 +189,7 @@ impl Factuals {
             auction_uses: HashMap::new(),
             bucket_salt: 0,
             external_market: None,
+            labor_time_cache: OnceLock::new(),
         }
     }
 
@@ -231,6 +237,31 @@ impl Factuals {
         }
     }
 
+    /// # Core Dir
+    ///
+    /// The `data/core` folder holding the core goods.
+    ///
+    /// Prefers `data/core` next to the executable, so a portable build finds
+    /// it on another machine, then `data/core` under the current folder.
+    /// Falls back to the crate root from the build. Returns that folder.
+    fn core_dir() -> PathBuf {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let next_to_exe = dir.join("data/core");
+                if next_to_exe.join("goods.toml").exists() {
+                    return next_to_exe;
+                }
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let here = cwd.join("data/core");
+            if here.join("goods.toml").exists() {
+                return here;
+            }
+        }
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/core")
+    }
+
     /// # Load From Dir
     ///
     /// `dir` is a world-data folder.
@@ -247,7 +278,7 @@ impl Factuals {
     fn load_from_dir(dir: &Path) -> Result<Self, FactualsLoadError> {
         let mut factuals = Self::new();
         // Load core first (goods 0-11 and their processes). Always present.
-        let core = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/core");
+        let core = Self::core_dir();
         if core.join("goods.toml").exists() {
             factuals.goods = Good::load_from_path(core.join("goods.toml"))?;
         }
@@ -815,6 +846,61 @@ impl Factuals {
         day
     }
 
+    /// # Labor Time Per Unit
+    ///
+    /// Time required to produce one unit of labor good `good`.
+    ///
+    /// Looks for a start-unlocked (`tech_source == 0` or a `start` tech) [`Process::is_labor`]
+    /// process whose only required input is [`TIME`] and whose non-fixed
+    /// output includes `good`. When several exist, the lowest process id wins.
+    /// Returns `None` when `good` is not such a labor good.
+    pub fn labor_time_per_unit(&self, good: usize) -> Option<f64> {
+        let (cached_len, table) = self
+            .labor_time_cache
+            .get_or_init(|| (self.processes.len(), self.build_labor_time_table()));
+        if *cached_len == self.processes.len() {
+            return table.get(&good).copied();
+        }
+        self.build_labor_time_table().get(&good).copied()
+    }
+
+    fn build_labor_time_table(&self) -> HashMap<usize, f64> {
+        let mut best: HashMap<usize, (usize, f64)> = HashMap::new();
+        for (&id, process) in &self.processes {
+            let open_at_start = process.tech_source == 0
+                || self.tech_tree.techs.get(&process.tech_source).is_some_and(|t| t.start);
+            if !process.is_labor() || !open_at_start {
+                continue;
+            }
+            let time = process.required_time();
+            if time <= 0.0 {
+                continue;
+            }
+            let only_time = process
+                .inputs
+                .iter()
+                .all(|input| input.is_optional() || input.good == crate::game::good::TIME);
+            if !only_time {
+                continue;
+            }
+            let mut made_by_good: HashMap<usize, f64> = HashMap::new();
+            for row in &process.outputs {
+                if !row.fixed && row.amount > 0.0 {
+                    *made_by_good.entry(row.good).or_insert(0.0) += row.amount;
+                }
+            }
+            for (good, made) in made_by_good {
+                let per_unit = time / made;
+                debug_assert!(per_unit.is_finite() && per_unit > 0.0);
+                let replace = best.get(&good).is_none_or(|&(best_id, _)| id < best_id);
+                if replace {
+                    best.insert(good, (id, per_unit));
+                }
+            }
+        }
+        best.into_iter().map(|(g, (_, per))| (g, per)).collect()
+    }
+
     /// # Land Use
     ///
     /// The good land is rented as.
@@ -887,6 +973,7 @@ impl Factuals {
     pub fn rebuild_auction_uses(&mut self) {
         use crate::game::process::InputType;
         use crate::game::good::TIME;
+        self.labor_time_cache = OnceLock::new();
         self.auction_uses.clear();
         for process in self.processes.values() {
             let capitals: Vec<usize> = process
@@ -1230,7 +1317,7 @@ tags = [{ credit = { institution = 2 } }]
     fn make_each_subsistence_good_three_times_slower_than_its_craft() {
         // Per unit of time, at the world's household-day, each option's
         // first output against the fastest craft that makes the same good,
-        // counting only time.
+        // counting raw time and labor goods via the shared work-time helper.
         let factuals = Factuals::load_from_path(repo_world_dir()).expect("world dir");
         let day = factuals.household_day();
         for option in crate::game::pop::subsistence_options(&factuals) {
@@ -1238,10 +1325,10 @@ tags = [{ credit = { institution = 2 } }]
             let rate = output.amount / (option.required_time() * day);
             let craft = factuals
                 .each_process()
-                .filter(|process| process.is_craft())
+                .filter(|process| process.is_craft_in(&factuals))
                 .filter_map(|process| {
                     let made: f64 = process.outputs.iter().filter(|row| row.good == output.good).map(|row| row.amount).sum();
-                    (made > 0.0).then(|| made / process.required_time())
+                    (made > 0.0).then(|| made / process.work_time(&factuals))
                 })
                 .fold(0.0, f64::max);
             assert!(craft >= 3.0 * rate, "{}: craft {craft} option {rate}", option.name);
@@ -1500,4 +1587,32 @@ categories = ["metal"]
         let _unreachable = factuals.unreachable_goods();
     }
 
+
+    #[test]
+    fn labor_time_per_unit_caches_and_ignores_tech_locked_labor() {
+        use crate::game::process::{InputType, ProcessInput, ProcessOutput, ProcessTag};
+        let mut factuals = Factuals::new();
+        let mut base = Process::new(10, "base_labor", 0)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 0.8, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(200, 1.0, false));
+        base.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(10, base);
+
+        let mut locked = Process::new(11, "locked_labor", 99)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 0.8, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(201, 1.0, false));
+        locked.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(11, locked);
+
+        assert!((factuals.labor_time_per_unit(200).unwrap() - 0.8).abs() < 1e-12);
+        assert!(factuals.labor_time_per_unit(201).is_none());
+
+        // Mutating processes after the first query still sees new labor processes.
+        let mut late = Process::new(12, "late_labor", 0)
+            .with_input(ProcessInput::new(crate::game::good::TIME, 1.6, false, InputType::Destroyed, false))
+            .with_output(ProcessOutput::new(202, 2.0, false));
+        late.process_tags.push(ProcessTag::Labor);
+        factuals.processes.insert(12, late);
+        assert!((factuals.labor_time_per_unit(202).unwrap() - 0.8).abs() < 1e-12);
+    }
 }

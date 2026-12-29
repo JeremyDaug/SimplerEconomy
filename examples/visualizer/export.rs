@@ -257,10 +257,17 @@ pub(crate) fn export_scenario(
     std::fs::write(out_dir.join("nations.toml"), nations(state)).map_err(io)?;
     std::fs::write(out_dir.join("institutions.toml"), institutions(state)).map_err(io)?;
     write_external(state, &out_dir.join("external_market.toml")).map_err(io)?;
-    std::fs::write(
-        out_dir.join(EXPORT_MARKER),
-        format!("# Written by the visualizer's scenario export. This folder is a whole world.\nturn = {}\n", state.turn),
-    ).map_err(io)?;
+    let mut marker = format!(
+        "# Written by the visualizer's scenario export. This folder is a whole world.\nturn = {}\n",
+        state.turn
+    );
+    if let Some(id) = state.player_pop {
+        let _ = writeln!(marker, "player_pop = {id}");
+    }
+    if let Some(id) = state.player_firm {
+        let _ = writeln!(marker, "player_firm = {id}");
+    }
+    std::fs::write(out_dir.join(EXPORT_MARKER), marker).map_err(io)?;
     Ok(out_dir.to_path_buf())
 }
 
@@ -277,7 +284,16 @@ fn strip_share_goods(path: &Path) -> std::io::Result<()> {
     };
     let Some(rows) = value.get_mut("goods").and_then(|g| g.as_array_mut()) else { return Ok(()) };
     let before = rows.len();
-    rows.retain(|row| row.get("id").and_then(|i| i.as_integer()).is_none_or(|id| (id as usize) < SHARE_BASE));
+    // Industry goods of the comprehensive tree also sit at ids 10000 and up,
+    // so drop only rows tagged share, not every id from SHARE_BASE.
+    rows.retain(|row| {
+        let tagged_share = row
+            .get("tags")
+            .and_then(|t| t.as_array())
+            .is_some_and(|tags| tags.iter().any(|t| t.as_str() == Some("share")));
+        let template = row.get("id").and_then(|i| i.as_integer()) == Some((SHARE_BASE - 1) as i64);
+        !tagged_share || template
+    });
     if rows.len() != before {
         std::fs::write(path, toml::to_string(&value).unwrap_or(text))?;
     }
@@ -344,6 +360,10 @@ fn firms(state: &PlayState) -> String {
         let firm = &state.actors.firms[&id];
         let _ = write!(out, "\n[[firms]]\nid = {id}\nname = {}\n", q(&firm.name));
         let _ = writeln!(out, "shareholders_written = true");
+        let owners = state.market.owners_of(simpler_economy::game::market::OwnershipSubject::Firm(id));
+        if !owners.is_empty() {
+            let _ = writeln!(out, "owners = {}", ids(&owners));
+        }
         let _ = writeln!(out, "shares_outstanding = {}", f(firm.shares_outstanding));
         let _ = writeln!(out, "structure = {}", q(&format!("{:?}", firm.structure)));
         let _ = writeln!(out, "max_shares_per_member = {}", f(firm.max_shares_per_member));

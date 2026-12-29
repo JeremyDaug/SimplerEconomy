@@ -2560,7 +2560,6 @@ fn provision_resale_counts_as_listed_when_the_nation_also_keeps_the_same_good() 
 fn locked_foreign_borrow_prints_then_unlock_switches() {
     use std::collections::BTreeMap;
     use crate::game::tech::Technology;
-    use crate::game::techtree::TechState;
 
     // Root is start and does not list foreign borrow. Tech 2 locks it
     // and a 10x share cap.

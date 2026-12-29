@@ -970,7 +970,7 @@ mod coin_ledger_should {
     /// An oven that turns time into 20 bread, with `unmet` bread unbought.
     ///
     /// Returns the state with the oven as an industrial process.
-    fn oven_market(unmet: f64) -> (PlayState, Process) {
+    fn oven_market(_unmet: f64) -> (PlayState, Process) {
         const OVEN: usize = 5;
         let mut state = closed_market();
         state.market.firms.clear();
@@ -1754,7 +1754,7 @@ mod add_lines_should {
     use crate::game::firm::lines_should::{line, mill_and_bakery, step, BAKE, COIN, GRAIN, MILL};
     use crate::game::firm::FirmPRow;
     use crate::game::ledger::CoinLedger;
-    use crate::game::market::{MarketGood, OwnershipSubject};
+    use crate::game::market::MarketGood;
     use crate::game::pop::Pop;
     use crate::game::pop_property::PopPRow;
 
@@ -1845,7 +1845,6 @@ mod add_lines_should {
     fn make_a_tech_s_desire_changes_once_when_anyone_in_the_market_holds_it() {
         use crate::game::desire::{DemoDesire, DesireTarget, DesireTargetType};
         use crate::game::household::Household;
-        use crate::game::scalingfactor::ScalingFactor;
         use crate::game::species::Species;
         use crate::game::demographic_source::DemographicSource;
         use crate::game::tech::{DesireChange, DesireGood, DesireScale, DesireUse, Technology};
@@ -4352,7 +4351,7 @@ mod trade_should {
         for id in [42usize, 43, 44] {
             let mut pop = crate::game::pop::Pop::new(id);
             pop.demographics.household = crate::game::household::Household::with_count(if id == 44 { 50.0 } else { 5.0 });
-            let job = if id == 44 { longshore } else { 124 };
+            let job = if id == 44 { longshore } else { 61 };
             pop.job = crate::game::job::Job::new([JobLine::new(job, Some(if id == 44 { 20.0 } else { 4.0 }), Vec::new()), JobLine::new(0, None, Vec::new())]);
             pop.property.insert(DUCKATS, PopPRow::new(5000.0));
             market.pops.insert(id);
@@ -4574,7 +4573,7 @@ mod econ_module_should {
         let mut state = dip_market(1.0);
         let poor = state.open_domestic_merchant(2, 2, MIN_VIABLE_EQUITY / 3.0, false);
         let funded = state.open_domestic_merchant(2, 2, MIN_VIABLE_EQUITY * 10.0, false);
-        let start = state.coin_holdings()[&DUCKATS];
+        let _start = state.coin_holdings()[&DUCKATS];
         let mut closed_on = None;
         for day in 1..=LOW_CAPITAL_GRACE_DAYS as u64 + 10 {
             state.advance_turn();

@@ -979,7 +979,7 @@ pub(crate) fn break_even(producer: &Producer, good: usize, book: &deal::DealBook
         }
         let first = process.outputs.first().is_some_and(|row| row.good == good);
         let made = match producer.labor_yield.get(&id) {
-            Some(&rate) if first && process.is_labor() && process.required_time() > 0.0 => rate * process.required_time(),
+            Some(&rate) if first && process.is_labor() && process.work_time(factuals) > 0.0 => rate * process.work_time(factuals),
             _ => made,
         };
         let time_price = producer.time_price_for(id);

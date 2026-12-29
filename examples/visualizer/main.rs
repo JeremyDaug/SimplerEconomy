@@ -1123,6 +1123,16 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
         }
         actors.firms.insert(firm.id, firm);
     }
+    if let Some(id) = loaded.player_pop {
+        if let Some(pop) = actors.pops.get_mut(&id) {
+            pop.controlled = true;
+        }
+    }
+    if let Some(id) = loaded.player_firm {
+        if let Some(firm) = actors.firms.get_mut(&id) {
+            firm.controlled = true;
+        }
+    }
     let mut state = PlayState {
         factuals,
         market: loaded.market,
@@ -1130,8 +1140,8 @@ pub(crate) fn stand_up_dir(scenario_path: &Path, config: &Path, explicit_config:
         ledger: CoinLedger::default(),
         turn: loaded.turn,
         is_paused: false,
-        player_pop: None,
-        player_firm: None,
+        player_pop: loaded.player_pop,
+        player_firm: loaded.player_firm,
     };
     let applied = scenario_state::apply_nations(scenario_path, &mut state)
         .and_then(|_| scenario_state::apply_institutions(scenario_path, &mut state))

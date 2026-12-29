@@ -11,7 +11,7 @@ use simpler_economy::playstate::PlayState;
 
 fn main() {
     let days: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(100);
-    let mut factuals = Factuals::load_from_path("data/world").expect("world");
+    let factuals = Factuals::load_from_path("data/world").expect("world");
     let mut market = Market::new(1);
     market.currencies.push(1); // grain as principal stand-in
     let mut actors = Actors::new();

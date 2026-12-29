@@ -741,7 +741,7 @@ fn an_unmet_managerial_bid_stands_in_one_deal_step_up_capped_by_what_it_can_bear
         (book.deal.stand_in.get(&MANAGERIAL).copied(), short, firms[0].holding(COIN))
     };
     // Ample coin: one deal step over the price, 2.0 x 1.075.
-    let (stand_in, short, coin) = run(1000.0);
+    let (stand_in, _short, coin) = run(1000.0);
     let (sum, count) = stand_in.expect("stand-in bid recorded");
     assert_eq!(count, 1);
     near(sum / count as f64, 2.0 * (1.0 + step));

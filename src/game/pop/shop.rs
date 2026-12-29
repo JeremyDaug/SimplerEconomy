@@ -1808,12 +1808,15 @@ fn shop_inputs(
         let Some(process) = factuals.get_process(*process_id) else {
             continue;
         };
-        let iterations = pops[buyer_at].planned_iterations(process, *target);
+        let iterations = pops[buyer_at].planned_iterations(process, *target, factuals);
         if iterations <= 0.0 {
             continue;
         }
         for input in &process.inputs {
-            if input.is_optional() || input.good == TIME {
+            if input.is_optional()
+                || input.good == TIME
+                || (!input.is_bucket() && process.self_supplies_labor(input.good, factuals).is_some())
+            {
                 continue;
             }
             let need = if matches!(input.input_type, InputType::Factor) {
@@ -1831,7 +1834,7 @@ fn shop_inputs(
         let Some(process) = factuals.get_process(*process_id) else {
             continue;
         };
-        let iterations = pops[buyer_at].planned_iterations(process, *target);
+        let iterations = pops[buyer_at].planned_iterations(process, *target, factuals);
         if iterations <= 0.0 {
             continue;
         }
@@ -4695,7 +4698,7 @@ pub fn plan_votes(
     let output = line.completed * output_amount;
     let price = output_good.map(|good| market_price(market, good)).unwrap_or(1.0);
     // Inputs spent by those iterations, priced in the output good.
-    let input_value = spent_input_value(process, market, line.completed);
+    let input_value = spent_input_value(process, market, factuals, line.completed);
     let input_cost = if price > 0.0 { input_value / price } else { 0.0 };
     let held = output_good.and_then(|good| pop.property.get(&good));
     let consumed = held.map(|row| row.consumed).unwrap_or(0.0);

@@ -69,7 +69,7 @@ pub fn pop_craft_industries(pop: &Pop, factuals: &Factuals) -> BTreeSet<String> 
         let Some(proc) = factuals.get_process(line.process) else {
             continue;
         };
-        if !proc.is_craft() {
+        if !proc.is_craft_in(factuals) {
             continue;
         }
         if !proc.categories.is_empty() {

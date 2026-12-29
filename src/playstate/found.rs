@@ -1288,7 +1288,7 @@ impl PlayState {
             self.market.events.lock().unwrap().push(crate::game::market::SimEvent::Split { parent: id, child: new_id });
             let named = &self.factuals.processes[&process];
             let step = self.factuals.config.pop.plan_step_share * worker.time_grant(&self.factuals);
-            let time_per = named.required_time();
+            let time_per = named.work_time(&self.factuals);
             let iterations = if time_per > 0.0 { step / time_per } else { step };
             // A labor line may draw its optional inputs, such as a skill. A craft line draws none, like the pops' starting crafts.
             let optional: Vec<usize> = if replaces_labor {
@@ -1673,7 +1673,7 @@ pub(crate) fn give_owner_labor(owner: &mut Pop, factuals: &Factuals, process: us
         return;
     };
     let per_run = labor.outputs.first().map_or(0.0, |output| output.amount);
-    let time_per = labor.required_time();
+    let time_per = labor.work_time(factuals);
     let step = factuals.config.pop.plan_step_share * owner.time_grant(factuals);
     let most = if time_per > 0.0 { step / time_per } else { step };
     let iterations = if per_run > 0.0 { (target * need / per_run).min(most) } else { most };

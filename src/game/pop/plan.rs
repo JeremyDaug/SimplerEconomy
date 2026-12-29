@@ -29,14 +29,14 @@ impl Pop {
             let Some(found) = factuals.get_process(existing.process) else {
                 continue;
             };
-            let time = line_time(existing.target, found.required_time());
+            let time = line_time(existing.target, found.work_time(factuals));
             if found.is_labor() {
                 labor += time;
             } else {
                 craft += time;
             }
         }
-        let mine = line_time(line.target, process.required_time());
+        let mine = line_time(line.target, process.work_time(factuals));
         if process.is_labor() {
             labor += mine;
         } else {
@@ -105,9 +105,9 @@ pub fn line_value(process: &Process, market: Option<&Market>, factuals: &Factual
         output += row.amount * market_price(market, row.good);
     }
     debug_assert!(output.is_finite() && output >= 0.0);
-    let cost = if process.is_labor() { 0.0 } else { spent_input_value(process, market, 1.0) };
+    let cost = if process.is_labor() { 0.0 } else { spent_input_value(process, market, factuals, 1.0) };
     debug_assert!(cost.is_finite() && cost >= 0.0);
-    let time = process.required_time();
+    let time = process.work_time(factuals);
     let per_time = if time == 0.0 { 0.0 } else { (output - cost) / time };
     debug_assert!(per_time.is_finite());
     LineValue { output, cost, per_time }
@@ -137,11 +137,15 @@ pub(crate) fn weighted_process(items: &[(f64, usize)], rng: &mut impl rand::Rng)
     items.last().map(|(_, id)| *id)
 }
 
-pub(crate) fn materials_on_offer(process: &Process, market: &Market) -> bool {
+pub(crate) fn materials_on_offer(process: &Process, market: &Market, factuals: &Factuals) -> bool {
     process
         .inputs
         .iter()
-        .filter(|input| input.good != TIME && !input.is_optional())
+        .filter(|input| {
+            input.good != TIME
+                && !input.is_optional()
+                && (input.is_bucket() || process.self_supplies_labor(input.good, factuals).is_none())
+        })
         .filter(|input| matches!(input.input_type, InputType::Destroyed | InputType::Consumed))
         .all(|input| market.goods.get(&input.good).is_some_and(|row| row.offered > 0.0))
 }
@@ -155,10 +159,15 @@ pub(crate) fn materials_on_offer(process: &Process, market: &Market) -> bool {
 /// [`InputType::Consumed`] rows. Good [`TIME`], optional inputs,
 /// [`InputType::Factor`], and [`InputType::Capital`] are left out. Each row
 /// is its amount times `iterations` times its price. Returns the sum.
-pub(crate) fn spent_input_value(process: &Process, market: Option<&Market>, iterations: f64) -> f64 {
+pub(crate) fn spent_input_value(
+    process: &Process, market: Option<&Market>, factuals: &Factuals, iterations: f64,
+) -> f64 {
     let mut value = 0.0;
     for input in &process.inputs {
-        if input.good == TIME || input.is_optional() {
+        if input.good == TIME
+            || input.is_optional()
+            || (!input.is_bucket() && process.self_supplies_labor(input.good, factuals).is_some())
+        {
             continue;
         }
         if !matches!(input.input_type, InputType::Destroyed | InputType::Consumed) {

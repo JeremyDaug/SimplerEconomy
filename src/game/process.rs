@@ -150,6 +150,21 @@ impl Process {
             && self.required_time() > 0.0
     }
 
+    /// # Is Craft In
+    ///
+    /// Whether a pop can run this process as a cottage craft in `factuals`.
+    ///
+    /// Like [`Self::is_craft`], but also recognizes crafts that spend labor
+    /// goods convertible from [`TIME`], see [`Self::work_time`], and excludes
+    /// [`Self::is_institution`]. Returns that check.
+    pub fn is_craft_in(&self, factuals: &crate::game::factuals::Factuals) -> bool {
+        !self.is_subsistence()
+            && !self.is_labor()
+            && !self.is_institution()
+            && !self.process_tags.iter().any(|tag| matches!(tag, ProcessTag::Industrial))
+            && self.work_time(factuals) > 0.0
+    }
+
     /// # Required Time
     ///
     /// Required good [`TIME`] one iteration consumes.
@@ -162,6 +177,44 @@ impl Process {
             .filter(|input| input.good == TIME && !input.is_optional())
             .map(|input| input.amount)
             .sum();
+        debug_assert!(time.is_finite() && time >= 0.0);
+        time
+    }
+
+    /// # Self Supplies Labor
+    ///
+    /// Time per unit for labor good `good` when a pop supplies it from its own
+    /// [`TIME`] instead of buying it.
+    ///
+    /// Processes that already take raw [`TIME`] keep their existing behavior
+    /// and return `None`. Otherwise returns [`Factuals::labor_time_per_unit`].
+    pub fn self_supplies_labor(&self, good: usize, factuals: &crate::game::factuals::Factuals) -> Option<f64> {
+        if self.required_time() > 0.0 {
+            return None;
+        }
+        factuals.labor_time_per_unit(good)
+    }
+
+    /// # Work Time
+    ///
+    /// Required [`TIME`] of one iteration, or—when the process takes no raw
+    /// time—the time equivalent of its required labor-good inputs in `factuals`.
+    ///
+    /// Optional inputs and bucket slots are left out. Returns the sum.
+    pub fn work_time(&self, factuals: &crate::game::factuals::Factuals) -> f64 {
+        let raw = self.required_time();
+        if raw > 0.0 {
+            return raw;
+        }
+        let mut time = 0.0;
+        for input in &self.inputs {
+            if input.is_optional() || input.is_bucket() {
+                continue;
+            }
+            if let Some(per_unit) = factuals.labor_time_per_unit(input.good) {
+                time += input.amount * per_unit;
+            }
+        }
         debug_assert!(time.is_finite() && time >= 0.0);
         time
     }
@@ -882,8 +935,21 @@ pub(crate) fn fit_removal(spent: f64, used: f64, held: f64) -> (f64, f64) {
     if spent == 0.0 {
         return (0.0, held);
     }
-    let used = used * held / removed;
-    ((held - used).max(0.0), used)
+    let mut used = (used * held / removed).min(held);
+    let mut spent = (held - used).max(0.0);
+    // IEEE-754 rounding can make (held - used) + used exceed held by 1 ulp,
+    // or make (held - spent) - used go slightly negative. Trim by ulps so
+    // the returned pair always fits inside held in both sum and subtraction.
+    while spent + used > held || (held - spent) - used < 0.0 {
+        if spent > 0.0 {
+            spent = f64::from_bits(spent.to_bits() - 1);
+        } else if used > 0.0 {
+            used = f64::from_bits(used.to_bits() - 1);
+        } else {
+            break;
+        }
+    }
+    (spent, used)
 }
 
 /// # Process Result
@@ -3105,6 +3171,17 @@ mod fit_removal_should {
     fn leave_a_take_that_fits_or_a_real_overdraw() {
         assert_eq!(fit_removal(2.0, 1.0, 4.0), (2.0, 1.0));
         assert_eq!(fit_removal(5.0, 0.0, 4.0), (5.0, 0.0));
+    }
+
+    #[test]
+    fn never_overshoots_held_when_splitting_spent_and_used() {
+        // Values where naive (held - used) + used rounds up to held + 1 ulp.
+        let held = 921.5275135263299_f64;
+        let used_in = 375.0512073695581_f64;
+        let spent_in = (held - used_in) + 1e-11;
+        let (spent, used) = fit_removal(spent_in, used_in, held);
+        assert!(spent + used <= held, "sum {} exceeded held {}", spent + used, held);
+        assert!((held - spent) - used >= 0.0, "two-step subtract went negative");
     }
 }
 
