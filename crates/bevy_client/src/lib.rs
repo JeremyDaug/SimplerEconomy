@@ -1182,7 +1182,11 @@ fn on_popup_button(
         UiAction::ToggleHelp => help.toggle(),
         UiAction::CloseHelp => help.close(),
         UiAction::ToggleTechTree => {
-            tech_tree.open = !tech_tree.open;
+            if tech_tree.open {
+                tech_tree.open = false;
+            } else {
+                tech_tree.begin_open();
+            }
             if tech_tree.open {
                 actors_screen.open = false;
             }

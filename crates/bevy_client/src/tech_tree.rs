@@ -166,6 +166,16 @@ impl TechTreeState {
         self.zoom = 1.0;
         self.reset_pending = true;
     }
+
+    /// # Begin Open
+    ///
+    /// Opens the screen and returns to the default view (zoom 1, bottom of
+    /// the chart), so a zoom left over from an earlier visit cannot leave
+    /// the chart out of view.
+    pub fn begin_open(&mut self) {
+        self.open = true;
+        self.reset_view();
+    }
 }
 
 /// Reusable canvas image handle, kept while the screen is unloaded.
@@ -575,6 +585,22 @@ pub fn edges_of(techs: &[TechSnapshot]) -> Vec<Edge> {
     edges
 }
 
+/// Horizontal span (chart px) beyond which an unselected prerequisite curve
+/// is drawn only as short stubs at its two cards. On the comprehensive tree
+/// many prerequisites sit in distant industry columns, and their curves run
+/// nearly horizontally across the whole chart.
+pub const LONG_EDGE_SPAN: f32 = 720.0;
+/// Length of the stub drawn at each end of a long prerequisite link.
+const EDGE_STUB: f32 = 26.0;
+
+/// # Is Long Edge
+///
+/// Whether the prerequisite curve from `from` to `to` spans more than
+/// [LONG_EDGE_SPAN] horizontally.
+pub fn is_long_edge(from: &CardRect, to: &CardRect) -> bool {
+    (from.cx() - to.cx()).abs() > LONG_EDGE_SPAN
+}
+
 /// Control points of the curve from the top of `from` to the bottom of `to`.
 /// The end stops short of the card so the arrowhead tip touches it.
 pub fn edge_curve(from: &CardRect, to: &CardRect, arrow_len: f32) -> [Vec2; 4] {
@@ -603,6 +629,40 @@ pub fn edge_style(edge: Edge, techs: &[TechSnapshot], selected: Option<usize>) -
     }
     let from_known = techs.iter().find(|t| t.id == edge.from).is_some_and(|t| t.status == TechStatus::Discovered);
     if from_known { EdgeStyle::Satisfied } else { EdgeStyle::Pending }
+}
+
+/// # Default Chart Pan
+///
+/// Pan that shows the bottom of the chart (the lowest tiers, where the
+/// early and available techs sit), centered horizontally when the scaled
+/// chart fits in the viewport and otherwise aligned to the left.
+///
+/// `pan` places the unscaled top-left; the chart is scaled about its
+/// center, so the result offsets by the half size the scale removes.
+pub fn default_chart_pan(chart: Vec2, zoom: f32, view: Vec2) -> Vec2 {
+    let (w, h) = (chart.x, chart.y);
+    let pan_x = ((view.x - w * zoom) * 0.5).max(12.0) + w * (zoom - 1.0) * 0.5;
+    let pan_y = if h * zoom <= view.y - 16.0 {
+        ((view.y - h * zoom) * 0.5).max(8.0)
+    } else {
+        (view.y - h * zoom - 8.0).min(8.0)
+    } + h * (zoom - 1.0) * 0.5;
+    Vec2::new(pan_x, pan_y)
+}
+
+/// # Pan After Zoom
+///
+/// Pan after the zoom changes from `old_zoom` to `new_zoom` that keeps the
+/// chart point under the viewport center where it is, so zooming out from
+/// the bottom-left default view does not slide the chart off screen.
+/// `chart` and `view` are the chart and viewport sizes in logical px.
+pub fn pan_after_zoom(pan: Vec2, old_zoom: f32, new_zoom: f32, chart: Vec2, view: Vec2) -> Vec2 {
+    if old_zoom <= 0.0 {
+        return pan;
+    }
+    let center = chart * 0.5;
+    let view_center = view * 0.5;
+    view_center - center - (view_center - pan - center) * (new_zoom / old_zoom)
 }
 
 /// # Draw Chart
@@ -645,6 +705,18 @@ pub fn draw_chart(layout: &TechLayout, techs: &[TechSnapshot], selected: Option<
         };
         let arrow_len = if style == EdgeStyle::Highlight { 13.0 } else { 11.0 };
         let arrow_half = if style == EdgeStyle::Highlight { 6.5 } else { 5.5 };
+        // Long cross-chart links: short stubs at both cards unless the link is on the selected path.
+        if style != EdgeStyle::Highlight && is_long_edge(from, to) {
+            let top = from.top();
+            c.line(from.cx(), top, from.cx(), top - EDGE_STUB, thickness, color, alpha);
+            c.line(from.cx(), top - EDGE_STUB, from.cx(), top - EDGE_STUB, thickness + 3.0, color, alpha);
+            let bottom = to.bottom();
+            c.line(to.cx(), bottom + arrow_len, to.cx(), bottom + arrow_len + EDGE_STUB, thickness, color, alpha);
+            let tip = Vec2::new(to.cx(), bottom + 0.5);
+            let base = tip + Vec2::new(0.0, arrow_len);
+            c.triangle(tip, base + Vec2::new(arrow_half, 0.0), base - Vec2::new(arrow_half, 0.0), color, alpha);
+            continue;
+        }
         let p = edge_curve(from, to, arrow_len);
         c.bezier(p, thickness, color, alpha);
         // Arrowhead: tip at the child card's bottom edge, pointing up.
@@ -1334,15 +1406,8 @@ pub fn refresh_tech_tree(mut commands: Commands, mut ui: TechTreeUi, mut mem: Re
             if view_h > 1.0 {
                 // Pan places the unscaled top-left; the chart is scaled about
                 // its center, so offset by the half size the scale removes.
-                let zoom = ui.state.zoom;
-                let (w, h) = (mem.layout.width, mem.layout.height);
-                let pan_x = ((view_w - w * zoom) * 0.5).max(12.0) + w * (zoom - 1.0) * 0.5;
-                let pan_y = if h * zoom <= view_h - 16.0 {
-                    ((view_h - h * zoom) * 0.5).max(8.0)
-                } else {
-                    (view_h - h * zoom - 8.0).min(8.0)
-                } + h * (zoom - 1.0) * 0.5;
-                ui.state.pan = Vec2::new(pan_x, pan_y);
+                let chart = Vec2::new(mem.layout.width, mem.layout.height);
+                ui.state.pan = default_chart_pan(chart, ui.state.zoom, Vec2::new(view_w, view_h));
                 mem.bottom_pending = false;
             }
         }
@@ -1497,6 +1562,7 @@ pub fn scroll_tech_tree(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut state: ResMut<TechTreeState>,
     scrolls: Query<(&ComputedNode, &UiGlobalTransform), With<TechTreeScroll>>,
+    contents: Query<&ComputedNode, With<TechTreeContent>>,
     mut drag_last: Local<Option<Vec2>>,
 ) {
     if !state.open {
@@ -1550,7 +1616,14 @@ pub fn scroll_tech_tree(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     if ctrl {
         let factor = if dy > 0.0 { 1.1 } else { 1.0 / 1.1 };
-        state.zoom = (state.zoom * factor).clamp(MIN_ZOOM, 2.0);
+        let old_zoom = state.zoom;
+        let new_zoom = (old_zoom * factor).clamp(MIN_ZOOM, 2.0);
+        // Keep the chart point under the viewport center fixed.
+        if let (Some(view), Some(chart)) = (scrolls.iter().next(), contents.iter().next()) {
+            let scale = view.0.inverse_scale_factor;
+            state.pan = pan_after_zoom(state.pan, old_zoom, new_zoom, chart.size * chart.inverse_scale_factor, view.0.size * scale);
+        }
+        state.zoom = new_zoom;
         return;
     }
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -1811,6 +1884,109 @@ mod tests {
         let image = w.query_filtered::<&ImageNode, With<TechTreeImage>>().single(&w).unwrap().image.clone();
         assert_eq!(image, handle);
     }
+    /// # Chart Point At
+    ///
+    /// Chart point (chart px) shown at viewport point `v`, for a chart of
+    /// size `chart` placed at `pan` and scaled by `zoom` about its center.
+    fn chart_point_at(v: Vec2, pan: Vec2, zoom: f32, chart: Vec2) -> Vec2 {
+        let center = chart * 0.5;
+        (v - pan - center) / zoom + center
+    }
+
+    /// # Card In View
+    ///
+    /// Whether `card` overlaps the viewport when the chart is placed at `pan` and scaled by `zoom`.
+    fn card_in_view(card: &CardRect, pan: Vec2, zoom: f32, chart: Vec2, view: Vec2) -> bool {
+        let center = chart * 0.5;
+        let to_view = |p: Vec2| pan + center + (p - center) * zoom;
+        let a = to_view(Vec2::new(card.x, card.y));
+        let b = to_view(Vec2::new(card.x + card.w, card.y + card.h));
+        a.x < view.x && b.x > 0.0 && a.y < view.y && b.y > 0.0
+    }
+
+    #[test]
+    fn default_view_shows_the_early_techs_at_the_bottom() {
+        let techs = default_tree();
+        let layout = compute_layout(&techs);
+        let chart = Vec2::new(layout.width, layout.height);
+        // Chart viewport measured in the live client at 1600x900.
+        let view = Vec2::new(904.0, 615.0);
+        let pan = default_chart_pan(chart, 1.0, view);
+        let visible: Vec<usize> = layout.cards.iter().filter(|c| card_in_view(c, pan, 1.0, chart, view)).map(|c| c.tech).collect();
+        assert!(visible.contains(&1), "basic crafts is in the default view: {visible:?}");
+        assert!(visible.contains(&100), "root is in the default view: {visible:?}");
+        assert!(layout.cards.iter().filter(|c| c.tier == 0).all(|c| card_in_view(c, pan, 1.0, chart, view)));
+        // The lowest tier sits near the bottom of the viewport.
+        let bottom = layout.cards.iter().filter(|c| c.tier == 0).map(|c| c.y + c.h).fold(0.0, f32::max);
+        let shown_bottom = pan.y + chart.y * 0.5 + (bottom - chart.y * 0.5);
+        assert!(shown_bottom <= view.y && shown_bottom >= view.y - 90.0, "bottom edge at {shown_bottom}");
+    }
+
+    #[test]
+    fn zooming_out_keeps_cards_in_view() {
+        let techs = default_tree();
+        let layout = compute_layout(&techs);
+        let chart = Vec2::new(layout.width, layout.height);
+        let view = Vec2::new(904.0, 615.0);
+        let mut pan = default_chart_pan(chart, 1.0, view);
+        let mut zoom = 1.0;
+        let anchor = chart_point_at(view * 0.5, pan, zoom, chart);
+        while zoom > MIN_ZOOM + 1e-4 {
+            let next = (zoom / 1.1).max(MIN_ZOOM);
+            pan = pan_after_zoom(pan, zoom, next, chart, view);
+            zoom = next;
+            let now = chart_point_at(view * 0.5, pan, zoom, chart);
+            assert!((now - anchor).length() < 0.5, "viewport center stays on the same chart point: {now:?} vs {anchor:?}");
+            let visible = layout.cards.iter().filter(|c| card_in_view(c, pan, zoom, chart, view)).count();
+            assert!(visible > 0, "cards stay in view at zoom {zoom}");
+        }
+        // Without the adjustment the same zoom-out slides every card off screen.
+        let stale = default_chart_pan(chart, 1.0, view);
+        assert_eq!(layout.cards.iter().filter(|c| card_in_view(c, stale, MIN_ZOOM, chart, view)).count(), 0);
+    }
+
+    #[test]
+    fn opening_returns_to_the_default_view() {
+        let mut st = TechTreeState::default();
+        st.zoom = 0.2;
+        st.pan = Vec2::new(-3000.0, 400.0);
+        st.begin_open();
+        assert!(st.open);
+        assert_eq!(st.zoom, 1.0);
+        assert!(st.reset_pending);
+    }
+
+    #[test]
+    fn long_cross_chart_links_are_stubs_unless_selected() {
+        let techs = default_tree();
+        let layout = compute_layout(&techs);
+        // basic crafts (1) -> healthcare basics (22) crosses nearly the whole chart.
+        let from = layout.card(1).unwrap();
+        let to = layout.card(22).unwrap();
+        assert!(is_long_edge(from, to));
+        assert!(!is_long_edge(layout.card(12).unwrap(), layout.card(32).unwrap()));
+        let mid = cubic(edge_curve(from, to, 11.0), 0.5);
+        let inked = |c: &Canvas| {
+            let mut n = 0;
+            for dy in -3..=3 {
+                for dx in -3..=3 {
+                    // Highlighted links are terracotta, so compare against the band wash instead of darkness.
+                    let px_ = c.pixel((mid.x as i64 + dx) as usize, (mid.y as i64 + dy) as usize);
+                    if px_[0] as i32 - px_[2] as i32 > 40 || px_[0] < 0xB0 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        assert_eq!(inked(&draw_chart(&layout, &techs, None)), 0, "long link is not drawn across the chart");
+        assert!(inked(&draw_chart(&layout, &techs, Some(22))) > 0, "selecting the tech draws its long link");
+        // The stub leaving basic crafts is drawn just above its card.
+        let plain = draw_chart(&layout, &techs, None);
+        let stub_y = (from.top() - EDGE_STUB * 0.5) as usize;
+        let stub = ((from.cx() - 2.0) as usize..=(from.cx() + 2.0) as usize).filter(|&x| plain.pixel(x, stub_y)[0] < 0xB0).count();
+        assert!(stub > 0, "stub above basic crafts");
+    }
 }
 
 
@@ -1865,4 +2041,5 @@ mod pass2_polish_tests {
         assert_eq!(st.zoom, 1.0);
         assert!(st.reset_pending);
     }
+
 }
